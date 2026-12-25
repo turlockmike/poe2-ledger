@@ -40,6 +40,10 @@ pub enum BuildReq {
         item_text: String,
         cursor: Option<(i32, i32)>,
     },
+    UndoLastSwap,
+    UndoAllSwaps,
+    SaveBuildXml,
+    ReloadFromDisk,
     WeightedTrade {
         slot: String,
         league: String,
@@ -291,23 +295,16 @@ fn run_build_worker(
                 cursor,
             }) => {
                 let t0 = std::time::Instant::now();
-                let save_path = watched_file
-                    .as_ref()
-                    .map(|(p, _)| p.clone())
-                    .filter(|p| {
-                        p.extension()
-                            .and_then(|e| e.to_str())
-                            .is_some_and(|e| e.eq_ignore_ascii_case("xml"))
-                    })
-                    .unwrap_or_else(|| builds_dir.join("active-build.xml"));
+                // Non-destructive: stage swap in the warm pob2 session WITHOUT writing XML to disk
+                // until the user explicitly clicks Save XML.
                 match ensure_client(&mut client, cfg_pob2_exe.as_deref(), &evt_tx)
-                    .and_then(|c| c.equip_item(&slot, &item_text, Some(&save_path)))
+                    .and_then(|c| c.equip_item_in_session(&slot, &item_text))
                 {
                     Ok(snap) => {
-                        let mtime = std::fs::metadata(&save_path).and_then(|m| m.modified()).ok();
-                        watched_file = Some((save_path, mtime));
+                        let count = snap.pending_swaps.len();
                         let _ = evt_tx.send(BuildEvt::Status(format!(
-                            "Equipped item into {slot} and updated build"
+                            "Equipped into {slot} in-session ({count} unsaved swap{}) — click Save XML to persist",
+                            if count == 1 { "" } else { "s" }
                         )));
                         if let Some((cx, cy)) = cursor {
                             let parsed = poe2_core::rare::parse_clipboard_item(&item_text);
@@ -348,10 +345,98 @@ fn run_build_worker(
                             })));
                         }
                         let _ = evt_tx.send(BuildEvt::BuildLoaded(Box::new(snap)));
-                        let _ = evt_tx.send(BuildEvt::LocalBuilds(discover_local_builds(&state_dir)));
                     }
                     Err(e) => {
                         let _ = evt_tx.send(BuildEvt::Status(format!("Equip failed: {e}")));
+                    }
+                }
+            }
+            Ok(BuildReq::UndoLastSwap) => {
+                let Some(c) = client.as_mut() else {
+                    continue;
+                };
+                match c.undo_last_swap() {
+                    Ok(Some((popped, snap))) => {
+                        let _ = evt_tx.send(BuildEvt::Status(format!(
+                            "Undid swap on {} ({} unsaved remaining)",
+                            popped.slot,
+                            snap.pending_swaps.len()
+                        )));
+                        let _ = evt_tx.send(BuildEvt::BuildLoaded(Box::new(snap)));
+                    }
+                    Ok(None) => {
+                        let _ = evt_tx.send(BuildEvt::Status("No in-session swaps to undo.".into()));
+                    }
+                    Err(e) => {
+                        let _ = evt_tx.send(BuildEvt::Status(format!("Undo swap failed: {e}")));
+                    }
+                }
+            }
+            Ok(BuildReq::UndoAllSwaps) => {
+                let Some(c) = client.as_mut() else {
+                    continue;
+                };
+                match c.undo_all_swaps() {
+                    Ok(snap) => {
+                        let _ = evt_tx.send(BuildEvt::Status(
+                            "Reverted all unsaved in-session swaps.".into(),
+                        ));
+                        let _ = evt_tx.send(BuildEvt::BuildLoaded(Box::new(snap)));
+                    }
+                    Err(e) => {
+                        let _ = evt_tx.send(BuildEvt::Status(format!("Undo All failed: {e}")));
+                    }
+                }
+            }
+            Ok(BuildReq::SaveBuildXml) => {
+                let Some(c) = client.as_mut() else {
+                    let _ = evt_tx.send(BuildEvt::Status("No active build loaded to save.".into()));
+                    continue;
+                };
+                let save_path = watched_file
+                    .as_ref()
+                    .map(|(p, _)| p.clone())
+                    .filter(|p| {
+                        p.extension()
+                            .and_then(|e| e.to_str())
+                            .is_some_and(|e| e.eq_ignore_ascii_case("xml"))
+                    })
+                    .unwrap_or_else(|| builds_dir.join("active-build.xml"));
+                match c.save_active_xml(&save_path) {
+                    Ok(snap) => {
+                        let mtime = std::fs::metadata(&save_path).and_then(|m| m.modified()).ok();
+                        watched_file = Some((save_path.clone(), mtime));
+                        let _ = evt_tx.send(BuildEvt::Status(format!(
+                            "Saved build XML to {}",
+                            save_path.file_name().and_then(|s| s.to_str()).unwrap_or("build.xml")
+                        )));
+                        let _ = evt_tx.send(BuildEvt::BuildLoaded(Box::new(snap)));
+                        let _ = evt_tx.send(BuildEvt::LocalBuilds(discover_local_builds(&state_dir)));
+                    }
+                    Err(e) => {
+                        let _ = evt_tx.send(BuildEvt::Status(format!("Save XML failed: {e}")));
+                    }
+                }
+            }
+            Ok(BuildReq::ReloadFromDisk) => {
+                let Some(c) = client.as_mut() else {
+                    continue;
+                };
+                match c.reload_from_disk() {
+                    Ok(snap) => {
+                        if let Some(ref src) = snap.source_path {
+                            let p = PathBuf::from(src);
+                            let mtime = std::fs::metadata(&p).and_then(|m| m.modified()).ok();
+                            watched_file = Some((p, mtime));
+                        }
+                        let _ = evt_tx.send(BuildEvt::Status(format!(
+                            "Reloaded {} from disk (in-session swaps cleared)",
+                            snap.name
+                        )));
+                        let _ = evt_tx.send(BuildEvt::BuildLoaded(Box::new(snap)));
+                    }
+                    Err(e) => {
+                        let _ = evt_tx.send(BuildEvt::Status(format!("Reload from disk failed: {e}")));
                     }
                 }
             }

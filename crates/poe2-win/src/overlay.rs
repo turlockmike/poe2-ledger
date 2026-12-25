@@ -152,6 +152,11 @@ pub mod win {
     }
 
     impl CompositionHud {
+        /// Flush this overlay's D3D11 context and trim DXGI driver memory caches.
+        pub fn trim_gpu_memory(&self) -> bool {
+            crate::gpu::trim_d3d11_device(&self._d3d)
+        }
+
         pub fn create(bounds: PixelBox, div_icon_path: Option<&Path>) -> anyhow::Result<Self> {
             unsafe {
                 let hinst = GetModuleHandleW(None)?;

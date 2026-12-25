@@ -759,8 +759,8 @@ fn unified_search_sliding_windows_min_spacing_429_persistence_and_multi_rule_fal
         t0.elapsed()
     );
 
-    // Verify search call records its slot into `recent_search_epochs_ms` on clean state
-    let clean_path = dir.join("clean_rl.json");
+    // Verify search call records its slot into `recent_search_epochs_ms` on an isolated clean dir
+    let clean_path = dir.join("clean").join("clean_rl.json");
     let w = wait_for_search_rate_limit_with_max(&clean_path, 1_000)
         .expect("first clean search succeeds immediately");
     assert_eq!(w, 0);

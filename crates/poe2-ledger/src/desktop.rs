@@ -90,7 +90,29 @@ pub fn show_error_dialog(title: &str, message: &str) {
 #[derive(Debug, Clone)]
 enum AppEvent {
     ShowWindow,
+    HiddenToTray,
     Quit,
+}
+
+/// Delay after hiding the Companion window to tray before invoking `IDXGIDevice3::Trim` so
+/// immediate hide/show toggles do not stall restore while normal hides release VRAM cleanly.
+const HIDDEN_VRAM_TRIM_DELAY: Duration = Duration::from_millis(300);
+
+/// Pure gating predicate: invoke DXGI/D3D11 VRAM trim only when the Companion window is hidden.
+pub(crate) fn should_run_vram_trim(window_visible: bool) -> bool {
+    !window_visible
+}
+
+fn schedule_hidden_vram_trim(window_visible: Arc<AtomicBool>) {
+    let _ = std::thread::Builder::new()
+        .name("poe2-vram-trim".into())
+        .spawn(move || {
+            std::thread::sleep(HIDDEN_VRAM_TRIM_DELAY);
+            if should_run_vram_trim(window_visible.load(Ordering::Acquire)) {
+                let trimmed = poe2_win::trim_gpu_memory();
+                tracing::debug!(trimmed, "Companion hidden to tray — DXGI VRAM trim complete");
+            }
+        });
 }
 
 #[derive(Default)]
@@ -350,6 +372,7 @@ pub fn run_desktop_app(
         state: Arc::clone(&desktop_loop.tray_state),
     };
     let (app_tx, mut app_rx) = fmpsc::unbounded::<AppEvent>();
+    let app_tx_for_close = app_tx.clone();
     let tray_thread = spawn_tray_thread(desktop_loop.tray_state, app_tx, cmd_tx.clone())?;
 
     let state_dir_owned = state_dir.to_path_buf();
@@ -382,6 +405,7 @@ pub fn run_desktop_app(
                 },
                 move |window, cx| {
                     // Intercept close (X) -> hide to System Tray instead of quitting the HUD
+                    let close_app_tx = app_tx_for_close.clone();
                     window.on_window_should_close(cx, move |_w, _cx| {
                         vis_for_close.store(false, Ordering::Release);
                         if let Some(hwnd) = find_companion_hwnd() {
@@ -389,6 +413,8 @@ pub fn run_desktop_app(
                                 let _ = ShowWindow(hwnd, SW_HIDE);
                             }
                         }
+                        let _ = close_app_tx.unbounded_send(AppEvent::HiddenToTray);
+                        schedule_hidden_vram_trim(Arc::clone(&vis_for_close));
                         false
                     });
 
@@ -413,6 +439,7 @@ pub fn run_desktop_app(
                 unsafe {
                     let _ = ShowWindow(hwnd, SW_HIDE);
                 }
+                schedule_hidden_vram_trim(Arc::clone(&window_visible));
             }
         }
         if !start_minimized {
@@ -444,6 +471,14 @@ pub fn run_desktop_app(
                                 app.force_refresh(cx);
                             });
                             cx.activate(true);
+                        });
+                    }
+                    AppEvent::HiddenToTray => {
+                        let _ = cx.update(|cx| {
+                            let _ = win_handle.update(cx, |app, _window, _cx| {
+                                // Drop heavy cached diagnostic textures without triggering a hidden paint.
+                                app.on_hidden_to_tray();
+                            });
                         });
                     }
                     AppEvent::Quit => {

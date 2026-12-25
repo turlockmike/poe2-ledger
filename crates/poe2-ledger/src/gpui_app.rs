@@ -159,6 +159,18 @@ pub(crate) fn visible_tabs(extra_tabs: &[String]) -> Vec<ActiveTab> {
     out
 }
 
+/// Pure idle paint gating predicate: skip building GPUI UI trees while the Companion window is
+/// hidden in the System Tray so idle GPU/CPU wakeups stay near zero while PoE2 is running.
+pub(crate) fn should_gate_hidden_render(window_visible: bool) -> bool {
+    !window_visible
+}
+
+/// Pure background snapshot poll interval: calm 5s backoff while hidden in the System Tray
+/// (instant 0ms wakeup still fires via `AppEvent::ShowWindow`), 750ms while visible.
+pub(crate) fn snapshot_poll_interval(window_visible: bool) -> Duration {
+    Duration::from_millis(if window_visible { 750 } else { 5_000 })
+}
+
 /// Pure handler for background craft solves: never steals focus when the user is on another tab;
 /// instead raises the `craft_lab_unread` badge.
 pub(crate) fn on_new_craft_solve(active_tab: ActiveTab, craft_lab_unread: &mut bool) {
@@ -247,6 +259,8 @@ struct SnapshotFingerprint {
     floor_bits: u64,
     active_build_id: Option<String>,
     active_build_items: usize,
+    active_build_pending_swaps: usize,
+    active_build_dps_bits: u64,
     last_sim_key: Option<(String, u64, u64, u64, u64, Option<String>)>,
     build_status: Option<String>,
     local_builds_len: usize,
@@ -299,6 +313,16 @@ impl SnapshotFingerprint {
             floor_bits: s.floor_div.to_bits(),
             active_build_id: s.active_build.as_ref().map(|b| b.build_id.clone()),
             active_build_items: s.active_build.as_ref().map(|b| b.items.len()).unwrap_or(0),
+            active_build_pending_swaps: s
+                .active_build
+                .as_ref()
+                .map(|b| b.pending_swaps.len())
+                .unwrap_or(0),
+            active_build_dps_bits: s
+                .active_build
+                .as_ref()
+                .map(|b| b.dps.to_bits())
+                .unwrap_or(0),
             last_sim_key: s.last_item_sim.as_ref().map(|sim| {
                 (
                     sim.card.item_title.clone(),
@@ -426,6 +450,9 @@ pub struct LedgerApp {
     // Transient bottom-right gilded toast
     toast: Option<(String, u32, Instant)>,
 
+    // Shared visibility flag for idle paint gating while hidden to System Tray
+    window_visible: Arc<AtomicBool>,
+
     // Background snapshot poller (0 FPS when idle or hidden)
     _poll_task: gpui::Task<()>,
 }
@@ -467,14 +494,14 @@ impl LedgerApp {
         let pob2_exe_buf = initial_snap.settings.pob2_exe.clone().unwrap_or_default();
         let filter_input_focus = cx.focus_handle();
 
-        let poll_vis = window_visible;
+        let poll_vis = Arc::clone(&window_visible);
         let poll_shared = Arc::clone(&snap_shared);
         let mut last_fp = initial_fp.clone();
         let poll_task = cx.spawn(async move |this, cx| {
             loop {
-                let hidden = !poll_vis.load(Ordering::Acquire);
+                let is_vis = poll_vis.load(Ordering::Acquire);
                 cx.background_executor()
-                    .timer(Duration::from_millis(if hidden { 1500 } else { 750 }))
+                    .timer(snapshot_poll_interval(is_vis))
                     .await;
                 if !poll_vis.load(Ordering::Acquire) {
                     if crate::desktop::is_companion_window_visible() {
@@ -493,6 +520,11 @@ impl LedgerApp {
                         None
                     }
                 };
+                // Re-check visibility immediately before waking GPUI so a hide transition
+                // never triggers an extra background paint.
+                if !poll_vis.load(Ordering::Acquire) {
+                    continue;
+                }
                 let keep_going = this.update(cx, |app, cx| {
                     let toast_expired = app
                         .toast
@@ -597,8 +629,16 @@ impl LedgerApp {
             pob2_exe_focus,
             pob2_exe_buf,
             toast: None,
+            window_visible,
             _poll_task: poll_task,
         }
+    }
+
+    /// Invoked when the Companion window is hidden to the System Tray: drop heavy cached
+    /// diagnostic textures and expired toasts without calling `cx.notify()`.
+    pub fn on_hidden_to_tray(&mut self) {
+        self.toast = None;
+        self.release_diag_images();
     }
 
     pub fn force_refresh(&mut self, cx: &mut Context<Self>) {
@@ -3793,6 +3833,12 @@ impl LedgerApp {
 
 impl Render for LedgerApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // Idle paint gate: while hidden in the System Tray, skip building heavy tab layouts,
+        // charts, stash grids, and GPU canvas primitives until restored.
+        if should_gate_hidden_render(self.window_visible.load(Ordering::Acquire)) {
+            return div().id("app-root").size_full().bg(rgb(BG));
+        }
+
         if !self.root_focus_seeded {
             self.root_focus_seeded = true;
             window.focus(&self.root_focus);
@@ -4547,5 +4593,15 @@ mod tests {
         assert!(metrics.iter().any(|(k, v)| k == "Present Slots" && v == "39"));
         assert!(metrics.iter().any(|(k, v)| k == "HUD Labels" && v == "39"));
         assert!(metrics.iter().any(|(k, v)| k == "Priced Catalog" && v == "1,031"));
+    }
+
+    #[test]
+    fn hidden_window_gates_gpui_render_slows_polling_and_allows_vram_trim() {
+        assert!(should_gate_hidden_render(false));
+        assert!(!should_gate_hidden_render(true));
+        assert!(snapshot_poll_interval(false) >= Duration::from_secs(5));
+        assert_eq!(snapshot_poll_interval(true), Duration::from_millis(750));
+        assert!(crate::desktop::should_run_vram_trim(false));
+        assert!(!crate::desktop::should_run_vram_trim(true));
     }
 }

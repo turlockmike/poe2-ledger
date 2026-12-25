@@ -38,8 +38,9 @@ pub use parser::{
     parse_poe2_item, resolve_slot_key, slot_id_matches_target, state_from_parsed,
 };
 pub use poe2db::{
-    BloodmarkMod, BreachMod, DesecratedMod, EssenceMod, ModFamily, ModTier, Poe2Db, PooledTier,
-    SlotFeatureSchema, SlotModDb, extract_mod_rolled_value, normalize_mod_template,
+    BloodmarkMod, BreachMod, CORE_POE2DB_SLOTS, DbHealthIssue, DbHealthSeverity, DesecratedMod,
+    EssenceMod, ModFamily, ModTier, Poe2Db, PooledTier, SlotFeatureSchema, SlotModDb,
+    extract_mod_rolled_value, normalize_mod_template,
 };
 pub use solver::{
     Action, ActionOutcome, CAT_TAG_ATTACK, CAT_TAG_ATTR, CAT_TAG_CASTER, CAT_TAG_CHAOS,

@@ -26,6 +26,9 @@ pub(crate) fn format_trade2_sync_status_error(
 ) -> String {
     let full = format!("{err:#}");
     let low = full.to_ascii_lowercase();
+    if low.contains("not configured") {
+        return format!("{op_label}: {full}");
+    }
     let rem_cd = poe2_merchant::remaining_cooldown_secs(rl_path);
     let is_rate_limited = rem_cd > 0
         || low.contains("429")
@@ -1880,6 +1883,7 @@ mod tests {
             action: action.into(),
             age_hours: 1.0,
             reason: String::new(),
+            inflation_bleed_pct: None,
         };
         let mut sheet = RepriceSheet {
             items: vec![
@@ -1926,7 +1930,7 @@ mod tests {
         assert!(msg.contains("showing cached sheet"), "msg={msg}");
         assert!(!msg.to_ascii_lowercase().contains("failed"), "msg={msg}");
 
-        let clean_path = dir.join("clean_rl.json");
+        let clean_path = dir.join("clean").join("clean_rl.json");
         let cfg_err = anyhow::anyhow!("Craft Stash account is not configured");
         let cfg_msg = format_trade2_sync_status_error("Scan failed", &cfg_err, &clean_path);
         assert!(cfg_msg.starts_with("Scan failed:"), "cfg_msg={cfg_msg}");

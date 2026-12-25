@@ -510,6 +510,18 @@ pub(crate) fn drain_web_commands(
                     });
                 }
             }
+            WebCmd::UndoBuildSwap => {
+                let _ = build_req_tx.send(crate::build_worker::BuildReq::UndoLastSwap);
+            }
+            WebCmd::UndoAllBuildSwaps => {
+                let _ = build_req_tx.send(crate::build_worker::BuildReq::UndoAllSwaps);
+            }
+            WebCmd::SaveBuildXml => {
+                let _ = build_req_tx.send(crate::build_worker::BuildReq::SaveBuildXml);
+            }
+            WebCmd::ReloadBuildFromDisk => {
+                let _ = build_req_tx.send(crate::build_worker::BuildReq::ReloadFromDisk);
+            }
             WebCmd::OpenWeightedTrade { slot, max_price } => {
                 let _ = build_req_tx.send(crate::build_worker::BuildReq::WeightedTrade {
                     slot,

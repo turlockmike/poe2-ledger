@@ -155,6 +155,10 @@ pub struct RepriceTabMeta {
     pub craft: usize,
 }
 
+/// Minimum Divine value erosion percentage on Chaos/Exalt listings that triggers an
+/// `INFLATION -X%` bleed alert in Merchant repricing sheets and the GPUI Merchant tab.
+pub const INFLATION_BLEED_ALERT_PCT: f64 = 8.0;
+
 /// One listed item on a merchant tab in `reprice_sheet.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RepriceItem {
@@ -179,6 +183,10 @@ pub struct RepriceItem {
     pub reason: String,
     #[serde(default)]
     pub age_hours: f64,
+    /// Optional Divine value erosion (%) on Chaos/Exalt listings caused by currency inflation
+    /// since `indexed_utc`. Values `>= INFLATION_BLEED_ALERT_PCT` (8%) surface an `INFLATION -X%` alert.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inflation_bleed_pct: Option<f64>,
 }
 
 impl RepriceItem {
@@ -231,6 +239,171 @@ impl RepriceItem {
             self.name.clone()
         } else {
             format!("{} ({})", self.name, self.base)
+        }
+    }
+
+    /// Returns `true` when this listing has lost `>= INFLATION_BLEED_ALERT_PCT` (8%) of its
+    /// Divine value due to Chaos/Exalt inflation since listing.
+    pub fn has_inflation_alert(&self) -> bool {
+        self.inflation_bleed_pct
+            .is_some_and(|pct| pct.is_finite() && pct >= INFLATION_BLEED_ALERT_PCT)
+    }
+
+    /// Formatted badge label (e.g. `"INFLATION -14%"`) when inflation bleed exceeds 8%.
+    pub fn inflation_badge_label(&self) -> Option<String> {
+        let pct = self.inflation_bleed_pct?;
+        if pct.is_finite() && pct >= INFLATION_BLEED_ALERT_PCT {
+            Some(format!("INFLATION -{:.0}%", pct.round()))
+        } else {
+            None
+        }
+    }
+}
+
+/// One hourly `(cpd, epd)` currency rate observation for a league.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct RateSnapshot {
+    pub epoch_s: i64,
+    pub cpd: f64,
+    pub epd: f64,
+}
+
+/// Per-league lightweight hourly `(cpd, epd)` rate snapshot sidecar (`rate_history.json`)
+/// used to detect Divine value erosion (`INFLATION -X%`) on Chaos and Exalted merchant listings.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct RateHistory {
+    #[serde(default)]
+    pub snapshots: Vec<RateSnapshot>,
+}
+
+const MAX_RATE_HISTORY_SNAPSHOTS: usize = 720; // 30 days of hourly samples
+const MAX_RATE_LOOKUP_SKEW_SECS: i64 = 12 * 3600;
+
+impl RateHistory {
+    /// Load `rate_history.json`, returning an empty history if missing or unreadable.
+    pub fn load(path: &Path) -> Self {
+        std::fs::read_to_string(path)
+            .ok()
+            .and_then(|raw| serde_json::from_str::<Self>(&raw).ok())
+            .unwrap_or_default()
+    }
+
+    /// Atomically persist `rate_history.json` via temp file + retry-hardened rename.
+    pub fn save_atomic(&self, path: &Path) -> Result<()> {
+        let json =
+            serde_json::to_string_pretty(self).context("failed to serialize RateHistory")?;
+        atomic_write_bytes(path, json.as_bytes())
+    }
+
+    /// Record an hourly `(cpd, epd)` snapshot (at most one bucket per UTC hour, keeping up to
+    /// 30 days of history). Returns `true` if the history changed.
+    pub fn record_hourly(&mut self, now: DateTime<Utc>, cpd: f64, epd: f64) -> bool {
+        if !cpd.is_finite() || cpd <= 0.0 || !epd.is_finite() || epd <= 0.0 {
+            return false;
+        }
+        let now_s = now.timestamp();
+        let hour_bucket = now_s.div_euclid(3600);
+        self.snapshots.sort_by_key(|s| s.epoch_s);
+
+        if let Some(last) = self.snapshots.last_mut()
+            && last.epoch_s.div_euclid(3600) == hour_bucket
+        {
+            if (last.cpd - cpd).abs() < 0.01 && (last.epd - epd).abs() < 0.05 {
+                return false;
+            }
+            last.epoch_s = now_s;
+            last.cpd = cpd;
+            last.epd = epd;
+            return true;
+        }
+
+        self.snapshots.push(RateSnapshot {
+            epoch_s: now_s,
+            cpd,
+            epd,
+        });
+        if self.snapshots.len() > MAX_RATE_HISTORY_SNAPSHOTS {
+            let drop_n = self.snapshots.len() - MAX_RATE_HISTORY_SNAPSHOTS;
+            self.snapshots.drain(0..drop_n);
+        }
+        true
+    }
+
+    /// Load, record an hourly `(cpd, epd)` snapshot if needed, and atomically persist to `path`.
+    pub fn record_hourly_on_disk(
+        path: &Path,
+        now: DateTime<Utc>,
+        cpd: f64,
+        epd: f64,
+    ) -> Result<Self> {
+        let mut hist = Self::load(path);
+        if hist.record_hourly(now, cpd, epd) {
+            hist.save_atomic(path)?;
+        }
+        Ok(hist)
+    }
+
+    /// Look up the closest historical rate snapshot for `target_epoch_s` (preferring the latest
+    /// snapshot at or before `target_epoch_s`, falling back to the earliest snapshot within 12h).
+    pub fn rate_at(&self, target_epoch_s: i64) -> Option<RateSnapshot> {
+        if self.snapshots.is_empty() {
+            return None;
+        }
+        let mut best_before: Option<RateSnapshot> = None;
+        let mut best_after: Option<RateSnapshot> = None;
+        for &snap in &self.snapshots {
+            if snap.epoch_s <= target_epoch_s {
+                if best_before.is_none_or(|b| snap.epoch_s > b.epoch_s) {
+                    best_before = Some(snap);
+                }
+            } else if best_after.is_none_or(|a| snap.epoch_s < a.epoch_s) {
+                best_after = Some(snap);
+            }
+        }
+        if let Some(before) = best_before {
+            return Some(before);
+        }
+        if let Some(after) = best_after
+            && after.epoch_s - target_epoch_s <= MAX_RATE_LOOKUP_SKEW_SECS
+        {
+            return Some(after);
+        }
+        None
+    }
+
+    /// Compute Divine value erosion percentage since `indexed_utc` for Chaos or Exalted listings.
+    ///
+    /// Example: if a `100c` listing was indexed when `1d = 20c` (`5.0d`) and now `1d = 25c`
+    /// (`4.0d`), erosion is `(1 - 20/25) * 100 = 20.0%`. Returns `None` for Divine listings,
+    /// missing rate history, or zero/negative erosion (currency appreciation).
+    pub fn compute_inflation_bleed_pct(
+        &self,
+        indexed_utc: &str,
+        currency: &str,
+        current_cpd: f64,
+        current_epd: f64,
+    ) -> Option<f64> {
+        let cur = currency.trim().to_ascii_lowercase();
+        let is_chaos = matches!(cur.as_str(), "chaos" | "c");
+        let is_exalt = matches!(cur.as_str(), "exalted" | "ex" | "exa");
+        if !is_chaos && !is_exalt {
+            return None;
+        }
+        let indexed = DateTime::parse_from_rfc3339(indexed_utc.trim()).ok()?;
+        let old = self.rate_at(indexed.timestamp())?;
+        let (old_rate, cur_rate) = if is_chaos {
+            (old.cpd, current_cpd)
+        } else {
+            (old.epd, current_epd)
+        };
+        if !old_rate.is_finite() || old_rate <= 0.0 || !cur_rate.is_finite() || cur_rate <= 0.0 {
+            return None;
+        }
+        let bleed_pct = (1.0 - (old_rate / cur_rate)) * 100.0;
+        if bleed_pct.is_finite() && bleed_pct > 0.05 {
+            Some((bleed_pct * 10.0).round() / 10.0)
+        } else {
+            None
         }
     }
 }
@@ -726,7 +899,7 @@ pub fn coord_compact(item: &RepriceItem) -> String {
     format!("C{:02}R{:02}", item.x + 1, item.y + 1)
 }
 
-/// Write `bytes` to `path` atomically via a same-directory temp file + rename.
+/// Write `bytes` to `path` atomically via a same-directory temp file + jittered-retry rename.
 pub(crate) fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
@@ -737,16 +910,35 @@ pub(crate) fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
     }
 
     let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let pid = std::process::id();
     let file_name = path
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "file".to_string());
-    let tmp_path = path.with_file_name(format!("{file_name}.tmp.{}.{seq}", std::process::id()));
+    let tmp_path = path.with_file_name(format!("{file_name}.tmp.{pid}.{seq}"));
 
     std::fs::write(&tmp_path, bytes)
         .with_context(|| format!("failed to write temp file {}", tmp_path.display()))?;
 
-    if std::fs::rename(&tmp_path, path).is_err() {
+    // Retry atomic rename up to 5x with small deterministic jittered backoff to survive transient
+    // Windows AV scanners or concurrent reader handles without falling back to non-atomic writes.
+    let mut renamed = false;
+    for attempt in 0..5u64 {
+        match std::fs::rename(&tmp_path, path) {
+            Ok(()) => {
+                renamed = true;
+                break;
+            }
+            Err(_) if attempt < 4 => {
+                let jitter = ((pid as u64).wrapping_mul(31) ^ seq.wrapping_mul(17) ^ attempt) % 13;
+                let backoff_ms = (10u64 << attempt).min(60) + jitter;
+                std::thread::sleep(Duration::from_millis(backoff_ms));
+            }
+            Err(_) => break,
+        }
+    }
+
+    if !renamed {
         let write_res = std::fs::write(path, bytes)
             .with_context(|| format!("failed to write target file {}", path.display()));
         let _ = std::fs::remove_file(&tmp_path);
@@ -1352,23 +1544,26 @@ pub fn build_live_refreshed_sheet(
         };
         let age_hours = compute_listing_age_hours(&entry.indexed_utc, now);
 
-        let (action, new_price, reason) = match prev_by_id.get(entry.id.as_str()) {
-            Some(old) if old.current_price == current_price => {
-                if prev_done.contains(entry.id.as_str()) {
-                    kept_done.push(entry.id.clone());
+        let (action, new_price, reason, inflation_bleed_pct) =
+            match prev_by_id.get(entry.id.as_str()) {
+                Some(old) if old.current_price == current_price => {
+                    if prev_done.contains(entry.id.as_str()) {
+                        kept_done.push(entry.id.clone());
+                    }
+                    (
+                        old.action.clone(),
+                        old.new_price.clone(),
+                        old.reason.clone(),
+                        old.inflation_bleed_pct,
+                    )
                 }
-                (
-                    old.action.clone(),
-                    old.new_price.clone(),
-                    old.reason.clone(),
-                )
-            }
-            _ => (
-                RepriceAction::Hold.as_str().to_string(),
-                current_price.clone(),
-                "Live Trade2 sync".to_string(),
-            ),
-        };
+                _ => (
+                    RepriceAction::Hold.as_str().to_string(),
+                    current_price.clone(),
+                    "Live Trade2 sync".to_string(),
+                    None,
+                ),
+            };
 
         items.push(RepriceItem {
             id: entry.id.clone(),
@@ -1384,6 +1579,7 @@ pub fn build_live_refreshed_sheet(
             action,
             reason,
             age_hours,
+            inflation_bleed_pct,
         });
     }
 

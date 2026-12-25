@@ -12,6 +12,7 @@ mod featurize;
 mod history;
 mod market_cmd;
 mod merchant;
+mod regex_cmd;
 mod sales;
 mod session;
 mod trades;
@@ -35,6 +36,7 @@ use brief::{BriefArgs, run_brief};
 use history::{HistoryArgs, LastArgs, run_history, run_last};
 use market_cmd::{MarketArgs, run_market};
 use merchant::{MerchantArgs, run_merchant};
+use regex_cmd::{RegexArgs, run_regex};
 use sales::{LoginArgs, SalesArgs, run_login, run_sales};
 use session::{SessionArgs, run_session};
 use trades::{TradesArgs, run_trades};
@@ -254,6 +256,8 @@ enum Cmd {
     WarmSurface(WarmSurfaceArgs),
     /// Ultra-compact (~15ms, zero network) session cockpit: Bankroll, Ange Sales, Craft Lab latency, & 8-slot Surface health.
     Session(SessionArgs),
+    /// Compile a 0-false-positive PoE2 Waystone / Tablet stash-search regex under a 50 or 250 char budget.
+    Regex(RegexArgs),
     /// Test item filter rules offline against a PoE2 clipboard text file (or built-in sample).
     TestFilter {
         /// Optional path to a `Ctrl+C` item text file (defaults to built-in ES Magic Helm sample).
@@ -769,6 +773,10 @@ fn main() -> Result<()> {
                 json,
                 no_cache,
             })?;
+            print_output(&out);
+        }
+        Cmd::Regex(args) => {
+            let out = run_regex(&args, &cli.data_dir)?;
             print_output(&out);
         }
         Cmd::TestFilter { text_file, filters } => {
@@ -1491,6 +1499,39 @@ mod tests {
         match full.cmd {
             Cmd::Session(args) => {
                 assert_eq!(args.league.as_deref(), Some("Conquerors of Wraeclast"));
+                assert!(args.json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_regex_flags_and_defaults() {
+        let parsed = Cli::try_parse_from([
+            "pcb",
+            "regex",
+            "--avoid",
+            "penetrate,temporal",
+            "--want",
+            "rarity",
+            "--min-tier",
+            "15",
+            "--min-rarity",
+            "85",
+            "--max-len",
+            "250",
+            "--round10",
+            "--json",
+        ])
+        .expect("parse pcb regex");
+        match parsed.cmd {
+            Cmd::Regex(args) => {
+                assert_eq!(args.avoid, vec!["penetrate", "temporal"]);
+                assert_eq!(args.want, vec!["rarity"]);
+                assert_eq!(args.min_tier, Some(15));
+                assert_eq!(args.min_rarity, Some(85));
+                assert_eq!(args.max_len, 250);
+                assert!(args.round10);
                 assert!(args.json);
             }
             other => panic!("unexpected command: {other:?}"),

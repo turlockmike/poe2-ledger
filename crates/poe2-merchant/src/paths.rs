@@ -65,6 +65,12 @@ pub const LIVE_COMPS_INGESTED_FILENAME: &str = "live_comps_ingested.jsonl";
 /// Canonical filename for per-league cross-process Trade2 search/fetch rate-limit pacing state (`trade2_rate_limit.json`).
 pub const TRADE2_RATE_LIMIT_FILENAME: &str = "trade2_rate_limit.json";
 
+/// Canonical filename for per-league cross-policy global Trade2 IP penalty propagation (`trade2_global_penalty.json`).
+pub const TRADE2_GLOBAL_PENALTY_FILENAME: &str = "trade2_global_penalty.json";
+
+/// Canonical filename for per-league hourly `(cpd, epd)` currency rate snapshots (`rate_history.json`).
+pub const RATE_HISTORY_FILENAME: &str = "rate_history.json";
+
 /// Canonical filename for per-league cross-process Ange `/api/trade2/history` rate-limit pacing
 /// state (`ange_history_rate_limit.json`), isolated from `trade-search`/`trade-fetch` because GGG
 /// enforces a separate `trade-history` policy (`15:10800:3600`).
@@ -199,6 +205,11 @@ pub fn live_comps_ingested_path(league_dir: &Path) -> PathBuf {
 /// Path to `trade2_rate_limit.json` inside a resolved per-league directory.
 pub fn trade2_rate_limit_path(league_dir: &Path) -> PathBuf {
     league_dir.join(TRADE2_RATE_LIMIT_FILENAME)
+}
+
+/// Path to `rate_history.json` under an explicit application data root.
+pub fn rate_history_path(root: &Path, league: &str) -> PathBuf {
+    league_dir_under(root, league).join(RATE_HISTORY_FILENAME)
 }
 
 /// Path to `ange_history_rate_limit.json` inside a resolved per-league directory.

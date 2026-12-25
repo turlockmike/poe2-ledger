@@ -25,18 +25,20 @@ pub use queries::{
     prune_obsolete_surface_tags,
 };
 pub use rate_limit::{
-    FETCH_MIN_PACE_MS, INTERACTIVE_RATE_LIMIT_MAX_WAIT_MS, LONG_COOLDOWN_THRESHOLD_SECS,
-    MAX_RETRYABLE_429_SECS, RATE_LIMIT_LOCK_STALE_SECS, RETRY_AFTER_SAFETY_MARGIN_SECS,
+    FETCH_MIN_PACE_MS, GLOBAL_PENALTY_CAP_SECS, GLOBAL_PENALTY_TRIGGER_SECS,
+    INTERACTIVE_RATE_LIMIT_MAX_WAIT_MS, LONG_COOLDOWN_THRESHOLD_SECS, MAX_RETRYABLE_429_SECS,
+    ObservedRateLimitTier, RATE_LIMIT_LOCK_STALE_SECS, RETRY_AFTER_SAFETY_MARGIN_SECS,
     SEARCH_LONG_MAX_HITS, SEARCH_LONG_WINDOW_MS, SEARCH_MID_MAX_HITS, SEARCH_MID_WINDOW_MS,
     SEARCH_MIN_PACE_MS, SEARCH_SHORT_MAX_HITS, SEARCH_SHORT_WINDOW_MS, Trade2RateLimitLock,
     UNAUTH_FETCH_MAX_PER_WINDOW, UNAUTH_FETCH_SOFT_PACE_MS, UNAUTH_FETCH_SOFT_THRESHOLD,
     UNAUTH_FETCH_WINDOW_MS, WARM_FETCH_MIN_PACE_MS, WARM_SEARCH_MIN_PACE_MS,
     WARM_SURFACE_RATE_LIMIT_MAX_WAIT_MS, fetch_budget_wait_ms, format_cooldown_duration,
-    parse_rate_limit_header_pairs, parse_rate_limit_headers, plan_search_slot_at,
-    preflight_fetch_budget_with_max, rate_limit_lock_path, record_fetch_pace,
-    record_fetch_response_headers, record_pace, record_response_headers, record_search_pace,
-    record_search_response_headers, remaining_cooldown_secs, wait_for_fetch_rate_limit_with_max,
-    wait_for_rate_limit, wait_for_rate_limit_with_max, wait_for_search_rate_limit_with_max,
+    global_penalty_path, parse_observed_rate_limit_tiers, parse_rate_limit_header_pairs,
+    parse_rate_limit_headers, plan_search_slot_at, preflight_fetch_budget_with_max,
+    rate_limit_lock_path, record_fetch_pace, record_fetch_response_headers, record_pace,
+    record_response_headers, record_search_pace, record_search_response_headers,
+    remaining_cooldown_secs, wait_for_fetch_rate_limit_with_max, wait_for_rate_limit,
+    wait_for_rate_limit_with_max, wait_for_search_rate_limit_with_max,
 };
 pub use slot_eval::LiveSurfaceValuator;
 pub use types::{

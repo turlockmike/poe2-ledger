@@ -18,9 +18,9 @@ use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use poe2_craft_solver::{CraftSolverEngine, ModPools, SolveReport};
 use poe2_merchant::{
-    CraftStashConfig, DEFAULT_GRID_DIM, DoneState, QUAD_GRID_DIM, RepriceAction,
-    SUPPORTED_SHEET_SCHEMA_VERSION, craft_stash_config_path, normalize_grid_dim, reprice_done_path,
-    tile_rect_in_grid,
+    CraftStashConfig, DEFAULT_GRID_DIM, DoneState, INFLATION_BLEED_ALERT_PCT, QUAD_GRID_DIM,
+    RateHistory, RepriceAction, SUPPORTED_SHEET_SCHEMA_VERSION, craft_stash_config_path,
+    normalize_grid_dim, rate_history_path, reprice_done_path, tile_rect_in_grid,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -239,6 +239,20 @@ pub fn classify_merchant_item_with_min_net(
     epd: f64,
     min_craft_net_div: f64,
 ) -> RepriceItem {
+    classify_merchant_item_with_rates(entry, report, now, cpd, epd, min_craft_net_div, None)
+}
+
+/// Classify a merchant listing with optional per-league [`RateHistory`] to compute Divine value
+/// erosion (`inflation_bleed_pct`) on Chaos/Exalt listings and attach `INFLATION -X%` hints.
+pub fn classify_merchant_item_with_rates(
+    entry: &TradeMerchantEntry,
+    report: Option<&SolveReport>,
+    now: DateTime<Utc>,
+    cpd: f64,
+    epd: f64,
+    min_craft_net_div: f64,
+    rate_history: Option<&RateHistory>,
+) -> RepriceItem {
     let eff_cpd = if cpd.is_finite() && cpd > 0.0 {
         cpd
     } else {
@@ -421,6 +435,21 @@ pub fn classify_merchant_item_with_min_net(
         String::new()
     };
 
+    let inflation_bleed_pct = rate_history.and_then(|hist| {
+        hist.compute_inflation_bleed_pct(&entry.indexed_utc, &entry.price_currency, eff_cpd, epd)
+    });
+    let reason = if let Some(bleed) = inflation_bleed_pct
+        && bleed >= INFLATION_BLEED_ALERT_PCT
+    {
+        if reason.is_empty() {
+            format!("INFLATION -{:.0}% Divine value since listing", bleed.round())
+        } else {
+            format!("{reason} · INFLATION -{:.0}%", bleed.round())
+        }
+    } else {
+        reason
+    };
+
     RepriceItem {
         id: entry.id.clone(),
         name: display_name,
@@ -435,6 +464,7 @@ pub fn classify_merchant_item_with_min_net(
         action: action.as_str().to_string(),
         reason,
         age_hours,
+        inflation_bleed_pct,
     }
 }
 
@@ -456,6 +486,17 @@ pub fn evaluate_merchant_entries_with_min_net(
     engine: &CraftSolverEngine,
     now: DateTime<Utc>,
     min_craft_net_div: f64,
+) -> RepriceSheet {
+    evaluate_merchant_entries_with_rates(entries, grid_override, engine, now, min_craft_net_div, None)
+}
+
+pub fn evaluate_merchant_entries_with_rates(
+    entries: Vec<TradeMerchantEntry>,
+    grid_override: &HashMap<String, u32>,
+    engine: &CraftSolverEngine,
+    now: DateTime<Utc>,
+    min_craft_net_div: f64,
+    rate_history: Option<&RateHistory>,
 ) -> RepriceSheet {
     let prices = engine.prices();
     let cpd = prices.cpd;
@@ -579,13 +620,14 @@ pub fn evaluate_merchant_entries_with_min_net(
         .iter()
         .enumerate()
         .map(|(idx, entry)| {
-            classify_merchant_item_with_min_net(
+            classify_merchant_item_with_rates(
                 entry,
                 solved_by_idx[idx].as_ref(),
                 now,
                 cpd,
                 epd,
                 min_craft_net_div,
+                rate_history,
             )
         })
         .collect();
@@ -776,14 +818,26 @@ pub fn run_merchant_reprice_scan(
 
     let ninja = NinjaClient::new(opts.state_dir.join("ninja"));
     let book = ninja.load_cached_book(&opts.league);
-    engine.set_prices(solver_prices_from_book(&book));
+    let solver_prices = solver_prices_from_book(&book);
+    engine.set_prices(solver_prices.clone());
 
-    let mut sheet = evaluate_merchant_entries_with_min_net(
+    let now = Utc::now();
+    let rh_path = rate_history_path(&opts.state_dir, &opts.league);
+    let rate_history = RateHistory::record_hourly_on_disk(
+        &rh_path,
+        now,
+        solver_prices.cpd,
+        solver_prices.ex_per_div,
+    )
+    .unwrap_or_else(|_| RateHistory::load(&rh_path));
+
+    let mut sheet = evaluate_merchant_entries_with_rates(
         entries,
         &cfg.grid_override,
         &engine,
-        Utc::now(),
+        now,
         opts.min_craft_net_div,
+        Some(&rate_history),
     );
     sheet.account = Some(cfg.account.clone());
 
@@ -1024,6 +1078,7 @@ mod tests {
                     action: "CUT".into(),
                     reason: "Slow 10h".into(),
                     age_hours: 10.0,
+                    inflation_bleed_pct: None,
                 },
                 RepriceItem {
                     id: "b".into(),
@@ -1039,6 +1094,7 @@ mod tests {
                     action: "HOLD".into(),
                     reason: "Fresh".into(),
                     age_hours: 1.0,
+                    inflation_bleed_pct: None,
                 },
                 RepriceItem {
                     id: "c".into(),
@@ -1054,6 +1110,7 @@ mod tests {
                     action: "CUT".into(),
                     reason: "Slow".into(),
                     age_hours: 10.0,
+                    inflation_bleed_pct: None,
                 },
                 RepriceItem {
                     id: "d".into(),
@@ -1069,6 +1126,7 @@ mod tests {
                     action: "CUT".into(),
                     reason: "Trim".into(),
                     age_hours: 5.0,
+                    inflation_bleed_pct: None,
                 },
             ],
             done_ids: Vec::new(),
@@ -1100,6 +1158,7 @@ mod tests {
             action: "RAISE".into(),
             reason: "Underpriced".into(),
             age_hours: 2.0,
+            inflation_bleed_pct: None,
         });
         sheet.tabs.insert(
             "HoldOnly".into(),
@@ -1127,6 +1186,7 @@ mod tests {
             action: "HOLD".into(),
             reason: "Fresh".into(),
             age_hours: 1.0,
+            inflation_bleed_pct: None,
         });
 
         // actionable_tab_names excludes HoldOnly while preserving exact ordered_tabs priority order
@@ -1509,5 +1569,63 @@ mod tests {
             "force_rescan=true must bypass merchant_item_cache.json"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inflation_bleed_alerts_detect_chaos_and_exalt_erosion_above_8pct_and_exempt_divines() {
+        let t0 = DateTime::parse_from_rfc3339("2026-12-20T10:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let t1 = DateTime::parse_from_rfc3339("2026-12-20T18:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        let mut hist = RateHistory::default();
+        // At t0: 1d = 20c, 1d = 200ex
+        assert!(hist.record_hourly(t0, 20.0, 200.0));
+        // Duplicate same-hour tiny jitter is ignored
+        assert!(!hist.record_hourly(t0 + chrono::Duration::minutes(15), 20.0, 200.0));
+        // At t1: Chaos inflated to 25c/d (20% bleed), Exalt inflated to 250ex/d (20% bleed)
+        assert!(hist.record_hourly(t1, 25.0, 250.0));
+        assert_eq!(hist.snapshots.len(), 2);
+
+        let chaos_entry =
+            make_merchant_entry("c1", "Rings", 0, 0, 100.0, "chaos", "2026-12-20T10:30:00Z");
+        let chaos_item =
+            classify_merchant_item_with_rates(&chaos_entry, None, t1, 25.0, 250.0, 0.0, Some(&hist));
+        assert_eq!(chaos_item.inflation_bleed_pct, Some(20.0));
+        assert!(chaos_item.has_inflation_alert());
+        assert_eq!(
+            chaos_item.inflation_badge_label().as_deref(),
+            Some("INFLATION -20%")
+        );
+        assert!(
+            chaos_item.reason.contains("INFLATION -20%"),
+            "reason must carry inflation hint: {}",
+            chaos_item.reason
+        );
+
+        let exalt_entry =
+            make_merchant_entry("e1", "Rings", 1, 0, 200.0, "exalted", "2026-12-20T10:30:00Z");
+        let exalt_item =
+            classify_merchant_item_with_rates(&exalt_entry, None, t1, 25.0, 250.0, 0.0, Some(&hist));
+        assert_eq!(exalt_item.inflation_bleed_pct, Some(20.0));
+        assert!(exalt_item.has_inflation_alert());
+
+        // Divine listings never suffer Chaos/Exalt inflation bleed
+        let div_entry =
+            make_merchant_entry("d1", "Boots", 0, 0, 5.0, "divine", "2026-12-20T10:30:00Z");
+        let div_item =
+            classify_merchant_item_with_rates(&div_entry, None, t1, 25.0, 250.0, 0.0, Some(&hist));
+        assert_eq!(div_item.inflation_bleed_pct, None);
+        assert!(!div_item.has_inflation_alert());
+
+        // Mild 5% inflation (20 -> 21.05c/d) must NOT trigger the >= 8% alert badge
+        let mild_item =
+            classify_merchant_item_with_rates(&chaos_entry, None, t1, 21.05, 210.0, 0.0, Some(&hist));
+        assert!(mild_item.inflation_bleed_pct.unwrap_or(0.0) < 8.0);
+        assert!(!mild_item.has_inflation_alert());
+        assert_eq!(mild_item.inflation_badge_label(), None);
+        assert!(!mild_item.reason.contains("INFLATION"));
     }
 }

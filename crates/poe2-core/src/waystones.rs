@@ -745,6 +745,52 @@ impl WaystoneCatalog {
         Ok(Self { lines })
     }
 
+    /// Return all English mod line templates in catalog order.
+    pub fn mod_texts(&self) -> Vec<String> {
+        self.lines.iter().map(|l| l.spec.text.clone()).collect()
+    }
+
+    /// Return all `(stat, text)` pairs in catalog order.
+    pub fn mod_entries(&self) -> Vec<(&str, &str)> {
+        self.lines
+            .iter()
+            .map(|l| (l.spec.stat.as_str(), l.spec.text.as_str()))
+            .collect()
+    }
+
+    /// Match a user query (exact `stat` id or case-insensitive substring of English/German text)
+    /// to catalog line indices.
+    pub fn find_mod_indices(&self, query: &str) -> Vec<usize> {
+        let q = query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return Vec::new();
+        }
+        // Prefer exact stat match if present
+        let exact: Vec<usize> = self
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.spec.stat.eq_ignore_ascii_case(&q))
+            .map(|(i, _)| i)
+            .collect();
+        if !exact.is_empty() {
+            return exact;
+        }
+        self.lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| {
+                l.spec.text.to_ascii_lowercase().contains(&q)
+                    || l.spec.stat.to_ascii_lowercase().contains(&q)
+                    || l.spec
+                        .de
+                        .as_deref()
+                        .is_some_and(|d| d.to_ascii_lowercase().contains(&q))
+            })
+            .map(|(i, _)| i)
+            .collect()
+    }
+
     pub fn match_line(&self, ocr_line: &str) -> Option<ParsedMod> {
         let cleaned = strip_affix_prefix(ocr_line);
         let key = mod_key(cleaned);
@@ -946,6 +992,50 @@ impl TabletCatalog {
             kinds: file.kinds,
             lines,
         })
+    }
+
+    /// Return all English mod line templates in catalog order.
+    pub fn mod_texts(&self) -> Vec<String> {
+        self.lines.iter().map(|l| l.spec.text.clone()).collect()
+    }
+
+    /// Return all `(stat, text)` pairs in catalog order.
+    pub fn mod_entries(&self) -> Vec<(&str, &str)> {
+        self.lines
+            .iter()
+            .map(|l| (l.spec.stat.as_str(), l.spec.text.as_str()))
+            .collect()
+    }
+
+    /// Match a user query (exact `stat` id or case-insensitive substring of text) to catalog indices.
+    pub fn find_mod_indices(&self, query: &str) -> Vec<usize> {
+        let q = query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return Vec::new();
+        }
+        let exact: Vec<usize> = self
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| l.spec.stat.eq_ignore_ascii_case(&q))
+            .map(|(i, _)| i)
+            .collect();
+        if !exact.is_empty() {
+            return exact;
+        }
+        self.lines
+            .iter()
+            .enumerate()
+            .filter(|(_, l)| {
+                l.spec.text.to_ascii_lowercase().contains(&q)
+                    || l.spec.stat.to_ascii_lowercase().contains(&q)
+                    || l.spec
+                        .de
+                        .as_deref()
+                        .is_some_and(|d| d.to_ascii_lowercase().contains(&q))
+            })
+            .map(|(i, _)| i)
+            .collect()
     }
 
     pub fn parse_tooltip(&self, ocr_lines: &[String]) -> TabletReading {
@@ -1155,5 +1245,1005 @@ fn nearest_mod(key: &str, lines: &[IndexedLine], tablet_filter: Option<&str>) ->
         Some(i)
     } else {
         None
+    }
+}
+
+// ----------------------------------------------------------------------------- Stash Search Regex Compiler
+
+/// Canonical PoE2 Waystone tooltip header/footer lines that exclusion tokens MUST NEVER match.
+pub const WAYSTONE_TOOLTIP_SAFE_LINES: &[&str] = &[
+    "Item Class: Waystones",
+    "Rarity: Normal",
+    "Rarity: Magic",
+    "Rarity: Rare",
+    "Waystone (Tier 15)",
+    "Waystone Tier: 15",
+    "Revives Available: 2",
+    "Item Rarity: +85%",
+    "Monster Pack Size: +35%",
+    "Rare Monsters: +40%",
+    "Magic Monsters: +30%",
+    "Waystone Drop Chance: +120%",
+    "Item Level: 82",
+    "Corrupted",
+    "Unidentified",
+    "Can be used in a Map Device, allowing you to enter a Map. Waystones can only be used once.",
+];
+
+/// Canonical PoE2 Precursor Tablet tooltip header/footer lines that exclusion tokens MUST NEVER match.
+pub const TABLET_TOOLTIP_SAFE_LINES: &[&str] = &[
+    "Item Class: Tablet",
+    "Rarity: Magic",
+    "Rarity: Normal",
+    "Breach Precursor Tablet",
+    "Delirium Precursor Tablet",
+    "Expedition Precursor Tablet",
+    "Irradiated Precursor Tablet",
+    "Overseer Precursor Tablet",
+    "Ritual Precursor Tablet",
+    "Uses Remaining: 10",
+    "Item Level: 82",
+    "Can be used in a personal Map Device to add modifiers to a Map.",
+];
+
+/// Request parameters for compiling a PoE2 stash-search Waystone/Tablet regex.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WaystoneRegexRequest {
+    #[serde(default)]
+    pub avoid: Vec<String>,
+    #[serde(default)]
+    pub want: Vec<String>,
+    #[serde(default)]
+    pub min_tier: Option<u32>,
+    #[serde(default)]
+    pub min_rarity: Option<u32>,
+    #[serde(default)]
+    pub min_pack_size: Option<u32>,
+    #[serde(default)]
+    pub min_revives: Option<u32>,
+    #[serde(default)]
+    pub round10: bool,
+    /// Character budget (`50` for PoE2's standard stash box, `250` for extended search).
+    pub max_len: usize,
+}
+
+/// Result of compiling a 0-false-positive PoE2 stash-search regex.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CompiledRegex {
+    /// Budget-fitted PoE2 stash search string (`regex.len() <= max_len` when non-empty).
+    pub regex: String,
+    /// Complete compiled search string before any budget truncation.
+    pub full_regex: String,
+    pub length: usize,
+    pub full_length: usize,
+    pub max_len: usize,
+    pub within_budget: bool,
+    pub avoid_tokens: Vec<String>,
+    pub want_tokens: Vec<String>,
+    pub matched_avoid: Vec<String>,
+    pub matched_want: Vec<String>,
+    pub dropped_avoid: Vec<String>,
+    pub false_positives: Vec<String>,
+    pub unmatched_queries: Vec<String>,
+}
+
+/// Generate a compact PoE2 stash-search regex matching decimal integers `>= min_val`.
+///
+/// When `round10` is `true` and `min_val >= 10`, rounds down to the nearest multiple of 10
+/// (e.g. `85 -> 80`) to save characters without ever missing an item meeting `min_val`.
+pub fn generate_poe2_number_regex(min_val: u32, round10: bool) -> String {
+    let eff = if round10 && min_val >= 10 {
+        (min_val / 10) * 10
+    } else {
+        min_val
+    };
+    if eff == 0 {
+        return r"\d+".to_string();
+    }
+    if eff < 10 {
+        return match eff {
+            1 => r"[1-9]\d*".to_string(),
+            9 => r"9|[1-9]\d+".to_string(),
+            d => format!("[{d}-9]|[1-9]\\d+"),
+        };
+    }
+    if eff < 100 {
+        let t = eff / 10;
+        let u = eff % 10;
+        let mut parts: Vec<String> = Vec::new();
+        if u == 0 {
+            if t == 1 {
+                return r"[1-9]\d+".to_string();
+            } else if t == 9 {
+                parts.push(r"9\d".to_string());
+            } else {
+                parts.push(format!("[{t}-9]\\d"));
+            }
+        } else {
+            if u == 9 {
+                parts.push(format!("{t}9"));
+            } else {
+                parts.push(format!("{t}[{u}-9]"));
+            }
+            if t == 8 {
+                parts.push(r"9\d".to_string());
+            } else if t < 8 {
+                parts.push(format!("[{}-9]\\d", t + 1));
+            }
+        }
+        parts.push(r"[1-9]\d\d+".to_string());
+        return parts.join("|");
+    }
+    if eff < 1000 {
+        let h = eff / 100;
+        let rem = eff % 100;
+        let t = rem / 10;
+        let u = rem % 10;
+        let mut parts: Vec<String> = Vec::new();
+        if rem == 0 {
+            if h == 1 {
+                return r"[1-9]\d\d+".to_string();
+            } else if h == 9 {
+                parts.push(r"9\d\d".to_string());
+            } else {
+                parts.push(format!("[{h}-9]\\d\\d"));
+            }
+        } else if u == 0 {
+            if t == 9 {
+                parts.push(format!("{h}9\\d"));
+            } else {
+                parts.push(format!("{h}[{t}-9]\\d"));
+            }
+            if h == 8 {
+                parts.push(r"9\d\d".to_string());
+            } else if h < 8 {
+                parts.push(format!("[{}-9]\\d\\d", h + 1));
+            }
+        } else {
+            if u == 9 {
+                parts.push(format!("{h}{t}9"));
+            } else {
+                parts.push(format!("{h}{t}[{u}-9]"));
+            }
+            if t == 8 {
+                parts.push(format!("{h}9\\d"));
+            } else if t < 8 {
+                parts.push(format!("{h}[{}-9]\\d", t + 1));
+            }
+            if h == 8 {
+                parts.push(r"9\d\d".to_string());
+            } else if h < 8 {
+                parts.push(format!("[{}-9]\\d\\d", h + 1));
+            }
+        }
+        parts.push(r"[1-9]\d\d\d+".to_string());
+        return parts.join("|");
+    }
+    format!("{eff}")
+}
+
+// --- Pure-Rust Thompson NFA matcher for PoE2 stash regex verification (zero external deps) ---
+
+#[derive(Debug, Clone)]
+enum CharMatcher {
+    Any,
+    Literal(u8),
+    Digit,
+    Space,
+    Word,
+    Class { negated: bool, ranges: Vec<(u8, u8)> },
+}
+
+impl CharMatcher {
+    fn matches(&self, b: u8) -> bool {
+        let lc = b.to_ascii_lowercase();
+        match self {
+            Self::Any => true,
+            Self::Literal(lit) => lc == lit.to_ascii_lowercase(),
+            Self::Digit => b.is_ascii_digit(),
+            Self::Space => b.is_ascii_whitespace(),
+            Self::Word => b.is_ascii_alphanumeric() || b == b'_',
+            Self::Class { negated, ranges } => {
+                let hit = ranges
+                    .iter()
+                    .any(|&(lo, hi)| lc >= lo.to_ascii_lowercase() && lc <= hi.to_ascii_lowercase());
+                if *negated { !hit } else { hit }
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum NfaState {
+    Match,
+    Split(usize, usize),
+    Step(CharMatcher, usize),
+    AnchorStart(usize),
+    AnchorEnd(usize),
+}
+
+struct NfaBuilder {
+    states: Vec<NfaState>,
+}
+
+impl NfaBuilder {
+    fn new() -> Self {
+        Self { states: Vec::new() }
+    }
+
+    fn push(&mut self, st: NfaState) -> usize {
+        let id = self.states.len();
+        self.states.push(st);
+        id
+    }
+
+    fn parse_pattern(pattern: &str) -> Option<(Vec<NfaState>, usize)> {
+        let mut b = Self::new();
+        let bytes = pattern.as_bytes();
+        let mut pos = 0usize;
+        let (start, end) = b.parse_alt(bytes, &mut pos)?;
+        if pos != bytes.len() {
+            return None;
+        }
+        let m = b.push(NfaState::Match);
+        b.patch(end, m);
+        Some((b.states, start))
+    }
+
+    fn patch(&mut self, idx: usize, target: usize) {
+        match &mut self.states[idx] {
+            NfaState::Step(_, next)
+            | NfaState::AnchorStart(next)
+            | NfaState::AnchorEnd(next) => *next = target,
+            NfaState::Split(a, b) => {
+                if *a == usize::MAX {
+                    *a = target;
+                }
+                if *b == usize::MAX {
+                    *b = target;
+                }
+            }
+            NfaState::Match => {}
+        }
+    }
+
+    fn parse_alt(&mut self, bytes: &[u8], pos: &mut usize) -> Option<(usize, usize)> {
+        let mut branches = Vec::new();
+        branches.push(self.parse_concat(bytes, pos)?);
+        while *pos < bytes.len() && bytes[*pos] == b'|' {
+            *pos += 1;
+            branches.push(self.parse_concat(bytes, pos)?);
+        }
+        if branches.len() == 1 {
+            return Some(branches[0]);
+        }
+        let join = self.push(NfaState::Split(usize::MAX, usize::MAX));
+        let mut cur_start = branches.last().unwrap().0;
+        self.patch(branches.last().unwrap().1, join);
+        for &(s, e) in branches[..branches.len() - 1].iter().rev() {
+            self.patch(e, join);
+            cur_start = self.push(NfaState::Split(s, cur_start));
+        }
+        Some((cur_start, join))
+    }
+
+    fn parse_concat(&mut self, bytes: &[u8], pos: &mut usize) -> Option<(usize, usize)> {
+        let mut items: Vec<(usize, usize)> = Vec::new();
+        while *pos < bytes.len() && bytes[*pos] != b'|' && bytes[*pos] != b')' {
+            items.push(self.parse_quantified(bytes, pos)?);
+        }
+        if items.is_empty() {
+            let eps = self.push(NfaState::Split(usize::MAX, usize::MAX));
+            return Some((eps, eps));
+        }
+        for i in 0..items.len() - 1 {
+            self.patch(items[i].1, items[i + 1].0);
+        }
+        Some((items[0].0, items.last().unwrap().1))
+    }
+
+    fn parse_quantified(&mut self, bytes: &[u8], pos: &mut usize) -> Option<(usize, usize)> {
+        let (s, e) = self.parse_atom(bytes, pos)?;
+        if *pos < bytes.len() {
+            match bytes[*pos] {
+                b'*' => {
+                    *pos += 1;
+                    let out = self.push(NfaState::Split(usize::MAX, usize::MAX));
+                    let loop_split = self.push(NfaState::Split(s, out));
+                    self.patch(e, loop_split);
+                    return Some((loop_split, out));
+                }
+                b'+' => {
+                    *pos += 1;
+                    let out = self.push(NfaState::Split(usize::MAX, usize::MAX));
+                    let loop_split = self.push(NfaState::Split(s, out));
+                    self.patch(e, loop_split);
+                    return Some((s, out));
+                }
+                b'?' => {
+                    *pos += 1;
+                    let out = self.push(NfaState::Split(usize::MAX, usize::MAX));
+                    let opt = self.push(NfaState::Split(s, out));
+                    self.patch(e, out);
+                    return Some((opt, out));
+                }
+                _ => {}
+            }
+        }
+        Some((s, e))
+    }
+
+    fn parse_atom(&mut self, bytes: &[u8], pos: &mut usize) -> Option<(usize, usize)> {
+        let b = *bytes.get(*pos)?;
+        match b {
+            b'^' => {
+                *pos += 1;
+                let id = self.push(NfaState::AnchorStart(usize::MAX));
+                Some((id, id))
+            }
+            b'$' => {
+                *pos += 1;
+                let id = self.push(NfaState::AnchorEnd(usize::MAX));
+                Some((id, id))
+            }
+            b'.' => {
+                *pos += 1;
+                let id = self.push(NfaState::Step(CharMatcher::Any, usize::MAX));
+                Some((id, id))
+            }
+            b'(' => {
+                *pos += 1;
+                if *pos + 1 < bytes.len() && bytes[*pos] == b'?' && bytes[*pos + 1] == b':' {
+                    *pos += 2;
+                }
+                let inner = self.parse_alt(bytes, pos)?;
+                if bytes.get(*pos) != Some(&b')') {
+                    return None;
+                }
+                *pos += 1;
+                Some(inner)
+            }
+            b'[' => {
+                *pos += 1;
+                let negated = if bytes.get(*pos) == Some(&b'^') {
+                    *pos += 1;
+                    true
+                } else {
+                    false
+                };
+                let mut ranges = Vec::new();
+                while *pos < bytes.len() && bytes[*pos] != b']' {
+                    let ch = if bytes[*pos] == b'\\' && *pos + 1 < bytes.len() {
+                        *pos += 1;
+                        let esc = bytes[*pos];
+                        *pos += 1;
+                        esc
+                    } else {
+                        let c = bytes[*pos];
+                        *pos += 1;
+                        c
+                    };
+                    if *pos + 1 < bytes.len() && bytes[*pos] == b'-' && bytes[*pos + 1] != b']' {
+                        *pos += 1;
+                        let hi = bytes[*pos];
+                        *pos += 1;
+                        ranges.push((ch, hi));
+                    } else {
+                        ranges.push((ch, ch));
+                    }
+                }
+                if bytes.get(*pos) != Some(&b']') {
+                    return None;
+                }
+                *pos += 1;
+                let id = self.push(NfaState::Step(
+                    CharMatcher::Class { negated, ranges },
+                    usize::MAX,
+                ));
+                Some((id, id))
+            }
+            b'\\' => {
+                *pos += 1;
+                let esc = *bytes.get(*pos)?;
+                *pos += 1;
+                let m = match esc {
+                    b'd' => CharMatcher::Digit,
+                    b's' => CharMatcher::Space,
+                    b'w' => CharMatcher::Word,
+                    other => CharMatcher::Literal(other),
+                };
+                let id = self.push(NfaState::Step(m, usize::MAX));
+                Some((id, id))
+            }
+            other => {
+                *pos += 1;
+                let id = self.push(NfaState::Step(CharMatcher::Literal(other), usize::MAX));
+                Some((id, id))
+            }
+        }
+    }
+}
+
+/// Evaluate a PoE2 stash-search regex pattern (case-insensitive substring match) against `text`
+/// using a linear-time Thompson NFA (zero catastrophic backtracking, zero external deps).
+pub fn poe2_regex_matches_ascii(pattern: &str, text: &str) -> bool {
+    let Some((states, start)) = NfaBuilder::parse_pattern(pattern) else {
+        return text
+            .to_ascii_lowercase()
+            .contains(&pattern.to_ascii_lowercase());
+    };
+    let hay = text.as_bytes();
+    let n = states.len();
+
+    let add_eps = |init: usize, pos: usize, dst: &mut Vec<usize>, seen: &mut [bool]| {
+        let mut stack = vec![init];
+        while let Some(s) = stack.pop() {
+            if s >= n || seen[s] {
+                continue;
+            }
+            seen[s] = true;
+            match &states[s] {
+                NfaState::Split(a, b) => {
+                    if *b != usize::MAX {
+                        stack.push(*b);
+                    }
+                    if *a != usize::MAX {
+                        stack.push(*a);
+                    }
+                }
+                NfaState::AnchorStart(next) => {
+                    if pos == 0 && *next != usize::MAX {
+                        stack.push(*next);
+                    }
+                }
+                NfaState::AnchorEnd(next) => {
+                    if pos == hay.len() && *next != usize::MAX {
+                        stack.push(*next);
+                    }
+                }
+                _ => dst.push(s),
+            }
+        }
+    };
+
+    for start_pos in 0..=hay.len() {
+        let mut cur = Vec::new();
+        let mut seen = vec![false; n];
+        add_eps(start, start_pos, &mut cur, &mut seen);
+        if cur.iter().any(|&s| matches!(states[s], NfaState::Match)) {
+            return true;
+        }
+        for (offset, &byte) in hay[start_pos..].iter().enumerate() {
+            let mut next = Vec::new();
+            let mut next_seen = vec![false; n];
+            let next_pos = start_pos + offset + 1;
+            for &s in &cur {
+                if let NfaState::Step(ref cm, target) = states[s]
+                    && cm.matches(byte)
+                    && target != usize::MAX
+                {
+                    add_eps(target, next_pos, &mut next, &mut next_seen);
+                }
+            }
+            if next.iter().any(|&s| matches!(states[s], NfaState::Match)) {
+                return true;
+            }
+            if next.is_empty() {
+                break;
+            }
+            cur = next;
+        }
+    }
+    false
+}
+
+fn escape_poe2_regex_literal(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 4);
+    for ch in s.chars() {
+        if matches!(
+            ch,
+            '\\' | '.' | '+' | '*' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '^' | '$' | '|' | '"'
+        ) {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+fn expand_mod_samples(mod_text: &str) -> Vec<String> {
+    if !mod_text.contains('#') {
+        return vec![mod_text.to_string()];
+    }
+    ["1", "15", "85", "150"]
+        .iter()
+        .map(|num| mod_text.replace('#', num))
+        .collect()
+}
+
+fn extract_candidate_tokens(mod_text: &str) -> Vec<String> {
+    let low = mod_text.to_ascii_lowercase();
+    let mut cands: Vec<String> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    for segment in low.split('#') {
+        let seg = segment.trim();
+        let chars: Vec<char> = seg.chars().collect();
+        if chars.len() < 3 {
+            continue;
+        }
+        let max_w = chars.len().min(20);
+        for len in 3..=max_w {
+            for start in 0..=chars.len() - len {
+                let slice: String = chars[start..start + len].iter().collect();
+                let trimmed = slice.trim();
+                if trimmed.len() < 3 {
+                    continue;
+                }
+                // Keep tokens clean (alphanumeric / spaces / apostrophe / hyphen) so they need zero escapes
+                if !trimmed
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '\'' | '-'))
+                {
+                    continue;
+                }
+                if !trimmed.chars().any(|c| c.is_ascii_alphabetic()) {
+                    continue;
+                }
+                if seen.insert(trimmed.to_string()) {
+                    cands.push(trimmed.to_string());
+                }
+            }
+        }
+    }
+    cands
+}
+
+fn anchored_mod_fallback(mod_text: &str) -> String {
+    let low = mod_text.trim().to_ascii_lowercase();
+    let mut out = String::from("^");
+    for part in low.split('#') {
+        if out.len() > 1 {
+            out.push_str(r"\d+");
+        }
+        out.push_str(&escape_poe2_regex_literal(part));
+    }
+    out.push('$');
+    out
+}
+
+/// Pure-Rust minimal-unique-token greedy set-cover exclusion compiler.
+///
+/// Selects the shortest set of PoE2 stash-search tokens covering every mod in `avoid_indices`
+/// with **0 false positives** against all other entries in `catalog_texts` AND `extra_safe_lines`.
+pub fn compile_mod_regex(
+    catalog_texts: &[String],
+    avoid_indices: &[usize],
+    extra_safe_lines: &[String],
+    max_len: usize,
+) -> CompiledRegex {
+    let mut unique_avoid: Vec<usize> = avoid_indices
+        .iter()
+        .copied()
+        .filter(|&i| i < catalog_texts.len())
+        .collect();
+    unique_avoid.sort_unstable();
+    unique_avoid.dedup();
+
+    let avoid_set: std::collections::HashSet<usize> = unique_avoid.iter().copied().collect();
+    let mut safe_samples: Vec<String> = Vec::new();
+    for (idx, text) in catalog_texts.iter().enumerate() {
+        if !avoid_set.contains(&idx) {
+            safe_samples.extend(expand_mod_samples(text));
+        }
+    }
+    safe_samples.extend(extra_safe_lines.iter().cloned());
+
+    let avoid_samples: Vec<Vec<String>> = unique_avoid
+        .iter()
+        .map(|&i| expand_mod_samples(&catalog_texts[i]))
+        .collect();
+
+    // Collect deduplicated candidate tokens across all avoided mods
+    let mut cand_set: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut candidates: Vec<String> = Vec::new();
+    for &idx in &unique_avoid {
+        for tok in extract_candidate_tokens(&catalog_texts[idx]) {
+            if cand_set.insert(tok.clone()) {
+                candidates.push(tok);
+            }
+        }
+    }
+
+    // Filter strictly to 0-false-positive tokens and compute their exact avoid coverage bitset
+    let safe_lower: Vec<String> = safe_samples
+        .iter()
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+    let avoid_lower: Vec<Vec<String>> = avoid_samples
+        .iter()
+        .map(|v| v.iter().map(|s| s.to_ascii_lowercase()).collect())
+        .collect();
+
+    let mut valid_cands: Vec<(String, Vec<usize>)> = Vec::new();
+    for tok in candidates {
+        if safe_lower.iter().any(|s| s.contains(&tok)) {
+            continue;
+        }
+        let covered: Vec<usize> = avoid_lower
+            .iter()
+            .enumerate()
+            .filter(|(_, samples)| samples.iter().all(|s| s.contains(&tok)))
+            .map(|(local_idx, _)| local_idx)
+            .collect();
+        if !covered.is_empty() {
+            valid_cands.push((tok, covered));
+        }
+    }
+
+    // Greedy set-cover: pick token maximizing newly_covered / (len + 1)
+    let mut uncovered: std::collections::HashSet<usize> = (0..unique_avoid.len()).collect();
+    let mut chosen_tokens: Vec<(String, Vec<usize>)> = Vec::new();
+
+    while !uncovered.is_empty() {
+        let mut best: Option<(usize, f64, usize)> = None;
+        for (ci, (tok, cov)) in valid_cands.iter().enumerate() {
+            let newly = cov.iter().filter(|id| uncovered.contains(id)).count();
+            if newly == 0 {
+                continue;
+            }
+            let score = (newly as f64) / ((tok.len() + 1) as f64);
+            let better = match best {
+                None => true,
+                Some((best_ci, best_score, best_newly)) => {
+                    score > best_score + 1e-9
+                        || ((score - best_score).abs() <= 1e-9
+                            && (newly > best_newly
+                                || (newly == best_newly && tok < &valid_cands[best_ci].0)))
+                }
+            };
+            if better {
+                best = Some((ci, score, newly));
+            }
+        }
+
+        if let Some((best_ci, _, _)) = best {
+            let (tok, cov) = valid_cands[best_ci].clone();
+            let newly_cov: Vec<usize> = cov
+                .into_iter()
+                .filter(|id| uncovered.remove(id))
+                .collect();
+            chosen_tokens.push((tok, newly_cov));
+        } else {
+            // Fallback for any mod whose literal text is a strict substring of a safe mod:
+            // synthesize an exact anchored regex `^...$` and verify 0 false positives.
+            let mut rem: Vec<usize> = uncovered.iter().copied().collect();
+            rem.sort_unstable();
+            for local_idx in rem {
+                let fb = anchored_mod_fallback(&catalog_texts[unique_avoid[local_idx]]);
+                uncovered.remove(&local_idx);
+                chosen_tokens.push((fb, vec![local_idx]));
+            }
+        }
+    }
+
+    let format_neg = |toks: &[String]| -> String {
+        if toks.is_empty() {
+            String::new()
+        } else {
+            format!("!\"{}\"", toks.join("|"))
+        }
+    };
+
+    let all_toks: Vec<String> = chosen_tokens.iter().map(|(t, _)| t.clone()).collect();
+    let full_regex = format_neg(&all_toks);
+
+    // Budget packing (preserve greedy priority order, drop overflow tokens cleanly)
+    let mut fitted_toks: Vec<String> = Vec::new();
+    let mut dropped_avoid: Vec<String> = Vec::new();
+    for (tok, cov) in &chosen_tokens {
+        let mut trial = fitted_toks.clone();
+        trial.push(tok.clone());
+        if max_len == 0 || format_neg(&trial).len() <= max_len {
+            fitted_toks.push(tok.clone());
+        } else {
+            for &local_idx in cov {
+                dropped_avoid.push(catalog_texts[unique_avoid[local_idx]].clone());
+            }
+        }
+    }
+
+    let regex = format_neg(&fitted_toks);
+
+    // Verify 0 false positives using the actual Thompson NFA regex engine
+    let mut false_positives = Vec::new();
+    if !fitted_toks.is_empty() {
+        let body = fitted_toks.join("|");
+        for safe in &safe_samples {
+            if poe2_regex_matches_ascii(&body, safe) {
+                false_positives.push(safe.clone());
+            }
+        }
+    }
+
+    let matched_avoid: Vec<String> = unique_avoid
+        .iter()
+        .map(|&i| catalog_texts[i].clone())
+        .collect();
+    let within_budget = max_len == 0 || full_regex.len() <= max_len;
+
+    CompiledRegex {
+        length: regex.len(),
+        full_length: full_regex.len(),
+        regex,
+        full_regex,
+        max_len,
+        within_budget,
+        avoid_tokens: fitted_toks,
+        want_tokens: Vec::new(),
+        matched_avoid,
+        matched_want: Vec::new(),
+        dropped_avoid,
+        false_positives,
+        unmatched_queries: Vec::new(),
+    }
+}
+
+fn compile_catalog_regex_request(
+    catalog_texts: &[String],
+    find_indices: impl Fn(&str) -> Vec<usize>,
+    safe_headers: &[&str],
+    req: &WaystoneRegexRequest,
+) -> CompiledRegex {
+    let extra_safe: Vec<String> = safe_headers.iter().map(|s| (*s).to_string()).collect();
+    let mut unmatched_queries = Vec::new();
+
+    let mut avoid_indices = Vec::new();
+    for q in &req.avoid {
+        let hits = find_indices(q);
+        if hits.is_empty() {
+            unmatched_queries.push(format!("avoid:{q}"));
+        } else {
+            avoid_indices.extend(hits);
+        }
+    }
+
+    let mut want_indices = Vec::new();
+    for q in &req.want {
+        let hits = find_indices(q);
+        if hits.is_empty() {
+            unmatched_queries.push(format!("want:{q}"));
+        } else {
+            want_indices.extend(hits);
+        }
+    }
+    want_indices.sort_unstable();
+    want_indices.dedup();
+
+    // Numeric floor terms (PoE2 Waystone tooltip header formats)
+    let mut prefix_terms: Vec<String> = Vec::new();
+    if let Some(t) = req.min_tier
+        && t > 0
+    {
+        let num = generate_poe2_number_regex(t, false);
+        prefix_terms.push(format!("\"tier: ({num})$\""));
+    }
+    if let Some(r) = req.min_revives
+        && r > 0
+    {
+        let num = generate_poe2_number_regex(r, false);
+        prefix_terms.push(format!("\"available: ({num})$\""));
+    }
+    if let Some(r) = req.min_rarity
+        && r > 0
+    {
+        let num = generate_poe2_number_regex(r, req.round10);
+        prefix_terms.push(format!("\"m rarity: \\+({num})%\""));
+    }
+    if let Some(p) = req.min_pack_size
+        && p > 0
+    {
+        let num = generate_poe2_number_regex(p, req.round10);
+        prefix_terms.push(format!("\"pack size: \\+({num})%\""));
+    }
+
+    // Positive `want` tokens (0 false positives against non-wanted mods)
+    let mut want_tokens = Vec::new();
+    let mut matched_want = Vec::new();
+    if !want_indices.is_empty() {
+        let want_res = compile_mod_regex(catalog_texts, &want_indices, &extra_safe, 0);
+        for tok in want_res.avoid_tokens {
+            prefix_terms.push(format!("\"{tok}\""));
+            want_tokens.push(tok);
+        }
+        matched_want = want_res.matched_avoid;
+    }
+
+    let prefix_str = prefix_terms.join(" ");
+    let prefix_cost = if prefix_str.is_empty() {
+        0
+    } else {
+        prefix_str.len() + 1 // +1 for separating space before !"..."
+    };
+    let avoid_budget = if req.max_len == 0 {
+        0
+    } else {
+        req.max_len.saturating_sub(prefix_cost)
+    };
+
+    let avoid_res = compile_mod_regex(catalog_texts, &avoid_indices, &extra_safe, avoid_budget);
+
+    let join_parts = |a: &str, b: &str| -> String {
+        match (a.is_empty(), b.is_empty()) {
+            (true, true) => String::new(),
+            (false, true) => a.to_string(),
+            (true, false) => b.to_string(),
+            (false, false) => format!("{a} {b}"),
+        }
+    };
+
+    let full_regex = join_parts(&prefix_str, &avoid_res.full_regex);
+    let regex = join_parts(&prefix_str, &avoid_res.regex);
+    let within_budget = req.max_len == 0 || full_regex.len() <= req.max_len;
+
+    CompiledRegex {
+        length: regex.len(),
+        full_length: full_regex.len(),
+        regex,
+        full_regex,
+        max_len: req.max_len,
+        within_budget,
+        avoid_tokens: avoid_res.avoid_tokens,
+        want_tokens,
+        matched_avoid: avoid_res.matched_avoid,
+        matched_want,
+        dropped_avoid: avoid_res.dropped_avoid,
+        false_positives: avoid_res.false_positives,
+        unmatched_queries,
+    }
+}
+
+/// Compile a 0-false-positive PoE2 Waystone stash-search regex verified against the full
+/// [`WaystoneCatalog`] + canonical Waystone tooltip headers.
+pub fn compile_waystone_regex(
+    catalog: &WaystoneCatalog,
+    req: &WaystoneRegexRequest,
+) -> CompiledRegex {
+    let texts = catalog.mod_texts();
+    compile_catalog_regex_request(
+        &texts,
+        |q| catalog.find_mod_indices(q),
+        WAYSTONE_TOOLTIP_SAFE_LINES,
+        req,
+    )
+}
+
+/// Compile a 0-false-positive PoE2 Tablet stash-search regex verified against the full
+/// [`TabletCatalog`] + canonical Tablet tooltip headers.
+pub fn compile_tablet_regex(
+    catalog: &TabletCatalog,
+    req: &WaystoneRegexRequest,
+) -> CompiledRegex {
+    let texts = catalog.mod_texts();
+    compile_catalog_regex_request(
+        &texts,
+        |q| catalog.find_mod_indices(q),
+        TABLET_TOOLTIP_SAFE_LINES,
+        req,
+    )
+}
+
+#[cfg(test)]
+mod regex_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn repo_data_dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("data")
+    }
+
+    #[test]
+    fn generate_poe2_number_regex_exact_and_round10_zero_false_positives() {
+        for min_val in [1u32, 2, 5, 9, 10, 14, 15, 16, 20, 35, 80, 85, 99, 100, 125, 250] {
+            let pat = format!("^({})$", generate_poe2_number_regex(min_val, false));
+            for n in 0..=400u32 {
+                let s = n.to_string();
+                let got = poe2_regex_matches_ascii(&pat, &s);
+                assert_eq!(
+                    got,
+                    n >= min_val,
+                    "exact min_val={min_val} pat={pat} n={n}: expected {}, got {got}",
+                    n >= min_val
+                );
+            }
+        }
+
+        // round10 rounds down to multiple of 10 for >= 10 (e.g. 85 -> 80) and is shorter
+        let exact85 = generate_poe2_number_regex(85, false);
+        let round85 = generate_poe2_number_regex(85, true);
+        assert!(round85.len() < exact85.len(), "round10 should shorten regex: {round85} vs {exact85}");
+        let pat = format!("^({round85})$");
+        assert!(!poe2_regex_matches_ascii(&pat, "79"));
+        assert!(poe2_regex_matches_ascii(&pat, "80"));
+        assert!(poe2_regex_matches_ascii(&pat, "85"));
+        assert!(poe2_regex_matches_ascii(&pat, "120"));
+    }
+
+    #[test]
+    fn compile_waystone_regex_zero_false_positives_on_full_catalog_50_and_250_budgets() {
+        let cat = WaystoneCatalog::load(repo_data_dir().join("waystones").join("mods.json"))
+            .expect("load data/waystones/mods.json");
+        assert!(cat.mod_texts().len() > 20, "real waystone catalog should load");
+
+        let req_50 = WaystoneRegexRequest {
+            avoid: vec!["penetrate".into(), "temporal".into(), "elemental weakness".into()],
+            want: vec![],
+            min_tier: Some(15),
+            min_rarity: None,
+            min_pack_size: None,
+            min_revives: None,
+            round10: false,
+            max_len: 50,
+        };
+        let compiled_50 = compile_waystone_regex(&cat, &req_50);
+        assert!(
+            compiled_50.false_positives.is_empty(),
+            "must have 0 false positives: {:?}",
+            compiled_50.false_positives
+        );
+        assert!(
+            compiled_50.length <= 50,
+            "50-char budget must be enforced: got {} ({})",
+            compiled_50.length,
+            compiled_50.regex
+        );
+        assert!(!compiled_50.matched_avoid.is_empty());
+
+        let req_250 = WaystoneRegexRequest {
+            avoid: vec![
+                "penetrate".into(),
+                "temporal".into(),
+                "elemental weakness".into(),
+                "less recovery".into(),
+                "burning ground".into(),
+                "chilled ground".into(),
+            ],
+            want: vec![],
+            min_tier: Some(15),
+            min_rarity: Some(85),
+            min_pack_size: None,
+            min_revives: Some(2),
+            round10: true,
+            max_len: 250,
+        };
+        let compiled_250 = compile_waystone_regex(&cat, &req_250);
+        assert!(compiled_250.false_positives.is_empty());
+        assert!(compiled_250.within_budget);
+        assert!(compiled_250.length <= 250);
+        assert!(compiled_250.regex.contains("tier:"));
+        assert!(compiled_250.regex.contains("m rarity:"));
+        assert!(compiled_250.regex.contains("available:"));
+        assert!(compiled_250.regex.contains("!\""));
+    }
+
+    #[test]
+    fn compile_tablet_regex_zero_false_positives_on_full_catalog() {
+        let cat = TabletCatalog::load(repo_data_dir().join("tablets").join("mods.json"))
+            .expect("load data/tablets/mods.json");
+        assert!(cat.mod_texts().len() > 20, "real tablet catalog should load");
+
+        let req = WaystoneRegexRequest {
+            avoid: vec!["additional shrine".into()],
+            want: vec!["rarity of items".into()],
+            max_len: 250,
+            ..Default::default()
+        };
+        let compiled = compile_tablet_regex(&cat, &req);
+        assert!(compiled.false_positives.is_empty());
+        assert!(compiled.within_budget);
+        assert!(!compiled.matched_want.is_empty());
     }
 }

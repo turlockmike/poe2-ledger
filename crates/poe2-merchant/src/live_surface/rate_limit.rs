@@ -9,17 +9,32 @@
 
 use crate::live_comps::Trade2RateLimitState;
 use crate::live_surface::types::now_epoch_millis;
+use crate::paths::TRADE2_GLOBAL_PENALTY_FILENAME;
 use crate::sheet::atomic_write_bytes;
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
+static LOCK_NONCE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+/// Observed GGG `X-Rate-Limit-<rule>` tier tuple (`max_hits:window_s:penalty_s`).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ObservedRateLimitTier {
+    pub rule: String,
+    pub max_hits: u64,
+    pub window_s: u64,
+    #[serde(default)]
+    pub penalty_s: u64,
+}
+
 /// Cross-process Trade2 rate-limit state with independent `/search` and `/fetch` pacing windows
-/// (`next_search_allowed_epoch_ms` and `next_fetch_allowed_epoch_ms`) plus backwards-compatible
-/// fallback to legacy `next_allowed_epoch_ms`.
+/// (`next_search_allowed_epoch_ms` and `next_fetch_allowed_epoch_ms`), separate
+/// `tiers_updated_at_ms` vs `hits_updated_at_ms` so unprimed hit callers never overwrite
+/// observed GGG `X-Rate-Limit-*` rules, and `global_penalty_until_ms` cross-policy propagation.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct SplitTrade2RateLimitState {
     #[serde(default)]
@@ -31,10 +46,39 @@ struct SplitTrade2RateLimitState {
     #[serde(default)]
     retry_after_epoch_ms: u64,
     #[serde(default)]
+    global_penalty_until_ms: u64,
+    #[serde(default)]
+    tiers_updated_at_ms: u64,
+    #[serde(default)]
+    hits_updated_at_ms: u64,
+    #[serde(default)]
+    observed_tiers: Vec<ObservedRateLimitTier>,
+    #[serde(default)]
     recent_search_epochs_ms: Vec<u64>,
     #[serde(default)]
     recent_fetch_epochs_ms: Vec<u64>,
 }
+
+/// Shared sibling sidecar (`trade2_global_penalty.json`) propagating severe `Retry-After >= 120s`
+/// IP penalties (capped at 120s) across sibling Trade2 policies (`trade2_rate_limit.json`,
+/// `ange_history_rate_limit.json`, etc.).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+struct SharedGlobalPenaltyState {
+    #[serde(default)]
+    global_penalty_until_ms: u64,
+    #[serde(default)]
+    updated_at_ms: u64,
+    #[serde(default)]
+    source_policy: String,
+}
+
+/// Retry-After threshold (seconds) that triggers cross-policy global IP penalty propagation.
+pub const GLOBAL_PENALTY_TRIGGER_SECS: u64 = 120;
+
+/// Maximum cross-policy global IP penalty duration (seconds) propagated to sibling policies.
+pub const GLOBAL_PENALTY_CAP_SECS: u64 = 120;
+
+const LOAD_RETRY_COUNT: usize = 4;
 
 impl SplitTrade2RateLimitState {
     #[inline]
@@ -58,19 +102,177 @@ impl SplitTrade2RateLimitState {
             0
         }
     }
+
+    #[inline]
+    fn effective_retry_after_ms(&self, shared_global_ms: u64) -> u64 {
+        self.retry_after_epoch_ms
+            .max(self.global_penalty_until_ms)
+            .max(shared_global_ms)
+    }
 }
 
-fn load_split_rate_limit(path: &Path) -> SplitTrade2RateLimitState {
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default()
+/// Derive the shared sibling global IP penalty file (`trade2_global_penalty.json`) in the same
+/// directory as `rl_path`.
+pub fn global_penalty_path(rl_path: &Path) -> PathBuf {
+    rl_path.with_file_name(TRADE2_GLOBAL_PENALTY_FILENAME)
+}
+
+fn is_transient_read_error(err: &std::io::Error) -> bool {
+    if matches!(
+        err.kind(),
+        ErrorKind::PermissionDenied | ErrorKind::WouldBlock | ErrorKind::Interrupted
+    ) {
+        return true;
+    }
+    // Windows ERROR_ACCESS_DENIED (5), ERROR_SHARING_VIOLATION (32), ERROR_LOCK_VIOLATION (33),
+    // and POSIX EBUSY (16) / EAGAIN (11).
+    matches!(err.raw_os_error(), Some(5 | 11 | 16 | 32 | 33))
+}
+
+fn jittered_retry_sleep(attempt: usize) {
+    let pid = std::process::id() as u64;
+    let seq = LOCK_NONCE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let jitter = (pid.wrapping_mul(37) ^ seq.wrapping_mul(13) ^ (attempt as u64)) % 17;
+    let ms = (12u64 << (attempt.min(3))).min(64) + jitter;
+    std::thread::sleep(Duration::from_millis(ms));
+}
+
+/// Strictly load `SplitTrade2RateLimitState` from `path`:
+/// - Returns `Ok(Default::default())` **ONLY** when `ErrorKind::NotFound`.
+/// - Retries up to 4× with small jittered backoff on transient Windows `PermissionDenied` /
+///   `WouldBlock` / `EBUSY` / sharing violations or partial/truncated JSON reads.
+/// - Returns `Err(...)` if an existing file remains unreadable/corrupt after retries so callers
+///   **NEVER** overwrite and wipe active cooldowns (`retry_after_epoch_ms` / `recent_*_epochs_ms`).
+fn load_split_rate_limit(path: &Path) -> Result<SplitTrade2RateLimitState> {
+    let mut last_err = String::new();
+    for attempt in 0..=LOAD_RETRY_COUNT {
+        match fs::read_to_string(path) {
+            Ok(raw) => match serde_json::from_str::<SplitTrade2RateLimitState>(&raw) {
+                Ok(state) => return Ok(state),
+                Err(e) => {
+                    last_err = format!("parse error in {}: {e}", path.display());
+                    if attempt < LOAD_RETRY_COUNT {
+                        jittered_retry_sleep(attempt);
+                        continue;
+                    }
+                    bail!("{last_err}");
+                }
+            },
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                return Ok(SplitTrade2RateLimitState::default());
+            }
+            Err(e) if is_transient_read_error(&e) => {
+                last_err = format!("transient read error on {}: {e}", path.display());
+                if attempt < LOAD_RETRY_COUNT {
+                    jittered_retry_sleep(attempt);
+                    continue;
+                }
+                bail!("{last_err}");
+            }
+            Err(e) => {
+                bail!("failed to read {}: {e}", path.display());
+            }
+        }
+    }
+    bail!("{last_err}")
+}
+
+/// Merge an `incoming` rate-limit state onto an `existing` persisted state without ever dropping
+/// higher cooldowns or overwriting observed GGG `X-Rate-Limit-*` rules from an unprimed caller.
+fn merge_split_rate_limit(
+    existing: &SplitTrade2RateLimitState,
+    incoming: &SplitTrade2RateLimitState,
+) -> SplitTrade2RateLimitState {
+    let mut merged = existing.clone();
+    merged.next_allowed_epoch_ms = existing
+        .next_allowed_epoch_ms
+        .max(incoming.next_allowed_epoch_ms);
+    merged.next_search_allowed_epoch_ms = existing
+        .next_search_allowed_epoch_ms
+        .max(incoming.next_search_allowed_epoch_ms);
+    merged.next_fetch_allowed_epoch_ms = existing
+        .next_fetch_allowed_epoch_ms
+        .max(incoming.next_fetch_allowed_epoch_ms);
+    merged.retry_after_epoch_ms = existing
+        .retry_after_epoch_ms
+        .max(incoming.retry_after_epoch_ms);
+    merged.global_penalty_until_ms = existing
+        .global_penalty_until_ms
+        .max(incoming.global_penalty_until_ms);
+
+    // Only replace observed GGG tier definitions when incoming carries fresher tier metadata;
+    // an unprimed caller (tiers_updated_at_ms == 0 or empty observed_tiers) NEVER clobbers rules.
+    if incoming.tiers_updated_at_ms >= existing.tiers_updated_at_ms
+        && incoming.tiers_updated_at_ms > 0
+        && !incoming.observed_tiers.is_empty()
+    {
+        merged.tiers_updated_at_ms = incoming.tiers_updated_at_ms;
+        merged.observed_tiers = incoming.observed_tiers.clone();
+    }
+
+    if incoming.hits_updated_at_ms >= existing.hits_updated_at_ms {
+        merged.hits_updated_at_ms = incoming.hits_updated_at_ms;
+        if !incoming.recent_search_epochs_ms.is_empty()
+            || incoming.hits_updated_at_ms > existing.hits_updated_at_ms
+        {
+            merged.recent_search_epochs_ms = incoming.recent_search_epochs_ms.clone();
+        }
+        if !incoming.recent_fetch_epochs_ms.is_empty()
+            || incoming.hits_updated_at_ms > existing.hits_updated_at_ms
+        {
+            merged.recent_fetch_epochs_ms = incoming.recent_fetch_epochs_ms.clone();
+        }
+    }
+    merged
 }
 
 fn save_split_rate_limit(path: &Path, state: &SplitTrade2RateLimitState) {
     if let Ok(bytes) = serde_json::to_vec(state) {
         let _ = atomic_write_bytes(path, &bytes);
     }
+}
+
+fn load_shared_global_penalty_ms(rl_path: &Path) -> u64 {
+    let gp_path = global_penalty_path(rl_path);
+    for attempt in 0..=LOAD_RETRY_COUNT {
+        match fs::read_to_string(&gp_path) {
+            Ok(raw) => match serde_json::from_str::<SharedGlobalPenaltyState>(&raw) {
+                Ok(s) => return s.global_penalty_until_ms,
+                Err(_) if attempt < LOAD_RETRY_COUNT => jittered_retry_sleep(attempt),
+                Err(_) => return 0,
+            },
+            Err(e) if e.kind() == ErrorKind::NotFound => return 0,
+            Err(e) if is_transient_read_error(&e) && attempt < LOAD_RETRY_COUNT => {
+                jittered_retry_sleep(attempt);
+            }
+            Err(_) => return 0,
+        }
+    }
+    0
+}
+
+fn record_shared_global_penalty(rl_path: &Path, now_ms: u64, retry_after_secs: u64) -> u64 {
+    if retry_after_secs < GLOBAL_PENALTY_TRIGGER_SECS {
+        return 0;
+    }
+    let capped_secs = retry_after_secs.min(GLOBAL_PENALTY_CAP_SECS);
+    let target_ms = now_ms.saturating_add(capped_secs.saturating_mul(1000));
+    let gp_path = global_penalty_path(rl_path);
+    let _gp_lock = Trade2RateLimitLock::acquire(&gp_path);
+    let existing = load_shared_global_penalty_ms(rl_path);
+    let until_ms = existing.max(target_ms);
+    let payload = SharedGlobalPenaltyState {
+        global_penalty_until_ms: until_ms,
+        updated_at_ms: now_ms,
+        source_policy: rl_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+    };
+    if let Ok(bytes) = serde_json::to_vec(&payload) {
+        let _ = atomic_write_bytes(&gp_path, &bytes);
+    }
+    until_ms
 }
 
 /// Default max wait (30s) for interactive single Trade2 lookups.
@@ -149,16 +351,17 @@ pub fn rate_limit_lock_path(rl_path: &Path) -> PathBuf {
     rl_path.with_extension("lock")
 }
 
-/// Lightweight RAII cross-process lockfile guard (`OpenOptions::create_new`) preventing
-/// concurrent `pcb.exe` and `poe2-crafting-bench.exe` processes from racing on
-/// `trade2_rate_limit.json`.
+/// Lightweight RAII cross-process lockfile guard (`OpenOptions::create_new`) with
+/// nonce-verified ownership and atomic rename stale-lock recovery preventing concurrent
+/// `pcb.exe` and `poe2-crafting-bench.exe` processes from racing on `trade2_rate_limit.json`.
 pub struct Trade2RateLimitLock {
     lock_path: PathBuf,
+    nonce: String,
     acquired: bool,
 }
 
 impl Trade2RateLimitLock {
-    /// Acquire `trade2_rate_limit.lock` with bounded retries and automatic recovery of stale
+    /// Acquire `trade2_rate_limit.lock` with bounded retries and nonce-verified recovery of stale
     /// locks older than `stale_after` (default 15s).
     pub fn acquire_with_stale(rl_path: &Path, stale_after: Duration) -> Self {
         let lock_path = rate_limit_lock_path(rl_path);
@@ -167,6 +370,9 @@ impl Trade2RateLimitLock {
         {
             let _ = fs::create_dir_all(parent);
         }
+        let pid = std::process::id();
+        let seq = LOCK_NONCE_SEQ.fetch_add(1, Ordering::Relaxed);
+        let nonce = format!("n-{pid}-{}-{seq}", now_epoch_millis());
         let deadline = Instant::now() + Duration::from_millis(LOCK_ACQUIRE_TIMEOUT_MS);
         loop {
             match OpenOptions::new()
@@ -177,28 +383,46 @@ impl Trade2RateLimitLock {
                 Ok(mut f) => {
                     let _ = writeln!(
                         f,
-                        "pid={} ts_ms={}",
-                        std::process::id(),
+                        "pid={pid} ts_ms={} nonce={nonce}",
                         now_epoch_millis()
                     );
+                    let _ = f.flush();
                     return Self {
                         lock_path,
+                        nonce,
                         acquired: true,
                     };
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {
                     if let Ok(meta) = fs::metadata(&lock_path)
                         && let Ok(modified) = meta.modified()
                         && let Ok(elapsed) = modified.elapsed()
                         && elapsed >= stale_after
                     {
-                        let _ = fs::remove_file(&lock_path);
-                        continue;
+                        // Nonce-verified stale lock recovery: snapshot the stale content,
+                        // move the lock aside atomically to a unique reap path, verify the
+                        // reaped content still matches what we observed as stale (restoring
+                        // if another process concurrently swapped in a fresh lock), then remove.
+                        let observed = fs::read_to_string(&lock_path).ok();
+                        let reap_seq = LOCK_NONCE_SEQ.fetch_add(1, Ordering::Relaxed);
+                        let reap_path = lock_path.with_extension(format!("reap.{pid}.{reap_seq}"));
+                        if fs::rename(&lock_path, &reap_path).is_ok() {
+                            let reaped = fs::read_to_string(&reap_path).ok();
+                            if observed.is_none() || reaped == observed {
+                                let _ = fs::remove_file(&reap_path);
+                                continue;
+                            } else {
+                                // A fresh lock was created concurrently between read and rename;
+                                // restore it immediately so we never break the new holder's lock.
+                                let _ = fs::rename(&reap_path, &lock_path);
+                            }
+                        }
                     }
                     if Instant::now() >= deadline {
                         // Best-effort fallback: never deadlock the caller forever.
                         return Self {
                             lock_path,
+                            nonce,
                             acquired: false,
                         };
                     }
@@ -207,6 +431,7 @@ impl Trade2RateLimitLock {
                 Err(_) => {
                     return Self {
                         lock_path,
+                        nonce,
                         acquired: false,
                     };
                 }
@@ -228,7 +453,13 @@ impl Trade2RateLimitLock {
 impl Drop for Trade2RateLimitLock {
     fn drop(&mut self) {
         if self.acquired {
-            let _ = fs::remove_file(&self.lock_path);
+            // Only unlink the lockfile if it still belongs to our exact nonce so a stalled
+            // holder whose lock was legitimately reaped never deletes a new holder's lock.
+            if let Ok(content) = fs::read_to_string(&self.lock_path)
+                && content.contains(&self.nonce)
+            {
+                let _ = fs::remove_file(&self.lock_path);
+            }
         }
     }
 }
@@ -311,6 +542,48 @@ pub fn parse_rate_limit_header_pairs<'a>(
         }
     }
     (retry_after, pace_ms)
+}
+
+/// Parse observed GGG `X-Rate-Limit-<rule>` tier rules (`max_hits:window_s:penalty_s`) from
+/// response headers so they can be persisted separately under `tiers_updated_at_ms`.
+pub fn parse_observed_rate_limit_tiers(headers: &ureq::http::HeaderMap) -> Vec<ObservedRateLimitTier> {
+    let rules_hdr = headers
+        .get("x-rate-limit-rules")
+        .and_then(|v| v.to_str().ok());
+    let mut rules: Vec<String> = rules_hdr
+        .map(|r| {
+            r.split(',')
+                .map(|s| s.trim().to_ascii_lowercase())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default();
+    if rules.is_empty() {
+        rules.push("ip".to_string());
+        rules.push("account".to_string());
+    }
+    let mut out = Vec::new();
+    for rule in rules {
+        let limit_key = format!("x-rate-limit-{rule}");
+        let Some(lim) = headers.get(&limit_key).and_then(|v| v.to_str().ok()) else {
+            continue;
+        };
+        for part in lim.split(',') {
+            let nums: Vec<u64> = part
+                .split(':')
+                .filter_map(|x| x.trim().parse().ok())
+                .collect();
+            if nums.len() >= 2 && nums[0] > 0 {
+                out.push(ObservedRateLimitTier {
+                    rule: rule.clone(),
+                    max_hits: nums[0],
+                    window_s: nums[1].max(1),
+                    penalty_s: nums.get(2).copied().unwrap_or(0),
+                });
+            }
+        }
+    }
+    out
 }
 
 /// Parse GGG `x-rate-limit-*` and `retry-after` headers from a `ureq` response `HeaderMap`.
@@ -411,19 +684,26 @@ pub fn wait_for_rate_limit_with_max(
 ) -> Result<u64> {
     let wait_ms = {
         let _lock = Trade2RateLimitLock::acquire(rl_path);
-        let mut s = load_split_rate_limit(rl_path);
+        let mut s = load_split_rate_limit(rl_path)?;
         let now_ms = now_epoch_millis();
+        let shared_global_ms = load_shared_global_penalty_ms(rl_path);
+        let eff_retry_after_ms = s.effective_retry_after_ms(shared_global_ms);
 
-        if s.retry_after_epoch_ms > now_ms {
-            let rem_ms = s.retry_after_epoch_ms - now_ms;
+        if eff_retry_after_ms > now_ms {
+            let rem_ms = eff_retry_after_ms - now_ms;
             if rem_ms > max_wait_ms {
-                bail!("HTTP 429 cooldown ({}s remaining)", rem_ms.div_ceil(1000));
+                let label = if shared_global_ms > s.retry_after_epoch_ms {
+                    "Global Trade2 IP penalty cooldown"
+                } else {
+                    "HTTP 429 cooldown"
+                };
+                bail!("{label} ({}s remaining)", rem_ms.div_ceil(1000));
             }
         }
 
         let mut view = Trade2RateLimitState {
             next_allowed_epoch_ms: s.effective_search_allowed_ms(),
-            retry_after_epoch_ms: s.retry_after_epoch_ms,
+            retry_after_epoch_ms: eff_retry_after_ms,
             recent_search_epochs_ms: std::mem::take(&mut s.recent_search_epochs_ms),
             recent_fetch_epochs_ms: Vec::new(),
         };
@@ -436,9 +716,10 @@ pub fn wait_for_rate_limit_with_max(
         // Reserve our slot under the lock so back-to-back calls (and concurrent processes)
         // ALWAYS honor `min_pace_ms` and all 3 sliding windows before the HTTP response returns!
         // Only updates `next_search_allowed_epoch_ms` (+ legacy `next_allowed_epoch_ms` mirror)
-        // so `/search` pacing NEVER stalls `/fetch`.
+        // and `hits_updated_at_ms` — NEVER overwrites `tiers_updated_at_ms` / `observed_tiers`.
         let ready_at_ms = now_ms.saturating_add(wait_ms);
         s.recent_search_epochs_ms.push(ready_at_ms);
+        s.hits_updated_at_ms = s.hits_updated_at_ms.max(now_ms);
         if min_pace_ms > 0 {
             let next_search = s
                 .effective_search_allowed_ms()
@@ -552,11 +833,12 @@ pub fn preflight_fetch_budget_with_max(
     min_pace_ms: u64,
     max_wait_ms: u64,
 ) -> Result<()> {
-    let s = load_split_rate_limit(rl_path);
+    let s = load_split_rate_limit(rl_path)?;
     let now_ms = now_epoch_millis();
+    let shared_global_ms = load_shared_global_penalty_ms(rl_path);
     let (wait_ms, reason) = compute_fetch_wait_ms(
         &s.recent_fetch_epochs_ms,
-        s.retry_after_epoch_ms,
+        s.effective_retry_after_ms(shared_global_ms),
         s.effective_fetch_allowed_ms(),
         min_pace_ms,
         now_ms,
@@ -579,8 +861,10 @@ pub fn wait_for_fetch_rate_limit_with_max(
     let eff_min_pace_ms = min_pace_ms.max(FETCH_MIN_PACE_MS);
     let wait_ms = {
         let _lock = Trade2RateLimitLock::acquire(rl_path);
-        let mut s = load_split_rate_limit(rl_path);
+        let mut s = load_split_rate_limit(rl_path)?;
         let now_ms = now_epoch_millis();
+        let shared_global_ms = load_shared_global_penalty_ms(rl_path);
+        let eff_retry_after_ms = s.effective_retry_after_ms(shared_global_ms);
 
         // Prune expired timestamps older than 305s (and guard against future clock skew > 305s).
         s.recent_fetch_epochs_ms.retain(|&ts| {
@@ -589,17 +873,22 @@ pub fn wait_for_fetch_rate_limit_with_max(
         });
         s.recent_fetch_epochs_ms.sort_unstable();
 
-        if s.retry_after_epoch_ms > now_ms {
-            let rem_ms = s.retry_after_epoch_ms - now_ms;
+        if eff_retry_after_ms > now_ms {
+            let rem_ms = eff_retry_after_ms - now_ms;
             if rem_ms > max_wait_ms {
-                bail!("HTTP 429 cooldown ({}s remaining)", rem_ms.div_ceil(1000));
+                let label = if shared_global_ms > s.retry_after_epoch_ms {
+                    "Global Trade2 IP penalty cooldown"
+                } else {
+                    "HTTP 429 cooldown"
+                };
+                bail!("{label} ({}s remaining)", rem_ms.div_ceil(1000));
             }
         }
 
         let eff_fetch_allowed = s.effective_fetch_allowed_ms();
         let (wait_ms, reason) = compute_fetch_wait_ms(
             &s.recent_fetch_epochs_ms,
-            s.retry_after_epoch_ms,
+            eff_retry_after_ms,
             eff_fetch_allowed,
             eff_min_pace_ms,
             now_ms,
@@ -610,6 +899,7 @@ pub fn wait_for_fetch_rate_limit_with_max(
 
         let ready_at_ms = now_ms.saturating_add(wait_ms);
         s.recent_fetch_epochs_ms.push(ready_at_ms);
+        s.hits_updated_at_ms = s.hits_updated_at_ms.max(now_ms);
         let eff_pace = if s.recent_fetch_epochs_ms.len() > UNAUTH_FETCH_SOFT_THRESHOLD {
             eff_min_pace_ms.max(UNAUTH_FETCH_SOFT_PACE_MS)
         } else {
@@ -629,6 +919,66 @@ pub fn wait_for_fetch_rate_limit_with_max(
     Ok(wait_ms)
 }
 
+fn record_endpoint_pace_with_tiers(
+    rl_path: &Path,
+    pace_ms: u64,
+    retry_after_secs: Option<u64>,
+    raw_retry_after_secs: Option<u64>,
+    observed_tiers: Option<&[ObservedRateLimitTier]>,
+    update_search: bool,
+    update_fetch: bool,
+) {
+    let now_ms = now_epoch_millis();
+    // Propagate severe Retry-After >= 120s into the sibling global IP penalty file (capped at 120s)
+    // even if this policy file encounters a transient read error.
+    let trigger_secs = raw_retry_after_secs
+        .unwrap_or(0)
+        .max(retry_after_secs.unwrap_or(0));
+    let global_until_ms = if trigger_secs >= GLOBAL_PENALTY_TRIGGER_SECS {
+        record_shared_global_penalty(rl_path, now_ms, trigger_secs)
+    } else {
+        0
+    };
+
+    let _lock = Trade2RateLimitLock::acquire(rl_path);
+    // CRITICAL: Never overwrite an existing rate-limit file if reading it failed transiently!
+    let Ok(existing) = load_split_rate_limit(rl_path) else {
+        return;
+    };
+    let mut incoming = existing.clone();
+    let pace_target = now_ms.saturating_add(pace_ms);
+    if update_search {
+        let next_s = existing.effective_search_allowed_ms().max(pace_target);
+        incoming.next_search_allowed_epoch_ms = next_s;
+    }
+    if update_fetch {
+        let next_f = existing.effective_fetch_allowed_ms().max(pace_target);
+        incoming.next_fetch_allowed_epoch_ms = next_f;
+    }
+    incoming.next_allowed_epoch_ms = incoming
+        .next_search_allowed_epoch_ms
+        .max(incoming.next_fetch_allowed_epoch_ms);
+    incoming.hits_updated_at_ms = existing.hits_updated_at_ms.max(now_ms);
+    if global_until_ms > 0 {
+        incoming.global_penalty_until_ms = existing.global_penalty_until_ms.max(global_until_ms);
+    }
+    if let Some(secs) = retry_after_secs {
+        let ra_ms = now_ms.saturating_add(secs.saturating_mul(1000));
+        incoming.retry_after_epoch_ms = existing.retry_after_epoch_ms.max(ra_ms);
+        incoming.next_search_allowed_epoch_ms = incoming.next_search_allowed_epoch_ms.max(ra_ms);
+        incoming.next_fetch_allowed_epoch_ms = incoming.next_fetch_allowed_epoch_ms.max(ra_ms);
+        incoming.next_allowed_epoch_ms = incoming.next_allowed_epoch_ms.max(ra_ms);
+    }
+    if let Some(tiers) = observed_tiers
+        && !tiers.is_empty()
+    {
+        incoming.observed_tiers = tiers.to_vec();
+        incoming.tiers_updated_at_ms = existing.tiers_updated_at_ms.max(now_ms);
+    }
+    let merged = merge_split_rate_limit(&existing, &incoming);
+    save_split_rate_limit(rl_path, &merged);
+}
+
 fn record_endpoint_pace(
     rl_path: &Path,
     pace_ms: u64,
@@ -636,29 +986,15 @@ fn record_endpoint_pace(
     update_search: bool,
     update_fetch: bool,
 ) {
-    let _lock = Trade2RateLimitLock::acquire(rl_path);
-    let now_ms = now_epoch_millis();
-    let mut s = load_split_rate_limit(rl_path);
-    let pace_target = now_ms.saturating_add(pace_ms);
-    if update_search {
-        let next_s = s.effective_search_allowed_ms().max(pace_target);
-        s.next_search_allowed_epoch_ms = next_s;
-    }
-    if update_fetch {
-        let next_f = s.effective_fetch_allowed_ms().max(pace_target);
-        s.next_fetch_allowed_epoch_ms = next_f;
-    }
-    s.next_allowed_epoch_ms = s
-        .next_search_allowed_epoch_ms
-        .max(s.next_fetch_allowed_epoch_ms);
-    if let Some(secs) = retry_after_secs {
-        let ra_ms = now_ms.saturating_add(secs.saturating_mul(1000));
-        s.retry_after_epoch_ms = s.retry_after_epoch_ms.max(ra_ms);
-        s.next_search_allowed_epoch_ms = s.next_search_allowed_epoch_ms.max(ra_ms);
-        s.next_fetch_allowed_epoch_ms = s.next_fetch_allowed_epoch_ms.max(ra_ms);
-        s.next_allowed_epoch_ms = s.next_allowed_epoch_ms.max(ra_ms);
-    }
-    save_split_rate_limit(rl_path, &s);
+    record_endpoint_pace_with_tiers(
+        rl_path,
+        pace_ms,
+        retry_after_secs,
+        retry_after_secs,
+        None,
+        update_search,
+        update_fetch,
+    );
 }
 
 /// Atomically update `trade2_rate_limit.json` under `trade2_rate_limit.lock` for `/search` pacing
@@ -687,19 +1023,31 @@ fn record_endpoint_response_headers(
     update_fetch: bool,
 ) -> (Option<u64>, u64) {
     let (ra_opt, pace_ms) = parse_rate_limit_headers(headers);
+    let observed_tiers = parse_observed_rate_limit_tiers(headers);
+    let tiers_arg = (!observed_tiers.is_empty()).then_some(observed_tiers.as_slice());
     if is_429 {
         let raw_retry_s = ra_opt.unwrap_or(60).max(1);
         let padded_retry_s = raw_retry_s.saturating_add(RETRY_AFTER_SAFETY_MARGIN_SECS);
-        record_endpoint_pace(
+        record_endpoint_pace_with_tiers(
             rl_path,
             pace_ms.max(padded_retry_s.saturating_mul(1000)),
             Some(padded_retry_s),
+            Some(raw_retry_s),
+            tiers_arg,
             true,
             true,
         );
         (Some(raw_retry_s), pace_ms)
     } else {
-        record_endpoint_pace(rl_path, pace_ms, ra_opt, update_search, update_fetch);
+        record_endpoint_pace_with_tiers(
+            rl_path,
+            pace_ms,
+            ra_opt,
+            ra_opt,
+            tiers_arg,
+            update_search,
+            update_fetch,
+        );
         (ra_opt, pace_ms)
     }
 }
@@ -738,13 +1086,17 @@ pub fn record_response_headers(
     record_endpoint_response_headers(rl_path, headers, is_429, true, true)
 }
 
-/// Lock-free atomic read of remaining Trade2 cooldown seconds from `trade2_rate_limit.json`.
+/// Lock-free atomic read of remaining Trade2 cooldown seconds from `trade2_rate_limit.json`
+/// (and any cross-policy global IP penalty in `trade2_global_penalty.json`).
 /// Safe for UI / worker pre-flight checks before issuing any Trade2 sync call.
 pub fn remaining_cooldown_secs(rl_path: &Path) -> u64 {
-    let s = load_split_rate_limit(rl_path);
+    let shared_global_ms = load_shared_global_penalty_ms(rl_path);
     let now_ms = now_epoch_millis();
+    let Ok(s) = load_split_rate_limit(rl_path) else {
+        return shared_global_ms.saturating_sub(now_ms).div_ceil(1000);
+    };
     let target_ms = s
-        .retry_after_epoch_ms
+        .effective_retry_after_ms(shared_global_ms)
         .max(s.next_search_allowed_epoch_ms)
         .max(s.next_fetch_allowed_epoch_ms)
         .max(s.next_allowed_epoch_ms);
@@ -825,5 +1177,154 @@ mod unit_tests {
             wait >= 245_000,
             "expected wait >= 245,000ms for oldest fetch to expire, got {wait}ms"
         );
+    }
+
+    #[test]
+    fn load_split_rate_limit_only_defaults_on_not_found_and_never_wipes_on_corrupt_read() {
+        let dir = std::env::temp_dir().join(format!(
+            "poe2_rl_hardened_{}_{}",
+            std::process::id(),
+            now_epoch_millis()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let missing = dir.join("missing_rl.json");
+        let fresh = load_split_rate_limit(&missing).expect("NotFound must default cleanly");
+        assert_eq!(fresh.retry_after_epoch_ms, 0);
+
+        // Partial/corrupt file must NOT fall back to default and MUST NOT be overwritten!
+        let corrupt = dir.join("corrupt_rl.json");
+        fs::write(&corrupt, r#"{"retry_after_epoch_ms": 9999999"#).unwrap();
+        assert!(
+            load_split_rate_limit(&corrupt).is_err(),
+            "truncated JSON must return Err rather than silently wiping cooldowns"
+        );
+        // Attempting to record a new pace must NOT clobber the unreadable file.
+        record_search_pace(&corrupt, 5_000, None);
+        assert_eq!(
+            fs::read_to_string(&corrupt).unwrap(),
+            r#"{"retry_after_epoch_ms": 9999999"#
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn separate_tiers_and_hits_timestamps_prevent_unprimed_rule_overwrite() {
+        let dir = std::env::temp_dir().join(format!(
+            "poe2_rl_tiers_{}_{}",
+            std::process::id(),
+            now_epoch_millis()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let rl_path = dir.join("trade2_rate_limit.json");
+
+        let mut hdrs = ureq::http::HeaderMap::new();
+        hdrs.insert("x-rate-limit-rules", "Ip".parse().unwrap());
+        hdrs.insert("x-rate-limit-ip", "5:10:60,15:60:120".parse().unwrap());
+        hdrs.insert("x-rate-limit-ip-state", "1:10:0,1:60:0".parse().unwrap());
+        record_search_response_headers(&rl_path, &hdrs, false);
+
+        let after_hdrs = load_split_rate_limit(&rl_path).unwrap();
+        assert!(after_hdrs.tiers_updated_at_ms > 0);
+        assert_eq!(after_hdrs.observed_tiers.len(), 2);
+        assert_eq!(after_hdrs.observed_tiers[0].max_hits, 5);
+        assert_eq!(after_hdrs.observed_tiers[1].window_s, 60);
+
+        // Unprimed caller reserves a fetch hit -> updates hits_updated_at_ms ONLY, preserves observed_tiers!
+        let _ = wait_for_fetch_rate_limit_with_max(&rl_path, FETCH_MIN_PACE_MS, 5_000).unwrap();
+        let after_hit = load_split_rate_limit(&rl_path).unwrap();
+        assert_eq!(after_hit.observed_tiers, after_hdrs.observed_tiers);
+        assert_eq!(after_hit.tiers_updated_at_ms, after_hdrs.tiers_updated_at_ms);
+        assert!(after_hit.hits_updated_at_ms >= after_hdrs.hits_updated_at_ms);
+
+        // Merging an unprimed state (tiers_updated_at_ms == 0, empty observed_tiers) preserves rules.
+        let unprimed = SplitTrade2RateLimitState {
+            hits_updated_at_ms: after_hit.hits_updated_at_ms + 100,
+            ..Default::default()
+        };
+        let merged = merge_split_rate_limit(&after_hit, &unprimed);
+        assert_eq!(merged.observed_tiers, after_hdrs.observed_tiers);
+        assert_eq!(merged.tiers_updated_at_ms, after_hdrs.tiers_updated_at_ms);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn global_ip_penalty_propagates_across_sibling_policies_and_caps_at_120s() {
+        let dir = std::env::temp_dir().join(format!(
+            "poe2_rl_global_{}_{}",
+            std::process::id(),
+            now_epoch_millis()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let ange_rl = dir.join("ange_history_rate_limit.json");
+        let trade_rl = dir.join("trade2_rate_limit.json");
+
+        // Severe 429 on sibling ange_history policy (Retry-After: 600s >= 120s)
+        let mut hdrs = ureq::http::HeaderMap::new();
+        hdrs.insert("retry-after", "600".parse().unwrap());
+        record_response_headers(&ange_rl, &hdrs, true);
+
+        // Sibling trade2_rate_limit.json must respect global penalty, capped at <= 120s!
+        let rem = remaining_cooldown_secs(&trade_rl);
+        assert!(
+            (110..=GLOBAL_PENALTY_CAP_SECS).contains(&rem),
+            "expected sibling global penalty capped at ~120s, got {rem}s"
+        );
+        assert!(
+            wait_for_search_rate_limit_with_max(&trade_rl, 5_000).is_err(),
+            "sibling search must fail fast under global IP penalty"
+        );
+        assert!(
+            preflight_fetch_budget_with_max(&trade_rl, FETCH_MIN_PACE_MS, 5_000).is_err(),
+            "sibling fetch preflight must fail fast under global IP penalty"
+        );
+
+        // Non-severe Retry-After (< 120s) must NOT trigger global propagation.
+        let dir2 = std::env::temp_dir().join(format!(
+            "poe2_rl_global_short_{}_{}",
+            std::process::id(),
+            now_epoch_millis()
+        ));
+        let _ = fs::create_dir_all(&dir2);
+        let ange_short = dir2.join("ange_history_rate_limit.json");
+        let trade_short = dir2.join("trade2_rate_limit.json");
+        let mut short_hdrs = ureq::http::HeaderMap::new();
+        short_hdrs.insert("retry-after", "30".parse().unwrap());
+        record_response_headers(&ange_short, &short_hdrs, true);
+        assert_eq!(remaining_cooldown_secs(&trade_short), 0);
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir2);
+    }
+
+    #[test]
+    fn nonce_verified_lock_drop_does_not_delete_new_holders_lock() {
+        let dir = std::env::temp_dir().join(format!(
+            "poe2_rl_nonce_{}_{}",
+            std::process::id(),
+            now_epoch_millis()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let rl_path = dir.join("trade2_rate_limit.json");
+        let lock_path = rate_limit_lock_path(&rl_path);
+
+        let old_guard = Trade2RateLimitLock::acquire(&rl_path);
+        assert!(old_guard.is_acquired());
+        // Simulate stale lock recovery: another process replaces the lockfile with a new nonce.
+        fs::write(&lock_path, "pid=999999 ts_ms=1 nonce=n-other-holder\n").unwrap();
+        drop(old_guard);
+
+        // Old guard's Drop must NOT have deleted the new holder's lockfile!
+        let still_there = fs::read_to_string(&lock_path).expect("new holder lock must remain");
+        assert!(still_there.contains("n-other-holder"));
+
+        // Stale recovery with Duration::ZERO reaps the orphaned lock cleanly.
+        let new_guard = Trade2RateLimitLock::acquire_with_stale(&rl_path, Duration::ZERO);
+        assert!(new_guard.is_acquired());
+        drop(new_guard);
+        assert!(!lock_path.exists(), "matching nonce lock must be cleaned up on drop");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

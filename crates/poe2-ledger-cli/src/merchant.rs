@@ -520,6 +520,7 @@ mod tests {
                     action: "CUT".into(),
                     reason: "Slow 10h".into(),
                     age_hours: 10.0,
+                    inflation_bleed_pct: None,
                 },
                 RepriceItem {
                     id: "i2".into(),
@@ -535,6 +536,7 @@ mod tests {
                     action: "HOLD".into(),
                     reason: "Fresh".into(),
                     age_hours: 1.0,
+                    inflation_bleed_pct: None,
                 },
                 RepriceItem {
                     id: "i3".into(),
@@ -550,6 +552,7 @@ mod tests {
                     action: "CRAFT".into(),
                     reason: "Open P3 +5d EV".into(),
                     age_hours: 0.5,
+                    inflation_bleed_pct: None,
                 },
             ],
             done_ids: Vec::new(),
@@ -621,6 +624,7 @@ mod tests {
                 action: "CUT".into(),
                 reason: "Stale".into(),
                 age_hours: 18.0,
+                inflation_bleed_pct: None,
             },
             RepriceItem {
                 id: "q2".into(),
@@ -636,6 +640,7 @@ mod tests {
                 action: "CUT".into(),
                 reason: "Done".into(),
                 age_hours: 5.0,
+                inflation_bleed_pct: None,
             },
         ];
         let done: HashSet<&str> = ["q2"].into_iter().collect();

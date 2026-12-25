@@ -4,7 +4,10 @@
 
 pub mod capture;
 pub mod credential;
+pub mod gpu;
 pub mod input;
 pub mod ocr;
 pub mod overlay;
 pub mod poe_login;
+
+pub use gpu::trim_gpu_memory;

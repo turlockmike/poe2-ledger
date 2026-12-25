@@ -1378,19 +1378,42 @@ fn render_tile_inspector(
                 )
                 .child(
                     div()
-                        .px(px(8.0))
-                        .py(px(3.0))
-                        .rounded(px(4.0))
-                        .bg(rgba((act_col << 8) | 0x24))
-                        .border_1()
-                        .border_color(rgb(act_col))
-                        .text_size(px(11.5))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(act_col))
-                        .child(if is_done {
-                            format!("{act_label} · Done")
-                        } else {
-                            act_label.to_string()
+                        .flex()
+                        .flex_col()
+                        .items_end()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .px(px(8.0))
+                                .py(px(3.0))
+                                .rounded(px(4.0))
+                                .bg(rgba((act_col << 8) | 0x24))
+                                .border_1()
+                                .border_color(rgb(act_col))
+                                .text_size(px(11.5))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(act_col))
+                                .child(if is_done {
+                                    format!("{act_label} · Done")
+                                } else {
+                                    act_label.to_string()
+                                }),
+                        )
+                        .when_some(it.inflation_badge_label(), |d, badge| {
+                            d.child(
+                                div()
+                                    .px(px(7.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .bg(rgba((AMBER << 8) | 0x26))
+                                    .border_1()
+                                    .border_color(rgb(AMBER))
+                                    .font_family("Consolas")
+                                    .text_size(px(10.5))
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(rgb(AMBER))
+                                    .child(badge),
+                            )
                         }),
                 ),
         )
@@ -1468,6 +1491,23 @@ fn render_tile_inspector(
                     .text_size(px(13.0))
                     .text_color(rgb(TEXT_SOFT))
                     .child(it.reason.clone()),
+            )
+        })
+        .when_some(it.inflation_bleed_pct.filter(|&p| p >= poe2_merchant::INFLATION_BLEED_ALERT_PCT), |d, bleed| {
+            d.child(
+                div()
+                    .px(px(10.0))
+                    .py(px(6.0))
+                    .rounded(px(4.0))
+                    .bg(rgb(0x231b0e))
+                    .border_1()
+                    .border_color(rgb(0x735622))
+                    .text_size(px(11.5))
+                    .text_color(rgb(AMBER))
+                    .child(format!(
+                        "Inflation bleed: this listing lost {:.1}% of its Divine value since indexing — consider repricing in Divines or adjusting ask.",
+                        bleed
+                    )),
             )
         })
         // ONE primary CTA `[Copy 14d & Next (Enter)]` + `Undo (U)` + `Skip`
@@ -1605,7 +1645,24 @@ fn render_tab_queue(
                                     .text_color(rgb(if is_done { DIM } else { TEXT }))
                                     .truncate()
                                     .child(it.name.clone()),
-                            ),
+                            )
+                            .when_some(it.inflation_badge_label(), |d, badge| {
+                                d.child(
+                                    div()
+                                        .flex_shrink_0()
+                                        .px(px(5.0))
+                                        .py(px(1.0))
+                                        .rounded(px(3.0))
+                                        .bg(rgba((AMBER << 8) | 0x24))
+                                        .border_1()
+                                        .border_color(rgb(0x735622))
+                                        .font_family("Consolas")
+                                        .text_size(px(9.5))
+                                        .font_weight(FontWeight::BOLD)
+                                        .text_color(rgb(AMBER))
+                                        .child(badge),
+                                )
+                            }),
                     )
                     .child(
                         div()
@@ -1731,6 +1788,7 @@ mod tests {
             action: action.into(),
             age_hours: 12.0,
             reason: "Comps lower".into(),
+            inflation_bleed_pct: None,
         }
     }
 

@@ -605,22 +605,119 @@ impl LedgerApp {
             );
         }
 
-        // Bottom Left Card: Equipped Items
+        // Bottom Left Card: Equipped Items + In-Session Undo / Save XML Toolbar
+        let pending_swaps = self
+            .snap
+            .active_build
+            .as_ref()
+            .map(|b| b.pending_swaps.as_slice())
+            .unwrap_or(&[]);
+        let has_disk_source = self
+            .snap
+            .active_build
+            .as_ref()
+            .and_then(|b| b.source_path.as_ref())
+            .is_some();
+
+        let mut gear_header = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(8.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(card_heading("Equipped Gear"))
+                    .when(!pending_swaps.is_empty(), |d| {
+                        let n = pending_swaps.len();
+                        d.child(
+                            div()
+                                .px(px(7.0))
+                                .py(px(2.0))
+                                .rounded(px(3.0))
+                                .bg(rgb(0x281f0f))
+                                .border_1()
+                                .border_color(rgb(AMBER))
+                                .text_size(px(10.5))
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(rgb(AMBER))
+                                .child(format!(
+                                    "{n} UNSAVED SWAP{}",
+                                    if n == 1 { "" } else { "S" }
+                                )),
+                        )
+                    }),
+            );
+
+        if !pending_swaps.is_empty() || has_disk_source {
+            let last_slot = pending_swaps
+                .last()
+                .map(|sw| format!("Undo ({})", sw.slot))
+                .unwrap_or_else(|| "Undo".to_string());
+            gear_header = gear_header.child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap(px(6.0))
+                    .when(!pending_swaps.is_empty(), |d| {
+                        d.child(
+                            poe_primary_btn("bld-save-xml", "Save XML").on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    let _ = this.cmd_tx.send(WebCmd::SaveBuildXml);
+                                    this.show_toast("Saving build XML to disk…", GREEN);
+                                    cx.notify();
+                                },
+                            )),
+                        )
+                        .child(poe_btn("bld-undo-swap").child(last_slot).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                let _ = this.cmd_tx.send(WebCmd::UndoBuildSwap);
+                                this.show_toast("Undoing last in-session swap…", AMBER);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(poe_btn("bld-undo-all").child("Undo All").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                let _ = this.cmd_tx.send(WebCmd::UndoAllBuildSwaps);
+                                this.show_toast("Reverting all unsaved swaps…", AMBER);
+                                cx.notify();
+                            }),
+                        ))
+                    })
+                    .when(has_disk_source, |d| {
+                        d.child(
+                            poe_btn("bld-reload-disk")
+                                .child("Reload from Disk")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let _ = this.cmd_tx.send(WebCmd::ReloadBuildFromDisk);
+                                    this.show_toast("Reloading build from disk…", GOLD);
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            );
+        }
+
         let mut gear_card = poe_card()
             .flex()
             .flex_col()
             .gap(px(8.0))
-            .child(card_heading("Equipped Gear"));
+            .child(gear_header);
         if let Some(ref b) = self.snap.active_build {
             if b.items.is_empty() {
                 gear_card = gear_card.child(
                     div()
                         .text_size(px(11.5))
                         .text_color(rgb(DIM))
-                        .child("No equipped gear in this build (e.g. .build planner skeleton). Press Ctrl+C on items in-game and click Equip to populate slots."),
+                        .child("No equipped gear in this build (e.g. .build planner skeleton). Press Ctrl+C on items in-game and click Equip to stage swaps in-session."),
                 );
             } else {
                 gear_card = gear_card.children(b.items.iter().enumerate().map(|(idx, it)| {
+                    let is_dirty = b.dirty_slots.iter().any(|s| s == &it.slot);
                     let r_col = match it.rarity.to_ascii_uppercase().as_str() {
                         "UNIQUE" | "RELIC" => 0xd47635,
                         "RARE" => 0xf2e16b,
@@ -645,9 +742,9 @@ impl LedgerApp {
                         .px(px(9.0))
                         .py(px(5.0))
                         .rounded(px(4.0))
-                        .bg(rgb(0x100e0b))
+                        .bg(rgb(if is_dirty { 0x1a150c } else { 0x100e0b }))
                         .border_1()
-                        .border_color(rgb(0x241e16))
+                        .border_color(rgb(if is_dirty { AMBER } else { 0x241e16 }))
                         .flex()
                         .items_center()
                         .justify_between()
@@ -656,19 +753,40 @@ impl LedgerApp {
                             div()
                                 .w(px(96.0))
                                 .text_size(px(11.0))
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(if is_dirty { AMBER } else { MUTED }))
                                 .child(it.slot.clone()),
                         )
                         .child(
                             div()
                                 .flex_1()
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(rgb(r_col))
-                                .child(if it.name.is_empty() {
-                                    it.base.clone()
-                                } else {
-                                    it.name.clone()
+                                .flex()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .text_color(rgb(r_col))
+                                        .child(if it.name.is_empty() {
+                                            it.base.clone()
+                                        } else {
+                                            it.name.clone()
+                                        }),
+                                )
+                                .when(is_dirty, |d| {
+                                    d.child(
+                                        div()
+                                            .px(px(5.0))
+                                            .py(px(1.0))
+                                            .rounded(px(3.0))
+                                            .bg(rgb(0x2d220e))
+                                            .border_1()
+                                            .border_color(rgb(0x7d5d22))
+                                            .text_size(px(9.5))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(rgb(AMBER))
+                                            .child("MODIFIED"),
+                                    )
                                 }),
                         )
                         .when(can_weight, |d| {
@@ -958,7 +1076,7 @@ impl LedgerApp {
                 .child({
                     let can_equip = self.snap.active_build.is_some() && !is_price_or_craft;
                     let tip = if can_equip {
-                        "Tip: press Ctrl+V in-game to equip copied gear directly"
+                        "Non-destructive: Equip stages in-session (stack slots freely, then Save XML or Undo)"
                     } else {
                         "Live Craft Solver / GBDT price card (toggle PoB2 HUD above for DPS/EHP diffs)"
                     };
@@ -977,7 +1095,10 @@ impl LedgerApp {
                                 poe_primary_btn("bld-equip-sim", &format!("Equip into {}", c.slot))
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         let _ = this.cmd_tx.send(WebCmd::EquipLastSimItem);
-                                        this.show_toast("Equipping item into active build…", GOLD);
+                                        this.show_toast(
+                                            "Staging item in-session (click Save XML to write disk)…",
+                                            GOLD,
+                                        );
                                         cx.notify();
                                     })),
                             )

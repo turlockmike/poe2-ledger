@@ -36,6 +36,27 @@ pub struct BuildGearItem {
     pub lines: Vec<String>,
 }
 
+/// One non-destructive in-session equipment swap staged in `Pob2Client` before saving XML to disk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EquippedSwap {
+    pub slot: String,
+    pub item_title: String,
+    pub item_text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub previous_item_title: Option<String>,
+}
+
+/// Derive deduplicated dirty slot names in first-modified order from an in-session swap stack.
+pub fn dirty_slots_from_swaps(swaps: &[EquippedSwap]) -> Vec<String> {
+    let mut out = Vec::new();
+    for sw in swaps {
+        if !out.iter().any(|s| s == &sw.slot) {
+            out.push(sw.slot.clone());
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TreePreviewNode {
     pub id: u32,
@@ -88,6 +109,12 @@ pub struct LoadedBuildSnapshot {
     pub items: Vec<BuildGearItem>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tree: Option<BuildTreePreview>,
+    /// Unsaved in-session item swaps stacked on top of the loaded build (not yet saved to XML).
+    #[serde(default)]
+    pub pending_swaps: Vec<EquippedSwap>,
+    /// Deduplicated equipment slot names modified in-session relative to disk.
+    #[serde(default)]
+    pub dirty_slots: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -266,6 +293,8 @@ pub struct Pob2Client {
     active_build_id: Option<String>,
     active_build_name: String,
     active_source_path: Option<String>,
+    base_load_params: Option<Value>,
+    swap_stack: Vec<EquippedSwap>,
     cached_layout: Option<CachedTreeLayout>,
     last_snapshot: Option<LoadedBuildSnapshot>,
     /// Baseline `(code, stat) -> deficit (limit - value)` before any item swap,
@@ -355,6 +384,8 @@ impl Pob2Client {
             active_build_id: None,
             active_build_name: String::new(),
             active_source_path: None,
+            base_load_params: None,
+            swap_stack: Vec::new(),
             cached_layout: None,
             last_snapshot: None,
             baseline_flags: HashMap::new(),
@@ -492,7 +523,7 @@ impl Pob2Client {
         if let Some(prev) = self.active_build_id.take() {
             let _ = self.call("drop", json!({ "build": prev }));
         }
-        let res = self.call("load", params)?;
+        let res = self.call("load", params.clone())?;
         let build_id = res
             .get("build_id")
             .and_then(|v| v.as_str())
@@ -506,7 +537,14 @@ impl Pob2Client {
             .unwrap_or(&display_name)
             .to_string();
         self.active_source_path = source_path;
+        self.base_load_params = Some(params);
+        self.swap_stack.clear();
         self.refresh_snapshot()
+    }
+
+    /// Return the current unsaved in-session swap stack.
+    pub fn swap_stack(&self) -> &[EquippedSwap] {
+        &self.swap_stack
     }
 
     pub fn refresh_snapshot(&mut self) -> Result<LoadedBuildSnapshot> {
@@ -641,6 +679,8 @@ impl Pob2Client {
             int_stat: f_stat("Int"),
             items,
             tree,
+            pending_swaps: self.swap_stack.clone(),
+            dirty_slots: dirty_slots_from_swaps(&self.swap_stack),
         };
         self.last_snapshot = Some(snap.clone());
         // Capture baseline red-flag deficits once on load so pre-existing uncapped resists
@@ -929,17 +969,33 @@ impl Pob2Client {
         }))
     }
 
-    /// Commit a replacement item into the active build via edit session and optionally export XML.
-    pub fn equip_item(
+    /// Non-destructively equip a replacement item into the warm in-memory `pob2` session and
+    /// push it onto `swap_stack` (allowing multi-slot comparison stacking with full Undo/Undo All)
+    /// WITHOUT touching the user's XML file on disk until [`Self::save_active_xml`] is called.
+    pub fn equip_item_in_session(
         &mut self,
         slot: &str,
         item_text: &str,
-        save_xml_path: Option<&Path>,
     ) -> Result<LoadedBuildSnapshot> {
         let build_id = self
             .active_build_id
             .clone()
             .context("no active build loaded in pob2")?;
+        let previous_item_title = self.last_snapshot.as_ref().and_then(|snap| {
+            snap.items.iter().find(|it| it.slot == slot).map(|it| {
+                if !it.name.is_empty() && !it.base.is_empty() && it.name != it.base {
+                    format!("{} · {}", it.name, it.base)
+                } else if !it.name.is_empty() {
+                    it.name.clone()
+                } else {
+                    it.base.clone()
+                }
+            })
+        });
+        let item_title = parse_clipboard_item(item_text)
+            .map(|p| format_item_title(&p))
+            .unwrap_or_else(|| slot.to_string());
+
         let opened = self.call("session_open", json!({ "build": build_id }))?;
         let session = opened
             .get("session")
@@ -963,17 +1019,131 @@ impl Pob2Client {
             }),
         )?;
         let _ = self.call("session_commit", json!({ "session": session }))?;
-        if let Some(save_path) = save_xml_path
-            && let Ok(exported) = self.call("export", json!({ "build": build_id, "format": "xml" }))
-            && let Some(xml) = exported.get("xml").and_then(|v| v.as_str())
-        {
-            if let Some(parent) = save_path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let _ = std::fs::write(save_path, xml);
-            self.active_source_path = Some(save_path.display().to_string());
+
+        self.swap_stack.push(EquippedSwap {
+            slot: slot.to_string(),
+            item_title,
+            item_text: item_text.to_string(),
+            previous_item_title,
+        });
+        self.refresh_snapshot()
+    }
+
+    fn rebuild_from_base_and_swaps(&mut self) -> Result<LoadedBuildSnapshot> {
+        let base_params = self
+            .base_load_params
+            .clone()
+            .context("no baseline build state available to replay swaps")?;
+        if let Some(prev) = self.active_build_id.take() {
+            let _ = self.call("drop", json!({ "build": prev }));
+        }
+        let res = self.call("load", base_params)?;
+        let build_id = res
+            .get("build_id")
+            .and_then(|v| v.as_str())
+            .context("pob2 reload missing build_id")?
+            .to_string();
+        self.active_build_id = Some(build_id.clone());
+
+        if !self.swap_stack.is_empty() {
+            let opened = self.call("session_open", json!({ "build": build_id }))?;
+            let session = opened
+                .get("session")
+                .and_then(|v| v.as_str())
+                .context("session_open missing session id")?
+                .to_string();
+            let rev = opened
+                .get("revision")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            let edits: Vec<Value> = self
+                .swap_stack
+                .iter()
+                .map(|sw| {
+                    json!({
+                        "kind": "replace_item",
+                        "slot": sw.slot,
+                        "item": sw.item_text,
+                    })
+                })
+                .collect();
+            let _ = self.call(
+                "session_apply",
+                json!({
+                    "session": session,
+                    "base_revision": rev,
+                    "edits": edits,
+                }),
+            )?;
+            let _ = self.call("session_commit", json!({ "session": session }))?;
         }
         self.refresh_snapshot()
+    }
+
+    /// Pop the most recent in-session equipment swap and recompute the build cleanly.
+    /// Returns `Ok(None)` when the undo stack is already empty.
+    pub fn undo_last_swap(&mut self) -> Result<Option<(EquippedSwap, LoadedBuildSnapshot)>> {
+        let Some(popped) = self.swap_stack.pop() else {
+            return Ok(None);
+        };
+        let snap = self.rebuild_from_base_and_swaps()?;
+        Ok(Some((popped, snap)))
+    }
+
+    /// Discard ALL unsaved in-session equipment swaps and restore the loaded baseline in memory.
+    pub fn undo_all_swaps(&mut self) -> Result<LoadedBuildSnapshot> {
+        self.swap_stack.clear();
+        self.rebuild_from_base_and_swaps()
+    }
+
+    /// Explicitly export the active in-session build (including any stacked swaps) to `save_path`
+    /// atomically, promoting it to the new clean baseline and clearing `swap_stack`.
+    pub fn save_active_xml(&mut self, save_path: &Path) -> Result<LoadedBuildSnapshot> {
+        let build_id = self
+            .active_build_id
+            .clone()
+            .context("no active build loaded in pob2")?;
+        let exported = self.call("export", json!({ "build": build_id, "format": "xml" }))?;
+        let xml = exported
+            .get("xml")
+            .and_then(|v| v.as_str())
+            .context("pob2 export missing xml")?
+            .to_string();
+        if let Some(parent) = save_path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent)?;
+        }
+        crate::market::atomic_write_bytes(save_path, xml.as_bytes())?;
+        self.active_source_path = Some(save_path.display().to_string());
+        self.base_load_params = Some(json!({ "xml": xml, "name": self.active_build_name }));
+        self.swap_stack.clear();
+        self.refresh_snapshot()
+    }
+
+    /// Reload the active build cleanly from its `source_path` on disk, discarding unsaved swaps.
+    pub fn reload_from_disk(&mut self) -> Result<LoadedBuildSnapshot> {
+        let src = self
+            .active_source_path
+            .clone()
+            .context("active build has no backing file on disk to reload")?;
+        let path = PathBuf::from(src);
+        self.load_build_file(&path)
+    }
+
+    /// Commit a replacement item into the active build via edit session and optionally export XML.
+    pub fn equip_item(
+        &mut self,
+        slot: &str,
+        item_text: &str,
+        save_xml_path: Option<&Path>,
+    ) -> Result<LoadedBuildSnapshot> {
+        let snap = self.equip_item_in_session(slot, item_text)?;
+        if let Some(save_path) = save_xml_path {
+            self.save_active_xml(save_path)
+        } else {
+            Ok(snap)
+        }
     }
 
     /// Compute PoE2 1.0 Flux-aware marginal stat weights + weighted Trade2 URL for `slot`.
@@ -1296,5 +1466,43 @@ mod tests {
             kept,
             vec!["Fire Res 62% (-13% under cap) · +36% spare overcap (Cold +22%, Light +14%)"]
         );
+    }
+
+    #[test]
+    fn equipped_swap_stack_deduplicates_dirty_slots_and_preserves_order() {
+        let mut stack = vec![
+            EquippedSwap {
+                slot: "Boots".into(),
+                item_title: "Storm Stride · Sekhema Sandals".into(),
+                item_text: "Rarity: Rare\nStorm Stride\nSekhema Sandals".into(),
+                previous_item_title: Some("Old Boots".into()),
+            },
+            EquippedSwap {
+                slot: "Gloves".into(),
+                item_title: "Gale Grip · Sirenscale Gloves".into(),
+                item_text: "Rarity: Rare\nGale Grip\nSirenscale Gloves".into(),
+                previous_item_title: Some("Old Gloves".into()),
+            },
+            EquippedSwap {
+                slot: "Boots".into(),
+                item_title: "Vortex Walk · Sekhema Sandals".into(),
+                item_text: "Rarity: Rare\nVortex Walk\nSekhema Sandals".into(),
+                previous_item_title: Some("Storm Stride · Sekhema Sandals".into()),
+            },
+        ];
+        assert_eq!(dirty_slots_from_swaps(&stack), vec!["Boots", "Gloves"]);
+        stack.pop();
+        assert_eq!(dirty_slots_from_swaps(&stack), vec!["Boots", "Gloves"]);
+        stack.pop();
+        assert_eq!(dirty_slots_from_swaps(&stack), vec!["Boots"]);
+        stack.pop();
+        assert!(dirty_slots_from_swaps(&stack).is_empty());
+
+        // Legacy snapshot JSON without pending_swaps/dirty_slots deserializes cleanly.
+        let legacy = LoadedBuildSnapshot::default();
+        let raw = serde_json::to_string(&legacy).unwrap();
+        let parsed: LoadedBuildSnapshot = serde_json::from_str(&raw).unwrap();
+        assert!(parsed.pending_swaps.is_empty());
+        assert!(parsed.dirty_slots.is_empty());
     }
 }

@@ -451,6 +451,39 @@ pub fn tags_to_catalyst_mask(tags: &[String]) -> u16 {
     mask
 }
 
+/// Severity of a [`Poe2Db::verify_health`] schema invariant finding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum DbHealthSeverity {
+    Error,
+    Warning,
+}
+
+/// One schema integrity finding emitted by [`Poe2Db::verify_health`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DbHealthIssue {
+    pub severity: DbHealthSeverity,
+    pub slot: String,
+    pub family: String,
+    pub message: String,
+}
+
+/// Core PoE2 1.0 equipable slots that MUST be present and non-empty in any full `poe2db_1_0.json`.
+pub const CORE_POE2DB_SLOTS: &[&str] = &[
+    "Amulet",
+    "Belt",
+    "Ring",
+    "Body Armour (INT)",
+    "Boots (INT)",
+    "Gloves (INT)",
+    "Helmet (INT)",
+    "Focus",
+    "Sceptre",
+    "Wand",
+    "Bow",
+    "Quiver",
+    "Quarterstaff",
+];
+
 /// In-memory `poe2db_1_0.json` modifier database across all 54 equipable PoE2 1.0 slots.
 /// Backed by immutable `Arc` storage so cloning into worker engines / parallel tests is O(1).
 #[derive(Clone, Debug, Default)]
@@ -687,6 +720,166 @@ impl Poe2Db {
 
     pub fn is_empty(&self) -> bool {
         self.slots.is_empty()
+    }
+
+    /// Audit database integrity across all loaded slots:
+    /// - Core PoE2 1.0 slots must be present and non-empty (`prefix` & `suffix`).
+    /// - Every loaded slot must have non-empty `prefix` & `suffix` pools.
+    /// - Every mod family must have non-empty `tiers`, monotonic `ilvl` ordering
+    ///   (non-decreasing or non-increasing), valid `ilvl <= 100`, non-empty text, and positive
+    ///   weights whenever `weight_known == true`.
+    pub fn verify_health(&self) -> Vec<DbHealthIssue> {
+        let mut issues = Vec::new();
+
+        for &core_slot in CORE_POE2DB_SLOTS {
+            match self.slots.get(core_slot) {
+                None => issues.push(DbHealthIssue {
+                    severity: DbHealthSeverity::Error,
+                    slot: core_slot.to_string(),
+                    family: String::new(),
+                    message: format!("missing core slot '{core_slot}'"),
+                }),
+                Some(db) => {
+                    if db.prefix.is_empty() || db.suffix.is_empty() {
+                        issues.push(DbHealthIssue {
+                            severity: DbHealthSeverity::Error,
+                            slot: core_slot.to_string(),
+                            family: String::new(),
+                            message: format!(
+                                "core slot '{core_slot}' has empty pool (prefix={}, suffix={})",
+                                db.prefix.len(),
+                                db.suffix.len()
+                            ),
+                        });
+                    }
+                }
+            }
+        }
+
+        let mut slot_names: Vec<&String> = self.slots.keys().collect();
+        slot_names.sort();
+
+        for slot_name in slot_names {
+            let db = &self.slots[slot_name];
+            if db.prefix.is_empty() && db.suffix.is_empty() {
+                issues.push(DbHealthIssue {
+                    severity: DbHealthSeverity::Error,
+                    slot: slot_name.clone(),
+                    family: String::new(),
+                    message: "slot has both empty prefix and suffix pools".to_string(),
+                });
+            }
+
+            for (side, fams) in [("prefix", &db.prefix), ("suffix", &db.suffix)] {
+                for fam in fams {
+                    if fam.tiers.is_empty() {
+                        issues.push(DbHealthIssue {
+                            severity: DbHealthSeverity::Error,
+                            slot: slot_name.clone(),
+                            family: fam.family.clone(),
+                            message: format!("{side} family has zero tiers"),
+                        });
+                        continue;
+                    }
+
+                    let mut saw_inc = false;
+                    let mut saw_dec = false;
+                    let mut prev_ilvl: Option<u8> = None;
+
+                    for (ti, tier) in fam.tiers.iter().enumerate() {
+                        if tier.weight_known && tier.weight == 0 {
+                            issues.push(DbHealthIssue {
+                                severity: DbHealthSeverity::Error,
+                                slot: slot_name.clone(),
+                                family: fam.family.clone(),
+                                message: format!(
+                                    "{side} tier #{ti} ('{}') has weight=0 with weight_known=true",
+                                    tier.name
+                                ),
+                            });
+                        }
+                        if tier.ilvl > 100 {
+                            issues.push(DbHealthIssue {
+                                severity: DbHealthSeverity::Error,
+                                slot: slot_name.clone(),
+                                family: fam.family.clone(),
+                                message: format!(
+                                    "{side} tier #{ti} ('{}') has out-of-range ilvl {}",
+                                    tier.name, tier.ilvl
+                                ),
+                            });
+                        }
+                        if tier.text.trim().is_empty() {
+                            issues.push(DbHealthIssue {
+                                severity: DbHealthSeverity::Error,
+                                slot: slot_name.clone(),
+                                family: fam.family.clone(),
+                                message: format!("{side} tier #{ti} has empty text"),
+                            });
+                        }
+                        if let Some(p) = prev_ilvl {
+                            if tier.ilvl > p {
+                                saw_inc = true;
+                            } else if tier.ilvl < p {
+                                saw_dec = true;
+                            }
+                        }
+                        prev_ilvl = Some(tier.ilvl);
+                    }
+
+                    if saw_inc && saw_dec {
+                        let ilvls: Vec<u8> = fam.tiers.iter().map(|t| t.ilvl).collect();
+                        issues.push(DbHealthIssue {
+                            severity: DbHealthSeverity::Error,
+                            slot: slot_name.clone(),
+                            family: fam.family.clone(),
+                            message: format!(
+                                "{side} family has non-monotonic ilvl ordering: {ilvls:?}"
+                            ),
+                        });
+                    }
+                }
+            }
+
+            for (label, ilvl, weight_known, weight, fam, text) in db
+                .desecrated_prefix
+                .iter()
+                .map(|m| ("desecrated_prefix", m.ilvl, m.weight_known, m.weight, m.family.as_str(), m.text.as_str()))
+                .chain(db.desecrated_suffix.iter().map(|m| {
+                    ("desecrated_suffix", m.ilvl, m.weight_known, m.weight, m.family.as_str(), m.text.as_str())
+                }))
+                .chain(db.bloodmark.iter().map(|m| {
+                    ("bloodmark", m.ilvl, m.weight_known, m.weight, m.family.as_str(), m.text.as_str())
+                }))
+            {
+                if weight_known && weight == 0 {
+                    issues.push(DbHealthIssue {
+                        severity: DbHealthSeverity::Error,
+                        slot: slot_name.clone(),
+                        family: fam.to_string(),
+                        message: format!("{label} mod has weight=0 with weight_known=true"),
+                    });
+                }
+                if ilvl > 100 {
+                    issues.push(DbHealthIssue {
+                        severity: DbHealthSeverity::Error,
+                        slot: slot_name.clone(),
+                        family: fam.to_string(),
+                        message: format!("{label} mod has out-of-range ilvl {ilvl}"),
+                    });
+                }
+                if text.trim().is_empty() {
+                    issues.push(DbHealthIssue {
+                        severity: DbHealthSeverity::Error,
+                        slot: slot_name.clone(),
+                        family: fam.to_string(),
+                        message: format!("{label} mod has empty text"),
+                    });
+                }
+            }
+        }
+
+        issues
     }
 
     /// Return `(family, ilvl)` from `poe2db_1_0.json` for a parsed modifier (matching `craft_advisor.py::_lookup_mod_meta`).
@@ -2681,5 +2874,116 @@ mod wave4a_poe2db_tests {
             sc_pools.s0.iter().any(|e| mod_fam(e.mod_u64) == FAM_BOW_PROJ_DMG),
             "Sceptre MinionGainPuppetMasterOnCommand must classify as FAM_BOW_PROJ_DMG (not Dead_S)"
         );
+    }
+
+    #[test]
+    fn verify_health_catches_corrupt_weights_non_monotonic_ilvl_and_missing_core_slots() {
+        let corrupt_json = r#"{
+            "Boots (INT)": {
+                "prefix": [
+                    {
+                        "family": "MovementVelocity",
+                        "tags": ["speed"],
+                        "tiers": [
+                            {"ilvl": 15, "weight": 1000, "weight_known": true, "str": "15% increased Movement Speed", "name": "Runner's"},
+                            {"ilvl": 82, "weight": 0, "weight_known": true, "str": "35% increased Movement Speed", "name": "Hellion's"},
+                            {"ilvl": 50, "weight": 1000, "weight_known": true, "str": "25% increased Movement Speed", "name": "Cheetah's"}
+                        ]
+                    },
+                    {
+                        "family": "EmptyFamily",
+                        "tags": [],
+                        "tiers": []
+                    }
+                ],
+                "suffix": []
+            }
+        }"#;
+        let db = Poe2Db::load_from_str(corrupt_json).expect("load corrupt db");
+        let issues = db.verify_health();
+        assert!(
+            issues.iter().any(|i| i.message.contains("weight=0")),
+            "must catch zero weight with weight_known=true: {issues:?}"
+        );
+        assert!(
+            issues.iter().any(|i| i.message.contains("non-monotonic ilvl")),
+            "must catch zig-zag ilvl ordering: {issues:?}"
+        );
+        assert!(
+            issues.iter().any(|i| i.message.contains("zero tiers")),
+            "must catch empty mod family: {issues:?}"
+        );
+        assert!(
+            issues.iter().any(|i| i.message.contains("missing core slot")),
+            "must catch missing core slots: {issues:?}"
+        );
+        assert!(
+            issues.iter().any(|i| i.slot == "Boots (INT)" && i.message.contains("empty pool")),
+            "must catch empty suffix pool on core slot: {issues:?}"
+        );
+    }
+
+    #[test]
+    fn verify_health_passes_on_healthy_core_schema_and_real_poe2db_if_present() {
+        // 1. Minimal synthetic DB with all CORE_POE2DB_SLOTS healthy -> 0 issues
+        let mut map = serde_json::Map::new();
+        for &slot in CORE_POE2DB_SLOTS {
+            map.insert(
+                slot.to_string(),
+                serde_json::json!({
+                    "prefix": [{
+                        "family": "BaseLife",
+                        "tags": ["life"],
+                        "tiers": [
+                            {"ilvl": 1, "weight": 1000, "weight_known": true, "str": "+(10—20) to maximum Life", "name": "Hale"},
+                            {"ilvl": 54, "weight": 1000, "weight_known": true, "str": "+(70—79) to maximum Life", "name": "Vigorous"}
+                        ]
+                    }],
+                    "suffix": [{
+                        "family": "FireResistance",
+                        "tags": ["fire_resistance"],
+                        "tiers": [
+                            {"ilvl": 82, "weight": 1000, "weight_known": true, "str": "+(42—45)% to Fire Resistance", "name": "of Tzteosh"},
+                            {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(36—41)% to Fire Resistance", "name": "of the Magma"}
+                        ]
+                    }]
+                }),
+            );
+        }
+        let synth = Poe2Db::load_from_str(&serde_json::Value::Object(map).to_string())
+            .expect("load healthy synthetic db");
+        assert!(
+            synth.verify_health().is_empty(),
+            "healthy synthetic db must have zero issues: {:?}",
+            synth.verify_health()
+        );
+
+        // 2. Real poe2db_1_0.json verification when present in standard app-data or repo data/
+        let mut candidates: Vec<std::path::PathBuf> = vec![
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("..")
+                .join("data")
+                .join("poe2db_1_0.json"),
+        ];
+        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
+            let base = std::path::PathBuf::from(local);
+            for app in ["poe2-crafting-bench", "poe2-ledger"] {
+                candidates.push(
+                    base.join(app)
+                        .join("leagues")
+                        .join("conquerors_of_wraeclast")
+                        .join("poe2db_1_0.json"),
+                );
+            }
+        }
+        if let Some(path) = candidates.into_iter().find(|p| p.is_file()) {
+            let real_db = Poe2Db::load_from_file(&path).expect("load real poe2db_1_0.json");
+            let real_issues = real_db.verify_health();
+            assert!(
+                real_issues.is_empty(),
+                "real poe2db_1_0.json health check failed: {real_issues:?}"
+            );
+        }
     }
 }
