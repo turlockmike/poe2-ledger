@@ -4699,4 +4699,112 @@ fn tower_shield_and_crest_shield_surfaces_queries_parsing_symmetry_and_valuation
     );
 }
 
+#[test]
+fn gloves_dex_int_melee2_behemoth_talons_monotonic_es_no_fake_rib_jump() {
+    // Regression test for live `Behemoth Talons` (Vaal Wraps, Gloves (DEX/INT), 2S, +2 Melee,
+    // 60% Horror, [F] Mana, T2 85% EV/ES, T2 11-26 Flat Phys):
+    // In a sparse 8-comp (2S, +2 Melee, Horror) stratum where the 3 most expensive comps
+    // (160d/210d/350d) sit at low ES (49..54 ES), a tight pure-ES kernel penalized 78..99 ES
+    // gloves so severely that deleting T2 85% EV/ES (78 -> 51 ES) created a fake +40d jump
+    // and made Ancient Rib / Omen of Light look profitable on T2/T1 EV/ES prefixes!
+    let live_comps = [
+        (30.0, 49.0, 0.0, 33.0, 0.0, 83.0),
+        (34.0, 80.0, 147.0, 16.0, 0.0, 65.0),
+        (35.0, 45.0, 0.0, 62.0, 0.0, 83.0),
+        (59.0, 174.0, 34.0, 0.0, 0.0, 58.0),
+        (90.0, 95.0, 124.0, 16.0, 0.0, 79.0),
+        (160.0, 51.0, 137.0, 28.0, 31.0, 64.0),
+        (210.0, 49.0, 0.0, 75.0, 0.0, 62.0),
+        (350.0, 54.0, 0.0, 76.0, 0.0, 103.0),
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, &(price, es, life, flat_atk, crit, res))| SurfaceListing {
+        id: format!("gdi_bt_{i}"),
+        name: format!("Vaal Wraps {i}"),
+        base_type: "Vaal Wraps".into(),
+        ilvl: 82,
+        sockets: 2,
+        has_horror: true,
+        melee_skills: 2,
+        listed_es: es,
+        proj_es: es,
+        max_life: life,
+        flat_atk_dmg: flat_atk,
+        crit_score: crit,
+        eff_res_score: res,
+        price_div: price,
+        source_query: "g2_hyb_melee2_horror".into(),
+        ..Default::default()
+    })
+    .collect::<Vec<_>>();
+
+    let val = LiveSurfaceValuator::from_listings("Gloves (DEX/INT)", live_comps);
+    let meta = ItemMeta {
+        slot_id: SLOT_GLOVES,
+        ilvl: 80,
+        sockets: 2,
+        base_es: 23,
+        base_ev: 80,
+        fractured_item: true,
+        ..Default::default()
+    };
+
+    // Base state: [F] Mana + T2 Flat Phys + +2 Melee + +30 Dex + 60% Horror
+    let st_51_es_brick = CraftState::from_slice(&[
+        pack_mod(0, FAM_DEAD_P, 2, 70, 0, FLG_FRAC),
+        pack_mod(0, FAM_FLAT_ATK, 2, 70, 18, 0),
+        pack_mod(0, FAM_DEAD_P, 5, 40, 0, FLG_DESEC),
+        pack_mod(1, FAM_MELEE_LVL, 1, 75, 2, 0),
+        pack_mod(1, FAM_GOOD_INT, 3, 66, 30, 0),
+        pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+    ]);
+    // Adding T2 85% EV/ES (Behemoth Talons as-is, ~78 ES)
+    let st_78_es_asis = CraftState::from_slice(&[
+        pack_mod(0, FAM_DEAD_P, 2, 70, 0, FLG_FRAC),
+        pack_mod(0, FAM_FLAT_ATK, 2, 70, 18, 0),
+        pack_mod(0, FAM_PCT_EV_ES, 2, 70, 85, 0),
+        pack_mod(1, FAM_MELEE_LVL, 1, 75, 2, 0),
+        pack_mod(1, FAM_GOOD_INT, 3, 66, 30, 0),
+        pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+    ]);
+    // Adding T1 Flat EV/ES (~99 ES)
+    let st_99_es_flat = CraftState::from_slice(&[
+        pack_mod(0, FAM_DEAD_P, 2, 70, 0, FLG_FRAC),
+        pack_mod(0, FAM_FLAT_ATK, 2, 70, 18, 0),
+        pack_mod(0, FAM_FLAT_ES, 1, 75, 26, FLG_DESEC),
+        pack_mod(1, FAM_MELEE_LVL, 1, 75, 2, 0),
+        pack_mod(1, FAM_GOOD_INT, 3, 66, 30, 0),
+        pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+    ]);
+    // Double-flat (51 ES + T1 Flat Fire)
+    let st_51_es_dbl_flat = CraftState::from_slice(&[
+        pack_mod(0, FAM_DEAD_P, 2, 70, 0, FLG_FRAC),
+        pack_mod(0, FAM_FLAT_ATK, 2, 70, 18, 0),
+        pack_mod(0, FAM_FLAT_ELE, 1, 75, 36, FLG_DESEC),
+        pack_mod(1, FAM_MELEE_LVL, 1, 75, 2, 0),
+        pack_mod(1, FAM_GOOD_INT, 3, 66, 30, 0),
+        pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+    ]);
+
+    let (_, v51) = val.eval_state_checked(&st_51_es_brick, &meta).unwrap();
+    let (_, v78) = val.eval_state_checked(&st_78_es_asis, &meta).unwrap();
+    let (_, v99) = val.eval_state_checked(&st_99_es_flat, &meta).unwrap();
+    let (_, v_dbl) = val.eval_state_checked(&st_51_es_dbl_flat, &meta).unwrap();
+
+    assert!(
+        v78 >= v51,
+        "Keeping T2 85% EV/ES (78 ES: {v78:.2}d) must NOT be worth less than bricked 51 ES ({v51:.2}d)"
+    );
+    assert!(
+        v99 >= v78,
+        "Higher 99 ES Flat EV/ES ({v99:.2}d) must NOT drop below 78 ES ({v78:.2}d)"
+    );
+    assert!(
+        v_dbl < 50.0,
+        "Double-flat 51 ES ({v_dbl:.2}d) must not explode to 70d+ off two distant 210d/350d comps"
+    );
+}
+
+
 

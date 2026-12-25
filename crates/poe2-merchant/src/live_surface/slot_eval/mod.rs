@@ -807,32 +807,40 @@ impl LiveSurfaceValuator {
         {
             return None;
         }
-        let query_es = match slot {
-            SurfaceSlot::Ring
-            | SurfaceSlot::Belt
-            | SurfaceSlot::SapphireJewel
-            | SurfaceSlot::RubyJewel
-            | SurfaceSlot::EmeraldJewel => proj_es,
-            SurfaceSlot::BootsInt
-            | SurfaceSlot::BootsDexInt
-            | SurfaceSlot::GlovesInt
-            | SurfaceSlot::GlovesStr
-            | SurfaceSlot::GlovesStrDex
-            | SurfaceSlot::GlovesStrInt
-            | SurfaceSlot::GlovesDexInt
-            | SurfaceSlot::HelmetInt
-            | SurfaceSlot::Focus
-            | SurfaceSlot::TowerShield
-            | SurfaceSlot::CrestShield
-            | SurfaceSlot::BodyArmourInt
-            | SurfaceSlot::Amulet
-            | SurfaceSlot::TwoHandSword
-            | SurfaceSlot::Crossbow
-            | SurfaceSlot::Sceptre
-            | SurfaceSlot::Wand
-            | SurfaceSlot::Quarterstaff
-            | SurfaceSlot::Bow
-            | SurfaceSlot::Quiver => proj_es.max(min_es_anchor),
+        let is_hybrid_melee2 = matches!(
+            slot,
+            SurfaceSlot::GlovesDexInt | SurfaceSlot::GlovesStrInt
+        ) && key.melee_skills >= 2;
+        let query_es = if is_hybrid_melee2 {
+            proj_es
+        } else {
+            match slot {
+                SurfaceSlot::Ring
+                | SurfaceSlot::Belt
+                | SurfaceSlot::SapphireJewel
+                | SurfaceSlot::RubyJewel
+                | SurfaceSlot::EmeraldJewel => proj_es,
+                SurfaceSlot::BootsInt
+                | SurfaceSlot::BootsDexInt
+                | SurfaceSlot::GlovesInt
+                | SurfaceSlot::GlovesStr
+                | SurfaceSlot::GlovesStrDex
+                | SurfaceSlot::GlovesStrInt
+                | SurfaceSlot::GlovesDexInt
+                | SurfaceSlot::HelmetInt
+                | SurfaceSlot::Focus
+                | SurfaceSlot::TowerShield
+                | SurfaceSlot::CrestShield
+                | SurfaceSlot::BodyArmourInt
+                | SurfaceSlot::Amulet
+                | SurfaceSlot::TwoHandSword
+                | SurfaceSlot::Crossbow
+                | SurfaceSlot::Sceptre
+                | SurfaceSlot::Wand
+                | SurfaceSlot::Quarterstaff
+                | SurfaceSlot::Bow
+                | SurfaceSlot::Quiver => proj_es.max(min_es_anchor),
+            }
         };
 
         let pos = pts.partition_point(|p| p.proj_es < query_es);
@@ -840,15 +848,20 @@ impl LiveSurfaceValuator {
         let half_band = (query_es * half_frac).max(half_min);
         let wide_band = (query_es * wide_frac).max(wide_min);
 
-        let mut lo = pos;
-        while lo > 0 && query_es - pts[lo - 1].proj_es <= half_band {
-            lo -= 1;
-        }
-        let mut hi = pos;
-        while hi < pts.len() && pts[hi].proj_es - query_es <= half_band {
-            hi += 1;
-        }
-        if hi - lo < 4 {
+        let (mut lo, mut hi) = if is_hybrid_melee2 {
+            (0usize, pts.len())
+        } else {
+            let mut l = pos;
+            while l > 0 && query_es - pts[l - 1].proj_es <= half_band {
+                l -= 1;
+            }
+            let mut h = pos;
+            while h < pts.len() && pts[h].proj_es - query_es <= half_band {
+                h += 1;
+            }
+            (l, h)
+        };
+        if !is_hybrid_melee2 && hi - lo < 4 {
             while lo > 0 && query_es - pts[lo - 1].proj_es <= wide_band {
                 lo -= 1;
             }
@@ -856,7 +869,7 @@ impl LiveSurfaceValuator {
                 hi += 1;
             }
         }
-        if hi - lo < 4 {
+        if !is_hybrid_melee2 && hi - lo < 4 {
             lo = pos.saturating_sub(4);
             hi = (lo + 8).min(pts.len());
             if hi - lo < 8 {
@@ -864,7 +877,11 @@ impl LiveSurfaceValuator {
             }
         }
 
-        let es_bw = spec.primary_bw;
+        let (es_bw, es_w_scale) = if is_hybrid_melee2 {
+            (110.0_f64, 0.25_f64)
+        } else {
+            (spec.primary_bw, 1.0_f64)
+        };
         let res_bw = spec.secondary_bw;
         let res_w_scale = spec.res_w_scale;
 
@@ -950,7 +967,7 @@ impl LiveSurfaceValuator {
                         mf_dist2 += wj * dz_c * dz_c;
                     }
                 }
-                let kernel_w = (-0.5 * (d_es * d_es + eff_res_w * d_res * d_res + mf_dist2))
+                let kernel_w = (-0.5 * (es_w_scale * d_es * d_es + eff_res_w * d_res * d_res + mf_dist2))
                     .exp()
                     .max(1e-4);
                 let w = kernel_w * p.age_weight;
@@ -970,7 +987,7 @@ impl LiveSurfaceValuator {
                 } else {
                     (p.eff_res - eff_res) / res_bw
                 };
-                let kernel_w = (-0.5 * (d_es * d_es + res_w_scale * d_res * d_res))
+                let kernel_w = (-0.5 * (es_w_scale * d_es * d_es + res_w_scale * d_res * d_res))
                     .exp()
                     .max(1e-4);
                 let w = kernel_w * p.age_weight;
@@ -1094,6 +1111,11 @@ impl LiveSurfaceValuator {
                     slope
                 };
                 (d, (eff_slope * d).exp().clamp(0.50, 2.00))
+            }
+            SurfaceSlot::GlovesDexInt | SurfaceSlot::GlovesStrInt if is_hybrid_melee2 => {
+                let d = (query_es - mean_es).clamp(-40.0, 90.0);
+                let eff_slope = slope.clamp(0.0, 0.004);
+                (d, (eff_slope * d).exp().clamp(0.97, 1.25))
             }
             SurfaceSlot::BootsInt
             | SurfaceSlot::BootsDexInt
