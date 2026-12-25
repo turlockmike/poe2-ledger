@@ -41,6 +41,8 @@ impl LiveSurfaceValuator {
         let fm_veiled = (flg & FLG_FM_VEILED) != 0;
         let is_str_gloves =
             meta.slot_id == SLOT_GLOVES && meta.base_ar > 0 && meta.base_es == 0 && meta.base_ev == 0;
+        let is_str_dex_gloves =
+            meta.slot_id == SLOT_GLOVES && meta.base_ar > 0 && meta.base_ev > 0 && meta.base_es == 0;
 
         let mut ms = 0u8;
         let mut minion_skills = 0u8;
@@ -552,6 +554,10 @@ impl LiveSurfaceValuator {
                 let (_, _, proj_ar) = projected_defences(st, meta, false);
                 proj_ar as f64
             }
+            SLOT_GLOVES if is_str_dex_gloves => {
+                let (_, proj_ev, proj_ar) = projected_defences(st, meta, false);
+                (proj_ar + proj_ev) as f64
+            }
             SLOT_GLOVES => projected_es(st, meta, false) as f64,
             SLOT_AMULET => spirit,
             SLOT_SCEPTRE => {
@@ -622,7 +628,7 @@ impl LiveSurfaceValuator {
                 crit_score,
                 more_spell_dmg,
             ),
-            SLOT_GLOVES if is_str_gloves => compute_str_gloves_suffix_score(
+            SLOT_GLOVES if is_str_gloves || is_str_dex_gloves => compute_str_gloves_suffix_score(
                 max_life,
                 ele_res,
                 chaos_res,

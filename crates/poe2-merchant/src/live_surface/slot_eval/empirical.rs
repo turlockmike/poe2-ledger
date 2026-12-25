@@ -100,8 +100,10 @@ pub(crate) fn extract_listing_mf(
             l.max_mana + 2.0 * l.flat_es
         }
         SurfaceSlot::BootsInt
+        | SurfaceSlot::BootsDexInt
         | SurfaceSlot::GlovesInt
         | SurfaceSlot::GlovesStr
+        | SurfaceSlot::GlovesStrDex
         | SurfaceSlot::GlovesStrInt
         | SurfaceSlot::GlovesDexInt
         | SurfaceSlot::HelmetInt
@@ -131,8 +133,10 @@ pub(crate) fn extract_listing_mf(
             }
         }
         SurfaceSlot::BootsInt
+        | SurfaceSlot::BootsDexInt
         | SurfaceSlot::GlovesInt
         | SurfaceSlot::GlovesStr
+        | SurfaceSlot::GlovesStrDex
         | SurfaceSlot::GlovesStrInt
         | SurfaceSlot::GlovesDexInt
         | SurfaceSlot::HelmetInt
@@ -151,8 +155,10 @@ pub(crate) fn extract_listing_mf(
     let f10_crit_multi = match slot {
         SurfaceSlot::Focus => l.spell_crit_damage,
         SurfaceSlot::BootsInt
+        | SurfaceSlot::BootsDexInt
         | SurfaceSlot::GlovesInt
         | SurfaceSlot::GlovesStr
+        | SurfaceSlot::GlovesStrDex
         | SurfaceSlot::GlovesStrInt
         | SurfaceSlot::GlovesDexInt
         | SurfaceSlot::HelmetInt
@@ -181,8 +187,10 @@ pub(crate) fn extract_listing_mf(
         | SurfaceSlot::EmeraldJewel => l.spell_dmg_inc.max(l.more_spell_dmg),
         SurfaceSlot::Sceptre => l.ally_dmg.max(l.more_spell_dmg),
         SurfaceSlot::BootsInt
+        | SurfaceSlot::BootsDexInt
         | SurfaceSlot::GlovesInt
         | SurfaceSlot::GlovesStr
+        | SurfaceSlot::GlovesStrDex
         | SurfaceSlot::GlovesStrInt
         | SurfaceSlot::GlovesDexInt
         | SurfaceSlot::HelmetInt
@@ -201,8 +209,10 @@ pub(crate) fn extract_listing_mf(
         SurfaceSlot::Sceptre => l.ally_speed.max(l.atk_speed),
         SurfaceSlot::Ring | SurfaceSlot::Amulet | SurfaceSlot::Belt => l.minion_speed * 5.0,
         SurfaceSlot::BootsInt
+        | SurfaceSlot::BootsDexInt
         | SurfaceSlot::GlovesInt
         | SurfaceSlot::GlovesStr
+        | SurfaceSlot::GlovesStrDex
         | SurfaceSlot::GlovesStrInt
         | SurfaceSlot::GlovesDexInt
         | SurfaceSlot::HelmetInt
@@ -222,13 +232,14 @@ pub(crate) fn extract_listing_mf(
             (if l.has_life_as_es || l.has_cbf { 45.0 } else { 0.0 })
                 + (if l.has_cb_imm { 20.0 } else { 0.0 })
         }
-        SurfaceSlot::BootsInt => {
+        SurfaceSlot::BootsInt | SurfaceSlot::BootsDexInt => {
             (if l.has_cbf { 42.0 } else { 0.0 })
                 + (if l.has_cb_imm { 32.0 } else { 0.0 })
                 + l.cooldown_recovery * 1.5
         }
         SurfaceSlot::GlovesInt
         | SurfaceSlot::GlovesStr
+        | SurfaceSlot::GlovesStrDex
         | SurfaceSlot::GlovesStrInt
         | SurfaceSlot::GlovesDexInt => {
             (if l.has_eldra_cull { 38.0 } else { 0.0 }) + (l.melee_skills as f64) * 25.0
@@ -313,8 +324,10 @@ pub(crate) fn extract_state_mf(s: &ExtractedStateStats, slot: SurfaceSlot) -> [f
             s.max_mana + 2.0 * s.flat_es
         }
         SurfaceSlot::BootsInt
+        | SurfaceSlot::BootsDexInt
         | SurfaceSlot::GlovesInt
         | SurfaceSlot::GlovesStr
+        | SurfaceSlot::GlovesStrDex
         | SurfaceSlot::GlovesStrInt
         | SurfaceSlot::GlovesDexInt
         | SurfaceSlot::HelmetInt
@@ -344,8 +357,10 @@ pub(crate) fn extract_state_mf(s: &ExtractedStateStats, slot: SurfaceSlot) -> [f
             }
         }
         SurfaceSlot::BootsInt
+        | SurfaceSlot::BootsDexInt
         | SurfaceSlot::GlovesInt
         | SurfaceSlot::GlovesStr
+        | SurfaceSlot::GlovesStrDex
         | SurfaceSlot::GlovesStrInt
         | SurfaceSlot::GlovesDexInt
         | SurfaceSlot::HelmetInt
@@ -364,8 +379,10 @@ pub(crate) fn extract_state_mf(s: &ExtractedStateStats, slot: SurfaceSlot) -> [f
     let f10_crit_multi = match slot {
         SurfaceSlot::Focus => s.spell_crit_damage,
         SurfaceSlot::BootsInt
+        | SurfaceSlot::BootsDexInt
         | SurfaceSlot::GlovesInt
         | SurfaceSlot::GlovesStr
+        | SurfaceSlot::GlovesStrDex
         | SurfaceSlot::GlovesStrInt
         | SurfaceSlot::GlovesDexInt
         | SurfaceSlot::HelmetInt
@@ -394,8 +411,10 @@ pub(crate) fn extract_state_mf(s: &ExtractedStateStats, slot: SurfaceSlot) -> [f
         | SurfaceSlot::EmeraldJewel => s.spell_dmg_inc.max(s.more_spell_dmg),
         SurfaceSlot::Sceptre => s.ally_dmg.max(s.more_spell_dmg),
         SurfaceSlot::BootsInt
+        | SurfaceSlot::BootsDexInt
         | SurfaceSlot::GlovesInt
         | SurfaceSlot::GlovesStr
+        | SurfaceSlot::GlovesStrDex
         | SurfaceSlot::GlovesStrInt
         | SurfaceSlot::GlovesDexInt
         | SurfaceSlot::HelmetInt
@@ -414,8 +433,10 @@ pub(crate) fn extract_state_mf(s: &ExtractedStateStats, slot: SurfaceSlot) -> [f
         SurfaceSlot::Sceptre => s.ally_speed.max(s.atk_speed),
         SurfaceSlot::Ring | SurfaceSlot::Amulet | SurfaceSlot::Belt => s.minion_speed * 5.0,
         SurfaceSlot::BootsInt
+        | SurfaceSlot::BootsDexInt
         | SurfaceSlot::GlovesInt
         | SurfaceSlot::GlovesStr
+        | SurfaceSlot::GlovesStrDex
         | SurfaceSlot::GlovesStrInt
         | SurfaceSlot::GlovesDexInt
         | SurfaceSlot::HelmetInt
@@ -435,13 +456,14 @@ pub(crate) fn extract_state_mf(s: &ExtractedStateStats, slot: SurfaceSlot) -> [f
             (if s.has_life_as_es || s.has_cbf { 45.0 } else { 0.0 })
                 + (if s.has_cb { 20.0 } else { 0.0 })
         }
-        SurfaceSlot::BootsInt => {
+        SurfaceSlot::BootsInt | SurfaceSlot::BootsDexInt => {
             (if s.has_cbf { 42.0 } else { 0.0 })
                 + (if s.has_cb { 32.0 } else { 0.0 })
                 + s.cooldown_recovery * 1.5
         }
         SurfaceSlot::GlovesInt
         | SurfaceSlot::GlovesStr
+        | SurfaceSlot::GlovesStrDex
         | SurfaceSlot::GlovesStrInt
         | SurfaceSlot::GlovesDexInt => {
             (if s.has_eldra_cull { 38.0 } else { 0.0 }) + (s.melee_skills as f64) * 25.0
@@ -583,6 +605,16 @@ impl StratumEmpiricalModel {
             if (max_v - min_v) < 1e-3 {
                 model.scales[j] = MF_SCALE_FLOORS[j];
                 model.means[j] = if min_v.is_finite() { min_v } else { 0.0 };
+                continue;
+            }
+            // Require at least 2 listings on BOTH sides of the feature range so a single
+            // isolated outlier listing (e.g. 1 of 8 listings carrying Chaos Res at 350d)
+            // can NEVER hijack ridge elasticity or kernel distance!
+            let above_min = col_buf.iter().filter(|&&v| v > min_v + 1e-3).count();
+            let below_max = col_buf.iter().filter(|&&v| v + 1e-3 < max_v).count();
+            if above_min < 2 || below_max < 2 {
+                model.scales[j] = MF_SCALE_FLOORS[j];
+                model.means[j] = (mean_j / sum_w) as f32;
                 continue;
             }
             mean_j /= sum_w;
@@ -810,8 +842,10 @@ fn listing_to_state_stats_and_meta(
             }
         }
         SurfaceSlot::GlovesStr => (0, 120, 0),
+        SurfaceSlot::GlovesStrDex => (0, 80, 80),
         SurfaceSlot::GlovesStrInt => (45, 80, 0),
         SurfaceSlot::GlovesDexInt => (45, 0, 80),
+        SurfaceSlot::BootsDexInt => (45, 0, 110),
         SurfaceSlot::BootsInt | SurfaceSlot::GlovesInt | SurfaceSlot::HelmetInt => (75, 0, 0),
         _ => (0, 0, 0),
     };

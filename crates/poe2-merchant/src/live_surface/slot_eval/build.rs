@@ -41,7 +41,7 @@ pub(super) fn listing_eff_score_for_slot(l: &SurfaceListing, slot_id: u8, slot_k
             l.crit_score,
             l.more_spell_dmg,
         ),
-        SurfaceSlot::GlovesStr => compute_str_gloves_suffix_score(
+        SurfaceSlot::GlovesStr | SurfaceSlot::GlovesStrDex => compute_str_gloves_suffix_score(
             l.max_life,
             l.ele_res,
             l.chaos_res,
@@ -72,7 +72,7 @@ pub(super) fn listing_eff_score_for_slot(l: &SurfaceListing, slot_id: u8, slot_k
             l.rarity,
             l.es_recharge,
         ),
-        SurfaceSlot::BootsInt => compute_boots_suffix_score(
+        SurfaceSlot::BootsInt | SurfaceSlot::BootsDexInt => compute_boots_suffix_score(
             l.ele_res,
             l.chaos_res,
             l.int_attr,
@@ -303,17 +303,21 @@ impl LiveSurfaceValuator {
             let age_w = listing_age_weight(l.effective_indexed_utc_secs(), ref_epoch_s);
             let eff_res = listing_eff_score_for_slot(l, slot_id, &surface.slot_key);
             match slot {
-                SurfaceSlot::BootsInt => {
+                SurfaceSlot::BootsInt | SurfaceSlot::BootsDexInt => {
+                    let is_hyb_boots = slot == SurfaceSlot::BootsDexInt;
+                    let min_boot_es = if is_hyb_boots { 35.0 } else { 100.0 };
                     if !l.fractured
                         && !l.crafted
                         && l.ilvl >= 82
                         && l.sockets >= 2
-                        && (l.source_query == "s2_i82_base_floor" || l.ms < 25)
+                        && (l.source_query == "s2_i82_base_floor"
+                            || l.source_query == "bdi_2s_i82_base"
+                            || l.ms < 25)
                     {
                         base_prices.push((l.price_div, age_w));
                     }
                     let ms_tier = bucket_ms(l.ms);
-                    if ms_tier > 0 && l.proj_es >= 100.0 {
+                    if ms_tier > 0 && (l.proj_es >= min_boot_es || (is_hyb_boots && l.has_horror)) {
                         let key = StratumKey {
                             sockets: l.sockets.min(2),
                             ms_tier,
@@ -331,13 +335,14 @@ impl LiveSurfaceValuator {
                         });
                     }
                 }
-                SurfaceSlot::GlovesStr => {
+                SurfaceSlot::GlovesStr | SurfaceSlot::GlovesStrDex => {
                     if !l.fractured
                         && !l.crafted
                         && !l.has_horror
                         && l.ilvl >= 80
                         && l.sockets >= 2
                         && (l.source_query == "gstr_2s_i80_base"
+                            || l.source_query == "gstrdex_2s_i80_base"
                             || (l.melee_skills < 2 && l.proj_es < 260.0))
                     {
                         base_prices.push((l.price_div, age_w));
@@ -365,6 +370,7 @@ impl LiveSurfaceValuator {
                 | SurfaceSlot::GlovesDexInt => {
                     let base_es_cap = if is_hyb_gloves { 65.0 } else { 115.0 };
                     let min_stratum_es = if is_hyb_gloves { 35.0 } else { 55.0 };
+                    let stratify_melee = slot == SurfaceSlot::GlovesDexInt;
                     if !l.fractured
                         && !l.crafted
                         && !l.has_horror
@@ -372,13 +378,20 @@ impl LiveSurfaceValuator {
                         && l.sockets >= 2
                         && (l.source_query == "g2_i80_base_floor"
                             || l.source_query == "g2_hyb_i80_base_floor"
-                            || l.proj_es < base_es_cap)
+                            || (l.melee_skills < 2 && l.proj_es < base_es_cap))
                     {
                         base_prices.push((l.price_div, age_w));
                     }
-                    if l.proj_es >= min_stratum_es {
+                    if l.proj_es >= min_stratum_es
+                        || (stratify_melee && (l.melee_skills >= 2 || l.has_horror))
+                    {
                         let key = StratumKey {
                             sockets: l.sockets.clamp(1, 2),
+                            melee_skills: if stratify_melee {
+                                l.melee_skills.min(2)
+                            } else {
+                                0
+                            },
                             has_horror: l.has_horror,
                             ..Default::default()
                         };
@@ -942,7 +955,12 @@ impl LiveSurfaceValuator {
         };
 
         let horror_discount_ratio = match surface_slot {
-            Some(SurfaceSlot::BootsInt) => {
+            Some(SurfaceSlot::BootsInt | SurfaceSlot::BootsDexInt) => {
+                let (es_lo, es_hi) = if surface_slot == Some(SurfaceSlot::BootsDexInt) {
+                    (60.0, 155.0)
+                } else {
+                    (185.0, 260.0)
+                };
                 let k_h = StratumKey {
                     sockets: 2,
                     ms_tier: 35,
@@ -957,12 +975,12 @@ impl LiveSurfaceValuator {
                     (Some(h_pts), Some(nh_pts)) if h_pts.len() >= 4 && nh_pts.len() >= 4 => {
                         let h_mid: Vec<(f64, f64)> = h_pts
                             .iter()
-                            .filter(|p| (185.0..=260.0).contains(&p.proj_es))
+                            .filter(|p| (es_lo..=es_hi).contains(&p.proj_es))
                             .map(|p| (p.price_div, p.age_weight))
                             .collect();
                         let nh_mid: Vec<(f64, f64)> = nh_pts
                             .iter()
-                            .filter(|p| (185.0..=260.0).contains(&p.proj_es))
+                            .filter(|p| (es_lo..=es_hi).contains(&p.proj_es))
                             .map(|p| (p.price_div, p.age_weight))
                             .collect();
                         let (_, hp) = robust_weighted_quantiles(if h_mid.len() >= 3 {

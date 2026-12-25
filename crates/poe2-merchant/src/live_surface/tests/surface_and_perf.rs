@@ -1245,8 +1245,8 @@ fn perf_regression_multi_slot_10k_leaf_budgets_and_end_to_end_solves() {
 fn surface_slot_exhaustive_table_and_zero_skill_cap_clamping() {
     use super::super::slot_eval::spec::ALL_SURFACE_SLOTS;
 
-    // 1. All 21 SurfaceSlot variants round-trip cleanly with valid, finite, positive specs.
-    assert_eq!(ALL_SURFACE_SLOTS.len(), 21);
+    // 1. All 23 SurfaceSlot variants round-trip cleanly with valid, finite, positive specs.
+    assert_eq!(ALL_SURFACE_SLOTS.len(), 23);
     let mut seen_keys = HashSet::new();
     for slot in ALL_SURFACE_SLOTS {
         let k = slot.canonical_key();

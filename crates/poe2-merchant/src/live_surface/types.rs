@@ -29,7 +29,9 @@ pub type SurfaceEntry = SurfaceListing;
 
 #[inline]
 pub(crate) fn is_str_gloves_slot(slot_id: u8, slot_key: &str) -> bool {
-    slot_id == SLOT_GLOVES && slot_key.eq_ignore_ascii_case("Gloves (STR)")
+    slot_id == SLOT_GLOVES
+        && (slot_key.eq_ignore_ascii_case("Gloves (STR)")
+            || slot_key.eq_ignore_ascii_case("Gloves (STR/DEX)"))
 }
 
 #[inline]

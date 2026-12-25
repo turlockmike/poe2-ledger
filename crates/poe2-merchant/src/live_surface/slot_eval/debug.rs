@@ -69,6 +69,10 @@ impl LiveSurfaceValuator {
                     let h_tag = if k.has_horror { "Horror" } else { "NO-Horror" };
                     format!("{}S · {}% MS · {}", k.sockets, k.ms_tier, h_tag)
                 }
+                Some(SurfaceSlot::BootsDexInt) => {
+                    let h_tag = if k.has_horror { "Horror" } else { "NO-Horror" };
+                    format!("{}S EV/ES · {}% MS · {}", k.sockets, k.ms_tier, h_tag)
+                }
                 Some(SurfaceSlot::GlovesStr) => {
                     let h_tag = if k.has_horror { " · Horror" } else { "" };
                     let m_tag = if k.melee_skills > 0 {
@@ -78,9 +82,25 @@ impl LiveSurfaceValuator {
                     };
                     format!("{}S STR{m_tag}{h_tag}", k.sockets)
                 }
-                Some(
-                    SurfaceSlot::GlovesInt | SurfaceSlot::GlovesStrInt | SurfaceSlot::GlovesDexInt,
-                ) => {
+                Some(SurfaceSlot::GlovesStrDex) => {
+                    let h_tag = if k.has_horror { " · Horror" } else { "" };
+                    let m_tag = if k.melee_skills > 0 {
+                        format!(" · +{} Melee", k.melee_skills)
+                    } else {
+                        String::new()
+                    };
+                    format!("{}S AR/EV{m_tag}{h_tag}", k.sockets)
+                }
+                Some(SurfaceSlot::GlovesDexInt) => {
+                    let h_tag = if k.has_horror { "Horror" } else { "NO-Horror" };
+                    let m_tag = if k.melee_skills > 0 {
+                        format!(" · +{} Melee", k.melee_skills)
+                    } else {
+                        String::new()
+                    };
+                    format!("{}S EV/ES{m_tag} · {}", k.sockets, h_tag)
+                }
+                Some(SurfaceSlot::GlovesInt | SurfaceSlot::GlovesStrInt) => {
                     let h_tag = if k.has_horror { "Horror" } else { "NO-Horror" };
                     format!("{}S · {}", k.sockets, h_tag)
                 }
@@ -237,7 +257,7 @@ impl LiveSurfaceValuator {
         let s = Self::extract_state_stats(st, meta);
 
         let key = match slot {
-            SurfaceSlot::BootsInt => {
+            SurfaceSlot::BootsInt | SurfaceSlot::BootsDexInt => {
                 let socks = s.eff_sockets.min(2);
                 if s.ms_tier == 0 {
                     let mut bases: Vec<&SurfaceListing> = self
@@ -249,7 +269,9 @@ impl LiveSurfaceValuator {
                                 && !l.fractured
                                 && l.sockets >= 2
                                 && l.ilvl >= 82
-                                && (l.source_query == "s2_i82_base_floor" || l.ms < 25)
+                                && (l.source_query == "s2_i82_base_floor"
+                                    || l.source_query == "bdi_2s_i82_base"
+                                    || l.ms < 25)
                         })
                         .collect();
                     bases.sort_by(|a, b| a.price_div.total_cmp(&b.price_div));
@@ -274,7 +296,7 @@ impl LiveSurfaceValuator {
                     }
                 }
             }
-            SurfaceSlot::GlovesStr => {
+            SurfaceSlot::GlovesStr | SurfaceSlot::GlovesStrDex => {
                 let socks = s.eff_sockets.clamp(1, 2);
                 let m = s.melee_skills.min(2);
                 let mk = |sk: u8, ml: u8, hor: bool| StratumKey {
@@ -295,7 +317,28 @@ impl LiveSurfaceValuator {
                 .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()))
                 .unwrap_or_default()
             }
-            SurfaceSlot::GlovesInt | SurfaceSlot::GlovesStrInt | SurfaceSlot::GlovesDexInt => {
+            SurfaceSlot::GlovesDexInt => {
+                let socks = s.eff_sockets.clamp(1, 2);
+                let m = s.melee_skills.min(2);
+                let mk = |sk: u8, ml: u8, hor: bool| StratumKey {
+                    sockets: sk,
+                    melee_skills: ml,
+                    has_horror: hor,
+                    ..Default::default()
+                };
+                [
+                    mk(socks, m, s.has_horror),
+                    mk(socks, m, false),
+                    mk(socks, 0, s.has_horror),
+                    mk(2, m, true),
+                    mk(2, 0, true),
+                    mk(1, 0, false),
+                ]
+                .into_iter()
+                .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()))
+                .unwrap_or_default()
+            }
+            SurfaceSlot::GlovesInt | SurfaceSlot::GlovesStrInt => {
                 let socks = s.eff_sockets.clamp(1, 2);
                 let direct = StratumKey {
                     sockets: socks,
@@ -791,7 +834,7 @@ impl LiveSurfaceValuator {
                             + 0.75 * d_mlife * d_mlife
                             + 1.30 * d_mcnt * d_mcnt;
                     }
-                } else if slot == SurfaceSlot::GlovesStr {
+                } else if matches!(slot, SurfaceSlot::GlovesStr | SurfaceSlot::GlovesStrDex) {
                     let d_as = (l.atk_speed - s.atk_speed) / 6.0;
                     dist += 0.90 * d_as * d_as;
                 } else if slot == SurfaceSlot::Quiver {

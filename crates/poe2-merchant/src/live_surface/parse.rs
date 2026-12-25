@@ -217,12 +217,17 @@ pub fn parse_trade2_surface_entry(
         .to_ascii_lowercase();
 
     // Keep pure ES items for pure-ES surfaces (skip hybrid AR/ES or EV/ES bases),
-    // while preserving hybrid Gloves queries (`g1_hyb_*` / `g2_hyb_*`) and STR Gloves (`gstr_*`).
+    // while preserving hybrid Boots (`bdi_*`), hybrid Gloves (`g1_hyb_*` / `g2_hyb_*`),
+    // STR Gloves (`gstr_*`), and AR/EV Gloves (`gstrdex_*`).
+    let is_hybrid_boots_query = source_query.starts_with("bdi_");
     let is_hybrid_gloves_query =
         source_query.starts_with("g1_hyb_") || source_query.starts_with("g2_hyb_");
     let is_str_gloves_query = source_query.starts_with("gstr_");
-    let is_pure_es_query = !is_hybrid_gloves_query
+    let is_str_dex_gloves_query = source_query.starts_with("gstrdex_");
+    let is_pure_es_query = !is_hybrid_boots_query
+        && !is_hybrid_gloves_query
         && !is_str_gloves_query
+        && !is_str_dex_gloves_query
         && (source_query.starts_with("s1_")
             || source_query.starts_with("s2_")
             || source_query.starts_with("g1_")
@@ -233,7 +238,13 @@ pub fn parse_trade2_surface_entry(
     if is_pure_es_query && (listed_ev > 0.0 || listed_ar > 0.0) {
         return None;
     }
+    if is_hybrid_boots_query && (listed_ar > 0.0 || listed_ev <= 0.0 || listed_es <= 0.0) {
+        return None;
+    }
     if is_str_gloves_query && (listed_ev > 0.0 || listed_es > 0.0) {
+        return None;
+    }
+    if is_str_dex_gloves_query && (listed_es > 0.0 || listed_ar <= 0.0 || listed_ev <= 0.0) {
         return None;
     }
 
@@ -243,7 +254,10 @@ pub fn parse_trade2_surface_entry(
     let is_str_gloves = is_str_gloves_query
         || bt_low.contains("mitts")
         || (subcat_low == "gloves" && listed_ar > 0.0 && listed_es == 0.0 && listed_ev == 0.0);
+    let is_str_dex_gloves = is_str_dex_gloves_query
+        || (subcat_low == "gloves" && listed_ar > 0.0 && listed_ev > 0.0 && listed_es == 0.0);
     let is_gloves = is_str_gloves
+        || is_str_dex_gloves
         || source_query.starts_with("g1_")
         || source_query.starts_with("g2_")
         || bt_low.contains("glove")
@@ -283,12 +297,19 @@ pub fn parse_trade2_surface_entry(
         || bt_low.contains("two hand sword");
     let is_sceptre =
         source_query.starts_with("sc_") || subcat_low == "sceptre" || bt_low.contains("sceptre");
-    let is_ring =
-        source_query.starts_with("rg_") || subcat_low == "ring" || bt_low.contains("ring");
+    let is_boots_query = is_hybrid_boots_query
+        || source_query.starts_with("s1_")
+        || source_query.starts_with("s2_");
+    let is_ring = !is_boots_query
+        && (source_query.starts_with("rg_")
+            || subcat_low == "ring"
+            || bt_low.split_whitespace().any(|w| w == "ring" || w == "rings"));
     let is_belt =
         source_query.starts_with("bl_") || subcat_low == "belt" || bt_low.contains("belt");
-    let is_wand =
-        source_query.starts_with("wd_") || subcat_low == "wand" || bt_low.contains("wand");
+    let is_wand = !is_boots_query
+        && (source_query.starts_with("wd_")
+            || subcat_low == "wand"
+            || bt_low.split_whitespace().any(|w| w == "wand" || w == "wands"));
     let is_quiver =
         source_query.starts_with("qv_") || subcat_low == "quiver" || bt_low.contains("quiver");
     let is_jewel =
@@ -301,6 +322,8 @@ pub fn parse_trade2_surface_entry(
     let mut inc_es = 0i32;
     let mut flat_ar = 0i32;
     let mut inc_ar = 0i32;
+    let mut flat_ev = 0i32;
+    let mut inc_ev = 0i32;
     let mut pct_max_es = 0.0f64;
     let mut global_def = 0.0f64;
     let mut phys_pct = 0i32;
@@ -554,7 +577,7 @@ pub fn parse_trade2_surface_entry(
                         continue;
                     }
                 }
-                if is_str_gloves
+                if (is_str_gloves || is_str_dex_gloves)
                     && !low.contains("armour break")
                     && !low.contains("applies to")
                     && !low.contains("from equipped")
@@ -563,8 +586,21 @@ pub fn parse_trade2_surface_entry(
                         flat_ar += v.round() as i32;
                         continue;
                     }
+                    if low.contains("to evasion rating") && !low.contains("increased") {
+                        flat_ev += v.round() as i32;
+                        continue;
+                    }
+                    if low.contains("increased armour") && low.contains("evasion") {
+                        inc_ar += v.round() as i32;
+                        inc_ev += v.round() as i32;
+                        continue;
+                    }
                     if low.contains("increased armour") {
                         inc_ar += v.round() as i32;
+                        continue;
+                    }
+                    if low.contains("increased evasion") {
+                        inc_ev += v.round() as i32;
                         continue;
                     }
                 }
@@ -1012,6 +1048,7 @@ pub fn parse_trade2_surface_entry(
     };
     let mut obs_rune_es = 0i32;
     let mut obs_rune_ar = 0i32;
+    let mut obs_rune_ev = 0i32;
     let mut obs_rune_phys = 0i32;
     if let Some(arr) = item.get("runeMods").and_then(|v| v.as_array()) {
         for rv in arr {
@@ -1025,6 +1062,9 @@ pub fn parse_trade2_surface_entry(
                 }
                 if rl.contains("increased") && rl.contains("armour") {
                     obs_rune_ar += extract_midpoint_int(&rl) as i32;
+                }
+                if rl.contains("increased") && rl.contains("evasion") {
+                    obs_rune_ev += extract_midpoint_int(&rl) as i32;
                 }
                 if rl.contains("increased") && rl.contains("physical damage") {
                     obs_rune_phys += extract_midpoint_int(&rl) as i32;
@@ -1132,6 +1172,41 @@ pub fn parse_trade2_surface_entry(
             0.0
         };
         (listed_ar.round(), proj_ar)
+    } else if is_str_dex_gloves {
+        let ar_rune_inc = ((eff_sockets as i32) * per_rune).max(obs_rune_ar);
+        let ev_rune_inc = ((eff_sockets as i32) * per_rune).max(obs_rune_ev);
+        let proj_ar_ev = if let Some(spec) =
+            lookup_base(&base_type).filter(|s| s.ar > 0.0 && s.ev > 0.0)
+        {
+            let base_ar = spec.ar.round() as i32;
+            let base_ev = spec.ev.round() as i32;
+            let p_ar = ((base_ar + flat_ar) as f64)
+                * (1.0 + ((inc_ar + ar_rune_inc) as f64) * 0.01)
+                * q_mult;
+            let p_ev = ((base_ev + flat_ev) as f64)
+                * (1.0 + ((inc_ev + ev_rune_inc) as f64) * 0.01)
+                * q_mult;
+            (p_ar + p_ev).round()
+        } else if listed_ar > 0.0 || listed_ev > 0.0 {
+            let d_ar = 1.0 + ((inc_ar + obs_rune_ar) as f64) * 0.01;
+            let n_ar = 1.0 + ((inc_ar + ar_rune_inc) as f64) * 0.01;
+            let d_ev = 1.0 + ((inc_ev + obs_rune_ev) as f64) * 0.01;
+            let n_ev = 1.0 + ((inc_ev + ev_rune_inc) as f64) * 0.01;
+            let p_ar = if d_ar > 0.1 {
+                listed_ar * n_ar / d_ar
+            } else {
+                listed_ar
+            };
+            let p_ev = if d_ev > 0.1 {
+                listed_ev * n_ev / d_ev
+            } else {
+                listed_ev
+            };
+            (p_ar + p_ev).round()
+        } else {
+            0.0
+        };
+        ((listed_ar + listed_ev).round(), proj_ar_ev)
     } else if is_amulet {
         (listed_es.round(), spirit.round())
     } else if is_sceptre {
@@ -1314,7 +1389,7 @@ pub fn parse_trade2_surface_entry(
             has_cb_imm,
             has_life_as_es,
         )
-    } else if is_str_gloves {
+    } else if is_str_gloves || is_str_dex_gloves {
         compute_str_gloves_suffix_score(
             max_life,
             ele_res,

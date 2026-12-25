@@ -98,8 +98,10 @@ pub struct SessionReport {
 fn short_surface_label(slot_key: &str) -> &'static str {
     match slot_key {
         "Boots (INT)" => "Boots",
+        "Boots (DEX/INT)" => "Boots-DI",
         "Gloves (INT)" => "Gloves",
         "Gloves (STR)" => "Gloves-STR",
+        "Gloves (STR/DEX)" => "Gloves-SD",
         "Gloves (STR/INT)" => "Gloves-SI",
         "Gloves (DEX/INT)" => "Gloves-DI",
         "Helmet (INT)" => "Helmet",
@@ -636,7 +638,7 @@ mod tests {
         assert_eq!(rep.craft_lab.top_item.as_deref(), Some("Miracle Grip (Base)"));
 
         assert_eq!(rep.surfaces.len(), SUPPORTED_SURFACE_SLOTS.len());
-        assert_eq!(rep.surfaces.len(), 19);
+        assert_eq!(rep.surfaces.len(), 21);
         let boots = rep.surfaces.iter().find(|s| s.slot_key == "Boots (INT)").unwrap();
         assert!(!boots.stale && boots.listings == 3 && boots.age_mins == Some(15));
         let xbow = rep.surfaces.iter().find(|s| s.slot_key == "Crossbow").unwrap();
@@ -656,8 +658,8 @@ mod tests {
         assert!(txt.contains("2H-Sword -- [STALE]"));
         assert!(txt.contains("Gloves-STR -- [STALE]"));
         assert!(!txt.contains("Slot "));
-        assert!(txt.contains("Surfaces (1/5):"));
-        assert!(txt.contains("Surfaces (5/5):"));
+        assert!(txt.contains("Surfaces (1/6):"));
+        assert!(txt.contains("Surfaces (6/6):"));
         for &slot in SUPPORTED_SURFACE_SLOTS {
             assert_ne!(
                 short_surface_label(slot),

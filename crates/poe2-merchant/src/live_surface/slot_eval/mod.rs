@@ -719,7 +719,13 @@ impl LiveSurfaceValuator {
         };
         match slot {
             SurfaceSlot::BootsInt => meta.base_ar == 0 && meta.base_ev == 0 && meta.sockets >= 1,
+            SurfaceSlot::BootsDexInt => {
+                meta.base_ev > 0 && meta.base_es > 0 && meta.base_ar == 0 && meta.sockets >= 1
+            }
             SurfaceSlot::GlovesStr => meta.base_ar > 0 && meta.base_ev == 0 && meta.base_es == 0,
+            SurfaceSlot::GlovesStrDex => {
+                meta.base_ar > 0 && meta.base_ev > 0 && meta.base_es == 0
+            }
             SurfaceSlot::GlovesStrInt => {
                 meta.base_ar > 0 && meta.base_ev == 0 && meta.base_es > 0 && meta.sockets >= 1
             }
@@ -787,8 +793,10 @@ impl LiveSurfaceValuator {
             | SurfaceSlot::RubyJewel
             | SurfaceSlot::EmeraldJewel => proj_es,
             SurfaceSlot::BootsInt
+            | SurfaceSlot::BootsDexInt
             | SurfaceSlot::GlovesInt
             | SurfaceSlot::GlovesStr
+            | SurfaceSlot::GlovesStrDex
             | SurfaceSlot::GlovesStrInt
             | SurfaceSlot::GlovesDexInt
             | SurfaceSlot::HelmetInt
@@ -953,6 +961,17 @@ impl LiveSurfaceValuator {
             }
         }
 
+        // Cap any single isolated outlier listing's weight at 2.5x the 3rd-largest weight
+        // so one lone high-priced comp in a sparse stratum cannot push the real market below
+        // `w_floor` and hijack `q_fair`!
+        cap_single_outlier_weights(&mut weighted[..wn]);
+        max_w = 0.0;
+        for &(_, w) in &weighted[..wn] {
+            if w > max_w {
+                max_w = w;
+            }
+        }
+
         let w_floor = max_w * 0.05;
         let mut sum_w = 0.0f64;
         let mut mean_es = 0.0f64;
@@ -1044,8 +1063,10 @@ impl LiveSurfaceValuator {
                 (d, (slope.max(0.007) * d).exp().clamp(0.55, 4.50))
             }
             SurfaceSlot::BootsInt
+            | SurfaceSlot::BootsDexInt
             | SurfaceSlot::GlovesInt
             | SurfaceSlot::GlovesStr
+            | SurfaceSlot::GlovesStrDex
             | SurfaceSlot::GlovesStrInt
             | SurfaceSlot::GlovesDexInt
             | SurfaceSlot::HelmetInt
@@ -1076,7 +1097,7 @@ impl LiveSurfaceValuator {
                 let res_delta = (eff_res - mean_res).clamp(-65.0, 65.0);
                 (r_slope * res_delta).exp().clamp(0.65, 1.38)
             }
-            SurfaceSlot::GlovesStr => {
+            SurfaceSlot::GlovesStr | SurfaceSlot::GlovesStrDex => {
                 let r_slope = (*self.stratum_res_slope.get(&key).unwrap_or(&0.0055)).min(0.0055);
                 let res_delta = (eff_res - mean_res).clamp(-65.0, 65.0);
                 (r_slope * res_delta).exp().clamp(0.70, 1.25)
@@ -1111,6 +1132,7 @@ impl LiveSurfaceValuator {
                 (r_slope * res_delta).exp().clamp(0.45, 2.20)
             }
             SurfaceSlot::BootsInt
+            | SurfaceSlot::BootsDexInt
             | SurfaceSlot::GlovesInt
             | SurfaceSlot::GlovesStrInt
             | SurfaceSlot::GlovesDexInt
@@ -1175,8 +1197,10 @@ impl LiveSurfaceValuator {
                     };
                     (proj_es / min_es_anchor).clamp(0.25, 1.0).powf(exp)
                 }
+                SurfaceSlot::GlovesDexInt if key.melee_skills >= 2 => 1.0,
                 SurfaceSlot::GlovesInt
                 | SurfaceSlot::GlovesStr
+                | SurfaceSlot::GlovesStrDex
                 | SurfaceSlot::GlovesStrInt
                 | SurfaceSlot::GlovesDexInt => {
                     let pow_decay = (proj_es / min_es_anchor).clamp(0.20, 1.0).powf(2.0);
@@ -1186,6 +1210,7 @@ impl LiveSurfaceValuator {
                     pow_decay.min(slope_decay)
                 }
                 SurfaceSlot::BootsInt
+                | SurfaceSlot::BootsDexInt
                 | SurfaceSlot::HelmetInt
                 | SurfaceSlot::Focus
                 | SurfaceSlot::BodyArmourInt
@@ -1224,9 +1249,12 @@ impl LiveSurfaceValuator {
         meta: &ItemMeta,
     ) -> Option<(f64, f64)> {
         match slot {
-            SurfaceSlot::BootsInt => Some(self.eval_boots_state(s, st, meta)),
+            SurfaceSlot::BootsInt | SurfaceSlot::BootsDexInt => {
+                Some(self.eval_boots_state(s, st, meta))
+            }
             SurfaceSlot::GlovesInt
             | SurfaceSlot::GlovesStr
+            | SurfaceSlot::GlovesStrDex
             | SurfaceSlot::GlovesStrInt
             | SurfaceSlot::GlovesDexInt => self.eval_gloves_state_opt(s, meta),
             SurfaceSlot::HelmetInt => self.eval_helmet_state_opt(s, meta),
@@ -1286,7 +1314,7 @@ impl LeafValuator for LiveSurfaceValuator {
                     0.0
                 }
             }
-            Some(SurfaceSlot::BootsInt) => {
+            Some(SurfaceSlot::BootsInt | SurfaceSlot::BootsDexInt) => {
                 if socks >= 2 && meta.ilvl >= 82 {
                     self.clean_base_floor_div
                 } else {
@@ -1296,6 +1324,7 @@ impl LeafValuator for LiveSurfaceValuator {
             Some(
                 SurfaceSlot::GlovesInt
                 | SurfaceSlot::GlovesStr
+                | SurfaceSlot::GlovesStrDex
                 | SurfaceSlot::GlovesStrInt
                 | SurfaceSlot::GlovesDexInt
                 | SurfaceSlot::HelmetInt,

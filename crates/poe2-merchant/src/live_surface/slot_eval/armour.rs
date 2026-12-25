@@ -17,7 +17,9 @@ impl LiveSurfaceValuator {
         st: &CraftState,
         meta: &ItemMeta,
     ) -> (f64, f64) {
-        let q_mf = extract_state_mf(&s, SurfaceSlot::BootsInt);
+        let slot = self.surface_slot.unwrap_or(SurfaceSlot::BootsInt);
+        let is_hybrid_boots = slot == SurfaceSlot::BootsDexInt;
+        let q_mf = extract_state_mf(&s, slot);
         let eval_k = |k: StratumKey| self.eval_in_stratum_mf(k, s.proj_es, s.eff_res, Some(&q_mf));
         let socks = s.eff_sockets.clamp(1, 2);
         let is_clean_base = !s.fractured
@@ -177,7 +179,14 @@ impl LiveSurfaceValuator {
         }
 
         if s.has_horror {
-            if s.proj_es < 150.0 {
+            if is_hybrid_boots {
+                if s.proj_es < 65.0 {
+                    let t = ((s.proj_es - 35.0) / 30.0).clamp(0.15, 1.0);
+                    let atten = t * t;
+                    q_fast *= atten;
+                    q_fair *= atten;
+                }
+            } else if s.proj_es < 150.0 {
                 let t = ((s.proj_es - 95.0) / 55.0).clamp(0.15, 1.0);
                 let atten = t * t;
                 q_fast *= atten;
@@ -485,6 +494,12 @@ impl LiveSurfaceValuator {
         let q_mf = extract_state_mf(&s, slot);
         let eval_k = |k: StratumKey| self.eval_in_stratum_mf(k, s.proj_es, s.eff_res, Some(&q_mf));
         let socks = s.eff_sockets.clamp(1, 2);
+        let m_lvl = if slot == SurfaceSlot::GlovesDexInt {
+            s.melee_skills.min(2)
+        } else {
+            0
+        };
+        let min_direct_pts = if m_lvl >= 2 { 3usize } else { 4usize };
         let is_clean_2s_base = !s.fractured
             && !s.crafted
             && !s.desecrated
@@ -494,6 +509,7 @@ impl LiveSurfaceValuator {
 
         let direct_key = StratumKey {
             sockets: socks,
+            melee_skills: m_lvl,
             has_horror: s.has_horror,
             ..Default::default()
         };
@@ -504,10 +520,21 @@ impl LiveSurfaceValuator {
         };
         let k2_h = StratumKey {
             sockets: 2,
+            melee_skills: m_lvl,
             has_horror: true,
             ..Default::default()
         };
         let k2_nh = StratumKey {
+            sockets: 2,
+            melee_skills: m_lvl,
+            ..Default::default()
+        };
+        let k2_h_m0 = StratumKey {
+            sockets: 2,
+            has_horror: true,
+            ..Default::default()
+        };
+        let k2_nh_m0 = StratumKey {
             sockets: 2,
             ..Default::default()
         };
@@ -577,20 +604,52 @@ impl LiveSurfaceValuator {
             return Some((round_surface_div(q_fast), round_surface_div(q_fair)));
         }
 
-        let (mut q_fast, mut q_fair) = if self.strata.get(&direct_key).is_some_and(|v| v.len() >= 4)
+        let (mut q_fast, mut q_fair) = if self
+            .strata
+            .get(&direct_key)
+            .is_some_and(|v| v.len() >= min_direct_pts)
         {
             eval_k(direct_key).unwrap_or((0.0, 0.0))
         } else if !s.has_horror {
-            let (hf, hm) = eval_k(k2_h).unwrap_or((0.0, 0.0));
-            (
-                hf * self.horror_discount_ratio,
-                hm * self.horror_discount_ratio,
-            )
+            if self.strata.get(&k2_h).is_some_and(|v| v.len() >= min_direct_pts) {
+                let (hf, hm) = eval_k(k2_h).unwrap_or((0.0, 0.0));
+                (
+                    hf * self.horror_discount_ratio,
+                    hm * self.horror_discount_ratio,
+                )
+            } else if m_lvl >= 2 {
+                eval_k(k2_nh_m0).unwrap_or((0.0, 0.0))
+            } else {
+                let (hf, hm) = eval_k(k2_h_m0).unwrap_or((0.0, 0.0));
+                (
+                    hf * self.horror_discount_ratio,
+                    hm * self.horror_discount_ratio,
+                )
+            }
+        } else if m_lvl >= 2 && self.strata.get(&k2_h_m0).is_some_and(|v| v.len() >= 3) {
+            eval_k(k2_h_m0).unwrap_or((0.0, 0.0))
         } else {
-            eval_k(k2_nh).unwrap_or((0.0, 0.0))
+            eval_k(k2_nh)
+                .or_else(|| eval_k(k2_nh_m0))
+                .unwrap_or((0.0, 0.0))
         };
 
-        if s.has_horror {
+        // Monotonicity floor for +2 Melee on hybrid EV/ES gloves: never drop below +0 Melee.
+        if m_lvl >= 2 {
+            let m0_key = StratumKey {
+                sockets: socks,
+                has_horror: s.has_horror,
+                ..Default::default()
+            };
+            if let Some((f0, m0)) = eval_k(m0_key)
+                && q_fair < m0
+            {
+                q_fair = m0;
+                q_fast = q_fast.max(f0);
+            }
+        }
+
+        if s.has_horror && m_lvl == 0 {
             if self.is_hybrid_gloves() {
                 if s.proj_es < 100.0 {
                     let t = ((s.proj_es - 50.0) / 50.0).clamp(0.15, 1.0);
@@ -612,6 +671,7 @@ impl LiveSurfaceValuator {
         }
 
         if !s.has_horror
+            && self.strata.get(&k2_h).is_some_and(|v| v.len() >= min_direct_pts)
             && let Some((_, hm)) = eval_k(k2_h)
         {
             let max_no_horror = hm * (self.horror_discount_ratio + 0.12).min(0.70);

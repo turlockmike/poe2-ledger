@@ -1,5 +1,5 @@
 //! Exhaustive [`SurfaceSlot`] enum and central [`SurfaceSlotSpec`] parameter table covering all
-//! 21 supported Live Trade2 Slot Surface profiles with ZERO silent `_ =>` wildcard fallbacks.
+//! 23 supported Live Trade2 Slot Surface profiles with ZERO silent `_ =>` wildcard fallbacks.
 
 #![forbid(unsafe_code)]
 
@@ -10,12 +10,14 @@ use poe2_craft_solver::state::{
     SLOT_WAND,
 };
 
-/// Exhaustive enumeration of all 21 supported Live Trade2 Slot Surface profiles.
+/// Exhaustive enumeration of all 23 supported Live Trade2 Slot Surface profiles.
 #[derive(Copy, Clone, Eq, PartialEq, Hash, Debug)]
 pub(crate) enum SurfaceSlot {
     BootsInt,
+    BootsDexInt,
     GlovesInt,
     GlovesStr,
+    GlovesStrDex,
     GlovesStrInt,
     GlovesDexInt,
     HelmetInt,
@@ -36,12 +38,14 @@ pub(crate) enum SurfaceSlot {
     EmeraldJewel,
 }
 
-/// All 21 supported [`SurfaceSlot`] variants in canonical order.
+/// All 23 supported [`SurfaceSlot`] variants in canonical order.
 #[cfg_attr(not(test), allow(dead_code))]
-pub(crate) const ALL_SURFACE_SLOTS: [SurfaceSlot; 21] = [
+pub(crate) const ALL_SURFACE_SLOTS: [SurfaceSlot; 23] = [
     SurfaceSlot::BootsInt,
+    SurfaceSlot::BootsDexInt,
     SurfaceSlot::GlovesInt,
     SurfaceSlot::GlovesStr,
+    SurfaceSlot::GlovesStrDex,
     SurfaceSlot::GlovesStrInt,
     SurfaceSlot::GlovesDexInt,
     SurfaceSlot::HelmetInt,
@@ -102,8 +106,14 @@ impl SurfaceSlot {
     pub(crate) fn from_key(slot_key: &str, slot_id: u8) -> Option<Self> {
         let k = slot_key.trim();
         if !k.is_empty() {
+            if k.eq_ignore_ascii_case("Boots (DEX/INT)") {
+                return Some(Self::BootsDexInt);
+            }
             if k.eq_ignore_ascii_case("Boots (INT)") || k.eq_ignore_ascii_case("Boots") {
                 return Some(Self::BootsInt);
+            }
+            if k.eq_ignore_ascii_case("Gloves (STR/DEX)") {
+                return Some(Self::GlovesStrDex);
             }
             if k.eq_ignore_ascii_case("Gloves (STR)") {
                 return Some(Self::GlovesStr);
@@ -199,10 +209,12 @@ impl SurfaceSlot {
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) const fn slot_id(self) -> u8 {
         match self {
-            Self::BootsInt => SLOT_BOOTS,
-            Self::GlovesInt | Self::GlovesStr | Self::GlovesStrInt | Self::GlovesDexInt => {
-                SLOT_GLOVES
-            }
+            Self::BootsInt | Self::BootsDexInt => SLOT_BOOTS,
+            Self::GlovesInt
+            | Self::GlovesStr
+            | Self::GlovesStrDex
+            | Self::GlovesStrInt
+            | Self::GlovesDexInt => SLOT_GLOVES,
             Self::HelmetInt => SLOT_HELMET,
             Self::Focus => SLOT_FOCUS,
             Self::BodyArmourInt => SLOT_BODY,
@@ -226,8 +238,10 @@ impl SurfaceSlot {
     pub(crate) const fn canonical_key(self) -> &'static str {
         match self {
             Self::BootsInt => "Boots (INT)",
+            Self::BootsDexInt => "Boots (DEX/INT)",
             Self::GlovesInt => "Gloves (INT)",
             Self::GlovesStr => "Gloves (STR)",
+            Self::GlovesStrDex => "Gloves (STR/DEX)",
             Self::GlovesStrInt => "Gloves (STR/INT)",
             Self::GlovesDexInt => "Gloves (DEX/INT)",
             Self::HelmetInt => "Helmet (INT)",
@@ -251,7 +265,7 @@ impl SurfaceSlot {
 
     #[inline]
     pub(crate) const fn is_str_gloves(self) -> bool {
-        matches!(self, Self::GlovesStr)
+        matches!(self, Self::GlovesStr | Self::GlovesStrDex)
     }
 
     #[inline]
@@ -276,6 +290,18 @@ impl SurfaceSlot {
                 res_slope_enabled: false,
                 uses_multi_feature: true,
             },
+            Self::BootsDexInt => SurfaceSlotSpec {
+                fair_quantile: 0.38,
+                floor_anchor: 60.0,
+                ood_floor_ratio: 0.72,
+                es_slope_bounds: (0.002, 0.018, 0.007, 15.0),
+                primary_bw: 22.0,
+                secondary_bw: 45.0,
+                res_w_scale: 0.45,
+                band_ratios: (0.14, 22.0, 0.25, 48.0),
+                res_slope_enabled: false,
+                uses_multi_feature: true,
+            },
             Self::GlovesInt => SurfaceSlotSpec {
                 fair_quantile: 0.42,
                 floor_anchor: 80.0,
@@ -288,7 +314,7 @@ impl SurfaceSlot {
                 res_slope_enabled: false,
                 uses_multi_feature: true,
             },
-            Self::GlovesStr => SurfaceSlotSpec {
+            Self::GlovesStr | Self::GlovesStrDex => SurfaceSlotSpec {
                 fair_quantile: 0.42,
                 floor_anchor: 135.0,
                 ood_floor_ratio: 0.72,
@@ -495,8 +521,8 @@ impl SurfaceSlot {
             Self::TwoHandSword | Self::Crossbow | Self::Quarterstaff | Self::Bow => {
                 (55.0, 45.0, 0.50)
             }
-            Self::GlovesStr => (65.0, 34.0, 0.80),
-            Self::GlovesStrInt | Self::GlovesDexInt => (22.0, 40.0, 0.40),
+            Self::GlovesStr | Self::GlovesStrDex => (65.0, 34.0, 0.80),
+            Self::GlovesStrInt | Self::GlovesDexInt | Self::BootsDexInt => (22.0, 40.0, 0.40),
             Self::GlovesInt | Self::BootsInt => (25.0, 45.0, 0.35),
             Self::Ring => (36.0, 42.0, 0.60),
             Self::Belt => (45.0, 35.0, 0.60),

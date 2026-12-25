@@ -11,11 +11,13 @@ use poe2_craft_solver::state::{
 };
 use std::collections::HashSet;
 
-/// All 19 canonical PoE2 1.0 high-value slots with configured Live Trade2 Slot Surfaces.
+/// All 21 canonical PoE2 1.0 high-value slots with configured Live Trade2 Slot Surfaces.
 pub const SUPPORTED_SURFACE_SLOTS: &[&str] = &[
     "Boots (INT)",
+    "Boots (DEX/INT)",
     "Gloves (INT)",
     "Gloves (STR)",
+    "Gloves (STR/DEX)",
     "Gloves (STR/INT)",
     "Gloves (DEX/INT)",
     "Helmet (INT)",
@@ -112,8 +114,10 @@ pub(crate) const STAT_LIFE: &str = "pseudo.pseudo_total_life";
 pub(crate) fn resolve_supported_surface_slot(slot_key: &str) -> Option<(&'static str, u8)> {
     match slot_key.trim().to_ascii_lowercase().as_str() {
         "boots (int)" | "boots_int" => Some(("Boots (INT)", SLOT_BOOTS)),
+        "boots (dex/int)" | "boots_dex_int" => Some(("Boots (DEX/INT)", SLOT_BOOTS)),
         "gloves (int)" | "gloves_int" => Some(("Gloves (INT)", SLOT_GLOVES)),
         "gloves (str)" | "gloves_str" => Some(("Gloves (STR)", SLOT_GLOVES)),
+        "gloves (str/dex)" | "gloves_str_dex" => Some(("Gloves (STR/DEX)", SLOT_GLOVES)),
         "gloves (str/int)" | "gloves_str_int" => Some(("Gloves (STR/INT)", SLOT_GLOVES)),
         "gloves (dex/int)" | "gloves_dex_int" => Some(("Gloves (DEX/INT)", SLOT_GLOVES)),
         "helmet (int)" | "helmet_int" => Some(("Helmet (INT)", SLOT_HELMET)),
@@ -220,12 +224,20 @@ impl SurfaceQueryBuilder {
     }
     fn hybrid_str_int(mut self) -> Self {
         self.min_ar = Some(1);
+        self.min_es = Some(1);
         self.max_ev_zero = true;
         self
     }
     fn hybrid_dex_int(mut self) -> Self {
         self.min_ev = Some(1);
+        self.min_es = Some(1);
         self.max_ar_zero = true;
+        self
+    }
+    fn hybrid_str_dex(mut self) -> Self {
+        self.min_ar = Some(1);
+        self.min_ev = Some(1);
+        self.max_es_zero = true;
         self
     }
     fn min_ar(mut self, v: u64) -> Self {
@@ -432,6 +444,42 @@ pub(crate) fn boots_int_query_specs() -> Vec<SurfaceQuerySpec> {
     ]
 }
 
+pub(crate) fn boots_dex_int_query_specs() -> Vec<SurfaceQuerySpec> {
+    let b = || {
+        SurfaceQueryBuilder::new("armour.boots")
+            .hybrid_dex_int()
+            .sockets(2, None)
+    };
+    vec![
+        b().min_es(55)
+            .stat_range(STAT_MOVEMENT_SPEED, Some(35), None)
+            .horror(Some(true))
+            .build("bdi_2s_ms35_horror_es55", 30),
+        b().min_es(115)
+            .stat_range(STAT_MOVEMENT_SPEED, Some(35), None)
+            .horror(Some(true))
+            .build("bdi_2s_ms35_horror_es115", 30),
+        b().min_es(55)
+            .stat_range(STAT_MOVEMENT_SPEED, Some(35), None)
+            .horror(Some(false))
+            .build("bdi_2s_ms35_nohorror_es55", 25),
+        b().min_es(55)
+            .stat_range(STAT_MOVEMENT_SPEED, Some(30), Some(34))
+            .horror(Some(true))
+            .build("bdi_2s_ms30_horror_es55", 20),
+        b().min_es(25)
+            .min_ilvl(82)
+            .unfractured()
+            .build("bdi_2s_i82_base", 20),
+        SurfaceQueryBuilder::new("armour.boots")
+            .hybrid_dex_int()
+            .sockets(1, Some(1))
+            .min_es(55)
+            .stat_range(STAT_MOVEMENT_SPEED, Some(30), None)
+            .build("bdi_1s_ms30_es55", 20),
+    ]
+}
+
 pub(crate) fn gloves_int_query_specs() -> Vec<SurfaceQuerySpec> {
     let g = || SurfaceQueryBuilder::new("armour.gloves").pure_int();
     vec![
@@ -503,16 +551,56 @@ pub(crate) fn gloves_str_query_specs() -> Vec<SurfaceQuerySpec> {
     ]
 }
 
+pub(crate) fn gloves_str_dex_query_specs() -> Vec<SurfaceQuerySpec> {
+    let g = || SurfaceQueryBuilder::new("armour.gloves").hybrid_str_dex();
+    let melee2 = || {
+        serde_json::json!({
+            "type": "count", "value": { "min": 1 },
+            "filters": [
+                { "id": STAT_MELEE_LVL_EXP, "value": { "min": 2 } },
+                { "id": STAT_MELEE_LVL_FRAC, "value": { "min": 2 } }
+            ]
+        })
+    };
+    vec![
+        g().sockets(2, None)
+            .group(melee2())
+            .horror(Some(false))
+            .build("gstrdex_melee2_2s", 30),
+        g().sockets(2, None)
+            .group(melee2())
+            .horror(Some(true))
+            .build("gstrdex_melee2_horror_2s", 30),
+        g().sockets(2, None)
+            .min_ilvl(75)
+            .group(melee2())
+            .stat_range(STAT_ATK_SPEED_EXP, Some(8), None)
+            .build("gstrdex_melee2_as", 25),
+        g().min_ar(100)
+            .stat_range(STAT_LIFE, Some(70), None)
+            .stat_range(STAT_ELE_RES, Some(45), None)
+            .build("gstrdex_ar_ev_life_res", 25),
+        g().sockets(2, None)
+            .horror(Some(true))
+            .build("gstrdex_horror_2s", 25),
+        g().sockets(2, None)
+            .min_ilvl(80)
+            .unfractured()
+            .build("gstrdex_2s_i80_base", 20),
+    ]
+}
+
 pub(crate) fn gloves_hybrid_query_specs(kind: &str) -> Vec<SurfaceQuerySpec> {
+    let is_dex_int = kind.eq_ignore_ascii_case("dex_int");
     let g = || {
         let b = SurfaceQueryBuilder::new("armour.gloves");
-        if kind.eq_ignore_ascii_case("dex_int") {
+        if is_dex_int {
             b.hybrid_dex_int()
         } else {
             b.hybrid_str_int()
         }
     };
-    vec![
+    let mut specs = vec![
         g().sockets(2, None)
             .min_es(70)
             .horror(Some(true))
@@ -534,7 +622,38 @@ pub(crate) fn gloves_hybrid_query_specs(kind: &str) -> Vec<SurfaceQuerySpec> {
             .min_ilvl(80)
             .unfractured()
             .build("g2_hyb_i80_base_floor", 20),
-    ]
+    ];
+    if is_dex_int {
+        let melee2 = || {
+            serde_json::json!({
+                "type": "count", "value": { "min": 1 },
+                "filters": [
+                    { "id": STAT_MELEE_LVL_EXP, "value": { "min": 2 } },
+                    { "id": STAT_MELEE_LVL_FRAC, "value": { "min": 2 } }
+                ]
+            })
+        };
+        specs.push(
+            g().sockets(2, None)
+                .group(melee2())
+                .horror(Some(true))
+                .build("g2_hyb_melee2_horror", 30),
+        );
+        specs.push(
+            g().sockets(2, None)
+                .group(melee2())
+                .horror(Some(false))
+                .build("g2_hyb_melee2_nohorror", 30),
+        );
+        specs.push(
+            g().sockets(2, None)
+                .min_ilvl(75)
+                .group(melee2())
+                .stat_range(STAT_ATK_SPEED_EXP, Some(8), None)
+                .build("g2_hyb_melee2_as", 25),
+        );
+    }
+    specs
 }
 
 pub(crate) fn focus_query_specs() -> Vec<SurfaceQuerySpec> {
@@ -1417,9 +1536,13 @@ pub(crate) fn jewel_query_specs(canon_key: &str) -> Vec<SurfaceQuerySpec> {
 /// Build the full list of active [`SurfaceQuerySpec`]s for `(canon_key, slot_id)`.
 pub(crate) fn query_specs_for_slot(canon_key: &str, slot_id: u8) -> Vec<SurfaceQuerySpec> {
     match slot_id {
-        SLOT_BOOTS => boots_int_query_specs(),
+        SLOT_BOOTS => match canon_key {
+            "Boots (DEX/INT)" => boots_dex_int_query_specs(),
+            _ => boots_int_query_specs(),
+        },
         SLOT_GLOVES => match canon_key {
             "Gloves (STR)" => gloves_str_query_specs(),
+            "Gloves (STR/DEX)" => gloves_str_dex_query_specs(),
             "Gloves (STR/INT)" => gloves_hybrid_query_specs("str_int"),
             "Gloves (DEX/INT)" => gloves_hybrid_query_specs("dex_int"),
             _ => gloves_int_query_specs(),

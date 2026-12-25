@@ -1067,7 +1067,7 @@ fn wave2b_focus_missing_pure_es_stratum_signals_fallback_and_16_slots_supported(
         "missing Pure-ES Focus stratum MUST return None from eval_state_checked so engine falls back to GBDT (never 0.00d!)"
     );
 
-    assert_eq!(SUPPORTED_SURFACE_SLOTS.len(), 19);
+    assert_eq!(SUPPORTED_SURFACE_SLOTS.len(), 21);
     for slot in SUPPORTED_SURFACE_SLOTS {
         assert!(
             is_live_surface_supported(slot),
@@ -2306,7 +2306,7 @@ Fractured Item";
 
 #[test]
 fn gloves_hybrid_surfaces_supported_and_generate_exact_equipment_filters() {
-    assert_eq!(SUPPORTED_SURFACE_SLOTS.len(), 19);
+    assert_eq!(SUPPORTED_SURFACE_SLOTS.len(), 21);
     for alias in [
         "Gloves (STR/INT)",
         "gloves_str_int",
@@ -2363,7 +2363,7 @@ fn gloves_hybrid_surfaces_supported_and_generate_exact_equipment_filters() {
     }
 
     let dex_specs = gloves_hybrid_query_specs("dex_int");
-    assert_eq!(dex_specs.len(), 5);
+    assert_eq!(dex_specs.len(), 8);
     for spec in &dex_specs {
         let eq = &spec.body["query"]["filters"]["equipment_filters"]["filters"];
         assert_eq!(
@@ -2374,6 +2374,11 @@ fn gloves_hybrid_surfaces_supported_and_generate_exact_equipment_filters() {
         assert_eq!(
             eq["ar"]["max"], 0,
             "Gloves (DEX/INT) query {} must require ar.max=0",
+            spec.tag
+        );
+        assert!(
+            eq["es"]["min"].as_u64().unwrap_or(0) >= 1,
+            "Gloves (DEX/INT) query {} must require es.min>=1 so pure-DEX gloves never pollute it",
             spec.tag
         );
     }
@@ -3402,6 +3407,318 @@ fn astrids_creativity_drops_2s_tempest_nails_from_2s_horror_to_1s_stratum() {
             .iter()
             .map(|c| (c.sockets, c.price_div))
             .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn hybrid_melee_gloves_and_eves_boots_surfaces_queries_parsing_and_valuation() {
+    // 1. All 3 hybrid discovery lanes are registered & query-legal (<=4 stat filters)
+    for slot in ["Gloves (DEX/INT)", "Gloves (STR/DEX)", "Boots (DEX/INT)"] {
+        assert!(SUPPORTED_SURFACE_SLOTS.contains(&slot), "missing slot {slot}");
+        assert!(is_live_surface_supported(slot));
+    }
+
+    // Gloves (STR/DEX) specs: ar>=1, ev>=1, es==0
+    let sd_specs = gloves_str_dex_query_specs();
+    assert_eq!(sd_specs.len(), 6);
+    for s in &sd_specs {
+        let eq = &s.body["query"]["filters"]["equipment_filters"]["filters"];
+        assert!(eq["ar"]["min"].as_u64().unwrap_or(0) >= 1);
+        assert!(eq["ev"]["min"].as_u64().unwrap_or(0) >= 1);
+        assert_eq!(eq["es"]["max"].as_u64(), Some(0));
+    }
+
+    // Boots (DEX/INT) specs: ev>=1, es>=1, ar==0
+    let bdi_specs = boots_dex_int_query_specs();
+    assert_eq!(bdi_specs.len(), 6);
+    for s in &bdi_specs {
+        let eq = &s.body["query"]["filters"]["equipment_filters"]["filters"];
+        assert!(eq["ev"]["min"].as_u64().unwrap_or(0) >= 1);
+        assert!(eq["es"]["min"].as_u64().unwrap_or(0) >= 1);
+        assert_eq!(eq["ar"]["max"].as_u64(), Some(0));
+    }
+
+    // 2. Gloves (STR/DEX) parsing: projects AR+EV symmetrically and rejects pure-STR/AR+ES leaks
+    let cultist_json = serde_json::json!({
+        "id": "sd1",
+        "item": {
+            "name": "Woe Grips",
+            "baseType": "Cultist Gauntlets",
+            "ilvl": 82,
+            "corrupted": false,
+            "sockets": [{"group": 0}, {"group": 1}],
+            "extended": { "ar": 195, "ev": 195 },
+            "explicitMods": [
+                "80% increased Armour and Evasion",
+                "+85 to maximum Life",
+                "+2 to Level of all Melee Skills",
+                "12% increased Attack Speed"
+            ],
+            "craftedMods": ["60% increased effect of Socketed Augments"]
+        },
+        "listing": { "indexed": "2026-12-24T12:00:00Z", "price": { "amount": 32.0, "currency": "divine" } }
+    });
+    let sl_sd = parse_trade2_surface_entry(&cultist_json, 24.0, 298.0, "gstrdex_melee2_horror_2s")
+        .expect("parse Cultist Gauntlets");
+    assert_eq!(sl_sd.melee_skills, 2);
+    assert!(sl_sd.has_horror);
+    assert!(sl_sd.proj_es >= 350.0, "expected projected AR+EV >= 350, got {}", sl_sd.proj_es);
+
+    let pure_str_leak = serde_json::json!({
+        "id": "sd_leak",
+        "item": {
+            "name": "Leak Mitts",
+            "baseType": "Massive Mitts",
+            "ilvl": 82,
+            "extended": { "ar": 350 },
+            "explicitMods": ["+2 to Level of all Melee Skills"]
+        },
+        "listing": { "indexed": "2026-12-24T12:00:00Z", "price": { "amount": 5.0, "currency": "divine" } }
+    });
+    assert!(parse_trade2_surface_entry(&pure_str_leak, 24.0, 298.0, "gstrdex_melee2_horror_2s").is_none());
+
+    // Valuation for Gloves (STR/DEX): +2 Melee + Horror strictly beats +0 Melee + Horror
+    let mut sd_comps = Vec::new();
+    for i in 0..4 {
+        let mut c = sl_sd.clone();
+        c.id = format!("sd_m2h_{i}");
+        c.proj_es = 440.0 + (i as f64) * 30.0;
+        c.price_div = 28.0 + (i as f64) * 6.0;
+        sd_comps.push(c);
+    }
+    for i in 0..4 {
+        let mut c = sl_sd.clone();
+        c.id = format!("sd_m0h_{i}");
+        c.melee_skills = 0;
+        c.proj_es = 440.0 + (i as f64) * 30.0;
+        c.price_div = 3.0 + (i as f64) * 0.5;
+        c.source_query = "gstrdex_horror_2s".into();
+        sd_comps.push(c);
+    }
+    let val_sd = LiveSurfaceValuator::from_listings("Gloves (STR/DEX)", sd_comps);
+    let meta_sd = ItemMeta {
+        slot_id: SLOT_GLOVES,
+        base_ar: 80,
+        base_ev: 80,
+        base_es: 0,
+        ilvl: 82,
+        sockets: 2,
+        quality: 20,
+        ..ItemMeta::default()
+    };
+    assert!(val_sd.covers_item(&meta_sd));
+    let st_sd_m2_h = CraftState::from_slice(&[
+        pack_mod(0, FAM_PCT_AR_EV, 1, 75, 80, 0),
+        pack_mod(0, FAM_GOOD_LIFE, 1, 75, 85, 0),
+        pack_mod(1, FAM_MELEE_LVL, 1, 75, 2, 0),
+        pack_mod(1, FAM_ATK_SPEED, 1, 75, 12, 0),
+        pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+    ]);
+    let st_sd_m0_h = CraftState::from_slice(&[
+        pack_mod(0, FAM_PCT_AR_EV, 1, 75, 80, 0),
+        pack_mod(0, FAM_GOOD_LIFE, 1, 75, 85, 0),
+        pack_mod(1, FAM_ATK_SPEED, 1, 75, 12, 0),
+        pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+    ]);
+    let (_, fair_sd_m2) = val_sd.eval_state_checked(&st_sd_m2_h, &meta_sd).unwrap();
+    let (_, fair_sd_m0) = val_sd.eval_state_checked(&st_sd_m0_h, &meta_sd).unwrap();
+    assert!(
+        fair_sd_m2 >= 24.0 && fair_sd_m2 > fair_sd_m0 * 4.0,
+        "Gloves (STR/DEX) +2 Melee + Horror must value >=24d vs +0 Melee ({fair_sd_m2:.2}d vs {fair_sd_m0:.2}d)"
+    );
+
+    // 3. Gloves (DEX/INT) +2 Melee + Horror must NOT average into 2d +0 Melee or get crushed at <100 ES
+    let mk_di = |id: &str, m: u8, hor: bool, es: f64, price: f64| SurfaceListing {
+        id: id.into(),
+        name: format!("Vaal Wraps {id}"),
+        base_type: "Vaal Wraps".into(),
+        ilvl: 82,
+        sockets: 2,
+        has_horror: hor,
+        listed_es: es,
+        proj_es: es,
+        listed_ev: es * 2.5,
+        ele_res: 40.0,
+        melee_skills: m,
+        atk_speed: if m >= 2 { 10.0 } else { 0.0 },
+        quality: 20,
+        eff_res_score: 60.0,
+        crafted: hor,
+        price_amount: price,
+        price_currency: "divine".into(),
+        price_div: price,
+        price_label: format!("{price:.1}d"),
+        source_query: if m >= 2 && hor {
+            "g2_hyb_melee2_horror".into()
+        } else if m >= 2 {
+            "g2_hyb_melee2_nohorror".into()
+        } else {
+            "g2_hyb_horror_es70".into()
+        },
+        ..Default::default()
+    };
+    let val_di = LiveSurfaceValuator::from_listings(
+        "Gloves (DEX/INT)",
+        vec![
+            mk_di("m2h_1", 2, true, 65.0, 32.0),
+            mk_di("m2h_2", 2, true, 78.0, 42.0),
+            mk_di("m2h_3", 2, true, 92.0, 55.0),
+            mk_di("m2h_4", 2, true, 110.0, 75.0),
+            mk_di("m2n_1", 2, false, 65.0, 6.0),
+            mk_di("m2n_2", 2, false, 78.0, 8.0),
+            mk_di("m2n_3", 2, false, 92.0, 10.0),
+            mk_di("m0h_1", 0, true, 75.0, 2.0),
+            mk_di("m0h_2", 0, true, 88.0, 2.5),
+            mk_di("m0h_3", 0, true, 102.0, 3.0),
+            mk_di("m0h_4", 0, true, 118.0, 4.0),
+        ],
+    );
+    let meta_di = ItemMeta {
+        slot_id: SLOT_GLOVES,
+        base_ev: 64,
+        base_es: 24,
+        base_ar: 0,
+        ilvl: 82,
+        sockets: 2,
+        quality: 20,
+        ..ItemMeta::default()
+    };
+    let st_di_m2_h = CraftState::from_slice(&[
+        pack_mod(0, FAM_GOOD_LIFE, 1, 75, 80, 0),
+        pack_mod(0, FAM_FLAT_ATK, 1, 75, 22, 0),
+        pack_mod(1, FAM_MELEE_LVL, 1, 75, 2, 0),
+        pack_mod(1, FAM_ATK_SPEED, 1, 75, 10, 0),
+        pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+    ]);
+    let st_di_m2_nh = CraftState::from_slice(&[
+        pack_mod(0, FAM_GOOD_LIFE, 1, 75, 80, 0),
+        pack_mod(0, FAM_FLAT_ATK, 1, 75, 22, 0),
+        pack_mod(1, FAM_MELEE_LVL, 1, 75, 2, 0),
+        pack_mod(1, FAM_ATK_SPEED, 1, 75, 10, 0),
+    ]);
+    let (_, fair_di_h) = val_di.eval_state_checked(&st_di_m2_h, &meta_di).unwrap();
+    let (_, fair_di_nh) = val_di.eval_state_checked(&st_di_m2_nh, &meta_di).unwrap();
+    assert!(
+        fair_di_h >= 28.0 && fair_di_h > fair_di_nh * 2.5,
+        "Gloves (DEX/INT) +2 Melee + Horror must value >=28d even at <100 ES (got Horror={fair_di_h:.2}d vs NoHorror={fair_di_nh:.2}d)"
+    );
+
+    // 4. Boots (DEX/INT) parsing + 35% MS Horror valuation at proj_es ~105 (NOT crushed by pure-INT <150 clamp!)
+    let wanderer_json = serde_json::json!({
+        "id": "bdi1",
+        "item": {
+            "name": "Gale Stride",
+            "baseType": "Wanderer Shoes",
+            "ilvl": 82,
+            "corrupted": false,
+            "sockets": [{"group": 0}, {"group": 1}],
+            "extended": { "ev": 280, "es": 98 },
+            "explicitMods": [
+                "35% increased Movement Speed",
+                "80% increased Evasion and Energy Shield",
+                "+38% to Fire Resistance",
+                "+22% to Chaos Resistance"
+            ],
+            "craftedMods": ["60% increased effect of Socketed Augments"]
+        },
+        "listing": { "indexed": "2026-12-24T12:00:00Z", "price": { "amount": 18.0, "currency": "divine" } }
+    });
+    let sl_bdi = parse_trade2_surface_entry(&wanderer_json, 24.0, 298.0, "bdi_2s_ms35_horror_es55")
+        .expect("parse Wanderer Shoes");
+    assert_eq!(sl_bdi.ms, 35);
+    assert!(sl_bdi.has_horror);
+    assert!(sl_bdi.proj_es >= 95.0, "expected EV/ES boot proj_es >= 95, got {}", sl_bdi.proj_es);
+
+    // Pure-INT boots leak into bdi_* must be rejected
+    let pure_int_boot_leak = serde_json::json!({
+        "id": "bdi_leak",
+        "item": {
+            "name": "Leak Sandals",
+            "baseType": "Sekhema Sandals",
+            "ilvl": 82,
+            "extended": { "es": 220 },
+            "explicitMods": ["35% increased Movement Speed"]
+        },
+        "listing": { "indexed": "2026-12-24T12:00:00Z", "price": { "amount": 20.0, "currency": "divine" } }
+    });
+    assert!(parse_trade2_surface_entry(&pure_int_boot_leak, 24.0, 298.0, "bdi_2s_ms35_horror_es55").is_none());
+
+    let mut bdi_comps = Vec::new();
+    for i in 0..5 {
+        let mut c = sl_bdi.clone();
+        c.id = format!("bdi_h_{i}");
+        c.proj_es = 85.0 + (i as f64) * 18.0;
+        c.price_div = 10.0 + (i as f64) * 4.5;
+        bdi_comps.push(c);
+    }
+    for i in 0..4 {
+        let mut c = sl_bdi.clone();
+        c.id = format!("bdi_b_{i}");
+        c.ms = 0;
+        c.has_horror = false;
+        c.crafted = false;
+        c.proj_es = 55.0;
+        c.price_div = 0.42;
+        c.source_query = "bdi_2s_i82_base".into();
+        bdi_comps.push(c);
+    }
+    let val_bdi = LiveSurfaceValuator::from_listings("Boots (DEX/INT)", bdi_comps);
+    let meta_bdi = ItemMeta {
+        slot_id: SLOT_BOOTS,
+        base_ev: 112,
+        base_es: 43,
+        base_ar: 0,
+        ilvl: 82,
+        sockets: 2,
+        quality: 20,
+        ..ItemMeta::default()
+    };
+    assert!(val_bdi.covers_item(&meta_bdi));
+    let st_bdi_35_h = CraftState::from_slice(&[
+        pack_mod(0, FAM_MS, 1, 82, 35, 0),
+        pack_mod(0, FAM_PCT_EV_ES, 1, 75, 80, 0),
+        pack_mod(1, FAM_GOOD_RES, 1, 75, 38, 0),
+        pack_mod(1, FAM_GOOD_CHAOS_RES, 1, 75, 22, 0),
+        pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+    ]);
+    let (_, fair_bdi) = val_bdi.eval_state_checked(&st_bdi_35_h, &meta_bdi).unwrap();
+    assert!(
+        fair_bdi >= 13.0,
+        "Boots (DEX/INT) 35% MS + Horror at ~115 ES must NOT be crushed by pure-INT <150 ES clamp (got {fair_bdi:.2}d)"
+    );
+    let (_, base_bdi) = val_bdi.eval_state_checked(&CraftState::empty(), &meta_bdi).unwrap();
+    assert!(
+        (0.30..=0.55).contains(&base_bdi),
+        "Boots (DEX/INT) clean 2S i82 base floor expected ~0.42d, got {base_bdi:.2}d"
+    );
+
+    // 5. Regression: a single 350d Chaos-Res outlier in an 8-comp stratum MUST NOT hijack
+    //    StratumEmpiricalModel or eval_in_stratum_mf to >120d via Void Flux!
+    let mut outlier_comps = vec![
+        mk_di("o1", 2, true, 49.0, 30.0),
+        mk_di("o2", 2, true, 80.0, 34.0),
+        mk_di("o3", 2, true, 45.0, 35.0),
+        mk_di("o4", 2, true, 174.0, 59.0),
+        mk_di("o5", 2, true, 95.0, 90.0),
+        mk_di("o6", 2, true, 51.0, 160.0),
+        mk_di("o7", 2, true, 49.0, 210.0),
+    ];
+    let mut lone_chaos = mk_di("o8_chaos", 2, true, 54.0, 350.0);
+    lone_chaos.chaos_res = 24.0;
+    lone_chaos.eff_res_score = 103.4;
+    outlier_comps.push(lone_chaos);
+    let val_out = LiveSurfaceValuator::from_listings("Gloves (DEX/INT)", outlier_comps);
+    let st_flux_chaos = CraftState::from_slice(&[
+        pack_mod(0, FAM_GOOD_LIFE, 1, 75, 82, 0),
+        pack_mod(0, FAM_FLAT_ATK, 1, 75, 18, 0),
+        pack_mod(1, FAM_MELEE_LVL, 1, 75, 2, 0),
+        pack_mod(1, FAM_GOOD_CHAOS_RES, 1, 75, 24, 0),
+        pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+    ]);
+    let (_, fair_flux) = val_out.eval_state_checked(&st_flux_chaos, &meta_di).unwrap();
+    assert!(
+        (30.0..=110.0).contains(&fair_flux),
+        "lone 350d Chaos-Res outlier in 8-comp stratum must NOT hijack Void Flux valuation (got {fair_flux:.2}d)"
     );
 }
 
