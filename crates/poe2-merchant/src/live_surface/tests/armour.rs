@@ -1067,7 +1067,7 @@ fn wave2b_focus_missing_pure_es_stratum_signals_fallback_and_16_slots_supported(
         "missing Pure-ES Focus stratum MUST return None from eval_state_checked so engine falls back to GBDT (never 0.00d!)"
     );
 
-    assert_eq!(SUPPORTED_SURFACE_SLOTS.len(), 23);
+    assert_eq!(SUPPORTED_SURFACE_SLOTS.len(), 25);
     for slot in SUPPORTED_SURFACE_SLOTS {
         assert!(
             is_live_surface_supported(slot),
@@ -1341,10 +1341,14 @@ fn wave4b_helmet_hysteria_plus1_minion_never_blends_with_plus2_minion() {
         pack_mod(1, FAM_MINION, 1, 41, 1, FLG_CRAFTED),
         pack_mod(1, FAM_GOOD_RARITY, 1, 40, 18, 0),
     ]);
-    // 1. Unobserved +1 Minion MUST return None (NO fake 0.75*m0 + 0.25*m2 blend!).
+    // 1. Unobserved +1 Minion MUST stay grounded near m==0 (NO fake 0.25*m2 blend AND NO
+    //    GBDT escape to 3.09d on 1S Ancestral Tiara!).
+    let (_, m1_fair) = val
+        .eval_state_checked(&st_m1, &meta_2s)
+        .expect("+1 Minion Helmet must stay grounded on Live Surface near m==0");
     assert!(
-        val.eval_state_checked(&st_m1, &meta_2s).is_none(),
-        "unobserved +1 Minion Helmet MUST return None (GBDT fallback), never blend 0.25 * m2!"
+        m1_fair <= 0.40,
+        "unobserved +1 Minion Helmet MUST stay near m==0 (<= 0.40d), never blend 0.25*m2 or escape to GBDT, got {m1_fair:.2}d"
     );
 
     // 2. Unobserved +2 Minion (when only 0-Minion exists) MUST return None (no static 2.20x!).
@@ -1571,9 +1575,12 @@ fn low_es_left_tail_body_armour_returns_none_instead_of_extrapolating_endgame_st
         pack_mod(0, FAM_PCT_ES, 4, 50, 45, 0),
         pack_mod(1, FAM_GOOD_RES, 4, 40, 22, 0),
     ]);
+    let (_, bricked_fair) = val
+        .eval_state_checked(&st_bricked, &meta_enlightened)
+        .expect("bricked 450 ES 3S Enlightened Robe must stay grounded via lower-OOD decay");
     assert!(
-        val.eval_state_checked(&st_bricked, &meta_enlightened).is_none(),
-        "bricked 450 ES 3S Enlightened Robe must return None instead of extrapolating 940+ ES stratum"
+        bricked_fair <= 1.25,
+        "bricked 450 ES 3S Enlightened Robe must decay steeply below 940 ES 22d floor (<= 1.25d), got {bricked_fair:.2}d"
     );
 
     // Near-anchor ES (>= 0.72 * 940 = 676.8) still evaluates smoothly via near-anchor decay
@@ -2306,7 +2313,7 @@ Fractured Item";
 
 #[test]
 fn gloves_hybrid_surfaces_supported_and_generate_exact_equipment_filters() {
-    assert_eq!(SUPPORTED_SURFACE_SLOTS.len(), 23);
+    assert_eq!(SUPPORTED_SURFACE_SLOTS.len(), 25);
     for alias in [
         "Gloves (STR/INT)",
         "gloves_str_int",
@@ -4303,7 +4310,7 @@ fn tower_shield_and_crest_shield_surfaces_queries_parsing_symmetry_and_valuation
         "tsh_1s_ar1200",
         "tsh_2s_ar700",
         "tsh_2s_life140",
-        "tsh_endgame_15d",
+        "tsh_2s_ar1300_life",
     ] {
         assert!(tsh_specs.iter().any(|s| s.tag == tag), "missing Tower Shield spec '{tag}'");
     }
@@ -4320,19 +4327,24 @@ fn tower_shield_and_crest_shield_surfaces_queries_parsing_symmetry_and_valuation
             s.body["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"],
             75
         );
+        assert!(
+            s.body["query"]["filters"].get("trade_filters").is_none(),
+            "Tower Shield spec '{}' must never use price-floor selection bias",
+            s.tag
+        );
         let eq = &s.body["query"]["filters"]["equipment_filters"]["filters"];
         assert!(eq["ar"]["min"].as_u64().unwrap_or(0) >= 400);
         assert_eq!(eq["ev"]["max"].as_u64(), Some(0));
         assert_eq!(eq["es"]["max"].as_u64(), Some(0));
     }
-    let tsh_15d = tsh_specs.iter().find(|s| s.tag == "tsh_endgame_15d").unwrap();
+    let tsh_end = tsh_specs.iter().find(|s| s.tag == "tsh_2s_ar1300_life").unwrap();
     assert_eq!(
-        tsh_15d.body["query"]["filters"]["trade_filters"]["filters"]["price"]["option"],
-        "divine"
+        tsh_end.body["query"]["filters"]["equipment_filters"]["filters"]["ar"]["min"],
+        1300
     );
     assert_eq!(
-        tsh_15d.body["query"]["filters"]["trade_filters"]["filters"]["price"]["min"],
-        15
+        tsh_end.body["query"]["filters"]["equipment_filters"]["filters"]["rune_sockets"]["min"],
+        2
     );
 
     let csh_specs = crest_shield_query_specs();
@@ -4342,7 +4354,7 @@ fn tower_shield_and_crest_shield_surfaces_queries_parsing_symmetry_and_valuation
         "csh_1s_es180",
         "csh_2s_es100",
         "csh_2s_life120",
-        "csh_endgame_15d",
+        "csh_2s_es200_life",
     ] {
         assert!(csh_specs.iter().any(|s| s.tag == tag), "missing Crest Shield spec '{tag}'");
     }
@@ -4355,15 +4367,24 @@ fn tower_shield_and_crest_shield_surfaces_queries_parsing_symmetry_and_valuation
             s.body["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"],
             75
         );
+        assert!(
+            s.body["query"]["filters"].get("trade_filters").is_none(),
+            "Crest Shield spec '{}' must never use price-floor selection bias",
+            s.tag
+        );
         let eq = &s.body["query"]["filters"]["equipment_filters"]["filters"];
         assert!(eq["ar"]["min"].as_u64().unwrap_or(0) >= 1);
         assert!(eq["es"]["min"].as_u64().unwrap_or(0) >= 50);
         assert_eq!(eq["ev"]["max"].as_u64(), Some(0));
     }
-    let csh_15d = csh_specs.iter().find(|s| s.tag == "csh_endgame_15d").unwrap();
+    let csh_end = csh_specs.iter().find(|s| s.tag == "csh_2s_es200_life").unwrap();
     assert_eq!(
-        csh_15d.body["query"]["filters"]["trade_filters"]["filters"]["price"]["min"],
-        15
+        csh_end.body["query"]["filters"]["equipment_filters"]["filters"]["es"]["min"],
+        200
+    );
+    assert_eq!(
+        csh_end.body["query"]["filters"]["equipment_filters"]["filters"]["rune_sockets"]["min"],
+        2
     );
 
     // 2. Parse Tower Shield & Crest Shield Trade2 JSON + leak rejection + MF symmetry
@@ -4455,7 +4476,7 @@ fn tower_shield_and_crest_shield_surfaces_queries_parsing_symmetry_and_valuation
         },
         "listing": { "indexed": "2026-12-25T10:00:00Z", "price": { "amount": 30.0, "currency": "divine" } }
     });
-    let sl_c = parse_trade2_surface_entry(&crest_json, 25.0, 250.0, "csh_endgame_15d")
+    let sl_c = parse_trade2_surface_entry(&crest_json, 25.0, 250.0, "csh_2s_es200_life")
         .expect("parse Blacksteel Crest Shield");
     assert!(sl_c.has_eldra_shield);
     assert_eq!(sl_c.ele_res, 54.0, "+18% all ele res -> 54");
@@ -4520,7 +4541,7 @@ fn tower_shield_and_crest_shield_surfaces_queries_parsing_symmetry_and_valuation
         price_currency: "divine".into(),
         price_label: format!("{price:.1}d"),
         source_query: if eldra {
-            "tsh_endgame_15d"
+            "tsh_2s_ar1300_life"
         } else if socks >= 2 {
             "tsh_2s_ar700"
         } else {
@@ -4803,6 +4824,232 @@ fn gloves_dex_int_melee2_behemoth_talons_monotonic_es_no_fake_rib_jump() {
     assert!(
         v_dbl < 50.0,
         "Double-flat 51 ES ({v_dbl:.2}d) must not explode to 70d+ off two distant 210d/350d comps"
+    );
+}
+
+#[test]
+fn low_es_focus_stays_grounded_when_stratum_floor_is_junk_instead_of_escaping_to_gbdt() {
+    // Regression for live Focus "Honour Spell" (258 proj ES, 0 Cast Speed, 0 +Skill):
+    // When Focus mk(0,0) comps at 360-400 ES are ALREADY 1c (0.04d <= 0.15d), a 258 ES Focus
+    // must stay grounded on the Live Surface at <= 0.05d instead of returning None and locking
+    // the Expectimax tree onto unscaled GBDT (which hallucinated Transcendent Alloy -> EV 2.13d).
+    let mut comps = Vec::new();
+    for (i, &(es, price)) in [
+        (360.0, 0.02),
+        (375.0, 0.03),
+        (385.0, 0.04),
+        (395.0, 0.04),
+        (410.0, 0.05),
+        (430.0, 0.08),
+    ]
+    .iter()
+    .enumerate()
+    {
+        comps.push(SurfaceListing {
+            id: format!("f_junk_{i}"),
+            name: format!("JunkFocus {i}"),
+            base_type: "Sacred Focus".into(),
+            ilvl: 82,
+            sockets: 1,
+            listed_es: es,
+            proj_es: es,
+            cast_speed: 24.0,
+            price_div: price,
+            source_query: "f_es360_cast_crit".into(),
+            ..Default::default()
+        });
+    }
+    let val = LiveSurfaceValuator::from_listings("Focus", comps);
+    let meta = ItemMeta {
+        slot_id: SLOT_FOCUS,
+        base_es: 81,
+        ilvl: 82,
+        sockets: 1,
+        actual_es: 188.0,
+        ..ItemMeta::default()
+    };
+    let st_low_es = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_ES, 3, 60, 67, FLG_FRAC),
+        pack_mod(0, FAM_HYB_MANA, 3, 46, 27, FLG_FRAC),
+        pack_mod(0, FAM_GOOD_MANA, 1, 70, 155, 0),
+        pack_mod(1, FAM_ES_RECHARGE, 2, 66, 22, 0),
+        pack_mod(1, FAM_GOOD_RES_T1, 1, 82, 42, 0),
+        pack_mod(1, FAM_GOOD_INT, 1, 74, 32, 0),
+    ]);
+    let (_, fair) = val
+        .eval_state_checked(&st_low_es, &meta)
+        .expect("258 ES Focus below a 1c (<= 0.15d) stratum floor MUST stay grounded on Live Surface (never None -> GBDT!)");
+    assert!(
+        fair <= 0.08,
+        "258 ES non-caster Focus below 360 ES 1c comps must evaluate <= 0.08d, got {fair:.2}d"
+    );
+}
+
+#[test]
+fn low_ar_1s_tower_shield_miracle_fend_evaluates_at_junk_floor_not_15d_poison() {
+    // Regression for live 1S 603 AR Blacksteel Tower Shield "Miracle Fend":
+    // With retired `tsh_endgame_15d` pruned on load, 1S 603 AR Tower Shield sits below
+    // 1S 800-1400 AR comps (0.01-0.08d) and MUST evaluate <= 0.05d (never 11.84d!).
+    let mut comps = Vec::new();
+    for (i, &(ar, price)) in [
+        (820.0, 0.01),
+        (900.0, 0.01),
+        (1020.0, 0.01),
+        (1150.0, 0.02),
+        (1250.0, 0.06),
+        (1380.0, 0.10),
+    ]
+    .iter()
+    .enumerate()
+    {
+        comps.push(SurfaceListing {
+            id: format!("t1s_{i}"),
+            name: format!("Tower1S {i}"),
+            base_type: "Blacksteel Tower Shield".into(),
+            ilvl: 80,
+            sockets: 1,
+            listed_es: ar,
+            proj_es: ar,
+            price_div: price,
+            source_query: "tsh_1s_ar800".into(),
+            ..Default::default()
+        });
+    }
+    let val = LiveSurfaceValuator::from_listings("Tower Shield", comps);
+    let meta = ItemMeta {
+        slot_id: SLOT_SHIELD,
+        base_ar: 247,
+        ilvl: 79,
+        sockets: 1,
+        actual_ar: 603.0,
+        actual_quality: 20,
+        ..ItemMeta::default()
+    };
+    let st_miracle = CraftState::from_slice(&[
+        pack_mod(0, FAM_FLAT_AR, 5, 50, 132, 0),
+        pack_mod(0, FAM_PCT_AR, 2, 65, 37, 0),
+        pack_mod(0, FAM_DEAD_P, 2, 60, 22, FLG_CRAFTED),
+        pack_mod(1, FAM_GOOD_RES, 5, 40, 21, FLG_FRAC),
+        pack_mod(1, FAM_SPELL_DMG, 4, 55, 28, 0),
+        pack_mod(1, FAM_GOOD_RES, 5, 40, 23, FLG_DESEC),
+    ]);
+    let (_, fair) = val
+        .eval_state_checked(&st_miracle, &meta)
+        .expect("1S 603 AR Tower Shield below 1c 1S stratum floor must stay grounded on Live Surface");
+    assert!(
+        fair <= 0.05,
+        "1S 603 AR Miracle Fend Tower Shield must evaluate <= 0.05d (~1c), got {fair:.2}d"
+    );
+}
+
+#[test]
+fn systemic_anti_hallucination_subtier_items_never_escape_to_gbdt() {
+    // Regression guard across Wand (+2 Spell), Sceptre (+0 Minion), and Amulet (+0 Skill Gold):
+    // Sub-tier items on Live-Surface slots MUST stay grounded inside the Live Surface rather than
+    // returning `None` and escaping into stale inflated GBDT!
+
+    // 1. Wand: `+2 Phys Spell` when surface only has `wd_spell4` (1ex) and `wd_spell5` (50d)
+    let wd_comps: Vec<SurfaceListing> = (0..6)
+        .map(|i| SurfaceListing {
+            id: format!("wd4_{i}"),
+            name: format!("Wand4 {i}"),
+            base_type: "Dueling Wand".into(),
+            ilvl: 80,
+            spell_skills: 4,
+            proj_es: 20.0 + (i as f64) * 5.0,
+            eff_res_score: 15.0 + (i as f64) * 4.0,
+            price_div: 0.005,
+            source_query: "wd_spell4".into(),
+            ..Default::default()
+        })
+        .collect();
+    let wd_val = LiveSurfaceValuator::from_listings("Wand", wd_comps);
+    let wd_meta = ItemMeta {
+        slot_id: SLOT_WAND,
+        ilvl: 69,
+        ..ItemMeta::default()
+    };
+    let st_wd2 = CraftState::from_slice(&[
+        pack_mod(0, FAM_SPELL_LVL, 3, 55, 2, 0),
+        pack_mod(1, FAM_SPELL_DMG, 1, 72, 23, FLG_CRAFTED),
+    ]);
+    let (_, wd_fair) = wd_val
+        .eval_state_checked(&st_wd2, &wd_meta)
+        .expect("+2 Spell Wand must stay grounded below +4 Spell Wand floor");
+    assert!(
+        wd_fair <= 0.02,
+        "+2 Spell Wand below 1ex +4 Spell Wands must be <= 0.02d, got {wd_fair:.3}d"
+    );
+
+    // 2. Sceptre: `+0 Minion` Omen Sceptre (`100` Spirit, high Ally stats `eff_res >= 65`)
+    let sc_comps: Vec<SurfaceListing> = (0..6)
+        .map(|i| SurfaceListing {
+            id: format!("sc4_{i}"),
+            name: format!("Sceptre4 {i}"),
+            base_type: "Omen Sceptre".into(),
+            ilvl: 80,
+            minion_skills: 4,
+            spirit: 145.0 + (i as f64) * 5.0,
+            proj_es: 145.0 + (i as f64) * 5.0,
+            eff_res_score: 25.0 + (i as f64) * 5.0,
+            price_div: 1.0,
+            source_query: "sc_m4_spirit".into(),
+            ..Default::default()
+        })
+        .collect();
+    let sc_val = LiveSurfaceValuator::from_listings("Sceptre", sc_comps);
+    let sc_meta = ItemMeta {
+        slot_id: SLOT_SCEPTRE,
+        ilvl: 80,
+        sceptre_base_tier: 1,
+        actual_es: 100.0,
+        ..ItemMeta::default()
+    };
+    let st_sc0 = CraftState::from_slice(&[
+        pack_mod(0, FAM_SPELL_DMG, 1, 75, 45, 0),
+        pack_mod(1, FAM_CRIT_CHANCE, 1, 75, 36, 0),
+    ]);
+    let (_, sc_fair) = sc_val
+        .eval_state_checked(&st_sc0, &sc_meta)
+        .expect("+0 Minion 100-Spirit Omen Sceptre must stay grounded on Live Surface");
+    assert!(
+        sc_fair <= 0.35,
+        "+0 Minion 100-Spirit Omen Sceptre must stay <= 0.35d, got {sc_fair:.2}d"
+    );
+
+    // 3. Amulet: `+0 Skill` Gold Amulet with 41% Rarity when partial surface lacks `a_gold_rarity_spirit`
+    let am_comps: Vec<SurfaceListing> = (0..6)
+        .map(|i| SurfaceListing {
+            id: format!("am0_{i}"),
+            name: format!("Amu0 {i}"),
+            base_type: "Solar Amulet".into(),
+            ilvl: 75,
+            spirit: 45.0 + (i as f64),
+            proj_es: 45.0 + (i as f64),
+            eff_res_score: 30.0 + (i as f64) * 10.0,
+            price_div: 0.01,
+            source_query: "a_spirit45".into(),
+            ..Default::default()
+        })
+        .collect();
+    let am_val = LiveSurfaceValuator::from_listings("Amulet", am_comps);
+    let am_meta = ItemMeta {
+        slot_id: SLOT_AMULET,
+        ilvl: 68,
+        ..ItemMeta::default()
+    };
+    let st_am0 = CraftState::from_slice(&[
+        pack_mod(0, FAM_GOOD_SPIRIT, 3, 55, 42, 0),
+        pack_mod(0, FAM_GOOD_LIFE, 3, 55, 116, 0),
+        pack_mod(1, FAM_GOOD_RARITY, 1, 40, 41, 0),
+        pack_mod(1, FAM_GOOD_INT, 2, 60, 55, 0),
+    ]);
+    let (_, am_fair) = am_val
+        .eval_state_checked(&st_am0, &am_meta)
+        .expect("+0 Skill Gold Amulet must stay grounded in mk(0) even if rarity query missing");
+    assert!(
+        am_fair <= 0.25,
+        "+0 Skill 42-Spirit Gold Amulet must NOT escape to 7.61d GBDT, got {am_fair:.2}d"
     );
 }
 

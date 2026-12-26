@@ -670,6 +670,10 @@ pub fn classify_universal_mod(
                 ],
             )
         {
+            let has_def_inc = low.contains("increased")
+                && (low.contains("energy shield")
+                    || low.contains("evasion")
+                    || low.contains("armour"));
             if raw_fam == "BaseLocalDefencesAndDefencePercent"
                 || ((low.contains("to maximum energy shield")
                     || low.contains("to evasion")
@@ -678,7 +682,28 @@ pub fn classify_universal_mod(
                         || low.contains("increased evasion")
                         || low.contains("increased armour")))
             {
-                let pct_val = crate::poe2db::extract_pct_before_increased(low)
+                // If PoE2 merged the `% increased ES/EV/AR` half into another prefix above this
+                // mod, leaving ONLY `+flat ES/EV/AR`, do NOT stuff flat defence into `%ES`!
+                let pct_val = if has_def_inc {
+                    crate::poe2db::extract_pct_before_increased(low)
+                        .or_else(|| {
+                            low.split(" + ")
+                                .find(|s| {
+                                    s.contains("increased energy shield")
+                                        || s.contains("increased evasion")
+                                        || s.contains("increased armour")
+                                })
+                                .map(extract_midpoint_int)
+                                .filter(|&v| v > 0)
+                        })
+                        .unwrap_or(0)
+                } else {
+                    0
+                };
+                return ("BaseLocalDefencesAndDefencePercent", pct_val);
+            }
+            let def_inc_val = if has_def_inc {
+                crate::poe2db::extract_pct_before_increased(low)
                     .or_else(|| {
                         low.split(" + ")
                             .find(|s| {
@@ -689,27 +714,27 @@ pub fn classify_universal_mod(
                             .map(extract_midpoint_int)
                             .filter(|&v| v > 0)
                     })
-                    .unwrap_or(val);
-                return ("BaseLocalDefencesAndDefencePercent", pct_val);
-            }
-            let has_def_inc = primary.contains("increased")
-                && (primary.contains("energy shield")
-                    || primary.contains("evasion")
-                    || primary.contains("armour"));
+                    .unwrap_or(val)
+            } else {
+                // When PoE2 merges a hybrid `%ES + Life/Mana/Stun` mod (e.g. `Pope's`) with a
+                // pure `%ES` mod above it, its remaining line is ONLY `+154 to maximum Life`.
+                // Returning `val = 0` prevents `projected_defences` from adding `+154% ES`!
+                0
+            };
             if raw_fam == "DefencesPercentAndStunThreshold"
                 || (has_def_inc && low.contains("stun threshold"))
             {
-                return ("DefencesPercentAndStunThreshold", val);
+                return ("DefencesPercentAndStunThreshold", def_inc_val);
             }
             if raw_fam == "BaseLocalDefencesAndLife"
                 || (has_def_inc && low.contains("maximum life"))
             {
-                return ("BaseLocalDefencesAndLife", val);
+                return ("BaseLocalDefencesAndLife", def_inc_val);
             }
             if raw_fam == "BaseLocalDefencesAndMana"
                 || (has_def_inc && low.contains("maximum mana"))
             {
-                return ("BaseLocalDefencesAndMana", val);
+                return ("BaseLocalDefencesAndMana", def_inc_val);
             }
         }
         if cat == CAT_ARMOUR
@@ -1013,10 +1038,12 @@ pub fn classify_universal_mod(
         }
     }
     if low.contains("mana cost efficiency") && !low.contains("reduced") {
+        // Mana Cost Efficiency (`Perfect Essence of Alacrity` / Kurgal Desecrated) is a utility
+        // mana-cost stat — NEVER `More Spell Damage` on Focus/Wand (which inflated `Woe Emblem`)!
         return if slot_id == SLOT_RING {
             ("Eldra_S", val)
         } else {
-            ("SpellDmg", ((val as f64) * 1.2).round() as u16)
+            ("Good_Mana", ((val as f64) * 1.5).round() as u16)
         };
     }
     if slot_id == SLOT_RING
@@ -1319,12 +1346,14 @@ pub fn parsed_mod_to_token(
         val = 2;
         ("Eldra_S".to_string(), 65)
     } else if low.contains("mana cost efficiency") && !low.contains("reduced") {
+        // NOTE: `(18–20)% increased Mana Cost Efficiency` on Focus / Wand / Helmet / etc. is
+        // `Perfect Essence of Alacrity` (~0.1c) or a Kurgal Desecrated suffix — NEVER a
+        // `Bloodvial of Eldra`! Mapping it to `Eldra_S` previously caused every 1c Focus to
+        // spoof a 3d–10d Eldra Focus on `Perfect Essence of Alacrity`.
         if slot_key_to_id(slot_key) == SLOT_RING {
             ("Eldra_S".to_string(), if m.ilvl > 0 { m.ilvl } else { 65 })
-        } else if val >= 18 {
-            ("Eldra_S".to_string(), 65)
         } else {
-            val = ((val as f64) * 1.2).round() as u16;
+            val = ((val as f64) * 0.8).round().max(1.0) as u16;
             ("SpellDmg".to_string(), if m.ilvl > 0 { m.ilvl } else { 50 })
         }
     } else if slot_key_to_id(slot_key) == SLOT_RING
@@ -1534,10 +1563,7 @@ fn accumulate_extra_line(
         if slot_id == SLOT_RING {
             extra[19] += v;
         } else {
-            extra[18] += 1.2 * v;
-        }
-        if v >= 18.0 {
-            extra[26] = 1.0;
+            extra[18] += 0.8 * v;
         }
     }
     if low.contains("increased mana regeneration rate") && v > 0.0 {
@@ -1823,17 +1849,30 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
                     let has_es = ml.contains("energy shield");
                     let has_ev = ml.contains("evasion");
                     let has_ar = ml.contains("armour");
-                    if !has_es && !has_ev && !has_ar {
-                        parsed_es_inc += tok.val as i32;
-                    } else {
-                        if has_es {
+                    if tok.val > 0 {
+                        if !has_es && !has_ev && !has_ar {
                             parsed_es_inc += tok.val as i32;
+                        } else {
+                            if has_es {
+                                parsed_es_inc += tok.val as i32;
+                            }
+                            if has_ev {
+                                parsed_ev_inc += tok.val as i32;
+                            }
+                            if has_ar {
+                                parsed_ar_inc += tok.val as i32;
+                            }
                         }
-                        if has_ev {
-                            parsed_ev_inc += tok.val as i32;
-                        }
-                        if has_ar {
-                            parsed_ar_inc += tok.val as i32;
+                    } else if !has_es && !has_ev && !has_ar {
+                        // Merged hybrid mod whose `%ES/EV/AR` was already folded into another prefix
+                        // above it: preserve its remaining `+Life` / `+Mana` stat into `extra_bonus`.
+                        let sv = extract_stat_f64(&m.text);
+                        if sv > 0.0 {
+                            if ml.contains("to maximum life") && !ml.contains("regen") {
+                                extra_bonus[3] += sv;
+                            } else if ml.contains("to maximum mana") && !ml.contains("regen") {
+                                extra_bonus[4] += sv;
+                            }
                         }
                     }
                 }
@@ -2044,7 +2083,17 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
                         }
                     }
                 }
-                accumulate_extra_line(sub, slot_id, false, &mut extra_bonus, &mut charm_slots);
+                let sl_extra = sub.to_ascii_lowercase();
+                let already_primary = (tok.fam == FAM_CAST_SPEED
+                    && sl_extra.contains("increased cast speed"))
+                    || (tok.fam == FAM_ATK_SPEED && sl_extra.contains("increased attack speed"))
+                    || (tok.fam == FAM_CRIT_CHANCE && sl_extra.contains("critical hit chance"))
+                    || (tok.fam == FAM_CRIT_MULTI
+                        && sl_extra.contains("critical")
+                        && sl_extra.contains("bonus"));
+                if !already_primary {
+                    accumulate_extra_line(sub, slot_id, false, &mut extra_bonus, &mut charm_slots);
+                }
             }
         }
 
@@ -2268,7 +2317,7 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
                 })));
     let is_mnemonic_ring = bt_trimmed.eq_ignore_ascii_case("mnemonic ring");
 
-    let packed: Vec<u64> = toks.iter().map(|t| t.pack()).collect();
+    let mut packed: Vec<u64> = toks.iter().map(|t| t.pack()).collect();
     let mut root_mod_fam_hashes = [(0u64, 0u64); 6];
     let mut root_mod_minion_scores = [(0u64, 0.0f32); 6];
     let mut root_mod_minion_stats = [(MINION_KIND_NONE, 0.0f32); 6];
@@ -2314,6 +2363,48 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
         "unique" => RARITY_UNIQUE,
         _ => RARITY_RARE,
     };
+    // When PoE2 merges a hybrid `%ES/EV/AR + Life/Mana/Stun` prefix (e.g. `Pope's`) into a
+    // pure `%ES` prefix above it (e.g. `Unassailable`), `Unassailable` displays the combined
+    // `%ES` (e.g. `134%`) while `Pope's` displays only `+154 Life` (`val == 0`).
+    // Split the excess back onto the hybrid token so root `projected_es` stays identical
+    // (`96% + 38% = 134%`) while removing/hiding `Pope's` honestly loses its `~38%` ES!
+    if slot_category(slot_id) == CAT_ARMOUR {
+        let max_single_pct: u16 = if slot_id == SLOT_BODY { 110 } else { 100 };
+        let pct_idx = packed
+            .iter()
+            .position(|&m| mod_side(m) == 0 && mod_fam(m) == FAM_PCT_ES && mod_val(m) > max_single_pct);
+        let hyb_idx = packed.iter().position(|&m| {
+            mod_side(m) == 0
+                && matches!(mod_fam(m), FAM_HYB_LIFE | FAM_HYB_MANA | FAM_HYB_STUN)
+                && mod_val(m) == 0
+        });
+        if let (Some(pi), Some(hi)) = (pct_idx, hyb_idx) {
+            let pm = packed[pi];
+            let hm = packed[hi];
+            let total_pct = mod_val(pm);
+            let hyb_share = total_pct
+                .saturating_sub(max_single_pct)
+                .clamp(24, 42)
+                .min(total_pct.saturating_sub(20));
+            let new_pct = total_pct.saturating_sub(hyb_share);
+            packed[pi] = pack_mod(
+                mod_side(pm),
+                mod_fam(pm),
+                mod_tier(pm),
+                mod_ilvl(pm),
+                new_pct,
+                mod_flags(pm),
+            );
+            packed[hi] = pack_mod(
+                mod_side(hm),
+                mod_fam(hm),
+                mod_tier(hm),
+                mod_ilvl(hm),
+                hyb_share,
+                mod_flags(hm),
+            );
+        }
+    }
     let state = CraftState::from_slice(&packed).with_rarity(rarity_id);
     let corrupted = it.corrupted || rarity_id == RARITY_UNIQUE;
 

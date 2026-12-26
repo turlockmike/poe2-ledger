@@ -805,7 +805,28 @@ impl LiveSurfaceValuator {
             && min_es_anchor > 100.0
             && proj_es < min_es_anchor * spec.ood_floor_ratio
         {
-            return None;
+            // Sub-floor ES/AR/DPS (`proj_es < min_es_anchor * ood_floor_ratio`) is strictly
+            // LOWER-OOD — an item weaker than the cheapest lowest-ES listings on the Live Surface
+            // is NEVER worth more than those listings and MUST stay grounded on the Live Surface
+            // instead of returning `None` and escaping into uncalibrated stale GBDT!
+            let low_n = pts.len().min(8);
+            let mut low_prices = [0.0f64; 8];
+            for (dst, p) in low_prices.iter_mut().zip(pts.iter().take(low_n)) {
+                *dst = p.price_div;
+            }
+            low_prices[..low_n].sort_by(|a, b| a.total_cmp(b));
+            let low_med = low_prices[low_n / 2];
+            let low_fast = low_prices[low_n / 4].min(low_med);
+            if low_med <= 0.15 {
+                return Some((round_surface_div(low_fast), round_surface_div(low_med)));
+            }
+            // Steep monotonic power decay below the stratum floor so a bricked 450 ES Body Armour
+            // or 115 ES Focus decays cleanly toward vendor/chaos value without escaping to GBDT.
+            let ratio = (proj_es / min_es_anchor).clamp(0.0, 1.0);
+            let decay = ratio.powf(4.5);
+            let q_fair = (low_med * decay).min(low_med);
+            let q_fast = (low_fast * decay).min(q_fair);
+            return Some((round_surface_div(q_fast), round_surface_div(q_fair)));
         }
         let is_hybrid_melee2 = matches!(
             slot,

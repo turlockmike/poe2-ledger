@@ -268,8 +268,15 @@ pub fn classify_merchant_item_with_rates(
     let current_price =
         format_listing_price(entry.price_amount, &entry.price_currency, &entry.price_tag);
 
-    let (model_d, opt_ev_d, top_kind, craft_tip) = match report {
+    let (model_d, opt_ev_d, top_kind, craft_tip, unverified_gbdt_only) = match report {
         Some(rep) => {
+            let is_live = rep.engine.contains("Live Trade2 Surface");
+            let unverified = !is_live
+                && !rep.corrupted
+                && (rep.engine.contains("GBDT")
+                    || !poe2_merchant::live_surface::is_live_surface_supported(
+                        rep.slot_key.trim(),
+                    ));
             let q50 = if rep.current_median_q50_d.is_finite() && rep.current_median_q50_d > 0.0 {
                 rep.current_median_q50_d
             } else {
@@ -280,7 +287,8 @@ pub fn classify_merchant_item_with_rates(
             let opt = top.map(|m| m.ev_d).unwrap_or(q50).max(0.0);
             let tip = match top {
                 Some(mv)
-                    if !mv.kind.eq_ignore_ascii_case("STOP")
+                    if !unverified
+                        && !mv.kind.eq_ignore_ascii_case("STOP")
                         && !mv.kind.eq_ignore_ascii_case("VENDOR") =>
                 {
                     let step = if !mv.target_mod_text.is_empty() && mv.target_mode != "none" {
@@ -296,9 +304,9 @@ pub fn classify_merchant_item_with_rates(
                 }
                 _ => String::new(),
             };
-            (q50, opt, kind, tip)
+            (q50, opt, kind, tip, unverified)
         }
-        None => (0.0, 0.0, "STOP".to_string(), String::new()),
+        None => (0.0, 0.0, "STOP".to_string(), String::new(), false),
     };
 
     let (action, new_price, reason) = if ask_div <= 0.0 {
@@ -307,7 +315,8 @@ pub fn classify_merchant_item_with_rates(
             current_price.clone(),
             "Unpriced listing".to_string(),
         )
-    } else if age_hours >= 4.0 && model_d > 0.0 && ask_div > model_d * 1.15 {
+    } else if !unverified_gbdt_only && age_hours >= 4.0 && model_d > 0.0 && ask_div > model_d * 1.15
+    {
         // Overpriced vs model & sitting >= 4h -> CUT (~15-20% toward model_d, floor 1c)
         let target_div = (ask_div * 0.82)
             .max(model_d)
@@ -339,7 +348,9 @@ pub fn classify_merchant_item_with_rates(
         if let Some((np, _)) =
             round_merchant_price(target_div, eff_cpd, PriceDirection::Cut, ask_div)
         {
-            let why = if model_d > ask_div {
+            let why = if unverified_gbdt_only {
+                format!("Stale {:.1}h — Dutch auction cut (no live surface)", age_hours)
+            } else if model_d > ask_div {
                 format!(
                     "Stale {:.1}h — cut despite model {}",
                     age_hours,
@@ -362,7 +373,8 @@ pub fn classify_merchant_item_with_rates(
                 format!("Stale {:.1}h at 1c floor", age_hours),
             )
         }
-    } else if age_hours < 12.0 && model_d >= ask_div * 1.50 && ask_div >= 0.5 {
+    } else if !unverified_gbdt_only && age_hours < 12.0 && model_d >= ask_div * 1.50 && ask_div >= 0.5
+    {
         // Fresh listing severely underpriced vs model -> RAISE
         let target_div = (ask_div * 0.35 + model_d * 0.65)
             .min(model_d)
@@ -390,7 +402,8 @@ pub fn classify_merchant_item_with_rates(
                 ),
             )
         }
-    } else if opt_ev_d >= ask_div * 1.05
+    } else if !unverified_gbdt_only
+        && opt_ev_d >= ask_div * 1.05
         && opt_ev_d - model_d
             >= if min_craft_net_div.is_finite() && min_craft_net_div > 1.5 {
                 min_craft_net_div
@@ -403,7 +416,9 @@ pub fn classify_merchant_item_with_rates(
     {
         (RepriceAction::Craft, current_price.clone(), craft_tip)
     } else {
-        let why = if model_d > 0.0 && age_hours < 4.0 {
+        let why = if unverified_gbdt_only {
+            format!("Holding ({:.1}h — no live surface)", age_hours)
+        } else if model_d > 0.0 && age_hours < 4.0 {
             format!(
                 "Fresh {:.1}h (model {})",
                 age_hours,

@@ -35,7 +35,7 @@ fn two_hand_sword_surface_queries_parsing_covers_and_monotonic_valuation() {
     assert!(is_live_surface_supported("Two-Hand Sword"));
     assert!(is_live_surface_supported("two_hand_sword"));
     assert!(is_live_surface_supported("2h sword"));
-    assert_eq!(SUPPORTED_SURFACE_SLOTS.len(), 23);
+    assert_eq!(SUPPORTED_SURFACE_SLOTS.len(), 25);
 
     // 1. Verify Trade2 query construction: weapon.twosword, securable, price asc, <= 4 verified stat filters
     let specs = two_hand_sword_query_specs();

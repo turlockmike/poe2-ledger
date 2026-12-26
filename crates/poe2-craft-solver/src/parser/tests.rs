@@ -803,3 +803,105 @@ fn shield_mods_parse_and_preserve_all_tower_and_crest_drivers() {
     let (proj_es_c, _, proj_ar_c) = projected_defences(&st_c, &meta_c, false);
     assert!(proj_ar_c >= 700 && proj_es_c >= 200, "Crest Shield projected AR={proj_ar_c}, ES={proj_es_c}");
 }
+
+#[test]
+fn transcendent_alloy_focus_does_not_double_count_cast_speed() {
+    let pdb = crate::poe2db::Poe2Db::empty();
+    let txt = concat!(
+        "Item Class: Foci\n",
+        "Rarity: Rare\n",
+        "Honour Spell\n",
+        "Sacred Focus\n",
+        "--------\n",
+        "Energy Shield: 188 (augmented)\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "{ Fractured Prefix Modifier \"Dazzling\" (Tier: 3) — Energy Shield }\n",
+        "+67(61-73) to maximum Energy Shield\n",
+        "{ Crafted Suffix Modifier \"of the Stars\" (Tier: 1) }\n",
+        "Gain 10(7-11)% of Elemental Damage as Extra Cold Damage\n",
+        "28(26-31)% increased Cast Speed\n",
+    );
+    let parsed = parse_poe2_item(txt, &pdb).expect("parse Honour Spell with Transcendent Alloy");
+    let (st, meta) = state_from_parsed(&parsed);
+    let x = crate::state::build_feature_vec(&st, &meta);
+    assert!(
+        (x[7] - 28.0).abs() < 1e-6,
+        "28% Cast Speed on 2-line Transcendent Alloy 'of the Stars' must NOT double-count into extra_bonus[7] (got {})",
+        x[7]
+    );
+}
+
+#[test]
+fn plague_veil_merged_hybrid_life_does_not_inflate_projected_es() {
+    // Regression for live 2S Vile Robe "Plague Veil" (400 observed ES, 134% ES, Pope's merged
+    // hybrid displaying only "+154 to maximum Life", Rotund merged placeholder):
+    // Previously `classify_universal_mod` returned `("BaseLocalDefencesAndLife", 154)` and
+    // `projected_defences` added `+154% ES`, inflating 554 ES -> 870 ES -> 24.68d!
+    let pdb = crate::poe2db::Poe2Db::empty();
+    let txt = concat!(
+        "Item Class: Body Armours\n",
+        "Rarity: Rare\n",
+        "Plague Veil\n",
+        "Vile Robe\n",
+        "--------\n",
+        "Energy Shield: 400 (augmented)\n",
+        "--------\n",
+        "Sockets: S S\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "{ Prefix Modifier \"Unassailable\" (Tier: 2) }\n",
+        "134% increased Energy Shield\n",
+        "{ Prefix Modifier \"Pope's\" (Tier: 1) }\n",
+        "+154 to maximum Life\n",
+        "{ Suffix Modifier \"of Ardour\" (Tier: 2) }\n",
+        "21% increased Energy Shield Recharge Rate\n",
+        "{ Prefix Modifier \"Rotund\" (Tier: 7) }\n",
+        "(merged modifier — value included above)\n",
+    );
+    let parsed = parse_poe2_item(txt, &pdb).expect("parse Plague Veil");
+    let (st, meta) = state_from_parsed(&parsed);
+    let proj_es = crate::state::projected_es(&st, &meta, false);
+    assert!(
+        (520..=590).contains(&proj_es),
+        "Plague Veil (400 ES obs, 0 flat ES, 134% ES + 2S Greater Iron + Q20) must project ~554 ES, NEVER 870 ES (got {proj_es})"
+    );
+}
+
+#[test]
+fn perfect_essence_of_alacrity_mana_cost_efficiency_never_spoofs_eldra() {
+    // Regression for live Focus "Woe Emblem": `Perfect Essence of Alacrity` (0.1c) grants
+    // `(18-20)% increased Mana Cost Efficiency`, which previously mapped to `FAM_ELDRA_S`
+    // and spoofed a 3d-10d `Bloodvial of Eldra` Focus!
+    let pdb = crate::poe2db::Poe2Db::empty();
+    let txt = concat!(
+        "Item Class: Foci\n",
+        "Rarity: Rare\n",
+        "Woe Emblem\n",
+        "Tasalian Focus\n",
+        "--------\n",
+        "Energy Shield: 329 (augmented)\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "{ Prefix Modifier \"Incandescent\" (Tier: 1) }\n",
+        "+85 to maximum Energy Shield\n",
+        "{ Crafted Suffix Modifier \"of Alacrity\" (Tier: 1) }\n",
+        "19% increased Mana Cost Efficiency\n",
+    );
+    let parsed = parse_poe2_item(txt, &pdb).expect("parse Focus with Alacrity");
+    let (st, meta) = state_from_parsed(&parsed);
+    for i in 0..(st.len as usize) {
+        assert_ne!(
+            crate::state::mod_fam(st.mods[i]),
+            crate::state::FAM_ELDRA_S,
+            "Perfect Essence of Alacrity (19% Mana Cost Efficiency) must NEVER map to FAM_ELDRA_S!"
+        );
+    }
+    assert_eq!(
+        meta.extra_bonus[26], 0.0,
+        "19% Mana Cost Efficiency must NEVER set Bloodmark extra_bonus[26]!"
+    );
+}

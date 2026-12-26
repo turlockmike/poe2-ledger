@@ -310,9 +310,17 @@ impl LiveSurfaceValuator {
         if (is_minion == 1 || is_sevira == 1) && pts.len() < 3 {
             return None;
         }
-        if s.proj_es > st.max_proj + 45.0 || s.eff_res > st.max_res + 35.0 {
-            return None;
-        }
+        // Only treat non-Minion, non-junk high-stat Belts as upper-OOD. On Minion Belts
+        // (`bl_minion_life_aoe` = 1ex floor), never escape to stale GBDT just because `eff_res`
+        // nudged above `st.max_res + 35`!
+        let (q_proj, q_ele) = if is_minion == 1 {
+            (s.proj_es.min(st.max_proj + 45.0), s.ele_res)
+        } else {
+            if s.proj_es > st.max_proj + 45.0 || s.eff_res > st.max_res + 35.0 {
+                return None;
+            }
+            (s.proj_es, s.ele_res)
+        };
 
         // If item has high explicit Chaos Res (`>= 15%`) and the Belt surface has `< 3` Chaos Res
         // comps (`l.chaos_res >= 12%`), signal None (GBDT fallback) rather than pricing off 0-Chaos belts!
@@ -323,8 +331,10 @@ impl LiveSurfaceValuator {
         let s_charm = s.charm_slots as f64;
         let mut top = TopK64::new();
         for p in pts {
-            let d_proj = (p.proj_es - s.proj_es) / 45.0;
-            let d_ele = (p.ele_res - s.ele_res) / 35.0;
+            let d_proj = (p.proj_es - q_proj) / 45.0;
+            // Tighter Ele Res bandwidth (`22%`) prevents a low-Ele-Res (`30–40%`) Belt from
+            // matching `70%+ Ele Res + 18%+ Chaos Res` (`bl_life_res_chaos`, 2–3d) at full price!
+            let d_ele = (p.ele_res - q_ele) / 22.0;
             // Tight Chaos Res bandwidth (`6.5%`) separates `0%` Chaos Res (`bl_life_res`) from
             // `18-27%` Chaos Res (`bl_life_res_chaos`) instead of collapsing them into `eff_res`!
             let d_chaos = (p.chaos_res - s.chaos_res) / 6.5;
@@ -335,7 +345,7 @@ impl LiveSurfaceValuator {
                 0.0
             };
             let dist2 = 0.70 * d_proj * d_proj
-                + 0.65 * d_ele * d_ele
+                + 0.90 * d_ele * d_ele
                 + 1.40 * d_chaos * d_chaos
                 + 0.45 * d_charm * d_charm
                 + 1.00 * d_min * d_min;
@@ -347,8 +357,17 @@ impl LiveSurfaceValuator {
         if wn == 0 {
             return None;
         }
-        let (q_fast, q_fair) =
+        cap_single_outlier_weights(&mut weighted[..wn]);
+        let (mut q_fast, mut q_fair) =
             robust_weighted_quantiles_cfg(&weighted[..wn], true, slot_fair_quantile(SLOT_BELT));
+        // If a non-Minion, non-Sevira Belt has < 60% Ele Res, smoothly discount away from
+        // `bl_life_res_chaos` (`>= 70% Ele Res + >= 18% Chaos Res`, 2–3d) so 1-res + 15% Chaos
+        // belts cannot spoof triple-res endgame belts.
+        if is_minion == 0 && is_sevira == 0 && s.ele_res < 60.0 && q_fair > 0.50 {
+            let res_scale = ((s.ele_res + 10.0) / 70.0).clamp(0.20, 1.0).powf(1.5);
+            q_fast *= res_scale;
+            q_fair *= res_scale;
+        }
         Some((round_surface_div(q_fast), round_surface_div(q_fair)))
     }
 
@@ -405,32 +424,40 @@ impl LiveSurfaceValuator {
         };
 
         let (mut q_fast, mut q_fair) = if max_skill == 0 && s.rarity >= 30.0 {
-            if !self.strata.get(&mk0_rarity).is_some_and(|v| v.len() >= 3) {
+            let k_use = if self.strata.get(&mk0_rarity).is_some_and(|v| v.len() >= 3) {
+                mk0_rarity
+            } else if s.chaos_res >= 12.0 || s.rarity >= 45.0 {
+                // Genuine MF + Chaos Res chase Gold Amulet (e.g. Phoenix Medallion: 42% Rarity +
+                // 42 Spirit + 20% Chaos Res) when rarity queries weren't fetched yet -> clean OOD.
                 return None;
-            }
+            } else if self.strata.get(&mk(0, 0, 0, 0, 0)).is_some_and(|v| v.len() >= 3) {
+                // Non-Chaos-Res Rarity+Spirit Gold Amulet (e.g. Rift Beads, 1ex on live Trade2)
+                // stays grounded in `mk(0)` instead of escaping to 7.6d GBDT!
+                mk(0, 0, 0, 0, 0)
+            } else {
+                return None;
+            };
             let max_res = self
                 .stratum_stats
-                .get(&mk0_rarity)
+                .get(&k_use)
                 .map(|st| st.max_res)
-                .unwrap_or(0.0);
-            if s.eff_res > max_res + 40.0 {
-                return None;
-            }
-            eval_k(mk0_rarity)?
+                .unwrap_or(s.eff_res);
+            let clamped_res = s.eff_res.min(max_res + 35.0);
+            self.eval_in_stratum_mf(k_use, s.proj_es, clamped_res, Some(&q_mf))?
         } else if max_skill == 0 {
             let k0 = mk(0, 0, 0, 0, 0);
             if !self.strata.get(&k0).is_some_and(|v| v.len() >= 3) {
                 return None;
             }
+            // A `+0 Skill` Amulet (e.g. Magic Solar Amulet + Greater Essence of the Mind) MUST
+            // stay grounded in `mk(0,0,0,0,0)` rather than escaping to `3.67d` GBDT on `eff_res`!
             let max_res = self
                 .stratum_stats
                 .get(&k0)
                 .map(|st| st.max_res)
-                .unwrap_or(0.0);
-            if s.eff_res > max_res + 35.0 {
-                return None;
-            }
-            eval_k(k0)?
+                .unwrap_or(s.eff_res);
+            let clamped_res = s.eff_res.min(max_res + 35.0);
+            self.eval_in_stratum_mf(k0, s.proj_es, clamped_res, Some(&q_mf))?
         } else if self.strata.get(&direct).is_some_and(|v| v.len() >= 3) {
             eval_k(direct)?
         } else if max_skill >= 3 {

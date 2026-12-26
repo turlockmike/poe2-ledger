@@ -1200,20 +1200,22 @@ impl<'a> SurfaceWithGbdtFallback<'a> {
         let mut root_scale = 1.0f64;
         let mut apply_to_all_fallbacks = false;
         let mut lock_to_fallback = false;
-        if !root.is_normal() && !root.is_magic() {
+        if !root.is_normal() {
             // Bidirectional cross-engine consistency:
             // - When root IS inside the Live Surface (`Some((_, s0_fair))`), anchor ALL OOD rollout
             //   leaves continuously onto Live Surface's price scale with bounded bidirectional ratio
             //   `(s0_fair / g0_fair).clamp(0.005, 3.0)` (preventing both upward AND downward cliffs!).
-            // - When root itself is OOD (`None`), stay locked to consistent GBDT across ALL rollouts
-            //   (`lock_to_fallback = true`) so child states never jump discontinuously into `primary`.
+            //   For Magic roots, cap `root_scale <= 1.0` so a 0c Magic base never inflates OOD GBDT.
+            // - When a Rare root itself is OOD (`None`), stay locked to consistent GBDT across ALL
+            //   rollouts (`lock_to_fallback = true`) so child states never jump discontinuously.
             if let Some((_, s0_fair)) = primary.eval_state_checked(root, meta) {
                 let (_, g0_fair) = eval_gbdt(root, meta, fallback);
                 if g0_fair > 0.05 {
-                    root_scale = (s0_fair.max(0.01) / g0_fair).clamp(0.005, 3.0);
+                    let hi = if root.is_magic() { 1.0 } else { 3.0 };
+                    root_scale = (s0_fair.max(0.01) / g0_fair).clamp(0.005, hi);
                     apply_to_all_fallbacks = true;
                 }
-            } else if fallback.is_some() {
+            } else if !root.is_magic() && fallback.is_some() {
                 lock_to_fallback = true;
                 if has_submax_skill_mod(root, meta) {
                     let mut kept = [0u64; 12];

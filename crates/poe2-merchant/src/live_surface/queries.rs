@@ -36,6 +36,8 @@ pub const SUPPORTED_SURFACE_SLOTS: &[&str] = &[
     "Bow",
     "Quiver",
     "Sapphire Jewel",
+    "Ruby Jewel",
+    "Emerald Jewel",
 ];
 
 // Verified PoE2 1.0 Trade2 stat IDs (sourced from local trade2_stats.json)
@@ -176,7 +178,6 @@ pub(crate) struct SurfaceQueryBuilder {
     max_sockets: Option<u64>,
     min_ilvl: Option<u64>,
     min_quality: Option<u64>,
-    min_price_div: Option<u64>,
     fractured_false: bool,
     desecrated_opt: Option<&'static str>,
     and_filters: Vec<serde_json::Value>,
@@ -201,7 +202,6 @@ impl SurfaceQueryBuilder {
             max_sockets: None,
             min_ilvl: None,
             min_quality: None,
-            min_price_div: None,
             fractured_false: false,
             desecrated_opt: None,
             and_filters: Vec::new(),
@@ -281,10 +281,6 @@ impl SurfaceQueryBuilder {
     }
     fn min_quality(mut self, v: u64) -> Self {
         self.min_quality = Some(v);
-        self
-    }
-    fn min_price_div(mut self, v: u64) -> Self {
-        self.min_price_div = Some(v);
         self
     }
     fn unfractured(mut self) -> Self {
@@ -398,16 +394,6 @@ impl SurfaceQueryBuilder {
             "misc_filters".into(),
             serde_json::json!({ "filters": serde_json::Value::Object(misc_f) }),
         );
-        if let Some(min_d) = self.min_price_div {
-            filters_obj.insert(
-                "trade_filters".into(),
-                serde_json::json!({
-                    "filters": {
-                        "price": { "option": "divine", "min": min_d }
-                    }
-                }),
-            );
-        }
 
         let mut query_obj = serde_json::Map::new();
         query_obj.insert("status".into(), serde_json::json!({ "option": "securable" }));
@@ -771,9 +757,10 @@ pub(crate) fn tower_shield_query_specs() -> Vec<SurfaceQuerySpec> {
             .min_ar(400)
             .stat_range(STAT_LIFE, Some(140), None)
             .build("tsh_2s_life140", 25),
-        sh().min_ar(400)
-            .min_price_div(15)
-            .build("tsh_endgame_15d", 25),
+        sh().sockets(2, None)
+            .min_ar(1300)
+            .stat_range(STAT_LIFE, Some(140), None)
+            .build("tsh_2s_ar1300_life", 25),
     ]
 }
 
@@ -797,9 +784,10 @@ pub(crate) fn crest_shield_query_specs() -> Vec<SurfaceQuerySpec> {
             .min_es(50)
             .stat_range(STAT_LIFE, Some(120), None)
             .build("csh_2s_life120", 25),
-        sh().min_es(50)
-            .min_price_div(15)
-            .build("csh_endgame_15d", 25),
+        sh().sockets(2, None)
+            .min_es(200)
+            .stat_range(STAT_LIFE, Some(120), None)
+            .build("csh_2s_es200_life", 25),
     ]
 }
 
@@ -1558,43 +1546,43 @@ pub(crate) fn jewel_query_specs(canon_key: &str) -> Vec<SurfaceQuerySpec> {
     };
     match canon_key {
         "Ruby Jewel" => vec![
-            jw().base_type("Ruby Jewel")
+            jw().base_type("Ruby")
                 .group(ruby_melee_crit())
                 .build("jw_ruby_melee_crit", 25),
-            jw().base_type("Ruby Jewel")
+            jw().base_type("Ruby")
                 .min_ilvl(75)
                 .build("jw_ruby_all", 25),
-            jw().base_type("Ruby Jewel")
+            jw().base_type("Ruby")
                 .min_ilvl(80)
                 .unfractured()
                 .build("jw_ruby_i80", 20),
         ],
         "Emerald Jewel" => vec![
-            jw().base_type("Emerald Jewel")
+            jw().base_type("Emerald")
                 .group(emerald_bow_crit())
                 .build("jw_emerald_bow_crit", 25),
-            jw().base_type("Emerald Jewel")
+            jw().base_type("Emerald")
                 .min_ilvl(75)
                 .build("jw_emerald_all", 25),
-            jw().base_type("Emerald Jewel")
+            jw().base_type("Emerald")
                 .min_ilvl(80)
                 .unfractured()
                 .build("jw_emerald_i80", 20),
         ],
         _ => vec![
-            jw().base_type("Sapphire Jewel")
+            jw().base_type("Sapphire")
                 .stat_range(STAT_PCT_MAX_ES_EXP, Some(10), None)
                 .build("jw_sapphire_es", 25),
-            jw().base_type("Sapphire Jewel")
+            jw().base_type("Sapphire")
                 .stat_range(STAT_CAST_SPEED_EXP, Some(3), None)
                 .build("jw_sapphire_cast", 25),
-            jw().base_type("Sapphire Jewel")
+            jw().base_type("Sapphire")
                 .group(minion_jw())
                 .build("jw_sapphire_minion", 25),
-            jw().base_type("Sapphire Jewel")
+            jw().base_type("Sapphire")
                 .group(sapphire_crit())
                 .build("jw_sapphire_crit", 25),
-            jw().base_type("Sapphire Jewel")
+            jw().base_type("Sapphire")
                 .min_ilvl(75)
                 .build("jw_sapphire_all", 25),
         ],
@@ -1681,9 +1669,7 @@ mod query_unit_tests {
 
     #[test]
     fn all_slot_query_specs_obey_4_filter_cap_and_cover_1_0_1_strata() {
-        let mut all_slots: Vec<&str> = SUPPORTED_SURFACE_SLOTS.to_vec();
-        all_slots.extend(["Ruby Jewel", "Emerald Jewel"]);
-        for slot in all_slots {
+        for &slot in SUPPORTED_SURFACE_SLOTS {
             let (canon, sid) = resolve_supported_surface_slot(slot).unwrap();
             let specs = query_specs_for_slot(canon, sid);
             assert!(!specs.is_empty(), "slot {canon} must have specs");
@@ -1701,6 +1687,11 @@ mod query_unit_tests {
                 assert!(
                     matches!(r, "nonunique" | "rare" | "magic" | "normal"),
                     "slot {canon} query '{}' missing nonunique rarity gate (got '{r}')",
+                    s.tag
+                );
+                assert!(
+                    s.body["query"]["filters"]["trade_filters"]["filters"]["price"]["min"].is_null(),
+                    "slot {canon} query '{}' MUST NOT use trade_filters.price.min selection bias (poisons stratum floor!)",
                     s.tag
                 );
             }
@@ -1737,11 +1728,17 @@ mod query_unit_tests {
         assert!(amulet_query_specs().iter().any(|s| s.tag == "a_melee4_spirit"));
         assert!(amulet_query_specs().iter().any(|s| s.tag == "a_proj3_spirit"));
 
-        // Sapphire Jewel queries ONLY Sapphire Jewel (zero Ruby/Emerald contamination!)
+        // Sapphire Jewel queries ONLY PoE2 base type "Sapphire" (NOT "Sapphire Jewel" -> HTTP 400!)
         let sap = jewel_query_specs("Sapphire Jewel");
         assert!(sap.iter().any(|s| s.tag == "jw_sapphire_es"));
         for s in &sap {
-            assert_eq!(s.body["query"]["type"], "Sapphire Jewel");
+            assert_eq!(s.body["query"]["type"], "Sapphire");
+        }
+        for s in &jewel_query_specs("Ruby Jewel") {
+            assert_eq!(s.body["query"]["type"], "Ruby");
+        }
+        for s in &jewel_query_specs("Emerald Jewel") {
+            assert_eq!(s.body["query"]["type"], "Emerald");
         }
     }
 }

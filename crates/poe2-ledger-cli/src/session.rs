@@ -119,7 +119,9 @@ fn short_surface_label(slot_key: &str) -> &'static str {
         "Quarterstaff" => "QStaff",
         "Bow" => "Bow",
         "Quiver" => "Quiver",
-        "Sapphire Jewel" => "Jewel",
+        "Sapphire Jewel" => "Sapphire",
+        "Ruby Jewel" => "Ruby",
+        "Emerald Jewel" => "Emerald",
         _ => "Slot",
     }
 }
@@ -640,7 +642,7 @@ mod tests {
         assert_eq!(rep.craft_lab.top_item.as_deref(), Some("Miracle Grip (Base)"));
 
         assert_eq!(rep.surfaces.len(), SUPPORTED_SURFACE_SLOTS.len());
-        assert_eq!(rep.surfaces.len(), 23);
+        assert_eq!(rep.surfaces.len(), 25);
         let boots = rep.surfaces.iter().find(|s| s.slot_key == "Boots (INT)").unwrap();
         assert!(!boots.stale && boots.listings == 3 && boots.age_mins == Some(15));
         let xbow = rep.surfaces.iter().find(|s| s.slot_key == "Crossbow").unwrap();
@@ -662,8 +664,8 @@ mod tests {
         assert!(txt.contains("Tower-Sh -- [STALE]"));
         assert!(txt.contains("Crest-Sh -- [STALE]"));
         assert!(!txt.contains("Slot "));
-        assert!(txt.contains("Surfaces (1/6):"));
-        assert!(txt.contains("Surfaces (6/6):"));
+        assert!(txt.contains("Surfaces (1/7):"));
+        assert!(txt.contains("Surfaces (7/7):"));
         for &slot in SUPPORTED_SURFACE_SLOTS {
             assert_ne!(
                 short_surface_label(slot),

@@ -867,6 +867,26 @@ impl LiveSurfaceValuator {
             eval_for_m(0)
         } else if direct_m_populated {
             eval_for_m(m)
+        } else if m == 1 {
+            // `+1 Minion Skills` on Helmet (`Essence of Hysteria` / T2) commands near-zero premium
+            // over `+0 Minion` because endgame Summoner Helmets demand `+2 Minion Skills`. Ground
+            // `m == 1` strictly near `m == 0` (`<= 1.20 * m0`, capped at `m0 + 0.15d` and strictly
+            // `< m2`) so it NEVER blends with `+2 Minion` AND NEVER escapes to `3.09d` GBDT!
+            let base0 = eval_for_m(0);
+            let top2 = eval_for_m(2);
+            match (base0, top2) {
+                (Some((f0, v0)), Some((_, v2))) => {
+                    let v1 = (v0 * 1.20).min(v0 + 0.15).min(v2 * 0.50).max(v0);
+                    let f1 = (f0 * 1.20).min(v1).max(f0);
+                    Some((f1, v1))
+                }
+                (Some((f0, v0)), None) => {
+                    let v1 = (v0 * 1.20).min(v0 + 0.15);
+                    Some(((f0 * 1.20).min(v1), v1))
+                }
+                (None, Some((f2, v2))) => Some(((f2 * 0.10).min(0.15), (v2 * 0.15).min(0.20))),
+                (None, None) => None,
+            }
         } else {
             eval_for_m(m).or_else(|| {
                 let ratio = self
@@ -950,13 +970,13 @@ impl LiveSurfaceValuator {
 
         // Guard high-caster-suffix Focuses (e.g. 455 ES + T1 Cast Speed + T1 Spell Crit) from
         // collapsing onto dead-suffix 1c `f_es400_noskill` comps when the surface lacks real
-        // Cast Speed / Spell Crit comps!
+        // Cast Speed / Spell Crit comps! Only delegate to OOD when ES is genuinely endgame (>= 380).
         if is_caster_focus
             && let Some(pts) = self.strata.get(&direct)
         {
             let st_dir = self.stratum_stats.get(&direct).copied().unwrap_or_default();
             let caster_comps = st_dir.focus_caster_comps;
-            if caster_comps < 3 && s.eff_res > st_dir.max_res + 25.0 {
+            if caster_comps < 3 && s.proj_es >= 380.0 && s.eff_res > st_dir.max_res + 25.0 {
                 return None;
             }
             if caster_comps >= 3 {

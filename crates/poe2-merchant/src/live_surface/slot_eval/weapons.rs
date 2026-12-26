@@ -22,14 +22,15 @@ impl LiveSurfaceValuator {
         };
         let m = s.minion_skills.min(4);
 
-        // Sceptre `+0 Minion` OOD Cap (`Plague Crusher`):
-        // A `+0 Minion` Sceptre with high Spirit (and without genuine Ally/Aura chase `eff_res >= 65`)
-        // MUST NOT escape OOD to a `6d` GBDT hallucination! Keep it grounded in `m == 0` surface comps
-        // and capped `<= 1.0d`.
-        if m == 0 && s.eff_res < 65.0 {
+        // Sceptre `< +3 Minion` Grounding (`Plague Crusher`, `Omen Sceptre`):
+        // A `+0/+1/+2 Minion` Sceptre without genuine high-Spirit (`>= 165`) Ally/Aura chase
+        // MUST NOT escape OOD to a `2.6d–6d` GBDT hallucination! Keep it grounded in `m == 0`
+        // surface comps (or strictly below `m == 3/4` floor) and capped.
+        if m == 0 && (s.eff_res < 65.0 || s.proj_es < 145.0) {
             let m0_key = [mk(bt, 0), mk(SCEPTRE_TIER_META, 0), mk(0, 0), mk(SCEPTRE_TIER_RATTLING, 0)]
                 .into_iter()
                 .find(|k| self.strata.get(k).is_some_and(|v| !v.is_empty()));
+            let max_cap = if s.proj_es < 145.0 { 0.35 } else { 1.0 };
             if let Some(k0) = m0_key {
                 let max_sp = self.strata[&k0]
                     .last()
@@ -37,13 +38,24 @@ impl LiveSurfaceValuator {
                     .unwrap_or(s.proj_es);
                 let clamped_sp = s.proj_es.min(max_sp);
                 if let Some((f, v)) = eval_k(k0, clamped_sp) {
-                    let cap_fair = v.min(1.0);
-                    let cap_fast = f.min(cap_fair * 0.85).min(0.85);
+                    let cap_fair = v.min(max_cap);
+                    let cap_fast = f.min(cap_fair * 0.85).min(max_cap * 0.85);
                     return Some((round_surface_div(cap_fast), round_surface_div(cap_fair)));
                 }
             }
             // Surface is populated (e.g. only +3/+4 Minion strata fetched) — keep +0 Minion grounded!
-            return Some((0.15, 0.25));
+            return Some((0.02, 0.05_f64.min(max_cap)));
+        }
+        if (m == 1 || m == 2) && s.proj_es < 145.0 {
+            let m3_or_4 = eval_k(mk(bt, 3), s.proj_es)
+                .or_else(|| eval_k(mk(bt, 4), s.proj_es))
+                .or_else(|| eval_k(mk(SCEPTRE_TIER_META, 4), s.proj_es));
+            if let Some((f, v)) = m3_or_4 {
+                let cap_fair = (v * 0.35).min(0.40);
+                let cap_fast = (f * 0.35).min(cap_fair);
+                return Some((round_surface_div(cap_fast), round_surface_div(cap_fair)));
+            }
+            return Some((0.02, 0.05));
         }
 
         // High-Spirit OOD guard for genuine `+3/+4` Minion or Ally/Aura chase Sceptres
@@ -100,11 +112,26 @@ impl LiveSurfaceValuator {
                     let ratio = self.empirical_stratum_ratio(mk(4), mk(3))?;
                     eval_k(mk(3)).map(|(f, v)| (f * ratio, v * ratio))
                 } else {
-                    let &st = self.stratum_stats.get(&mk(0))?;
-                    if is_upper_ood_stats(st, s.proj_es, s.eff_res, 45.0, 40.0) {
-                        return None;
+                    if let Some(&st) = self.stratum_stats.get(&mk(0)) {
+                        if is_upper_ood_stats(st, s.proj_es, s.eff_res, 45.0, 40.0) {
+                            return None;
+                        }
+                        return eval_k(mk(0));
                     }
-                    eval_k(mk(0))
+                    // Sub-`+4` Wand (`+0..+3` Spell Skills, e.g. `+2 Phys Spell`) when surface only
+                    // fetched `wd_spell4` / `wd_spell5`: strictly dominated by `+4` Spell Wands —
+                    // ground below `mk(4)` instead of escaping to inflated GBDT!
+                    if let Some((f4, v4)) = eval_k(mk(4)) {
+                        let scale = if sp >= 3 { 0.45 } else { 0.20 };
+                        let v = if v4 <= 0.15 {
+                            (v4 * scale).min(0.02)
+                        } else {
+                            v4 * scale
+                        };
+                        let f = (f4 * scale).min(v);
+                        return Some((f, v));
+                    }
+                    None
                 }
             })
             .map(|(f, v)| (round_surface_div(f), round_surface_div(v)))

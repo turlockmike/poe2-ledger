@@ -257,6 +257,7 @@ pub fn classify_solved_item_with_min_net(
     }
 
     let junk_floor_d = 2.0 / cpd;
+    let is_live_surface = report.engine.contains("Live Trade2 Surface");
     let as_is_d = report.current_value_d.max(0.0);
 
     let top = report.ranked_lines.first();
@@ -287,13 +288,27 @@ pub fn classify_solved_item_with_min_net(
         && net_gain_d >= MIN_CRAFT_NET_GAIN_D
         && net_gain_d < eff_min_net - 1e-9;
 
+    // Uncovered-slot safety gate: when a Live Trade2 Surface was NOT used (either an
+    // unsupported slot like Spear / Sacrificial Regalia, or a supported slot falling back
+    // to offline GBDT because its surface hasn't been warmed yet like unwarmed Jewels),
+    // offline GBDT estimates are unverified against live Trade2 comps and MUST NEVER promote
+    // speculative `CRAFT` verdicts!
+    let unverified_gbdt_only = !is_live_surface
+        && !report.corrupted
+        && (report.engine.contains("GBDT")
+            || !poe2_merchant::live_surface::is_live_surface_supported(slot_trim));
+    if unverified_gbdt_only {
+        opt_ev_d = as_is_d;
+        net_gain_d = 0.0;
+    }
+
     let verdict = if report.vendor_for_gold
         || opt_ev_d < junk_floor_d
         || is_vendor_kind
         || (is_stop && as_is_d < junk_floor_d)
     {
         CraftVerdict::Junk
-    } else if !is_stop && net_gain_d >= eff_min_net - 1e-9 {
+    } else if !unverified_gbdt_only && !is_stop && net_gain_d >= eff_min_net - 1e-9 {
         CraftVerdict::Craft
     } else if as_is_d >= junk_floor_d {
         CraftVerdict::Sell
@@ -303,6 +318,7 @@ pub fn classify_solved_item_with_min_net(
 
     let best_move = match verdict {
         CraftVerdict::Junk => "Vendor for Gold".to_string(),
+        CraftVerdict::Sell if unverified_gbdt_only => "Check Trade2 (no live surface)".to_string(),
         CraftVerdict::Sell => "Sell As-Is".to_string(),
         CraftVerdict::Craft => match top {
             Some(mv) if !mv.target_mod_text.is_empty() && mv.target_mode != "none" => {
@@ -314,13 +330,24 @@ pub fn classify_solved_item_with_min_net(
     };
 
     let orb_bucket = OrbBucket::classify(verdict, top_kind, &best_move);
-    let short_tag = short_tag_for_move(verdict, top_kind, &best_move);
+    let short_tag = if unverified_gbdt_only && verdict == CraftVerdict::Sell {
+        "CHK".to_string()
+    } else {
+        short_tag_for_move(verdict, top_kind, &best_move)
+    };
 
     let summary_line = match verdict {
         CraftVerdict::Junk => {
             format!(
                 "Vendor for Gold (<2c; est {})",
                 format_compact_val(opt_ev_d, cpd)
+            )
+        }
+        CraftVerdict::Sell if unverified_gbdt_only => {
+            format!(
+                "No Live Surface for {} (offline GBDT est {} — check Trade2)",
+                slot_trim,
+                format_listable_price(as_is_d, cpd),
             )
         }
         CraftVerdict::Sell if below_custom_min => {

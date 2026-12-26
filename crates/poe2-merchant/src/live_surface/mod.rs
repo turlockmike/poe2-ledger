@@ -70,9 +70,24 @@ use types::{
 };
 
 /// Load a persisted [`LiveSlotSurface`] from disk (ignoring TTL and completeness).
+/// Automatically prunes retired/obsolete query tags (e.g. price-floored `*_endgame_15d`) from
+/// real warmed surfaces so stale retired tags never poison valuation before the next warm.
 pub fn load_live_surface(path: &Path) -> Option<LiveSlotSurface> {
     let raw = fs::read_to_string(path).ok()?;
     let mut surf: LiveSlotSurface = serde_json::from_str(&raw).ok()?;
+    if surf.listings.is_empty() {
+        return None;
+    }
+    if !surf.queries.is_empty()
+        && let Some(active) = active_spec_tags(&surf.slot_key)
+        && !active.is_empty()
+        && surf
+            .listings
+            .iter()
+            .any(|l| active.contains(&l.source_query.as_str()))
+    {
+        prune_obsolete_surface_tags(&mut surf.listings, &mut surf.queries, &active);
+    }
     if surf.listings.is_empty() {
         return None;
     }

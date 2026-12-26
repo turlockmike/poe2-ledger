@@ -1647,13 +1647,6 @@ impl Poe2Db {
             if mi > max_ilvl {
                 continue;
             }
-            let w = if m.weight_known && m.weight > 0 {
-                m.weight as u64
-            } else if known_weights.is_empty() {
-                (m.weight.max(1)) as u64
-            } else {
-                unk_prior
-            };
             let low = m.text.to_ascii_lowercase();
             let mid_val = extract_midpoint_int(&m.text);
 
@@ -1683,6 +1676,34 @@ impl Poe2Db {
                     1
                 };
                 (fid, bt, cval)
+            };
+
+            // Real `poe2db_1_0.json` marks all Desecrated mods `weight_known: false, weight: 1`.
+            // Leaving them at raw `weight = 1` caused `desec_raw_tot < 100.0` in
+            // `unveil_outcomes_with_scorer`, inflating 7 Focus Desecrated Prefixes to 33% of the
+            // entire Well of Souls pool and giving `+1 Minion Skills` a fake ~15% hit rate per
+            // 0.4c `Preserved Rib`! Assign realistic PoE2 1.0 relative weights when unknown:
+            //   - Chase `+Level of Skills` / `+Additional Totem/Projectile`: 40 (matching core ~1/5 ratio)
+            //   - Common Desecrated mods: 200 (yielding a realistic ~6–12% combined desecrated share)
+            let is_chase_desec = matches!(
+                fam_id,
+                FAM_MINION | FAM_SPELL_LVL | FAM_MELEE_LVL | FAM_PROJ_LVL
+            ) || low.contains("additional totem")
+                || low.contains("additional projectile")
+                || low.contains("additional arrow")
+                || low.contains("spirit reservation efficiency");
+            let w = if m.weight_known && m.weight > 0 {
+                m.weight as u64
+            } else if known_weights.is_empty() {
+                if m.weight > 1 {
+                    m.weight as u64
+                } else if is_chase_desec {
+                    40
+                } else {
+                    200
+                }
+            } else {
+                unk_prior
             };
 
             let entry = buckets.entry((fam_id, tier)).or_insert((0, 0, 0));
