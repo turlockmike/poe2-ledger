@@ -1439,6 +1439,46 @@ impl Poe2Db {
         )
     }
 
+    /// Return all eligible PoE2 1.0 Abyssal Lord desecrated modifiers for `(slot_key, side, lord)`
+    /// at `ilvl` after excluding any modifier family already present on the item.
+    ///
+    /// Because a Lord Omen (`Omen of the Liege` / `Amanamu`, `Omen of the Blackblooded` / `Kurgal`,
+    /// `Omen of the Sovereign` / `Ulaman`) forces ALL 3 Well of Souls unveil options to be drawn
+    /// from that Lord's pool, whenever `pool.len() <= 3` every modifier in the returned pool is
+    /// **100% guaranteed** to appear at the Well (`p = 1.0`); when `pool.len() > 3`, drawing 3
+    /// distinct choices gives `p = 3 / pool.len()` under uniform weights.
+    pub fn lord_desecrated_pool(
+        &self,
+        slot_key: &str,
+        side: &str,
+        lord: &str,
+        ilvl: u8,
+        existing_fams: &HashSet<String>,
+    ) -> Vec<DesecratedMod> {
+        let Some(slot) = self.slots.get(slot_key) else {
+            return Vec::new();
+        };
+        let src = if side.eq_ignore_ascii_case("prefix") {
+            &slot.desecrated_prefix
+        } else {
+            &slot.desecrated_suffix
+        };
+        let lord_low = lord.trim().to_ascii_lowercase();
+        let max_ilvl = ilvl.max(1);
+        src.iter()
+            .filter(|m| {
+                let mi = if m.ilvl > 0 { m.ilvl } else { 65 };
+                mi <= max_ilvl
+                    && (lord_low.is_empty() || m.lord.to_ascii_lowercase().contains(&lord_low))
+                    && (m.family.is_empty()
+                        || !existing_fams
+                            .iter()
+                            .any(|ef| ef.eq_ignore_ascii_case(&m.family)))
+            })
+            .cloned()
+            .collect()
+    }
+
     fn build_desecrated_entries(
         &self,
         slot_key: &str,

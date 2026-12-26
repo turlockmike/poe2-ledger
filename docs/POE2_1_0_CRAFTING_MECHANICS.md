@@ -102,8 +102,8 @@ In PoE2 1.0, currencies with a `min_ilvl` floor follow **Family Retention**:
    - Bone matching: **Armour / Focus** -> `Rib`; **Belts / Jewellery** -> `Collarbone`; **Weapons / Quivers** -> `Jawbone`; **Jewels** -> `Preserved Cranium`.
    - High-impact 1.0 deterministic/narrow snipes:
      - `Quiver Prefix + Omen of the Sovereign (Ulaman)` = **`100%` (`1/1`)** `Projectile Speed also applies to Damage with Bows`.
-     - `Amulet Prefix + Omen of the Blackblooded (Kurgal)` = **`33.3%` (`1/3`)** `(35–50)% increased Energy Shield from Equipped Body Armour`.
-     - `Ring Prefix + Omen of the Liege (Amanamu)` = `Minions deal increased Damage if you've Hit Recently`.
+     - `Amulet Prefix + Omen of the Blackblooded (Kurgal)` = **`100%` (`3/3` — all 3 Kurgal options shown at the Well)** `(35–50)% increased Energy Shield from Equipped Body Armour`.
+     - `Ring Prefix + Omen of the Liege (Amanamu)` = **`100%` (`3/3` — all 3 Amanamu options shown at the Well)** `Minions deal (15–25)% increased Damage if you've Hit Recently`.
 2. **`Omen of Sinistral / Dextral Necromancy` on a Full `3/3` Side:**
    - Works cleanly even when the opposite side has `< 3` modifiers (e.g., `3P/0S` or `3P/2S`): removes `1` random unfractured modifier on the chosen side and adds a veiled Desecrated modifier on that same side.
 3. **Verified Omen Stacking:**

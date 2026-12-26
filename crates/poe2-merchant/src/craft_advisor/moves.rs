@@ -585,7 +585,11 @@ fn structural_mod_group(text: &str) -> Option<&'static str> {
         return Some("AllAttributes");
     }
     if low.contains("minions deal") && low.contains("increased damage") {
-        return Some("MinionDamage");
+        return Some(if low.contains("hit recently") {
+            "IncreasedMinionDamageIfYouHitEnemy"
+        } else {
+            "MinionDamage"
+        });
     }
     if low.contains("rarity of items found") {
         return Some("ItemFoundRarityIncrease");
@@ -1187,6 +1191,244 @@ fn default_representative_lines(
     }
 }
 
+/// Replace `poe2db` range tokens like `(15—25)` or `(13-17)` with their integer midpoint (`20`, `15`)
+/// so synthesized mod lines match real in-game clipboard text cleanly.
+fn render_poe2db_midroll_text(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let n = bytes.len();
+    let mut out = String::with_capacity(n);
+    let mut i = 0usize;
+    while i < n {
+        if bytes[i] == b'('
+            && let Some(rel_end) = raw[i + 1..].find(')')
+        {
+            let inner = &raw[i + 1..i + 1 + rel_end];
+            let sep = inner
+                .find('—')
+                .map(|p| (p, '—'.len_utf8()))
+                .or_else(|| inner.find('–').map(|p| (p, '–'.len_utf8())))
+                .or_else(|| inner.find('-').map(|p| (p, 1)));
+            if let Some((pos, sep_len)) = sep
+                && let Ok(lo) = inner[..pos].trim().parse::<f64>()
+                && let Ok(hi) = inner[pos + sep_len..].trim().parse::<f64>()
+            {
+                let mid = (lo + hi) * 0.5;
+                if (lo.fract().abs() < 1e-6) && (hi.fract().abs() < 1e-6) {
+                    out.push_str(&format!("{}", mid.floor() as i64));
+                } else {
+                    out.push_str(&format!("{mid:.1}"));
+                }
+                i += rel_end + 2;
+                continue;
+            }
+        }
+        let ch = raw[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Compute exact 3-without-replacement Well of Souls probability for a target modifier in an
+/// `N`-mod Abyssal Lord pool forced by `Omen of the Liege` / `Omen of the Blackblooded` /
+/// `Omen of the Sovereign`:
+/// - `N <= 3` -> **`1.0` (`100%` guaranteed — all `N` options are shown at the Well!)**
+/// - `N > 3`  -> **`(3.0 / N).min(1.0)`** (e.g. `N = 4 -> 75%`, `N = 5 -> 60%`).
+pub fn lord_omen_target_prob(pool_size: usize) -> f64 {
+    if pool_size == 0 {
+        return 0.0;
+    }
+    if pool_size <= 3 {
+        1.0
+    } else {
+        (3.0 / (pool_size as f64)).clamp(0.05, 1.0)
+    }
+}
+
+/// Emit a deterministic/exact-odds Lord Omen open-slot Desecration move backed directly by
+/// `Poe2Db::lord_desecrated_pool` (with verified PoE2 1.0 fallback pools when `pdb.is_empty()`).
+#[allow(clippy::too_many_arguments)]
+fn build_exact_lord_open_desecrate_move(
+    parsed: &ParsedItem,
+    item_text: &str,
+    pdb: &Poe2Db,
+    side: &str,
+    lord_key: &str,
+    omen_name: &str,
+    lord_display: &str,
+    bone_name: &str,
+    total_cost: f64,
+    need_side_necro: bool,
+    side_necro_name: &str,
+    target_slot: String,
+    move_id: &str,
+    preferred_substrings: &[&str],
+    fallback_pool: &[&str],
+) -> Option<CandidateMove> {
+    let existing_fams: HashSet<String> = parsed
+        .mods
+        .iter()
+        .filter(|m| m.side == side && !m.family.is_empty())
+        .map(|m| m.family.clone())
+        .collect();
+    let kept_mods: Vec<&ParsedMod> = parsed.mods.iter().collect();
+
+    // Read real Lord pool directly from poe2db_1_0.json when loaded, otherwise use verified 1.0 fallback.
+    let pool_lines: Vec<String> = if !pdb.is_empty() {
+        let raw_pool = pdb.lord_desecrated_pool(
+            &parsed.slot_key,
+            side,
+            lord_key,
+            parsed.ilvl.max(1),
+            &existing_fams,
+        );
+        raw_pool
+            .into_iter()
+            .map(|m| render_poe2db_midroll_text(&m.text))
+            .filter(|t| {
+                !t.trim().is_empty()
+                    && !candidate_conflicts_with_kept(t, &kept_mods, &parsed.slot_key, side, true, pdb)
+            })
+            .collect()
+    } else {
+        fallback_pool
+            .iter()
+            .map(|s| (*s).to_string())
+            .filter(|t| {
+                !candidate_conflicts_with_kept(t, &kept_mods, &parsed.slot_key, side, true, pdb)
+            })
+            .collect()
+    };
+
+    if pool_lines.is_empty() {
+        return None;
+    }
+
+    // Pick the preferred target mod present in the eligible Lord pool.
+    let target_idx = preferred_substrings
+        .iter()
+        .find_map(|needle| {
+            let nl = needle.to_ascii_lowercase();
+            pool_lines
+                .iter()
+                .position(|l| l.to_ascii_lowercase().contains(&nl))
+        })?;
+    let target_line = pool_lines[target_idx].clone();
+    let pool_n = pool_lines.len();
+    let p_target = lord_omen_target_prob(pool_n);
+
+    let omen_prefix = if need_side_necro {
+        format!("{side_necro_name} + {omen_name} + ")
+    } else {
+        format!("{omen_name} + ")
+    };
+    let short_omen = omen_name.strip_prefix("Omen of the ").unwrap_or(omen_name);
+    let side_title = if side == "prefix" { "Prefix" } else { "Suffix" };
+
+    let mut outcomes = vec![CandidateOutcome {
+        label: if pool_n <= 3 {
+            format!(
+                "Guaranteed ({pool_n}/{pool_n} {lord_display}): {}",
+                short_mod_snippet(&target_line)
+            )
+        } else {
+            format!(
+                "Unveil (3/{pool_n} {lord_display}): {}",
+                short_mod_snippet(&target_line)
+            )
+        },
+        prob: p_target,
+        is_hit: true,
+        synthesized_text: Some(remove_mod_and_add(
+            item_text,
+            parsed,
+            None,
+            Some(&target_line),
+            false,
+            false,
+            true,
+        )),
+        extra_cost_div: 0.0,
+        fixed_value_div: None,
+        algebra: None,
+    }];
+
+    if p_target < 0.999 {
+        let miss_line = pool_lines
+            .iter()
+            .enumerate()
+            .find(|&(i, _)| i != target_idx)
+            .map(|(_, l)| l.clone())
+            .unwrap_or_else(|| target_line.clone());
+        outcomes.push(CandidateOutcome {
+            label: format!(
+                "Miss {lord_display} ({}/{pool_n}): {}",
+                pool_n.saturating_sub(3),
+                short_mod_snippet(&miss_line)
+            ),
+            prob: (1.0 - p_target).max(0.0),
+            is_hit: false,
+            synthesized_text: Some(remove_mod_and_add(
+                item_text,
+                parsed,
+                None,
+                Some(&miss_line),
+                false,
+                false,
+                true,
+            )),
+            extra_cost_div: 0.0,
+            fixed_value_div: None,
+            algebra: Some(OutcomeAlgebra::RemoveModFactor {
+                removed_factor: 1.0,
+            }),
+        });
+    }
+
+    let pool_summary = pool_lines
+        .iter()
+        .map(|l| short_mod_snippet(l))
+        .collect::<Vec<_>>()
+        .join(" | ");
+    let step2 = if pool_n <= 3 {
+        format!(
+            "100% guaranteed at Well of Souls ({pool_n} {lord_display} options total — all {pool_n} shown): {pool_summary}"
+        )
+    } else {
+        format!(
+            "Unveil at Well of Souls ({:.0}% = 3/{pool_n} {lord_display} options): {pool_summary}",
+            p_target * 100.0
+        )
+    };
+
+    Some(CandidateMove {
+        move_id: move_id.to_string(),
+        short_name: format!("{short_omen} + {bone_name}"),
+        action_label: format!("{omen_prefix}{bone_name} (Open {side_title})"),
+        badge: "DESECRATE".to_string(),
+        target_slot: target_slot.clone(),
+        target_mod: if pool_n <= 3 {
+            format!(
+                "100% ({pool_n}/{pool_n} {lord_display}): {}",
+                short_mod_snippet(&target_line)
+            )
+        } else {
+            format!(
+                "{:.0}% (3/{pool_n} {lord_display}): {}",
+                p_target * 100.0,
+                short_mod_snippet(&target_line)
+            )
+        },
+        cost_div: total_cost,
+        is_zero_risk: true,
+        outcomes,
+        plan_steps: vec![
+            format!("Activate {omen_prefix}apply {bone_name} to fill open {target_slot}"),
+            step2,
+        ],
+    })
+}
+
 /// Convert single-draw `(p_chase, p_mid)` into 3-choice Well of Souls / Forgemark pick
 /// probabilities `(p_chase_3, p_mid_3, p_miss_3)` summing to `1.0`.
 fn three_choice_probs(p_chase: f64, p_mid: f64) -> (f64, f64, f64) {
@@ -1495,103 +1737,65 @@ pub fn generate_candidate_moves(
                 0.0
             };
 
-            // Special Lord Omen on Minion Rings with open Prefix (NEVER on Rib/Cranium or non-Minion rings!).
-            // Amanamu Ring prefix adds conditional `Minions deal (15-25)% increased Damage if you've Hit Recently`.
-            let has_hit_recently_minion = parsed.mods.iter().any(|m| {
-                let low = m.text.to_ascii_lowercase();
-                low.contains("minion") && low.contains("hit recently")
-            });
-            if allows_lord_omens
-                && slot_id == SLOT_RING
-                && count_minion_mods(parsed) >= 1
-                && !has_hit_recently_minion
-            {
+            // Exact poe2db-backed Lord Omen Prefix snipes (NEVER on Rib/Cranium!):
+            // 1. Ring Prefix + Omen of the Liege (Amanamu): ONLY 3 Amanamu Ring Prefix mods exist,
+            //    so forcing Amanamu guarantees ALL 3 are shown at the Well -> 100% deterministic!
+            if allows_lord_omens && slot_id == SLOT_RING && count_minion_mods(parsed) >= 1 {
                 let liege_div = price_div_or(prices, "Omen of the Liege", 0.08);
                 let total_cost = round_4dp(liege_div + bone_div + necro_div);
-                let (chase, mid, miss, pc, pm) = representative_pool_outcomes(
+                if let Some(mv) = build_exact_lord_open_desecrate_move(
                     parsed,
-                    "prefix",
-                    0,
-                    true,
-                    Some("amanamu"),
-                    None,
+                    item_text,
                     pdb,
-                );
-                let (p_hit, p_mid, p_miss) = three_choice_probs(pc, pm);
-                let omen_prefix = if need_sin_necro {
-                    "Omen of Sinistral Necromancy + Omen of the Liege + "
-                } else {
-                    "Omen of the Liege + "
-                };
-                moves.push(CandidateMove {
-                    move_id: "desecrate_liege_open_p".to_string(),
-                    short_name: format!("Liege + {bone_name}"),
-                    action_label: format!("{omen_prefix}{bone_name} (Open Prefix)"),
-                    badge: "DESECRATE".to_string(),
-                    target_slot: format!("P{}", p_cnt + 1),
-                    target_mod: "Open Prefix (Amanamu conditional Minion pool)".to_string(),
-                    cost_div: total_cost,
-                    is_zero_risk: true,
-                    outcomes: vec![
-                        CandidateOutcome {
-                            label: format!("Unveil {}", short_mod_snippet(&chase)),
-                            prob: p_hit,
-                            is_hit: true,
-                            synthesized_text: Some(remove_mod_and_add(
-                                item_text,
-                                parsed,
-                                None,
-                                Some(&chase),
-                                false,
-                                false,
-                                true,
-                            )),
-                            extra_cost_div: 0.0,
-                            fixed_value_div: None,
-                            algebra: None,
-                        },
-                        CandidateOutcome {
-                            label: format!("Unveil {}", short_mod_snippet(&mid)),
-                            prob: p_mid,
-                            is_hit: true,
-                            synthesized_text: Some(remove_mod_and_add(
-                                item_text,
-                                parsed,
-                                None,
-                                Some(&mid),
-                                false,
-                                false,
-                                true,
-                            )),
-                            extra_cost_div: 0.0,
-                            fixed_value_div: None,
-                            algebra: None,
-                        },
-                        CandidateOutcome {
-                            label: format!("Miss: {}", short_mod_snippet(&miss)),
-                            prob: p_miss,
-                            is_hit: false,
-                            synthesized_text: Some(remove_mod_and_add(
-                                item_text,
-                                parsed,
-                                None,
-                                Some(&miss),
-                                false,
-                                false,
-                                true,
-                            )),
-                            extra_cost_div: 0.0,
-                            fixed_value_div: None,
-                            algebra: Some(OutcomeAlgebra::RemoveModFactor {
-                                removed_factor: 1.0,
-                            }),
-                        },
+                    "prefix",
+                    "amanamu",
+                    "Omen of the Liege",
+                    "Amanamu",
+                    bone_name,
+                    total_cost,
+                    need_sin_necro,
+                    "Omen of Sinistral Necromancy",
+                    format!("P{}", p_cnt + 1),
+                    "desecrate_liege_open_p",
+                    &["minions deal", "hit recently"],
+                    &[
+                        "Remnants you create have 11% increased effect",
+                        "Minions deal 20% increased Damage if you've Hit Recently",
+                        "25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently",
                     ],
-                    plan_steps: vec![
-                        format!("Activate {omen_prefix}apply {bone_name} to fill open P{}", p_cnt + 1),
-                        "Unveil at Well of Souls (conditional Minion Dmg if Hit Recently / high Life / ES)".to_string(),
+                ) {
+                    moves.push(mv);
+                }
+            }
+
+            // 2. Amulet Prefix + Omen of the Blackblooded (Kurgal): ONLY 3 Kurgal Amulet Prefix
+            //    mods exist -> 100% deterministic `(35-50)% increased ES from Equipped Body Armour`!
+            if allows_lord_omens && slot_id == SLOT_AMULET {
+                let black_div = price_div_or(prices, "Omen of the Blackblooded", 0.25);
+                let total_cost = round_4dp(black_div + bone_div + necro_div);
+                if let Some(mv) = build_exact_lord_open_desecrate_move(
+                    parsed,
+                    item_text,
+                    pdb,
+                    "prefix",
+                    "kurgal",
+                    "Omen of the Blackblooded",
+                    "Kurgal",
+                    bone_name,
+                    total_cost,
+                    need_sin_necro,
+                    "Omen of Sinistral Necromancy",
+                    format!("P{}", p_cnt + 1),
+                    "desecrate_kurgal_open_p",
+                    &["energy shield from equipped body armour"],
+                    &[
+                        "Invocated Spells have 15% chance to consume half as much Energy",
+                        "42% increased Energy Shield from Equipped Body Armour",
+                        "20% increased Spell Damage while on Full Energy Shield",
                     ],
-                });
+                ) {
+                    moves.push(mv);
+                }
             }
 
             // Standard Open Prefix Desecration

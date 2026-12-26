@@ -1387,4 +1387,45 @@ Fractured Item
         2,
         "Breach must only enumerate the 2 unfractured prefixes (never the fractured Accuracy)"
     );
+
+    // 6. Exact Lord Omen pool guarantees:
+    //    - Ring Prefix + Omen of the Liege (Amanamu): ONLY 3 mods exist -> 100% guaranteed (1 outcome, prob=1.0)!
+    //    - Amulet Prefix + Omen of the Blackblooded (Kurgal): ONLY 3 mods exist -> 100% guaranteed (1 outcome, prob=1.0)!
+    //    - N=4 Lord pool -> exact 3/4 = 0.75!
+    assert!((moves::lord_omen_target_prob(3) - 1.0).abs() < 1e-9);
+    assert!((moves::lord_omen_target_prob(4) - 0.75).abs() < 1e-9);
+    assert!((moves::lord_omen_target_prob(5) - 0.60).abs() < 1e-9);
+
+    let p_ghoul = parse_poe2_item(GHOUL_KNUCKLE_712, &pdb).expect("parse Ghoul Knuckle");
+    let (cands_ghoul, _) = generate_candidate_moves(
+        &p_ghoul,
+        GHOUL_KNUCKLE_712,
+        &pdb,
+        &prices,
+        &make_verdict(4.5, 4.5, None, None, V3PriceSource::MlPrior),
+    );
+    let liege = cands_ghoul
+        .iter()
+        .find(|c| c.move_id == "desecrate_liege_open_p")
+        .expect("Omen of the Liege on Minion Ring");
+    assert_eq!(
+        liege.outcomes.len(),
+        1,
+        "3-mod Amanamu Ring Prefix pool guarantees 100% pick (no miss branch): {:?}",
+        liege.outcomes
+    );
+    assert!((liege.outcomes[0].prob - 1.0).abs() < 1e-9);
+    assert!(
+        liege.outcomes[0]
+            .synthesized_text
+            .as_deref()
+            .unwrap_or("")
+            .contains("if you've Hit Recently"),
+        "Amanamu Ring Prefix must synthesize exact conditional Minion mod"
+    );
+    assert!(
+        liege.plan_steps.iter().any(|s| s.contains("3 Amanamu options")),
+        "Plan steps must explicitly list the 3 Amanamu pool options: {:?}",
+        liege.plan_steps
+    );
 }
