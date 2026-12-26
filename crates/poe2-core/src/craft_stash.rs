@@ -464,7 +464,7 @@ fn parse_first_int_fast(line: &str) -> i32 {
 /// Cheaply derive `(slot_key, ilvl)` from PoE2 item header lines without running the full mod
 /// parser (`parse_poe2_item`), avoiding double parsing per item and enabling pre-batch surface
 /// filtering and shared `ModPools` precomputation.
-fn fast_slot_key_and_ilvl(text: &str, fallback_base: &str, fallback_ilvl: u8) -> (String, u8) {
+pub(crate) fn fast_slot_key_and_ilvl(text: &str, fallback_base: &str, fallback_ilvl: u8) -> (String, u8) {
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
     let mut item_class = "";
     let mut header_base = "";

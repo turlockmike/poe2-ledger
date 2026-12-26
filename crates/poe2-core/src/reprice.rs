@@ -8,7 +8,10 @@
 //! stash/merchant panel in 1440p reference coordinates so `CompositionHud` can draw click-through
 //! Direct2D price badges directly over the in-game Merchant Tab.
 
-use crate::craft_stash::{format_compact_val, resolve_solver_artifact, solver_prices_from_book};
+use crate::craft_stash::{
+    fast_slot_key_and_ilvl, format_compact_val, load_league_live_surfaces_for_slots,
+    resolve_solver_artifact, solver_prices_from_book,
+};
 use crate::market::{
     NinjaClient, TradeClient, TradeMerchantEntry, atomic_write_bytes, filter_merchant_entries,
 };
@@ -16,7 +19,8 @@ use crate::models::{GameView, HudLabel, HudScene, PixelBox, PriceTier};
 use crate::state::{HudTheme, league_state_dir};
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
-use poe2_craft_solver::{CraftSolverEngine, ModPools, SolveReport};
+use poe2_craft_solver::{CraftSolverEngine, LeafValuator, ModPools, SolveReport};
+use poe2_merchant::live_surface::LiveSurfaceValuator;
 use poe2_merchant::{
     CraftStashConfig, DEFAULT_GRID_DIM, DoneState, INFLATION_BLEED_ALERT_PCT, QUAD_GRID_DIM,
     RateHistory, RepriceAction, SUPPORTED_SHEET_SCHEMA_VERSION, craft_stash_config_path,
@@ -498,20 +502,47 @@ pub fn evaluate_merchant_entries_with_rates(
     min_craft_net_div: f64,
     rate_history: Option<&RateHistory>,
 ) -> RepriceSheet {
+    let empty_surfaces: HashMap<String, LiveSurfaceValuator> = HashMap::new();
+    evaluate_merchant_entries_with_surfaces(
+        entries,
+        grid_override,
+        engine,
+        now,
+        min_craft_net_div,
+        rate_history,
+        &empty_surfaces,
+    )
+}
+
+/// Evaluate all fetched [`TradeMerchantEntry`] items using preloaded per-slot
+/// [`LiveSurfaceValuator`]s (full valuation parity with `pcb advise`, Craft Lab, Craft Stash,
+/// and `Ctrl+C` HUD overlays).
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_merchant_entries_with_surfaces(
+    entries: Vec<TradeMerchantEntry>,
+    grid_override: &HashMap<String, u32>,
+    engine: &CraftSolverEngine,
+    now: DateTime<Utc>,
+    min_craft_net_div: f64,
+    rate_history: Option<&RateHistory>,
+    surfaces: &HashMap<String, LiveSurfaceValuator>,
+) -> RepriceSheet {
     let prices = engine.prices();
     let cpd = prices.cpd;
     let epd = prices.ex_per_div;
     let total_entries = entries.len();
 
-    let mut groups: Vec<(&str, Vec<usize>)> = Vec::new();
+    let mut groups: Vec<(&str, String, Vec<usize>)> = Vec::new();
     let mut text_to_group: HashMap<&str, usize> = HashMap::new();
     for (idx, entry) in entries.iter().enumerate() {
         if let Some(&g_idx) = text_to_group.get(entry.item_text.as_str()) {
-            groups[g_idx].1.push(idx);
+            groups[g_idx].2.push(idx);
         } else {
             let g_idx = groups.len();
             text_to_group.insert(entry.item_text.as_str(), g_idx);
-            groups.push((entry.item_text.as_str(), vec![idx]));
+            let (slot_key, _) =
+                fast_slot_key_and_ilvl(&entry.item_text, &entry.base_type, entry.ilvl);
+            groups.push((entry.item_text.as_str(), slot_key, vec![idx]));
         }
     }
 
@@ -532,22 +563,37 @@ pub fn evaluate_merchant_entries_with_rates(
         let depth = 2u8;
         let include_mdp = false;
 
+        let solve_one =
+            |text: &str,
+             slot_key: &str,
+             local_pools: &mut HashMap<(String, u8), (ModPools, usize)>| {
+                if text.trim().is_empty() {
+                    Err("empty item text".into())
+                } else {
+                    let surface_val: Option<&dyn LeafValuator> = surfaces
+                        .get(slot_key)
+                        .map(|v| v as &dyn LeafValuator);
+                    engine.solve_item_with_pool_cache_and_valuator(
+                        text,
+                        depth,
+                        include_mdp,
+                        local_pools,
+                        surface_val,
+                    )
+                }
+            };
+
         let group_reports: Vec<Result<SolveReport, String>> = if num_workers <= 1 {
             let mut local_pools: HashMap<(String, u8), (ModPools, usize)> = HashMap::new();
             groups
                 .iter()
-                .map(|&(text, _)| {
-                    if text.trim().is_empty() {
-                        Err("empty item text".into())
-                    } else {
-                        engine.solve_item_with_pool_cache(text, depth, include_mdp, &mut local_pools)
-                    }
-                })
+                .map(|(text, slot_key, _)| solve_one(text, slot_key, &mut local_pools))
                 .collect()
         } else {
             let next_work = AtomicUsize::new(0);
             let completed = AtomicUsize::new(0);
-            let groups_slice: &[(&str, Vec<usize>)] = &groups;
+            let groups_slice: &[(&str, String, Vec<usize>)] = &groups;
+            let solve_ref = &solve_one;
 
             let worker_batches: Vec<Vec<(usize, Result<SolveReport, String>)>> =
                 std::thread::scope(|s| {
@@ -564,17 +610,8 @@ pub fn evaluate_merchant_entries_with_rates(
                                     if g_idx >= groups_slice.len() {
                                         break;
                                     }
-                                    let text = groups_slice[g_idx].0;
-                                    let rep = if text.trim().is_empty() {
-                                        Err("empty item text".into())
-                                    } else {
-                                        engine.solve_item_with_pool_cache(
-                                            text,
-                                            depth,
-                                            include_mdp,
-                                            &mut local_pools,
-                                        )
-                                    };
+                                    let (text, ref slot_key, _) = groups_slice[g_idx];
+                                    let rep = solve_ref(text, slot_key, &mut local_pools);
                                     batch.push((g_idx, rep));
 
                                     let done = done_ref.fetch_add(1, Ordering::Relaxed) + 1;
@@ -607,7 +644,7 @@ pub fn evaluate_merchant_entries_with_rates(
                 .collect()
         };
 
-        for ((_, indices), rep) in groups.into_iter().zip(group_reports) {
+        for ((_, _, indices), rep) in groups.into_iter().zip(group_reports) {
             if let Ok(report) = rep {
                 for orig_idx in indices {
                     solved_by_idx[orig_idx] = Some(report.clone());
@@ -831,13 +868,29 @@ pub fn run_merchant_reprice_scan(
     )
     .unwrap_or_else(|_| RateHistory::load(&rh_path));
 
-    let mut sheet = evaluate_merchant_entries_with_rates(
+    let league_dir = league_state_dir(&opts.state_dir, &opts.league);
+    let batch_slots: HashSet<String> = entries
+        .iter()
+        .map(|e| fast_slot_key_and_ilvl(&e.item_text, &e.base_type, e.ilvl).0)
+        .filter(|sk| !sk.is_empty() && !sk.eq_ignore_ascii_case("Unknown"))
+        .collect();
+    let (surfaces, _surface_mtimes) =
+        load_league_live_surfaces_for_slots(&league_dir, Some(&batch_slots));
+    if !surfaces.is_empty() {
+        eprintln!(
+            "[merchant] loaded {} live Trade2 slot surfaces for parity valuation",
+            surfaces.len()
+        );
+    }
+
+    let mut sheet = evaluate_merchant_entries_with_surfaces(
         entries,
         &cfg.grid_override,
         &engine,
         now,
         opts.min_craft_net_div,
         Some(&rate_history),
+        &surfaces,
     );
     sheet.account = Some(cfg.account.clone());
 
@@ -1627,5 +1680,124 @@ mod tests {
         assert!(!mild_item.has_inflation_alert());
         assert_eq!(mild_item.inflation_badge_label(), None);
         assert!(!mild_item.reason.contains("INFLATION"));
+    }
+
+    #[test]
+    fn merchant_evaluation_uses_live_surface_valuator_for_valuation_parity() {
+        use poe2_merchant::live_surface::{LiveSlotSurface, SurfaceListing};
+
+        let engine = CraftSolverEngine::from_parts(
+            None,
+            poe2_craft_solver::Poe2Db::empty(),
+            poe2_craft_solver::SolverPrices::default(),
+        );
+        let now = DateTime::parse_from_rfc3339("2026-12-25T20:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        let listings: Vec<SurfaceListing> = [210.0, 220.0, 230.0, 240.0, 250.0]
+            .into_iter()
+            .enumerate()
+            .map(|(i, es)| SurfaceListing {
+                id: format!("b{i}"),
+                base_type: "Sekhema Sandals".into(),
+                ilvl: 82,
+                sockets: 2,
+                ms: 35,
+                listed_es: es,
+                proj_es: es,
+                price_amount: 14.0 + i as f64,
+                price_currency: "divine".into(),
+                price_div: 14.0 + i as f64,
+                price_label: format!("{}d", 14 + i),
+                indexed_utc: "2026-12-25T18:00:00Z".into(),
+                source_query: "s2_ms35_nohorror_es190".into(),
+                ..Default::default()
+            })
+            .collect();
+        let surf = LiveSlotSurface {
+            schema_version: poe2_merchant::LIVE_SURFACE_SCHEMA_VERSION,
+            league: "Conquerors of Wraeclast".into(),
+            slot_key: "Boots (INT)".into(),
+            slot_id: poe2_craft_solver::state::SLOT_BOOTS,
+            fetched_at_utc: "2026-12-25T19:00:00Z".into(),
+            fetched_at_epoch_s: 1_798_225_200,
+            chaos_per_div: 25.0,
+            ex_per_div: 350.0,
+            queries: Vec::new(),
+            listings,
+            complete: true,
+            missing_tags_count: 0,
+            clean_base_floor_by_base: HashMap::new(),
+        };
+        let mut surfaces = HashMap::new();
+        surfaces.insert(
+            "Boots (INT)".to_string(),
+            LiveSurfaceValuator::from_surface(surf),
+        );
+
+        let entry = TradeMerchantEntry {
+            id: "boot-m1".into(),
+            tab: "Boots".into(),
+            x: 0,
+            y: 0,
+            w: 2,
+            h: 2,
+            price_amount: 2.0,
+            price_currency: "divine".into(),
+            price_tag: "2 divine".into(),
+            indexed_utc: "2026-12-25T19:30:00Z".into(),
+            name: "Storm Stride".into(),
+            base_type: "Sekhema Sandals".into(),
+            rarity: "Rare".into(),
+            ilvl: 82,
+            item_text: concat!(
+                "Item Class: Boots\n",
+                "Rarity: Rare\n",
+                "Storm Stride\n",
+                "Sekhema Sandals\n",
+                "--------\n",
+                "Quality: +20% (augmented)\n",
+                "Energy Shield: 230 (augmented)\n",
+                "--------\n",
+                "Sockets: S S\n",
+                "--------\n",
+                "Item Level: 82\n",
+                "--------\n",
+                "35% increased Movement Speed\n",
+                "+45 to maximum Energy Shield\n",
+                "80% increased Energy Shield\n",
+                "+40% to Fire Resistance",
+            )
+            .into(),
+        };
+
+        let sheet_with_surf = evaluate_merchant_entries_with_surfaces(
+            vec![entry.clone()],
+            &HashMap::new(),
+            &engine,
+            now,
+            0.0,
+            None,
+            &surfaces,
+        );
+        let sheet_without_surf = evaluate_merchant_entries_with_rates(
+            vec![entry],
+            &HashMap::new(),
+            &engine,
+            now,
+            0.0,
+            None,
+        );
+        assert_eq!(
+            sheet_with_surf.items[0].parsed_action(),
+            RepriceAction::Raise,
+            "2d ask vs ~16d LiveSurfaceValuator must trigger RAISE, got: {:?}",
+            sheet_with_surf.items[0]
+        );
+        assert_ne!(
+            sheet_with_surf.items[0].reason, sheet_without_surf.items[0].reason,
+            "LiveSurfaceValuator must replace fallback model valuation in Merchant Reprice"
+        );
     }
 }
