@@ -314,19 +314,32 @@ pub const FETCH_MIN_PACE_MS: u64 = 2_500;
 /// multi-slot warming stays safely below GGG's `50/300s` & unauth edge fetch burst limits.
 pub const WARM_FETCH_MIN_PACE_MS: u64 = 3_600;
 
-/// Rolling 305-second window used to track unauthenticated Trade2 `/fetch` budget across
+/// Rolling 305-second window used to track Trade2 `/fetch` budget across
 /// processes (`trade2_rate_limit.json::recent_fetch_epochs_ms`).
 pub const UNAUTH_FETCH_WINDOW_MS: u64 = 305_000;
 
-/// Hard rolling cap (`<= 14` `/fetch` GETs per `305s`) preventing multi-slot warming and stash
-/// syncs from tripping Cloudflare's unadvertised unauthenticated edge 429.
+/// Hard rolling cap (`<= 14` `/fetch` GETs per `305s`) preventing unauthenticated multi-slot
+/// warming and stash syncs from tripping Cloudflare's unadvertised unauthenticated edge 429.
 pub const UNAUTH_FETCH_MAX_PER_WINDOW: usize = 14;
 
-/// Soft rolling threshold above which `/fetch` GETs gently space out before reaching the cap.
+/// Soft rolling threshold above which unauthenticated `/fetch` GETs gently space out before
+/// reaching the cap.
 pub const UNAUTH_FETCH_SOFT_THRESHOLD: usize = 10;
 
-/// Gentle spacing (12s) applied to `/fetch` GETs once `recent_fetch_epochs_ms.len() >= 10`.
+/// Gentle spacing (12s) applied to unauthenticated `/fetch` GETs once
+/// `recent_fetch_epochs_ms.len() >= 10`.
 pub const UNAUTH_FETCH_SOFT_PACE_MS: u64 = 12_000;
+
+/// Hard rolling cap (`<= 45` `/fetch` GETs per `305s`) for authenticated (`POESESSID`) Trade2
+/// `/fetch` traffic — preserves >50% headroom below GGG's `100/300s` authenticated fetch rule
+/// while allowing 2-tab 330+ item Craft Stash / Merchant scans to complete in a single pass.
+pub const AUTH_FETCH_MAX_PER_WINDOW: usize = 45;
+
+/// Soft rolling threshold above which authenticated `/fetch` GETs gently space out.
+pub const AUTH_FETCH_SOFT_THRESHOLD: usize = 35;
+
+/// Gentle spacing (4s) applied to authenticated `/fetch` GETs above [`AUTH_FETCH_SOFT_THRESHOLD`].
+pub const AUTH_FETCH_SOFT_PACE_MS: u64 = 4_000;
 
 /// Safety margin added onto every HTTP 429 `Retry-After` cooldown persisted to disk.
 pub const RETRY_AFTER_SAFETY_MARGIN_SECS: u64 = 5;
@@ -677,10 +690,15 @@ pub fn plan_search_slot_at(
 /// fallback), `min_pace_ms`, AND the cross-process search sliding windows (`<= 3/12s`,
 /// `<= 9/65s`, `<= 30/310s`), reserve the next search slot, release the lock, and sleep if a wait
 /// `<= max_wait_ms` is required.
-pub fn wait_for_rate_limit_with_max(
+///
+/// `max_429_wait_ms` bounds acceptable HTTP 429 / global IP penalty waits independently from
+/// `max_wait_ms` so batch scans can smoothly wait through a normal sliding window while still
+/// failing fast on long 429 penalties.
+pub fn wait_for_rate_limit_with_options(
     rl_path: &Path,
     min_pace_ms: u64,
     max_wait_ms: u64,
+    max_429_wait_ms: u64,
 ) -> Result<u64> {
     let wait_ms = {
         let _lock = Trade2RateLimitLock::acquire(rl_path);
@@ -691,7 +709,7 @@ pub fn wait_for_rate_limit_with_max(
 
         if eff_retry_after_ms > now_ms {
             let rem_ms = eff_retry_after_ms - now_ms;
-            if rem_ms > max_wait_ms {
+            if rem_ms > max_429_wait_ms.min(max_wait_ms) {
                 let label = if shared_global_ms > s.retry_after_epoch_ms {
                     "Global Trade2 IP penalty cooldown"
                 } else {
@@ -739,11 +757,34 @@ pub fn wait_for_rate_limit_with_max(
     Ok(wait_ms)
 }
 
+/// Atomically inspect `trade2_rate_limit.json` under `trade2_rate_limit.lock`, enforce
+/// `retry_after_epoch_ms`, `next_search_allowed_epoch_ms` (with legacy `next_allowed_epoch_ms`
+/// fallback), `min_pace_ms`, AND the cross-process search sliding windows (`<= 3/12s`,
+/// `<= 9/65s`, `<= 30/310s`), reserve the next search slot, release the lock, and sleep if a wait
+/// `<= max_wait_ms` is required.
+pub fn wait_for_rate_limit_with_max(
+    rl_path: &Path,
+    min_pace_ms: u64,
+    max_wait_ms: u64,
+) -> Result<u64> {
+    wait_for_rate_limit_with_options(rl_path, min_pace_ms, max_wait_ms, max_wait_ms)
+}
+
 /// Cross-process guard for EVERY Trade2 `POST /api/trade2/search/poe2/{league}` call.
 /// Enforces `>= 4,500 ms` spacing AND `<= 3/12s`, `<= 9/65s`, `<= 30/310s` sliding windows under
 /// `trade2_rate_limit.lock`.
 pub fn wait_for_search_rate_limit_with_max(rl_path: &Path, max_wait_ms: u64) -> Result<u64> {
     wait_for_rate_limit_with_max(rl_path, SEARCH_MIN_PACE_MS, max_wait_ms)
+}
+
+/// Batch-capable search guard separating normal sliding-window pacing (`max_wait_ms`) from
+/// HTTP 429 cooldown fail-fast (`max_429_wait_ms`).
+pub fn wait_for_search_rate_limit_with_options(
+    rl_path: &Path,
+    max_wait_ms: u64,
+    max_429_wait_ms: u64,
+) -> Result<u64> {
+    wait_for_rate_limit_with_options(rl_path, SEARCH_MIN_PACE_MS, max_wait_ms, max_429_wait_ms)
 }
 
 /// Interactive single-call rate-limit wait (30s cap, honoring `min_pace_ms`).
@@ -753,15 +794,29 @@ pub fn wait_for_rate_limit(rl_path: &Path, min_pace_ms: u64) -> Result<()> {
 }
 
 /// Pure fetch-budget wait calculation shared by [`fetch_budget_wait_ms`],
-/// [`preflight_fetch_budget_with_max`], and [`wait_for_fetch_rate_limit_with_max`].
-fn compute_fetch_wait_ms(
+/// [`preflight_fetch_budget_with_max`], and [`wait_for_fetch_rate_limit_with_options`].
+fn compute_fetch_wait_ms_with_budget(
     recent_fetches: &[u64],
     retry_after_epoch_ms: u64,
     fetch_allowed_epoch_ms: u64,
     min_pace_ms: u64,
     now_ms: u64,
+    authenticated: bool,
 ) -> (u64, &'static str) {
     let eff_min_pace_ms = min_pace_ms.max(FETCH_MIN_PACE_MS);
+    let (max_per_window, soft_threshold, soft_pace_ms) = if authenticated {
+        (
+            AUTH_FETCH_MAX_PER_WINDOW,
+            AUTH_FETCH_SOFT_THRESHOLD,
+            AUTH_FETCH_SOFT_PACE_MS,
+        )
+    } else {
+        (
+            UNAUTH_FETCH_MAX_PER_WINDOW,
+            UNAUTH_FETCH_SOFT_THRESHOLD,
+            UNAUTH_FETCH_SOFT_PACE_MS,
+        )
+    };
     let mut active: Vec<u64> = recent_fetches
         .iter()
         .copied()
@@ -778,17 +833,17 @@ fn compute_fetch_wait_ms(
         .copied()
         .map(|last_ts| last_ts.saturating_add(eff_min_pace_ms))
         .unwrap_or(0);
-    let budget_target_ms = if active.len() >= UNAUTH_FETCH_MAX_PER_WINDOW {
-        let expire_idx = active.len() - UNAUTH_FETCH_MAX_PER_WINDOW;
+    let budget_target_ms = if active.len() >= max_per_window {
+        let expire_idx = active.len() - max_per_window;
         active[expire_idx]
             .saturating_add(UNAUTH_FETCH_WINDOW_MS)
             .saturating_add(WINDOW_RELEASE_BUFFER_MS)
-    } else if active.len() >= UNAUTH_FETCH_SOFT_THRESHOLD {
+    } else if active.len() >= soft_threshold {
         active
             .last()
             .copied()
             .unwrap_or(0)
-            .saturating_add(UNAUTH_FETCH_SOFT_PACE_MS)
+            .saturating_add(soft_pace_ms)
     } else {
         0
     };
@@ -796,13 +851,34 @@ fn compute_fetch_wait_ms(
     let target_ms = base_target_ms.max(spacing_target_ms).max(budget_target_ms);
     let wait_ms = target_ms.saturating_sub(now_ms);
     let reason = if budget_target_ms > base_target_ms.max(spacing_target_ms) {
-        "Trade2 rolling 305s unauth fetch budget full"
+        if authenticated {
+            "Trade2 rolling 305s auth fetch budget full"
+        } else {
+            "Trade2 rolling 305s unauth fetch budget full"
+        }
     } else if retry_after_epoch_ms >= fetch_allowed_epoch_ms && retry_after_epoch_ms > now_ms {
         "HTTP 429 cooldown"
     } else {
         "Trade2 fetch rate-limit window cooldown"
     };
     (wait_ms, reason)
+}
+
+fn compute_fetch_wait_ms(
+    recent_fetches: &[u64],
+    retry_after_epoch_ms: u64,
+    fetch_allowed_epoch_ms: u64,
+    min_pace_ms: u64,
+    now_ms: u64,
+) -> (u64, &'static str) {
+    compute_fetch_wait_ms_with_budget(
+        recent_fetches,
+        retry_after_epoch_ms,
+        fetch_allowed_epoch_ms,
+        min_pace_ms,
+        now_ms,
+        false,
+    )
 }
 
 /// Pure pre-flight check of the rolling 305s unauthenticated `/fetch` budget & cooldown.
@@ -852,15 +928,24 @@ pub fn preflight_fetch_budget_with_max(
 }
 
 /// Atomically enforce BOTH `retry_after`/`next_fetch_allowed_epoch_ms`, `>= 2,500 ms` minimum
-/// fetch spacing, AND the rolling 305s unauthenticated `/fetch` budget (`<= 14` fetches per
-/// `305s`, gentle 12s spacing above `10`, waiting cleanly up to `max_wait_ms` when full) under
-/// `Trade2RateLimitLock`. Never stalls `/search` pacing!
-pub fn wait_for_fetch_rate_limit_with_max(
+/// fetch spacing, AND the rolling 305s `/fetch` budget (`<= 45/305s` when authenticated via
+/// `POESESSID`, `<= 14/305s` when unauthenticated) under `Trade2RateLimitLock`.
+///
+/// `max_429_wait_ms` fails fast on real HTTP 429 penalties while allowing batch scans to wait
+/// cleanly through normal rolling-window pacing up to `max_wait_ms`.
+pub fn wait_for_fetch_rate_limit_with_options(
     rl_path: &Path,
     min_pace_ms: u64,
     max_wait_ms: u64,
+    authenticated: bool,
+    max_429_wait_ms: u64,
 ) -> Result<u64> {
     let eff_min_pace_ms = min_pace_ms.max(FETCH_MIN_PACE_MS);
+    let (soft_threshold, soft_pace_ms) = if authenticated {
+        (AUTH_FETCH_SOFT_THRESHOLD, AUTH_FETCH_SOFT_PACE_MS)
+    } else {
+        (UNAUTH_FETCH_SOFT_THRESHOLD, UNAUTH_FETCH_SOFT_PACE_MS)
+    };
     let wait_ms = {
         let _lock = Trade2RateLimitLock::acquire(rl_path);
         let mut s = load_split_rate_limit(rl_path)?;
@@ -877,7 +962,7 @@ pub fn wait_for_fetch_rate_limit_with_max(
 
         if eff_retry_after_ms > now_ms {
             let rem_ms = eff_retry_after_ms - now_ms;
-            if rem_ms > max_wait_ms {
+            if rem_ms > max_429_wait_ms.min(max_wait_ms) {
                 let label = if shared_global_ms > s.retry_after_epoch_ms {
                     "Global Trade2 IP penalty cooldown"
                 } else {
@@ -888,12 +973,13 @@ pub fn wait_for_fetch_rate_limit_with_max(
         }
 
         let eff_fetch_allowed = s.effective_fetch_allowed_ms();
-        let (wait_ms, reason) = compute_fetch_wait_ms(
+        let (wait_ms, reason) = compute_fetch_wait_ms_with_budget(
             &s.recent_fetch_epochs_ms,
             eff_retry_after_ms,
             eff_fetch_allowed,
             eff_min_pace_ms,
             now_ms,
+            authenticated,
         );
         if wait_ms > max_wait_ms {
             bail!("{reason} ({}s remaining)", wait_ms.div_ceil(1000));
@@ -902,8 +988,8 @@ pub fn wait_for_fetch_rate_limit_with_max(
         let ready_at_ms = now_ms.saturating_add(wait_ms);
         s.recent_fetch_epochs_ms.push(ready_at_ms);
         s.hits_updated_at_ms = s.hits_updated_at_ms.max(now_ms);
-        let eff_pace = if s.recent_fetch_epochs_ms.len() > UNAUTH_FETCH_SOFT_THRESHOLD {
-            eff_min_pace_ms.max(UNAUTH_FETCH_SOFT_PACE_MS)
+        let eff_pace = if s.recent_fetch_epochs_ms.len() > soft_threshold {
+            eff_min_pace_ms.max(soft_pace_ms)
         } else {
             eff_min_pace_ms
         };
@@ -919,6 +1005,18 @@ pub fn wait_for_fetch_rate_limit_with_max(
         std::thread::sleep(Duration::from_millis(wait_ms));
     }
     Ok(wait_ms)
+}
+
+/// Atomically enforce BOTH `retry_after`/`next_fetch_allowed_epoch_ms`, `>= 2,500 ms` minimum
+/// fetch spacing, AND the rolling 305s unauthenticated `/fetch` budget (`<= 14` fetches per
+/// `305s`, gentle 12s spacing above `10`, waiting cleanly up to `max_wait_ms` when full) under
+/// `Trade2RateLimitLock`. Never stalls `/search` pacing!
+pub fn wait_for_fetch_rate_limit_with_max(
+    rl_path: &Path,
+    min_pace_ms: u64,
+    max_wait_ms: u64,
+) -> Result<u64> {
+    wait_for_fetch_rate_limit_with_options(rl_path, min_pace_ms, max_wait_ms, false, max_wait_ms)
 }
 
 fn record_endpoint_pace_with_tiers(
@@ -1404,6 +1502,71 @@ mod unit_tests {
             after_full_rejects.recent_fetch_epochs_ms,
             full_state.recent_fetch_epochs_ms
         );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn authenticated_fetch_budget_allows_multi_tab_scan_while_429_still_fails_fast() {
+        let dir = std::env::temp_dir().join(format!(
+            "poe2_rl_auth_budget_{}_{}",
+            std::process::id(),
+            now_epoch_millis()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let rl_path = dir.join("trade2_rate_limit.json");
+
+        // 14 recent fetches in last 60s -> unauthenticated hits 245s rolling cap,
+        // while authenticated (45/305s) proceeds immediately after 2.5s spacing!
+        let now_ms = now_epoch_millis();
+        let state_14 = SplitTrade2RateLimitState {
+            recent_fetch_epochs_ms: (0..UNAUTH_FETCH_MAX_PER_WINDOW)
+                .map(|i| now_ms - 60_000 + (i as u64) * 3_000)
+                .collect(),
+            ..Default::default()
+        };
+        save_split_rate_limit(&rl_path, &state_14);
+
+        let err_unauth = wait_for_fetch_rate_limit_with_options(
+            &rl_path,
+            FETCH_MIN_PACE_MS,
+            75_000,
+            false,
+            65_000,
+        )
+        .expect_err("unauthenticated 15th fetch must hit 14/305s cap");
+        assert!(err_unauth.to_string().contains("unauth fetch budget full"));
+
+        let wait_auth = wait_for_fetch_rate_limit_with_options(
+            &rl_path,
+            FETCH_MIN_PACE_MS,
+            75_000,
+            true,
+            65_000,
+        )
+        .expect("authenticated 15th fetch must succeed under 45/305s budget");
+        assert!(wait_auth <= FETCH_MIN_PACE_MS + 500);
+
+        // Even with large batch window wait (320s), a 600s HTTP 429 ban MUST still fail fast
+        // when max_429_wait_ms = 65_000.
+        let banned = SplitTrade2RateLimitState {
+            retry_after_epoch_ms: now_ms + 600_000,
+            ..Default::default()
+        };
+        save_split_rate_limit(&rl_path, &banned);
+        let err_429_fetch = wait_for_fetch_rate_limit_with_options(
+            &rl_path,
+            FETCH_MIN_PACE_MS,
+            320_000,
+            true,
+            65_000,
+        )
+        .expect_err("600s 429 ban must fail fast even with 320s batch window budget");
+        assert!(err_429_fetch.to_string().contains("HTTP 429 cooldown"));
+
+        let err_429_search = wait_for_search_rate_limit_with_options(&rl_path, 320_000, 65_000)
+            .expect_err("600s 429 ban must fail fast on search too");
+        assert!(err_429_search.to_string().contains("HTTP 429 cooldown"));
 
         let _ = fs::remove_dir_all(&dir);
     }

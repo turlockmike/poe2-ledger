@@ -25,6 +25,7 @@ pub use queries::{
     prune_obsolete_surface_tags,
 };
 pub use rate_limit::{
+    AUTH_FETCH_MAX_PER_WINDOW, AUTH_FETCH_SOFT_PACE_MS, AUTH_FETCH_SOFT_THRESHOLD,
     FETCH_MIN_PACE_MS, GLOBAL_PENALTY_CAP_SECS, GLOBAL_PENALTY_TRIGGER_SECS,
     INTERACTIVE_RATE_LIMIT_MAX_WAIT_MS, LONG_COOLDOWN_THRESHOLD_SECS, MAX_RETRYABLE_429_SECS,
     ObservedRateLimitTier, RATE_LIMIT_LOCK_STALE_SECS, RETRY_AFTER_SAFETY_MARGIN_SECS,
@@ -37,8 +38,10 @@ pub use rate_limit::{
     parse_rate_limit_headers, plan_search_slot_at, preflight_fetch_budget_with_max,
     rate_limit_lock_path, record_fetch_pace, record_fetch_response_headers, record_pace,
     record_response_headers, record_search_pace, record_search_response_headers,
-    remaining_cooldown_secs, wait_for_fetch_rate_limit_with_max, wait_for_rate_limit,
-    wait_for_rate_limit_with_max, wait_for_search_rate_limit_with_max,
+    remaining_cooldown_secs, wait_for_fetch_rate_limit_with_max,
+    wait_for_fetch_rate_limit_with_options, wait_for_rate_limit, wait_for_rate_limit_with_max,
+    wait_for_rate_limit_with_options, wait_for_search_rate_limit_with_max,
+    wait_for_search_rate_limit_with_options,
 };
 pub use slot_eval::LiveSurfaceValuator;
 pub use types::{

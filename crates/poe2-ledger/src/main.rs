@@ -331,6 +331,18 @@ fn run_app(has_console: bool) -> Result<()> {
     };
     std::fs::create_dir_all(&state_dir)?;
 
+    // Single-instance guard BEFORE log rotation so re-launching to focus an existing desktop
+    // window never rotates/truncates the live app's `poe2-crafting-bench.log`.
+    #[cfg(windows)]
+    let _desktop_instance_guard = if !args.selftest && !args.headless {
+        match desktop::acquire_single_instance()? {
+            Some(guard) => Some(guard),
+            None => return Ok(()),
+        }
+    } else {
+        None
+    };
+
     init_logging(&state_dir, has_console || args.selftest || args.headless);
     if migrated_from_legacy {
         tracing::info!(
@@ -401,21 +413,6 @@ fn run_windows_app(
 ) -> Result<()> {
     use poe2_win::capture::win::find_poe2_window;
     use poe2_win::overlay::win::enable_per_monitor_dpi;
-
-    // Single-instance guard in desktop mode: re-launching focuses the existing app window
-    let _instance_guard = if !headless {
-        match desktop::acquire_single_instance()? {
-            Some(guard) => Some(guard),
-            None => {
-                tracing::info!(
-                    "another PoE2 Crafting Bench instance is already running; focused existing window"
-                );
-                return Ok(());
-            }
-        }
-    } else {
-        None
-    };
 
     enable_per_monitor_dpi();
 

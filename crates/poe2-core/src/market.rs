@@ -843,9 +843,36 @@ struct TradeState {
     fetch_limit: RateBucket,
     failures: u32,
     circuit_until: Option<Instant>,
+    session_cookie: Option<String>,
     static_currencies: HashMap<String, String>,
     static_currencies_retry_after: Option<Instant>,
     cache: HashMap<String, (Instant, TradeQuote)>,
+}
+
+fn normalize_session_cookie_token(raw: Option<String>) -> Option<String> {
+    let raw = raw?;
+    let trimmed = raw.trim().trim_matches(|c| c == '"' || c == '\'');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let candidate = if let Some(idx) = lower.find("poesessid=") {
+        let after = &trimmed[idx + "poesessid=".len()..];
+        after
+            .split(|c: char| c == ';' || c.is_whitespace() || c == '"' || c == '\'')
+            .next()
+            .unwrap_or("")
+    } else {
+        trimmed
+            .split(|c: char| c == ';' || c.is_whitespace() || c == '"' || c == '\'')
+            .next()
+            .unwrap_or("")
+    };
+    let clean: String = candidate
+        .chars()
+        .filter(|c| !c.is_control() && !c.is_whitespace())
+        .collect();
+    (!clean.is_empty()).then_some(clean)
 }
 
 fn update_bucket_from_headers<T>(bucket: &mut RateBucket, resp: &ureq::http::Response<T>) {
@@ -917,6 +944,27 @@ impl TradeClient {
             rate_limit_path: None,
             state_dir: Some(state_dir.into()),
         }
+    }
+
+    /// Attach or clear an optional `POESESSID` cookie token so Trade2 `/search` & `/fetch`
+    /// requests benefit from authenticated rate-limit tiers (`100/300s` vs unauth `14/305s`).
+    pub fn set_session_cookie(&self, sid: Option<String>) {
+        let mut st = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        st.session_cookie = normalize_session_cookie_token(sid);
+    }
+
+    /// Builder variant of [`Self::set_session_cookie`].
+    pub fn with_session_cookie(self, sid: Option<String>) -> Self {
+        self.set_session_cookie(sid);
+        self
+    }
+
+    fn current_session_cookie(&self) -> Option<String> {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .session_cookie
+            .clone()
     }
 
     /// Resolve the shared cross-process `trade2_rate_limit.json` path for `league`.
@@ -1088,16 +1136,16 @@ impl TradeClient {
         self.fetch_account_buyout_stash_cached(league, account, currency, prices, &mut cache)
     }
 
-    /// Cache-aware Trade2 public buyout stash fetcher with automatic 100+ item pagination.
+    /// Cache-aware Trade2 public buyout stash fetcher with automatic 50+/100+ item pagination.
     ///
     /// Groups contiguous buyout prices into inclusive `(lo, hi)` ranges (e.g. `[997, 998, 999]` ->
     /// `1` range search `min: 997, max: 999`) to minimize `POST /api/trade2/search` hits. When
-    /// Trade2 reports `total > result.len()` (its 100-ID per-search cap), splits any multi-price
-    /// range down to individual prices (stopping early once all `total` IDs are found) and, if an
-    /// individual price still exceeds 100 items, fans out across rarity buckets (`normal`, `magic`,
-    /// `rare`, `unique`) and recursively splits by `ilvl` (`1..=100` at midpoint) until every
-    /// listing ID is collected. Reuses any listing ID already present in `cache` to skip
-    /// `/api/trade2/fetch`.
+    /// Trade2 truncates `result` below `total` (its 50-ID per-search cap), splits any multi-price
+    /// range down to individual prices, runs a single reversed `sort: { indexed: "desc" }` pass
+    /// whenever `total <= 2 * returned_len` (covering up to 100 items per tab in 2 searches!), and
+    /// only fans out across rarity buckets (`normal`, `magic`, `rare`, `unique`) and disjoint
+    /// `ilvl` bands (`(1, 79)` + `(80, 100)`, never re-querying `1..=100`) when a bucket exceeds
+    /// 100 items. Reuses any listing ID already present in `cache` to skip `/api/trade2/fetch`.
     pub fn fetch_account_buyout_stash_cached(
         &self,
         league: &str,
@@ -1105,6 +1153,23 @@ impl TradeClient {
         currency: &str,
         prices: &[u32],
         cache: &mut HashMap<String, TradeStashEntry>,
+    ) -> anyhow::Result<Vec<TradeStashEntry>> {
+        self.fetch_account_buyout_stash_cached_with_checkpoint(
+            league, account, currency, prices, cache, None,
+        )
+    }
+
+    /// Like [`Self::fetch_account_buyout_stash_cached`], but atomically checkpoints `cache` to
+    /// `checkpoint_path` after every `/fetch` chunk so an interrupted multi-tab scan never loses
+    /// already-fetched items.
+    pub fn fetch_account_buyout_stash_cached_with_checkpoint(
+        &self,
+        league: &str,
+        account: &str,
+        currency: &str,
+        prices: &[u32],
+        cache: &mut HashMap<String, TradeStashEntry>,
+        checkpoint_path: Option<&Path>,
     ) -> anyhow::Result<Vec<TradeStashEntry>> {
         let acct = account.trim();
         if acct.is_empty() {
@@ -1131,7 +1196,9 @@ impl TradeClient {
         for (lo, hi) in group_contiguous_prices(prices) {
             let mut range_seen: std::collections::HashSet<String> =
                 std::collections::HashSet::new();
-            let range_query = build_buyout_range_search_query(acct, curr, lo, hi, None, None);
+            let range_query = build_buyout_range_search_query_sorted(
+                acct, curr, lo, hi, None, None, "indexed", "asc",
+            );
             let (total, returned_len) = self.fetch_buyout_query_batch(
                 &rl_path,
                 &search_url,
@@ -1140,6 +1207,7 @@ impl TradeClient {
                 &mut range_seen,
                 cache,
                 &mut out,
+                checkpoint_path,
             )?;
 
             if total > returned_len {
@@ -1150,8 +1218,9 @@ impl TradeClient {
                         }
                         let mut price_seen: std::collections::HashSet<String> =
                             std::collections::HashSet::new();
-                        let single_query =
-                            build_buyout_search_query(acct, curr, price, None, None);
+                        let single_query = build_buyout_range_search_query_sorted(
+                            acct, curr, price, price, None, None, "indexed", "asc",
+                        );
                         let (p_total, p_ret) = self.fetch_buyout_query_batch(
                             &rl_path,
                             &search_url,
@@ -1160,36 +1229,73 @@ impl TradeClient {
                             &mut price_seen,
                             cache,
                             &mut out,
+                            checkpoint_path,
                         )?;
                         if p_total > p_ret {
-                            self.fetch_buyout_rarity_split(
-                                &rl_path,
-                                &search_url,
-                                acct,
-                                curr,
-                                price,
-                                p_total,
-                                &mut seen_ids,
-                                &mut price_seen,
-                                cache,
-                                &mut out,
-                            )?;
+                            if p_ret > 0 && p_total <= p_ret.saturating_mul(2) {
+                                let rev_query = build_buyout_range_search_query_sorted(
+                                    acct, curr, price, price, None, None, "indexed", "desc",
+                                );
+                                let _ = self.fetch_buyout_query_batch(
+                                    &rl_path,
+                                    &search_url,
+                                    &rev_query,
+                                    &mut seen_ids,
+                                    &mut price_seen,
+                                    cache,
+                                    &mut out,
+                                    checkpoint_path,
+                                )?;
+                            }
+                            if p_total >= 10_000 || price_seen.len() < p_total {
+                                self.fetch_buyout_rarity_split(
+                                    &rl_path,
+                                    &search_url,
+                                    acct,
+                                    curr,
+                                    price,
+                                    p_total,
+                                    &mut seen_ids,
+                                    &mut price_seen,
+                                    cache,
+                                    &mut out,
+                                    checkpoint_path,
+                                )?;
+                            }
                         }
                         range_seen.extend(price_seen);
                     }
                 } else {
-                    self.fetch_buyout_rarity_split(
-                        &rl_path,
-                        &search_url,
-                        acct,
-                        curr,
-                        lo,
-                        total,
-                        &mut seen_ids,
-                        &mut range_seen,
-                        cache,
-                        &mut out,
-                    )?;
+                    if returned_len > 0 && total <= returned_len.saturating_mul(2) {
+                        let rev_query = build_buyout_range_search_query_sorted(
+                            acct, curr, lo, lo, None, None, "indexed", "desc",
+                        );
+                        let _ = self.fetch_buyout_query_batch(
+                            &rl_path,
+                            &search_url,
+                            &rev_query,
+                            &mut seen_ids,
+                            &mut range_seen,
+                            cache,
+                            &mut out,
+                            checkpoint_path,
+                        )?;
+                    }
+                    if total >= 10_000 || range_seen.len() < total {
+                        self.fetch_buyout_rarity_split(
+                            &rl_path,
+                            &search_url,
+                            acct,
+                            curr,
+                            lo,
+                            total,
+                            &mut seen_ids,
+                            &mut range_seen,
+                            cache,
+                            &mut out,
+                            checkpoint_path,
+                        )?;
+                    }
                 }
             }
         }
@@ -1210,29 +1316,83 @@ impl TradeClient {
         price_seen: &mut std::collections::HashSet<String>,
         cache: &mut HashMap<String, TradeStashEntry>,
         out: &mut Vec<TradeStashEntry>,
+        checkpoint_path: Option<&Path>,
     ) -> anyhow::Result<()> {
         const RARITIES: [&str; 4] = ["normal", "magic", "rare", "unique"];
         for rarity in RARITIES {
             if total < 10_000 && price_seen.len() >= total {
                 break;
             }
-            let rarity_query =
-                build_buyout_search_query(account, currency, price, Some(rarity), None);
+            let mut rarity_seen: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
+            let rarity_query = build_buyout_range_search_query_sorted(
+                account,
+                currency,
+                price,
+                price,
+                Some(rarity),
+                None,
+                "indexed",
+                "asc",
+            );
             let (r_total, r_ret) = self.fetch_buyout_query_batch(
                 rl_path,
                 search_url,
                 &rarity_query,
                 seen_ids,
-                price_seen,
+                &mut rarity_seen,
                 cache,
                 out,
+                checkpoint_path,
             )?;
             if r_total > r_ret {
-                self.fetch_buyout_ilvl_split(
-                    rl_path, search_url, account, currency, price, rarity, 1, 100, seen_ids,
-                    price_seen, cache, out,
-                )?;
+                if r_ret > 0 && r_total <= r_ret.saturating_mul(2) {
+                    let rev_query = build_buyout_range_search_query_sorted(
+                        account,
+                        currency,
+                        price,
+                        price,
+                        Some(rarity),
+                        None,
+                        "indexed",
+                        "desc",
+                    );
+                    let _ = self.fetch_buyout_query_batch(
+                        rl_path,
+                        search_url,
+                        &rev_query,
+                        seen_ids,
+                        &mut rarity_seen,
+                        cache,
+                        out,
+                        checkpoint_path,
+                    )?;
+                }
+                if r_total >= 10_000 || rarity_seen.len() < r_total {
+                    // Split directly into disjoint low/endgame bands without re-querying (1, 100).
+                    for (lo, hi) in initial_ilvl_split_ranges() {
+                        if r_total < 10_000 && rarity_seen.len() >= r_total {
+                            break;
+                        }
+                        self.fetch_buyout_ilvl_split(
+                            rl_path,
+                            search_url,
+                            account,
+                            currency,
+                            price,
+                            rarity,
+                            lo,
+                            hi,
+                            seen_ids,
+                            &mut rarity_seen,
+                            cache,
+                            out,
+                            checkpoint_path,
+                        )?;
+                    }
+                }
             }
+            price_seen.extend(rarity_seen);
         }
         Ok(())
     }
@@ -1252,30 +1412,90 @@ impl TradeClient {
         price_seen: &mut std::collections::HashSet<String>,
         cache: &mut HashMap<String, TradeStashEntry>,
         out: &mut Vec<TradeStashEntry>,
+        checkpoint_path: Option<&Path>,
     ) -> anyhow::Result<()> {
-        let query_body =
-            build_buyout_search_query(account, currency, price, Some(rarity), Some((lo, hi)));
+        let mut band_seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let query_body = build_buyout_range_search_query_sorted(
+            account,
+            currency,
+            price,
+            price,
+            Some(rarity),
+            Some((lo, hi)),
+            "indexed",
+            "asc",
+        );
         let (total, returned_len) = self.fetch_buyout_query_batch(
             rl_path,
             search_url,
             &query_body,
             seen_ids,
-            price_seen,
+            &mut band_seen,
             cache,
             out,
+            checkpoint_path,
         )?;
-        if total > returned_len
-            && let Some(((l1, h1), (l2, h2))) = split_ilvl_range(lo, hi)
-        {
-            self.fetch_buyout_ilvl_split(
-                rl_path, search_url, account, currency, price, rarity, l1, h1, seen_ids,
-                price_seen, cache, out,
-            )?;
-            self.fetch_buyout_ilvl_split(
-                rl_path, search_url, account, currency, price, rarity, l2, h2, seen_ids,
-                price_seen, cache, out,
-            )?;
+        if total > returned_len {
+            if returned_len > 0 && (total <= returned_len.saturating_mul(2) || lo >= hi) {
+                let rev_query = build_buyout_range_search_query_sorted(
+                    account,
+                    currency,
+                    price,
+                    price,
+                    Some(rarity),
+                    Some((lo, hi)),
+                    "indexed",
+                    "desc",
+                );
+                let _ = self.fetch_buyout_query_batch(
+                    rl_path,
+                    search_url,
+                    &rev_query,
+                    seen_ids,
+                    &mut band_seen,
+                    cache,
+                    out,
+                    checkpoint_path,
+                )?;
+            }
+            if (total >= 10_000 || band_seen.len() < total)
+                && let Some(((l1, h1), (l2, h2))) = split_ilvl_range(lo, hi)
+            {
+                self.fetch_buyout_ilvl_split(
+                    rl_path,
+                    search_url,
+                    account,
+                    currency,
+                    price,
+                    rarity,
+                    l1,
+                    h1,
+                    seen_ids,
+                    &mut band_seen,
+                    cache,
+                    out,
+                    checkpoint_path,
+                )?;
+                if total >= 10_000 || band_seen.len() < total {
+                    self.fetch_buyout_ilvl_split(
+                        rl_path,
+                        search_url,
+                        account,
+                        currency,
+                        price,
+                        rarity,
+                        l2,
+                        h2,
+                        seen_ids,
+                        &mut band_seen,
+                        cache,
+                        out,
+                        checkpoint_path,
+                    )?;
+                }
+            }
         }
+        price_seen.extend(band_seen);
         Ok(())
     }
 
@@ -1289,10 +1509,18 @@ impl TradeClient {
         price_seen: &mut std::collections::HashSet<String>,
         cache: &mut HashMap<String, TradeStashEntry>,
         out: &mut Vec<TradeStashEntry>,
+        checkpoint_path: Option<&Path>,
     ) -> anyhow::Result<(usize, usize)> {
-        const BATCH_MAX_WAIT: Duration = Duration::from_secs(75);
+        const BATCH_WINDOW_MAX_WAIT: Duration = Duration::from_secs(320);
+        const BATCH_429_MAX_WAIT: Duration = Duration::from_secs(65);
 
-        let sjson = self.post_search_with_backoff(rl_path, search_url, query_body, BATCH_MAX_WAIT)?;
+        let sjson = self.post_search_with_backoff_opts(
+            rl_path,
+            search_url,
+            query_body,
+            BATCH_WINDOW_MAX_WAIT,
+            BATCH_429_MAX_WAIT,
+        )?;
         let Some(qid) = sjson.get("id").and_then(|v| v.as_str()) else {
             return Ok((0, 0));
         };
@@ -1323,14 +1551,27 @@ impl TradeClient {
                 Self::BASE,
                 chunk.join(",")
             );
-            let fjson = self.get_fetch_with_backoff(rl_path, &fetch_url, BATCH_MAX_WAIT)?;
+            let fjson = self.get_fetch_with_backoff_opts(
+                rl_path,
+                &fetch_url,
+                BATCH_WINDOW_MAX_WAIT,
+                BATCH_429_MAX_WAIT,
+            )?;
+            let mut inserted_any = false;
             if let Some(res) = fjson.get("result").and_then(|r| r.as_array()) {
                 for entry in res {
                     if let Some(parsed) = parse_trade2_stash_entry(entry) {
                         cache.insert(parsed.id.clone(), parsed.clone());
                         out.push(parsed);
+                        inserted_any = true;
                     }
                 }
+            }
+            if inserted_any
+                && let Some(cp) = checkpoint_path
+                && let Ok(bytes) = serde_json::to_vec(cache)
+            {
+                let _ = atomic_write_bytes(cp, &bytes);
             }
         }
 
@@ -1430,9 +1671,16 @@ impl TradeClient {
         cache: &mut HashMap<String, TradeMerchantEntry>,
         out: &mut Vec<TradeMerchantEntry>,
     ) -> anyhow::Result<(usize, usize)> {
-        const BATCH_MAX_WAIT: Duration = Duration::from_secs(75);
+        const BATCH_WINDOW_MAX_WAIT: Duration = Duration::from_secs(320);
+        const BATCH_429_MAX_WAIT: Duration = Duration::from_secs(65);
 
-        let sjson = self.post_search_with_backoff(rl_path, search_url, query_body, BATCH_MAX_WAIT)?;
+        let sjson = self.post_search_with_backoff_opts(
+            rl_path,
+            search_url,
+            query_body,
+            BATCH_WINDOW_MAX_WAIT,
+            BATCH_429_MAX_WAIT,
+        )?;
         let Some(qid) = sjson.get("id").and_then(|v| v.as_str()) else {
             return Ok((0, 0));
         };
@@ -1453,7 +1701,12 @@ impl TradeClient {
                 Self::BASE,
                 chunk.join(",")
             );
-            let fjson = self.get_fetch_with_backoff(rl_path, &fetch_url, BATCH_MAX_WAIT)?;
+            let fjson = self.get_fetch_with_backoff_opts(
+                rl_path,
+                &fetch_url,
+                BATCH_WINDOW_MAX_WAIT,
+                BATCH_429_MAX_WAIT,
+            )?;
             if let Some(res) = fjson.get("result").and_then(|r| r.as_array()) {
                 for entry in res {
                     if let Some(parsed) = parse_trade2_merchant_entry(entry) {
@@ -1474,7 +1727,20 @@ impl TradeClient {
         body: &serde_json::Value,
         max_wait: Duration,
     ) -> anyhow::Result<serde_json::Value> {
+        self.post_search_with_backoff_opts(rl_path, url, body, max_wait, max_wait)
+    }
+
+    fn post_search_with_backoff_opts(
+        &self,
+        rl_path: &Path,
+        url: &str,
+        body: &serde_json::Value,
+        max_wait: Duration,
+        max_429_wait: Duration,
+    ) -> anyhow::Result<serde_json::Value> {
         let max_wait_ms = max_wait.as_millis().min(u64::MAX as u128) as u64;
+        let max_429_wait_ms = max_429_wait.as_millis().min(u64::MAX as u128) as u64;
+        let sid_opt = self.current_session_cookie();
         for attempt in 0..2 {
             // 0. Check local search bucket BEFORE reserving a cross-process slot so an
             //    already-exceeded local wait never persists a phantom hit in `trade2_rate_limit.json`.
@@ -1490,7 +1756,11 @@ impl TradeClient {
 
             // 1. Unified cross-process search sliding-window guard (`>= 4.5s`, <=3/12s, <=9/65s,
             //    <=30/310s, plus persistent 429 cooldown) under `trade2_rate_limit.lock`.
-            let _ = poe2_merchant::wait_for_search_rate_limit_with_max(rl_path, max_wait_ms)?;
+            let _ = poe2_merchant::wait_for_search_rate_limit_with_options(
+                rl_path,
+                max_wait_ms,
+                max_429_wait_ms,
+            )?;
 
             let local_wait = self
                 .state
@@ -1510,11 +1780,11 @@ impl TradeClient {
                 .search_limit
                 .record_hit();
 
-            let mut resp = self
-                .agent
-                .post(url)
-                .header("Accept", "application/json")
-                .send_json(body)?;
+            let mut req = self.agent.post(url).header("Accept", "application/json");
+            if let Some(ref sid) = sid_opt {
+                req = req.header("Cookie", format!("POESESSID={sid}"));
+            }
+            let mut resp = req.send_json(body)?;
             let status = resp.status().as_u16();
 
             // 2. IMMEDIATELY persist ALL GGG `/search` rate-limit headers (including 429
@@ -1541,7 +1811,7 @@ impl TradeClient {
                 // 3. NEVER blindly retry a 429 if Retry-After > 60s!
                 if attempt == 0
                     && retry_s <= poe2_merchant::MAX_RETRYABLE_429_SECS
-                    && Duration::from_secs(padded_s) <= max_wait
+                    && Duration::from_secs(padded_s) <= max_429_wait.min(max_wait)
                 {
                     continue;
                 }
@@ -1561,7 +1831,20 @@ impl TradeClient {
         url: &str,
         max_wait: Duration,
     ) -> anyhow::Result<serde_json::Value> {
+        self.get_fetch_with_backoff_opts(rl_path, url, max_wait, max_wait)
+    }
+
+    fn get_fetch_with_backoff_opts(
+        &self,
+        rl_path: &Path,
+        url: &str,
+        max_wait: Duration,
+        max_429_wait: Duration,
+    ) -> anyhow::Result<serde_json::Value> {
         let max_wait_ms = max_wait.as_millis().min(u64::MAX as u128) as u64;
+        let max_429_wait_ms = max_429_wait.as_millis().min(u64::MAX as u128) as u64;
+        let sid_opt = self.current_session_cookie();
+        let authenticated = sid_opt.is_some();
         for attempt in 0..2 {
             // 0. Check local fetch bucket BEFORE reserving a cross-process slot so an
             //    already-exceeded local wait never persists a phantom hit in `trade2_rate_limit.json`.
@@ -1575,12 +1858,14 @@ impl TradeClient {
                 anyhow::bail!("trade fetch rate limit wait {:?} exceeds max", pre_local_wait);
             }
 
-            // 1. Unified cross-process fetch sliding-window guard (`>= 2.5s`, <=14/305s,
-            //    plus persistent 429 cooldown) under `trade2_rate_limit.lock`.
-            let _ = poe2_merchant::wait_for_fetch_rate_limit_with_max(
+            // 1. Unified cross-process fetch sliding-window guard (`>= 2.5s`, <=45/305s auth or
+            //    <=14/305s unauth, plus persistent 429 cooldown) under `trade2_rate_limit.lock`.
+            let _ = poe2_merchant::wait_for_fetch_rate_limit_with_options(
                 rl_path,
                 poe2_merchant::FETCH_MIN_PACE_MS,
                 max_wait_ms,
+                authenticated,
+                max_429_wait_ms,
             )?;
 
             let local_wait = self
@@ -1601,11 +1886,11 @@ impl TradeClient {
                 .fetch_limit
                 .record_hit();
 
-            let mut resp = self
-                .agent
-                .get(url)
-                .header("Accept", "application/json")
-                .call()?;
+            let mut req = self.agent.get(url).header("Accept", "application/json");
+            if let Some(ref sid) = sid_opt {
+                req = req.header("Cookie", format!("POESESSID={sid}"));
+            }
+            let mut resp = req.call()?;
             let status = resp.status().as_u16();
 
             // 2. IMMEDIATELY persist ALL GGG `/fetch` rate-limit headers (including 429
@@ -1632,7 +1917,7 @@ impl TradeClient {
                 // 3. NEVER blindly retry a 429 if Retry-After > 60s!
                 if attempt == 0
                     && retry_s <= poe2_merchant::MAX_RETRYABLE_429_SECS
-                    && Duration::from_secs(padded_s) <= max_wait
+                    && Duration::from_secs(padded_s) <= max_429_wait.min(max_wait)
                 {
                     continue;
                 }
@@ -2679,16 +2964,18 @@ pub fn group_contiguous_prices(prices: &[u32]) -> Vec<(u32, u32)> {
 }
 
 /// Build a Trade2 `/api/trade2/search/poe2/{league}` JSON body for an account's buyout
-/// stash listings across an inclusive price range `[min_price, max_price]` (e.g. Wisdom-priced
-/// Craft Stash tabs `997..=999`), optionally filtered by rarity (`normal`/`magic`/`rare`/`unique`)
-/// and inclusive `ilvl` range (`(min, max)`).
-pub fn build_buyout_range_search_query(
+/// stash listings across an inclusive price range `[min_price, max_price]` with explicit sort
+/// field (`"price"` or `"indexed"`) and direction (`"asc"` or `"desc"`).
+#[allow(clippy::too_many_arguments)]
+pub fn build_buyout_range_search_query_sorted(
     account: &str,
     currency: &str,
     min_price: u32,
     max_price: u32,
     rarity_opt: Option<&str>,
     ilvl_range: Option<(u8, u8)>,
+    sort_field: &str,
+    sort_dir: &str,
 ) -> serde_json::Value {
     let mut filters = serde_json::Map::new();
     filters.insert(
@@ -2727,13 +3014,48 @@ pub fn build_buyout_range_search_query(
             }),
         );
     }
+    let field = if sort_field.eq_ignore_ascii_case("indexed") {
+        "indexed"
+    } else {
+        "price"
+    };
+    let dir = if sort_dir.eq_ignore_ascii_case("desc") {
+        "desc"
+    } else {
+        "asc"
+    };
+    let mut sort = serde_json::Map::new();
+    sort.insert(field.to_string(), serde_json::Value::String(dir.to_string()));
     serde_json::json!({
         "query": {
             "status": { "option": "any" },
             "filters": serde_json::Value::Object(filters)
         },
-        "sort": { "price": "asc" }
+        "sort": serde_json::Value::Object(sort)
     })
+}
+
+/// Build a Trade2 `/api/trade2/search/poe2/{league}` JSON body for an account's buyout
+/// stash listings across an inclusive price range `[min_price, max_price]` (e.g. Wisdom-priced
+/// Craft Stash tabs `997..=999`), optionally filtered by rarity (`normal`/`magic`/`rare`/`unique`)
+/// and inclusive `ilvl` range (`(min, max)`).
+pub fn build_buyout_range_search_query(
+    account: &str,
+    currency: &str,
+    min_price: u32,
+    max_price: u32,
+    rarity_opt: Option<&str>,
+    ilvl_range: Option<(u8, u8)>,
+) -> serde_json::Value {
+    build_buyout_range_search_query_sorted(
+        account, currency, min_price, max_price, rarity_opt, ilvl_range, "price", "asc",
+    )
+}
+
+/// Disjoint initial `ilvl` split bands (`1..=79` and `80..=100`) used after a full rarity bucket
+/// exceeds 100 items, avoiding a redundant `1..=100` re-query while isolating endgame `i80+` bases.
+pub fn initial_ilvl_split_ranges() -> [(u8, u8); 2] {
+    [(1, 79), (80, 100)]
 }
 
 /// Build a Trade2 `/api/trade2/search/poe2/{league}` JSON body for an account's exact-buyout
@@ -4603,5 +4925,53 @@ mod rate_state_tests {
         );
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn buyout_sorted_query_and_initial_ilvl_split_cover_50_item_cap() {
+        let q_asc = build_buyout_range_search_query_sorted(
+            "TestExile#1234",
+            "wisdom",
+            998,
+            998,
+            None,
+            None,
+            "indexed",
+            "asc",
+        );
+        assert_eq!(q_asc["sort"]["indexed"], "asc");
+        let q_desc = build_buyout_range_search_query_sorted(
+            "TestExile#1234",
+            "wisdom",
+            998,
+            998,
+            None,
+            None,
+            "indexed",
+            "desc",
+        );
+        assert_eq!(q_desc["sort"]["indexed"], "desc");
+
+        // Disjoint 1..=79 and 80..=100 cover 1..=100 with zero gap and zero overlap
+        let bands = initial_ilvl_split_ranges();
+        assert_eq!(bands, [(1, 79), (80, 100)]);
+        assert_eq!(bands[0].1 + 1, bands[1].0);
+    }
+
+    #[test]
+    fn session_cookie_normalization_and_builder() {
+        let client = TradeClient::new()
+            .with_session_cookie(Some("  POESESSID=abc123def456; Path=/  ".into()));
+        assert_eq!(
+            client.current_session_cookie().as_deref(),
+            Some("abc123def456")
+        );
+        client.set_session_cookie(Some("   ".into()));
+        assert_eq!(client.current_session_cookie(), None);
+        client.set_session_cookie(Some("rawtoken999".into()));
+        assert_eq!(
+            client.current_session_cookie().as_deref(),
+            Some("rawtoken999")
+        );
     }
 }

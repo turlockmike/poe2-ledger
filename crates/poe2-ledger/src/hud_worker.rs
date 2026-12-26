@@ -1476,9 +1476,10 @@ pub(crate) fn run_hud_worker(
             last_price_refresh = Instant::now();
         }
 
-        // Gentle 5-minute cached background Ange sales refresh while PoE2 is running & signed in
+        // Gentle 15-minute cached background Ange sales refresh while PoE2 is running & signed in
+        // (<= 12 calls per 3h, safely below GGG's 15/10800s trade-history 1h-penalty rule).
         if poe_attached
-            && last_ange_refresh.elapsed() >= Duration::from_secs(300)
+            && last_ange_refresh.elapsed() >= Duration::from_secs(900)
             && !tasks.ange_refresh_in_flight.load(Ordering::Acquire)
         {
             last_ange_refresh = Instant::now();

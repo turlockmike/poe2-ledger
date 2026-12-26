@@ -1799,7 +1799,9 @@ fn all_workspace_trade2_search_and_fetch_callers_use_unified_rate_limit_guard() 
 
         if calls_search {
             let has_search_guard = prod.contains("wait_for_search_rate_limit_with_max")
-                || prod.contains("wait_for_rate_limit_with_max");
+                || prod.contains("wait_for_search_rate_limit_with_options")
+                || prod.contains("wait_for_rate_limit_with_max")
+                || prod.contains("wait_for_rate_limit_with_options");
             assert!(
                 has_search_guard,
                 "STRUCTURAL INVARIANT VIOLATION: `{norm}` calls `/api/trade2/search` without routing through `poe2_merchant` unified cross-process search rate-limit guard!"
@@ -1813,7 +1815,8 @@ fn all_workspace_trade2_search_and_fetch_callers_use_unified_rate_limit_guard() 
         }
         if calls_fetch {
             assert!(
-                prod.contains("wait_for_fetch_rate_limit_with_max"),
+                prod.contains("wait_for_fetch_rate_limit_with_max")
+                    || prod.contains("wait_for_fetch_rate_limit_with_options"),
                 "STRUCTURAL INVARIANT VIOLATION: `{norm}` calls `/api/trade2/fetch` without routing through `poe2_merchant` unified cross-process fetch rate-limit guard!"
             );
             assert!(

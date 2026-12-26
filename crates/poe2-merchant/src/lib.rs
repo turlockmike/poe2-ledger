@@ -70,8 +70,10 @@ pub use live_surface::{
     parse_rate_limit_header_pairs, parse_rate_limit_headers, parse_trade2_surface_entry,
     plan_search_slot_at, prune_obsolete_surface_tags, rate_limit_lock_path, record_pace,
     record_response_headers, remaining_cooldown_secs, save_live_surface_atomic,
-    select_resumable_tags, wait_for_fetch_rate_limit_with_max, wait_for_rate_limit,
-    wait_for_rate_limit_with_max, wait_for_search_rate_limit_with_max,
+    select_resumable_tags, wait_for_fetch_rate_limit_with_max,
+    wait_for_fetch_rate_limit_with_options, wait_for_rate_limit, wait_for_rate_limit_with_max,
+    wait_for_rate_limit_with_options, wait_for_search_rate_limit_with_max,
+    wait_for_search_rate_limit_with_options,
     warm_body_armour_int_surface, warm_boots_int_surface, warm_focus_surface,
     warm_gloves_int_surface, warm_gloves_str_surface, warm_slot_surface,
 };

@@ -379,7 +379,9 @@ pub fn run_craft_stash(
             force_rescan: args.force,
             min_craft_net_div: args.min_net.max(0.0),
         };
-        run_craft_stash_scan(&opts, None)?
+        let trade = poe2_core::market::TradeClient::with_state_dir(state_dir)
+            .with_session_cookie(poe2_win::credential::read_poe_session());
+        run_craft_stash_scan(&opts, Some(&trade))?
     } else {
         match load_craft_stash_sheet(state_dir, league) {
             Some(s) => s,

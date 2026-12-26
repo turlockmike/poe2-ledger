@@ -917,12 +917,13 @@ pub fn run_craft_stash_scan(
         };
 
         let fetched = client
-            .fetch_account_buyout_stash_cached(
+            .fetch_account_buyout_stash_cached_with_checkpoint(
                 &opts.league,
                 &cfg.account,
                 &cfg.currency,
                 &cfg.prices,
                 &mut item_cache,
+                Some(&item_cache_path),
             )
             .context("Trade2 Wisdom-tab buyout scan failed")?;
 

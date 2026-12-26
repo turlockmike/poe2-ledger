@@ -442,7 +442,9 @@ pub fn run_merchant(args: &MerchantArgs) -> Result<String> {
             force_rescan: args.force,
             min_craft_net_div: args.min_net.max(0.0),
         };
-        Some(run_merchant_reprice_scan(&opts, None)?)
+        let trade = poe2_core::market::TradeClient::with_state_dir(&opts.state_dir)
+            .with_session_cookie(poe2_win::credential::read_poe_session());
+        Some(run_merchant_reprice_scan(&opts, Some(&trade))?)
     } else {
         load_merged_reprice_sheet(&league_dir)
     };

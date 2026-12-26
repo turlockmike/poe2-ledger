@@ -53,7 +53,10 @@ impl AsyncSyncTasks {
         price_tx: mpsc::Sender<PriceBook>,
     ) -> Self {
         let ninja = Arc::new(NinjaClient::new(state_dir.join("ninja")));
-        let trade = Arc::new(TradeClient::with_state_dir(&state_dir));
+        let trade = Arc::new(
+            TradeClient::with_state_dir(&state_dir)
+                .with_session_cookie(poe2_win::credential::read_poe_session()),
+        );
         Self {
             ninja,
             trade,
@@ -790,6 +793,7 @@ pub(crate) fn drain_web_commands(
                         });
                     }
                     let trade_bg = Arc::clone(&tasks.trade);
+                    trade_bg.set_session_cookie(poe2_win::credential::read_poe_session());
                     let snap_bg = Arc::clone(&tasks.web_snap);
                     let flag_bg = Arc::clone(&tasks.merchant_refresh_in_flight);
                     let trade2_gate_bg = Arc::clone(&tasks.trade2_sync_in_flight);
@@ -1158,6 +1162,7 @@ pub(crate) fn drain_web_commands(
                         });
                     }
                     let trade_bg = Arc::clone(&tasks.trade);
+                    trade_bg.set_session_cookie(poe2_win::credential::read_poe_session());
                     let snap_bg = Arc::clone(&tasks.web_snap);
                     let flag_bg = Arc::clone(&tasks.craft_stash_scan_in_flight);
                     let trade2_gate_bg = Arc::clone(&tasks.trade2_sync_in_flight);
