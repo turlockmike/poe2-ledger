@@ -649,6 +649,34 @@ pub fn normalize_mod_key_and_roll(raw: &str) -> (String, f64) {
     (trimmed_key, roll)
 }
 
+fn normalize_poe2price_factor_text(raw: &str) -> (String, f64) {
+    if !raw.contains(';') {
+        return normalize_mod_key_and_roll(raw);
+    }
+    let parts: Vec<(String, f64)> = raw
+        .split(';')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(normalize_mod_key_and_roll)
+        .filter(|(k, _)| !k.is_empty())
+        .collect();
+    let Some((first_key, first_roll)) = parts.first() else {
+        return normalize_mod_key_and_roll(raw);
+    };
+    if parts.iter().all(|(k, _)| k == first_key) {
+        // poe2price frequently emits duplicate pairs like "+44 to Spirit; +44 to Spirit" (same
+        // single mod matched twice) OR additive hybrid+explicit pairs like "39% increased Energy
+        // Shield; 91% increased Energy Shield" (sum = 130%, matching extract_model_features).
+        let roll = if parts.len() == 2 && (parts[0].1 - parts[1].1).abs() < 1e-6 {
+            *first_roll
+        } else {
+            parts.iter().map(|(_, r)| *r).sum()
+        };
+        return (first_key.clone(), roll);
+    }
+    normalize_mod_key_and_roll(raw)
+}
+
 fn is_pseudo_or_template_factor(text: &str) -> bool {
     let t = text.trim();
     if t.is_empty() {
@@ -1077,7 +1105,7 @@ impl LocalFactorModel {
             if is_pseudo_or_template_factor(&mf.text) {
                 continue;
             }
-            let (mod_key, roll) = normalize_mod_key_and_roll(&mf.text);
+            let (mod_key, roll) = normalize_poe2price_factor_text(&mf.text);
             if mod_key.is_empty() {
                 continue;
             }
@@ -1091,6 +1119,8 @@ impl LocalFactorModel {
         }
 
         // 1. Evaluate prior local prediction BEFORE updating weights to track honest rolling error
+        //    Only record accuracy once the model has non-trivial familiarity (conf >= 35) so
+        //    brand-new unseen mod combos don't poison the slot's accuracy score.
         let prior_features: Vec<(String, f64)> =
             grouped.iter().map(|(k, (r, _))| (k.clone(), *r)).collect();
         let prior_pred = self.predict_from_features(
@@ -1101,7 +1131,7 @@ impl LocalFactorModel {
             &prior_features,
             250.0,
         );
-        if prior_pred.price_ex > 0.0 && prior_pred.confidence >= 20 {
+        if prior_pred.price_ex > 0.0 && prior_pred.confidence >= 35 {
             let abs_log_err = (est.price_ex / prior_pred.price_ex).ln().abs();
             if let Some(slot) = self.slots.get_mut(slot_trim) {
                 slot.record_eval_error(abs_log_err);
@@ -1110,19 +1140,55 @@ impl LocalFactorModel {
 
         let slot = self.slots.entry(slot_trim.to_string()).or_default();
 
-        // 2. Update each mod's quantized roll knot with 48h time-decayed EWMA
+        // 2. Double-count-normalized LOO decomposition:
+        //    `poe2price -m` reports leave-one-out marginal ratios `price(item) / price(item \ m)`.
+        //    On synergistic multi-mod items, multiplying raw LOO ratios double-counts shared
+        //    synergy (e.g. prod = 26,000x on a 264 ex item), collapsing `implied_base` to 0.01 ex.
+        //    When positive LOO log-factors exceed the actual lift above `base_prior`, scale positive
+        //    log-factors proportionally so `base * prod(adj_factors) == est.price_ex` while keeping
+        //    every mod's relative importance intact.
+        let base_prior = slot
+            .base_ex_by_type
+            .get(base_trim)
+            .or_else(|| slot.base_ex_by_type.get(DEFAULT_BASE_TYPE_KEY))
+            .map(|s| s.value)
+            .filter(|v| v.is_finite() && *v >= 1.0)
+            .unwrap_or(5.0);
+        let mut pos_log_sum = 0.0_f64;
+        let mut neg_log_sum = 0.0_f64;
+        for (_, factor) in grouped.values() {
+            let lm = factor.ln().clamp(MIN_LOG_MULT, MAX_LOG_MULT);
+            if lm > 0.0 {
+                pos_log_sum += lm;
+            } else {
+                neg_log_sum += lm;
+            }
+        }
+        let needed_pos_lift = (est.price_ex.ln() - base_prior.ln() - neg_log_sum).max(0.5);
+        let pos_scale = if pos_log_sum > needed_pos_lift && pos_log_sum > 1e-6 {
+            (needed_pos_lift / pos_log_sum).clamp(0.25, 1.0)
+        } else {
+            1.0
+        };
+
+        // 3. Update each mod's quantized roll knot with 48h time-decayed EWMA
         let mut prod_factors = 1.0_f64;
         for (mod_key, (roll, factor)) in &grouped {
-            let log_mult = factor.ln().clamp(MIN_LOG_MULT, MAX_LOG_MULT);
+            let raw_log = factor.ln().clamp(MIN_LOG_MULT, MAX_LOG_MULT);
+            let adj_log = if raw_log > 0.0 {
+                (raw_log * pos_scale).clamp(MIN_LOG_MULT, MAX_LOG_MULT)
+            } else {
+                raw_log
+            };
             slot.mods
                 .entry(mod_key.clone())
                 .or_default()
-                .observe(*roll, log_mult, 1.0, now_s);
-            prod_factors *= log_mult.exp();
+                .observe(*roll, adj_log, 1.0, now_s);
+            prod_factors *= adj_log.exp();
         }
 
-        // 3. Update implied base intercept for both specific base_type and "__default__"
-        let implied_base = (est.price_ex / prod_factors.max(1e-4)).clamp(MIN_BASE_EX, MAX_BASE_EX);
+        // 4. Update implied base intercept for both specific base_type and "__default__"
+        let implied_base = (est.price_ex / prod_factors.max(1e-4)).clamp(1.0, 2_500.0);
         if !base_trim.is_empty() {
             slot.base_ex_by_type
                 .entry(base_trim.to_string())
@@ -1209,33 +1275,36 @@ impl LocalFactorModel {
             return false;
         }
 
-        let pred = self.predict_item_local(overrides, slot_trim, base_trim, item_text, parsed, 250.0);
-        let features = extract_model_features(item_text, parsed);
-
-        let slot = self.slots.entry(slot_trim.to_string()).or_default();
-
-        if pred.price_ex <= 0.0 {
-            // Bootstrap brand-new slot base intercept conservatively
-            if !base_trim.is_empty() {
-                slot.base_ex_by_type
-                    .entry(base_trim.to_string())
-                    .or_default()
-                    .observe_positive_log_ewma(live_fair_ex, 0.5, now_s);
-            }
-            slot.base_ex_by_type
-                .entry(DEFAULT_BASE_TYPE_KEY.to_string())
-                .or_default()
-                .observe_positive_log_ewma(live_fair_ex, 0.35, now_s);
-            self.total_live_comp_obs = self.total_live_comp_obs.saturating_add(1);
-            self.updated_at_utc = now_utc_string();
-            return true;
+        // Never bootstrap a brand-new 0-curve slot from finished endgame live comps (that would
+        // dump multi-Divine crafted value straight into `base_ex`!). Wait until `poe2price -m` has
+        // taught at least one mod curve for this slot.
+        let has_learned_curves = self
+            .slots
+            .get(slot_trim)
+            .is_some_and(|s| !s.mods.is_empty());
+        if !has_learned_curves {
+            return false;
         }
 
-        let abs_log_err = (live_fair_ex / pred.price_ex).ln().abs();
-        slot.record_eval_error(abs_log_err);
+        let pred = self.predict_item_local(overrides, slot_trim, base_trim, item_text, parsed, 250.0);
+        if pred.price_ex <= 0.0 {
+            return false;
+        }
 
-        let delta = (live_fair_ex / pred.price_ex).ln().clamp(-1.5, 1.5);
-        let lr = 0.22_f64;
+        // Skip live-comp gradient steps when this item carries an unseen high-leverage chase mod
+        // (e.g. +3 Minion Skills / 35% MS / +50 Spirit) so its value isn't misattributed to base_ex.
+        let has_unseen_chase = pred
+            .unseen_mods
+            .iter()
+            .any(|k| is_high_leverage_mod_key(k));
+        if has_unseen_chase {
+            return false;
+        }
+
+        let features = extract_model_features(item_text, parsed);
+        let Some(slot) = self.slots.get_mut(slot_trim) else {
+            return false;
+        };
 
         // Collect known non-overridden mod curves present on this item
         let tunable: Vec<(String, f64)> = features
@@ -1245,9 +1314,19 @@ impl LocalFactorModel {
                     && slot.mods.get(k).is_some_and(|c| !c.knots.is_empty())
             })
             .collect();
+        if tunable.is_empty() {
+            return false;
+        }
 
-        let base_share = if tunable.is_empty() { 0.70 } else { 0.40 };
-        let base_step = base_share * lr * delta;
+        if pred.confidence >= 40 {
+            let abs_log_err = (live_fair_ex / pred.price_ex).ln().abs();
+            slot.record_eval_error(abs_log_err);
+        }
+
+        let delta = (live_fair_ex / pred.price_ex).ln().clamp(-1.2, 1.2);
+        let lr = 0.22_f64;
+
+        let base_step = 0.35 * lr * delta;
         if !base_trim.is_empty() {
             if let Some(st) = slot.base_ex_by_type.get_mut(base_trim) {
                 st.apply_log_step(base_step, now_s);
@@ -1271,12 +1350,10 @@ impl LocalFactorModel {
             def_st.apply_log_step(base_step * 0.5, now_s);
         }
 
-        if !tunable.is_empty() {
-            let per_mod_step = (0.60 * lr * delta) / (tunable.len() as f64);
-            for (mod_key, roll) in tunable {
-                if let Some(curve) = slot.mods.get_mut(&mod_key) {
-                    curve.apply_nearest_log_step(roll, per_mod_step, now_s);
-                }
+        let per_mod_step = (0.65 * lr * delta) / (tunable.len() as f64);
+        for (mod_key, roll) in tunable {
+            if let Some(curve) = slot.mods.get_mut(&mod_key) {
+                curve.apply_nearest_log_step(roll, per_mod_step, now_s);
             }
         }
 
@@ -2285,5 +2362,95 @@ Item Level: 82
         assert_eq!(summary.slots_learned, 1);
         assert!(summary.mod_curves >= 2);
         assert!(local_factor_model_path(&dir.0).is_file());
+    }
+
+    #[test]
+    fn semicolon_dedup_loo_scaling_and_zero_curve_live_comp_guard() {
+        // 1. Semicolon duplicate vs additive hybrid normalization
+        assert_eq!(
+            normalize_poe2price_factor_text("+44 to Spirit; +44 to Spirit"),
+            ("+# to Spirit".to_string(), 44.0)
+        );
+        assert_eq!(
+            normalize_poe2price_factor_text("39% increased Energy Shield; 91% increased Energy Shield"),
+            ("#% increased Energy Shield".to_string(), 130.0)
+        );
+
+        // 2. LOO double-counting normalization (e.g. prod=26,000x on a 264 ex item) must keep
+        //    base_ex sane (>= 2 ex) and reproduce the item price accurately instead of exploding.
+        let mut model = LocalFactorModel::new("Conquerors of Wraeclast");
+        let t0 = 1_750_000_000u64;
+        let boots_est = Poe2PriceEstimate {
+            price_ex: 263.9,
+            price_div: 0.71,
+            confidence: 80,
+            mod_factors: vec![
+                Poe2PriceModFactor {
+                    factor: 74.21,
+                    text: "+25% to Chaos Resistance".into(),
+                },
+                Poe2PriceModFactor {
+                    factor: 17.28,
+                    text: "30% increased Movement Speed".into(),
+                },
+                Poe2PriceModFactor {
+                    factor: 7.33,
+                    text: "+137 to maximum Life".into(),
+                },
+                Poe2PriceModFactor {
+                    factor: 3.13,
+                    text: "Armour: 268".into(),
+                },
+                Poe2PriceModFactor {
+                    factor: 0.89,
+                    text: "+256 to Stun Threshold".into(),
+                },
+            ],
+            ..Default::default()
+        };
+        for i in 0..4u64 {
+            model.observe_poe2price("Boots (STR)", "Vaal Greaves", &boots_est, t0 + i * 60);
+        }
+        let slot = &model.slots["Boots (STR)"];
+        let base_ex = slot.base_ex_by_type["Vaal Greaves"].value;
+        assert!(
+            (2.0..=20.0).contains(&base_ex),
+            "LOO normalization must prevent base_ex collapse, got {base_ex}"
+        );
+        let boots_feats = vec![
+            ("+#% to Chaos Resistance".to_string(), 25.0),
+            ("#% increased Movement Speed".to_string(), 30.0),
+            ("+# to maximum Life".to_string(), 137.0),
+            ("Armour: #".to_string(), 268.0),
+            ("+# to Stun Threshold".to_string(), 256.0),
+        ];
+        let pred = model.predict_from_features(
+            &ModelOverridesFile::default(),
+            "Boots (STR)",
+            "Vaal Greaves",
+            "",
+            &boots_feats,
+            250.0,
+        );
+        assert!(
+            (pred.price_ex - 263.9).abs() < 40.0,
+            "normalized LOO prediction must match ~264 ex, got {}",
+            pred.price_ex
+        );
+
+        // 3. Zero-curve slot must ignore live comps (preventing 50d crafted items from poisoning base_ex)
+        let parsed = sample_focus_parsed();
+        assert!(!model.observe_live_comps(
+            &ModelOverridesFile::default(),
+            "Body Armour (INT)",
+            "Vile Robe",
+            SAMPLE_FOCUS_TEXT,
+            &parsed,
+            12_500.0,
+            PriceReliability::High,
+            10,
+            t0 + 500
+        ));
+        assert!(!model.slots.contains_key("Body Armour (INT)"));
     }
 }
