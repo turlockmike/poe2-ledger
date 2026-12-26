@@ -17,9 +17,10 @@ use poe2_craft_solver::{
 use poe2_merchant::{
     CRAFT_HISTORY_SCHEMA_VERSION, CraftHistoryAlt, CraftHistoryRecord,
     LIVE_SURFACE_STALE_WARN_SECS, LIVE_SURFACE_TTL_SECS, LiveSurfaceValuator, OutcomeBranch,
-    StratumSummary, SurfaceCompMatch, append_history_record, craft_history_path,
-    format_listable_price, hash_item_text, is_craftable_clipboard_item, is_live_surface_supported,
-    live_surface_path, load_fresh_live_surface, load_live_surface, non_craftable_reason,
+    PriceReliability, StratumSummary, SurfaceCompMatch, append_history_record,
+    compute_price_reliability, craft_history_path, format_listable_price, hash_item_text,
+    is_craftable_clipboard_item, is_live_surface_supported, live_surface_path,
+    load_fresh_live_surface, load_live_surface, non_craftable_reason,
     summarize_move_outcomes_for_slot, warm_slot_surface_with_cookie,
 };
 use serde::{Deserialize, Serialize};
@@ -157,6 +158,8 @@ pub struct AdviseReport {
     #[serde(default)]
     pub branches: Vec<OutcomeBranch>,
     pub live_comps: Vec<SurfaceCompMatch>,
+    #[serde(default)]
+    pub comp_reliability: PriceReliability,
     pub alternatives: Vec<AdviseAlternative>,
     pub engine: String,
     pub surface_used: bool,
@@ -1008,6 +1011,36 @@ pub fn run_advise_item_text(
         report.current_value_d,
         &eval_ceiling_div,
     );
+    let comp_reliability = if surface_used && !live_comps.is_empty() {
+        let mut vals: Vec<f64> = live_comps
+            .iter()
+            .map(|c| c.price_div)
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .collect();
+        vals.sort_by(f64::total_cmp);
+        if vals.is_empty() {
+            PriceReliability::Low
+        } else {
+            let pct = |p: f64| -> f64 {
+                if vals.len() == 1 {
+                    vals[0]
+                } else {
+                    let idx = p * ((vals.len() - 1) as f64);
+                    let lo = idx.floor() as usize;
+                    let hi = idx.ceil() as usize;
+                    let frac = idx - (lo as f64);
+                    vals[lo] * (1.0 - frac) + vals[hi] * frac
+                }
+            };
+            let q25 = pct(0.25);
+            let q75 = pct(0.75);
+            let age_h = surface_age_secs.map(|s| s as f64 / 3600.0).unwrap_or(0.0);
+            let n_comps = (report.local_k_comps as usize).max(vals.len());
+            compute_price_reliability(n_comps, q25, q75, age_h)
+        }
+    } else {
+        PriceReliability::Low
+    };
     let advise = AdviseReport {
         league: league.to_string(),
         item_name: parsed.name,
@@ -1051,6 +1084,7 @@ pub fn run_advise_item_text(
         divine_tip,
         branches,
         live_comps,
+        comp_reliability,
         alternatives,
         engine: report.engine,
         surface_used,
@@ -1842,8 +1876,27 @@ pub fn format_advise_terminal(a: &AdviseReport) -> String {
     }
 
     if !a.live_comps.is_empty() {
+        let mut comp_prices: Vec<f64> = a
+            .live_comps
+            .iter()
+            .map(|c| c.price_div)
+            .filter(|p| p.is_finite() && *p > 0.0)
+            .collect();
+        comp_prices.sort_by(f64::total_cmp);
+        let range_part = if let (Some(&lo), Some(&hi)) = (comp_prices.first(), comp_prices.last())
+            && comp_prices.len() >= 2
+        {
+            format!(" | Range {}–{}", fmt_val(lo, cpd), fmt_val(hi, cpd))
+        } else {
+            String::new()
+        };
         let _ = writeln!(out);
-        let _ = writeln!(out, "LIVE COMPS (Trade2 Surface):");
+        let _ = writeln!(
+            out,
+            "LIVE COMPS (Trade2 Surface): Reliability: {}{}",
+            a.comp_reliability.as_str(),
+            range_part
+        );
         for c in &a.live_comps {
             if is_attack_weapon_slot(poe2_craft_solver::slot_key_to_id(&a.slot_key)) {
                 let metric_lbl = if a.slot_key.eq_ignore_ascii_case("Two-Hand Sword") {
@@ -1942,7 +1995,7 @@ pub fn format_advise_terminal(a: &AdviseReport) -> String {
     let surf_tag = if a.surface_used {
         let age_part = a.surface_age_secs.map(fmt_age);
         let comps_part = if a.live_comps.is_empty() {
-            "0 local matches · Extrap"
+            "0 local matches · Extrap · Reliability: Low"
         } else {
             ""
         };
@@ -1953,7 +2006,7 @@ pub fn format_advise_terminal(a: &AdviseReport) -> String {
             (None, false) => format!("Live Surface ({comps_part})"),
         }
     } else {
-        "EST · Offline GBDT fallback (no live surface)".into()
+        "EST · Offline GBDT fallback (no live surface | Reliability: Low)".into()
     };
     let _ = writeln!(
         out,
@@ -2089,6 +2142,7 @@ mod tests {
             divine_tip: None,
             branches: Vec::new(),
             live_comps: Vec::new(),
+            comp_reliability: PriceReliability::Low,
             alternatives: Vec::new(),
             engine: "GBDT".into(),
             surface_used: false,
@@ -3008,5 +3062,61 @@ Fractured Item";
         let v: serde_json::Value = serde_json::to_value(&rep).unwrap();
         assert_eq!(v["complete"], false);
         assert_eq!(v["missing_tags_count"], 3);
+    }
+
+    #[test]
+    fn format_advise_terminal_prints_reliability_and_range_for_live_comps_and_uncovered_slots() {
+        let mut uncovered = dummy_report();
+        uncovered.slot_key = "Spear".into();
+        uncovered.surface_used = false;
+        let uncovered_out = format_advise_terminal(&uncovered);
+        assert!(
+            uncovered_out.contains("Reliability: Low"),
+            "uncovered slot must show Reliability: Low, got:\n{uncovered_out}"
+        );
+
+        let mut covered = dummy_report();
+        covered.slot_key = "Boots (INT)".into();
+        covered.surface_used = true;
+        covered.comp_reliability = PriceReliability::High;
+        covered.live_comps = vec![
+            SurfaceCompMatch {
+                id: "c1".into(),
+                name: "Storm Stride".into(),
+                base_type: "Sekhema Sandals".into(),
+                price_label: "12d".into(),
+                price_div: 12.0,
+                listed_es: 220.0,
+                proj_es: 220.0,
+                ms: 35,
+                sockets: 2,
+                has_horror: false,
+                eff_res_score: 60.0,
+                minion_skills: 0,
+                spell_skills: 0,
+                key_stats: "220 ES".into(),
+            },
+            SurfaceCompMatch {
+                id: "c2".into(),
+                name: "Gale Tread".into(),
+                base_type: "Sekhema Sandals".into(),
+                price_label: "16d".into(),
+                price_div: 16.0,
+                listed_es: 240.0,
+                proj_es: 240.0,
+                ms: 35,
+                sockets: 2,
+                has_horror: false,
+                eff_res_score: 70.0,
+                minion_skills: 0,
+                spell_skills: 0,
+                key_stats: "240 ES".into(),
+            },
+        ];
+        let covered_out = format_advise_terminal(&covered);
+        assert!(
+            covered_out.contains("Reliability: High | Range 12.00d–16.00d"),
+            "live comps header must show Reliability and Range, got:\n{covered_out}"
+        );
     }
 }

@@ -81,26 +81,40 @@ where
     Ok(Trade2JsonOutcome::Json(parsed))
 }
 
-/// Fetch live Trade2 comps for `input` with 15-minute disk cache (`live_comps_cache.json`),
-/// cross-process pacing (`trade2_rate_limit.json`), graceful stale fallback on HTTP 429,
-/// and durable raw JSONL auto-ingest (`live_comps_ingested.jsonl`).
-pub fn fetch_live_comps(
-    input: &LiveCompQueryInput,
+/// Execute a built Trade2 search + fetch query with 15-minute disk cache (`live_comps_cache.json`),
+/// cross-process pacing (`trade2_rate_limit.json`), optional `POESESSID` auth (`45/305s` fetch
+/// budget vs `14/305s` unauth), graceful stale fallback on HTTP 429, and durable JSONL auto-ingest.
+#[allow(clippy::too_many_arguments)]
+fn execute_trade2_comp_query(
+    query_body: &serde_json::Value,
+    query_hash: &str,
+    filter_summary: Vec<String>,
+    slot_key: &str,
+    league: &str,
     league_dir: &Path,
     chaos_per_div: f64,
     ex_per_div: f64,
     no_cache: bool,
+    poesessid: Option<&str>,
 ) -> Result<LiveCompsResult> {
     let t0 = Instant::now();
-    let built = build_live_comp_search_query(input);
     let cache_path = live_comps_cache_path(league_dir);
     let rl_path = trade2_rate_limit_path(league_dir);
     let now_s = now_epoch_secs();
 
+    let cookie_header: Option<String> = poesessid
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let sid = s.strip_prefix("POESESSID=").unwrap_or(s).trim();
+            format!("POESESSID={sid}")
+        });
+    let authenticated = cookie_header.is_some();
+
     if !no_cache
         && let Some(hit) = lookup_cached_live_comps(
             &cache_path,
-            &built.query_hash,
+            query_hash,
             now_s,
             LIVE_COMPS_CACHE_TTL_SECS,
         )
@@ -108,16 +122,16 @@ pub fn fetch_live_comps(
         return Ok(hit);
     }
 
-    if let Some(stale) = check_cross_process_rate_limit(&rl_path, &cache_path, &built.query_hash)? {
+    if let Some(stale) = check_cross_process_rate_limit(&rl_path, &cache_path, query_hash)? {
         return Ok(stale);
     }
 
-    let league = if input.league.trim().is_empty() {
+    let eff_league = if league.trim().is_empty() {
         "Standard"
     } else {
-        input.league.trim()
+        league.trim()
     };
-    let league_enc = url_encode_segment(league);
+    let league_enc = url_encode_segment(eff_league);
     let search_url = format!("https://www.pathofexile.com/api/trade2/search/poe2/{league_enc}");
 
     let agent = ureq::Agent::config_builder()
@@ -130,13 +144,16 @@ pub fn fetch_live_comps(
         "search",
         &rl_path,
         &cache_path,
-        &built.query_hash,
+        query_hash,
         || {
-            agent
+            let mut req = agent
                 .post(&search_url)
                 .header("User-Agent", TRADE2_USER_AGENT)
-                .header("Accept", "application/json")
-                .send_json(&built.query_body)
+                .header("Accept", "application/json");
+            if let Some(ref c) = cookie_header {
+                req = req.header("Cookie", c);
+            }
+            req.send_json(query_body)
                 .context("Trade2 search POST failed")
         },
     )? {
@@ -175,13 +192,15 @@ pub fn fetch_live_comps(
     let now_utc = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
 
     if !ids.is_empty() && !search_id.is_empty() {
-        // Strictly enforce rolling 305s unauth /fetch budget & >= 2.5s pacing before calling Trade2 /fetch
-        if let Err(err) = crate::live_surface::rate_limit::wait_for_fetch_rate_limit_with_max(
+        // Strictly enforce rolling 305s /fetch budget (`<= 45` auth, `<= 14` unauth) & >= 2.5s pacing
+        if let Err(err) = crate::live_surface::rate_limit::wait_for_fetch_rate_limit_with_options(
             &rl_path,
             crate::live_surface::rate_limit::FETCH_MIN_PACE_MS,
             5_000,
+            authenticated,
+            5_000,
         ) {
-            if let Some(stale) = lookup_stale_cached_live_comps(&cache_path, &built.query_hash) {
+            if let Some(stale) = lookup_stale_cached_live_comps(&cache_path, query_hash) {
                 return Ok(stale);
             }
             return Err(err);
@@ -194,14 +213,16 @@ pub fn fetch_live_comps(
             "fetch",
             &rl_path,
             &cache_path,
-            &built.query_hash,
+            query_hash,
             || {
-                agent
+                let mut req = agent
                     .get(&fetch_url)
                     .header("User-Agent", TRADE2_USER_AGENT)
-                    .header("Accept", "application/json")
-                    .call()
-                    .context("Trade2 fetch GET failed")
+                    .header("Accept", "application/json");
+                if let Some(ref c) = cookie_header {
+                    req = req.header("Cookie", c);
+                }
+                req.call().context("Trade2 fetch GET failed")
             },
         )? {
             Trade2JsonOutcome::Json(v) => v,
@@ -271,9 +292,9 @@ pub fn fetch_live_comps(
                 ingested_records.push(IngestedLiveCompRecord {
                     schema_version: LIVE_COMPS_SCHEMA_VERSION,
                     ingested_at_utc: now_utc.clone(),
-                    league: league.to_string(),
-                    slot_key: input.slot_key.clone(),
-                    query_hash: built.query_hash.clone(),
+                    league: eff_league.to_string(),
+                    slot_key: slot_key.to_string(),
+                    query_hash: query_hash.to_string(),
                     id: id.to_string(),
                     price_amount: amount,
                     price_currency: currency.to_string(),
@@ -291,26 +312,25 @@ pub fn fetch_live_comps(
         .collect();
     div_prices.sort_by(f64::total_cmp);
     let floor_div = div_prices.first().copied();
-    let median_div = if div_prices.is_empty() {
-        None
-    } else {
-        let mid = div_prices.len() / 2;
-        let m = if div_prices.len() % 2 == 1 {
-            div_prices[mid]
-        } else {
-            0.5 * (div_prices[mid - 1] + div_prices[mid])
-        };
-        Some((m * 10_000.0).round() * 0.0001)
-    };
+    let q25_div = sorted_percentile(&div_prices, 0.25);
+    let median_div = sorted_percentile(&div_prices, 0.50);
+    let q75_div = sorted_percentile(&div_prices, 0.75);
+    let median_age_hours = compute_median_age_hours(&listings, now_s);
+    let reliability = compute_price_reliability(
+        listings.len(),
+        q25_div.unwrap_or(0.0),
+        q75_div.unwrap_or(0.0),
+        median_age_hours.unwrap_or(f64::INFINITY),
+    );
 
     let ingested_path = live_comps_ingested_path(league_dir);
     let ingested_new = append_ingested_live_comps(&ingested_path, &ingested_records).unwrap_or(0);
 
     let result = LiveCompsResult {
         schema_version: LIVE_COMPS_SCHEMA_VERSION,
-        league: league.to_string(),
-        slot_key: input.slot_key.clone(),
-        query_hash: built.query_hash,
+        league: eff_league.to_string(),
+        slot_key: slot_key.to_string(),
+        query_hash: query_hash.to_string(),
         search_id,
         trade_url,
         fetched_at_utc: now_utc,
@@ -321,12 +341,154 @@ pub fn fetch_live_comps(
         total_matches,
         comp_count: listings.len(),
         floor_div,
+        q25_div,
         median_div,
+        q75_div,
+        median_age_hours,
+        reliability,
         ingested_new,
-        filter_summary: built.filter_summary,
+        filter_summary,
         listings,
     };
 
     let _ = save_cached_live_comps_atomic(&cache_path, &result);
     Ok(result)
+}
+
+/// Fetch live Trade2 comps for `input` with 15-minute disk cache (`live_comps_cache.json`),
+/// cross-process pacing (`trade2_rate_limit.json`), graceful stale fallback on HTTP 429,
+/// and durable raw JSONL auto-ingest (`live_comps_ingested.jsonl`).
+pub fn fetch_live_comps(
+    input: &LiveCompQueryInput,
+    league_dir: &Path,
+    chaos_per_div: f64,
+    ex_per_div: f64,
+    no_cache: bool,
+) -> Result<LiveCompsResult> {
+    let built = build_live_comp_search_query(input);
+    execute_trade2_comp_query(
+        &built.query_body,
+        &built.query_hash,
+        built.filter_summary,
+        &input.slot_key,
+        &input.league,
+        league_dir,
+        chaos_per_div,
+        ex_per_div,
+        no_cache,
+        None,
+    )
+}
+
+/// Build the deterministic `(query_hash, query_body, unique_name)` tuple for a Unique item's
+/// roll-filtered Trade2 comp query (used for both `<1ms` disk cache lookup and live fetches).
+pub fn unique_high_roll_query_hash(
+    item_text: &str,
+    league: &str,
+) -> Option<(String, serde_json::Value, String)> {
+    let query_body = build_unique_high_roll_query(item_text)?;
+    let name = query_body
+        .get("query")
+        .and_then(|q| q.get("name"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("Unique")
+        .to_string();
+    let eff_league = if league.trim().is_empty() {
+        "Standard"
+    } else {
+        league.trim()
+    };
+    let canonical = serde_json::to_string(&query_body).unwrap_or_default();
+    let hash = query_hash_hex(eff_league, &canonical);
+    Some((hash, query_body, name))
+}
+
+/// Zero-network `<1ms` disk cache lookup for a Unique item's roll-filtered Trade2 comps.
+pub fn lookup_cached_unique_high_roll_comps(
+    item_text: &str,
+    league: &str,
+    league_dir: &Path,
+) -> Option<LiveCompsResult> {
+    let (hash, _, _) = unique_high_roll_query_hash(item_text, league)?;
+    let cache_path = live_comps_cache_path(league_dir);
+    lookup_cached_live_comps(
+        &cache_path,
+        &hash,
+        now_epoch_secs(),
+        LIVE_COMPS_CACHE_TTL_SECS,
+    )
+}
+
+/// Fetch live roll-filtered Trade2 comps for a `Rarity: Unique` item (using `build_unique_high_roll_query`
+/// with `>= 90%` explicit stat minimums on up to 4 top stats, optional `POESESSID` auth for
+/// `45/305s` fetch budget, 15-minute disk cache, and `PriceReliability` grading).
+pub fn fetch_unique_high_roll_comps(
+    item_text: &str,
+    league: &str,
+    league_dir: &Path,
+    chaos_per_div: f64,
+    ex_per_div: f64,
+    no_cache: bool,
+    poesessid: Option<&str>,
+) -> Result<LiveCompsResult> {
+    let Some((hash, query_body, unique_name)) = unique_high_roll_query_hash(item_text, league)
+    else {
+        bail!("Item text is not a valid Rarity: Unique item for live roll-filtered Trade2 query");
+    };
+    let stat_count = query_body
+        .pointer("/query/stats/0/filters")
+        .and_then(|v| v.as_array())
+        .map_or(0, Vec::len);
+    let mut summary = vec![format!("unique:{unique_name}")];
+    if stat_count > 0 {
+        summary.push(format!("{stat_count} roll filter(s) >=90%"));
+    } else {
+        summary.push("exact unique floor".to_string());
+    }
+    execute_trade2_comp_query(
+        &query_body,
+        &hash,
+        summary,
+        "Unique",
+        league,
+        league_dir,
+        chaos_per_div,
+        ex_per_div,
+        no_cache,
+        poesessid,
+    )
+}
+
+/// Linearly interpolated percentile over a non-empty sorted slice, rounded to 4 decimals.
+pub(crate) fn sorted_percentile(sorted: &[f64], p: f64) -> Option<f64> {
+    if sorted.is_empty() {
+        return None;
+    }
+    if sorted.len() == 1 {
+        return Some((sorted[0] * 10_000.0).round() * 0.0001);
+    }
+    let idx = p.clamp(0.0, 1.0) * ((sorted.len() - 1) as f64);
+    let lo = idx.floor() as usize;
+    let hi = idx.ceil() as usize;
+    let frac = idx - (lo as f64);
+    let v = sorted[lo] * (1.0 - frac) + sorted[hi] * frac;
+    Some((v * 10_000.0).round() * 0.0001)
+}
+
+fn compute_median_age_hours(listings: &[LiveCompListing], now_epoch_s: u64) -> Option<f64> {
+    let mut ages: Vec<f64> = listings
+        .iter()
+        .filter_map(|l| {
+            let ts = chrono::DateTime::parse_from_rfc3339(l.indexed_utc.trim())
+                .ok()?
+                .timestamp();
+            let diff_s = (now_epoch_s as i64).saturating_sub(ts).max(0) as f64;
+            Some(diff_s / 3600.0)
+        })
+        .collect();
+    if ages.is_empty() {
+        return None;
+    }
+    ages.sort_by(f64::total_cmp);
+    sorted_percentile(&ages, 0.50).map(|h| (h * 10.0).round() * 0.1)
 }

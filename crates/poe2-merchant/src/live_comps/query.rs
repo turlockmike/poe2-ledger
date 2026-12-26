@@ -132,9 +132,17 @@ pub fn slot_key_to_trade2_category(slot_key: &str) -> Option<&'static str> {
         Some("weapon.oneaxe")
     } else if s.starts_with("two hand axe") || s.starts_with("two handed axe") {
         Some("weapon.twoaxe")
-    } else if s.starts_with("one hand mace") || s.starts_with("one handed mace") {
+    } else if s.starts_with("one hand mace")
+        || s.starts_with("one handed mace")
+        || s == "mace"
+        || s == "maces"
+    {
         Some("weapon.onemace")
-    } else if s.starts_with("two hand mace") || s.starts_with("two handed mace") {
+    } else if s.starts_with("two hand mace")
+        || s.starts_with("two handed mace")
+        || s.starts_with("greathammer")
+        || s.starts_with("great hammer")
+    {
         Some("weapon.twomace")
     // Jewels (Sapphire Jewel, Ruby Jewel, Emerald Jewel, Jewel, Jewels)
     } else if s.contains("jewel") {
@@ -215,6 +223,19 @@ enum StatFamily {
     AttackLvl,
     MoveSpeed,
     Spirit,
+    PctSpirit,
+    ArmourToEle,
+    LocalCritChance,
+    AttackSpeed,
+    SpellDmg,
+    EleAtkDmg,
+    ChaosDmg,
+    SpellCritChance,
+    SpellCritDmg,
+    AtkCritDmg,
+    FlatCritDmg,
+    CritChance,
+    CritDmg,
     MinionLife,
     MinionSpeed,
     MinionCritChance,
@@ -224,13 +245,202 @@ enum StatFamily {
     ManaEff,
     MoreSpellDmg,
     Rarity,
+    RingSingleStr,
+    RingSingleDex,
+    RingSingleInt,
     Life,
     ChaosRes,
     EleRes,
     Attrs,
 }
 
-const STAT_FAMILY_COUNT: usize = 25;
+const STAT_FAMILY_COUNT: usize = 41;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum StatArchetype {
+    Neutral,
+    Attack,
+    Caster,
+}
+
+fn family_archetype(family: StatFamily) -> StatArchetype {
+    match family {
+        StatFamily::MeleeLvl
+        | StatFamily::ProjLvl
+        | StatFamily::AttackLvl
+        | StatFamily::EleAtkDmg
+        | StatFamily::AttackSpeed
+        | StatFamily::AtkCritDmg
+        | StatFamily::LocalCritChance => StatArchetype::Attack,
+        StatFamily::SpellLvl
+        | StatFamily::LightSpellLvl
+        | StatFamily::FireSpellLvl
+        | StatFamily::ColdSpellLvl
+        | StatFamily::ChaosSpellLvl
+        | StatFamily::PhysSpellLvl
+        | StatFamily::SpellDmg
+        | StatFamily::ChaosDmg
+        | StatFamily::CastSpeed
+        | StatFamily::SpellCritChance
+        | StatFamily::SpellCritDmg
+        | StatFamily::MoreSpellDmg
+        | StatFamily::ManaEff => StatArchetype::Caster,
+        _ => StatArchetype::Neutral,
+    }
+}
+
+fn stat_id_archetype(stat_id: &str) -> StatArchetype {
+    match stat_id {
+        STAT_MELEE_LVL_EXP
+        | STAT_PROJ_LVL_EXP
+        | STAT_ATTACK_LVL_EXP
+        | STAT_ELE_ATK_DMG_EXP
+        | STAT_ATK_SPEED_EXP
+        | STAT_ATK_CRIT_DMG_EXP
+        | STAT_LOCAL_CRIT_CHANCE_EXP
+        | STAT_PHYS_DMG_EXP => StatArchetype::Attack,
+        STAT_SPELL_LVL_EXP
+        | STAT_LIGHTNING_SPELL_LVL_EXP
+        | STAT_FIRE_SPELL_LVL_EXP
+        | STAT_COLD_SPELL_LVL_EXP
+        | STAT_CHAOS_SPELL_LVL_EXP
+        | STAT_PHYS_SPELL_LVL_EXP
+        | STAT_SPELL_DMG_EXP
+        | STAT_CHAOS_DMG_EXP
+        | STAT_CAST_SPEED_EXP
+        | STAT_SPELL_CRIT_CHANCE_EXP
+        | STAT_SPELL_CRIT_DMG_EXP
+        | STAT_MANA_EFF_EXP => StatArchetype::Caster,
+        id if STAT_MORE_SPELL_DMG_IDS.contains(&id) => StatArchetype::Caster,
+        _ => StatArchetype::Neutral,
+    }
+}
+
+fn is_pure_attack_slot(slot_key: &str) -> bool {
+    matches!(
+        slot_key_to_trade2_category(slot_key),
+        Some(
+            "weapon.bow"
+                | "weapon.crossbow"
+                | "weapon.onesword"
+                | "weapon.twosword"
+                | "weapon.oneaxe"
+                | "weapon.twoaxe"
+                | "weapon.onemace"
+                | "weapon.twomace"
+                | "weapon.spear"
+                | "weapon.warstaff"
+                | "weapon.claw"
+                | "weapon.flail"
+                | "armour.quiver"
+        )
+    )
+}
+
+fn is_pure_caster_slot(slot_key: &str) -> bool {
+    matches!(
+        slot_key_to_trade2_category(slot_key),
+        Some("weapon.wand" | "weapon.staff" | "armour.focus")
+    )
+}
+
+fn is_martial_weapon_slot(slot_key: &str) -> bool {
+    matches!(
+        slot_key_to_trade2_category(slot_key),
+        Some(
+            "weapon.bow"
+                | "weapon.crossbow"
+                | "weapon.onesword"
+                | "weapon.twosword"
+                | "weapon.oneaxe"
+                | "weapon.twoaxe"
+                | "weapon.onemace"
+                | "weapon.twomace"
+                | "weapon.spear"
+                | "weapon.warstaff"
+                | "weapon.claw"
+                | "weapon.flail"
+                | "weapon.dagger"
+                | "weapon.talisman"
+        )
+    )
+}
+
+fn is_one_hand_or_compact_weapon_slot(slot_key: &str) -> bool {
+    matches!(
+        slot_key_to_trade2_category(slot_key),
+        Some(
+            "weapon.dagger"
+                | "weapon.spear"
+                | "weapon.onemace"
+                | "weapon.onesword"
+                | "weapon.oneaxe"
+                | "weapon.claw"
+                | "weapon.flail"
+                | "weapon.talisman"
+        )
+    )
+}
+
+/// Prune mutually-exclusive attack-damage vs spell/chaos-caster Trade2 stat filters so hybrid
+/// items do not force contradictory mods onto the same query and return 0 listings.
+pub fn prune_conflicting_stat_filters(
+    filters: Vec<serde_json::Value>,
+    slot_key: &str,
+    total_dps: f64,
+) -> Vec<serde_json::Value> {
+    let mut atk_count = 0usize;
+    let mut cast_count = 0usize;
+    let mut first_atk: Option<usize> = None;
+    let mut first_cast: Option<usize> = None;
+
+    for (idx, f) in filters.iter().enumerate() {
+        let Some(id) = f.get("id").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        match stat_id_archetype(id) {
+            StatArchetype::Attack => {
+                atk_count += 1;
+                first_atk.get_or_insert(idx);
+            }
+            StatArchetype::Caster => {
+                cast_count += 1;
+                first_cast.get_or_insert(idx);
+            }
+            StatArchetype::Neutral => {}
+        }
+    }
+
+    if atk_count == 0 || cast_count == 0 {
+        return filters;
+    }
+
+    let drop_arch = if is_pure_attack_slot(slot_key)
+        || (total_dps >= 150.0 && !is_pure_caster_slot(slot_key))
+    {
+        StatArchetype::Caster
+    } else if is_pure_caster_slot(slot_key) {
+        StatArchetype::Attack
+    } else if atk_count > cast_count {
+        StatArchetype::Caster
+    } else if cast_count > atk_count {
+        StatArchetype::Attack
+    } else if first_atk.unwrap_or(usize::MAX) <= first_cast.unwrap_or(usize::MAX) {
+        StatArchetype::Caster
+    } else {
+        StatArchetype::Attack
+    };
+
+    filters
+        .into_iter()
+        .filter(|f| {
+            f.get("id")
+                .and_then(|v| v.as_str())
+                .map(stat_id_archetype)
+                != Some(drop_arch)
+        })
+        .collect()
+}
 
 #[derive(Clone, Copy)]
 struct StatFilterSpec {
@@ -244,8 +454,9 @@ struct StatFilterSpec {
     suffix: &'static str,
 }
 
-/// Ordered baseline Trade2 stat filter candidates (Tier 1: +Gem Skills, Tier 2: chase/speed/minion,
-/// Tier 3: core Life / Resists / Attributes). Exact order breaks ties when `mod_factors` is empty.
+/// Ordered baseline Trade2 stat filter candidates (Tier 1: +Gem Skills, Tier 2: chase/speed/crit/
+/// damage/armour-to-ele/minion, Tier 3: T1 ring single-attr + core Life / Resists / Attributes).
+/// Exact order breaks ties when `mod_factors` is empty.
 const STAT_FILTER_SPECS: &[StatFilterSpec] = &[
     StatFilterSpec { family: StatFamily::MinionLvl, base_priority: 100.0, threshold: 1.0, scale: 1.0, min_floor: 0, stat_id: STAT_MINION_LVL_EXP, prefix: "+", suffix: " Minion" },
     StatFilterSpec { family: StatFamily::MeleeLvl, base_priority: 100.0, threshold: 1.0, scale: 1.0, min_floor: 0, stat_id: STAT_MELEE_LVL_EXP, prefix: "+", suffix: " Melee" },
@@ -257,17 +468,33 @@ const STAT_FILTER_SPECS: &[StatFilterSpec] = &[
     StatFilterSpec { family: StatFamily::PhysSpellLvl, base_priority: 100.0, threshold: 1.0, scale: 1.0, min_floor: 0, stat_id: STAT_PHYS_SPELL_LVL_EXP, prefix: "+", suffix: " PhysSpell" },
     StatFilterSpec { family: StatFamily::ProjLvl, base_priority: 100.0, threshold: 1.0, scale: 1.0, min_floor: 0, stat_id: STAT_PROJ_LVL_EXP, prefix: "+", suffix: " Proj" },
     StatFilterSpec { family: StatFamily::AttackLvl, base_priority: 100.0, threshold: 1.0, scale: 1.0, min_floor: 0, stat_id: STAT_ATTACK_LVL_EXP, prefix: "+", suffix: " Attack" },
-    StatFilterSpec { family: StatFamily::MoveSpeed, base_priority: 65.0, threshold: 20.0, scale: 1.0, min_floor: 0, stat_id: STAT_MOVEMENT_SPEED, prefix: "", suffix: "% MS" },
-    StatFilterSpec { family: StatFamily::Spirit, base_priority: 65.0, threshold: 30.0, scale: 0.85, min_floor: 0, stat_id: STAT_SPIRIT_EXP, prefix: "Spirit>=", suffix: "" },
+    StatFilterSpec { family: StatFamily::MoveSpeed, base_priority: 75.0, threshold: 20.0, scale: 1.0, min_floor: 0, stat_id: STAT_MOVEMENT_SPEED, prefix: "", suffix: "% MS" },
+    StatFilterSpec { family: StatFamily::Spirit, base_priority: 75.0, threshold: 30.0, scale: 1.0, min_floor: 0, stat_id: STAT_SPIRIT_EXP, prefix: "Spirit>=", suffix: "" },
+    StatFilterSpec { family: StatFamily::PctSpirit, base_priority: 72.0, threshold: 25.0, scale: 0.85, min_floor: 0, stat_id: STAT_PCT_SPIRIT_EXP, prefix: "Spirit%>=", suffix: "%" },
+    StatFilterSpec { family: StatFamily::ArmourToEle, base_priority: 72.0, threshold: 20.0, scale: 0.85, min_floor: 0, stat_id: STAT_ARMOUR_TO_ELE_EXP, prefix: "ArToEle>=", suffix: "%" },
+    StatFilterSpec { family: StatFamily::LocalCritChance, base_priority: 72.0, threshold: 2.0, scale: 0.85, min_floor: 1, stat_id: STAT_LOCAL_CRIT_CHANCE_EXP, prefix: "Crit+>=", suffix: "%" },
+    StatFilterSpec { family: StatFamily::AttackSpeed, base_priority: 70.0, threshold: 12.0, scale: 0.85, min_floor: 0, stat_id: STAT_ATK_SPEED_EXP, prefix: "AtkSpd>=", suffix: "%" },
+    StatFilterSpec { family: StatFamily::CastSpeed, base_priority: 70.0, threshold: 15.0, scale: 0.85, min_floor: 0, stat_id: STAT_CAST_SPEED_EXP, prefix: "CastSpd>=", suffix: "%" },
+    StatFilterSpec { family: StatFamily::SpellDmg, base_priority: 68.0, threshold: 40.0, scale: 0.85, min_floor: 0, stat_id: STAT_SPELL_DMG_EXP, prefix: "SpellDmg>=", suffix: "%" },
+    StatFilterSpec { family: StatFamily::EleAtkDmg, base_priority: 68.0, threshold: 35.0, scale: 0.85, min_floor: 0, stat_id: STAT_ELE_ATK_DMG_EXP, prefix: "EleAtk>=", suffix: "%" },
+    StatFilterSpec { family: StatFamily::ChaosDmg, base_priority: 66.0, threshold: 35.0, scale: 0.85, min_floor: 0, stat_id: STAT_CHAOS_DMG_EXP, prefix: "ChaosDmg>=", suffix: "%" },
+    StatFilterSpec { family: StatFamily::SpellCritChance, base_priority: 68.0, threshold: 45.0, scale: 0.85, min_floor: 0, stat_id: STAT_SPELL_CRIT_CHANCE_EXP, prefix: "SpellCrit>=", suffix: "%" },
+    StatFilterSpec { family: StatFamily::SpellCritDmg, base_priority: 68.0, threshold: 20.0, scale: 0.85, min_floor: 0, stat_id: STAT_SPELL_CRIT_DMG_EXP, prefix: "SpellCritDmg>=", suffix: "%" },
+    StatFilterSpec { family: StatFamily::AtkCritDmg, base_priority: 68.0, threshold: 20.0, scale: 0.85, min_floor: 0, stat_id: STAT_ATK_CRIT_DMG_EXP, prefix: "AtkCritDmg>=", suffix: "%" },
+    StatFilterSpec { family: StatFamily::FlatCritDmg, base_priority: 66.0, threshold: 15.0, scale: 0.85, min_floor: 0, stat_id: STAT_FLAT_CRIT_DMG_EXP, prefix: "CritMulti>=", suffix: "%" },
+    StatFilterSpec { family: StatFamily::CritChance, base_priority: 64.0, threshold: 20.0, scale: 0.85, min_floor: 0, stat_id: STAT_CRIT_CHANCE_EXP, prefix: "Crit>=", suffix: "%" },
+    StatFilterSpec { family: StatFamily::CritDmg, base_priority: 64.0, threshold: 20.0, scale: 0.85, min_floor: 0, stat_id: STAT_CRIT_DMG_EXP, prefix: "CritDmg>=", suffix: "%" },
     StatFilterSpec { family: StatFamily::MinionLife, base_priority: 65.0, threshold: 20.0, scale: 0.85, min_floor: 0, stat_id: STAT_MINION_LIFE_EXP, prefix: "MinionLife>=", suffix: "%" },
     StatFilterSpec { family: StatFamily::MinionSpeed, base_priority: 65.0, threshold: 6.0, scale: 0.80, min_floor: 1, stat_id: STAT_MINION_SPEED_EXP, prefix: "MinionSpd>=", suffix: "%" },
     StatFilterSpec { family: StatFamily::MinionCritChance, base_priority: 65.0, threshold: 15.0, scale: 0.85, min_floor: 0, stat_id: STAT_MINION_CRIT_CHANCE_EXP, prefix: "MinionCrit>=", suffix: "%" },
     StatFilterSpec { family: StatFamily::MinionCritDmg, base_priority: 65.0, threshold: 15.0, scale: 0.85, min_floor: 0, stat_id: STAT_MINION_CRIT_DMG_EXP, prefix: "MinionCritDmg>=", suffix: "%" },
     StatFilterSpec { family: StatFamily::MinionAllRes, base_priority: 65.0, threshold: 10.0, scale: 0.85, min_floor: 0, stat_id: STAT_MINION_ALL_RES_EXP, prefix: "MinionRes>=", suffix: "%" },
-    StatFilterSpec { family: StatFamily::CastSpeed, base_priority: 65.0, threshold: 15.0, scale: 0.85, min_floor: 0, stat_id: STAT_CAST_SPEED_EXP, prefix: "CastSpd>=", suffix: "%" },
     StatFilterSpec { family: StatFamily::ManaEff, base_priority: 65.0, threshold: 10.0, scale: 0.85, min_floor: 0, stat_id: STAT_MANA_EFF_EXP, prefix: "ManaEff>=", suffix: "%" },
     StatFilterSpec { family: StatFamily::MoreSpellDmg, base_priority: 65.0, threshold: 15.0, scale: 0.85, min_floor: 0, stat_id: "", prefix: "MoreSpell>=", suffix: "%" },
     StatFilterSpec { family: StatFamily::Rarity, base_priority: 65.0, threshold: 15.0, scale: 0.85, min_floor: 0, stat_id: STAT_RARITY_EXP, prefix: "Rarity>=", suffix: "%" },
+    StatFilterSpec { family: StatFamily::RingSingleStr, base_priority: 62.0, threshold: 27.0, scale: 0.85, min_floor: 0, stat_id: STAT_STR_PSEUDO, prefix: "Str>=", suffix: "" },
+    StatFilterSpec { family: StatFamily::RingSingleDex, base_priority: 62.0, threshold: 27.0, scale: 0.85, min_floor: 0, stat_id: STAT_DEX_PSEUDO, prefix: "Dex>=", suffix: "" },
+    StatFilterSpec { family: StatFamily::RingSingleInt, base_priority: 62.0, threshold: 27.0, scale: 0.85, min_floor: 0, stat_id: STAT_INT_PSEUDO, prefix: "Int>=", suffix: "" },
     StatFilterSpec { family: StatFamily::Life, base_priority: 45.0, threshold: 70.0, scale: 0.80, min_floor: 0, stat_id: STAT_LIFE, prefix: "Life>=", suffix: "" },
     StatFilterSpec { family: StatFamily::ChaosRes, base_priority: 45.0, threshold: 15.0, scale: 0.80, min_floor: 0, stat_id: STAT_CHAOS_RES, prefix: "ChaosRes>=", suffix: "%" },
     StatFilterSpec { family: StatFamily::EleRes, base_priority: 45.0, threshold: 25.0, scale: 0.80, min_floor: 0, stat_id: STAT_ELE_RES, prefix: "EleRes>=", suffix: "%" },
@@ -320,20 +547,51 @@ fn insert_filter_section(
     }
 }
 
-/// Extract stat totals per [`StatFamily`] and whether Minion Skills are desecrated.
-fn extract_stat_family_totals(input: &LiveCompQueryInput) -> ([f64; STAT_FAMILY_COUNT], bool) {
+struct ExtractedStatTotals {
+    totals: [f64; STAT_FAMILY_COUNT],
+    minion_desec: bool,
+    rarity_exp: f64,
+    rarity_imp: f64,
+    has_phys_weapon_mod: bool,
+    has_flat_ele_weapon_mod: bool,
+}
+
+/// Extract stat totals per [`StatFamily`], implicit/explicit rarity split, and weapon profile.
+fn extract_stat_family_totals(input: &LiveCompQueryInput) -> ExtractedStatTotals {
     let mut totals = [0.0f64; STAT_FAMILY_COUNT];
     let mut minion_desec = false;
+    let mut rarity_exp = 0.0f64;
+    let mut rarity_imp = 0.0f64;
+    let mut has_phys_weapon_mod = false;
+    let mut has_flat_ele_weapon_mod = false;
     let is_focus = input.slot_key.to_ascii_lowercase().starts_with("focus");
+    let is_ring = slot_key_to_trade2_category(&input.slot_key) == Some("accessory.ring");
 
     for raw_mod in &input.mods {
-        let raw_has_desec = raw_mod.to_ascii_lowercase().contains("(desecrated)");
+        let raw_low = raw_mod.to_ascii_lowercase();
+        let raw_has_desec = raw_low.contains("(desecrated)");
+        let raw_has_imp = raw_low.contains("(implicit)");
         for clause in split_mod_clauses(raw_mod) {
             let low = clause.to_ascii_lowercase();
             let val = first_number_in_mod(&low).unwrap_or(0.0);
             if val <= 0.0 {
                 continue;
             }
+            if (low.contains("increased physical damage")
+                || (low.contains("adds") && low.contains("physical damage")))
+                && !low.contains("minion")
+            {
+                has_phys_weapon_mod = true;
+            }
+            if low.contains("adds")
+                && (low.contains("fire damage")
+                    || low.contains("cold damage")
+                    || low.contains("lightning damage"))
+                && !low.contains("spells")
+            {
+                has_flat_ele_weapon_mod = true;
+            }
+
             if let Some(&(_, fam)) = SKILL_LEVEL_RULES
                 .iter()
                 .find(|&&(needle, _)| low.contains(needle))
@@ -351,8 +609,56 @@ fn extract_stat_family_totals(input: &LiveCompQueryInput) -> ([f64; STAT_FAMILY_
                     .find(|&&(needle, _)| low.contains(needle))
             {
                 totals[fam as usize] += val;
+            } else if low.contains("of armour also applies to elemental damage") {
+                totals[StatFamily::ArmourToEle as usize] += val;
+            } else if low.contains("increased spell damage")
+                && !low.contains("per ")
+                && !low.contains("triggered")
+            {
+                totals[StatFamily::SpellDmg as usize] += val;
+            } else if low.contains("increased elemental damage with attacks") {
+                totals[StatFamily::EleAtkDmg as usize] += val;
+            } else if low.contains("increased chaos damage")
+                && !low.contains("minion")
+                && !low.contains("per ")
+            {
+                totals[StatFamily::ChaosDmg as usize] += val;
+            } else if low.contains("increased attack speed")
+                && !low.contains("minions")
+                && !low.contains("allies")
+                && !low.contains("companion")
+            {
+                totals[StatFamily::AttackSpeed as usize] += val;
             } else if low.contains("increased cast speed") && !low.contains("minions") {
                 totals[StatFamily::CastSpeed as usize] += val;
+            } else if low.contains("increased critical hit chance for spells") {
+                totals[StatFamily::SpellCritChance as usize] += val;
+            } else if low.contains("increased critical spell damage bonus")
+                || low.contains("critical damage bonus for spells")
+            {
+                totals[StatFamily::SpellCritDmg as usize] += val;
+            } else if low.contains("critical damage bonus for attack") {
+                totals[StatFamily::AtkCritDmg as usize] += val;
+            } else if low.contains("to critical hit chance")
+                && !low.contains("spell")
+                && !low.contains("thorns")
+                && !low.contains("unarmed")
+            {
+                totals[StatFamily::LocalCritChance as usize] += val;
+            } else if low.contains("to critical damage bonus") && !low.contains("no critical") {
+                totals[StatFamily::FlatCritDmg as usize] += val;
+            } else if low.contains("increased critical hit chance")
+                && !low.contains("minions")
+                && !low.contains("monsters")
+                && !low.contains("hazard")
+            {
+                totals[StatFamily::CritChance as usize] += val;
+            } else if low.contains("increased critical damage bonus")
+                && !low.contains("minions")
+                && !low.contains("monsters")
+                && !low.contains("hazard")
+            {
+                totals[StatFamily::CritDmg as usize] += val;
             } else if low.contains("increased mana cost efficiency")
                 && !low.contains("curses")
                 && !low.contains("totems")
@@ -366,9 +672,19 @@ fn extract_stat_family_totals(input: &LiveCompQueryInput) -> ([f64; STAT_FAMILY_
             } else if low.contains("increased movement speed") && !low.contains("minions") {
                 let slot = &mut totals[StatFamily::MoveSpeed as usize];
                 *slot = slot.max(val);
-            } else if low.contains("to spirit") && !low.contains("increased") {
+            } else if low.contains("increased spirit") && !low.contains("reservation") {
+                totals[StatFamily::PctSpirit as usize] += val;
+            } else if low.contains("to spirit")
+                && !low.contains("increased")
+                && !low.contains("reservation")
+            {
                 totals[StatFamily::Spirit as usize] += val;
             } else if low.contains("increased rarity of items found") {
+                if raw_has_imp || low.contains("(implicit)") {
+                    rarity_imp += val;
+                } else {
+                    rarity_exp += val;
+                }
                 totals[StatFamily::Rarity as usize] += val;
             } else if low.contains("to maximum life") && !low.contains("minions") {
                 totals[StatFamily::Life as usize] += val;
@@ -384,16 +700,33 @@ fn extract_stat_family_totals(input: &LiveCompQueryInput) -> ([f64; STAT_FAMILY_
                 totals[StatFamily::ChaosRes as usize] += val;
             } else if low.contains("to all attributes") {
                 totals[StatFamily::Attrs as usize] += val * 3.0;
-            } else if low.contains("to strength")
-                || low.contains("to dexterity")
-                || low.contains("to intelligence")
-            {
+            } else if low.contains("to strength") {
                 totals[StatFamily::Attrs as usize] += val;
+                if is_ring {
+                    totals[StatFamily::RingSingleStr as usize] += val;
+                }
+            } else if low.contains("to dexterity") {
+                totals[StatFamily::Attrs as usize] += val;
+                if is_ring {
+                    totals[StatFamily::RingSingleDex as usize] += val;
+                }
+            } else if low.contains("to intelligence") {
+                totals[StatFamily::Attrs as usize] += val;
+                if is_ring {
+                    totals[StatFamily::RingSingleInt as usize] += val;
+                }
             }
         }
     }
 
-    (totals, minion_desec)
+    ExtractedStatTotals {
+        totals,
+        minion_desec,
+        rarity_exp,
+        rarity_imp,
+        has_phys_weapon_mod,
+        has_flat_ele_weapon_mod,
+    }
 }
 
 fn stat_family_matches_factor(family: StatFamily, factor_text: &str) -> bool {
@@ -416,6 +749,25 @@ fn stat_family_matches_factor(family: StatFamily, factor_text: &str) -> bool {
         StatFamily::Spirit => {
             (low.contains("to spirit") && !low.contains("increased"))
                 || low.contains("pseudo_total_spirit")
+        }
+        StatFamily::PctSpirit => low.contains("increased spirit"),
+        StatFamily::ArmourToEle => low.contains("of armour also applies to elemental damage"),
+        StatFamily::LocalCritChance => low.contains("to critical hit chance"),
+        StatFamily::AttackSpeed => low.contains("increased attack speed") && !low.contains("minions"),
+        StatFamily::SpellDmg => low.contains("increased spell damage"),
+        StatFamily::EleAtkDmg => low.contains("increased elemental damage with attacks"),
+        StatFamily::ChaosDmg => low.contains("increased chaos damage") && !low.contains("minions"),
+        StatFamily::SpellCritChance => low.contains("critical hit chance for spells"),
+        StatFamily::SpellCritDmg => {
+            low.contains("critical spell damage bonus") || low.contains("critical damage bonus for spells")
+        }
+        StatFamily::AtkCritDmg => low.contains("critical damage bonus for attack"),
+        StatFamily::FlatCritDmg => low.contains("to critical damage bonus"),
+        StatFamily::CritChance => {
+            low.contains("increased critical hit chance") && !low.contains("minions")
+        }
+        StatFamily::CritDmg => {
+            low.contains("increased critical damage bonus") && !low.contains("minions")
         }
         StatFamily::MinionLife => {
             low.contains("minions have") && low.contains("maximum life")
@@ -444,6 +796,15 @@ fn stat_family_matches_factor(family: StatFamily, factor_text: &str) -> bool {
                 && !low.contains("parried")
         }
         StatFamily::Rarity => low.contains("rarity of items found"),
+        StatFamily::RingSingleStr => {
+            low.contains("to strength") || low.contains("pseudo_total_strength")
+        }
+        StatFamily::RingSingleDex => {
+            low.contains("to dexterity") || low.contains("pseudo_total_dexterity")
+        }
+        StatFamily::RingSingleInt => {
+            low.contains("to intelligence") || low.contains("pseudo_total_intelligence")
+        }
         StatFamily::Life => {
             (low.contains("to maximum life") && !low.contains("minions"))
                 || low.contains("pseudo_total_life")
@@ -505,9 +866,11 @@ fn poe2price_priority_delta(family: StatFamily, mod_factors: &[(String, f64)]) -
 enum CandidateStatKind {
     Single { id: &'static str, min_v: u64 },
     MoreSpellCount { min_v: u64 },
+    RarityWeightSum { min_v: u64, fallback_exp_min: u64 },
 }
 
 struct CandidateStatFilter {
+    family: StatFamily,
     order: usize,
     score: f64,
     cost: usize,
@@ -515,22 +878,51 @@ struct CandidateStatFilter {
     kind: CandidateStatKind,
 }
 
+fn is_magic_base_input(input: &LiveCompQueryInput) -> bool {
+    input.slot_key.to_ascii_lowercase().contains("magic")
+        || input
+            .mods
+            .iter()
+            .any(|m| m.trim().eq_ignore_ascii_case("rarity: magic"))
+}
+
+/// Build a Trade2 search query specifically for a high-ilvl Magic crafting base (`rarity: magic`,
+/// `ilvl >= 79` exact floor, and exact base type).
+pub fn build_magic_base_search_query(input: &LiveCompQueryInput) -> BuiltLiveCompQuery {
+    build_live_comp_search_query_inner(input, true)
+}
+
 /// Build a clean, rate-limit-safe PoE2 Trade2 search query (max 4 stat filters, `securable`,
 /// `sort: price asc`) from a parsed item summary.
 pub fn build_live_comp_search_query(input: &LiveCompQueryInput) -> BuiltLiveCompQuery {
+    build_live_comp_search_query_inner(input, is_magic_base_input(input))
+}
+
+fn build_live_comp_search_query_inner(
+    input: &LiveCompQueryInput,
+    force_magic: bool,
+) -> BuiltLiveCompQuery {
     let mut filter_summary: Vec<String> = Vec::new();
     let mut filters_obj = serde_json::Map::new();
 
-    // 1) Type filters (category + nonunique)
+    // 1) Type filters (category + rarity: magic or nonunique)
     let mut type_f = serde_json::Map::new();
-    type_f.insert("rarity".to_string(), json_option("nonunique"));
+    let rarity_opt = if force_magic { "magic" } else { "nonunique" };
+    type_f.insert("rarity".to_string(), json_option(rarity_opt));
+    if force_magic {
+        filter_summary.push("magic".to_string());
+    }
     if let Some(cat) = slot_key_to_trade2_category(&input.slot_key) {
         type_f.insert("category".to_string(), json_option(cat));
         filter_summary.push(cat.to_string());
     }
     insert_filter_section(&mut filters_obj, "type_filters", type_f);
 
-    // 2) Equipment filters (0.95x on 400+ ES cliff, 0.90x on 350+ ES / 600+ DPS, 0.85x below)
+    let extracted = extract_stat_family_totals(input);
+
+    // 2) Equipment filters (0.95x on 400+ ES cliff, 0.90x on 350+ ES / 600+ DPS, 0.85x below;
+    //    lowered hybrid armour thresholds when >=2 defences are present; 1H martial/dagger/spear/
+    //    talisman DPS >= 100 and pure-phys pDPS filter).
     let mut equip_f = serde_json::Map::new();
     let mut push_equip_min = |key: &str, label: &str, val: f64, thresh: f64, mult: f64| {
         if val >= thresh {
@@ -539,6 +931,13 @@ pub fn build_live_comp_search_query(input: &LiveCompQueryInput) -> BuiltLiveComp
             filter_summary.push(format!("{label}>={min_v}"));
         }
     };
+    let active_defs = usize::from(input.es > 0.0)
+        + usize::from(input.ev > 0.0)
+        + usize::from(input.ar > 0.0);
+    let is_hybrid_armour = active_defs >= 2;
+    let es_thresh = if is_hybrid_armour { 45.0 } else { 80.0 };
+    let ev_thresh = if is_hybrid_armour { 70.0 } else { 120.0 };
+    let ar_thresh = if is_hybrid_armour { 70.0 } else { 120.0 };
     let es_mult = if input.es >= 400.0 {
         0.95
     } else if input.es >= 350.0 {
@@ -546,14 +945,26 @@ pub fn build_live_comp_search_query(input: &LiveCompQueryInput) -> BuiltLiveComp
     } else {
         0.85
     };
+    let dps_thresh = if is_one_hand_or_compact_weapon_slot(&input.slot_key) {
+        100.0
+    } else {
+        150.0
+    };
     let dps_mult = if input.total_dps >= 600.0 { 0.90 } else { 0.85 };
-    push_equip_min("es", "ES", input.es, 80.0, es_mult);
-    push_equip_min("ev", "EV", input.ev, 120.0, 0.85);
-    push_equip_min("ar", "AR", input.ar, 120.0, 0.85);
-    push_equip_min("dps", "DPS", input.total_dps, 150.0, dps_mult);
+    push_equip_min("es", "ES", input.es, es_thresh, es_mult);
+    push_equip_min("ev", "EV", input.ev, ev_thresh, 0.85);
+    push_equip_min("ar", "AR", input.ar, ar_thresh, 0.85);
+    push_equip_min("dps", "DPS", input.total_dps, dps_thresh, dps_mult);
+    if is_martial_weapon_slot(&input.slot_key)
+        && input.total_dps >= dps_thresh
+        && extracted.has_phys_weapon_mod
+        && !extracted.has_flat_ele_weapon_mod
+    {
+        push_equip_min("pdps", "pDPS", input.total_dps, dps_thresh, 0.80);
+    }
     insert_filter_section(&mut filters_obj, "equipment_filters", equip_f);
 
-    // 3) Misc filters (corrupted flag + ilvl floor for high-tier craft bases)
+    // 3) Misc filters (corrupted flag + ilvl floor for high-tier craft/magic bases)
     let mut misc_f = serde_json::Map::new();
     misc_f.insert(
         "corrupted".to_string(),
@@ -562,7 +973,9 @@ pub fn build_live_comp_search_query(input: &LiveCompQueryInput) -> BuiltLiveComp
     if input.corrupted {
         filter_summary.push("corrupted".to_string());
     }
-    let min_ilvl = if input.ilvl >= 82 && input.slot_key.to_ascii_lowercase().starts_with("boots") {
+    let min_ilvl = if force_magic && input.ilvl >= 79 {
+        Some(input.ilvl)
+    } else if input.ilvl >= 82 && input.slot_key.to_ascii_lowercase().starts_with("boots") {
         Some(82u8)
     } else if input.ilvl >= 80 {
         Some(input.ilvl.saturating_sub(2))
@@ -575,46 +988,91 @@ pub fn build_live_comp_search_query(input: &LiveCompQueryInput) -> BuiltLiveComp
     }
     insert_filter_section(&mut filters_obj, "misc_filters", misc_f);
 
-    // Chase implicit base filtering (`query.type`) for high-value implicit bases
-    let chase_base = CHASE_IMPLICIT_BASES
-        .iter()
-        .copied()
-        .find(|b| b.eq_ignore_ascii_case(input.base_type.trim()));
-    if let Some(base) = chase_base {
-        filter_summary.push(base.to_string());
+    // Exact base type filtering (`query.type`) for chase implicit bases or high-ilvl Magic bases
+    let pinned_base: Option<String> = if force_magic
+        && input.ilvl >= 79
+        && !input.base_type.trim().is_empty()
+    {
+        Some(input.base_type.trim().to_string())
+    } else {
+        CHASE_IMPLICIT_BASES
+            .iter()
+            .copied()
+            .find(|b| b.eq_ignore_ascii_case(input.base_type.trim()))
+            .map(String::from)
+    };
+    if let Some(ref base) = pinned_base {
+        filter_summary.push(base.clone());
     }
 
     // 4) Extract high-signal stat filters (strictly <= MAX_UNAUTH_STAT_FILTERS = 4 across all groups)
-    let (totals, minion_desec) = extract_stat_family_totals(input);
+    let totals = extracted.totals;
+    let minion_desec = extracted.minion_desec;
 
-    // Priority-ordered candidate stat filters (boosted by `poe2price -m` mod multipliers when present;
-    // strictly capped at MAX_UNAUTH_STAT_FILTERS = 4 across `and` + optional `count` group).
     let mut candidates: Vec<CandidateStatFilter> = Vec::new();
     for spec in STAT_FILTER_SPECS {
         let val = totals[spec.family as usize];
-        if val < spec.threshold {
+        let eff_thresh = if spec.family == StatFamily::Rarity
+            && extracted.rarity_exp <= 0.0
+            && extracted.rarity_imp > 0.0
+        {
+            12.0
+        } else {
+            spec.threshold
+        };
+        if val < eff_thresh {
             continue;
         }
         let min_v = ((val * spec.scale).floor() as u64).max(spec.min_floor);
         if min_v == 0 {
             continue;
         }
-        let id = if spec.family == StatFamily::MinionLvl && minion_desec {
-            STAT_MINION_LVL_DES
-        } else {
-            spec.stat_id
-        };
         let order = candidates.len();
         let score = spec.base_priority + poe2price_priority_delta(spec.family, &input.mod_factors);
+
         let (cost, kind) = if spec.family == StatFamily::MoreSpellDmg {
             (
                 STAT_MORE_SPELL_DMG_IDS.len(),
                 CandidateStatKind::MoreSpellCount { min_v },
             )
+        } else if spec.family == StatFamily::Rarity {
+            if extracted.rarity_exp > 0.0 && extracted.rarity_imp > 0.0 {
+                let fallback_exp_min = (extracted.rarity_exp * spec.scale).floor() as u64;
+                (
+                    2,
+                    CandidateStatKind::RarityWeightSum {
+                        min_v,
+                        fallback_exp_min,
+                    },
+                )
+            } else if extracted.rarity_imp > 0.0 && extracted.rarity_exp <= 0.0 {
+                (
+                    1,
+                    CandidateStatKind::Single {
+                        id: STAT_RARITY_IMP,
+                        min_v,
+                    },
+                )
+            } else {
+                (
+                    1,
+                    CandidateStatKind::Single {
+                        id: STAT_RARITY_EXP,
+                        min_v,
+                    },
+                )
+            }
         } else {
+            let id = if spec.family == StatFamily::MinionLvl && minion_desec {
+                STAT_MINION_LVL_DES
+            } else {
+                spec.stat_id
+            };
             (1, CandidateStatKind::Single { id, min_v })
         };
+
         candidates.push(CandidateStatFilter {
+            family: spec.family,
             order,
             score,
             cost,
@@ -630,21 +1088,76 @@ pub fn build_live_comp_search_query(input: &LiveCompQueryInput) -> BuiltLiveComp
             .then_with(|| a.order.cmp(&b.order))
     });
 
+    // Prune mutually-exclusive Attack vs Spell/Chaos-Caster candidates BEFORE filling the 4 slots
+    let has_atk = candidates
+        .iter()
+        .any(|c| family_archetype(c.family) == StatArchetype::Attack);
+    let has_cast = candidates
+        .iter()
+        .any(|c| family_archetype(c.family) == StatArchetype::Caster);
+    if has_atk && has_cast {
+        let drop_arch = if is_pure_attack_slot(&input.slot_key)
+            || (input.total_dps >= 150.0 && !is_pure_caster_slot(&input.slot_key))
+        {
+            StatArchetype::Caster
+        } else if is_pure_caster_slot(&input.slot_key) {
+            StatArchetype::Attack
+        } else {
+            let atk_best = candidates
+                .iter()
+                .filter(|c| family_archetype(c.family) == StatArchetype::Attack)
+                .map(|c| c.score)
+                .fold(f64::NEG_INFINITY, f64::max);
+            let cast_best = candidates
+                .iter()
+                .filter(|c| family_archetype(c.family) == StatArchetype::Caster)
+                .map(|c| c.score)
+                .fold(f64::NEG_INFINITY, f64::max);
+            if atk_best >= cast_best {
+                StatArchetype::Caster
+            } else {
+                StatArchetype::Attack
+            }
+        };
+        candidates.retain(|c| family_archetype(c.family) != drop_arch);
+    }
+
     let mut stat_filters: Vec<serde_json::Value> = Vec::new();
     let mut extra_stat_groups: Vec<serde_json::Value> = Vec::new();
     let mut extra_summary_labels: Vec<String> = Vec::new();
     let mut used_stat_slots: usize = 0;
+    let mut selected_ring_single_attr_max = 0.0f64;
 
     for cand in candidates {
-        if used_stat_slots + cand.cost > MAX_UNAUTH_STAT_FILTERS {
+        // Avoid duplicating generic `Attrs` on a Ring when a T1 single-attribute already captured it
+        if cand.family == StatFamily::Attrs
+            && selected_ring_single_attr_max > 0.0
+            && totals[StatFamily::Attrs as usize] <= selected_ring_single_attr_max + 15.0
+        {
             continue;
         }
         match cand.kind {
             CandidateStatKind::Single { id, min_v } => {
+                if used_stat_slots + cand.cost > MAX_UNAUTH_STAT_FILTERS {
+                    continue;
+                }
                 stat_filters.push(json_stat_min(id, min_v));
                 filter_summary.push(cand.label);
+                used_stat_slots += cand.cost;
+                if matches!(
+                    cand.family,
+                    StatFamily::RingSingleStr
+                        | StatFamily::RingSingleDex
+                        | StatFamily::RingSingleInt
+                ) {
+                    selected_ring_single_attr_max =
+                        selected_ring_single_attr_max.max(totals[cand.family as usize]);
+                }
             }
             CandidateStatKind::MoreSpellCount { min_v } => {
+                if used_stat_slots + cand.cost > MAX_UNAUTH_STAT_FILTERS {
+                    continue;
+                }
                 let count_filters: Vec<serde_json::Value> = STAT_MORE_SPELL_DMG_IDS
                     .iter()
                     .map(|id| json_stat_min(id, min_v))
@@ -655,11 +1168,34 @@ pub fn build_live_comp_search_query(input: &LiveCompQueryInput) -> BuiltLiveComp
                     "filters": count_filters
                 }));
                 extra_summary_labels.push(cand.label);
+                used_stat_slots += cand.cost;
+            }
+            CandidateStatKind::RarityWeightSum {
+                min_v,
+                fallback_exp_min,
+            } => {
+                if used_stat_slots + 2 <= MAX_UNAUTH_STAT_FILTERS {
+                    extra_stat_groups.push(serde_json::json!({
+                        "type": "weight",
+                        "value": { "min": min_v },
+                        "filters": [
+                            { "id": STAT_RARITY_EXP, "value": { "weight": 1 } },
+                            { "id": STAT_RARITY_IMP, "value": { "weight": 1 } }
+                        ]
+                    }));
+                    extra_summary_labels.push(cand.label);
+                    used_stat_slots += 2;
+                } else if used_stat_slots < MAX_UNAUTH_STAT_FILTERS && fallback_exp_min > 0 {
+                    stat_filters.push(json_stat_min(STAT_RARITY_EXP, fallback_exp_min));
+                    filter_summary.push(format!("Rarity>={fallback_exp_min}%"));
+                    used_stat_slots += 1;
+                }
             }
         }
-        used_stat_slots += cand.cost;
     }
     filter_summary.extend(extra_summary_labels);
+
+    let stat_filters = prune_conflicting_stat_filters(stat_filters, &input.slot_key, input.total_dps);
 
     let mut stat_groups: Vec<serde_json::Value> = vec![serde_json::json!({
         "type": "and",
@@ -669,7 +1205,7 @@ pub fn build_live_comp_search_query(input: &LiveCompQueryInput) -> BuiltLiveComp
 
     let mut query_inner = serde_json::Map::new();
     query_inner.insert("status".to_string(), json_option("securable"));
-    if let Some(base) = chase_base {
+    if let Some(base) = pinned_base {
         query_inner.insert("type".to_string(), serde_json::json!(base));
     }
     query_inner.insert("stats".to_string(), serde_json::Value::Array(stat_groups));
@@ -688,4 +1224,216 @@ pub fn build_live_comp_search_query(input: &LiveCompQueryInput) -> BuiltLiveComp
         query_body,
         filter_summary,
     }
+}
+
+/// Map an explicit modifier line on a Unique item to a verified PoE2 1.0 Trade2 explicit stat ID
+/// and a relative priority weight for selecting the top `<= 4` roll filters.
+fn match_unique_explicit_stat(line: &str) -> Option<(&'static str, u8)> {
+    let low = line.to_ascii_lowercase();
+    if let Some(&(_, fam)) = SKILL_LEVEL_RULES
+        .iter()
+        .find(|&&(needle, _)| low.contains(needle))
+    {
+        let id = STAT_FILTER_SPECS
+            .iter()
+            .find(|s| s.family == fam)
+            .map(|s| s.stat_id)?;
+        return Some((id, 100));
+    }
+    if low.contains("bonuses gained from equipped rings") {
+        return Some((STAT_RING_BONUS_EXP, 98));
+    }
+    if low.contains("bonuses gained from equipped quiver") {
+        return Some((STAT_QUIVER_BONUS_EXP, 96));
+    }
+    if low.contains("effect of socketed augment") {
+        return Some((STAT_SOCKET_AUG_EFF_EXP, 96));
+    }
+    if low.contains("to all attributes") && !low.contains("per ") {
+        return Some((STAT_ALL_ATTRS_EXP, 95));
+    }
+    if low.contains("increased spirit") && !low.contains("reservation") {
+        return Some((STAT_PCT_SPIRIT_EXP, 94));
+    }
+    if low.contains("to spirit") && !low.contains("increased") && !low.contains("reservation") {
+        return Some((STAT_SPIRIT_EXP, 94));
+    }
+    if low.contains("increased movement speed") && !low.contains("minions") {
+        return Some((STAT_MS_EXP, 92));
+    }
+    if low.contains("increased rarity of items found") {
+        return Some((STAT_RARITY_EXP, 90));
+    }
+    if low.contains("of armour also applies to elemental damage") {
+        return Some((STAT_ARMOUR_TO_ELE_EXP, 88));
+    }
+    if low.contains("increased spell damage") && !low.contains("per ") {
+        return Some((STAT_SPELL_DMG_EXP, 86));
+    }
+    if low.contains("increased elemental damage with attacks") {
+        return Some((STAT_ELE_ATK_DMG_EXP, 86));
+    }
+    if low.contains("increased physical damage") && !low.contains("minions") {
+        return Some((STAT_PHYS_DMG_EXP, 86));
+    }
+    if low.contains("increased chaos damage") && !low.contains("minions") {
+        return Some((STAT_CHAOS_DMG_EXP, 85));
+    }
+    if low.contains("increased attack speed") && !low.contains("minions") {
+        return Some((STAT_ATK_SPEED_EXP, 84));
+    }
+    if low.contains("increased cast speed") && !low.contains("minions") {
+        return Some((STAT_CAST_SPEED_EXP, 84));
+    }
+    if low.contains("to critical hit chance") && !low.contains("spell") {
+        return Some((STAT_LOCAL_CRIT_CHANCE_EXP, 84));
+    }
+    if low.contains("increased critical hit chance for spells") {
+        return Some((STAT_SPELL_CRIT_CHANCE_EXP, 82));
+    }
+    if low.contains("increased critical hit chance") && !low.contains("minions") {
+        return Some((STAT_CRIT_CHANCE_EXP, 82));
+    }
+    if low.contains("increased critical damage bonus") && !low.contains("minions") {
+        return Some((STAT_CRIT_DMG_EXP, 82));
+    }
+    if low.contains("to maximum life") && !low.contains("minions") && !low.contains("per ") {
+        return Some((STAT_LIFE_EXP, 80));
+    }
+    if low.contains("increased energy shield") && !low.contains("recharge") {
+        return Some((STAT_ES_INC_EXP, 80));
+    }
+    if low.contains("to all elemental resistances")
+        && !low.contains("minions")
+        && !low.contains("per ")
+    {
+        return Some((STAT_ALL_ELE_RES_EXP, 82));
+    }
+    if low.contains("to chaos resistance") && !low.contains("minions") && !low.contains("per ") {
+        return Some((STAT_CHAOS_RES_EXP, 80));
+    }
+    if low.contains("to fire resistance") && !low.contains("minions") {
+        return Some((STAT_FIRE_RES_EXP, 75));
+    }
+    if low.contains("to cold resistance") && !low.contains("minions") {
+        return Some((STAT_COLD_RES_EXP, 75));
+    }
+    if low.contains("to lightning resistance") && !low.contains("minions") {
+        return Some((STAT_LIGHT_RES_EXP, 75));
+    }
+    None
+}
+
+/// Build a Trade2 `status: securable` search query for a high-roll `Rarity: Unique` item,
+/// targeting exact `name` + `base_type` with explicit stat minimums (`>= 90%` of rolled value
+/// on up to `<= 4` top explicit stats).
+pub fn build_unique_high_roll_query(item_text: &str) -> Option<serde_json::Value> {
+    let (name, base_type, explicit_lines) =
+        crate::unique_rolls::extract_unique_header_and_explicit_lines(item_text)?;
+    if name.trim().is_empty() {
+        return None;
+    }
+
+    let is_corrupted = item_text
+        .lines()
+        .any(|l| l.trim().eq_ignore_ascii_case("corrupted"));
+
+    struct UniqueStatCandidate {
+        id: &'static str,
+        min_v: u64,
+        has_range: bool,
+        percentile: f64,
+        priority: u8,
+        order: usize,
+    }
+
+    let mut cands: Vec<UniqueStatCandidate> = Vec::new();
+    for (order, line) in explicit_lines.iter().enumerate() {
+        let Some((stat_id, priority)) = match_unique_explicit_stat(line) else {
+            continue;
+        };
+        let ranges = crate::unique_rolls::parse_mod_roll_ranges(line);
+        let (val, has_range, percentile) = if let Some(&(rolled, _, _)) = ranges.first() {
+            let pct = ranges
+                .iter()
+                .map(|&(v, a, b)| crate::unique_rolls::roll_percentile(v, a, b))
+                .sum::<f64>()
+                / (ranges.len() as f64);
+            (rolled, true, pct)
+        } else if let Some(num) = first_number_in_mod(line) {
+            // Skip explicitly negative rolls (e.g. `-12% to Fire Resistance` on Ventor's Gamble)
+            let is_neg = line.trim_start().starts_with('-');
+            if is_neg {
+                continue;
+            }
+            (num, false, 50.0)
+        } else {
+            continue;
+        };
+        if !val.is_finite() || val <= 0.0 {
+            continue;
+        }
+        // >= 90% of rolled value (capped at rolled value itself)
+        let min_v = ((val * 0.90) - 1e-9).ceil().min(val).max(1.0) as u64;
+        cands.push(UniqueStatCandidate {
+            id: stat_id,
+            min_v,
+            has_range,
+            percentile,
+            priority,
+            order,
+        });
+    }
+
+    // Prioritize rolled range mods with highest roll percentile, then stat importance
+    cands.sort_by(|a, b| {
+        b.has_range
+            .cmp(&a.has_range)
+            .then_with(|| b.percentile.total_cmp(&a.percentile))
+            .then_with(|| b.priority.cmp(&a.priority))
+            .then_with(|| a.order.cmp(&b.order))
+    });
+
+    let mut seen_ids: HashSet<&'static str> = HashSet::new();
+    let mut stat_filters: Vec<serde_json::Value> = Vec::new();
+    for c in cands {
+        if stat_filters.len() >= MAX_UNAUTH_STAT_FILTERS {
+            break;
+        }
+        if seen_ids.insert(c.id) {
+            stat_filters.push(json_stat_min(c.id, c.min_v));
+        }
+    }
+
+    let mut filters_obj = serde_json::Map::new();
+    let mut type_f = serde_json::Map::new();
+    type_f.insert("rarity".to_string(), json_option("unique"));
+    insert_filter_section(&mut filters_obj, "type_filters", type_f);
+
+    let mut misc_f = serde_json::Map::new();
+    misc_f.insert(
+        "corrupted".to_string(),
+        json_option(if is_corrupted { "true" } else { "false" }),
+    );
+    insert_filter_section(&mut filters_obj, "misc_filters", misc_f);
+
+    let mut query_inner = serde_json::Map::new();
+    query_inner.insert("status".to_string(), json_option("securable"));
+    query_inner.insert("name".to_string(), serde_json::json!(name));
+    if !base_type.trim().is_empty() && !base_type.eq_ignore_ascii_case(&name) {
+        query_inner.insert("type".to_string(), serde_json::json!(base_type));
+    }
+    query_inner.insert(
+        "stats".to_string(),
+        serde_json::json!([{
+            "type": "and",
+            "filters": stat_filters
+        }]),
+    );
+    query_inner.insert("filters".to_string(), serde_json::Value::Object(filters_obj));
+
+    Some(serde_json::json!({
+        "query": serde_json::Value::Object(query_inner),
+        "sort": { "price": "asc" }
+    }))
 }

@@ -38,6 +38,9 @@ fn mod_notability_priority(clean_mod: &str) -> u8 {
         || low.contains("cast speed")
         || low.contains("mana cost efficiency")
         || low.contains("attack speed")
+        || low.contains("armour also applies to elemental damage")
+        || low.contains("increased spell damage")
+        || low.contains("elemental damage with attacks")
     {
         2
     } else if low.contains("chaos resistance")

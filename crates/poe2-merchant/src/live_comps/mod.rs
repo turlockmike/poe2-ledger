@@ -74,12 +74,44 @@ const STAT_MORE_SPELL_DMG_IDS: [&str; 3] = [
     "explicit.stat_3217704906",
 ];
 const STAT_SPIRIT_EXP: &str = "explicit.stat_3981240776";
+const STAT_PCT_SPIRIT_EXP: &str = "explicit.stat_3984865854";
 const STAT_RARITY_EXP: &str = "explicit.stat_3917489142";
+const STAT_RARITY_IMP: &str = "implicit.stat_3917489142";
+const STAT_SPELL_DMG_EXP: &str = "explicit.stat_2974417149";
+const STAT_ELE_ATK_DMG_EXP: &str = "explicit.stat_387439868";
+const STAT_CHAOS_DMG_EXP: &str = "explicit.stat_736967255";
+const STAT_PHYS_DMG_EXP: &str = "explicit.stat_1509134228";
+const STAT_ATK_SPEED_EXP: &str = "explicit.stat_681332047";
+const STAT_CRIT_CHANCE_EXP: &str = "explicit.stat_587431675";
+const STAT_LOCAL_CRIT_CHANCE_EXP: &str = "explicit.stat_518292764";
+const STAT_SPELL_CRIT_CHANCE_EXP: &str = "explicit.stat_737908626";
+const STAT_CRIT_DMG_EXP: &str = "explicit.stat_3556824919";
+const STAT_FLAT_CRIT_DMG_EXP: &str = "explicit.stat_2694482655";
+const STAT_SPELL_CRIT_DMG_EXP: &str = "explicit.stat_274716455";
+const STAT_ATK_CRIT_DMG_EXP: &str = "explicit.stat_3714003708";
+const STAT_ARMOUR_TO_ELE_EXP: &str = "explicit.stat_3362812763";
 const STAT_MOVEMENT_SPEED: &str = "pseudo.pseudo_increased_movement_speed";
 const STAT_ELE_RES: &str = "pseudo.pseudo_total_elemental_resistance";
 const STAT_CHAOS_RES: &str = "pseudo.pseudo_total_chaos_resistance";
 const STAT_LIFE: &str = "pseudo.pseudo_total_life";
 const STAT_ATTRS: &str = "pseudo.pseudo_total_attributes";
+const STAT_STR_PSEUDO: &str = "pseudo.pseudo_total_strength";
+const STAT_DEX_PSEUDO: &str = "pseudo.pseudo_total_dexterity";
+const STAT_INT_PSEUDO: &str = "pseudo.pseudo_total_intelligence";
+
+// Verified PoE2 1.0 explicit stat IDs for high-roll Unique Trade2 queries
+const STAT_ALL_ATTRS_EXP: &str = "explicit.stat_1379411836";
+const STAT_ALL_ELE_RES_EXP: &str = "explicit.stat_2901986750";
+const STAT_FIRE_RES_EXP: &str = "explicit.stat_3372524247";
+const STAT_COLD_RES_EXP: &str = "explicit.stat_4220027924";
+const STAT_LIGHT_RES_EXP: &str = "explicit.stat_1671376347";
+const STAT_CHAOS_RES_EXP: &str = "explicit.stat_2923486259";
+const STAT_LIFE_EXP: &str = "explicit.stat_3299347043";
+const STAT_ES_INC_EXP: &str = "explicit.stat_4015621042";
+const STAT_MS_EXP: &str = "explicit.stat_2250533757";
+const STAT_RING_BONUS_EXP: &str = "explicit.stat_2793222406";
+const STAT_QUIVER_BONUS_EXP: &str = "explicit.stat_1200678966";
+const STAT_SOCKET_AUG_EFF_EXP: &str = "explicit.stat_2081918629";
 
 /// Chase implicit bases whose exact base type meaningfully shifts comp pricing.
 const CHASE_IMPLICIT_BASES: &[&str] = &[
@@ -87,9 +119,63 @@ const CHASE_IMPLICIT_BASES: &[&str] = &[
     "Breach Ring",
     "Mnemonic Ring",
     "Solar Amulet",
+    "Gold Amulet",
     "Gold Ring",
     "Amethyst Ring",
 ];
+
+/// Confidence rating for a live comp price estimate derived from sample count,
+/// interquartile dispersion (`q75 / q25`), and median listing age.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PriceReliability {
+    High,
+    Moderate,
+    #[default]
+    Low,
+}
+
+impl PriceReliability {
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::High => "High",
+            Self::Moderate => "Moderate",
+            Self::Low => "Low",
+        }
+    }
+}
+
+impl std::fmt::Display for PriceReliability {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Classify live comp reliability from sample size, quartile spread, and listing freshness.
+///
+/// - `High`: `comp_count >= 8 && q25 > 0.0 && (q75 / q25) <= 2.2 && median_age_hours <= 48.0`
+/// - `Moderate`: `comp_count >= 3 && (q25 <= 0.0 || (q75 / q25) <= 4.5)`
+/// - `Low`: otherwise.
+pub fn compute_price_reliability(
+    comp_count: usize,
+    q25: f64,
+    q75: f64,
+    median_age_hours: f64,
+) -> PriceReliability {
+    let finite_q = q25.is_finite() && q75.is_finite();
+    if comp_count >= 8
+        && finite_q
+        && q25 > 0.0
+        && (q75 / q25) <= 2.2
+        && median_age_hours.is_finite()
+        && median_age_hours <= 48.0
+    {
+        PriceReliability::High
+    } else if comp_count >= 3 && finite_q && (q25 <= 0.0 || (q75 / q25) <= 4.5) {
+        PriceReliability::Moderate
+    } else {
+        PriceReliability::Low
+    }
+}
 
 /// Plain, solver-agnostic item summary used to build a PoE2 Trade2 comp query.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -136,7 +222,7 @@ pub struct LiveCompListing {
 }
 
 /// Complete Live Trade2 Comps result (either from 15m disk cache or fresh GGG Trade2 fetch).
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LiveCompsResult {
     pub schema_version: u32,
     pub league: String,
@@ -157,7 +243,15 @@ pub struct LiveCompsResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub floor_div: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub q25_div: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub median_div: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub q75_div: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub median_age_hours: Option<f64>,
+    #[serde(default)]
+    pub reliability: PriceReliability,
     #[serde(default)]
     pub ingested_new: usize,
     #[serde(default)]
@@ -165,6 +259,9 @@ pub struct LiveCompsResult {
     #[serde(default)]
     pub listings: Vec<LiveCompListing>,
 }
+
+/// Alias for [`LiveCompsResult`] used in summary contexts.
+pub type LiveCompSummary = LiveCompsResult;
 
 /// On-disk `live_comps_cache.json` envelope (ephemeral 15-minute TTL cache).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]

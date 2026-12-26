@@ -168,6 +168,66 @@ pub fn classify_solved_item_with_prices(
     classify_solved_item_with_min_net(entry, report, prices, 0.0)
 }
 
+/// Format a clear, actionable diagnostic when a Merchant or Craft Stash Trade2 scan finds `0`
+/// matching items, surfacing any discovered public tabs / price-tags or active rate-limit cooldown.
+pub fn format_empty_tab_diagnostic(
+    scan_kind: &str,
+    account: &str,
+    league: &str,
+    expected_filter: &str,
+    discovered_tabs: &[String],
+    discovered_price_tags: &[String],
+    rate_limit_cooldown_secs: Option<u64>,
+) -> String {
+    let mut tabs: Vec<String> = discovered_tabs
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    tabs.sort();
+    tabs.dedup();
+
+    let mut tags: Vec<String> = discovered_price_tags
+        .iter()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    tags.sort();
+    tags.dedup();
+
+    let mut msg = format!(
+        "0 {scan_kind} items matched for '{account}' in '{league}' (expected: {expected_filter})."
+    );
+
+    if let Some(secs) = rate_limit_cooldown_secs
+        && secs > 0
+    {
+        msg.push_str(&format!(
+            " Active GGG Trade2 rate-limit cooldown ({secs}s remaining) may have blocked results — wait and retry."
+        ));
+    }
+
+    if !tabs.is_empty() || !tags.is_empty() {
+        let mut parts = Vec::new();
+        if !tabs.is_empty() {
+            parts.push(format!("public tabs discovered: [{}]", tabs.join(", ")));
+        }
+        if !tags.is_empty() {
+            parts.push(format!("price tags seen: [{}]", tags.join(", ")));
+        }
+        msg.push_str(&format!(
+            " Observed {} — likely cause: mismatched tab name or price-tag currency/amount (verify your public tab buyout tag or craft_stash_config.json).",
+            parts.join("; ")
+        ));
+    } else {
+        msg.push_str(
+            " No public tabs or buyout price tags were discovered — likely causes: (1) tab is not set to Public or lacks a matching price tag, (2) account name (including #discriminator) or league does not match, or (3) Trade2 indexing delay / rate-limit.",
+        );
+    }
+
+    msg
+}
+
 /// Classify a solved [`TradeStashEntry`] honoring an explicit `min_craft_net_div` profit floor:
 /// items whose best craft net EV falls below `min_craft_net_div` are demoted from `CRAFT` to
 /// `SELL` (or `JUNK` if below the `2c` vendor floor).
@@ -188,6 +248,72 @@ pub fn classify_solved_item_with_min_net(
         22.5
     };
     let slot_trim = report.slot_key.trim();
+
+    // High-roll / roll-sensitive Unique guard: NEVER blindly mark JUNK or undercut to poe.ninja floor.
+    if let Some(uroll) =
+        poe2_merchant::analyze_unique_rolls(&entry.item_text).filter(|r| r.is_high_roll)
+    {
+        let display_name = if !entry.name.trim().is_empty() {
+            entry.name.clone()
+        } else if !uroll.name.trim().is_empty() {
+            uroll.name.clone()
+        } else {
+            entry.base_type.clone()
+        };
+        let base = if !entry.base_type.trim().is_empty() {
+            entry.base_type.clone()
+        } else if !uroll.base_type.trim().is_empty() {
+            uroll.base_type.clone()
+        } else {
+            display_name.clone()
+        };
+        let ninja_div = prices
+            .and_then(|pr| {
+                pr.price_chaos(&display_name)
+                    .or_else(|| pr.price_chaos(&base))
+            })
+            .map(|ch| ch / cpd)
+            .unwrap_or(0.0);
+        let as_is_d = report.current_value_d.max(0.0).max(ninja_div);
+        let summary_line = if uroll.range_mod_count > 0 {
+            format!("High-roll Unique ({:.0}% roll) — check Trade2", uroll.roll_pct)
+        } else {
+            format!("High-roll Unique ({display_name}) — check Trade2")
+        };
+        return CraftStashItem {
+            id: entry.id.clone(),
+            name: display_name,
+            base,
+            rarity: entry.rarity.clone(),
+            ilvl: if entry.ilvl > 0 {
+                entry.ilvl
+            } else {
+                report.ilvl
+            },
+            slot: if slot_trim.is_empty() {
+                "Unique".to_string()
+            } else {
+                slot_trim.to_string()
+            },
+            tab: entry.tab.clone(),
+            x: entry.x,
+            y: entry.y,
+            w: entry.w.max(1),
+            h: entry.h.max(1),
+            price_tag: entry.price_tag.clone(),
+            verdict: CraftVerdict::Sell,
+            orb_bucket: OrbBucket::SellAsIs,
+            short_tag: "CHK".to_string(),
+            as_is_d,
+            opt_ev_d: as_is_d,
+            net_gain_d: 0.0,
+            step_cost_d: 0.0,
+            best_move: "Check Trade2 (high-roll Unique)".to_string(),
+            top_kind: "STOP".to_string(),
+            summary_line,
+            item_text: entry.item_text.clone(),
+        };
+    }
     let is_non_gear = slot_trim.is_empty()
         || slot_trim.eq_ignore_ascii_case("Unknown")
         || slot_trim.eq_ignore_ascii_case("Non-Craftable")
@@ -419,6 +545,47 @@ pub fn classify_solved_item_with_min_net(
 }
 
 fn make_skipped_item(entry: &TradeStashEntry, err: &str) -> CraftStashItem {
+    if let Some(uroll) =
+        poe2_merchant::analyze_unique_rolls(&entry.item_text).filter(|r| r.is_high_roll)
+    {
+        let display_name = if !entry.name.trim().is_empty() {
+            entry.name.clone()
+        } else if !uroll.name.trim().is_empty() {
+            uroll.name.clone()
+        } else {
+            entry.base_type.clone()
+        };
+        let summary_line = if uroll.range_mod_count > 0 {
+            format!("High-roll Unique ({:.0}% roll) — check Trade2", uroll.roll_pct)
+        } else {
+            format!("High-roll Unique ({display_name}) — check Trade2")
+        };
+        return CraftStashItem {
+            id: entry.id.clone(),
+            name: display_name,
+            base: entry.base_type.clone(),
+            rarity: entry.rarity.clone(),
+            ilvl: entry.ilvl,
+            slot: "Unique".to_string(),
+            tab: entry.tab.clone(),
+            x: entry.x,
+            y: entry.y,
+            w: entry.w.max(1),
+            h: entry.h.max(1),
+            price_tag: entry.price_tag.clone(),
+            verdict: CraftVerdict::Sell,
+            orb_bucket: OrbBucket::SellAsIs,
+            short_tag: "CHK".to_string(),
+            as_is_d: 0.0,
+            opt_ev_d: 0.0,
+            net_gain_d: 0.0,
+            step_cost_d: 0.0,
+            best_move: "Check Trade2 (high-roll Unique)".to_string(),
+            top_kind: "STOP".to_string(),
+            summary_line,
+            item_text: entry.item_text.clone(),
+        };
+    }
     CraftStashItem {
         id: entry.id.clone(),
         name: if entry.name.is_empty() {
@@ -969,6 +1136,23 @@ pub fn run_craft_stash_scan(
         fetched
     };
 
+    if entries.is_empty() {
+        let league_dir = league_state_dir(&opts.state_dir, &opts.league);
+        let rl_path = poe2_merchant::trade2_rate_limit_path(&league_dir);
+        let cooldown = poe2_merchant::remaining_cooldown_secs(&rl_path);
+        let (disc_tabs, disc_tags) = discover_cached_tabs_and_tags(&league_dir.join("merchant_item_cache.json"));
+        let diag = format_empty_tab_diagnostic(
+            "Craft Stash",
+            &cfg.account,
+            &opts.league,
+            &cfg.prices_summary(),
+            &disc_tabs,
+            &disc_tags,
+            (cooldown > 0).then_some(cooldown),
+        );
+        eprintln!("[craft-stash] {diag}");
+    }
+
     let gbdt_path = resolve_solver_artifact(
         &opts.state_dir,
         &opts.data_dir,
@@ -1092,6 +1276,39 @@ pub fn load_league_live_surfaces(
 
 fn path_mtime(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
+}
+
+/// Extract any known tab names and price tags from a cached JSON map (`merchant_item_cache.json`
+/// or `craft_stash_item_cache.json`) so empty-tab diagnostics can report what WAS discovered.
+pub(crate) fn discover_cached_tabs_and_tags(cache_path: &Path) -> (Vec<String>, Vec<String>) {
+    let Ok(raw) = std::fs::read_to_string(cache_path) else {
+        return (Vec::new(), Vec::new());
+    };
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return (Vec::new(), Vec::new());
+    };
+    let entries_obj = val
+        .get("entries")
+        .and_then(|e| e.as_object())
+        .or_else(|| val.as_object());
+    let Some(map) = entries_obj else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut tabs = Vec::new();
+    let mut tags = Vec::new();
+    for entry in map.values() {
+        if let Some(t) = entry.get("tab").and_then(|v| v.as_str())
+            && !t.trim().is_empty()
+        {
+            tabs.push(t.trim().to_string());
+        }
+        if let Some(p) = entry.get("price_tag").and_then(|v| v.as_str())
+            && !p.trim().is_empty()
+        {
+            tags.push(p.trim().to_string());
+        }
+    }
+    (tabs, tags)
 }
 
 /// Load existing `craft_stash_sheet.json` items for incremental reuse.
@@ -1303,6 +1520,7 @@ pub fn build_craft_stash_overlay_frame_with_min_gain(
         filter_badges: Vec::new(),
         upgrade_card: None,
         unveil_card: None,
+        expedition_card: None,
         theme: theme.clone(),
     };
     (scene, panel_screen_rect)
@@ -2083,5 +2301,65 @@ mod tests {
         let rep_hi = make_report(2.0, "HIDE_2X_P", "2x Incurable Hide", 7.0, 0.70, false);
         let item_hi = classify_solved_item_with_min_net(&entry, &rep_hi, None, 1.0);
         assert_eq!(item_hi.verdict, CraftVerdict::Craft);
+    }
+
+    #[test]
+    fn high_roll_unique_never_marked_junk_and_gets_chk_tag_in_craft_stash() {
+        let mut entry = sample_entry("u-hi", "Wisdom1", 0, 0);
+        entry.name = "Wanderlust".into();
+        entry.base_type = "Wrapped Sandals".into();
+        entry.rarity = "Unique".into();
+        entry.item_text = "\
+Item Class: Boots
+Rarity: Unique
+Wanderlust
+Wrapped Sandals
+--------
+Item Level: 75
+--------
++19(10-20) to maximum Energy Shield
+24(15-25)% increased Movement Speed"
+            .into();
+
+        // Even when solver says vendor_for_gold=true and as_is_d=0.0, high-roll Unique must stay Sell + CHK!
+        let rep_junk = make_report(0.0, "STOP", "Vendor for Gold", 0.0, 0.0, true);
+        let classified = classify_solved_item(&entry, &rep_junk);
+        assert_eq!(classified.verdict, CraftVerdict::Sell);
+        assert_eq!(classified.short_tag, "CHK");
+        assert!(
+            classified.summary_line.contains("High-roll Unique")
+                && classified.summary_line.contains("check Trade2"),
+            "unexpected high-roll unique summary: {}",
+            classified.summary_line
+        );
+    }
+
+    #[test]
+    fn empty_tab_diagnostic_reports_discovered_tabs_tags_and_rate_limits() {
+        let with_tabs = format_empty_tab_diagnostic(
+            "Craft Stash",
+            "Exile#1234",
+            "Conquerors of Wraeclast",
+            "997/998/999 wisdom",
+            &["Dump".into(), "Boots".into(), "Dump".into()],
+            &["10 chaos".into(), "2 divine".into()],
+            None,
+        );
+        assert!(with_tabs.contains("0 Craft Stash items"));
+        assert!(with_tabs.contains("public tabs discovered: [Boots, Dump]"));
+        assert!(with_tabs.contains("price tags seen: [10 chaos, 2 divine]"));
+        assert!(with_tabs.contains("mismatched tab name or price-tag"));
+
+        let no_tabs_rl = format_empty_tab_diagnostic(
+            "Merchant",
+            "Exile#1234",
+            "Conquerors of Wraeclast",
+            "public merchant buyouts",
+            &[],
+            &[],
+            Some(42),
+        );
+        assert!(no_tabs_rl.contains("rate-limit cooldown (42s remaining)"));
+        assert!(no_tabs_rl.contains("No public tabs or buyout price tags were discovered"));
     }
 }

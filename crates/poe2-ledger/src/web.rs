@@ -98,6 +98,8 @@ pub struct SettingsUpdatePayload {
     pub craft_stash_min_gain_div: Option<f64>,
     #[serde(default, alias = "min_craft_net_div")]
     pub min_craft_net_div: Option<f64>,
+    #[serde(default, alias = "keep_overlay_visible_when_unfocused")]
+    pub keep_overlay_visible_when_unfocused: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -564,6 +566,8 @@ fn handle_client(
                 guard.settings.tooltip_cutout = payload.tooltip_cutout;
                 guard.settings.trade_in_person = payload.trade_in_person;
                 guard.settings.start_minimized = payload.start_minimized;
+                guard.settings.keep_overlay_visible_when_unfocused =
+                    payload.keep_overlay_visible_when_unfocused;
                 guard.settings.glance_interval_seconds =
                     payload.glance_interval_ms as f64 / 1000.0;
                 guard.settings.auto_interval_seconds = payload.auto_interval_ms as f64 / 1000.0;
@@ -1129,6 +1133,7 @@ mod tests {
             hide_muted_stash: None,
             craft_stash_min_gain_div: None,
             min_craft_net_div: None,
+            keep_overlay_visible_when_unfocused: false,
         }
     }
 

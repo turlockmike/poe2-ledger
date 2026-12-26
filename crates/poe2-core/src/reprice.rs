@@ -9,9 +9,10 @@
 //! Direct2D price badges directly over the in-game Merchant Tab.
 
 use crate::craft_stash::{
-    fast_slot_key_and_ilvl, format_compact_val, load_league_live_surfaces_for_slots,
-    resolve_solver_artifact, solver_prices_from_book,
+    discover_cached_tabs_and_tags, fast_slot_key_and_ilvl, format_compact_val,
+    load_league_live_surfaces_for_slots, resolve_solver_artifact, solver_prices_from_book,
 };
+pub use crate::craft_stash::format_empty_tab_diagnostic;
 use crate::market::{
     NinjaClient, TradeClient, TradeMerchantEntry, atomic_write_bytes, filter_merchant_entries,
 };
@@ -309,12 +310,29 @@ pub fn classify_merchant_item_with_rates(
         None => (0.0, 0.0, "STOP".to_string(), String::new(), false),
     };
 
+    let high_roll_unique =
+        poe2_merchant::analyze_unique_rolls(&entry.item_text).filter(|r| r.is_high_roll);
+
     let (action, new_price, reason) = if ask_div <= 0.0 {
         (
             RepriceAction::Hold,
             current_price.clone(),
             "Unpriced listing".to_string(),
         )
+    } else if let Some(ref uroll) = high_roll_unique {
+        // High-roll / roll-sensitive Unique guard: NEVER blindly emit CUT down to poe.ninja floor.
+        let why = if uroll.range_mod_count > 0 {
+            format!(
+                "High-roll Unique ({:.0}% roll) — verify on Trade2 before cutting to poe.ninja floor",
+                uroll.roll_pct
+            )
+        } else {
+            format!(
+                "High-roll Unique ({}) — verify on Trade2 before cutting to poe.ninja floor",
+                uroll.name
+            )
+        };
+        (RepriceAction::Hold, current_price.clone(), why)
     } else if !unverified_gbdt_only && age_hours >= 4.0 && model_d > 0.0 && ask_div > model_d * 1.15
     {
         // Overpriced vs model & sitting >= 4h -> CUT (~15-20% toward model_d, floor 1c)
@@ -804,12 +822,22 @@ pub fn run_merchant_reprice_scan(
     let mut item_cache =
         load_merchant_item_cache(&item_cache_path, opts.from_cache_only, opts.force_rescan);
 
+    let mut prefilter_tabs: Vec<String> = Vec::new();
+    let mut prefilter_tags: Vec<String> = Vec::new();
     let entries = if opts.from_cache_only {
         if item_cache.is_empty() {
             bail!(
                 "No cached Merchant items found at {}. Run `pcb merchant --refresh` first.",
                 item_cache_path.display()
             );
+        }
+        for e in item_cache.values() {
+            if !e.tab.trim().is_empty() {
+                prefilter_tabs.push(e.tab.trim().to_string());
+            }
+            if !e.price_tag.trim().is_empty() {
+                prefilter_tags.push(e.price_tag.trim().to_string());
+            }
         }
         let mut cached = filter_merchant_entries(
             item_cache.values().cloned().collect(),
@@ -853,6 +881,28 @@ pub fn run_merchant_reprice_scan(
         }
         fetched
     };
+
+    if entries.is_empty() {
+        let league_dir = league_state_dir(&opts.state_dir, &opts.league);
+        let rl_path = poe2_merchant::trade2_rate_limit_path(&league_dir);
+        let cooldown = poe2_merchant::remaining_cooldown_secs(&rl_path);
+        if prefilter_tabs.is_empty() && prefilter_tags.is_empty() {
+            let (stabs, stags) =
+                discover_cached_tabs_and_tags(&league_dir.join("craft_stash_item_cache.json"));
+            prefilter_tabs = stabs;
+            prefilter_tags = stags;
+        }
+        let diag = format_empty_tab_diagnostic(
+            "Merchant",
+            &cfg.account,
+            &opts.league,
+            "public merchant buyouts (divine/chaos/exalted, excluding wisdom)",
+            &prefilter_tabs,
+            &prefilter_tags,
+            (cooldown > 0).then_some(cooldown),
+        );
+        eprintln!("[merchant] {diag}");
+    }
 
     let gbdt_path = resolve_solver_artifact(
         &opts.state_dir,
@@ -1089,6 +1139,7 @@ pub fn build_reprice_scene(
         filter_badges: Vec::new(),
         upgrade_card: None,
         unveil_card: None,
+        expedition_card: None,
         theme: theme.clone(),
     };
     (scene, panel_screen_rect)
@@ -1814,5 +1865,95 @@ mod tests {
             sheet_with_surf.items[0].reason, sheet_without_surf.items[0].reason,
             "LiveSurfaceValuator must replace fallback model valuation in Merchant Reprice"
         );
+    }
+
+    #[test]
+    fn high_roll_unique_never_emits_cut_in_merchant_reprice() {
+        let now = DateTime::parse_from_rfc3339("2026-12-25T20:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        // 24h stale listing priced at 15d while model/floor says 1d -> MUST remain HOLD for high-roll Unique!
+        let mut entry = make_merchant_entry(
+            "u-ingenuity",
+            "Uniques",
+            0,
+            0,
+            15.0,
+            "divine",
+            "2026-12-24T20:00:00Z",
+        );
+        entry.name = "Ingenuity".into();
+        entry.base_type = "Utility Belt".into();
+        entry.rarity = "Unique".into();
+        entry.item_text = "\
+Item Class: Belts
+Rarity: Unique
+Ingenuity
+Utility Belt
+--------
+Item Level: 82
+--------
+75(40-80)% increased bonuses gained from Equipped Rings"
+            .into();
+
+        let rep = make_solve_report(1.0, "STOP", "Sell As-Is", 1.0);
+        let res = classify_merchant_item(&entry, Some(&rep), now, 25.0, 200.0);
+        assert_eq!(
+            res.parsed_action(),
+            RepriceAction::Hold,
+            "high-roll Unique must NEVER be auto-cut to poe.ninja floor: {:?}",
+            res
+        );
+        assert_eq!(res.new_price, "15d");
+        assert!(
+            res.reason.contains("High-roll Unique (88% roll)")
+                && res.reason.contains("verify on Trade2 before cutting to poe.ninja floor"),
+            "unexpected high-roll unique reason: {}",
+            res.reason
+        );
+
+        // Ordinary low-roll non-sensitive Unique still follows normal stale Dutch-auction CUT
+        let mut low_u = make_merchant_entry(
+            "u-low",
+            "Uniques",
+            2,
+            0,
+            5.0,
+            "divine",
+            "2026-12-24T20:00:00Z",
+        );
+        low_u.name = "Wanderlust".into();
+        low_u.base_type = "Wrapped Sandals".into();
+        low_u.rarity = "Unique".into();
+        low_u.item_text = "\
+Item Class: Boots
+Rarity: Unique
+Wanderlust
+Wrapped Sandals
+--------
+Item Level: 70
+--------
++12(10-20) to maximum Energy Shield
+18(15-25)% increased Movement Speed"
+            .into();
+        let low_res = classify_merchant_item(&low_u, Some(&rep), now, 25.0, 200.0);
+        assert_eq!(low_res.parsed_action(), RepriceAction::Cut);
+    }
+
+    #[test]
+    fn reprice_exposes_empty_tab_diagnostic_for_zero_match_scans() {
+        let diag = format_empty_tab_diagnostic(
+            "Merchant",
+            "TestExile#1234",
+            "Conquerors of Wraeclast",
+            "public merchant buyouts (excluding wisdom)",
+            &["Wisdom1".into()],
+            &["999 wisdom".into()],
+            None,
+        );
+        assert!(diag.contains("0 Merchant items"));
+        assert!(diag.contains("Wisdom1"));
+        assert!(diag.contains("999 wisdom"));
     }
 }

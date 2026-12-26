@@ -192,6 +192,7 @@ pub(crate) fn apply_settings_payload(settings: &mut Settings, payload: &Settings
     settings.tooltip_cutout = payload.tooltip_cutout;
     settings.trade_in_person = payload.trade_in_person;
     settings.start_minimized = payload.start_minimized;
+    settings.keep_overlay_visible_when_unfocused = payload.keep_overlay_visible_when_unfocused;
     settings.glance_interval_seconds = payload.glance_interval_ms as f64 / 1000.0;
     settings.auto_interval_seconds = payload.auto_interval_ms as f64 / 1000.0;
     settings.price_refresh_minutes = payload.price_refresh_minutes;
@@ -842,6 +843,7 @@ impl LedgerApp {
             hide_muted_stash: Some(s.hide_muted_stash),
             craft_stash_min_gain_div: Some(s.craft_stash_min_gain_div),
             min_craft_net_div: Some(s.min_craft_net_div),
+            keep_overlay_visible_when_unfocused: s.keep_overlay_visible_when_unfocused,
         }
     }
 
@@ -3297,6 +3299,7 @@ impl LedgerApp {
             ("Rare Check (Alt+C)", "Price copied rares via Trade2 + optional PoB2 (1 read/press)", s.enable_rare_check),
             ("Trade In-Person Mode", "Prefer live in-person listings for Trade2", s.trade_in_person),
             ("Start Minimized to Tray", "Launch silently into the Windows System Tray", s.start_minimized),
+            ("Keep overlay visible on Alt+Tab (multi-monitor)", "Keep active HUD visible when PoE2 loses focus (still dismisses on Esc, move, zone change, or minimize)", s.keep_overlay_visible_when_unfocused),
         ];
         let features_card = poe_card()
             .flex()
@@ -3329,6 +3332,7 @@ impl LedgerApp {
                             4 => p.enable_rare_check = !p.enable_rare_check,
                             5 => p.trade_in_person = !p.trade_in_person,
                             6 => p.start_minimized = !p.start_minimized,
+                            7 => p.keep_overlay_visible_when_unfocused = !p.keep_overlay_visible_when_unfocused,
                             _ => {}
                         }
                         this.push_settings(p, None, cx);
@@ -4615,6 +4619,7 @@ mod tests {
             hide_muted_stash: None,
             craft_stash_min_gain_div: None,
             min_craft_net_div: None,
+            keep_overlay_visible_when_unfocused: false,
         };
         apply_settings_payload(&mut settings, &payload);
         assert_eq!(settings.bag_skip_left_cols, 2);
@@ -4630,8 +4635,10 @@ mod tests {
         payload2.hide_muted_stash = Some(true);
         payload2.craft_stash_min_gain_div = Some(0.25);
         payload2.min_craft_net_div = Some(1.5);
+        payload2.keep_overlay_visible_when_unfocused = true;
         apply_settings_payload(&mut settings, &payload2);
         assert!(settings.hide_muted_stash);
+        assert!(settings.keep_overlay_visible_when_unfocused);
         assert!((settings.craft_stash_min_gain_div - 0.25).abs() < 1e-9);
         assert!((settings.min_craft_net_div - 1.5).abs() < 1e-9);
         assert_eq!(settings.extra_tabs, vec!["runs", "theme"]);

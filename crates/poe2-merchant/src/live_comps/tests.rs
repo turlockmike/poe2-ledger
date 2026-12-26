@@ -305,7 +305,11 @@ fn disk_cache_hit_within_ttl_and_stale_fallback_during_429_cooldown() {
         total_matches: 14,
         comp_count: 2,
         floor_div: Some(8.0),
+        q25_div: Some(8.5),
         median_div: Some(10.0),
+        q75_div: Some(11.5),
+        median_age_hours: Some(1.0),
+        reliability: PriceReliability::Low,
         ingested_new: 2,
         filter_summary: vec!["armour.focus".into(), "ES>=378".into(), "+1 Minion".into()],
         listings: vec![
@@ -619,4 +623,352 @@ fn all_54_poe2_1_0_slots_and_item_classes_map_to_valid_trade2_categories() {
         "filter_summary must show weapon.twosword: {:?}",
         built.filter_summary
     );
+}
+
+#[test]
+fn smart_stat_selection_handles_uncovered_slots_spirit_exact_min_rarity_implicit_and_magic_bases() {
+    // 1. Spirit uses exact-min (scale 1.0), not 0.85x
+    let amu = LiveCompQueryInput {
+        league: "Conquerors of Wraeclast".into(),
+        slot_key: "Amulet".into(),
+        base_type: "Gold Amulet".into(),
+        ilvl: 82,
+        corrupted: false,
+        es: 0.0,
+        ev: 0.0,
+        ar: 0.0,
+        total_dps: 0.0,
+        mods: vec![
+            "20% increased Rarity of Items found (implicit)".into(),
+            "+48 to Spirit".into(),
+            "22% increased Rarity of Items found".into(),
+        ],
+        mod_factors: Vec::new(),
+    };
+    let q_amu = build_live_comp_search_query(&amu);
+    assert_eq!(q_amu.query_body["query"]["type"], "Gold Amulet");
+    let and_filters = q_amu.query_body["query"]["stats"][0]["filters"]
+        .as_array()
+        .unwrap();
+    let spirit_f = and_filters
+        .iter()
+        .find(|f| f["id"] == STAT_SPIRIT_EXP)
+        .expect("Spirit filter must be present");
+    assert_eq!(spirit_f["value"]["min"], 48, "Spirit must use exact-min");
+    // Rarity incl. implicit emits weight group summing explicit + implicit rarity
+    let stats_arr = q_amu.query_body["query"]["stats"].as_array().unwrap();
+    assert!(
+        stats_arr.iter().any(|g| g["type"] == "weight" && g["value"]["min"] == 35),
+        "expected weight sum group for implicit+explicit rarity (42 * 0.85 = 35): {stats_arr:?}"
+    );
+
+    // 2. Hybrid Armour with Armour-to-Ele + lowered dual-defence thresholds
+    let hybrid = LiveCompQueryInput {
+        league: "Conquerors of Wraeclast".into(),
+        slot_key: "Boots (STR/INT)".into(),
+        base_type: "Steeltoe Boots".into(),
+        ilvl: 82,
+        corrupted: false,
+        es: 60.0,
+        ev: 0.0,
+        ar: 90.0,
+        total_dps: 0.0,
+        mods: vec![
+            "35% increased Movement Speed".into(),
+            "38% of Armour also applies to Elemental Damage".into(),
+        ],
+        mod_factors: Vec::new(),
+    };
+    let q_hyb = build_live_comp_search_query(&hybrid);
+    assert_eq!(
+        q_hyb.query_body["query"]["filters"]["equipment_filters"]["filters"]["es"]["min"],
+        51
+    );
+    assert_eq!(
+        q_hyb.query_body["query"]["filters"]["equipment_filters"]["filters"]["ar"]["min"],
+        76
+    );
+    let hyb_ids: Vec<&str> = q_hyb.query_body["query"]["stats"][0]["filters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["id"].as_str())
+        .collect();
+    assert!(hyb_ids.contains(&STAT_ARMOUR_TO_ELE_EXP));
+
+    // 3. T1 single-attribute on Ring emits pseudo single-attr instead of only generic Attrs
+    let ring = LiveCompQueryInput {
+        league: "Conquerors of Wraeclast".into(),
+        slot_key: "Ring".into(),
+        base_type: "Ruby Ring".into(),
+        ilvl: 82,
+        corrupted: false,
+        es: 0.0,
+        ev: 0.0,
+        ar: 0.0,
+        total_dps: 0.0,
+        mods: vec!["+31 to Intelligence".into(), "+95 to maximum Life".into()],
+        mod_factors: Vec::new(),
+    };
+    let q_ring = build_live_comp_search_query(&ring);
+    let ring_ids: Vec<&str> = q_ring.query_body["query"]["stats"][0]["filters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["id"].as_str())
+        .collect();
+    assert!(
+        ring_ids.contains(&STAT_INT_PSEUDO),
+        "T1 Int on Ring must emit pseudo_total_intelligence: {ring_ids:?}"
+    );
+    assert!(
+        !ring_ids.contains(&STAT_ATTRS),
+        "generic Attrs should not duplicate T1 single-attr on Ring: {ring_ids:?}"
+    );
+
+    // 4. Dagger / Greathammer / Spear / Talisman / Staff mapping & 1H DPS/pDPS
+    assert_eq!(slot_key_to_trade2_category("Greathammer"), Some("weapon.twomace"));
+    assert_eq!(slot_key_to_trade2_category("Mace"), Some("weapon.onemace"));
+    let dagger = LiveCompQueryInput {
+        league: "Conquerors of Wraeclast".into(),
+        slot_key: "Dagger".into(),
+        base_type: "Glass Shank".into(),
+        ilvl: 81,
+        corrupted: false,
+        es: 0.0,
+        ev: 0.0,
+        ar: 0.0,
+        total_dps: 135.0,
+        mods: vec![
+            "120% increased Physical Damage".into(),
+            "+3.5% to Critical Hit Chance".into(),
+            "20% increased Attack Speed".into(),
+        ],
+        mod_factors: Vec::new(),
+    };
+    let q_dag = build_live_comp_search_query(&dagger);
+    assert_eq!(
+        q_dag.query_body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],
+        "weapon.dagger"
+    );
+    assert_eq!(
+        q_dag.query_body["query"]["filters"]["equipment_filters"]["filters"]["dps"]["min"],
+        114
+    );
+    assert_eq!(
+        q_dag.query_body["query"]["filters"]["equipment_filters"]["filters"]["pdps"]["min"],
+        108
+    );
+
+    // 5. Magic base filtering (`rarity: magic` + exact `ilvl >= 79` + exact `query.type`)
+    let magic = LiveCompQueryInput {
+        league: "Conquerors of Wraeclast".into(),
+        slot_key: "Boots (INT)".into(),
+        base_type: "Sekhema Sandals".into(),
+        ilvl: 82,
+        corrupted: false,
+        es: 110.0,
+        ev: 0.0,
+        ar: 0.0,
+        total_dps: 0.0,
+        mods: vec!["Rarity: Magic".into(), "35% increased Movement Speed".into()],
+        mod_factors: Vec::new(),
+    };
+    let q_mag = build_live_comp_search_query(&magic);
+    assert_eq!(
+        q_mag.query_body["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"],
+        "magic"
+    );
+    assert_eq!(
+        q_mag.query_body["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"],
+        82
+    );
+    assert_eq!(q_mag.query_body["query"]["type"], "Sekhema Sandals");
+}
+
+#[test]
+fn conflict_pruning_separates_attack_damage_and_spell_chaos_caster_mods() {
+    // Direct helper check on a Ring with both EleAtkDmg and SpellDmg + neutral Life
+    let raw_filters = vec![
+        serde_json::json!({ "id": STAT_ELE_ATK_DMG_EXP, "value": { "min": 35 } }),
+        serde_json::json!({ "id": STAT_SPELL_DMG_EXP, "value": { "min": 50 } }),
+        serde_json::json!({ "id": STAT_CHAOS_DMG_EXP, "value": { "min": 40 } }),
+        serde_json::json!({ "id": STAT_LIFE, "value": { "min": 80 } }),
+    ];
+    let pruned = prune_conflicting_stat_filters(raw_filters, "Ring", 0.0);
+    let ids: Vec<&str> = pruned.iter().filter_map(|f| f["id"].as_str()).collect();
+    assert!(ids.contains(&STAT_SPELL_DMG_EXP));
+    assert!(ids.contains(&STAT_CHAOS_DMG_EXP));
+    assert!(ids.contains(&STAT_LIFE));
+    assert!(!ids.contains(&STAT_ELE_ATK_DMG_EXP), "attack mod must be pruned: {ids:?}");
+
+    // End-to-end query on a Staff (+5 Spell + 80% Spell Dmg + stray 18% Attack Speed + 40% EleAtk):
+    // must keep Spell/Caster mods and drop Attack mods so neutral Chaos Res takes the open slot!
+    let staff = LiveCompQueryInput {
+        league: "Conquerors of Wraeclast".into(),
+        slot_key: "Staff".into(),
+        base_type: "Voltaic Staff".into(),
+        ilvl: 82,
+        corrupted: false,
+        es: 0.0,
+        ev: 0.0,
+        ar: 0.0,
+        total_dps: 0.0,
+        mods: vec![
+            "+5 to Level of all Spell Skills".into(),
+            "95% increased Spell Damage".into(),
+            "24% increased Cast Speed".into(),
+            "45% increased Elemental Damage with Attacks".into(),
+            "18% increased Attack Speed".into(),
+            "+22% to Chaos Resistance".into(),
+        ],
+        mod_factors: Vec::new(),
+    };
+    let q_staff = build_live_comp_search_query(&staff);
+    let s_ids: Vec<&str> = q_staff.query_body["query"]["stats"][0]["filters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["id"].as_str())
+        .collect();
+    assert!(s_ids.contains(&STAT_SPELL_LVL_EXP));
+    assert!(s_ids.contains(&STAT_SPELL_DMG_EXP));
+    assert!(s_ids.contains(&STAT_CAST_SPEED_EXP));
+    assert!(s_ids.contains(&STAT_CHAOS_RES));
+    assert!(!s_ids.contains(&STAT_ELE_ATK_DMG_EXP));
+    assert!(!s_ids.contains(&STAT_ATK_SPEED_EXP));
+}
+
+#[test]
+fn price_reliability_classification_and_backwards_compat_cache_deserialization() {
+    assert_eq!(
+        compute_price_reliability(10, 5.0, 10.0, 12.0),
+        PriceReliability::High
+    );
+    // Stale median age (> 48h) downgrades High -> Moderate
+    assert_eq!(
+        compute_price_reliability(10, 5.0, 10.0, 60.0),
+        PriceReliability::Moderate
+    );
+    // Wide spread (q75/q25 = 3.0 > 2.2, <= 4.5) -> Moderate
+    assert_eq!(
+        compute_price_reliability(10, 2.0, 6.0, 10.0),
+        PriceReliability::Moderate
+    );
+    // Too wide spread (q75/q25 = 5.0 > 4.5) -> Low
+    assert_eq!(
+        compute_price_reliability(10, 2.0, 10.0, 10.0),
+        PriceReliability::Low
+    );
+    // Fewer than 3 comps -> Low
+    assert_eq!(
+        compute_price_reliability(2, 5.0, 6.0, 4.0),
+        PriceReliability::Low
+    );
+    assert_eq!(PriceReliability::High.to_string(), "High");
+    assert_eq!(PriceReliability::Moderate.as_str(), "Moderate");
+    assert_eq!(PriceReliability::Low.as_str(), "Low");
+
+    // Legacy LiveCompsResult JSON without `reliability` / `q25_div` / `q75_div` deserializes cleanly
+    let legacy_json = r#"{
+        "schema_version": 1,
+        "league": "Conquerors of Wraeclast",
+        "slot_key": "Focus",
+        "query_hash": "0123456789abcdef",
+        "fetched_at_utc": "2026-12-19T00:00:00Z",
+        "fetched_at_epoch_s": 1700000000,
+        "from_cache": false,
+        "elapsed_ms": 120.0,
+        "total_matches": 5,
+        "comp_count": 5,
+        "floor_div": 4.0,
+        "median_div": 6.0
+    }"#;
+    let parsed: LiveCompsResult = serde_json::from_str(legacy_json).expect("legacy cache parses");
+    assert_eq!(parsed.reliability, PriceReliability::Low);
+    assert_eq!(parsed.q25_div, None);
+    assert_eq!(parsed.q75_div, None);
+}
+
+#[test]
+fn build_unique_high_roll_query_targets_exact_unique_and_90pct_explicit_mins() {
+    let txt = "\
+Item Class: Belts
+Rarity: Unique
+Ingenuity
+Utility Belt
+--------
+Item Level: 82
+--------
+78(40-80)% increased bonuses gained from Equipped Rings
++45(30-50) to Spirit
++72(50-80) to maximum Life
++24(15-25)% to Chaos Resistance
++40(20-45)% to Fire Resistance";
+
+    let q = build_unique_high_roll_query(txt).expect("unique high roll query");
+    assert_eq!(q["query"]["status"]["option"], "securable");
+    assert_eq!(q["query"]["name"], "Ingenuity");
+    assert_eq!(q["query"]["type"], "Utility Belt");
+    assert_eq!(
+        q["query"]["filters"]["type_filters"]["filters"]["rarity"]["option"],
+        "unique"
+    );
+    assert_eq!(q["sort"]["price"], "asc");
+    let filters = q["query"]["stats"][0]["filters"].as_array().unwrap();
+    assert!(filters.len() <= MAX_UNAUTH_STAT_FILTERS);
+    assert_eq!(filters.len(), 4);
+    let ring_f = filters
+        .iter()
+        .find(|f| f["id"] == STAT_RING_BONUS_EXP)
+        .expect("Ingenuity ring bonus filter");
+    // 78 * 0.90 = 70.2 -> ceil = 71 (>= 90% of 78)
+    assert_eq!(ring_f["value"]["min"], 71);
+    let chaos_f = filters
+        .iter()
+        .find(|f| f["id"] == STAT_CHAOS_RES_EXP)
+        .expect("Chaos Res filter");
+    // 24 * 0.90 = 21.6 -> ceil = 22
+    assert_eq!(chaos_f["value"]["min"], 22);
+
+    // Non-unique returns None
+    assert!(build_unique_high_roll_query("Rarity: Rare\nGrim Tread\nSekhema Sandals").is_none());
+
+    // Deterministic unique_high_roll_query_hash + 0ms disk cache lookup roundtrip
+    let (h1, _, nm1) = unique_high_roll_query_hash(txt, "Conquerors of Wraeclast")
+        .expect("unique query hash");
+    let (h2, _, nm2) = unique_high_roll_query_hash(txt, "Conquerors of Wraeclast")
+        .expect("unique query hash repeat");
+    assert_eq!(h1, h2);
+    assert_eq!(nm1, "Ingenuity");
+    assert_eq!(nm2, "Ingenuity");
+
+    let dir = std::env::temp_dir().join(format!(
+        "poe2_unique_cache_{}_{}",
+        std::process::id(),
+        now_epoch_secs()
+    ));
+    let _ = std::fs::create_dir_all(&dir);
+    let cache_path = live_comps_cache_path(&dir);
+    let seeded = LiveCompsResult {
+        schema_version: LIVE_COMPS_SCHEMA_VERSION,
+        league: "Conquerors of Wraeclast".into(),
+        slot_key: "Unique".into(),
+        query_hash: h1.clone(),
+        fetched_at_epoch_s: now_epoch_secs(),
+        comp_count: 8,
+        floor_div: Some(12.0),
+        q25_div: Some(13.0),
+        median_div: Some(15.0),
+        q75_div: Some(18.0),
+        reliability: PriceReliability::High,
+        ..Default::default()
+    };
+    save_cached_live_comps_atomic(&cache_path, &seeded).unwrap();
+    let hit = lookup_cached_unique_high_roll_comps(txt, "Conquerors of Wraeclast", &dir)
+        .expect("unique disk cache hit");
+    assert!(hit.from_cache);
+    assert_eq!(hit.median_div, Some(15.0));
+    assert_eq!(hit.reliability, PriceReliability::High);
+    let _ = std::fs::remove_dir_all(&dir);
 }

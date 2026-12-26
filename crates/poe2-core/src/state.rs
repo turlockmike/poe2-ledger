@@ -1249,6 +1249,10 @@ pub struct Settings {
     /// in Craft Lab, live `Ctrl+C` HUD, and Craft Stash (`0.0` = Off / no filter).
     #[serde(default, alias = "min_craft_net_div")]
     pub min_craft_net_div: f64,
+    /// Keep the active Direct2D HUD visible when PoE2 loses foreground focus on Alt+Tab
+    /// (multi-monitor ergonomics; still dismisses on Esc, movement, zone change, or minimize/exit).
+    #[serde(default, alias = "keep_overlay_visible_when_unfocused")]
+    pub keep_overlay_visible_when_unfocused: bool,
     pub theme: HudTheme,
 }
 
@@ -1292,6 +1296,7 @@ impl Default for Settings {
             hide_muted_stash: true,
             craft_stash_min_gain_div: 0.5,
             min_craft_net_div: 0.0,
+            keep_overlay_visible_when_unfocused: false,
             theme: HudTheme::default(),
         }
     }
@@ -1377,5 +1382,37 @@ mod tests {
         let loaded = Settings::load_with_backup(&tmp);
         let _ = std::fs::remove_file(&tmp);
         assert!((loaded.min_craft_net_div - 1.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn settings_keep_overlay_visible_when_unfocused_defaults_false_and_round_trips() {
+        let def = Settings::default();
+        assert!(!def.keep_overlay_visible_when_unfocused);
+
+        let legacy: Settings =
+            serde_json::from_str(r#"{"league":"Conquerors of Wraeclast"}"#).expect("legacy json");
+        assert!(!legacy.keep_overlay_visible_when_unfocused);
+
+        let camel: Settings =
+            serde_json::from_str(r#"{"keepOverlayVisibleWhenUnfocused":true}"#).expect("camel json");
+        assert!(camel.keep_overlay_visible_when_unfocused);
+
+        let snake: Settings =
+            serde_json::from_str(r#"{"keep_overlay_visible_when_unfocused":true}"#)
+                .expect("snake alias json");
+        assert!(snake.keep_overlay_visible_when_unfocused);
+
+        let tmp = std::env::temp_dir().join(format!(
+            "poe2-settings-keep-overlay-{}.json",
+            std::process::id()
+        ));
+        let s = Settings {
+            keep_overlay_visible_when_unfocused: true,
+            ..Default::default()
+        };
+        s.save_atomic(&tmp).expect("save settings");
+        let loaded = Settings::load_with_backup(&tmp);
+        let _ = std::fs::remove_file(&tmp);
+        assert!(loaded.keep_overlay_visible_when_unfocused);
     }
 }

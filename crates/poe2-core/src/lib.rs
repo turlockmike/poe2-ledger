@@ -5,6 +5,7 @@
 pub mod client_log;
 pub mod craft_stash;
 pub mod engine;
+pub mod expedition;
 pub mod favours;
 pub mod icons;
 pub mod item_filter;

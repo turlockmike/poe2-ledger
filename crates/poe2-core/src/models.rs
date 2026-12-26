@@ -697,6 +697,30 @@ pub struct HudUpgradeCard {
     pub craft_hud: Option<HudCraftCard>,
 }
 
+/// One detected & priced Expedition "Runeshape Combinations" / Remnant reward row.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExpeditionRewardRow {
+    pub raw_text: String,
+    pub matched_name: String,
+    pub quantity: Option<u32>,
+    pub unit_price_div: f64,
+    pub total_price_div: f64,
+    pub price_label: String,
+    pub is_each: bool,
+    pub is_best: bool,
+    pub anchor_box: PixelBox,
+}
+
+/// Passive Expedition "Runeshape Combinations" / Remnant price overlay payload rendered by Direct2D.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ExpeditionOverlayCard {
+    pub title: String,
+    pub panel_box: PixelBox,
+    pub rows: Vec<ExpeditionRewardRow>,
+    pub best_value_div: f64,
+    pub elapsed_ms: u64,
+}
+
 /// Custom filter overlay badge or pinned slot marker rendered on top of the HUD.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct HudFilterBadge {
@@ -734,6 +758,9 @@ pub struct HudScene {
     /// Optional passive Well of Souls Unveil Advisor overlay card.
     #[serde(default)]
     pub unveil_card: Option<HudUnveilCard>,
+    /// Optional passive Expedition "Runeshape Combinations" price overlay card (`F8`).
+    #[serde(default)]
+    pub expedition_card: Option<ExpeditionOverlayCard>,
     /// Live customizable item-filter banners and persistent slot pins.
     #[serde(default)]
     pub filter_badges: Vec<HudFilterBadge>,

@@ -7,7 +7,8 @@ use super::*;
 // ---------------------------------------------------------------------------
 
 pub fn short_mod_text(text: &str) -> String {
-    let mut s = strip_paren_ranges(text);
+    let cleaned = strip_poe2_markup_cow(text);
+    let mut s = strip_paren_ranges(&cleaned);
     // Strip "— Unscalable Value" case-insensitively
     if let Some(pos) = s.to_ascii_lowercase().find("unscalable value") {
         let mut start = pos;

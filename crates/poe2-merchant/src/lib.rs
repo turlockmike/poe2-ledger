@@ -18,6 +18,7 @@ pub mod playbook;
 pub mod poe2price;
 pub mod sheet;
 pub mod trades;
+pub mod unique_rolls;
 
 pub use ange::{
     ANGE_SALES_CACHE_TTL_SECS, ANGE_SALES_SCHEMA_VERSION, AngeError, AngeSale, AngeSalesCache,
@@ -47,12 +48,16 @@ pub use history::{
 };
 pub use live_comps::{
     BuiltLiveCompQuery, IngestedLiveCompRecord, LIVE_COMPS_CACHE_TTL_SECS,
-    LIVE_COMPS_SCHEMA_VERSION, LiveCompListing, LiveCompQueryInput, LiveCompsCacheFile,
-    LiveCompsResult, MAX_UNAUTH_STAT_FILTERS, Trade2RateLimitState, VALID_TRADE2_CATEGORIES,
-    append_ingested_live_comps, build_live_comp_search_query, extract_listing_key_stats,
-    fetch_live_comps, load_trade2_rate_limit, lookup_cached_live_comps,
-    lookup_stale_cached_live_comps, query_hash_hex, save_cached_live_comps_atomic,
+    LIVE_COMPS_SCHEMA_VERSION, LiveCompListing, LiveCompQueryInput, LiveCompSummary,
+    LiveCompsCacheFile, LiveCompsResult, MAX_UNAUTH_STAT_FILTERS, PriceReliability,
+    Trade2RateLimitState, VALID_TRADE2_CATEGORIES, append_ingested_live_comps,
+    build_live_comp_search_query, build_magic_base_search_query, build_unique_high_roll_query,
+    compute_price_reliability, extract_listing_key_stats, fetch_live_comps,
+    fetch_unique_high_roll_comps, load_trade2_rate_limit, lookup_cached_live_comps,
+    lookup_cached_unique_high_roll_comps, lookup_stale_cached_live_comps,
+    prune_conflicting_stat_filters, query_hash_hex, save_cached_live_comps_atomic,
     save_trade2_rate_limit, slot_key_to_trade2_category, split_mod_clauses, strip_poe2_markup,
+    unique_high_roll_query_hash,
 };
 pub use live_surface::{
     FETCH_MIN_PACE_MS, GLOBAL_PENALTY_CAP_SECS, GLOBAL_PENALTY_TRIGGER_SECS,
@@ -127,6 +132,10 @@ pub use trades::{
     TradeRecord, TradeSide, TradeSource, TradeSummary, TradeTimeWindow, TradesCache,
     append_trade_records_dedup, export_trades_csv, format_trades_csv, read_trades,
     summarize_trades,
+};
+pub use unique_rolls::{
+    ROLL_SENSITIVE_UNIQUES, UniqueModRoll, UniqueRollReport, analyze_unique_rolls,
+    is_roll_sensitive_unique_name, parse_mod_roll_ranges, roll_percentile,
 };
 
 #[cfg(test)]

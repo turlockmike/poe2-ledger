@@ -9,8 +9,8 @@ use poe2_craft_solver::{
     VisualModSlot, is_attack_weapon_slot,
 };
 use poe2_merchant::{
-    LiveCompQueryInput, LiveCompsResult, fetch_live_comps, format_listable_price,
-    non_craftable_reason,
+    LiveCompQueryInput, LiveCompsResult, analyze_unique_rolls, fetch_live_comps,
+    fetch_unique_high_roll_comps, format_listable_price, non_craftable_reason,
 };
 use std::fmt::Write as _;
 use std::io::{IsTerminal, Read};
@@ -290,8 +290,43 @@ pub fn run_live_comps(args: &LiveCompsArgs) -> Result<String> {
     let book = ninja.load_cached_book(&args.league);
     let prices = solver_prices_from_book(&book);
 
-    let query_input = live_comp_input_from_parsed(&parsed, &args.league);
     let league_dir = league_state_dir(&args.state_dir, &args.league);
+    if parsed.rarity.eq_ignore_ascii_case("Unique") {
+        let session = poe2_win::credential::read_poe_session();
+        let res = fetch_unique_high_roll_comps(
+            &raw,
+            &args.league,
+            &league_dir,
+            prices.cpd,
+            prices.ex_per_div,
+            args.no_cache,
+            session.as_deref(),
+        )?;
+        if args.json {
+            return serde_json::to_string_pretty(&res)
+                .context("Failed to serialize LiveCompsResult as JSON");
+        }
+        let mut out = String::new();
+        if let Some(roll) = analyze_unique_rolls(&raw) {
+            let tag = if roll.is_high_roll {
+                "HIGH-ROLL"
+            } else {
+                "STANDARD"
+            };
+            let _ = writeln!(
+                out,
+                "Unique Rolls: {} ({:.0}% avg / {:.0}% peak across {} range mod(s)) [{}]",
+                roll.name, roll.roll_pct, roll.max_mod_pct, roll.range_mod_count, tag
+            );
+        }
+        out.push_str(&format_live_comps_terminal(&res, prices.cpd));
+        return Ok(out);
+    }
+
+    let mut query_input = live_comp_input_from_parsed(&parsed, &args.league);
+    if parsed.rarity.eq_ignore_ascii_case("Magic") {
+        query_input.mods.push("Rarity: Magic".to_string());
+    }
     let res = fetch_live_comps(
         &query_input,
         &league_dir,
@@ -339,10 +374,37 @@ pub fn format_live_comps_terminal(res: &LiveCompsResult, cpd: f64) -> String {
         .median_div
         .map(|v| fmt_val(v, cpd))
         .unwrap_or_else(|| "—".to_string());
+    let range_part = match (res.q25_div, res.q75_div) {
+        (Some(lo), Some(hi)) if lo > 0.0 && hi > 0.0 => {
+            format!(" | Range {}–{}", fmt_val(lo, cpd), fmt_val(hi, cpd))
+        }
+        _ => {
+            let mut ps: Vec<f64> = res
+                .listings
+                .iter()
+                .map(|l| l.price_div)
+                .filter(|p| p.is_finite() && *p > 0.0)
+                .collect();
+            ps.sort_by(f64::total_cmp);
+            if let (Some(&lo), Some(&hi)) = (ps.first(), ps.last())
+                && ps.len() >= 2
+            {
+                format!(" | Range {}–{}", fmt_val(lo, cpd), fmt_val(hi, cpd))
+            } else {
+                String::new()
+            }
+        }
+    };
     let _ = writeln!(
         out,
-        "Summary: {} comps fetched ({} total matches) | Floor {} | Median {} | Ingested +{}",
-        res.comp_count, res.total_matches, floor_str, med_str, res.ingested_new
+        "Summary: {} comps fetched ({} total matches) | Floor {} | Median {}{} | Reliability: {} | Ingested +{}",
+        res.comp_count,
+        res.total_matches,
+        floor_str,
+        med_str,
+        range_part,
+        res.reliability.as_str(),
+        res.ingested_new
     );
     if !res.trade_url.is_empty() {
         let _ = writeln!(out, "Trade2:  {}", res.trade_url);
@@ -1075,5 +1137,36 @@ Item Level: 82
         mv.target_mode = "unveil".into();
         let u1 = format_mod_cell(&rep.visual_slots.prefixes[1], Some(&mv));
         assert!(u1.contains("<- UNVEIL"), "unveil mode must render <- UNVEIL: {u1}");
+    }
+
+    #[test]
+    fn live_comps_terminal_prints_reliability_and_price_range() {
+        let res = LiveCompsResult {
+            schema_version: poe2_merchant::LIVE_COMPS_SCHEMA_VERSION,
+            league: "Conquerors of Wraeclast".into(),
+            slot_key: "Spear".into(),
+            query_hash: "0123456789abcdef".into(),
+            search_id: "abc".into(),
+            trade_url: "https://www.pathofexile.com/trade2/search/poe2/Conquerors%20of%20Wraeclast/abc".into(),
+            fetched_at_utc: "2026-12-26T00:00:00Z".into(),
+            fetched_at_epoch_s: 1_798_243_200,
+            from_cache: false,
+            stale: false,
+            elapsed_ms: 210.0,
+            total_matches: 18,
+            comp_count: 10,
+            floor_div: Some(4.0),
+            q25_div: Some(5.0),
+            median_div: Some(7.0),
+            q75_div: Some(9.0),
+            median_age_hours: Some(12.0),
+            reliability: poe2_merchant::PriceReliability::High,
+            ingested_new: 4,
+            filter_summary: vec!["weapon.spear".into()],
+            listings: Vec::new(),
+        };
+        let txt = format_live_comps_terminal(&res, 25.0);
+        assert!(txt.contains("Reliability: High"), "got:\n{txt}");
+        assert!(txt.contains("Range 5.00d–9.00d"), "got:\n{txt}");
     }
 }

@@ -1024,6 +1024,126 @@ pub(crate) fn center_unveil_crop_box(
     }
 }
 
+/// Returns `true` when the active HUD should auto-clear because PoE2 lost visibility/focus.
+/// When `keep_overlay_visible_when_unfocused` is `true` (multi-monitor Alt+Tab ergonomics),
+/// focus loss alone does NOT clear the HUD (PoE2 exit/minimize still clears via `current_win == None`,
+/// and `Esc`, movement, or zone change still clear immediately).
+pub(crate) fn should_clear_hud_for_focus_loss(
+    visible_unobstructed: bool,
+    keep_overlay_visible_when_unfocused: bool,
+) -> bool {
+    !visible_unobstructed && !keep_overlay_visible_when_unfocused
+}
+
+/// Compute the playfield-aware capture rectangle for PoE2 Expedition "Runeshape Combinations"
+/// & Remnant panels (covers full active playfield while trimming ultrawide pillarbox margins).
+pub(crate) fn expedition_crop_box(
+    client: poe2_core::models::PixelBox,
+) -> poe2_core::models::PixelBox {
+    let view = poe2_core::models::GameView::new(client.width, client.height);
+    let pf_x = client.x + view.crop_left;
+    let pf_w = (client.width - view.crop_left * 2).max(1);
+    let pf_h = client.height.max(1);
+    poe2_core::models::PixelBox {
+        x: pf_x.max(client.x),
+        y: client.y,
+        width: pf_w.min(client.width).max(1),
+        height: pf_h,
+    }
+}
+
+/// Single manual region-capture helper shared by Well of Souls Unveil and Expedition Runeshape
+/// OCR (hides our HUD from capture for ~30ms via `WDA_EXCLUDEFROMCAPTURE` when visible).
+fn capture_region_excluding_hud<'a>(
+    crop_box: poe2_core::models::PixelBox,
+    capturer: &'a mut poe2_win::capture::win::GdiCapturer,
+    hud: Option<&poe2_win::overlay::win::CompositionHud>,
+    hud_visible: bool,
+) -> anyhow::Result<&'a poe2_cv::ImageBgr> {
+    if hud_visible
+        && let Some(h) = hud
+    {
+        h.set_capture_visible(false);
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    let captured = capturer.capture(crop_box);
+    if hud_visible
+        && let Some(h) = hud
+    {
+        h.set_capture_visible(true);
+    }
+    captured
+}
+
+/// Capture the active playfield (cleanly excluding our HUD via `WDA_EXCLUDEFROMCAPTURE`), run
+/// positioned WinRT OCR, and build an [`poe2_core::models::ExpeditionOverlayCard`] if PoE2's
+/// Expedition "Runeshape Combinations" / Remnant panel is visible. Invoked strictly on manual `F8`.
+pub(crate) fn capture_and_build_expedition_card(
+    client_box: poe2_core::models::PixelBox,
+    capturer: &mut poe2_win::capture::win::GdiCapturer,
+    ocr: &WinRtOcr,
+    hud: Option<&poe2_win::overlay::win::CompositionHud>,
+    hud_visible: bool,
+    price_book: &poe2_core::market::PriceBook,
+    t0: Instant,
+) -> Option<poe2_core::models::ExpeditionOverlayCard> {
+    let crop_box = expedition_crop_box(client_box);
+    let frame = match capture_region_excluding_hud(crop_box, capturer, hud, hud_visible) {
+        Ok(f) => f,
+        Err(e) => {
+            tracing::warn!(error = %e, crop = ?crop_box, "expedition panel capture failed");
+            return None;
+        }
+    };
+    let offset_x = crop_box.x - client_box.x;
+    let offset_y = crop_box.y - client_box.y;
+    scan_frame_and_build_expedition_card(frame, (offset_x, offset_y), ocr, price_book, t0)
+}
+
+/// Run positioned WinRT OCR on a captured playfield frame and parse Expedition Runeshape rewards.
+pub(crate) fn scan_frame_and_build_expedition_card(
+    frame: &poe2_cv::ImageBgr,
+    crop_offset: (i32, i32),
+    ocr: &WinRtOcr,
+    price_book: &poe2_core::market::PriceBook,
+    t0: Instant,
+) -> Option<poe2_core::models::ExpeditionOverlayCard> {
+    let raw_lines = match ocr.recognize_positioned_lines(frame) {
+        Ok(lines) => lines,
+        Err(e) => {
+            tracing::warn!(error = %e, "expedition WinRT OCR failed");
+            return None;
+        }
+    };
+    let lines: Vec<(String, poe2_core::models::PixelBox)> = raw_lines
+        .into_iter()
+        .map(|l| {
+            let b = poe2_core::models::PixelBox::new(
+                crop_offset.0 + l.x.round() as i32,
+                crop_offset.1 + l.y.round() as i32,
+                l.w.round().max(1.0) as i32,
+                l.h.round().max(1.0) as i32,
+            );
+            (l.text, b)
+        })
+        .collect();
+    let mut card = poe2_core::expedition::parse_and_price_expedition_ocr(
+        &lines,
+        price_book,
+        price_book.chaos_per_div,
+        price_book.ex_per_div,
+    )?;
+    card.elapsed_ms = t0.elapsed().as_millis() as u64;
+    tracing::info!(
+        title = %card.title,
+        rows = card.rows.len(),
+        best_value_div = card.best_value_div,
+        elapsed_ms = card.elapsed_ms,
+        "parsed Expedition Runeshape prices via F8"
+    );
+    Some(card)
+}
+
 /// Capture the Well of Souls / Reforging Bench modal region (cleanly excluding our HUD via
 /// `WDA_EXCLUDEFROMCAPTURE`), run positioned WinRT OCR, and build a top-to-bottom ordered
 /// [`HudUnveilCard`]. Invoked strictly on manual `Ctrl+C` (veiled items) or `F8`.
@@ -1051,19 +1171,7 @@ pub(crate) fn capture_and_build_unveil_card(
     t0: Instant,
 ) -> Option<poe2_core::models::HudUnveilCard> {
     let crop_box = center_unveil_crop_box(client_box);
-    if hud_visible
-        && let Some(h) = hud
-    {
-        h.set_capture_visible(false);
-        std::thread::sleep(Duration::from_millis(30));
-    }
-    let captured = capturer.capture(crop_box);
-    if hud_visible
-        && let Some(h) = hud
-    {
-        h.set_capture_visible(true);
-    }
-    let frame = match captured {
+    let frame = match capture_region_excluding_hud(crop_box, capturer, hud, hud_visible) {
         Ok(f) => f,
         Err(e) => {
             tracing::warn!(error = %e, crop = ?crop_box, "unveil modal capture failed");
@@ -1416,6 +1524,129 @@ pub(crate) fn build_instant_price_card(
         price_detail: if summary.is_empty() { None } else { Some(summary) },
         craft_hud: None,
     })
+}
+
+/// Build a clean in-game `PriceCheck` HUD card for a `Rarity: Unique` item, showing the
+/// `poe.ninja` floor, roll percentile (`HIGH-ROLL` badge when top-rolled or roll-sensitive),
+/// and live roll-filtered Trade2 comps (`median`, `q25–q75`, `Reliability`) once available.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_unique_price_hud_card(
+    roll: &poe2_merchant::UniqueRollReport,
+    ninja_floor_div: Option<f64>,
+    live_comps: Option<&poe2_merchant::LiveCompsResult>,
+    fetching_live: bool,
+    cpd: f64,
+    anchor_x: i32,
+    anchor_y: i32,
+    elapsed_ms: u64,
+) -> poe2_core::models::HudUpgradeCard {
+    let eff_cpd = if cpd.is_finite() && cpd > 0.0 { cpd } else { 25.0 };
+    let fmt_val = |div: f64| -> String {
+        if div >= 1.0 {
+            format!("{div:.1}d")
+        } else if div > 0.0 {
+            format!("{:.0}c", (div * eff_cpd).max(1.0))
+        } else {
+            "0c".to_string()
+        }
+    };
+
+    let floor_str = ninja_floor_div
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .map(fmt_val);
+
+    let roll_tag = if roll.range_mod_count > 0 {
+        if roll.is_high_roll {
+            format!("HIGH-ROLL {:.0}%", roll.roll_pct)
+        } else {
+            format!("Roll {:.0}%", roll.roll_pct)
+        }
+    } else if roll.is_roll_sensitive_unique {
+        "ROLL-SENSITIVE".to_string()
+    } else {
+        "UNIQUE".to_string()
+    };
+
+    let (headline, detail) = if let Some(lc) = live_comps {
+        if let Some(med) = lc.median_div.or(lc.floor_div) {
+            let range_str = match (lc.q25_div, lc.q75_div) {
+                (Some(q25), Some(q75)) if q75 > q25 * 1.05 => {
+                    format!(" ({}–{})", fmt_val(q25), fmt_val(q75))
+                }
+                _ => String::new(),
+            };
+            let hl = format!(
+                "TRADE2 ROLLS: {}{} · {}",
+                fmt_val(med),
+                range_str,
+                lc.reliability.as_str().to_ascii_uppercase()
+            );
+            let floor_part = floor_str
+                .as_deref()
+                .map(|f| format!(" · Floor {f}"))
+                .unwrap_or_default();
+            let det = format!(
+                "{roll_tag} · {} live comps{floor_part}",
+                lc.comp_count
+            );
+            (hl, det)
+        } else {
+            let floor_part = floor_str
+                .as_deref()
+                .map(|f| format!(" · Floor {f}"))
+                .unwrap_or_default();
+            (
+                format!("0 EXACT ROLL COMPS{floor_part}"),
+                format!("{roll_tag} · 1-of-1 / check Trade2"),
+            )
+        }
+    } else if fetching_live {
+        let floor_part = floor_str
+            .as_deref()
+            .map(|f| format!("Floor {f} · "))
+            .unwrap_or_default();
+        (
+            format!("{floor_part}{roll_tag}"),
+            "Checking live Trade2 roll comps...".to_string(),
+        )
+    } else if let Some(ref f) = floor_str {
+        (
+            format!("FLOOR {f} · {roll_tag}"),
+            if roll.is_high_roll {
+                "High-roll Unique — verify on Trade2 before selling at floor".to_string()
+            } else {
+                "poe.ninja Unique floor".to_string()
+            },
+        )
+    } else {
+        (
+            format!("UNIQUE · {roll_tag}"),
+            "No poe.ninja floor — check Trade2".to_string(),
+        )
+    };
+
+    poe2_core::models::HudUpgradeCard {
+        anchor_x,
+        anchor_y,
+        verdict: poe2_core::models::UpgradeVerdict::PriceCheck,
+        slot: "Unique".to_string(),
+        item_title: if roll.name.is_empty() {
+            "Unique Item".to_string()
+        } else {
+            roll.name.clone()
+        },
+        build_name: roll.base_type.clone(),
+        dps_pct: 0.0,
+        ehp_pct: 0.0,
+        life_delta: 0.0,
+        es_delta: 0.0,
+        spirit_delta: 0.0,
+        red_flags: Vec::new(),
+        elapsed_ms,
+        price_headline: Some(headline),
+        price_detail: Some(detail),
+        craft_hud: None,
+    }
 }
 
 /// Toggle `id` inside the per-league `reprice_sheet.json` `done_ids` array (and sync sidecar
@@ -2394,5 +2625,53 @@ mod tests {
         assert!(rects.iter().any(|r| r.holds(1920 + 1450, 620)));
         // Click far outside on the left edge (screen space: 1920 + 60, 1300) -> NOT exempt (dismisses!)
         assert!(!rects.iter().any(|r| r.holds(1920 + 60, 1300)));
+    }
+
+    #[test]
+    fn focus_loss_clear_policy_honors_keep_overlay_visible_when_unfocused() {
+        assert!(should_clear_hud_for_focus_loss(false, false));
+        assert!(!should_clear_hud_for_focus_loss(false, true));
+        assert!(!should_clear_hud_for_focus_loss(true, false));
+        assert!(!should_clear_hud_for_focus_loss(true, true));
+    }
+
+    #[test]
+    fn expedition_crop_box_covers_standard_and_trims_ultrawide_pillarbox() {
+        let std_1440 = expedition_crop_box(poe2_core::models::PixelBox::new(0, 0, 2560, 1440));
+        assert_eq!(std_1440, poe2_core::models::PixelBox::new(0, 0, 2560, 1440));
+
+        let uw_32_9 = expedition_crop_box(poe2_core::models::PixelBox::new(0, 0, 5120, 1440));
+        assert!(uw_32_9.x > 0 && uw_32_9.width < 5120 && uw_32_9.height == 1440);
+    }
+
+    #[test]
+    fn unique_price_hud_card_formats_floor_pending_and_live_roll_comps() {
+        let roll = poe2_merchant::UniqueRollReport {
+            name: "Constricting Command".into(),
+            base_type: "Viper Cap".into(),
+            roll_pct: 92.0,
+            max_mod_pct: 96.0,
+            range_mod_count: 2,
+            is_roll_sensitive_unique: true,
+            is_high_roll: true,
+            mod_rolls: Vec::new(),
+        };
+        let pending = build_unique_price_hud_card(&roll, Some(1.5), None, true, 25.0, 100, 100, 3);
+        assert!(pending.price_headline.as_deref().unwrap_or("").contains("HIGH-ROLL 92%"));
+        assert!(pending.price_detail.as_deref().unwrap_or("").contains("Checking live Trade2"));
+
+        let lc = poe2_merchant::LiveCompsResult {
+            comp_count: 9,
+            floor_div: Some(7.0),
+            q25_div: Some(7.5),
+            median_div: Some(8.2),
+            q75_div: Some(9.5),
+            reliability: poe2_merchant::PriceReliability::High,
+            ..Default::default()
+        };
+        let live = build_unique_price_hud_card(&roll, Some(1.5), Some(&lc), false, 25.0, 100, 100, 420);
+        let hl = live.price_headline.as_deref().unwrap_or("");
+        assert!(hl.contains("8.2d") && hl.contains("HIGH"), "unexpected headline: {hl}");
+        assert!(live.price_detail.as_deref().unwrap_or("").contains("9 live comps"));
     }
 }

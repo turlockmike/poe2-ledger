@@ -1394,6 +1394,7 @@ impl OverlayEngine {
             cutouts,
             upgrade_card: None,
             unveil_card: None,
+            expedition_card: None,
             filter_badges,
             theme: self.settings.theme.clone(),
         };
@@ -1620,6 +1621,7 @@ mod tests {
             filter_badges: Vec::new(),
             upgrade_card: None,
             unveil_card: None,
+            expedition_card: None,
             theme: engine.settings.theme.clone(),
         });
         engine.last_stash_cache = Some(CachedStashRender {

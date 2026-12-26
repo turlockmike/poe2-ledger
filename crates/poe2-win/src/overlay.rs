@@ -1443,6 +1443,11 @@ pub mod win {
                     self.draw_unveil_card(unveil, s);
                 }
 
+                // Passive Expedition "Runeshape Combinations" Price Overlay Card
+                if let Some(ref expedition) = scene.expedition_card {
+                    self.draw_expedition_card(expedition, s);
+                }
+
                 // Draw customizable Item Filter Overlay badges & slot pins cleanly above cutouts
                 for badge in &scene.filter_badges {
                     let x0 = (badge.bounds.x as f32 * s + crop_left).max(4.0);
@@ -3563,6 +3568,165 @@ pub mod win {
             }
         }
 
+        /// Render compact dark-gold price badges next to each detected Expedition Runeshape
+        /// reward row and a bright-gold highlight border + `"★ BEST"` badge around the top row.
+        fn draw_expedition_card(
+            &mut self,
+            card: &poe2_core::models::ExpeditionOverlayCard,
+            s: f32,
+        ) {
+            if card.rows.is_empty() {
+                return;
+            }
+            let vp_w = self.width as f32;
+            let vp_h = self.height as f32;
+
+            unsafe {
+                // Compact dark-gold panel header tag above `card.panel_box`
+                let hdr_title = if card.title.is_empty() {
+                    "RUNESHAPE PRICES".to_string()
+                } else {
+                    card.title.to_ascii_uppercase()
+                };
+                let margin = 6.0 * s;
+                let hdr_w = ((hdr_title.chars().count() as f32) * 8.2 + 24.0)
+                    .clamp(150.0, 320.0)
+                    * s;
+                let hdr_h = 22.0 * s;
+                let hdr_left = (card.panel_box.x as f32)
+                    .clamp(margin, (vp_w - hdr_w - margin).max(margin));
+                let hdr_top = (card.panel_box.y as f32 - hdr_h - 6.0 * s)
+                    .clamp(margin, (vp_h - hdr_h - margin).max(margin));
+                let hdr_rect = D2D_RECT_F {
+                    left: hdr_left,
+                    top: hdr_top,
+                    right: (hdr_left + hdr_w).min(vp_w - margin),
+                    bottom: (hdr_top + hdr_h).min(vp_h - margin),
+                };
+                let hdr_rr = D2D1_ROUNDED_RECT {
+                    rect: hdr_rect,
+                    radiusX: 4.0 * s,
+                    radiusY: 4.0 * s,
+                };
+                self.dynamic_brush.SetColor(&parse_hex_color("#141009", 0.92));
+                self.d2d_ctx
+                    .FillRoundedRectangle(&hdr_rr, &self.dynamic_brush);
+                self.dynamic_brush.SetColor(&parse_hex_color("#c8aa6e", 0.90));
+                self.d2d_ctx
+                    .DrawRoundedRectangle(&hdr_rr, &self.dynamic_brush, 1.1 * s, None);
+                let hdr_w_utf16: Vec<u16> = hdr_title.encode_utf16().collect();
+                self.dynamic_brush.SetColor(&parse_hex_color("#f2d58a", 1.0));
+                self.d2d_ctx.DrawText(
+                    &hdr_w_utf16,
+                    &self.fmt_hud_badge,
+                    &hdr_rect,
+                    &self.dynamic_brush,
+                    D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                    Default::default(),
+                );
+
+                for row in &card.rows {
+                    let lay = compute_expedition_row_layout(row, vp_w, vp_h, s);
+
+                    // Crisp bright-gold highlight border around the #1 BEST reward row
+                    if let Some(hl) = lay.row_highlight_rect {
+                        let hl_rr = D2D1_ROUNDED_RECT {
+                            rect: D2D_RECT_F {
+                                left: hl.left,
+                                top: hl.top,
+                                right: hl.right,
+                                bottom: hl.bottom,
+                            },
+                            radiusX: 4.0 * s,
+                            radiusY: 4.0 * s,
+                        };
+                        self.dynamic_brush.SetColor(&parse_hex_color("#ffd75e", 0.10));
+                        self.d2d_ctx
+                            .FillRoundedRectangle(&hl_rr, &self.dynamic_brush);
+                        self.dynamic_brush.SetColor(&parse_hex_color("#ffd75e", 0.96));
+                        self.d2d_ctx.DrawRoundedRectangle(
+                            &hl_rr,
+                            &self.dynamic_brush,
+                            2.0 * s,
+                            None,
+                        );
+                    }
+
+                    // Compact dark-gold price badge beside the reward row
+                    let pill_d2d = D2D_RECT_F {
+                        left: lay.price_pill_rect.left,
+                        top: lay.price_pill_rect.top,
+                        right: lay.price_pill_rect.right,
+                        bottom: lay.price_pill_rect.bottom,
+                    };
+                    let pill_rr = D2D1_ROUNDED_RECT {
+                        rect: pill_d2d,
+                        radiusX: 5.0 * s,
+                        radiusY: 5.0 * s,
+                    };
+                    let (bg_hex, brd_hex, brd_w, fg_hex) = if row.is_best {
+                        ("#211808", "#ffd75e", 1.6 * s, "#ffe794")
+                    } else if row.total_price_div >= 0.95 {
+                        ("#19130a", "#d9b464", 1.2 * s, "#f7dc88")
+                    } else {
+                        ("#13100b", "#8a7244", 1.0 * s, "#dfd1b4")
+                    };
+                    self.dynamic_brush.SetColor(&parse_hex_color(bg_hex, 0.94));
+                    self.d2d_ctx
+                        .FillRoundedRectangle(&pill_rr, &self.dynamic_brush);
+                    self.dynamic_brush.SetColor(&parse_hex_color(brd_hex, 0.95));
+                    self.d2d_ctx
+                        .DrawRoundedRectangle(&pill_rr, &self.dynamic_brush, brd_w, None);
+
+                    let price_utf16: Vec<u16> = row.price_label.encode_utf16().collect();
+                    self.dynamic_brush.SetColor(&parse_hex_color(fg_hex, 1.0));
+                    self.d2d_ctx.DrawText(
+                        &price_utf16,
+                        &self.fmt_hud_badge,
+                        &pill_d2d,
+                        &self.dynamic_brush,
+                        D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                        Default::default(),
+                    );
+
+                    // Bright-gold "★ BEST" badge beside the #1 BEST price pill
+                    if let Some(br) = lay.best_badge_rect {
+                        let best_d2d = D2D_RECT_F {
+                            left: br.left,
+                            top: br.top,
+                            right: br.right,
+                            bottom: br.bottom,
+                        };
+                        let best_rr = D2D1_ROUNDED_RECT {
+                            rect: best_d2d,
+                            radiusX: 5.0 * s,
+                            radiusY: 5.0 * s,
+                        };
+                        self.dynamic_brush.SetColor(&parse_hex_color("#3a2909", 0.97));
+                        self.d2d_ctx
+                            .FillRoundedRectangle(&best_rr, &self.dynamic_brush);
+                        self.dynamic_brush.SetColor(&parse_hex_color("#ffd75e", 0.98));
+                        self.d2d_ctx.DrawRoundedRectangle(
+                            &best_rr,
+                            &self.dynamic_brush,
+                            1.5 * s,
+                            None,
+                        );
+                        let best_utf16: Vec<u16> = "★ BEST".encode_utf16().collect();
+                        self.dynamic_brush.SetColor(&parse_hex_color("#ffeb99", 1.0));
+                        self.d2d_ctx.DrawText(
+                            &best_utf16,
+                            &self.fmt_hud_badge,
+                            &best_d2d,
+                            &self.dynamic_brush,
+                            D2D1_DRAW_TEXT_OPTIONS_CLIP,
+                            Default::default(),
+                        );
+                    }
+                }
+            }
+        }
+
         /// Temporarily allow/exclude the overlay from screen capture (used for Alt+Shift+F HUD snapshot).
         pub fn set_capture_visible(&self, visible: bool) {
             unsafe {
@@ -4633,6 +4797,92 @@ pub mod win {
         cleaned
     }
 
+    /// Computed client-space rectangles for one Expedition reward row badge & optional `#1 BEST` highlight.
+    #[derive(Debug, Clone, PartialEq)]
+    pub struct ExpeditionRowLayout {
+        pub row_highlight_rect: Option<HudRect>,
+        pub price_pill_rect: HudRect,
+        pub best_badge_rect: Option<HudRect>,
+    }
+
+    /// Compute viewport-clamped Direct2D layout rects for one Expedition reward row:
+    /// places the dark-gold price badge at `anchor_box.x + anchor_box.width + 12 * s`,
+    /// vertically centered on `anchor_box`, and adds a crisp highlight border + `"★ BEST"`
+    /// badge for `row.is_best`, clamping everything strictly within the overlay viewport.
+    pub fn compute_expedition_row_layout(
+        row: &poe2_core::models::ExpeditionRewardRow,
+        viewport_w: f32,
+        viewport_h: f32,
+        s: f32,
+    ) -> ExpeditionRowLayout {
+        let margin = 6.0 * s;
+        let max_x = (viewport_w - margin).max(margin + 1.0);
+        let max_y = (viewport_h - margin).max(margin + 1.0);
+
+        let pill_h = (if row.is_best { 28.0 } else { 24.0 }) * s;
+        let char_w = 8.4 * s;
+        let pill_w = ((row.price_label.chars().count().max(4) as f32) * char_w + 20.0 * s)
+            .clamp(68.0 * s, 210.0 * s);
+        let best_w = 68.0 * s;
+        let gap = 6.0 * s;
+        let total_w = if row.is_best {
+            pill_w + gap + best_w
+        } else {
+            pill_w
+        };
+
+        let desired_x = (row.anchor_box.x + row.anchor_box.width) as f32 + 12.0 * s;
+        let max_left = (viewport_w - total_w - margin).max(margin);
+        let pill_left = desired_x.clamp(margin, max_left);
+
+        let center_y = row.anchor_box.y as f32 + (row.anchor_box.height as f32) * 0.5;
+        let max_top = (viewport_h - pill_h - margin).max(margin);
+        let pill_top = (center_y - pill_h * 0.5).clamp(margin, max_top);
+
+        let price_pill_rect = HudRect {
+            left: pill_left,
+            top: pill_top,
+            right: (pill_left + pill_w).min(max_x),
+            bottom: (pill_top + pill_h).min(max_y),
+        };
+
+        let best_badge_rect = if row.is_best {
+            let bl = (price_pill_rect.right + gap).min((max_x - best_w).max(margin));
+            Some(HudRect {
+                left: bl,
+                top: pill_top,
+                right: (bl + best_w).min(max_x),
+                bottom: (pill_top + pill_h).min(max_y),
+            })
+        } else {
+            None
+        };
+
+        let row_highlight_rect = if row.is_best {
+            let pad = 4.0 * s;
+            let hl = (row.anchor_box.x as f32 - pad).clamp(margin, max_x);
+            let ht = (row.anchor_box.y as f32 - pad).clamp(margin, max_y);
+            let hr =
+                ((row.anchor_box.x + row.anchor_box.width) as f32 + pad).clamp(hl + 1.0, max_x);
+            let hb =
+                ((row.anchor_box.y + row.anchor_box.height) as f32 + pad).clamp(ht + 1.0, max_y);
+            Some(HudRect {
+                left: hl,
+                top: ht,
+                right: hr,
+                bottom: hb,
+            })
+        } else {
+            None
+        };
+
+        ExpeditionRowLayout {
+            row_highlight_rect,
+            price_pill_rect,
+            best_badge_rect,
+        }
+    }
+
     /// Compute the client-space Direct2D rectangle of the Unveil Advisor HUD card (shared between
     /// Direct2D rendering and `hud_worker` click-outside exemption).
     pub fn compute_unveil_card_rect(
@@ -5338,6 +5588,67 @@ pub mod win {
 
                 let _ = DestroyWindow(hwnd);
             }
+        }
+
+        #[test]
+        fn expedition_row_layout_places_badges_and_clamps_to_viewport_edges() {
+            let normal_row = poe2_core::models::ExpeditionRewardRow {
+                raw_text: "25 Chaos Orb".into(),
+                matched_name: "Chaos Orb".into(),
+                quantity: Some(25),
+                unit_price_div: 0.05,
+                total_price_div: 1.25,
+                price_label: "1.2d".into(),
+                is_each: false,
+                is_best: false,
+                anchor_box: PixelBox::new(410, 240, 220, 26),
+            };
+            let lay = compute_expedition_row_layout(&normal_row, 2560.0, 1440.0, 1.0);
+            assert!(lay.row_highlight_rect.is_none());
+            assert!(lay.best_badge_rect.is_none());
+            // Placed at anchor_box.x + anchor_box.width + 12 = 642, vertically centered at y = 253
+            assert!((lay.price_pill_rect.left - 642.0).abs() < 1e-3);
+            let cy = (lay.price_pill_rect.top + lay.price_pill_rect.bottom) * 0.5;
+            assert!((cy - 253.0).abs() < 1e-3);
+
+            // Best row gets highlight border + non-overlapping "★ BEST" badge
+            let best_row = poe2_core::models::ExpeditionRewardRow {
+                raw_text: "3x Divine Orb".into(),
+                matched_name: "Divine Orb".into(),
+                quantity: Some(3),
+                unit_price_div: 1.0,
+                total_price_div: 3.0,
+                price_label: "3.0d".into(),
+                is_each: false,
+                is_best: true,
+                anchor_box: PixelBox::new(410, 290, 220, 26),
+            };
+            let blay = compute_expedition_row_layout(&best_row, 2560.0, 1440.0, 1.0);
+            let hl = blay.row_highlight_rect.expect("best highlight border");
+            let best_badge = blay.best_badge_rect.expect("best badge rect");
+            assert!(hl.left < 410.0 && hl.right > 630.0);
+            assert!(blay.price_pill_rect.right < best_badge.left);
+
+            // Near right & bottom viewport edges -> strictly clamped inside [6, viewport - 6] with zero overlap
+            let edge_row = poe2_core::models::ExpeditionRewardRow {
+                raw_text: "?x Divine Orb".into(),
+                matched_name: "Divine Orb".into(),
+                quantity: None,
+                unit_price_div: 1.0,
+                total_price_div: 1.0,
+                price_label: "1.0d each".into(),
+                is_each: true,
+                is_best: true,
+                anchor_box: PixelBox::new(1780, 1068, 130, 24),
+            };
+            let elay = compute_expedition_row_layout(&edge_row, 1920.0, 1080.0, 1.0);
+            let e_best = elay.best_badge_rect.expect("edge best badge");
+            let e_hl = elay.row_highlight_rect.expect("edge highlight");
+            assert!(elay.price_pill_rect.left >= 6.0 && e_best.right <= 1914.0);
+            assert!(elay.price_pill_rect.top >= 6.0 && elay.price_pill_rect.bottom <= 1074.0);
+            assert!(e_best.top >= 6.0 && e_best.bottom <= 1074.0);
+            assert!(elay.price_pill_rect.right < e_best.left);
+            assert!(e_hl.right <= 1914.0 && e_hl.bottom <= 1074.0);
         }
     }
 }

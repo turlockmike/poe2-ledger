@@ -905,3 +905,456 @@ fn perfect_essence_of_alacrity_mana_cost_efficiency_never_spoofs_eldra() {
         "19% Mana Cost Efficiency must NEVER set Bloodmark extra_bonus[26]!"
     );
 }
+
+#[test]
+fn poe2_1_0_1_multiline_wrapped_modifiers_under_headers_and_plain_ctrl_c() {
+    let pdb = crate::poe2db::Poe2Db::empty();
+
+    // 1. Ctrl+Alt+C with multi-line wrapped Implicit, Desecrated Prefix, Fractured Suffix,
+    //    Crafted Suffix (Bloodbound Essence), and a genuine 2-line hybrid Prefix.
+    let clip = concat!(
+        "Item Class: Sceptres\n",
+        "Rarity: Rare\n",
+        "Blight Rod\n",
+        "Rattling Sceptre\n",
+        "--------\n",
+        "Spirit: 100\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "{ Implicit Modifier — Minion }\n",
+        "Grants Skill: Level 20\n",
+        "Skeletal Warriors\n",
+        "— Unscalable Value\n",
+        "--------\n",
+        "{ Desecrated Prefix Modifier \"Amanamu's\" (Tier: 1) — Damage, Minion }\n",
+        "Minions deal 25(15-25)% increased Damage\n",
+        "if you've Hit Recently\n",
+        "{ Prefix Modifier \"Seraphim's\" (Tier: 1) — Spirit, Mana }\n",
+        "35(35-38)% increased Spirit\n",
+        "+44(42-45) to maximum Mana\n",
+        "{ Fractured Suffix Modifier \"of the Master\" (Tier: 1) — Minion }\n",
+        "48(36-50)% Surpassing Chance to gain a Puppet Master stack\n",
+        "whenever you use a Command Skill (fractured)\n",
+        "{ Suffix Modifier \"of the Warlord\" (Tier: 1) — Minion }\n",
+        "Allies in your Presence regenerate 3 Rage per second\n",
+        "if you have gained Rage Recently\n",
+        "--------\n",
+        "Fractured Item\n",
+    );
+    let parsed = parse_poe2_item(clip, &pdb).expect("parse wrapped multi-line Rattling Sceptre");
+    assert_eq!(parsed.slot_key, "Sceptre");
+    assert_eq!(
+        parsed.implicits,
+        vec!["Grants Skill: Level 20 Skeletal Warriors".to_string()],
+        "Wrapped implicit must join into 1 entry and drop standalone Unscalable Value"
+    );
+    assert_eq!(
+        parsed.mods.len(),
+        4,
+        "4 modifiers (wrapped + 2-line hybrid) must produce exactly 4 ParsedMods, got: {:?}",
+        parsed.mods
+    );
+    assert_eq!(
+        parsed.mods[0].text,
+        "Minions deal 25(15-25)% increased Damage if you've Hit Recently"
+    );
+    assert!(parsed.mods[0].desecrated);
+    assert_eq!(
+        parsed.mods[1].text,
+        "35(35-38)% increased Spirit + +44(42-45) to maximum Mana",
+        "Genuine 2-line hybrid must still join with ` + ` so secondary stat splits cleanly"
+    );
+    assert_eq!(
+        parsed.mods[2].text,
+        "48(36-50)% Surpassing Chance to gain a Puppet Master stack whenever you use a Command Skill"
+    );
+    assert!(parsed.mods[2].fractured);
+    assert!(parsed.mods[2].is_good);
+    assert_eq!(
+        parsed.mods[3].text,
+        "Allies in your Presence regenerate 3 Rage per second if you have gained Rage Recently"
+    );
+
+    let (st, meta) = state_from_parsed(&parsed);
+    assert_eq!(st.len, 4);
+    assert_eq!(
+        meta.extra_bonus[26], 0.0,
+        "Built-in Skeletal Warriors implicit must never spoof Eldra Bloodmark"
+    );
+    // Verify Puppet Master & Rage/sec both classify as non-dead BowProjDmg suffixes.
+    let mut extra = HashMap::new();
+    let tok_pm = parsed_mod_to_token(&parsed.mods[2], &parsed.slot_key, &mut extra);
+    let tok_rage = parsed_mod_to_token(&parsed.mods[3], &parsed.slot_key, &mut extra);
+    assert_eq!(tok_pm.fam, crate::state::FAM_BOW_PROJ_DMG);
+    assert_eq!(tok_pm.val, 48);
+    assert_eq!(tok_rage.fam, crate::state::FAM_BOW_PROJ_DMG);
+    assert_eq!(tok_rage.val, 36);
+
+    // 2. Plain Ctrl+C wrapped lines (including trailing `(fractured)` on continuation line).
+    let plain_wrapped = concat!(
+        "Item Class: Sceptres\n",
+        "Rarity: Rare\n",
+        "Blight Rod\n",
+        "Rattling Sceptre\n",
+        "--------\n",
+        "Spirit: 100\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "Grants Skill: Level 20 Skeletal Warriors\n",
+        "--------\n",
+        "+4 to Level of all Minion Skills\n",
+        "45% Surpassing Chance to gain a Puppet Master stack\n",
+        "whenever you use a Command Skill (fractured)\n",
+        "Allies in your Presence regenerate 3 Rage per second\n",
+        "if you have gained Rage Recently\n",
+    );
+    let parsed_plain = parse_poe2_item(plain_wrapped, &pdb).expect("parse plain wrapped sceptre");
+    assert_eq!(
+        parsed_plain.mods.len(),
+        3,
+        "Plain Ctrl+C wrapped mods + built-in Skeletal Warriors must produce exactly 3 explicit mods, got: {:?}",
+        parsed_plain.mods
+    );
+    assert_eq!(parsed_plain.mods[1].side, "suffix");
+    assert!(parsed_plain.mods[1].fractured);
+    assert_eq!(parsed_plain.mods[2].side, "suffix");
+    let tok_plain_pm = parsed_mod_to_token(&parsed_plain.mods[1], "Sceptre", &mut extra);
+    assert_eq!(tok_plain_pm.fam, crate::state::FAM_BOW_PROJ_DMG);
+    assert_eq!(tok_plain_pm.val, 45);
+
+    // 3. Wrapped conditional Runic Ward suffix must stay joined so it NEVER bypasses the guard!
+    let wrapped_alloy = concat!(
+        "Item Class: Gloves\n",
+        "Rarity: Rare\n",
+        "Woe Clasp\n",
+        "Vaal Gloves\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "{ Crafted Suffix Modifier \"of Adaptation\" (Tier: 1) }\n",
+        "14(10-15)% increased Attack Speed\n",
+        "while missing Runic Ward\n",
+    );
+    let parsed_rw = parse_poe2_item(wrapped_alloy, &pdb).expect("parse wrapped Runic Ward gloves");
+    assert_eq!(parsed_rw.mods.len(), 1);
+    assert_eq!(
+        parsed_rw.mods[0].text,
+        "14(10-15)% increased Attack Speed while missing Runic Ward"
+    );
+    let tok_rw = parsed_mod_to_token(&parsed_rw.mods[0], &parsed_rw.slot_key, &mut extra);
+    assert_eq!(
+        tok_rw.fam,
+        crate::state::FAM_DEAD_S,
+        "Wrapped Runic Ward AS must join with space and stay Dead_S, never AttackSpeed!"
+    );
+}
+
+#[test]
+fn poe2_1_0_1_bracketed_markup_stripping_and_classification() {
+    assert_eq!(
+        strip_poe2_markup("[CorruptedBlood|Corrupted Blood] cannot be inflicted on you"),
+        "Corrupted Blood cannot be inflicted on you"
+    );
+    assert_eq!(
+        strip_poe2_markup(
+            "Allies in your [Presence] regenerate 3 [Rage] per second if you have gained [Rage] [Recently]"
+        ),
+        "Allies in your Presence regenerate 3 Rage per second if you have gained Rage Recently"
+    );
+    assert_eq!(
+        strip_poe2_markup("unclosed [bracket stays intact and empty [] stays"),
+        "unclosed [bracket stays intact and empty [] stays"
+    );
+
+    let pdb = crate::poe2db::Poe2Db::empty();
+    let markup_wand = concat!(
+        "Item Class: Wands\n",
+        "Rarity: Rare\n",
+        "Crimson Spire\n",
+        "Siphoning Wand\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "Grants Skill: Level 18 [HeartOfIce|Heart of Ice]\n",
+        "--------\n",
+        "{ Prefix Modifier \"Runic\" (Tier: 1) — Damage, Caster }\n",
+        "+5 to Level of all [Spell|Spell Skills]\n",
+        "{ Crafted Suffix Modifier \"of the Sanguar\" (Tier: 1) — Damage }\n",
+        "[Empowered|Empowered Spells] inflict [CorruptedBlood|Corrupted Blood] onHit\n",
+        "equal to 28(20-30)% of Damage Dealt\n",
+    );
+    let parsed = parse_poe2_item(markup_wand, &pdb).expect("parse markup Wand");
+    assert_eq!(
+        parsed.mods.len(),
+        2,
+        "Built-in Heart of Ice with markup must NOT consume an affix slot, got: {:?}",
+        parsed.mods
+    );
+    assert_eq!(parsed.mods[0].text, "+5 to Level of all Spell Skills");
+    assert_eq!(
+        parsed.mods[1].text,
+        "Empowered Spells inflict Corrupted Blood onHit equal to 28(20-30)% of Damage Dealt"
+    );
+
+    let mut extra = HashMap::new();
+    let tok_lvl = parsed_mod_to_token(&parsed.mods[0], &parsed.slot_key, &mut extra);
+    let tok_sang = parsed_mod_to_token(&parsed.mods[1], &parsed.slot_key, &mut extra);
+    assert_eq!(tok_lvl.fam, crate::state::FAM_SPELL_LVL);
+    assert_eq!(tok_lvl.val, 5);
+    assert_eq!(tok_sang.fam, crate::state::FAM_SPELL_DMG);
+    assert_eq!(tok_sang.val, 28);
+    assert_ne!(tok_sang.fam, crate::state::FAM_DESEC_CB);
+
+    // Direct classify_universal_mod & short_mod_text on raw Trade2 markup strings
+    let (fam_bb, val_bb) = classify_universal_mod(
+        1,
+        "[CriticalHit|Critical Hits] with this weapon inflict [CorruptedBlood|Corrupted Blood] onHit equal to 24(21-27)% of Damage Dealt",
+        "CorruptedBloodFromAmbush",
+        1,
+        24,
+        "Trap",
+    );
+    assert_eq!(fam_bb, "BowProjDmg");
+    assert_eq!(val_bb, 24);
+    assert!(!short_mod_text("+42 to maximum [EnergyShield|Energy Shield]").contains('['));
+}
+
+#[test]
+fn poe2_1_0_1_granted_skills_traps_and_enriched_amulets() {
+    let pdb = crate::poe2db::Poe2Db::empty();
+
+    // 1. Item Class: Traps with built-in Grants Skill: Level 18 Shrapnel Trap + Bloodbound Essence
+    let trap_clip = concat!(
+        "Item Class: Traps\n",
+        "Rarity: Rare\n",
+        "Viper Snare\n",
+        "Arsonist's Trap\n",
+        "--------\n",
+        "Physical Damage: 59-98\n",
+        "Critical Hit Chance: 10.00%\n",
+        "Attacks per Second: 1.65\n",
+        "--------\n",
+        "Requires: Level 72, 95 Dex, 95 Int\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "Grants Skill: Level 18 Shrapnel Trap\n",
+        "--------\n",
+        "{ Prefix Modifier \"Incanter's\" (Tier: 1) — Damage }\n",
+        "68(60-74)% increased Trap Damage\n",
+        "{ Prefix Modifier \"Trapper's\" (Tier: 1) — Gem }\n",
+        "+4 to Level of all Trap Skills\n",
+        "{ Crafted Suffix Modifier \"of Bloodbound\" (Tier: 1) }\n",
+        "Critical Hits with this weapon inflicts Corrupted Blood onHit\n",
+        "equal to 26(21-27)% of Damage Dealt\n",
+        "{ Suffix Modifier \"of Nimbleness\" (Tier: 1) }\n",
+        "22(19-24)% increased Trap Throwing Speed\n",
+    );
+    let parsed_trap = parse_poe2_item(trap_clip, &pdb).expect("parse 1.0.1 Arsonist's Trap");
+    assert_eq!(parsed_trap.item_class, "Traps");
+    assert_eq!(parsed_trap.slot_key, "Trap");
+    assert_eq!(parsed_trap.base_type, "Arsonist's Trap");
+    assert_eq!(
+        parsed_trap.mods.len(),
+        4,
+        "Built-in Shrapnel Trap must NOT consume a Prefix/Suffix slot, got: {:?}",
+        parsed_trap.mods
+    );
+    let (st_trap, meta_trap) = state_from_parsed(&parsed_trap);
+    assert_eq!(meta_trap.slot_id, crate::state::SLOT_WAND);
+    assert_eq!(st_trap.len, 4);
+    for i in 0..(st_trap.len as usize) {
+        let fam = crate::state::mod_fam(st_trap.mods[i]);
+        assert!(
+            fam != crate::state::FAM_DEAD_P && fam != crate::state::FAM_DEAD_S,
+            "All 4 Trap mods must classify to non-dead semantic families, got fam={fam} on mod {}",
+            parsed_trap.mods[i].text
+        );
+    }
+
+    // 2. Built-in Sceptre Malice + Shield Raise Shield implicit must never consume slots or spoof Eldra
+    let malice_plain = concat!(
+        "Item Class: Sceptres\n",
+        "Rarity: Rare\n",
+        "Dread Sceptre\n",
+        "Omen Sceptre\n",
+        "--------\n",
+        "Spirit: 100\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "Grants Skill: Level 18 Malice\n",
+        "--------\n",
+        "+4 to Level of all Minion Skills\n",
+    );
+    let parsed_malice = parse_poe2_item(malice_plain, &pdb).expect("parse Omen Sceptre");
+    assert_eq!(parsed_malice.mods.len(), 1);
+    assert!(parsed_malice.mods[0].text.contains("Minion Skills"));
+
+    let shield_raise = concat!(
+        "Item Class: Shields\n",
+        "Rarity: Rare\n",
+        "Iron Wall\n",
+        "Tawhoan Tower Shield\n",
+        "--------\n",
+        "Armour: 620\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "{ Implicit Modifier }\n",
+        "Grants Skill: Raise Shield\n",
+        "--------\n",
+        "{ Prefix Modifier \"Carapaced\" (Tier: 1) }\n",
+        "+240 to Armour\n",
+    );
+    let parsed_shield = parse_poe2_item(shield_raise, &pdb).expect("parse Shield with Raise Shield");
+    assert_eq!(parsed_shield.mods.len(), 1);
+    let (_, meta_shield) = state_from_parsed(&parsed_shield);
+    assert_eq!(
+        meta_shield.extra_bonus[26], 0.0,
+        "Built-in Grants Skill: Raise Shield implicit must NEVER spoof Eldra Bloodmark extra_bonus[26]"
+    );
+
+    // 3. Enriched Crimson Amulet & Enriched Bloodstone Amulet (even with missing Item Class header)
+    for (base, imp) in [
+        ("Enriched Crimson Amulet", "2.4(1.5-3.0)% of Life Regenerated per second"),
+        ("Enriched Bloodstone Amulet", "6(5-7)% increased maximum Life"),
+    ] {
+        let clip = format!(
+            "Item Class: Amulets\n\
+             Rarity: Rare\n\
+             Soul Torc\n\
+             {base}\n\
+             --------\n\
+             Requires: Level 65\n\
+             --------\n\
+             Item Level: 82\n\
+             --------\n\
+             {{ Implicit Modifier — Life }}\n\
+             {imp}\n\
+             --------\n\
+             {{ Prefix Modifier \"Empress'\" (Tier: 1) }}\n\
+             +48(47-50) to Spirit\n\
+             {{ Suffix Modifier \"of the Overseer\" (Tier: 1) — Minion }}\n\
+             +3 to Level of all Minion Skills\n"
+        );
+        let parsed = parse_poe2_item(&clip, &pdb).expect("parse Enriched Amulet");
+        assert_eq!(parsed.base_type, base);
+        assert_eq!(parsed.slot_key, "Amulet");
+        assert_eq!(parsed.implicits, vec![imp.to_string()]);
+        assert_eq!(parsed.mods.len(), 2);
+        let (_, meta) = state_from_parsed(&parsed);
+        assert_eq!(meta.slot_id, crate::state::SLOT_AMULET);
+    }
+}
+
+#[test]
+fn poe2_1_0_1_greentusk_and_verisium_multiline_unique_and_rare_resilience() {
+    let pdb = crate::poe2db::Poe2Db::empty();
+
+    // 1. Ctrl+Alt+C Greentusk Unique with Verisium upgrade, wrapped multi-line clauses, and flavour text
+    let greentusk_adv = concat!(
+        "Item Class: One Hand Swords\n",
+        "Rarity: Unique\n",
+        "Greentusk\n",
+        "Sabre\n",
+        "--------\n",
+        "Physical Damage: 42-78 (augmented)\n",
+        "Critical Hit Chance: 6.50%\n",
+        "Attacks per Second: 1.50\n",
+        "--------\n",
+        "Requires: Level 65, 110 Str, 110 Dex\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "{ Unique Modifier — Attack }\n",
+        "120(100-140)% increased Physical Damage\n",
+        "{ Unique Modifier — Companion }\n",
+        "[Parry|Parried] Enemies take 30% increased Damage\n",
+        "from your Companions and Minions\n",
+        "{ Verisium Modifier — Attack }\n",
+        "Gain 15(10-20)% of Physical Damage as Extra Chaos Damage\n",
+        "while wielding two Swords\n",
+        "--------\n",
+        "\"The boar does not yield to the spear,\n",
+        "nor the hunter to the dark.\"\n",
+    );
+    let parsed_gt = parse_poe2_item(greentusk_adv, &pdb).expect("parse Ctrl+Alt+C Greentusk");
+    assert_eq!(parsed_gt.rarity, "Unique");
+    assert_eq!(parsed_gt.name, "Greentusk");
+    assert_eq!(parsed_gt.lock_reason.as_deref(), Some("UNIQUE"));
+    assert!(parsed_gt.corrupted);
+    assert_eq!(
+        parsed_gt.mods.len(),
+        3,
+        "Greentusk must parse 3 joined Unique/Verisium mods and NEVER parse flavour text, got: {:?}",
+        parsed_gt.mods
+    );
+    assert_eq!(
+        parsed_gt.mods[1].text,
+        "Parried Enemies take 30% increased Damage from your Companions and Minions"
+    );
+    assert_eq!(
+        parsed_gt.mods[2].text,
+        "Gain 15(10-20)% of Physical Damage as Extra Chaos Damage while wielding two Swords"
+    );
+    assert!(parsed_gt.mods[2].crafted);
+    assert!(
+        !parsed_gt.warnings.iter().any(|w| w.contains("max 6 supported")),
+        "Flavour text must never trigger >6 mods warning: {:?}",
+        parsed_gt.warnings
+    );
+
+    // 2. Plain Ctrl+C Greentusk Unique with wrapped mod + multi-line flavour text after `--------`
+    let greentusk_plain = concat!(
+        "Item Class: One Hand Swords\n",
+        "Rarity: Unique\n",
+        "Greentusk\n",
+        "Sabre\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "120% increased Physical Damage\n",
+        "Parried Enemies take 30% increased Damage\n",
+        "from your Companions and Minions\n",
+        "--------\n",
+        "\"The boar does not yield to the spear,\n",
+        "nor the hunter to the dark.\"\n",
+    );
+    let parsed_gt_plain = parse_poe2_item(greentusk_plain, &pdb).expect("parse plain Greentusk");
+    assert_eq!(parsed_gt_plain.lock_reason.as_deref(), Some("UNIQUE"));
+    assert_eq!(
+        parsed_gt_plain.mods.len(),
+        2,
+        "Plain Ctrl+C Unique must join wrapped lines and drop post-separator flavour text, got: {:?}",
+        parsed_gt_plain.mods
+    );
+    assert_eq!(
+        parsed_gt_plain.mods[1].text,
+        "Parried Enemies take 30% increased Damage from your Companions and Minions"
+    );
+
+    // 3. Rare item with `{ Verisium Crafted Prefix Modifier ... }` header
+    let verisium_rare = concat!(
+        "Item Class: Wands\n",
+        "Rarity: Rare\n",
+        "Aether Branch\n",
+        "Attuned Wand\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "{ Verisium Crafted Prefix Modifier \"Celestial\" (Tier: 1) — Mana, Gem }\n",
+        "+165(142-188) to maximum Mana\n",
+        "+1 to Level of all Spell Skills\n",
+    );
+    let parsed_ver = parse_poe2_item(verisium_rare, &pdb).expect("parse Verisium Rare Wand");
+    assert_eq!(parsed_ver.mods.len(), 1);
+    assert!(parsed_ver.mods[0].crafted);
+    assert_eq!(parsed_ver.mods[0].side, "prefix");
+    let mut extra = HashMap::new();
+    let tok_ver = parsed_mod_to_token(&parsed_ver.mods[0], &parsed_ver.slot_key, &mut extra);
+    assert_eq!(tok_ver.fam, crate::state::FAM_SPELL_LVL);
+    assert_eq!(tok_ver.val, 1);
+}

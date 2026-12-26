@@ -75,6 +75,7 @@ fn is_bow_proj_minion_dmg_line(low: &str) -> bool {
             "increased attack damage",
             "increased elemental damage with attacks",
             "increased grenade damage",
+            "increased trap damage",
             "increased minion damage",
             "minions deal",
             "companions deal",
@@ -516,6 +517,21 @@ pub fn classify_universal_mod(
     val: u16,
     slot_key: &str,
 ) -> (&'static str, u16) {
+    let stripped_low = strip_poe2_markup_cow(low);
+    let low: &str = if matches!(stripped_low, std::borrow::Cow::Owned(_)) {
+        // Lowercase display text extracted from `[Keyword|Display Text]` if caller passed mixed case.
+        // Zero allocation when `low` had no `[` markup.
+        &stripped_low
+    } else {
+        low
+    };
+    let lower_owned;
+    let low: &str = if low.bytes().any(|b| b.is_ascii_uppercase()) {
+        lower_owned = low.to_ascii_lowercase();
+        &lower_owned
+    } else {
+        low
+    };
     let slot_id = slot_key_to_id(slot_key);
     let cat = slot_category(slot_id);
 
@@ -1005,8 +1021,13 @@ pub fn classify_universal_mod(
         // 1.0.1 Essence of the Sanguar (Wand/Staff Suffix, ilvl 63) — NEVER spoof FAM_DESEC_CB!
         return ("SpellDmg", val.max(1));
     }
-    if low.contains("inflicts corrupted blood") && low.contains("damage dealt") {
-        // 1.0.1 Bloodbound Essence (Attack Weapon Suffix, ilvl 63) — NEVER spoof FAM_DESEC_CB!
+    if (low.contains("inflicts corrupted blood") || low.contains("inflict corrupted blood"))
+        && low.contains("damage dealt")
+    {
+        // 1.0.1 Bloodbound Essence (Attack Weapon / Trap Suffix, ilvl 63) — NEVER spoof FAM_DESEC_CB!
+        return ("BowProjDmg", val.max(1));
+    }
+    if low.contains("increased cooldown recovery rate for throwing traps") {
         return ("BowProjDmg", val.max(1));
     }
     if low.contains("regenerate ") && low.contains("rage per second") {
@@ -1068,6 +1089,12 @@ pub fn classify_universal_mod(
         return (
             "CastSpeed",
             extract_number_before(low, "increased cast speed", val),
+        );
+    }
+    if low.contains("increased trap throwing speed") {
+        return (
+            "CastSpeed",
+            extract_number_before(low, "increased trap throwing speed", val),
         );
     }
     let first_part = low.split(" + ").next().unwrap_or(low);
@@ -1210,9 +1237,10 @@ pub fn parsed_mod_to_token(
     slot_key: &str,
     extra_fams: &mut HashMap<String, u8>,
 ) -> ModToken {
-    let low = m.text.to_ascii_lowercase();
+    let clean_text = strip_poe2_markup_cow(&m.text);
+    let low = clean_text.to_ascii_lowercase();
     let side: u8 = if m.side == "prefix" { 0 } else { 1 };
-    let mut val = extract_midpoint_int(&m.text);
+    let mut val = extract_midpoint_int(&clean_text);
     let mut fm_veiled = false;
     let is_bloodmark_or_forgemark = contains_any(
         &low,
@@ -1363,7 +1391,7 @@ pub fn parsed_mod_to_token(
         ("SpellSkills".to_string(), if m.ilvl > 0 { m.ilvl } else { 50 })
     } else if low.contains("grants skill: decompose") {
         ("Eldra_Decomp".to_string(), 65)
-    } else if low.contains("grants skill:") && !low.starts_with("grants skill: level ") {
+    } else if low.contains("grants skill:") && !is_non_explicit_granted_skill(&low) {
         if slot_key_to_id(slot_key) == SLOT_BODY {
             val = 0;
             ("Eldra_Decomp".to_string(), 65)
@@ -1489,11 +1517,12 @@ fn accumulate_extra_line(
     extra: &mut [f64; crate::gbdt::N_FEATURES],
     charm_base: &mut u8,
 ) {
-    let low = line.trim().to_ascii_lowercase();
+    let clean_line = strip_poe2_markup_cow(line);
+    let low = clean_line.trim().to_ascii_lowercase();
     if low.is_empty() || low.starts_with("bonded:") {
         return;
     }
-    let v = extract_stat_f64(line);
+    let v = extract_stat_f64(&clean_line);
 
     if contains_any(
         &low,
@@ -1529,7 +1558,7 @@ fn accumulate_extra_line(
             || low.contains("maximum block chance")))
         || (slot_id != SLOT_BODY
             && low.contains("grants skill:")
-            && !low.starts_with("grants skill: level ")))
+            && !is_non_explicit_granted_skill(&low)))
         && !low.contains("decompose")
     {
         extra[26] = 1.0;

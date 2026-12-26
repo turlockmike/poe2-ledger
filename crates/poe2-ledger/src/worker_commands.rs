@@ -407,6 +407,8 @@ pub(crate) fn drain_web_commands(
                 engine.settings.tooltip_cutout = payload.tooltip_cutout;
                 engine.settings.trade_in_person = payload.trade_in_person;
                 engine.settings.start_minimized = payload.start_minimized;
+                engine.settings.keep_overlay_visible_when_unfocused =
+                    payload.keep_overlay_visible_when_unfocused;
                 engine.settings.glance_interval_seconds =
                     (payload.glance_interval_ms as f64 / 1000.0).clamp(0.04, 0.5);
                 engine.settings.auto_interval_seconds =

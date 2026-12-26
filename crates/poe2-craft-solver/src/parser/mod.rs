@@ -514,6 +514,300 @@ fn is_dash(c: char) -> bool {
     matches!(c, '-' | '–' | '—')
 }
 
+/// Strip PoE2 inline bracketed keyword markup in-place:
+/// - `[Keyword|Display Text]` -> `Display Text` (falls back to `Keyword` if right side is empty)
+/// - `[Keyword]` -> `Keyword`
+///
+/// Unclosed `[`, empty `[]`, and cross-line `[` are left untouched.
+pub(super) fn strip_poe2_markup_cow(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains('[') {
+        return std::borrow::Cow::Borrowed(text);
+    }
+    let bytes = text.as_bytes();
+    let n = bytes.len();
+    let mut out = String::with_capacity(n);
+    let mut i = 0usize;
+    while i < n {
+        if bytes[i] == b'[' {
+            let mut j = i + 1;
+            let mut found_close = false;
+            while j < n {
+                match bytes[j] {
+                    b']' => {
+                        found_close = true;
+                        break;
+                    }
+                    b'[' | b'\n' | b'\r' => break,
+                    _ => j += 1,
+                }
+            }
+            if found_close && j > i + 1 {
+                let inner = &text[i + 1..j];
+                if let Some((left, right)) = inner.split_once('|') {
+                    if !right.is_empty() {
+                        out.push_str(right);
+                    } else {
+                        out.push_str(left);
+                    }
+                } else {
+                    out.push_str(inner);
+                }
+                i = j + 1;
+                continue;
+            }
+            out.push('[');
+            i += 1;
+        } else {
+            let start = i;
+            i += 1;
+            while i < n && bytes[i] != b'[' {
+                i += 1;
+            }
+            out.push_str(&text[start..i]);
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
+/// Strip PoE2 inline bracketed keyword markup (`[Keyword|Display Text]` -> `Display Text`,
+/// `[Keyword]` -> `Keyword`).
+pub fn strip_poe2_markup(text: &str) -> String {
+    strip_poe2_markup_cow(text).into_owned()
+}
+
+/// True when `line` is a standalone PoE2 `"Unscalable Value"` annotation line.
+fn is_unscalable_value_line(low: &str) -> bool {
+    matches!(
+        low.trim(),
+        "unscalable value"
+            | "— unscalable value"
+            | "– unscalable value"
+            | "- unscalable value"
+            | "(unscalable value)"
+    )
+}
+
+/// True when `line` is a built-in non-explicit item granted skill property such as
+/// `Grants Skill: Level 18 Shrapnel Trap`, `Grants Skill: Level 20 Skeletal Warriors`,
+/// `Grants Skill: Level 18 Malice`, `Grants Skill: Level 18 Heart of Ice`,
+/// `Grants Skill: Raise Shield`, or `Grants Skill: Parry`.
+///
+/// Explicit Bloodmark suffixes without a `Level N` prefix (e.g. `Grants Skill: Decompose`)
+/// return `false` so they remain parsed as explicit modifiers.
+pub(super) fn is_non_explicit_granted_skill(line: &str) -> bool {
+    let cleaned = strip_poe2_markup_cow(line);
+    let mut low = cleaned.trim().to_ascii_lowercase();
+    loop {
+        let mut trimmed = false;
+        for tag in [
+            "(implicit)",
+            "(augmented)",
+            "(enchant)",
+            "(unscalable value)",
+            "— unscalable value",
+            "– unscalable value",
+            "- unscalable value",
+        ] {
+            if let Some(rest) = low.strip_suffix(tag) {
+                low = rest.trim().to_string();
+                trimmed = true;
+            }
+        }
+        if !trimmed {
+            break;
+        }
+    }
+    low.starts_with("grants skill: level ")
+        || low == "grants skill: raise shield"
+        || low == "grants skill: parry"
+}
+
+/// True when `next_line` is a wrapped sentence continuation of `prev_line` (joined with `" "`)
+/// rather than a distinct secondary stat line of a multi-stat hybrid modifier (joined with `" + "`).
+fn is_wrapped_continuation(prev_line: &str, next_line: &str) -> bool {
+    let prev = prev_line.trim();
+    let next = next_line.trim();
+    if prev.is_empty() || next.is_empty() {
+        return false;
+    }
+    // No standalone PoE2 stat line starts with a lowercase letter.
+    if next.as_bytes()[0].is_ascii_lowercase() {
+        return true;
+    }
+    // Trailing comma / semicolon / colon continues the clause onto the next line.
+    if prev.ends_with(',') || prev.ends_with(';') || prev.ends_with(':') {
+        return true;
+    }
+    // Incomplete trailing preposition / conjunction / article / modifier head / bare number
+    // (e.g. `Grants Skill: Level 20` + `Skeletal Warriors`, or `Adds 10 to 20` + `Fire Damage`)
+    // cannot end a complete stat line.
+    if !next.starts_with('+') {
+        let last_word = prev
+            .split_whitespace()
+            .last()
+            .unwrap_or("")
+            .trim_end_matches(|c: char| !c.is_ascii_alphanumeric())
+            .to_ascii_lowercase();
+        if (!last_word.is_empty()
+            && last_word.bytes().all(|b| b.is_ascii_digit())
+            && next.as_bytes()[0].is_ascii_alphabetic())
+            || matches!(
+            last_word.as_str(),
+            "to" | "of"
+                | "with"
+                | "as"
+                | "in"
+                | "on"
+                | "for"
+                | "from"
+                | "by"
+                | "at"
+                | "into"
+                | "onto"
+                | "than"
+                | "per"
+                | "the"
+                | "a"
+                | "an"
+                | "your"
+                | "their"
+                | "this"
+                | "these"
+                | "those"
+                | "and"
+                | "or"
+                | "if"
+                | "when"
+                | "while"
+                | "whenever"
+                | "where"
+                | "have"
+                | "has"
+                | "deal"
+                | "deals"
+                | "gain"
+                | "gains"
+                | "apply"
+                | "applies"
+                | "inflict"
+                | "inflicts"
+                | "reduced"
+                | "increased"
+                | "more"
+                | "less"
+                | "extra"
+                | "additional"
+                | "maximum"
+                | "minimum"
+                | "base"
+                | "socketed"
+                | "equipped"
+                | "supported"
+                | "all"
+                | "non"
+                | "also"
+                | "cannot"
+                | "be"
+                | "are"
+                | "is"
+                | "was"
+                | "were"
+                | "being"
+                | "equal"
+                | "level"
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Join stat lines belonging to a single `{ ... Modifier }` block:
+/// wrapped continuation lines join with `" "`, while distinct hybrid stat lines join with `" + "`.
+fn join_stat_lines<S: AsRef<str>>(stat_lines: &[S]) -> String {
+    if stat_lines.is_empty() {
+        return String::new();
+    }
+    let mut out = stat_lines[0].as_ref().trim().to_string();
+    for pair in stat_lines.windows(2) {
+        let prev = pair[0].as_ref().trim();
+        let next = pair[1].as_ref().trim();
+        if next.is_empty() {
+            continue;
+        }
+        if is_wrapped_continuation(prev, next) {
+            out.push(' ');
+            out.push_str(next);
+        } else {
+            out.push_str(" + ");
+            out.push_str(next);
+        }
+    }
+    out
+}
+
+/// Strip case-insensitive inline modifier status tags (`(fractured)`, `(desecrated)`, `(crafted)`,
+/// `(verisium)`) from a modifier line and report which flags were present.
+fn strip_inline_mod_tags(line: &str) -> (String, bool, bool, bool) {
+    let mut s = line.trim().to_string();
+    let mut fractured = false;
+    let mut desecrated = false;
+    let mut crafted = false;
+    loop {
+        let low = s.to_ascii_lowercase();
+        let mut changed = false;
+        for (tag, kind) in [
+            ("(fractured)", 0u8),
+            ("(desecrated)", 1u8),
+            ("(crafted)", 2u8),
+            ("(verisium)", 2u8),
+        ] {
+            if let Some(pos) = low.find(tag) {
+                match kind {
+                    0 => fractured = true,
+                    1 => desecrated = true,
+                    _ => crafted = true,
+                }
+                let mut next = String::with_capacity(s.len());
+                next.push_str(s[..pos].trim_end());
+                let after = s[pos + tag.len()..].trim_start();
+                if !next.is_empty() && !after.is_empty() {
+                    next.push(' ');
+                }
+                next.push_str(after);
+                s = next;
+                changed = true;
+                break;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    (s.trim().to_string(), fractured, desecrated, crafted)
+}
+
+/// Strip case-insensitive `(implicit)` tags from an implicit modifier line.
+fn strip_implicit_tag(line: &str) -> String {
+    let mut s = line.trim().to_string();
+    loop {
+        let low = s.to_ascii_lowercase();
+        if let Some(pos) = low.find("(implicit)") {
+            let mut next = String::with_capacity(s.len());
+            next.push_str(s[..pos].trim_end());
+            let after = s[pos + "(implicit)".len()..].trim_start();
+            if !next.is_empty() && !after.is_empty() {
+                next.push(' ');
+            }
+            next.push_str(after);
+            s = next;
+        } else {
+            break;
+        }
+    }
+    s.trim().to_string()
+}
+
 /// Strip parenthesized numeric ranges like `(80-95)` or `(48—60)` from a string.
 pub fn strip_paren_ranges(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
@@ -840,6 +1134,11 @@ const GOOD_SUFFIX_PATTERNS: &[&str] = &[
     "to maximum cold resistance",
     "to maximum lightning resistance",
     "to maximum chaos resistance",
+    "puppet master",
+    "corrupted blood cannot be inflicted",
+    "inflicts corrupted blood",
+    "inflict corrupted blood",
+    "increased trap throwing speed",
 ];
 
 fn is_good_parsed_mod(side: &str, text: &str, tier: u8) -> bool {
@@ -921,6 +1220,9 @@ fn parse_mod_header(line: &str) -> Option<ModHeaderParsed> {
         } else if rest_low.starts_with("master ") {
             crafted = true;
             rest = rest["master".len()..].trim_start();
+        } else if rest_low.starts_with("verisium ") {
+            crafted = true;
+            rest = rest["verisium".len()..].trim_start();
         } else if rest_low.starts_with("forgemarked ") {
             forgemarked = true;
             rest = rest["forgemarked".len()..].trim_start();
@@ -930,6 +1232,12 @@ fn parse_mod_header(line: &str) -> Option<ModHeaderParsed> {
         } else if rest_low.starts_with("veiled ") {
             veiled_hdr = true;
             rest = rest["veiled".len()..].trim_start();
+        } else if rest_low.starts_with("corrupted ") {
+            rest = rest["corrupted".len()..].trim_start();
+        } else if rest_low.starts_with("sanctified ") {
+            rest = rest["sanctified".len()..].trim_start();
+        } else if rest_low.starts_with("mutated ") {
+            rest = rest["mutated".len()..].trim_start();
         } else {
             break;
         }
@@ -942,6 +1250,12 @@ fn parse_mod_header(line: &str) -> Option<ModHeaderParsed> {
     } else if rest_low2.starts_with("suffix ") {
         rest = rest["suffix".len()..].trim_start();
         "suffix"
+    } else if rest_low2.starts_with("unique ") {
+        rest = rest["unique".len()..].trim_start();
+        "unique"
+    } else if crafted && rest_low2.starts_with("modifier") {
+        // `{ Verisium Modifier ... }` / `{ Crafted Modifier ... }` without explicit Prefix/Suffix
+        "unique"
     } else {
         return None;
     };
@@ -1077,6 +1391,9 @@ fn infer_plain_mod_side(low: &str, slot_key: &str) -> &'static str {
             "reservation efficiency",
             "light radius",
             "deflection rating",
+            "puppet master",
+            "rage per second",
+            "trap throwing speed",
             "grants skill:",
         ],
     ) {
@@ -1130,17 +1447,11 @@ fn is_plain_header_or_meta_line(ln: &str) -> bool {
         || ln == "Mirrored"
         || ln == "Split"
         || ln == "Unmodifiable"
-        || low == "unscalable value"
-        || low == "— unscalable value"
-        || low == "– unscalable value"
-        || low == "- unscalable value"
-        || low == "(unscalable value)"
+        || is_unscalable_value_line(&low)
         || low.contains("(implicit)")
         || low.contains("(enchant)")
         || low.contains("(rune)")
-        || low.starts_with("grants skill: level ")
-        || low == "grants skill: raise shield"
-        || low == "grants skill: parry"
+        || is_non_explicit_granted_skill(ln)
 }
 
 fn is_dual_side_plain_mod(low: &str) -> bool {
@@ -1730,7 +2041,8 @@ fn resolve_magic_plain_sides(it: &mut ParsedItem, raw_header: &str, pdb: &Poe2Db
 /// Parse a PoE2 `Ctrl+C` or `Ctrl+Alt+C` clipboard dump into a `ParsedItem`.
 pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
-    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let cleaned_input = strip_poe2_markup_cow(text);
+    let lines: Vec<&str> = cleaned_input.lines().map(str::trim).collect();
     let non_empty: Vec<&str> = lines.iter().copied().filter(|l| !l.is_empty()).collect();
     if non_empty.is_empty() {
         return Err("empty item text".to_string());
@@ -1911,35 +2223,90 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
     // Ctrl+Alt+C `{ Implicit Modifier }` blocks) without consuming explicit P/S crafting slots
     // and without double-counting when both `{ Implicit Modifier }` and `(implicit)` appear.
     {
+        let flush_implicit = |buf: &mut Vec<String>, it: &mut ParsedItem| {
+            if buf.is_empty() {
+                return;
+            }
+            let joined = join_stat_lines(buf);
+            buf.clear();
+            if joined.is_empty() {
+                return;
+            }
+            let clean_low = joined.to_ascii_lowercase();
+            if clean_low.contains("has ") && clean_low.contains("charm slot") {
+                let v = extract_midpoint_int(&joined).min(10) as u8;
+                if v > it.charm_slots {
+                    it.charm_slots = v;
+                }
+            }
+            it.implicits.push(joined);
+        };
         let mut in_implicit = false;
+        let mut imp_buf: Vec<String> = Vec::new();
         for &ln in &lines {
             if ln.starts_with("--------") || ln.is_empty() {
+                flush_implicit(&mut imp_buf, &mut it);
                 in_implicit = false;
                 continue;
             }
             let low = ln.to_ascii_lowercase();
             if ln.starts_with('{') {
-                in_implicit = low.contains("implicit modifier");
+                flush_implicit(&mut imp_buf, &mut it);
+                in_implicit =
+                    low.contains("implicit modifier") || low.contains("corrupted implicit");
                 continue;
             }
-            if in_implicit || low.contains("(implicit)") {
-                let clean = ln
-                    .replace(" (implicit)", "")
-                    .replace("(implicit)", "")
-                    .trim()
-                    .to_string();
+            if in_implicit {
+                if is_unscalable_value_line(&low)
+                    || matches!(
+                        ln,
+                        "Fractured Item"
+                            | "Forgemarked"
+                            | "Corrupted"
+                            | "Sanctified"
+                            | "Mirrored"
+                            | "Unidentified"
+                            | "Split"
+                            | "Unmodifiable"
+                    )
+                    || ln.starts_with("Note:")
+                    || ln.starts_with("note:")
+                {
+                    continue;
+                }
+                let clean = strip_implicit_tag(ln);
                 if !clean.is_empty() {
-                    let clean_low = clean.to_ascii_lowercase();
-                    if clean_low.contains("has ") && clean_low.contains("charm slot") {
-                        let v = extract_midpoint_int(&clean).min(10) as u8;
-                        if v > it.charm_slots {
-                            it.charm_slots = v;
+                    imp_buf.push(clean);
+                }
+            } else if low.contains("(implicit)") {
+                let clean = strip_implicit_tag(ln);
+                if !clean.is_empty() {
+                    if let Some(prev) = it.implicits.last_mut()
+                        && is_wrapped_continuation(prev, &clean)
+                    {
+                        prev.push(' ');
+                        prev.push_str(&clean);
+                        let clean_low = prev.to_ascii_lowercase();
+                        if clean_low.contains("has ") && clean_low.contains("charm slot") {
+                            let v = extract_midpoint_int(prev).min(10) as u8;
+                            if v > it.charm_slots {
+                                it.charm_slots = v;
+                            }
                         }
+                    } else {
+                        let clean_low = clean.to_ascii_lowercase();
+                        if clean_low.contains("has ") && clean_low.contains("charm slot") {
+                            let v = extract_midpoint_int(&clean).min(10) as u8;
+                            if v > it.charm_slots {
+                                it.charm_slots = v;
+                            }
+                        }
+                        it.implicits.push(clean);
                     }
-                    it.implicits.push(clean);
                 }
             }
         }
+        flush_implicit(&mut imp_buf, &mut it);
     }
 
     // Parse Ctrl+Alt+C advanced modifier blocks
@@ -1947,20 +2314,20 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
     let mut saw_advanced_headers = false;
     while idx < lines.len() {
         if let Some((
-            fractured,
-            desecrated,
-            crafted,
+            mut fractured,
+            mut desecrated,
+            mut crafted,
             forgemarked,
             bloodmarked,
             veiled_hdr,
-            side,
+            mut side,
             name,
             mut tier,
             quality_inc_pct,
         )) = parse_mod_header(lines[idx])
         {
             saw_advanced_headers = true;
-            let mut stat_lines: Vec<&str> = Vec::new();
+            let mut stat_lines: Vec<String> = Vec::new();
             let mut j = idx + 1;
             while j < lines.len() {
                 let nxt = lines[j];
@@ -1968,6 +2335,13 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
                 if nxt.is_empty()
                     || nxt.starts_with("--------")
                     || nxt.starts_with('{')
+                    || nxt.starts_with("Note:")
+                    || nxt.starts_with("note:")
+                    || nxt_low.starts_with("bonded:")
+                    || nxt_low.contains("(rune)")
+                    || nxt_low.contains("(enchant)")
+                    || nxt_low.contains("(implicit)")
+                    || is_non_explicit_granted_skill(nxt)
                     || nxt == "Fractured Item"
                     || nxt == "Forgemarked"
                     || nxt == "Corrupted"
@@ -1979,19 +2353,28 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
                 {
                     break;
                 }
-                if nxt_low == "unscalable value"
-                    || nxt_low == "— unscalable value"
-                    || nxt_low == "– unscalable value"
-                    || nxt_low == "- unscalable value"
-                    || nxt_low == "(unscalable value)"
-                {
+                if is_unscalable_value_line(&nxt_low) {
                     j += 1;
                     continue;
                 }
-                stat_lines.push(nxt);
+                let (clean_nxt, line_frac, line_desec, line_craft) = strip_inline_mod_tags(nxt);
+                fractured |= line_frac;
+                desecrated |= line_desec;
+                crafted |= line_craft;
+                if !clean_nxt.is_empty() {
+                    stat_lines.push(clean_nxt);
+                }
                 j += 1;
             }
-            let mut stat_txt = stat_lines.join(" + ");
+            let mut stat_txt = join_stat_lines(&stat_lines);
+            if is_non_explicit_granted_skill(&stat_txt) {
+                idx = j;
+                continue;
+            }
+            if side == "unique" {
+                let low_st = stat_txt.to_ascii_lowercase();
+                side = infer_plain_mod_side(&low_st, &it.slot_key).to_string();
+            }
             if stat_txt.is_empty() && name.is_empty() {
                 let side_cap = if side == "prefix" { "Prefix" } else { "Suffix" };
                 if bloodmarked {
@@ -2008,9 +2391,18 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
                 let side_cap = if side == "prefix" { "Prefix" } else { "Suffix" };
                 if bloodmarked && !low_st.contains("bloodmarked") {
                     stat_txt = format!("Bloodmarked {stat_txt}");
-                } else if forgemarked && !low_st.contains("forgemark") && !low_st.contains("hide") && !low_st.contains("gold") && !low_st.contains("iron") && !low_st.contains("bloodstone") {
+                } else if forgemarked
+                    && !low_st.contains("forgemark")
+                    && !low_st.contains("hide")
+                    && !low_st.contains("gold")
+                    && !low_st.contains("iron")
+                    && !low_st.contains("bloodstone")
+                {
                     stat_txt = format!("Forgemarked {side_cap} ({stat_txt})");
-                } else if veiled_hdr && !low_st.contains("veiled") && !low_st.contains("desecrated") {
+                } else if veiled_hdr
+                    && !low_st.contains("veiled")
+                    && !low_st.contains("desecrated")
+                {
                     stat_txt = format!("Veiled {side_cap}");
                 }
             }
@@ -2045,9 +2437,11 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
     // Fallback for plain Ctrl+C pastes (no `{ Prefix/Suffix Modifier ... }` headers).
     // Normal items never have explicit Prefix/Suffix mods, so skip this fallback entirely for them.
     if !saw_advanced_headers && !it.rarity.eq_ignore_ascii_case("normal") {
+        let is_unique = it.rarity.eq_ignore_ascii_case("unique");
         let mut after_ilvl = false;
         let mut past_ilvl_sep = false;
         let mut in_non_explicit_block = false;
+        let mut last_skipped_line: Option<&str> = None;
         for &ln in &lines {
             if ln.starts_with("Item Level:") {
                 after_ilvl = true;
@@ -2057,39 +2451,99 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
                 continue;
             }
             if ln.starts_with("--------") {
+                if is_unique && !it.mods.is_empty() {
+                    // On plain Ctrl+C Unique items, sections after the explicit Unique mod block
+                    // are flavour text / footer markers (already parsed in the first pass).
+                    break;
+                }
                 past_ilvl_sep = true;
                 in_non_explicit_block = false;
+                last_skipped_line = None;
                 continue;
             }
             if ln.starts_with('{') {
                 let low_hdr = ln.to_ascii_lowercase();
                 if low_hdr.contains("implicit modifier")
+                    || low_hdr.contains("corrupted implicit")
                     || low_hdr.contains("enhancement")
                     || low_hdr.contains("enchant")
+                    || low_hdr.contains("rune")
+                    || low_hdr.contains("bonded")
+                    || low_hdr.contains("granted skill")
                 {
                     in_non_explicit_block = true;
-                } else if low_hdr.contains("prefix") || low_hdr.contains("suffix") {
+                } else if low_hdr.contains("prefix")
+                    || low_hdr.contains("suffix")
+                    || low_hdr.contains("unique")
+                    || low_hdr.contains("verisium")
+                {
                     in_non_explicit_block = false;
                 }
+                last_skipped_line = None;
                 continue;
             }
             if !past_ilvl_sep || in_non_explicit_block || ln.is_empty() {
                 continue;
             }
             if is_plain_header_or_meta_line(ln) {
+                last_skipped_line = Some(ln);
                 continue;
             }
-            let low = ln.to_ascii_lowercase();
-            let fractured = low.contains("(fractured)");
-            let desecrated = low.contains("(desecrated)");
-            let crafted = low.contains("(crafted)");
-            let clean_txt = ln
-                .replace(" (fractured)", "")
-                .replace(" (desecrated)", "")
-                .replace(" (crafted)", "")
-                .trim()
-                .to_string();
-            if clean_txt.is_empty() {
+            if let Some(prev_skip) = last_skipped_line
+                && is_wrapped_continuation(prev_skip, ln)
+            {
+                last_skipped_line = Some(ln);
+                continue;
+            }
+            last_skipped_line = None;
+            let (clean_txt, fractured, desecrated, crafted) = strip_inline_mod_tags(ln);
+            if clean_txt.is_empty() || is_non_explicit_granted_skill(&clean_txt) {
+                continue;
+            }
+            // Join wrapped single-clause continuation lines onto the previous explicit modifier
+            // instead of misparsing them as a bogus extra Prefix/Suffix slot.
+            if let Some(prev_mod) = it.mods.last_mut()
+                && is_wrapped_continuation(&prev_mod.text, &clean_txt)
+            {
+                prev_mod.text.push(' ');
+                prev_mod.text.push_str(&clean_txt);
+                prev_mod.fractured |= fractured;
+                prev_mod.desecrated |= desecrated;
+                prev_mod.crafted |= crafted;
+                let comb_low = prev_mod.text.to_ascii_lowercase();
+                let is_veil = comb_low.contains("suffix")
+                    || comb_low.contains("prefix")
+                    || comb_low.contains("bloodmarked")
+                    || comb_low.contains("forgemark")
+                    || comb_low.contains("veiled")
+                    || comb_low.contains("unrevealed");
+                let (side, fam, mut ilvl, tier) = if !is_veil
+                    && let Some((s, f, il, tr)) = pdb.infer_mod_side_and_meta(
+                        &it.slot_key,
+                        &prev_mod.text,
+                        prev_mod.desecrated,
+                        prev_mod.crafted,
+                    ) {
+                    (s.to_string(), f, il, tr)
+                } else {
+                    let s = infer_plain_mod_side(&comb_low, &it.slot_key).to_string();
+                    let (f, il, tr) = pdb.lookup_mod_meta_with_tier(
+                        &it.slot_key,
+                        &s,
+                        "",
+                        &prev_mod.text,
+                        prev_mod.desecrated,
+                    );
+                    (s, f, il, tr)
+                };
+                if ilvl == 0 && prev_mod.desecrated {
+                    ilvl = 65;
+                }
+                prev_mod.side = side;
+                prev_mod.family = fam;
+                prev_mod.ilvl = ilvl;
+                prev_mod.tier = tier;
+                prev_mod.is_good = is_good_parsed_mod(&prev_mod.side, &prev_mod.text, prev_mod.tier);
                 continue;
             }
             let clean_low = clean_txt.to_ascii_lowercase();
