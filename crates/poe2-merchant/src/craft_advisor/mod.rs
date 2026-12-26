@@ -17,7 +17,6 @@ pub mod unveil;
 #[cfg(test)]
 mod tests;
 
-use crate::poe2price::fetch_poe2price_batch;
 use crate::v3_pricer::{
     V3PriceRequest, V3PriceVerdict, finish_stage_b_live_comps, stage_a_price_item_v3,
 };
@@ -31,7 +30,8 @@ use std::time::Instant;
 
 pub use eval::{
     CollectedOutcomes, MAX_ADVISOR_UNIQUE_OUTCOMES, collect_unique_outcome_texts,
-    evaluate_candidates, evaluate_candidates_with_evaluator, score_candidates_with_batch_prices,
+    evaluate_candidates, evaluate_candidates_with_evaluator, price_outcome_texts_with_local_model,
+    score_candidates_with_batch_prices,
 };
 pub use moves::{
     CandidateMove, CandidateOutcome, OutcomeAlgebra, generate_candidate_moves, lookup_mod_factor,
@@ -213,7 +213,7 @@ where
             let stage_b_handle = scope.spawn(|| finish_stage_b_live_comps(&price_req, stage_a));
             let batch_prices = if run_stage_c {
                 let refs: Vec<&str> = collected.unique_texts.iter().map(String::as_str).collect();
-                fetch_poe2price_batch(
+                eval::price_outcome_texts_with_local_model(
                     &refs,
                     req.league,
                     req.league_dir,
@@ -221,10 +221,8 @@ where
                     false,
                     req.no_cache,
                     req.bin_override,
+                    req.pdb,
                 )
-                .into_iter()
-                .map(|opt| opt.map(|e| e.price_div))
-                .collect()
             } else {
                 vec![None; collected.unique_texts.len()]
             };

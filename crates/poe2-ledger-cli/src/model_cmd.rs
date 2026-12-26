@@ -1,0 +1,869 @@
+//! `pcb model`: Manage, inspect, seed, and tune the per-league self-learning Local Factor Model
+//! (`local_factor_model.json`, `model_overrides.json`, `model_observations.jsonl`).
+
+use anyhow::{Result, bail};
+use clap::{Args, Subcommand};
+use poe2_core::market::NinjaClient;
+use poe2_core::state::league_state_dir;
+use poe2_craft_solver::Poe2Db;
+use poe2_merchant::{
+    DEFAULT_BASE_TYPE_KEY, LocalFactorModel, ModelOverridesFile, SynergyOverride,
+    load_local_factor_model, load_model_overrides, local_factor_model_path,
+    model_observations_path, model_overrides_path, read_model_observations,
+    save_model_overrides_atomic, seed_local_model_from_caches,
+};
+use serde::{Deserialize, Serialize};
+use std::fmt::Write as _;
+use std::path::Path;
+
+/// Top-level arguments for `pcb model`.
+#[derive(Args, Debug, Clone)]
+pub struct ModelArgs {
+    #[command(subcommand)]
+    pub action: ModelSubcommand,
+}
+
+#[derive(Subcommand, Debug, Clone)]
+pub enum ModelSubcommand {
+    /// Show model coverage, learned slots/curves, overrides, rolling MAPE, and top 10 worst disagreements.
+    Status {
+        /// League name (defaults to configured active league or "Conquerors of Wraeclast").
+        #[arg(long)]
+        league: Option<String>,
+        /// Emit structured JSON to stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Seed `local_factor_model.json` offline (0 API calls) from existing league caches & JSONL logs.
+    Seed {
+        /// League name (defaults to configured active league or "Conquerors of Wraeclast").
+        #[arg(long)]
+        league: Option<String>,
+        /// Emit structured JSON to stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect or edit human/agent overrides in `model_overrides.json` (never overwritten by online learning).
+    Override {
+        /// League name (defaults to configured active league or "Conquerors of Wraeclast").
+        #[arg(long)]
+        league: Option<String>,
+        /// List all configured overrides in `model_overrides.json`.
+        #[arg(long)]
+        list: bool,
+        /// Target slot key (e.g. "Focus", "Ring", "Boots (INT)", "Amulet").
+        #[arg(long)]
+        slot: Option<String>,
+        /// Normalized modifier key (e.g. "+# to Level of all Minion Skills").
+        #[arg(long = "mod-key")]
+        mod_key: Option<String>,
+        /// Base type name (for base-mult override) or base substring (with `--synergy`).
+        #[arg(long)]
+        base: Option<String>,
+        /// Direct multiplier value (e.g. `2.5`).
+        #[arg(long)]
+        mult: Option<f64>,
+        /// Add/update a multi-mod synergy override rule.
+        #[arg(long)]
+        synergy: bool,
+        /// Comma-separated required mod substrings for `--synergy` (e.g. "minion skills,chaos resistance").
+        #[arg(long)]
+        require: Option<String>,
+        /// Optional human note for a `--synergy` rule.
+        #[arg(long)]
+        note: Option<String>,
+        /// Remove the `--mod-key` override for `--slot`.
+        #[arg(long = "clear-mod")]
+        clear_mod: bool,
+        /// Remove the `--base` override for `--slot`.
+        #[arg(long = "clear-base")]
+        clear_base: bool,
+        /// Emit structured JSON to stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inspect learned base intercepts and top modifier roll curves for one slot.
+    Inspect {
+        /// Target slot key (case-insensitive; e.g. "Focus", "Ring", "Boots (INT)").
+        #[arg(long)]
+        slot: String,
+        /// League name (defaults to configured active league or "Conquerors of Wraeclast").
+        #[arg(long)]
+        league: Option<String>,
+        /// Emit structured JSON to stdout.
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SlotStatusRow {
+    slot_key: String,
+    bases: usize,
+    mod_curves: usize,
+    eval_count: u64,
+    rolling_abs_log_err: f64,
+    rolling_mape_pct: f64,
+    default_base_ex: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct DisagreementRow {
+    timestamp_utc: String,
+    slot_key: String,
+    base_type: String,
+    item_name: String,
+    local_pred_ex: f64,
+    local_conf: u32,
+    truth_ex: f64,
+    truth_source: String,
+    abs_log_err: f64,
+    pct_err: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ModelStatusOutput {
+    league: String,
+    model_path: String,
+    overrides_path: String,
+    observations_path: String,
+    updated_at_utc: String,
+    slots_learned: usize,
+    total_mod_curves: usize,
+    total_overrides: usize,
+    total_poe2price_obs: u64,
+    total_live_comp_obs: u64,
+    observations_logged: usize,
+    slots: Vec<SlotStatusRow>,
+    worst_disagreements: Vec<DisagreementRow>,
+}
+
+fn load_poe2db_best_effort(data_dir: &Path) -> Poe2Db {
+    let p = data_dir.join("poe2db_1_0.json");
+    if p.is_file()
+        && let Ok(db) = Poe2Db::load_from_file(&p)
+    {
+        return db;
+    }
+    Poe2Db::default()
+}
+
+fn cached_ex_per_div(state_dir: &Path, league: &str) -> f64 {
+    let ninja = NinjaClient::new(state_dir.join("ninja"));
+    let epd = ninja.load_cached_book(league).ex_per_div;
+    if epd.is_finite() && epd > 0.0 {
+        epd
+    } else {
+        250.0
+    }
+}
+
+fn find_slot_key_case_insensitive<'a>(
+    model: &'a LocalFactorModel,
+    query: &str,
+) -> Option<&'a str> {
+    let q = query.trim();
+    if model.slots.contains_key(q) {
+        return model.slots.get_key_value(q).map(|(k, _)| k.as_str());
+    }
+    let q_low = q.to_ascii_lowercase();
+    if let Some((k, _)) = model
+        .slots
+        .iter()
+        .find(|(k, _)| k.to_ascii_lowercase() == q_low)
+    {
+        return Some(k.as_str());
+    }
+    let matches: Vec<&str> = model
+        .slots
+        .keys()
+        .filter(|k| k.to_ascii_lowercase().contains(&q_low))
+        .map(String::as_str)
+        .collect();
+    if matches.len() == 1 {
+        Some(matches[0])
+    } else {
+        None
+    }
+}
+
+/// Execute `pcb model <subcommand>`.
+pub fn run_model(
+    args: &ModelArgs,
+    resolved_league: &str,
+    state_dir: &Path,
+    data_dir: &Path,
+) -> Result<String> {
+    let league_dir = league_state_dir(state_dir, resolved_league);
+
+    match &args.action {
+        ModelSubcommand::Status { json, .. } => run_status(&league_dir, resolved_league, *json),
+        ModelSubcommand::Seed { json, .. } => {
+            let epd = cached_ex_per_div(state_dir, resolved_league);
+            let pdb = load_poe2db_best_effort(data_dir);
+            let summary = seed_local_model_from_caches(&league_dir, resolved_league, epd, &pdb)?;
+            if *json {
+                return Ok(serde_json::to_string_pretty(&summary)?);
+            }
+            let mut out = String::new();
+            let _ = writeln!(out, "Local Factor Model Seeded — {resolved_league}");
+            let _ = writeln!(
+                out,
+                "  poe2price obs seeded : {}",
+                summary.poe2price_seeded
+            );
+            let _ = writeln!(
+                out,
+                "  live comps seeded    : {}",
+                summary.live_comps_seeded
+            );
+            let _ = writeln!(out, "  slots learned        : {}", summary.slots_learned);
+            let _ = writeln!(out, "  mod curves learned   : {}", summary.mod_curves);
+            let _ = writeln!(
+                out,
+                "  saved to             : {}",
+                local_factor_model_path(&league_dir).display()
+            );
+            Ok(out)
+        }
+        ModelSubcommand::Override {
+            list,
+            slot,
+            mod_key,
+            base,
+            mult,
+            synergy,
+            require,
+            note,
+            clear_mod,
+            clear_base,
+            json,
+            ..
+        } => run_override(
+            &league_dir,
+            *list,
+            slot.as_deref(),
+            mod_key.as_deref(),
+            base.as_deref(),
+            *mult,
+            *synergy,
+            require.as_deref(),
+            note.as_deref(),
+            *clear_mod,
+            *clear_base,
+            *json,
+        ),
+        ModelSubcommand::Inspect { slot, json, .. } => {
+            run_inspect(&league_dir, resolved_league, slot, *json)
+        }
+    }
+}
+
+fn run_status(league_dir: &Path, league: &str, json: bool) -> Result<String> {
+    let model = load_local_factor_model(league_dir, league);
+    let overrides = load_model_overrides(league_dir);
+    let obs = read_model_observations(league_dir);
+
+    let mut slot_rows: Vec<SlotStatusRow> = Vec::with_capacity(model.slots.len());
+    for (sk, sm) in &model.slots {
+        let base_count = sm
+            .base_ex_by_type
+            .keys()
+            .filter(|k| k.as_str() != DEFAULT_BASE_TYPE_KEY)
+            .count();
+        let approx_mape_pct = if sm.eval_count > 0 {
+            ((sm.rolling_abs_log_err.exp() - 1.0) * 100.0).max(0.0)
+        } else {
+            0.0
+        };
+        slot_rows.push(SlotStatusRow {
+            slot_key: sk.clone(),
+            bases: base_count,
+            mod_curves: sm.mods.len(),
+            eval_count: sm.eval_count,
+            rolling_abs_log_err: sm.rolling_abs_log_err,
+            rolling_mape_pct: (approx_mape_pct * 10.0).round() / 10.0,
+            default_base_ex: sm
+                .base_ex_by_type
+                .get(DEFAULT_BASE_TYPE_KEY)
+                .map(|s| s.value),
+        });
+    }
+
+    let mut disagreements: Vec<DisagreementRow> = Vec::new();
+    for r in &obs {
+        let Some(pred_ex) = r.local_pred_ex.filter(|v| v.is_finite() && *v > 0.0) else {
+            continue;
+        };
+        let (truth_ex, src) = if let Some(lc) = r.live_comps_fair_ex.filter(|v| v.is_finite() && *v > 0.0) {
+            (lc, format!("Live ({} comps)", r.live_comps_count))
+        } else if let Some(p2p) = r.poe2price_ex.filter(|v| v.is_finite() && *v > 0.0) {
+            (p2p, "poe2price".to_string())
+        } else {
+            continue;
+        };
+        let abs_log_err = (truth_ex / pred_ex).ln().abs();
+        let pct_err = ((pred_ex - truth_ex).abs() / truth_ex.max(0.1)) * 100.0;
+        disagreements.push(DisagreementRow {
+            timestamp_utc: r.timestamp_utc.clone(),
+            slot_key: r.slot_key.clone(),
+            base_type: r.base_type.clone(),
+            item_name: r.item_name.clone(),
+            local_pred_ex: pred_ex,
+            local_conf: r.local_conf,
+            truth_ex,
+            truth_source: src,
+            abs_log_err: (abs_log_err * 1000.0).round() / 1000.0,
+            pct_err: (pct_err * 10.0).round() / 10.0,
+        });
+    }
+    disagreements.sort_by(|a, b| b.abs_log_err.total_cmp(&a.abs_log_err));
+    disagreements.truncate(10);
+
+    let status = ModelStatusOutput {
+        league: league.to_string(),
+        model_path: local_factor_model_path(league_dir).display().to_string(),
+        overrides_path: model_overrides_path(league_dir).display().to_string(),
+        observations_path: model_observations_path(league_dir).display().to_string(),
+        updated_at_utc: model.updated_at_utc.clone(),
+        slots_learned: model.slots.len(),
+        total_mod_curves: model.total_mod_curves(),
+        total_overrides: overrides.total_overrides(),
+        total_poe2price_obs: model.total_poe2price_obs,
+        total_live_comp_obs: model.total_live_comp_obs,
+        observations_logged: obs.len(),
+        slots: slot_rows,
+        worst_disagreements: disagreements,
+    };
+
+    if json {
+        return Ok(serde_json::to_string_pretty(&status)?);
+    }
+
+    let mut out = String::new();
+    let _ = writeln!(out, "Local Factor Model Status — {}", status.league);
+    let _ = writeln!(
+        out,
+        "  Slots learned      : {} | Mod curves: {} | Manual overrides: {}",
+        status.slots_learned, status.total_mod_curves, status.total_overrides
+    );
+    let _ = writeln!(
+        out,
+        "  Teacher obs        : {} poe2price | {} live comps | {} logged obs",
+        status.total_poe2price_obs, status.total_live_comp_obs, status.observations_logged
+    );
+    let _ = writeln!(out, "  Model file         : {}", status.model_path);
+    let _ = writeln!(out, "  Overrides file     : {}", status.overrides_path);
+
+    if status.slots.is_empty() {
+        let _ = writeln!(
+            out,
+            "\n  (Model is empty — run `pcb model seed` to seed offline from existing caches.)"
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "\n  {:<24} {:>5} {:>7} {:>6} {:>10} {:>10}",
+            "Slot", "Bases", "Curves", "Evals", "MAPE%", "Base(ex)"
+        );
+        let _ = writeln!(out, "  {}", "-".repeat(67));
+        for row in &status.slots {
+            let mape = if row.eval_count > 0 {
+                format!("{:.1}%", row.rolling_mape_pct)
+            } else {
+                "—".to_string()
+            };
+            let base = row
+                .default_base_ex
+                .map(|v| format!("{v:.1}"))
+                .unwrap_or_else(|| "—".to_string());
+            let _ = writeln!(
+                out,
+                "  {:<24} {:>5} {:>7} {:>6} {:>10} {:>10}",
+                row.slot_key, row.bases, row.mod_curves, row.eval_count, mape, base
+            );
+        }
+    }
+
+    if !status.worst_disagreements.is_empty() {
+        let _ = writeln!(out, "\n  Top Worst Disagreements (model_observations.jsonl):");
+        for (i, d) in status.worst_disagreements.iter().enumerate() {
+            let _ = writeln!(
+                out,
+                "  {:>2}. {:<28} [{}] local {:.1}ex (c{}) vs {} {:.1}ex (|ln|={:.2}, {:.0}%)",
+                i + 1,
+                d.item_name.chars().take(28).collect::<String>(),
+                d.slot_key,
+                d.local_pred_ex,
+                d.local_conf,
+                d.truth_source,
+                d.truth_ex,
+                d.abs_log_err,
+                d.pct_err
+            );
+        }
+    }
+
+    Ok(out)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_override(
+    league_dir: &Path,
+    list: bool,
+    slot: Option<&str>,
+    mod_key: Option<&str>,
+    base: Option<&str>,
+    mult: Option<f64>,
+    synergy: bool,
+    require: Option<&str>,
+    note: Option<&str>,
+    clear_mod: bool,
+    clear_base: bool,
+    json: bool,
+) -> Result<String> {
+    let mut ov = load_model_overrides(league_dir);
+
+    let is_mutation = clear_mod || clear_base || synergy || mult.is_some();
+    if list || !is_mutation {
+        if json {
+            return Ok(serde_json::to_string_pretty(&ov)?);
+        }
+        return Ok(format_overrides_list(league_dir, &ov));
+    }
+
+    let slot_key = slot
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("--slot <slot> is required when modifying overrides"))?;
+
+    if clear_mod {
+        let mk = mod_key
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("--mod-key <key> is required with --clear-mod"))?;
+        let removed = ov
+            .mod_mult_overrides
+            .get_mut(slot_key)
+            .and_then(|m| m.remove(mk))
+            .is_some();
+        if ov
+            .mod_mult_overrides
+            .get(slot_key)
+            .is_some_and(|m| m.is_empty())
+        {
+            ov.mod_mult_overrides.remove(slot_key);
+        }
+        save_model_overrides_atomic(league_dir, &ov)?;
+        return Ok(if json {
+            serde_json::to_string_pretty(&ov)?
+        } else if removed {
+            format!("Removed mod override [{slot_key}] \"{mk}\"")
+        } else {
+            format!("No mod override existed for [{slot_key}] \"{mk}\"")
+        });
+    }
+
+    if clear_base {
+        let bt = base
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| anyhow::anyhow!("--base <base_type> is required with --clear-base"))?;
+        let removed = ov
+            .slot_base_mult
+            .get_mut(slot_key)
+            .and_then(|m| m.remove(bt))
+            .is_some();
+        if ov
+            .slot_base_mult
+            .get(slot_key)
+            .is_some_and(|m| m.is_empty())
+        {
+            ov.slot_base_mult.remove(slot_key);
+        }
+        save_model_overrides_atomic(league_dir, &ov)?;
+        return Ok(if json {
+            serde_json::to_string_pretty(&ov)?
+        } else if removed {
+            format!("Removed base override [{slot_key}] \"{bt}\"")
+        } else {
+            format!("No base override existed for [{slot_key}] \"{bt}\"")
+        });
+    }
+
+    let mult_val = mult.ok_or_else(|| anyhow::anyhow!("--mult <f64> is required"))?;
+    if !mult_val.is_finite() || mult_val <= 0.01 || mult_val >= 1_000.0 {
+        bail!("--mult must be finite and in (0.01, 1000.0), got {mult_val}");
+    }
+
+    if synergy {
+        let req_raw = require
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                anyhow::anyhow!("--require <mod1,mod2> is required with --synergy")
+            })?;
+        let required_mods: Vec<String> = req_raw
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if required_mods.is_empty() {
+            bail!("--require must contain at least one non-empty mod substring");
+        }
+        let base_contains = base
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let rule = SynergyOverride {
+            slot: slot_key.to_string(),
+            required_mods: required_mods.clone(),
+            base_type_contains: base_contains.clone(),
+            multiplier: mult_val,
+            note: note.unwrap_or("").trim().to_string(),
+        };
+        if let Some(existing) = ov.synergy_rules.iter_mut().find(|r| {
+            r.slot.eq_ignore_ascii_case(slot_key)
+                && r.required_mods == required_mods
+                && r.base_type_contains == base_contains
+        }) {
+            *existing = rule;
+        } else {
+            ov.synergy_rules.push(rule);
+        }
+        save_model_overrides_atomic(league_dir, &ov)?;
+        return Ok(if json {
+            serde_json::to_string_pretty(&ov)?
+        } else {
+            format!(
+                "Saved synergy override [{slot_key}] require=[{}] mult=x{mult_val:.2}",
+                required_mods.join(", ")
+            )
+        });
+    }
+
+    if let Some(mk) = mod_key.map(str::trim).filter(|s| !s.is_empty()) {
+        ov.mod_mult_overrides
+            .entry(slot_key.to_string())
+            .or_default()
+            .insert(mk.to_string(), mult_val);
+        save_model_overrides_atomic(league_dir, &ov)?;
+        return Ok(if json {
+            serde_json::to_string_pretty(&ov)?
+        } else {
+            format!("Saved mod override [{slot_key}] \"{mk}\" = x{mult_val:.2}")
+        });
+    }
+
+    if let Some(bt) = base.map(str::trim).filter(|s| !s.is_empty()) {
+        ov.slot_base_mult
+            .entry(slot_key.to_string())
+            .or_default()
+            .insert(bt.to_string(), mult_val);
+        save_model_overrides_atomic(league_dir, &ov)?;
+        return Ok(if json {
+            serde_json::to_string_pretty(&ov)?
+        } else {
+            format!("Saved base override [{slot_key}] \"{bt}\" = x{mult_val:.2}")
+        });
+    }
+
+    bail!("Specify one of --list, --mod-key, --base, --synergy, --clear-mod, or --clear-base")
+}
+
+fn format_overrides_list(league_dir: &Path, ov: &ModelOverridesFile) -> String {
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "Model Overrides ({} total) — {}",
+        ov.total_overrides(),
+        model_overrides_path(league_dir).display()
+    );
+    if ov.total_overrides() == 0 {
+        let _ = writeln!(out, "  (No overrides configured.)");
+        return out;
+    }
+    if !ov.slot_base_mult.is_empty() {
+        let _ = writeln!(out, "\n  Base Multipliers:");
+        for (slot, bases) in &ov.slot_base_mult {
+            for (bt, mult) in bases {
+                let _ = writeln!(out, "    [{slot}] {bt} -> x{mult:.2}");
+            }
+        }
+    }
+    if !ov.mod_mult_overrides.is_empty() {
+        let _ = writeln!(out, "\n  Mod Multiplier Overrides:");
+        for (slot, mods) in &ov.mod_mult_overrides {
+            for (mk, mult) in mods {
+                let _ = writeln!(out, "    [{slot}] {mk} -> x{mult:.2}");
+            }
+        }
+    }
+    if !ov.synergy_rules.is_empty() {
+        let _ = writeln!(out, "\n  Synergy Rules:");
+        for (idx, r) in ov.synergy_rules.iter().enumerate() {
+            let base_str = r
+                .base_type_contains
+                .as_deref()
+                .map(|b| format!(" base~\"{b}\""))
+                .unwrap_or_default();
+            let note_str = if r.note.is_empty() {
+                String::new()
+            } else {
+                format!(" ({})", r.note)
+            };
+            let _ = writeln!(
+                out,
+                "    #{}: [{}]{} require=[{}] -> x{:.2}{}",
+                idx + 1,
+                r.slot,
+                base_str,
+                r.required_mods.join(" + "),
+                r.multiplier,
+                note_str
+            );
+        }
+    }
+    out
+}
+
+fn run_inspect(league_dir: &Path, league: &str, slot_query: &str, json: bool) -> Result<String> {
+    let model = load_local_factor_model(league_dir, league);
+    let overrides = load_model_overrides(league_dir);
+
+    let Some(slot_key) = find_slot_key_case_insensitive(&model, slot_query) else {
+        let avail: Vec<&str> = model.slots.keys().map(String::as_str).collect();
+        bail!(
+            "Slot \"{slot_query}\" not found in local model. Available slots: [{}]",
+            avail.join(", ")
+        );
+    };
+    let slot = &model.slots[slot_key];
+
+    if json {
+        return Ok(serde_json::to_string_pretty(&serde_json::json!({
+            "league": league,
+            "slot_key": slot_key,
+            "model": slot,
+            "base_overrides": overrides.slot_base_mult.get(slot_key),
+            "mod_overrides": overrides.mod_mult_overrides.get(slot_key),
+        }))?);
+    }
+
+    let mut out = String::new();
+    let mape = if slot.eval_count > 0 {
+        format!("{:.1}%", ((slot.rolling_abs_log_err.exp() - 1.0) * 100.0).max(0.0))
+    } else {
+        "—".to_string()
+    };
+    let _ = writeln!(
+        out,
+        "Local Factor Model Inspect — [{slot_key}] ({league}) | evals={} | rolling MAPE={mape}",
+        slot.eval_count
+    );
+
+    let _ = writeln!(out, "\n  Base Intercepts (base_ex_by_type):");
+    let _ = writeln!(
+        out,
+        "  {:<32} {:>10} {:>8} {:>8} {:>10}",
+        "Base Type", "Base (ex)", "Samples", "Weight", "Override"
+    );
+    let _ = writeln!(out, "  {}", "-".repeat(72));
+    for (bt, st) in &slot.base_ex_by_type {
+        let ov_str = overrides
+            .slot_base_mult
+            .get(slot_key)
+            .and_then(|m| m.get(bt))
+            .map(|m| format!("x{m:.2}"))
+            .unwrap_or_else(|| "—".to_string());
+        let _ = writeln!(
+            out,
+            "  {:<32} {:>10.1} {:>8} {:>8.2} {:>10}",
+            bt, st.value, st.samples, st.weight, ov_str
+        );
+    }
+
+    // Sort mod curves by max multiplier impact descending
+    let mut curves: Vec<(&String, &poe2_merchant::ModFactorCurve, f64)> = slot
+        .mods
+        .iter()
+        .map(|(k, c)| {
+            let max_abs_log = c
+                .knots
+                .iter()
+                .map(|kn| kn.log_mult.abs())
+                .fold(0.0_f64, f64::max);
+            (k, c, max_abs_log)
+        })
+        .collect();
+    curves.sort_by(|a, b| {
+        b.2.total_cmp(&a.2)
+            .then_with(|| b.1.total_samples.cmp(&a.1.total_samples))
+    });
+
+    let _ = writeln!(
+        out,
+        "\n  Learned Modifier Curves ({} total, sorted by impact):",
+        curves.len()
+    );
+    for (mod_key, curve, _) in curves.into_iter().take(40) {
+        let knots_str = curve
+            .knots
+            .iter()
+            .map(|k| format!("{:.0}->x{:.2}(n={})", k.roll, k.log_mult.exp(), k.samples))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let ov_tag = overrides
+            .mod_mult_overrides
+            .get(slot_key)
+            .and_then(|m| m.get(mod_key))
+            .map(|m| format!(" [OVERRIDE x{m:.2}]"))
+            .unwrap_or_default();
+        let _ = writeln!(
+            out,
+            "  - {} [n={}]{}\n      {}",
+            mod_key, curve.total_samples, ov_tag, knots_str
+        );
+    }
+
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use poe2_merchant::{Poe2PriceEstimate, Poe2PriceModFactor, save_local_factor_model_atomic};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static SEQ: AtomicU64 = AtomicU64::new(0);
+
+    struct TempState(PathBuf);
+    impl TempState {
+        fn new(label: &str) -> Self {
+            let n = SEQ.fetch_add(1, Ordering::Relaxed);
+            let p = std::env::temp_dir().join(format!(
+                "pcb-model-cmd-{label}-{}-{n}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+    }
+    impl Drop for TempState {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn model_override_status_and_inspect_roundtrip() {
+        let tmp = TempState::new("roundtrip");
+        let league = "Conquerors of Wraeclast";
+        let lg_dir = league_state_dir(&tmp.0, league);
+        std::fs::create_dir_all(&lg_dir).unwrap();
+
+        // Save a learned slot into local_factor_model.json
+        let mut model = LocalFactorModel::new(league);
+        let est = Poe2PriceEstimate {
+            price_ex: 500.0,
+            price_div: 2.0,
+            confidence: 80,
+            mod_factors: vec![Poe2PriceModFactor {
+                factor: 6.5,
+                text: "+1 to Level of all Minion Skills".into(),
+            }],
+            ..Default::default()
+        };
+        model.observe_poe2price("Focus", "Sacred Focus", &est, 1_750_000_000);
+        save_local_factor_model_atomic(&lg_dir, &model).unwrap();
+
+        // Set mod override, base override, and synergy rule via CLI handlers
+        let s1 = run_override(
+            &lg_dir,
+            false,
+            Some("Focus"),
+            Some("+# to Level of all Minion Skills"),
+            None,
+            Some(8.0),
+            false,
+            None,
+            None,
+            false,
+            false,
+            false,
+        )
+        .unwrap();
+        assert!(s1.contains("x8.00"));
+
+        let s2 = run_override(
+            &lg_dir,
+            false,
+            Some("Focus"),
+            None,
+            Some("Sacred Focus"),
+            Some(1.25),
+            false,
+            None,
+            None,
+            false,
+            false,
+            false,
+        )
+        .unwrap();
+        assert!(s2.contains("x1.25"));
+
+        let s3 = run_override(
+            &lg_dir,
+            false,
+            Some("Focus"),
+            None,
+            Some("Sacred"),
+            Some(1.4),
+            true,
+            Some("minion skills,chaos resistance"),
+            Some("Sacred Minion+Chaos"),
+            false,
+            false,
+            false,
+        )
+        .unwrap();
+        assert!(s3.contains("synergy"));
+
+        // List & status & inspect
+        let listed = run_override(
+            &lg_dir, true, None, None, None, None, false, None, None, false, false, false,
+        )
+        .unwrap();
+        assert!(listed.contains("3 total"));
+        assert!(listed.contains("Sacred Minion+Chaos"));
+
+        let status = run_status(&lg_dir, league, false).unwrap();
+        assert!(status.contains("Focus"));
+        assert!(status.contains("Manual overrides: 3"));
+
+        let inspected = run_inspect(&lg_dir, league, "focus", false).unwrap();
+        assert!(inspected.contains("Sacred Focus"));
+        assert!(inspected.contains("[OVERRIDE x8.00]"));
+
+        // Clear mod override
+        let cleared = run_override(
+            &lg_dir,
+            false,
+            Some("Focus"),
+            Some("+# to Level of all Minion Skills"),
+            None,
+            None,
+            false,
+            None,
+            None,
+            true,
+            false,
+            false,
+        )
+        .unwrap();
+        assert!(cleared.contains("Removed mod override"));
+        assert_eq!(load_model_overrides(&lg_dir).total_overrides(), 2);
+    }
+}

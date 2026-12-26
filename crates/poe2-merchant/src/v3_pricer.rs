@@ -8,18 +8,25 @@
 #![forbid(unsafe_code)]
 
 use crate::brief::live_comp_input_from_parsed;
+use crate::history::hash_item_text;
 use crate::live_comps::{
     LIVE_COMPS_CACHE_TTL_SECS, LiveCompsResult, PriceReliability, build_live_comp_search_query,
     build_relaxed_live_comp_search_query, fetch_live_comps_auto, fetch_unique_high_roll_comps,
     is_chase_implicit_base, lookup_cached_live_comps, lookup_cached_unique_high_roll_comps,
 };
+use crate::local_model::{
+    LOCAL_MODEL_FAST_CAP_DIV, LOCAL_MODEL_HIGH_CONF_THRESHOLD, ModelObservationRecord,
+    append_model_observation, extract_model_features, load_local_factor_model_cached,
+    load_model_overrides_cached, save_local_factor_model_atomic,
+};
 use crate::paths::live_comps_cache_path;
 use crate::poe2price::{
     Poe2PriceEstimate, fetch_poe2price_batch, fetch_poe2price_estimate,
-    project_unfinished_defences_for_poe2price,
+    normalize_ctrl_alt_c_for_poe2price, project_unfinished_defences_for_poe2price,
 };
 use crate::unique_rolls::analyze_unique_rolls;
 use anyhow::Result;
+use chrono::Utc;
 use poe2_craft_solver::{
     ItemMeta, ParsedItem, Poe2Db, is_attack_weapon_slot, parse_poe2_item, projected_defences,
     state_from_parsed,
@@ -35,6 +42,8 @@ pub enum V3PriceSource {
     LiveCompsAndMl,
     /// Roll-filtered live Trade2 comps for a `Rarity: Unique` item.
     LiveUnique,
+    /// High-confidence `< 2ms` self-learning local factor model (`local_factor_model.json`).
+    LocalModel,
     /// Normalized/projected `poe2price -m` prior (offline, gated skip, or live comps unavailable).
     #[default]
     MlPrior,
@@ -49,6 +58,7 @@ impl V3PriceSource {
         match self {
             Self::LiveCompsAndMl => "LiveCompsAndMl",
             Self::LiveUnique => "LiveUnique",
+            Self::LocalModel => "LocalModel",
             Self::MlPrior => "MlPrior",
             Self::Vendor => "Vendor",
             Self::Unavailable => "Unavailable",
@@ -450,38 +460,170 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
     // Rare / Magic / Normal Stage A path
     let (root, meta) = state_from_parsed(&parsed);
     let is_atk_weapon = is_attack_weapon_slot(meta.slot_id);
-    let (proj_a, _, _) = projected_defences(&root, &meta, false);
+    let (proj_a, proj_b, proj_c) = projected_defences(&root, &meta, false);
     let observed_es = (!is_atk_weapon && parsed.energy_shield > 0).then_some(parsed.energy_shield);
     let projected_es = (!is_atk_weapon && proj_a > 0).then_some(proj_a);
 
-    // Stage A: Normalized as-is ML estimate (+ projected Q20/Runes ML estimate in parallel when unfinished)
+    // Stage A: Local Factor Model (<0.2ms fast path for confident <5d items) with poe2price -m backup
     let proj_text_opt = project_unfinished_defences_for_poe2price(&req.item_text, &parsed);
-    let (as_is_est, proj_est) = if let Some(pt) = proj_text_opt.as_deref() {
-        let mut batch = fetch_poe2price_batch(
-            &[req.item_text.as_str(), pt],
-            &req.league,
-            &req.league_dir,
-            req.ex_per_div,
-            req.offline,
-            req.no_cache,
-            req.poe2price_bin.as_deref(),
-        );
-        let proj = batch.pop().flatten();
-        let as_is = batch.pop().flatten();
-        (as_is, proj)
+    let mut local_model = load_local_factor_model_cached(&req.league_dir, &req.league);
+    let overrides = load_model_overrides_cached(&req.league_dir);
+
+    let local_as_is = local_model.predict_item_local(
+        &overrides,
+        &parsed.slot_key,
+        &parsed.base_type,
+        &req.item_text,
+        &parsed,
+        req.ex_per_div,
+    );
+    let proj_parsed_opt: Option<ParsedItem> = proj_text_opt.as_ref().map(|_| {
+        let mut pp = parsed.clone();
+        pp.quality = pp.quality.max(20);
+        pp.sockets = pp.sockets.max(meta.sockets);
+        if !is_atk_weapon {
+            if pp.energy_shield > 0 || meta.base_es > 0 {
+                pp.energy_shield = proj_a.max(pp.energy_shield);
+            }
+            if pp.evasion > 0 || meta.base_ev > 0 {
+                pp.evasion = proj_b.max(pp.evasion);
+            }
+            if pp.armour > 0 || meta.base_ar > 0 {
+                pp.armour = proj_c.max(pp.armour);
+            }
+        }
+        pp
+    });
+    let local_proj_opt = proj_text_opt.as_deref().zip(proj_parsed_opt.as_ref()).map(
+        |(pt, pp)| {
+            local_model.predict_item_local(
+                &overrides,
+                &pp.slot_key,
+                &pp.base_type,
+                pt,
+                pp,
+                req.ex_per_div,
+            )
+        },
+    );
+
+    let as_is_local_ok = !req.no_cache
+        && local_as_is.confidence >= LOCAL_MODEL_HIGH_CONF_THRESHOLD
+        && local_as_is.price_div > 0.0
+        && local_as_is.price_div < LOCAL_MODEL_FAST_CAP_DIV;
+    let proj_local_ok = local_proj_opt.as_ref().is_none_or(|lp| {
+        lp.confidence >= LOCAL_MODEL_HIGH_CONF_THRESHOLD
+            && lp.price_div > 0.0
+            && lp.price_div < LOCAL_MODEL_FAST_CAP_DIV
+    });
+
+    let item_title = if parsed.name.trim().is_empty() {
+        parsed.base_type.clone()
     } else {
-        let as_is = fetch_poe2price_estimate(
-            &req.item_text,
+        format!("{}, {}", parsed.name.trim(), parsed.base_type.trim())
+    };
+    let norm_hash = hash_item_text(&normalize_ctrl_alt_c_for_poe2price(&req.item_text));
+
+    let (as_is_est, proj_est, used_local_model) = if as_is_local_ok && proj_local_ok {
+        let as_is_e = local_as_is.to_poe2price_estimate(
             &req.league,
-            &req.league_dir,
+            &norm_hash,
+            &item_title,
             req.ex_per_div,
-            req.offline,
-            req.no_cache,
-            req.poe2price_bin.as_deref(),
-        )
-        .ok()
-        .flatten();
-        (as_is, None)
+        );
+        let proj_e = local_proj_opt.as_ref().zip(proj_text_opt.as_deref()).map(
+            |(lp, pt)| {
+                lp.to_poe2price_estimate(
+                    &req.league,
+                    &hash_item_text(pt),
+                    &item_title,
+                    req.ex_per_div,
+                )
+            },
+        );
+        (Some(as_is_e), proj_e, true)
+    } else {
+        let (as_is, proj) = if let Some(pt) = proj_text_opt.as_deref() {
+            let mut batch = fetch_poe2price_batch(
+                &[req.item_text.as_str(), pt],
+                &req.league,
+                &req.league_dir,
+                req.ex_per_div,
+                req.offline,
+                req.no_cache,
+                req.poe2price_bin.as_deref(),
+            );
+            let proj = batch.pop().flatten();
+            let as_is = batch.pop().flatten();
+            (as_is, proj)
+        } else {
+            let as_is = fetch_poe2price_estimate(
+                &req.item_text,
+                &req.league,
+                &req.league_dir,
+                req.ex_per_div,
+                req.offline,
+                req.no_cache,
+                req.poe2price_bin.as_deref(),
+            )
+            .ok()
+            .flatten();
+            (as_is, None)
+        };
+
+        // Online teacher update: learn immediately from fresh poe2price -m estimates
+        let now_s = now_epoch_secs();
+        let mut model_dirty = false;
+        if let Some(ref est) = as_is
+            && (!est.from_cache
+                || local_as_is.confidence < LOCAL_MODEL_HIGH_CONF_THRESHOLD
+                    && !local_as_is.unseen_mods.is_empty())
+        {
+            local_model.observe_poe2price(&parsed.slot_key, &parsed.base_type, est, now_s);
+            local_model.observe_neutral_item_features(
+                &parsed.slot_key,
+                &req.item_text,
+                &parsed,
+                est,
+                now_s,
+            );
+            model_dirty = true;
+            if !est.from_cache {
+                let mod_keys: Vec<String> = extract_model_features(&req.item_text, &parsed)
+                    .into_iter()
+                    .map(|(k, _)| k)
+                    .collect();
+                let _ = append_model_observation(
+                    &req.league_dir,
+                    &ModelObservationRecord {
+                        timestamp_utc: Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+                        item_hash: norm_hash.clone(),
+                        slot_key: parsed.slot_key.clone(),
+                        base_type: parsed.base_type.clone(),
+                        item_name: item_title.clone(),
+                        local_pred_ex: (local_as_is.price_ex > 0.0).then_some(local_as_is.price_ex),
+                        local_conf: local_as_is.confidence,
+                        poe2price_ex: Some(est.price_ex),
+                        live_comps_fair_ex: None,
+                        live_comps_count: 0,
+                        mod_keys,
+                    },
+                );
+            }
+        }
+        if let (Some(pest), Some(pt), Some(pp)) =
+            (&proj, proj_text_opt.as_deref(), proj_parsed_opt.as_ref())
+            && !pest.from_cache
+        {
+            local_model.observe_poe2price(&pp.slot_key, &pp.base_type, pest, now_s);
+            local_model.observe_neutral_item_features(&pp.slot_key, pt, pp, pest, now_s);
+            model_dirty = true;
+        }
+        if model_dirty {
+            let _ = save_local_factor_model_atomic(&req.league_dir, &local_model);
+        }
+
+        (as_is, proj, false)
     };
     let as_is_ml_div = as_is_est.as_ref().map_or(0.0, |e| e.price_div);
     let projected_ml_div = proj_est.as_ref().map(|e| e.price_div);
@@ -546,8 +688,11 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
     let eff_ml_high = chosen_ml.as_ref().map_or(0.0, |e| e.high_div);
     let eff_ml_conf = chosen_ml.as_ref().map_or(0, |e| e.confidence);
 
-    let (fair_div, fast_div, source, reliability) =
+    let (fair_div, fast_div, mut source, reliability) =
         reconcile_v3_price(eff_ml_div, eff_ml_low, eff_ml_high, eff_ml_conf, None, false);
+    if used_local_model && source == V3PriceSource::MlPrior {
+        source = V3PriceSource::LocalModel;
+    }
 
     let preliminary_verdict = V3PriceVerdict {
         fair_div,
@@ -716,7 +861,8 @@ pub fn finish_stage_b_live_comps(
         None
     };
 
-    let (fair_div, fast_div, source, reliability) = reconcile_v3_price(
+    let was_local_model = preliminary_verdict.source == V3PriceSource::LocalModel;
+    let (fair_div, fast_div, mut source, reliability) = reconcile_v3_price(
         eff_ml_div,
         eff_ml_low,
         eff_ml_high,
@@ -724,6 +870,77 @@ pub fn finish_stage_b_live_comps(
         live_comps.as_ref(),
         false,
     );
+    if was_local_model && source == V3PriceSource::MlPrior {
+        source = V3PriceSource::LocalModel;
+    }
+
+    // Online teacher update from fresh high/moderate-reliability live Trade2 comps
+    if let Some(ref lc) = live_comps
+        && !lc.from_cache
+        && lc.comp_count >= 4
+        && lc.reliability != PriceReliability::Low
+        && fair_div.is_finite()
+        && fair_div > 0.0
+    {
+        let epd = if req.ex_per_div.is_finite() && req.ex_per_div > 0.0 {
+            req.ex_per_div
+        } else {
+            250.0
+        };
+        let live_fair_ex = fair_div * epd;
+        let now_s = now_epoch_secs();
+        let mut model = load_local_factor_model_cached(&req.league_dir, &req.league);
+        let overrides = load_model_overrides_cached(&req.league_dir);
+        let prior = model.predict_item_local(
+            &overrides,
+            &parsed.slot_key,
+            &parsed.base_type,
+            &req.item_text,
+            &parsed,
+            epd,
+        );
+        if model.observe_live_comps(
+            &overrides,
+            &parsed.slot_key,
+            &parsed.base_type,
+            &req.item_text,
+            &parsed,
+            live_fair_ex,
+            lc.reliability,
+            lc.comp_count,
+            now_s,
+        ) {
+            let _ = save_local_factor_model_atomic(&req.league_dir, &model);
+            let norm_hash = hash_item_text(&normalize_ctrl_alt_c_for_poe2price(&req.item_text));
+            let item_title = if parsed.name.trim().is_empty() {
+                parsed.base_type.clone()
+            } else {
+                format!("{}, {}", parsed.name.trim(), parsed.base_type.trim())
+            };
+            let mod_keys: Vec<String> = extract_model_features(&req.item_text, &parsed)
+                .into_iter()
+                .map(|(k, _)| k)
+                .collect();
+            let _ = append_model_observation(
+                &req.league_dir,
+                &ModelObservationRecord {
+                    timestamp_utc: Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+                    item_hash: norm_hash,
+                    slot_key: parsed.slot_key.clone(),
+                    base_type: parsed.base_type.clone(),
+                    item_name: item_title,
+                    local_pred_ex: (prior.price_ex > 0.0).then_some(prior.price_ex),
+                    local_conf: prior.confidence,
+                    poe2price_ex: (!was_local_model)
+                        .then(|| preliminary_verdict.ml_estimate.as_ref().map(|e| e.price_ex))
+                        .flatten(),
+                    live_comps_fair_ex: Some(live_fair_ex),
+                    live_comps_count: lc.comp_count,
+                    mod_keys,
+                },
+            );
+        }
+    }
 
     preliminary_verdict.fair_div = fair_div;
     preliminary_verdict.fast_div = fast_div;
@@ -1051,5 +1268,108 @@ Item Level: 82
         let uverdict = price_item_v3(&ureq).expect("unique v3 verdict");
         assert_eq!(uverdict.source, V3PriceSource::LiveUnique);
         assert!((uverdict.fair_div - 15.4).abs() < 1e-4);
+    }
+
+    #[test]
+    fn confidence_gate_routes_confident_sub_5d_to_local_model_and_chase_or_unseen_to_backup() {
+        use crate::local_model::LocalFactorModel;
+
+        let dir = TestDir::new("local-model-gate");
+        let league = "Conquerors of Wraeclast";
+        let ring_text = "\
+Item Class: Rings
+Rarity: Rare
+Storm Loop
+Sapphire Ring
+--------
+Item Level: 82
+--------
++25% to Cold Resistance (implicit)
+--------
++80 to maximum Life
++35% to Fire Resistance
++30% to Lightning Resistance";
+
+        let pdb = Poe2Db::default();
+        let parsed = parse_poe2_item(ring_text, &pdb).expect("parse Sapphire Ring");
+
+        // Train local model on 6 consistent observations (~1.5d = 375 ex)
+        let mut model = LocalFactorModel::new(league);
+        let t0 = now_epoch_secs().saturating_sub(300);
+        let train_est = |price_ex: f64| Poe2PriceEstimate {
+            price_ex,
+            price_div: price_ex / 250.0,
+            confidence: 82,
+            mod_factors: vec![
+                Poe2PriceModFactor {
+                    factor: 1.5,
+                    text: "+25% to Cold Resistance".into(),
+                },
+                Poe2PriceModFactor {
+                    factor: 2.0,
+                    text: "+80 to maximum Life".into(),
+                },
+                Poe2PriceModFactor {
+                    factor: 1.8,
+                    text: "+35% to Fire Resistance".into(),
+                },
+                Poe2PriceModFactor {
+                    factor: 1.6,
+                    text: "+30% to Lightning Resistance".into(),
+                },
+            ],
+            ..Default::default()
+        };
+        for i in 0..6u64 {
+            model.observe_poe2price(&parsed.slot_key, &parsed.base_type, &train_est(375.0), t0 + i * 10);
+        }
+        save_local_factor_model_atomic(&dir.0, &model).unwrap();
+
+        // Point poe2price_bin to a non-existent binary -> ANY subprocess attempt would fail!
+        let missing_bin = dir.0.join("missing-poe2price.exe");
+        let mut req = V3PriceRequest::new(ring_text, league, dir.0.clone(), 25.0, 250.0);
+        req.allow_live_comps = false;
+        req.poe2price_bin = Some(missing_bin.clone());
+
+        // 1. Confident (<5d) item hits LocalModel in <2ms with 0 subprocess calls
+        let v_fast = price_item_v3(&req).expect("fast local verdict");
+        assert_eq!(v_fast.source, V3PriceSource::LocalModel);
+        assert!(v_fast.fair_div > 1.0 && v_fast.fair_div < 2.2, "got {}", v_fast.fair_div);
+        assert!(v_fast.ml_estimate.is_some());
+        assert!(!v_fast.ml_estimate.as_ref().unwrap().mod_factors.is_empty());
+
+        // 2. Unseen chase mod drops confidence -> routes to poe2price backup (Unavailable here since missing_bin)
+        let unseen_ring = "\
+Item Class: Rings
+Rarity: Rare
+Chaos Loop
+Sapphire Ring
+--------
+Item Level: 82
+--------
++25% to Cold Resistance (implicit)
+--------
++80 to maximum Life
++25% to Chaos Resistance
+Minions have 20% increased Critical Hit Chance";
+        let mut req_unseen = V3PriceRequest::new(unseen_ring, league, dir.0.clone(), 25.0, 250.0);
+        req_unseen.allow_live_comps = false;
+        req_unseen.poe2price_bin = Some(missing_bin.clone());
+        let v_unseen = price_item_v3(&req_unseen).expect("unseen fallback verdict");
+        assert_eq!(v_unseen.source, V3PriceSource::Unavailable);
+
+        // 3. High-value (>= 5d) item MUST route to poe2price backup even when confident!
+        let mut model_high = LocalFactorModel::new(league);
+        for i in 0..6u64 {
+            model_high.observe_poe2price(
+                &parsed.slot_key,
+                &parsed.base_type,
+                &train_est(2000.0), // 8.0d >= 5.0d cap
+                t0 + 100 + i * 10,
+            );
+        }
+        save_local_factor_model_atomic(&dir.0, &model_high).unwrap();
+        let v_chase = price_item_v3(&req).expect("chase cap fallback verdict");
+        assert_eq!(v_chase.source, V3PriceSource::Unavailable);
     }
 }

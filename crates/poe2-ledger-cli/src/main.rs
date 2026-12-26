@@ -15,6 +15,7 @@ mod item_cmd;
 mod market_cmd;
 mod mcp_cmd;
 mod merchant;
+mod model_cmd;
 mod recipes_cmd;
 mod regex_cmd;
 mod sales;
@@ -41,6 +42,7 @@ use item_cmd::{
 use market_cmd::{MarketArgs, run_market};
 use mcp_cmd::{McpArgs, McpContext, run_mcp};
 use merchant::{MerchantArgs, run_merchant};
+use model_cmd::{ModelArgs, ModelSubcommand, run_model};
 use recipes_cmd::{RecipesArgs, run_recipes};
 use regex_cmd::{RegexArgs, run_regex};
 use sales::{LoginArgs, SalesArgs, run_login, run_sales};
@@ -237,6 +239,8 @@ enum Cmd {
     Filter(FilterArgs),
     /// Run the native zero-dep JSON-RPC 2.0 MCP stdio server (or `--print-config` for Claude/Codex/Antigravity).
     Mcp(McpArgs),
+    /// Manage, seed, inspect, and override the self-learning Local Factor Model (`local_factor_model.json`).
+    Model(ModelArgs),
     /// Print built-in portable PoE2 1.0.1 LLM grounding manual (`overview`, `crafting-laws`, `traps`, `advise`, `filter`, `mcp`).
     Skill {
         /// Topic name (defaults to `overview`).
@@ -739,6 +743,17 @@ fn main() -> Result<()> {
                 data_dir: cli.data_dir,
             };
             run_mcp(&args, &ctx)?;
+        }
+        Cmd::Model(args) => {
+            let opt_league = match &args.action {
+                ModelSubcommand::Status { league, .. }
+                | ModelSubcommand::Seed { league, .. }
+                | ModelSubcommand::Override { league, .. }
+                | ModelSubcommand::Inspect { league, .. } => league.clone(),
+            };
+            let lg = resolve_league(opt_league, &state_dir);
+            let out = run_model(&args, &lg, &state_dir, &cli.data_dir)?;
+            print_output(&out);
         }
         Cmd::Skill { .. } => unreachable!("handled before state_dir initialization"),
         Cmd::TestFilter { text_file, filters } => {
@@ -1453,6 +1468,87 @@ mod tests {
         assert!(sub.skill.is_none());
         match sub.cmd.expect("subcommand") {
             Cmd::Skill { topic } => assert_eq!(topic, "traps"),
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_model_subcommands_and_flags() {
+        let st = Cli::try_parse_from([
+            "pcb",
+            "model",
+            "status",
+            "--league",
+            "Conquerors of Wraeclast",
+            "--json",
+        ])
+        .expect("parse pcb model status");
+        match st.cmd.expect("subcommand") {
+            Cmd::Model(args) => match args.action {
+                ModelSubcommand::Status { league, json } => {
+                    assert_eq!(league.as_deref(), Some("Conquerors of Wraeclast"));
+                    assert!(json);
+                }
+                other => panic!("unexpected action: {other:?}"),
+            },
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let seed = Cli::try_parse_from(["pcb", "model", "seed"]).expect("parse pcb model seed");
+        assert!(matches!(
+            seed.cmd,
+            Some(Cmd::Model(ModelArgs {
+                action: ModelSubcommand::Seed { .. }
+            }))
+        ));
+
+        let ov = Cli::try_parse_from([
+            "pcb",
+            "model",
+            "override",
+            "--synergy",
+            "--slot",
+            "Focus",
+            "--require",
+            "minion skills,chaos resistance",
+            "--base",
+            "Sacred",
+            "--mult",
+            "1.5",
+            "--note",
+            "Sacred chase",
+        ])
+        .expect("parse pcb model override synergy");
+        match ov.cmd.expect("subcommand") {
+            Cmd::Model(args) => match args.action {
+                ModelSubcommand::Override {
+                    synergy,
+                    slot,
+                    require,
+                    base,
+                    mult,
+                    note,
+                    ..
+                } => {
+                    assert!(synergy);
+                    assert_eq!(slot.as_deref(), Some("Focus"));
+                    assert_eq!(require.as_deref(), Some("minion skills,chaos resistance"));
+                    assert_eq!(base.as_deref(), Some("Sacred"));
+                    assert_eq!(mult, Some(1.5));
+                    assert_eq!(note.as_deref(), Some("Sacred chase"));
+                }
+                other => panic!("unexpected action: {other:?}"),
+            },
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let insp = Cli::try_parse_from(["pcb", "model", "inspect", "--slot", "Focus"])
+            .expect("parse pcb model inspect");
+        match insp.cmd.expect("subcommand") {
+            Cmd::Model(args) => match args.action {
+                ModelSubcommand::Inspect { slot, .. } => assert_eq!(slot, "Focus"),
+                other => panic!("unexpected action: {other:?}"),
+            },
             other => panic!("unexpected command: {other:?}"),
         }
     }

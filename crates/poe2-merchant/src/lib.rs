@@ -12,6 +12,7 @@ pub mod craft_advisor;
 pub mod craft_stash;
 pub mod history;
 pub mod live_comps;
+pub mod local_model;
 pub mod outcomes;
 pub mod paths;
 pub mod playbook;
@@ -104,17 +105,29 @@ pub use paths::{
     ANGE_HISTORY_RATE_LIMIT_FILENAME, ANGE_SALES_FILENAME, CRAFT_HISTORY_FILENAME,
     CRAFT_LESSONS_FILENAME, CRAFT_STASH_CONFIG_FILENAME, CRAFT_STASH_DONE_FILENAME,
     CRAFT_STASH_SHEET_FILENAME, ENV_LEGACY_DATA_DIR, ENV_PRIMARY_DATA_DIR, LEGACY_APP_DIR_NAME,
-    LIVE_COMPS_CACHE_FILENAME, LIVE_COMPS_INGESTED_FILENAME, MERCHANT_SALES_FILENAME,
+    LIVE_COMPS_CACHE_FILENAME, LIVE_COMPS_INGESTED_FILENAME, LOCAL_FACTOR_MODEL_FILENAME,
+    MERCHANT_SALES_FILENAME, MODEL_OBSERVATIONS_FILENAME, MODEL_OVERRIDES_FILENAME,
     PLAYBOOK_FILENAME, POE2PRICE_CACHE_FILENAME, PRIMARY_APP_DIR_NAME, RATE_HISTORY_FILENAME,
     REPRICE_DONE_FILENAME, REPRICE_SHEET_FILENAME, TRADE2_GLOBAL_PENALTY_FILENAME,
     TRADE2_RATE_LIMIT_FILENAME, TRADES_EXPORT_CSV_FILENAME, TRADES_FILENAME,
     ange_history_rate_limit_path, ange_sales_path, ange_sales_path_under, craft_history_path,
     craft_lessons_path, craft_stash_config_path, craft_stash_done_path, craft_stash_sheet_path,
     league_dir_under, league_slug, live_comps_cache_path, live_comps_ingested_path,
-    merchant_sales_path, playbook_path, poe2price_cache_path, rate_history_path, reprice_done_path,
+    local_factor_model_path, merchant_sales_path, model_observations_path, model_overrides_path,
+    playbook_path, poe2price_cache_path, rate_history_path, reprice_done_path,
     reprice_sheet_path, resolve_app_data_root, resolve_app_data_root_with, resolve_league_dir,
     resolve_league_dir_with, resolve_playbook_path, trade2_rate_limit_path, trades_export_csv_path,
     trades_path, trades_path_in_league_dir,
+};
+pub use local_model::{
+    DEFAULT_BASE_TYPE_KEY, DecayedStat, LOCAL_MODEL_FAST_CAP_DIV, LOCAL_MODEL_HALF_LIFE_SECS,
+    LOCAL_MODEL_HIGH_CONF_THRESHOLD, LOCAL_MODEL_OUTCOME_CONF_THRESHOLD,
+    LOCAL_MODEL_SCHEMA_VERSION, LocalFactorModel, LocalModelPrediction, LocalModelSeedSummary,
+    ModFactorCurve, ModRollKnot, ModelObservationRecord, ModelOverridesFile, SlotFactorModel,
+    SynergyOverride, append_model_observation, extract_model_features, load_local_factor_model,
+    load_local_factor_model_cached, load_model_overrides, load_model_overrides_cached,
+    normalize_mod_key_and_roll, quantize_roll, read_model_observations,
+    save_local_factor_model_atomic, save_model_overrides_atomic, seed_local_model_from_caches,
 };
 pub use playbook::{
     CraftPlaybook, DEFAULT_PLAYBOOK_POLL_COOLDOWN, PlaybookCache, PlaybookCounts, PlaybookFilter,

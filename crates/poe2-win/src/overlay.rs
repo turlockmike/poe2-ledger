@@ -4005,6 +4005,9 @@ pub mod win {
         if ch.valuation_source == "Fetching Live…" {
             return ("Fetching…".to_string(), "#88b8ff");
         }
+        if ch.valuation_source.starts_with("Local") {
+            return (ch.valuation_source.clone(), "#7dd3fc");
+        }
         if matches!(ch.valuation_source.as_str(), "Live Trade2" | "Live Unique") {
             if let Some(age) = ch.surface_age_secs
                 && age > HUD_SURFACE_STALE_SECS

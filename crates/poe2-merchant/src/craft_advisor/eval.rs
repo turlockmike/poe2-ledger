@@ -13,10 +13,16 @@
 use crate::craft_advisor::moves::{CandidateMove, OutcomeAlgebra};
 use crate::craft_advisor::{AdvisorMove, OutcomeDetail};
 use crate::history::hash_item_text;
+use crate::local_model::{
+    LOCAL_MODEL_OUTCOME_CONF_THRESHOLD, load_local_factor_model_cached,
+    load_model_overrides_cached, save_local_factor_model_atomic,
+};
 use crate::poe2price::{fetch_poe2price_batch, normalize_ctrl_alt_c_for_poe2price};
 use crate::v3_pricer::{V3PriceSource, V3PriceVerdict};
+use poe2_craft_solver::{ParsedItem, Poe2Db, parse_poe2_item};
 use std::collections::HashMap;
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Maximum unique synthesized outcome texts priced per Craft Advisor solve (prioritized by
 /// candidate move order) so `Ctrl+C` never fires 15+ `poe2price` subprocesses.
@@ -112,7 +118,101 @@ pub fn compute_ratio_anchor_scale(pricing: &V3PriceVerdict) -> f64 {
     }
 }
 
-/// Evaluate all `candidates` in ONE deduplicated parallel `fetch_poe2price_batch` call.
+fn now_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Price synthesized craft-advisor outcome texts by evaluating high-confidence learned outcomes
+/// (`confidence >= LOCAL_MODEL_OUTCOME_CONF_THRESHOLD`) locally in `~0.05ms` with `0` HTTP calls,
+/// and piping ONLY the remaining low-confidence/unseen outcomes into ONE `fetch_poe2price_batch`
+/// call (feeding fresh results back into `local_factor_model.json`).
+#[allow(clippy::too_many_arguments)]
+pub fn price_outcome_texts_with_local_model(
+    texts: &[&str],
+    league: &str,
+    league_dir: &Path,
+    ex_per_div: f64,
+    offline: bool,
+    no_cache: bool,
+    bin_override: Option<&Path>,
+    pdb: &Poe2Db,
+) -> Vec<Option<f64>> {
+    if texts.is_empty() {
+        return Vec::new();
+    }
+
+    let mut model = load_local_factor_model_cached(league_dir, league);
+    let overrides = load_model_overrides_cached(league_dir);
+    let mut prices: Vec<Option<f64>> = vec![None; texts.len()];
+    let mut fallback_items: Vec<(usize, &str, Option<ParsedItem>)> = Vec::new();
+
+    for (idx, &txt) in texts.iter().enumerate() {
+        let parsed_opt = parse_poe2_item(txt, pdb).ok();
+        if !no_cache
+            && let Some(ref parsed) = parsed_opt
+            && !parsed.rarity.eq_ignore_ascii_case("Unique")
+        {
+            let pred = model.predict_item_local(
+                &overrides,
+                &parsed.slot_key,
+                &parsed.base_type,
+                txt,
+                parsed,
+                ex_per_div,
+            );
+            if pred.confidence >= LOCAL_MODEL_OUTCOME_CONF_THRESHOLD
+                && pred.price_div.is_finite()
+                && pred.price_div > 0.0
+            {
+                prices[idx] = Some(pred.price_div);
+                continue;
+            }
+        }
+        fallback_items.push((idx, txt, parsed_opt));
+    }
+
+    if fallback_items.is_empty() {
+        return prices;
+    }
+
+    let fallback_refs: Vec<&str> = fallback_items.iter().map(|(_, t, _)| *t).collect();
+    let batch = fetch_poe2price_batch(
+        &fallback_refs,
+        league,
+        league_dir,
+        ex_per_div,
+        offline,
+        no_cache,
+        bin_override,
+    );
+
+    let now_s = now_epoch_secs();
+    let mut model_dirty = false;
+    for ((orig_idx, txt, parsed_opt), est_opt) in fallback_items.into_iter().zip(batch) {
+        if let Some(est) = est_opt {
+            prices[orig_idx] = Some(est.price_div);
+            if !est.from_cache
+                && let Some(ref parsed) = parsed_opt
+                && !parsed.rarity.eq_ignore_ascii_case("Unique")
+            {
+                model.observe_poe2price(&parsed.slot_key, &parsed.base_type, &est, now_s);
+                model.observe_neutral_item_features(&parsed.slot_key, txt, parsed, &est, now_s);
+                model_dirty = true;
+            }
+        }
+    }
+
+    if model_dirty {
+        let _ = save_local_factor_model_atomic(league_dir, &model);
+    }
+
+    prices
+}
+
+/// Evaluate all `candidates` in ONE deduplicated local-first + parallel `fetch_poe2price_batch` call.
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate_candidates(
     candidates: &[CandidateMove],
@@ -125,8 +225,9 @@ pub fn evaluate_candidates(
     min_craft_net_div: f64,
     bin_override: Option<&Path>,
 ) -> Vec<AdvisorMove> {
+    let pdb = Poe2Db::default();
     evaluate_candidates_with_evaluator(candidates, pricing, min_craft_net_div, |texts| {
-        fetch_poe2price_batch(
+        price_outcome_texts_with_local_model(
             texts,
             league,
             league_dir,
@@ -134,10 +235,8 @@ pub fn evaluate_candidates(
             offline,
             no_cache,
             bin_override,
+            &pdb,
         )
-        .into_iter()
-        .map(|opt| opt.map(|e| e.price_div))
-        .collect()
     })
 }
 
@@ -538,5 +637,97 @@ fn build_transparent_summary(
         format!(
             "{hit_pct}% {hit_word} ({avg_hit:.1}d) / {miss_pct}% miss ({avg_miss:.1}d) -> Net {net_div:+.2}d"
         )
+    }
+}
+
+#[cfg(test)]
+mod local_eval_tests {
+    use super::*;
+    use crate::local_model::{LocalFactorModel, save_local_factor_model_atomic};
+    use crate::poe2price::{Poe2PriceEstimate, Poe2PriceModFactor};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    struct TempDir(PathBuf);
+    impl TempDir {
+        fn new(label: &str) -> Self {
+            let n = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let p = std::env::temp_dir().join(format!(
+                "poe2-eval-local-{label}-{}-{n}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&p);
+            std::fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+    }
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn stage_c_outcome_pricing_uses_local_model_with_zero_subprocess_calls_when_confident() {
+        let dir = TempDir::new("stage-c");
+        let league = "Conquerors of Wraeclast";
+        let outcome_text = "\
+Item Class: Rings
+Rarity: Rare
+Storm Loop
+Sapphire Ring
+--------
+Item Level: 82
+--------
++25% to Cold Resistance (implicit)
+--------
++80 to maximum Life
++35% to Fire Resistance";
+
+        let pdb = Poe2Db::default();
+        let parsed = parse_poe2_item(outcome_text, &pdb).expect("parse outcome");
+        let mut model = LocalFactorModel::new(league);
+        let t0 = now_epoch_secs().saturating_sub(120);
+        let est = Poe2PriceEstimate {
+            price_ex: 500.0,
+            price_div: 2.0,
+            confidence: 80,
+            mod_factors: vec![
+                Poe2PriceModFactor {
+                    factor: 1.5,
+                    text: "+25% to Cold Resistance".into(),
+                },
+                Poe2PriceModFactor {
+                    factor: 2.0,
+                    text: "+80 to maximum Life".into(),
+                },
+                Poe2PriceModFactor {
+                    factor: 1.8,
+                    text: "+35% to Fire Resistance".into(),
+                },
+            ],
+            ..Default::default()
+        };
+        for i in 0..6u64 {
+            model.observe_poe2price(&parsed.slot_key, &parsed.base_type, &est, t0 + i * 10);
+        }
+        save_local_factor_model_atomic(&dir.0, &model).unwrap();
+
+        let missing_bin = dir.0.join("missing-poe2price.exe");
+        let res = price_outcome_texts_with_local_model(
+            &[outcome_text],
+            league,
+            &dir.0,
+            250.0,
+            false,
+            false,
+            Some(&missing_bin),
+            &pdb,
+        );
+        assert_eq!(res.len(), 1);
+        let div = res[0].expect("confident outcome must price locally with 0 subprocess calls");
+        assert!((div - 2.0).abs() < 0.35, "expected ~2.0d, got {div}");
     }
 }

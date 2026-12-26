@@ -663,7 +663,10 @@ pub fn classify_v3_advisor_item_with_min_net(
 
     let live_tag = match report.pricing.source {
         V3PriceSource::LiveCompsAndMl | V3PriceSource::LiveUnique => " [Live]",
-        V3PriceSource::MlPrior | V3PriceSource::Vendor | V3PriceSource::Unavailable => "",
+        V3PriceSource::LocalModel
+        | V3PriceSource::MlPrior
+        | V3PriceSource::Vendor
+        | V3PriceSource::Unavailable => "",
     };
 
     let summary_line = match verdict {

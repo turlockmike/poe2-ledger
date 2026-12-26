@@ -79,8 +79,18 @@ pub const ANGE_HISTORY_RATE_LIMIT_FILENAME: &str = "ange_history_rate_limit.json
 /// Canonical filename for per-league slot-scoped craft lessons (`craft_lessons.json`).
 pub const CRAFT_LESSONS_FILENAME: &str = "craft_lessons.json";
 
-/// Canonical filename for per-league 20-minute TTL `poe2price -m` estimate cache (`poe2price_cache.json`).
+/// Canonical filename for per-league 6-hour TTL `poe2price -m` estimate cache (`poe2price_cache.json`).
 pub const POE2PRICE_CACHE_FILENAME: &str = "poe2price_cache.json";
+
+/// Canonical filename for the per-league self-learning local factor model (`local_factor_model.json`).
+pub const LOCAL_FACTOR_MODEL_FILENAME: &str = "local_factor_model.json";
+
+/// Canonical filename for human/agent-editable model overrides (`model_overrides.json`).
+/// NEVER overwritten by automated online model updates.
+pub const MODEL_OVERRIDES_FILENAME: &str = "model_overrides.json";
+
+/// Canonical filename for append-only local model vs. teacher observation telemetry (`model_observations.jsonl`).
+pub const MODEL_OBSERVATIONS_FILENAME: &str = "model_observations.jsonl";
 
 /// Convert an arbitrary league name into a safe lowercase directory slug
 /// (fallback `"standard"`).
@@ -216,6 +226,21 @@ pub fn craft_lessons_path(league_dir: &Path) -> PathBuf {
 /// Path to `poe2price_cache.json` inside a resolved per-league directory.
 pub fn poe2price_cache_path(league_dir: &Path) -> PathBuf {
     league_dir.join(POE2PRICE_CACHE_FILENAME)
+}
+
+/// Path to `local_factor_model.json` inside a resolved per-league directory.
+pub fn local_factor_model_path(league_dir: &Path) -> PathBuf {
+    league_dir.join(LOCAL_FACTOR_MODEL_FILENAME)
+}
+
+/// Path to `model_overrides.json` inside a resolved per-league directory.
+pub fn model_overrides_path(league_dir: &Path) -> PathBuf {
+    league_dir.join(MODEL_OVERRIDES_FILENAME)
+}
+
+/// Path to `model_observations.jsonl` inside a resolved per-league directory.
+pub fn model_observations_path(league_dir: &Path) -> PathBuf {
+    league_dir.join(MODEL_OBSERVATIONS_FILENAME)
 }
 
 /// Resolve `morning_craft_playbook.json` by checking `<root>/leagues/<slug>/` first,

@@ -1,0 +1,2289 @@
+//! Systematic, Self-Learning, Agent-Editable Local Factor Model (`local_factor_model.json` +
+//! `model_overrides.json` + `model_observations.jsonl`).
+//!
+//! Predicts PoE2 item valuations in `< 0.2ms` with zero network/subprocess calls by learning
+//! time-decayed multiplicative mod-roll curves (`48h` half-life) from BOTH `poe2price -m`
+//! (`observe_poe2price`) and live Trade2 comparables (`observe_live_comps`), while honoring
+//! explicit human/agent overrides in `model_overrides.json` (which online learning NEVER
+//! overwrites!).
+//!
+//! Zero personal paths, zero UI/OS coupling, `#![forbid(unsafe_code)]`.
+
+#![forbid(unsafe_code)]
+
+use crate::history::CraftHistoryRecord;
+use crate::live_comps::{IngestedLiveCompRecord, PriceReliability, strip_poe2_markup};
+use crate::paths::{
+    craft_history_path, league_slug, live_comps_ingested_path, local_factor_model_path,
+    model_observations_path, model_overrides_path, poe2price_cache_path,
+};
+use crate::poe2price::{
+    POE2PRICE_SCHEMA_VERSION, Poe2PriceCacheFile, Poe2PriceEstimate, Poe2PriceModFactor,
+    normalize_ctrl_alt_c_for_poe2price,
+};
+use crate::sheet::atomic_write_bytes;
+use anyhow::{Context, Result};
+use chrono::{DateTime, Utc};
+use poe2_craft_solver::{
+    ParsedItem, Poe2Db, extract_canonical_base, lookup_base, parse_poe2_item, resolve_slot_key,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+/// Current schema version for `local_factor_model.json` and `model_overrides.json`.
+pub const LOCAL_MODEL_SCHEMA_VERSION: u32 = 1;
+
+/// Exponential time-decay half-life in seconds (`48h` = `172_800s`).
+pub const LOCAL_MODEL_HALF_LIFE_SECS: f64 = 172_800.0;
+
+/// Minimum confidence (`0..=100`) required for Stage A to serve `V3PriceSource::LocalModel`
+/// directly without invoking `poe2price -m`.
+pub const LOCAL_MODEL_HIGH_CONF_THRESHOLD: u32 = 75;
+
+/// Maximum predicted Divine price for the `< 2ms` Stage A local fast path (`>= 5.0d` chase
+/// items always cross-check against `poe2price -m` backup).
+pub const LOCAL_MODEL_FAST_CAP_DIV: f64 = 5.0;
+
+/// Minimum confidence (`0..=100`) required for Stage C craft-advisor synthesized outcomes to
+/// evaluate locally without invoking `poe2price -m`.
+pub const LOCAL_MODEL_OUTCOME_CONF_THRESHOLD: u32 = 70;
+
+/// Canonical fallback key inside [`SlotFactorModel::base_ex_by_type`].
+pub const DEFAULT_BASE_TYPE_KEY: &str = "__default__";
+
+const MIN_LOG_MULT: f64 = -3.0; // ~0.05x
+const MAX_LOG_MULT: f64 = 6.2; // ~492.7x
+const MIN_BASE_EX: f64 = 0.2;
+const MAX_BASE_EX: f64 = 50_000.0;
+const MAX_STAT_WEIGHT: f64 = 40.0;
+
+fn default_schema_version() -> u32 {
+    LOCAL_MODEL_SCHEMA_VERSION
+}
+
+fn effective_epd(ex_per_div: f64) -> f64 {
+    if ex_per_div.is_finite() && ex_per_div > 0.0 {
+        ex_per_div
+    } else {
+        250.0
+    }
+}
+
+fn round_4dp(v: f64) -> f64 {
+    if v.is_finite() {
+        (v * 10_000.0).round() * 0.0001
+    } else {
+        0.0
+    }
+}
+
+fn now_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn now_utc_string() -> String {
+    Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string()
+}
+
+fn decay_factor(last_seen_s: u64, now_s: u64) -> f64 {
+    if last_seen_s == 0 || now_s <= last_seen_s {
+        return 1.0;
+    }
+    let age_s = (now_s - last_seen_s) as f64;
+    0.5_f64.powf(age_s / LOCAL_MODEL_HALF_LIFE_SECS)
+}
+
+/// Time-decayed EWMA statistic (`48h` half-life), storing human-readable `value` (e.g. Exalted Orbs).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct DecayedStat {
+    #[serde(default)]
+    pub value: f64,
+    #[serde(default)]
+    pub weight: f64,
+    #[serde(default)]
+    pub samples: u64,
+    #[serde(default)]
+    pub last_seen_epoch_s: u64,
+}
+
+impl DecayedStat {
+    /// Update a strictly-positive price statistic in log-space with 48h exponential decay.
+    pub fn observe_positive_log_ewma(&mut self, obs_val: f64, obs_weight: f64, now_s: u64) {
+        if !obs_val.is_finite() || obs_val <= 0.0 || !obs_weight.is_finite() || obs_weight <= 0.0 {
+            return;
+        }
+        let clamped_obs = obs_val.clamp(MIN_BASE_EX, MAX_BASE_EX);
+        if self.samples == 0 || !self.value.is_finite() || self.value <= 0.0 {
+            self.value = round_4dp(clamped_obs);
+            self.weight = obs_weight.min(MAX_STAT_WEIGHT);
+            self.samples = 1;
+            self.last_seen_epoch_s = now_s;
+            return;
+        }
+        let decay = decay_factor(self.last_seen_epoch_s, now_s);
+        let eff_w = (self.weight * decay).max(0.0);
+        let new_w = eff_w + obs_weight;
+        let log_val = if new_w > 1e-9 {
+            (self.value.ln() * eff_w + clamped_obs.ln() * obs_weight) / new_w
+        } else {
+            clamped_obs.ln()
+        };
+        self.value = round_4dp(log_val.exp().clamp(MIN_BASE_EX, MAX_BASE_EX));
+        self.weight = round_4dp(new_w.min(MAX_STAT_WEIGHT));
+        self.samples = self.samples.saturating_add(1);
+        self.last_seen_epoch_s = now_s.max(self.last_seen_epoch_s);
+    }
+
+    /// Apply a bounded multiplicative log-space shift (`value *= exp(delta_log)`).
+    pub fn apply_log_step(&mut self, delta_log: f64, now_s: u64) {
+        if !delta_log.is_finite() || !self.value.is_finite() || self.value <= 0.0 {
+            return;
+        }
+        let shifted = (self.value.ln() + delta_log)
+            .exp()
+            .clamp(MIN_BASE_EX, MAX_BASE_EX);
+        self.value = round_4dp(shifted);
+        self.samples = self.samples.saturating_add(1);
+        self.last_seen_epoch_s = now_s.max(self.last_seen_epoch_s);
+    }
+}
+
+/// One quantized roll bucket on a modifier's multiplicative curve.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ModRollKnot {
+    pub roll: f64,
+    pub log_mult: f64,
+    pub weight: f64,
+    pub samples: u64,
+    pub last_seen_epoch_s: u64,
+}
+
+impl ModRollKnot {
+    fn observe(&mut self, obs_log_mult: f64, obs_weight: f64, now_s: u64) {
+        if !obs_log_mult.is_finite() || !obs_weight.is_finite() || obs_weight <= 0.0 {
+            return;
+        }
+        let clamped_log = obs_log_mult.clamp(MIN_LOG_MULT, MAX_LOG_MULT);
+        if self.samples == 0 {
+            self.log_mult = round_4dp(clamped_log);
+            self.weight = round_4dp(obs_weight.min(MAX_STAT_WEIGHT));
+            self.samples = 1;
+            self.last_seen_epoch_s = now_s;
+            return;
+        }
+        let decay = decay_factor(self.last_seen_epoch_s, now_s);
+        let eff_w = (self.weight * decay).max(0.0);
+        let new_w = eff_w + obs_weight;
+        let next_log = if new_w > 1e-9 {
+            (self.log_mult * eff_w + clamped_log * obs_weight) / new_w
+        } else {
+            clamped_log
+        };
+        self.log_mult = round_4dp(next_log.clamp(MIN_LOG_MULT, MAX_LOG_MULT));
+        self.weight = round_4dp(new_w.min(MAX_STAT_WEIGHT));
+        self.samples = self.samples.saturating_add(1);
+        self.last_seen_epoch_s = now_s.max(self.last_seen_epoch_s);
+    }
+}
+
+/// Piecewise-linear roll-dependent log-multiplier curve for one normalized modifier key.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ModFactorCurve {
+    #[serde(default)]
+    pub knots: Vec<ModRollKnot>,
+    #[serde(default)]
+    pub total_samples: u64,
+    #[serde(default)]
+    pub last_seen_epoch_s: u64,
+}
+
+impl ModFactorCurve {
+    /// Update the quantized roll bucket for `roll` with a time-decayed EWMA of `log_mult`.
+    pub fn observe(&mut self, roll: f64, log_mult: f64, obs_weight: f64, now_s: u64) {
+        if !roll.is_finite() || !log_mult.is_finite() || !obs_weight.is_finite() || obs_weight <= 0.0
+        {
+            return;
+        }
+        let q_roll = quantize_roll(roll);
+        if let Some(knot) = self
+            .knots
+            .iter_mut()
+            .find(|k| (k.roll - q_roll).abs() < 1e-6)
+        {
+            knot.observe(log_mult, obs_weight, now_s);
+        } else {
+            let mut knot = ModRollKnot {
+                roll: q_roll,
+                log_mult: 0.0,
+                weight: 0.0,
+                samples: 0,
+                last_seen_epoch_s: 0,
+            };
+            knot.observe(log_mult, obs_weight, now_s);
+            self.knots.push(knot);
+            self.knots.sort_by(|a, b| a.roll.total_cmp(&b.roll));
+        }
+        self.total_samples = self.total_samples.saturating_add(1);
+        self.last_seen_epoch_s = now_s.max(self.last_seen_epoch_s);
+    }
+
+    /// Evaluate `(log_mult, roll_freshness_factor)` at `roll` via piecewise-linear interpolation
+    /// between adjacent knots and gentle clamped extrapolation at the ends.
+    pub fn eval(&self, roll: f64) -> Option<(f64, f64)> {
+        if self.knots.is_empty() || !roll.is_finite() {
+            return None;
+        }
+        if self.knots.len() == 1 {
+            let k = &self.knots[0];
+            let denom = k.roll.abs().max(5.0);
+            let rel_dist = ((roll - k.roll).abs() / denom).clamp(0.0, 2.0);
+            let freshness = (1.0 - 0.12 * rel_dist).clamp(0.78, 1.0);
+            return Some((k.log_mult.clamp(MIN_LOG_MULT, MAX_LOG_MULT), freshness));
+        }
+
+        let first = &self.knots[0];
+        let last = &self.knots[self.knots.len() - 1];
+
+        if roll <= first.roll {
+            let next = &self.knots[1];
+            let dx = (next.roll - first.roll).max(1e-6);
+            let slope = (next.log_mult - first.log_mult) / dx;
+            let extrap = (0.35 * slope * (roll - first.roll)).clamp(-0.35, 0.35);
+            let log_m = (first.log_mult + extrap).clamp(MIN_LOG_MULT, MAX_LOG_MULT);
+            let denom = first.roll.abs().max(5.0);
+            let rel_dist = ((first.roll - roll) / denom).clamp(0.0, 2.0);
+            let freshness = (1.0 - 0.10 * rel_dist).clamp(0.80, 1.0);
+            return Some((log_m, freshness));
+        }
+
+        if roll >= last.roll {
+            let prev = &self.knots[self.knots.len() - 2];
+            let dx = (last.roll - prev.roll).max(1e-6);
+            let slope = (last.log_mult - prev.log_mult) / dx;
+            let extrap = (0.35 * slope * (roll - last.roll)).clamp(-0.35, 0.35);
+            let log_m = (last.log_mult + extrap).clamp(MIN_LOG_MULT, MAX_LOG_MULT);
+            let denom = last.roll.abs().max(5.0);
+            let rel_dist = ((roll - last.roll) / denom).clamp(0.0, 2.0);
+            let freshness = (1.0 - 0.10 * rel_dist).clamp(0.80, 1.0);
+            return Some((log_m, freshness));
+        }
+
+        for pair in self.knots.windows(2) {
+            let (k0, k1) = (&pair[0], &pair[1]);
+            if roll >= k0.roll && roll <= k1.roll {
+                let dx = k1.roll - k0.roll;
+                let t = if dx.abs() > 1e-9 {
+                    ((roll - k0.roll) / dx).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let log_m = (k0.log_mult + t * (k1.log_mult - k0.log_mult))
+                    .clamp(MIN_LOG_MULT, MAX_LOG_MULT);
+                return Some((log_m, 1.0));
+            }
+        }
+
+        Some((last.log_mult.clamp(MIN_LOG_MULT, MAX_LOG_MULT), 0.9))
+    }
+
+    /// Shift the nearest knot to `roll` by bounded `delta_log` (used by live Trade2 comp updates).
+    fn apply_nearest_log_step(&mut self, roll: f64, delta_log: f64, now_s: u64) {
+        if self.knots.is_empty() || !roll.is_finite() || !delta_log.is_finite() {
+            return;
+        }
+        let mut best_idx = 0usize;
+        let mut best_dist = f64::INFINITY;
+        for (idx, k) in self.knots.iter().enumerate() {
+            let d = (k.roll - roll).abs();
+            if d < best_dist {
+                best_dist = d;
+                best_idx = idx;
+            }
+        }
+        let step = delta_log.clamp(-0.30, 0.30);
+        let knot = &mut self.knots[best_idx];
+        knot.log_mult = round_4dp((knot.log_mult + step).clamp(MIN_LOG_MULT, MAX_LOG_MULT));
+        knot.samples = knot.samples.saturating_add(1);
+        knot.last_seen_epoch_s = now_s.max(knot.last_seen_epoch_s);
+        self.total_samples = self.total_samples.saturating_add(1);
+        self.last_seen_epoch_s = now_s.max(self.last_seen_epoch_s);
+    }
+}
+
+/// Learned base-intercept & modifier factor curves for a single PoE2 item slot.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SlotFactorModel {
+    #[serde(default)]
+    pub base_ex_by_type: BTreeMap<String, DecayedStat>,
+    #[serde(default)]
+    pub mods: BTreeMap<String, ModFactorCurve>,
+    #[serde(default)]
+    pub rolling_abs_log_err: f64,
+    #[serde(default)]
+    pub eval_count: u64,
+}
+
+impl SlotFactorModel {
+    fn record_eval_error(&mut self, abs_log_err: f64) {
+        if !abs_log_err.is_finite() || abs_log_err < 0.0 {
+            return;
+        }
+        let clamped = abs_log_err.min(2.5);
+        if self.eval_count == 0 {
+            self.rolling_abs_log_err = round_4dp(clamped);
+        } else {
+            self.rolling_abs_log_err =
+                round_4dp(0.15 * clamped + 0.85 * self.rolling_abs_log_err);
+        }
+        self.eval_count = self.eval_count.saturating_add(1);
+    }
+}
+
+/// Root per-league self-learning local factor model (`local_factor_model.json`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LocalFactorModel {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub league: String,
+    #[serde(default)]
+    pub updated_at_utc: String,
+    #[serde(default)]
+    pub total_poe2price_obs: u64,
+    #[serde(default)]
+    pub total_live_comp_obs: u64,
+    #[serde(default)]
+    pub slots: BTreeMap<String, SlotFactorModel>,
+}
+
+/// Explicit multi-mod synergy multiplier rule inside `model_overrides.json`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SynergyOverride {
+    pub slot: String,
+    #[serde(default)]
+    pub required_mods: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_type_contains: Option<String>,
+    pub multiplier: f64,
+    #[serde(default)]
+    pub note: String,
+}
+
+/// Human/agent-editable overrides file (`model_overrides.json`).
+///
+/// **INVARIANT:** Online updates (`observe_poe2price` / `observe_live_comps`) NEVER modify or
+/// overwrite `model_overrides.json`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ModelOverridesFile {
+    #[serde(default = "default_schema_version")]
+    pub schema_version: u32,
+    #[serde(default)]
+    pub slot_base_mult: BTreeMap<String, BTreeMap<String, f64>>,
+    #[serde(default)]
+    pub mod_mult_overrides: BTreeMap<String, BTreeMap<String, f64>>,
+    #[serde(default)]
+    pub synergy_rules: Vec<SynergyOverride>,
+}
+
+impl Default for ModelOverridesFile {
+    fn default() -> Self {
+        Self {
+            schema_version: LOCAL_MODEL_SCHEMA_VERSION,
+            slot_base_mult: BTreeMap::new(),
+            mod_mult_overrides: BTreeMap::new(),
+            synergy_rules: Vec::new(),
+        }
+    }
+}
+
+impl ModelOverridesFile {
+    /// Total number of configured override entries across base mults, mod mults, and synergy rules.
+    pub fn total_overrides(&self) -> usize {
+        let base_n: usize = self.slot_base_mult.values().map(BTreeMap::len).sum();
+        let mod_n: usize = self.mod_mult_overrides.values().map(BTreeMap::len).sum();
+        base_n + mod_n + self.synergy_rules.len()
+    }
+}
+
+/// One append-only local-vs-teacher observation line stored in `model_observations.jsonl`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct ModelObservationRecord {
+    pub timestamp_utc: String,
+    pub item_hash: String,
+    pub slot_key: String,
+    pub base_type: String,
+    pub item_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_pred_ex: Option<f64>,
+    #[serde(default)]
+    pub local_conf: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poe2price_ex: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_comps_fair_ex: Option<f64>,
+    #[serde(default)]
+    pub live_comps_count: usize,
+    #[serde(default)]
+    pub mod_keys: Vec<String>,
+}
+
+/// Prediction returned in `< 0.2ms` by [`LocalFactorModel::predict_item_local`].
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LocalModelPrediction {
+    pub price_ex: f64,
+    pub price_div: f64,
+    pub low_div: f64,
+    pub high_div: f64,
+    pub confidence: u32,
+    pub mod_factors: Vec<Poe2PriceModFactor>,
+    pub unseen_mods: Vec<String>,
+}
+
+impl LocalModelPrediction {
+    /// Convert this local prediction into a [`Poe2PriceEstimate`] so downstream `mod_factors`
+    /// algebra (`RemoveModFactor` / `RelativeToAnchor`) and `F9` live comps work identically.
+    pub fn to_poe2price_estimate(
+        &self,
+        league: &str,
+        item_hash: &str,
+        item_name: &str,
+        ex_per_div: f64,
+    ) -> Poe2PriceEstimate {
+        let epd = effective_epd(ex_per_div);
+        Poe2PriceEstimate {
+            schema_version: POE2PRICE_SCHEMA_VERSION,
+            league: league.trim().to_string(),
+            item_hash: item_hash.trim().to_string(),
+            item_name: item_name.trim().to_string(),
+            price_ex: round_4dp(self.price_ex),
+            low_ex: round_4dp(self.low_div * epd),
+            high_ex: round_4dp(self.high_div * epd),
+            price_div: round_4dp(self.price_div),
+            low_div: round_4dp(self.low_div),
+            high_div: round_4dp(self.high_div),
+            confidence: self.confidence,
+            mod_factors: self.mod_factors.clone(),
+            fetched_at_utc: now_utc_string(),
+            fetched_at_epoch_s: now_epoch_secs(),
+            from_cache: true,
+        }
+    }
+}
+
+/// Summary returned by [`seed_local_model_from_caches`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalModelSeedSummary {
+    pub poe2price_seeded: usize,
+    pub live_comps_seeded: usize,
+    pub slots_learned: usize,
+    pub mod_curves: usize,
+}
+
+/// Quantize a numeric roll into clean, compact buckets:
+/// - integers for `|roll| <= 15`
+/// - step `5` for `16..=100`
+/// - step `25` for `101..=500`
+/// - step `50` for `> 500`
+pub fn quantize_roll(roll: f64) -> f64 {
+    if !roll.is_finite() {
+        return 0.0;
+    }
+    let a = roll.abs();
+    let sign = if roll < 0.0 { -1.0 } else { 1.0 };
+    let q = if a <= 15.0 {
+        a.round()
+    } else if a <= 100.0 {
+        (a / 5.0).round() * 5.0
+    } else if a <= 500.0 {
+        (a / 25.0).round() * 25.0
+    } else {
+        (a / 50.0).round() * 50.0
+    };
+    sign * q
+}
+
+fn strip_trailing_clipboard_tags(raw: &str) -> String {
+    let mut cur = raw.trim().to_string();
+    loop {
+        let low = cur.to_ascii_lowercase();
+        let mut cut: Option<usize> = None;
+        for suffix in [
+            "(augmented)",
+            "(implicit)",
+            "(enchant)",
+            "(fractured)",
+            "(desecrated)",
+            "(crafted)",
+            "(rune)",
+            "(unmet)",
+            "— unscalable value",
+            "– unscalable value",
+            "- unscalable value",
+            "(unscalable value)",
+        ] {
+            if low.ends_with(suffix) {
+                cut = Some(cur.len().saturating_sub(suffix.len()));
+                break;
+            }
+        }
+        if let Some(pos) = cut {
+            cur.truncate(pos);
+            cur = cur.trim_end().to_string();
+        } else {
+            break;
+        }
+    }
+    cur
+}
+
+fn is_inline_roll_range(inner: &str) -> bool {
+    inner.chars().any(|c| c.is_ascii_digit())
+        && inner
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '–' | '—' | '+' | ' '))
+}
+
+fn strip_inline_roll_ranges(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let n = bytes.len();
+    let mut out = String::with_capacity(n);
+    let mut i = 0usize;
+    while i < n {
+        if bytes[i] == b'('
+            && i > 0
+            && (bytes[i - 1].is_ascii_digit() || bytes[i - 1] == b'%')
+            && let Some(rel_end) = s[i + 1..].find(')')
+        {
+            let inner = &s[i + 1..i + 1 + rel_end];
+            if is_inline_roll_range(inner) {
+                i += rel_end + 2;
+                continue;
+            }
+        }
+        let ch = s[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Normalize a PoE2 modifier or header stat string into `(mod_key, primary_roll)`:
+/// - Strips clipboard tags `(augmented)`, `(implicit)`, `(desecrated)`, `(crafted)`, `(fractured)`,
+///   `(rune)`, `(enchant)`, inline `(lo-hi)` roll ranges, and `[Tag|Label]` markup.
+/// - Replaces numeric tokens with `#`.
+/// - Extracts the numeric roll (or arithmetic mean of `lo to hi` / `lo-hi` pairs; `1.0` for
+///   numberless boolean/presence mods).
+///
+/// Examples:
+/// - `"+45 to Spirit"` -> `("+# to Spirit", 45.0)`
+/// - `"Energy Shield: 326 (augmented)"` -> `("Energy Shield: #", 326.0)`
+/// - `"Minions have 56% increased Critical Hit Chance"` -> `("Minions have #% increased Critical Hit Chance", 56.0)`
+/// - `"Adds 14 to 28 Physical Damage to Attacks"` -> `("Adds # to # Physical Damage to Attacks", 21.0)`
+pub fn normalize_mod_key_and_roll(raw: &str) -> (String, f64) {
+    let no_markup = strip_poe2_markup(raw);
+    let no_tags = strip_trailing_clipboard_tags(&no_markup);
+    let cleaned = strip_inline_roll_ranges(&no_tags);
+
+    let bytes = cleaned.as_bytes();
+    let n = bytes.len();
+    let mut key = String::with_capacity(n);
+    let mut nums: Vec<f64> = Vec::new();
+    let mut i = 0usize;
+    let mut last_was_space = false;
+
+    while i < n {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            let mut has_dot = false;
+            while i < n {
+                if bytes[i].is_ascii_digit() {
+                    i += 1;
+                } else if bytes[i] == b'.'
+                    && !has_dot
+                    && i + 1 < n
+                    && bytes[i + 1].is_ascii_digit()
+                {
+                    has_dot = true;
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            if let Ok(v) = cleaned[start..i].parse::<f64>()
+                && v.is_finite()
+            {
+                nums.push(v);
+            }
+            key.push('#');
+            last_was_space = false;
+        } else {
+            let ch = cleaned[i..].chars().next().unwrap();
+            i += ch.len_utf8();
+            if ch.is_whitespace() {
+                if !last_was_space && !key.is_empty() {
+                    key.push(' ');
+                    last_was_space = true;
+                }
+            } else {
+                key.push(ch);
+                last_was_space = false;
+            }
+        }
+    }
+
+    let trimmed_key = key.trim().to_string();
+    let roll = match nums.len() {
+        0 => 1.0,
+        1 => nums[0],
+        2 => (nums[0] + nums[1]) * 0.5,
+        _ => nums.iter().sum::<f64>() / (nums.len() as f64),
+    };
+    (trimmed_key, roll)
+}
+
+fn is_pseudo_or_template_factor(text: &str) -> bool {
+    let t = text.trim();
+    if t.is_empty() {
+        return true;
+    }
+    let low = t.to_ascii_lowercase();
+    if low.starts_with("pseudo_") {
+        return true;
+    }
+    // Raw template lines emitted by poe2price (e.g. "# to maximum Energy Shield (Local)") have `#`
+    // and no actual rolled digits.
+    if t.contains('#') && !t.chars().any(|c| c.is_ascii_digit()) {
+        return true;
+    }
+    false
+}
+
+fn is_high_leverage_mod_key(mod_key: &str) -> bool {
+    let low = mod_key.to_ascii_lowercase();
+    low.contains("level of all ")
+        || (low.contains("to spirit") && !low.contains("increased"))
+        || low.contains("increased movement speed")
+        || low.contains("effect of socketed augment")
+        || low.contains("to maximum quality")
+        || low.contains("more spell damage")
+        || low.contains("minions have")
+        || low.contains("minions deal")
+        || low.contains("rarity of items found")
+        || low.contains("chaos resistance")
+        || low.contains("critical hit chance")
+        || low.contains("critical damage bonus")
+}
+
+/// Extract the exact normalized `(mod_key, roll)` feature set for a PoE2 item, combining
+/// defence/quality/socket header features (`Energy Shield: #`, `Armour: #`, `Evasion Rating: #`,
+/// `Quality (...): +#%`, `Rune Sockets: #` if `>= 2`) and every explicit/implicit/desecrated/
+/// crafted/rune modifier line so it matches the feature vocabulary emitted by `poe2price -m`.
+pub fn extract_model_features(item_text: &str, parsed: &ParsedItem) -> Vec<(String, f64)> {
+    let norm_text = normalize_ctrl_alt_c_for_poe2price(item_text);
+    let mut out: Vec<(String, f64)> = Vec::with_capacity(parsed.mods.len() + 6);
+    let mut seen_idx: HashMap<String, usize> = HashMap::new();
+
+    let mut push_feat = |key: String, roll: f64| {
+        if key.is_empty() || !roll.is_finite() {
+            return;
+        }
+        if let Some(&idx) = seen_idx.get(&key) {
+            // If the exact same normalized feature appears twice (e.g. hybrid or implicit+explicit),
+            // accumulate rolls cleanly when positive.
+            out[idx].1 += roll;
+        } else {
+            seen_idx.insert(key.clone(), out.len());
+            out.push((key, roll));
+        }
+    };
+
+    // 1. Header features matching `poe2price -m`
+    if parsed.energy_shield > 0 {
+        push_feat("Energy Shield: #".to_string(), parsed.energy_shield as f64);
+    }
+    if parsed.armour > 0 {
+        push_feat("Armour: #".to_string(), parsed.armour as f64);
+    }
+    if parsed.evasion > 0 {
+        push_feat("Evasion Rating: #".to_string(), parsed.evasion as f64);
+    }
+    if parsed.quality > 0 {
+        let mut emitted_q = false;
+        for line in norm_text.lines().take(24) {
+            let t = line.trim();
+            if t.starts_with("Quality") && t.contains(':') {
+                let (qk, qr) = normalize_mod_key_and_roll(t);
+                if !qk.is_empty() {
+                    push_feat(qk, qr);
+                    emitted_q = true;
+                    break;
+                }
+            }
+        }
+        if !emitted_q {
+            push_feat("Quality: +#%".to_string(), parsed.quality as f64);
+        }
+    }
+    if parsed.sockets >= 2 {
+        push_feat("Rune Sockets: #".to_string(), parsed.sockets as f64);
+    }
+
+    // 2. Implicit, rune, and explicit/desecrated/crafted/fractured modifiers
+    for imp in &parsed.implicits {
+        let trimmed = imp.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let (k, r) = normalize_mod_key_and_roll(trimmed);
+        push_feat(k, r);
+    }
+    for rune in &parsed.runes {
+        let trimmed = rune.trim();
+        if trimmed.is_empty() || trimmed.to_ascii_lowercase().starts_with("bonded:") {
+            continue;
+        }
+        let (k, r) = normalize_mod_key_and_roll(trimmed);
+        push_feat(k, r);
+    }
+    for m in &parsed.mods {
+        let trimmed = m.text.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let low = trimmed.to_ascii_lowercase();
+        if low.starts_with("desecrated ") {
+            continue;
+        }
+        let (k, mut r) = normalize_mod_key_and_roll(trimmed);
+        // Apply catalyst scaling if `parsed.mods` holds unscaled Ctrl+Alt+C roll values
+        if m.quality_inc_pct > 0 && r > 0.0 {
+            let mult = 1.0 + (m.quality_inc_pct as f64) * 0.01;
+            r = (r * mult).floor();
+        }
+        push_feat(k, r);
+    }
+
+    out
+}
+
+fn lookup_slot_base_override(
+    overrides: &ModelOverridesFile,
+    slot_key: &str,
+    base_type: &str,
+) -> f64 {
+    let Some(slot_map) = overrides.slot_base_mult.get(slot_key) else {
+        return 1.0;
+    };
+    let raw = slot_map
+        .get(base_type)
+        .or_else(|| slot_map.get(DEFAULT_BASE_TYPE_KEY))
+        .or_else(|| slot_map.get("*"))
+        .copied()
+        .unwrap_or(1.0);
+    if raw.is_finite() && raw > 0.01 && raw < 1_000.0 {
+        raw
+    } else {
+        1.0
+    }
+}
+
+fn lookup_mod_override(
+    overrides: &ModelOverridesFile,
+    slot_key: &str,
+    mod_key: &str,
+) -> Option<f64> {
+    let slot_map = overrides.mod_mult_overrides.get(slot_key)?;
+    let raw = slot_map.get(mod_key).copied()?;
+    if raw.is_finite() && raw > 0.01 && raw < 1_000.0 {
+        Some(raw)
+    } else {
+        None
+    }
+}
+
+fn evaluate_synergy_overrides(
+    overrides: &ModelOverridesFile,
+    slot_key: &str,
+    base_type: &str,
+    item_text: &str,
+) -> f64 {
+    let mut mult = 1.0_f64;
+    let base_low = base_type.to_ascii_lowercase();
+    let text_low = item_text.to_ascii_lowercase();
+    for rule in &overrides.synergy_rules {
+        if !rule.slot.eq_ignore_ascii_case(slot_key) && rule.slot != "*" {
+            continue;
+        }
+        if !rule.multiplier.is_finite() || rule.multiplier <= 0.01 || rule.multiplier >= 1_000.0 {
+            continue;
+        }
+        if let Some(ref base_sub) = rule.base_type_contains {
+            let sub_low = base_sub.trim().to_ascii_lowercase();
+            if !sub_low.is_empty() && !base_low.contains(&sub_low) {
+                continue;
+            }
+        }
+        if rule.required_mods.is_empty() {
+            continue;
+        }
+        let all_match = rule.required_mods.iter().all(|req| {
+            let needle = req.trim().to_ascii_lowercase();
+            !needle.is_empty() && text_low.contains(&needle)
+        });
+        if all_match {
+            mult *= rule.multiplier;
+        }
+    }
+    mult.clamp(0.05, 500.0)
+}
+
+impl LocalFactorModel {
+    /// Construct an empty per-league local factor model.
+    pub fn new(league: impl Into<String>) -> Self {
+        Self {
+            schema_version: LOCAL_MODEL_SCHEMA_VERSION,
+            league: league.into(),
+            updated_at_utc: now_utc_string(),
+            total_poe2price_obs: 0,
+            total_live_comp_obs: 0,
+            slots: BTreeMap::new(),
+        }
+    }
+
+    /// Total number of learned modifier curves across all slots.
+    pub fn total_mod_curves(&self) -> usize {
+        self.slots.values().map(|s| s.mods.len()).sum()
+    }
+
+    /// Predict item price, range, honest confidence (`0..=95`), and per-mod factor breakdown
+    /// in `< 0.2ms` with zero I/O or network calls.
+    pub fn predict_item_local(
+        &self,
+        overrides: &ModelOverridesFile,
+        slot_key: &str,
+        base_type: &str,
+        item_text: &str,
+        parsed: &ParsedItem,
+        ex_per_div: f64,
+    ) -> LocalModelPrediction {
+        let features = extract_model_features(item_text, parsed);
+        let norm_text = normalize_ctrl_alt_c_for_poe2price(item_text);
+        self.predict_from_features(
+            overrides,
+            slot_key,
+            base_type,
+            &norm_text,
+            &features,
+            ex_per_div,
+        )
+    }
+
+    fn predict_from_features(
+        &self,
+        overrides: &ModelOverridesFile,
+        slot_key: &str,
+        base_type: &str,
+        match_text: &str,
+        features: &[(String, f64)],
+        ex_per_div: f64,
+    ) -> LocalModelPrediction {
+        let Some(slot) = self.slots.get(slot_key) else {
+            return LocalModelPrediction {
+                unseen_mods: features.iter().map(|(k, _)| k.clone()).collect(),
+                ..Default::default()
+            };
+        };
+
+        let base_stat = slot
+            .base_ex_by_type
+            .get(base_type)
+            .filter(|s| s.value.is_finite() && s.value > 0.0)
+            .or_else(|| {
+                slot.base_ex_by_type
+                    .get(DEFAULT_BASE_TYPE_KEY)
+                    .filter(|s| s.value.is_finite() && s.value > 0.0)
+            });
+
+        let Some(base_stat) = base_stat else {
+            return LocalModelPrediction {
+                unseen_mods: features.iter().map(|(k, _)| k.clone()).collect(),
+                ..Default::default()
+            };
+        };
+
+        let base_override_mult = lookup_slot_base_override(overrides, slot_key, base_type);
+        let base_ex = (base_stat.value * base_override_mult).clamp(MIN_BASE_EX, MAX_BASE_EX);
+        let base_samples = base_stat.samples;
+
+        let mut total_log_mult = 0.0_f64;
+        let mut mod_factors: Vec<Poe2PriceModFactor> = Vec::with_capacity(features.len());
+        let mut unseen_mods: Vec<String> = Vec::new();
+        let mut seen_weight_num = 0.0_f64;
+        let mut total_weight_den = 0.0_f64;
+        let mut sample_sum = 0.0_f64;
+        let mut seen_count = 0usize;
+        let mut freshness_sum = 0.0_f64;
+
+        for (mod_key, roll) in features {
+            let is_header = mod_key.starts_with("Quality")
+                || mod_key.starts_with("Rune Sockets:")
+                || mod_key.starts_with("Energy Shield:")
+                || mod_key.starts_with("Armour:")
+                || mod_key.starts_with("Evasion Rating:");
+            let feat_weight = if is_high_leverage_mod_key(mod_key) {
+                2.5
+            } else if is_header {
+                0.65
+            } else {
+                1.0
+            };
+
+            if let Some(ov_mult) = lookup_mod_override(overrides, slot_key, mod_key) {
+                total_log_mult += ov_mult.ln();
+                mod_factors.push(Poe2PriceModFactor {
+                    factor: round_4dp(ov_mult),
+                    text: render_mod_with_roll(mod_key, *roll),
+                });
+                seen_weight_num += feat_weight;
+                total_weight_den += feat_weight;
+                sample_sum += 10.0; // Explicit human/agent override counts as full depth
+                freshness_sum += 1.0;
+                seen_count += 1;
+                continue;
+            }
+
+            if let Some(curve) = slot.mods.get(mod_key)
+                && curve.total_samples >= 2
+                && let Some((log_m, freshness)) = curve.eval(*roll)
+            {
+                let mult = log_m.exp();
+                total_log_mult += log_m;
+                mod_factors.push(Poe2PriceModFactor {
+                    factor: round_4dp(mult),
+                    text: render_mod_with_roll(mod_key, *roll),
+                });
+                seen_weight_num += feat_weight;
+                total_weight_den += feat_weight;
+                sample_sum += curve.total_samples as f64;
+                freshness_sum += freshness;
+                seen_count += 1;
+            } else {
+                // Neutral header features (Quality / Rune Sockets) are omitted by poe2price when
+                // ~1.0x, so only penalize core affixes and defence header stats when unseen.
+                if !is_header
+                    || mod_key.starts_with("Energy Shield:")
+                    || mod_key.starts_with("Armour:")
+                    || mod_key.starts_with("Evasion Rating:")
+                {
+                    total_weight_den += feat_weight;
+                    unseen_mods.push(mod_key.clone());
+                }
+            }
+        }
+
+        let synergy_mult = evaluate_synergy_overrides(overrides, slot_key, base_type, match_text);
+        let raw_price_ex = (base_ex * total_log_mult.clamp(-6.0, 12.0).exp() * synergy_mult)
+            .clamp(0.1, 2_000_000.0);
+        let epd = effective_epd(ex_per_div);
+        let price_div = round_4dp(raw_price_ex / epd);
+
+        let sigma = if slot.eval_count >= 3 {
+            slot.rolling_abs_log_err.clamp(0.18, 0.85)
+        } else {
+            0.35
+        };
+        let low_div = round_4dp(price_div * (-sigma).exp());
+        let high_div = round_4dp(price_div * sigma.exp());
+
+        let coverage = if total_weight_den > 1e-9 {
+            (seen_weight_num / total_weight_den).clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
+        let avg_mod_samples = if seen_count > 0 {
+            sample_sum / (seen_count as f64)
+        } else {
+            0.0
+        };
+        let depth = (avg_mod_samples / 5.0).clamp(0.0, 1.0);
+        let accuracy = if slot.eval_count < 3 {
+            0.75
+        } else {
+            (1.0 - slot.rolling_abs_log_err.clamp(0.0, 0.85)).clamp(0.25, 1.0)
+        };
+        let avg_freshness = if seen_count > 0 {
+            (freshness_sum / (seen_count as f64)).clamp(0.75, 1.0)
+        } else {
+            0.75
+        };
+
+        let mut conf =
+            (100.0 * coverage * (0.45 + 0.55 * depth) * accuracy * avg_freshness).round() as u32;
+        conf = conf.min(95);
+        if base_samples < 3 {
+            conf = conf.min(40);
+        }
+
+        // Sort mod_factors by descending impact for clean UI/HUD display
+        mod_factors.sort_by(|a, b| b.factor.total_cmp(&a.factor));
+
+        LocalModelPrediction {
+            price_ex: round_4dp(raw_price_ex),
+            price_div,
+            low_div,
+            high_div,
+            confidence: conf,
+            mod_factors,
+            unseen_mods,
+        }
+    }
+
+    /// Online teacher update from a `poe2price -m` estimate.
+    ///
+    /// 1. Evaluates any prior local estimate for this item to update `slot.rolling_abs_log_err`.
+    /// 2. Updates quantized roll knots (`ModFactorCurve`) for each valid mod factor using 48h
+    ///    time-decayed EWMA (multiplying duplicate mod keys within the same estimate cleanly).
+    /// 3. Computes `implied_base = (est.price_ex / prod_factors).clamp(0.2, 50_000.0)` and updates
+    ///    both `base_ex_by_type[base_type]` and `base_ex_by_type["__default__"]`.
+    ///
+    /// **INVARIANT:** Never modifies `model_overrides.json`.
+    pub fn observe_poe2price(
+        &mut self,
+        slot_key: &str,
+        base_type: &str,
+        est: &Poe2PriceEstimate,
+        now_s: u64,
+    ) {
+        let slot_trim = slot_key.trim();
+        let base_trim = base_type.trim();
+        if slot_trim.is_empty() || !est.price_ex.is_finite() || est.price_ex <= 0.0 {
+            return;
+        }
+
+        // Group duplicate mod_keys emitted by poe2price within one item by multiplying their factors.
+        let mut grouped: BTreeMap<String, (f64, f64)> = BTreeMap::new();
+        for mf in &est.mod_factors {
+            if !mf.factor.is_finite() || mf.factor <= 0.05 || mf.factor >= 500.0 {
+                continue;
+            }
+            if is_pseudo_or_template_factor(&mf.text) {
+                continue;
+            }
+            let (mod_key, roll) = normalize_mod_key_and_roll(&mf.text);
+            if mod_key.is_empty() {
+                continue;
+            }
+            grouped
+                .entry(mod_key)
+                .and_modify(|(r, f)| {
+                    *r = (*r).max(roll);
+                    *f = (*f * mf.factor).clamp(0.05, 500.0);
+                })
+                .or_insert((roll, mf.factor));
+        }
+
+        // 1. Evaluate prior local prediction BEFORE updating weights to track honest rolling error
+        let prior_features: Vec<(String, f64)> =
+            grouped.iter().map(|(k, (r, _))| (k.clone(), *r)).collect();
+        let prior_pred = self.predict_from_features(
+            &ModelOverridesFile::default(),
+            slot_trim,
+            base_trim,
+            "",
+            &prior_features,
+            250.0,
+        );
+        if prior_pred.price_ex > 0.0 && prior_pred.confidence >= 20 {
+            let abs_log_err = (est.price_ex / prior_pred.price_ex).ln().abs();
+            if let Some(slot) = self.slots.get_mut(slot_trim) {
+                slot.record_eval_error(abs_log_err);
+            }
+        }
+
+        let slot = self.slots.entry(slot_trim.to_string()).or_default();
+
+        // 2. Update each mod's quantized roll knot with 48h time-decayed EWMA
+        let mut prod_factors = 1.0_f64;
+        for (mod_key, (roll, factor)) in &grouped {
+            let log_mult = factor.ln().clamp(MIN_LOG_MULT, MAX_LOG_MULT);
+            slot.mods
+                .entry(mod_key.clone())
+                .or_default()
+                .observe(*roll, log_mult, 1.0, now_s);
+            prod_factors *= log_mult.exp();
+        }
+
+        // 3. Update implied base intercept for both specific base_type and "__default__"
+        let implied_base = (est.price_ex / prod_factors.max(1e-4)).clamp(MIN_BASE_EX, MAX_BASE_EX);
+        if !base_trim.is_empty() {
+            slot.base_ex_by_type
+                .entry(base_trim.to_string())
+                .or_default()
+                .observe_positive_log_ewma(implied_base, 1.0, now_s);
+        }
+        slot.base_ex_by_type
+            .entry(DEFAULT_BASE_TYPE_KEY.to_string())
+            .or_default()
+            .observe_positive_log_ewma(implied_base, 0.5, now_s);
+
+        self.total_poe2price_obs = self.total_poe2price_obs.saturating_add(1);
+        self.updated_at_utc = now_utc_string();
+    }
+
+    /// Gently teach neutral (`1.0x`, `log_mult = 0.0`, low weight `0.25`) knots for non-chase
+    /// explicit mods present on an item that `poe2price -m` evaluated with high confidence (`>= 40`)
+    /// without emitting a non-1.0 factor, preventing neutral filler mods from staying permanently
+    /// unseen.
+    pub fn observe_neutral_item_features(
+        &mut self,
+        slot_key: &str,
+        item_text: &str,
+        parsed: &ParsedItem,
+        est: &Poe2PriceEstimate,
+        now_s: u64,
+    ) {
+        if est.confidence < 40 {
+            return;
+        }
+        let Some(slot) = self.slots.get_mut(slot_key.trim()) else {
+            return;
+        };
+        let emitted: HashSet<String> = est
+            .mod_factors
+            .iter()
+            .filter(|mf| !is_pseudo_or_template_factor(&mf.text))
+            .map(|mf| normalize_mod_key_and_roll(&mf.text).0)
+            .collect();
+        for (mod_key, roll) in extract_model_features(item_text, parsed) {
+            if emitted.contains(&mod_key) {
+                continue;
+            }
+            // Never dilute chase skill/spirit/ms mods with neutral priors
+            if mod_key.to_ascii_lowercase().contains("level of all ") {
+                continue;
+            }
+            slot.mods
+                .entry(mod_key)
+                .or_default()
+                .observe(roll, 0.0, 0.25, now_s);
+        }
+    }
+
+    /// Online teacher update from live Trade2 comparables (`F9` / Merchant / Craft Stash).
+    ///
+    /// Only updates when `comp_count >= 4 && reliability != PriceReliability::Low && live_fair_ex > 0`.
+    /// Applies a bounded online gradient step (`lr = 0.22`) distributing `40%` of the log residual
+    /// to `base_ex_by_type[base_type]` and `60%` across the item's known non-overridden mod knots.
+    ///
+    /// **INVARIANT:** `overrides` is immutable (`&ModelOverridesFile`) — live comp updates NEVER
+    /// modify or overwrite `model_overrides.json`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn observe_live_comps(
+        &mut self,
+        overrides: &ModelOverridesFile,
+        slot_key: &str,
+        base_type: &str,
+        item_text: &str,
+        parsed: &ParsedItem,
+        live_fair_ex: f64,
+        reliability: PriceReliability,
+        comp_count: usize,
+        now_s: u64,
+    ) -> bool {
+        let slot_trim = slot_key.trim();
+        let base_trim = base_type.trim();
+        if slot_trim.is_empty()
+            || comp_count < 4
+            || reliability == PriceReliability::Low
+            || !live_fair_ex.is_finite()
+            || live_fair_ex <= 0.0
+        {
+            return false;
+        }
+
+        let pred = self.predict_item_local(overrides, slot_trim, base_trim, item_text, parsed, 250.0);
+        let features = extract_model_features(item_text, parsed);
+
+        let slot = self.slots.entry(slot_trim.to_string()).or_default();
+
+        if pred.price_ex <= 0.0 {
+            // Bootstrap brand-new slot base intercept conservatively
+            if !base_trim.is_empty() {
+                slot.base_ex_by_type
+                    .entry(base_trim.to_string())
+                    .or_default()
+                    .observe_positive_log_ewma(live_fair_ex, 0.5, now_s);
+            }
+            slot.base_ex_by_type
+                .entry(DEFAULT_BASE_TYPE_KEY.to_string())
+                .or_default()
+                .observe_positive_log_ewma(live_fair_ex, 0.35, now_s);
+            self.total_live_comp_obs = self.total_live_comp_obs.saturating_add(1);
+            self.updated_at_utc = now_utc_string();
+            return true;
+        }
+
+        let abs_log_err = (live_fair_ex / pred.price_ex).ln().abs();
+        slot.record_eval_error(abs_log_err);
+
+        let delta = (live_fair_ex / pred.price_ex).ln().clamp(-1.5, 1.5);
+        let lr = 0.22_f64;
+
+        // Collect known non-overridden mod curves present on this item
+        let tunable: Vec<(String, f64)> = features
+            .into_iter()
+            .filter(|(k, _)| {
+                lookup_mod_override(overrides, slot_trim, k).is_none()
+                    && slot.mods.get(k).is_some_and(|c| !c.knots.is_empty())
+            })
+            .collect();
+
+        let base_share = if tunable.is_empty() { 0.70 } else { 0.40 };
+        let base_step = base_share * lr * delta;
+        if !base_trim.is_empty() {
+            if let Some(st) = slot.base_ex_by_type.get_mut(base_trim) {
+                st.apply_log_step(base_step, now_s);
+            } else if let Some(def_val) = slot
+                .base_ex_by_type
+                .get(DEFAULT_BASE_TYPE_KEY)
+                .map(|s| s.value)
+                .filter(|v| v.is_finite() && *v > 0.0)
+            {
+                let mut seeded = DecayedStat {
+                    value: def_val,
+                    weight: 1.0,
+                    samples: 1,
+                    last_seen_epoch_s: now_s,
+                };
+                seeded.apply_log_step(base_step, now_s);
+                slot.base_ex_by_type.insert(base_trim.to_string(), seeded);
+            }
+        }
+        if let Some(def_st) = slot.base_ex_by_type.get_mut(DEFAULT_BASE_TYPE_KEY) {
+            def_st.apply_log_step(base_step * 0.5, now_s);
+        }
+
+        if !tunable.is_empty() {
+            let per_mod_step = (0.60 * lr * delta) / (tunable.len() as f64);
+            for (mod_key, roll) in tunable {
+                if let Some(curve) = slot.mods.get_mut(&mod_key) {
+                    curve.apply_nearest_log_step(roll, per_mod_step, now_s);
+                }
+            }
+        }
+
+        self.total_live_comp_obs = self.total_live_comp_obs.saturating_add(1);
+        self.updated_at_utc = now_utc_string();
+        true
+    }
+}
+
+fn render_mod_with_roll(mod_key: &str, roll: f64) -> String {
+    if !mod_key.contains('#') {
+        return mod_key.to_string();
+    }
+    let roll_str = if (roll - roll.round()).abs() < 1e-4 {
+        format!("{}", roll.round() as i64)
+    } else {
+        format!("{roll:.1}")
+    };
+    mod_key.replacen('#', &roll_str, 1)
+}
+
+// ---------------------------------------------------------------------------
+// Disk Persistence + Mtime/Size-Validated In-Memory Cache (<0.05ms hot reads)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct CachedFile<T> {
+    modified: Option<SystemTime>,
+    len: u64,
+    value: T,
+}
+
+static MODEL_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedFile<LocalFactorModel>>>> =
+    OnceLock::new();
+static OVERRIDES_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedFile<ModelOverridesFile>>>> =
+    OnceLock::new();
+
+fn file_sig(path: &Path) -> Option<(Option<SystemTime>, u64)> {
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.modified().ok(), meta.len()))
+}
+
+/// Load `local_factor_model.json` directly from disk (returns empty model if missing/corrupt).
+pub fn load_local_factor_model(league_dir: &Path, league: &str) -> LocalFactorModel {
+    let path = local_factor_model_path(league_dir);
+    fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<LocalFactorModel>(&raw).ok())
+        .map(|mut m| {
+            if m.league.trim().is_empty() {
+                m.league = league.trim().to_string();
+            }
+            m
+        })
+        .unwrap_or_else(|| LocalFactorModel::new(league))
+}
+
+/// Load `local_factor_model.json` via an mtime/size-validated in-memory cache (`< 0.05ms` hit,
+/// instant reload whenever the file changes on disk).
+pub fn load_local_factor_model_cached(league_dir: &Path, league: &str) -> LocalFactorModel {
+    let path = local_factor_model_path(league_dir);
+    let sig = file_sig(&path);
+    let cache_mutex = MODEL_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+
+    if let Some((mtime, len)) = sig
+        && let Ok(guard) = cache_mutex.lock()
+        && let Some(entry) = guard.get(&path)
+        && entry.modified == mtime
+        && entry.len == len
+    {
+        return entry.value.clone();
+    }
+
+    let model = load_local_factor_model(league_dir, league);
+    if let Some((mtime, len)) = sig
+        && let Ok(mut guard) = cache_mutex.lock()
+    {
+        guard.insert(
+            path,
+            CachedFile {
+                modified: mtime,
+                len,
+                value: model.clone(),
+            },
+        );
+    }
+    model
+}
+
+/// Atomically persist `local_factor_model.json` and refresh the in-memory cache.
+/// NEVER touches `model_overrides.json`.
+pub fn save_local_factor_model_atomic(
+    league_dir: &Path,
+    model: &LocalFactorModel,
+) -> Result<()> {
+    let path = local_factor_model_path(league_dir);
+    let bytes = serde_json::to_vec_pretty(model).context("serialize local_factor_model.json")?;
+    atomic_write_bytes(&path, &bytes)?;
+    if let Some((mtime, len)) = file_sig(&path)
+        && let Ok(mut guard) = MODEL_CACHE
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+    {
+        guard.insert(
+            path,
+            CachedFile {
+                modified: mtime,
+                len,
+                value: model.clone(),
+            },
+        );
+    }
+    Ok(())
+}
+
+/// Load `model_overrides.json` directly from disk (returns empty overrides if missing/corrupt).
+pub fn load_model_overrides(league_dir: &Path) -> ModelOverridesFile {
+    let path = model_overrides_path(league_dir);
+    fs::read_to_string(&path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<ModelOverridesFile>(&raw).ok())
+        .unwrap_or_default()
+}
+
+/// Load `model_overrides.json` via an mtime/size-validated in-memory cache (`< 0.05ms` hit,
+/// instant hot-reload whenever a human or agent edits `model_overrides.json`).
+pub fn load_model_overrides_cached(league_dir: &Path) -> ModelOverridesFile {
+    let path = model_overrides_path(league_dir);
+    let sig = file_sig(&path);
+    let cache_mutex = OVERRIDES_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+
+    if let Some((mtime, len)) = sig
+        && let Ok(guard) = cache_mutex.lock()
+        && let Some(entry) = guard.get(&path)
+        && entry.modified == mtime
+        && entry.len == len
+    {
+        return entry.value.clone();
+    }
+
+    let overrides = load_model_overrides(league_dir);
+    if let Some((mtime, len)) = sig
+        && let Ok(mut guard) = OVERRIDES_CACHE
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+    {
+        guard.insert(
+            path,
+            CachedFile {
+                modified: mtime,
+                len,
+                value: overrides.clone(),
+            },
+        );
+    }
+    overrides
+}
+
+/// Atomically persist human/agent-authored `model_overrides.json` (used ONLY by explicit
+/// `pcb model override` CLI edits, NEVER by automated online model updates).
+pub fn save_model_overrides_atomic(
+    league_dir: &Path,
+    overrides: &ModelOverridesFile,
+) -> Result<()> {
+    let path = model_overrides_path(league_dir);
+    let bytes = serde_json::to_vec_pretty(overrides).context("serialize model_overrides.json")?;
+    atomic_write_bytes(&path, &bytes)?;
+    if let Some((mtime, len)) = file_sig(&path)
+        && let Ok(mut guard) = OVERRIDES_CACHE
+            .get_or_init(|| Mutex::new(HashMap::new()))
+            .lock()
+    {
+        guard.insert(
+            path,
+            CachedFile {
+                modified: mtime,
+                len,
+                value: overrides.clone(),
+            },
+        );
+    }
+    Ok(())
+}
+
+/// Append one [`ModelObservationRecord`] to `<league_dir>/model_observations.jsonl`.
+pub fn append_model_observation(
+    league_dir: &Path,
+    record: &ModelObservationRecord,
+) -> Result<()> {
+    let path = model_observations_path(league_dir);
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let line = serde_json::to_string(record).context("serialize ModelObservationRecord")?;
+    let mut f = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .with_context(|| format!("open {}", path.display()))?;
+    writeln!(f, "{line}").with_context(|| format!("append {}", path.display()))?;
+    Ok(())
+}
+
+/// Read all valid [`ModelObservationRecord`] lines from `<league_dir>/model_observations.jsonl`.
+pub fn read_model_observations(league_dir: &Path) -> Vec<ModelObservationRecord> {
+    let path = model_observations_path(league_dir);
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    raw.lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|l| serde_json::from_str::<ModelObservationRecord>(l).ok())
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Zero-API Seeding from Existing League Caches & JSONL Logs
+// ---------------------------------------------------------------------------
+
+fn infer_slot_and_base_from_item_name(item_name: &str) -> Option<(String, String)> {
+    let trimmed = item_name.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = trimmed
+        .rsplit_once(',')
+        .map(|(_, rhs)| rhs.trim())
+        .unwrap_or(trimmed);
+    let canonical = extract_canonical_base(candidate).or_else(|| extract_canonical_base(trimmed))?;
+    let spec = lookup_base(canonical)?;
+    let slot_key = resolve_slot_key(
+        &spec.item_class,
+        &spec.name,
+        spec.ar.round() as i32,
+        spec.ev.round() as i32,
+        spec.es.round() as i32,
+    );
+    Some((slot_key, spec.name.clone()))
+}
+
+fn parse_utc_to_epoch(ts: &str, fallback: u64) -> u64 {
+    DateTime::parse_from_rfc3339(ts.trim())
+        .ok()
+        .map(|dt| dt.timestamp().max(0) as u64)
+        .unwrap_or(fallback)
+}
+
+fn currency_to_ex(amount: f64, currency: &str, ex_per_div: f64) -> Option<f64> {
+    if !amount.is_finite() || amount <= 0.0 {
+        return None;
+    }
+    let epd = effective_epd(ex_per_div);
+    let low = currency.trim().to_ascii_lowercase();
+    match low.as_str() {
+        "exalted" | "ex" | "exa" => Some(amount),
+        "divine" | "div" | "d" => Some(amount * epd),
+        "chaos" | "c" => Some(amount * (epd / 25.0)),
+        _ => None,
+    }
+}
+
+fn parsed_item_from_trade2_json(item: &serde_json::Value, slot_key: &str) -> Option<(String, ParsedItem)> {
+    let base_type = item
+        .get("baseType")
+        .or_else(|| item.get("typeLine"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?;
+    let canonical = extract_canonical_base(base_type).unwrap_or(base_type);
+
+    // Skip Uniques (frameType == 3)
+    if item.get("frameType").and_then(|v| v.as_u64()) == Some(3) {
+        return None;
+    }
+
+    let mut parsed = ParsedItem {
+        slot_key: slot_key.to_string(),
+        base_type: canonical.to_string(),
+        rarity: "Rare".to_string(),
+        ilvl: item.get("ilvl").and_then(|v| v.as_u64()).unwrap_or(82) as u8,
+        corrupted: item
+            .get("corrupted")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        ..Default::default()
+    };
+
+    if let Some(ext) = item.get("extended") {
+        if let Some(es) = ext.get("es").and_then(|v| v.as_f64()) {
+            parsed.energy_shield = es.round() as i32;
+        }
+        if let Some(ev) = ext.get("ev").and_then(|v| v.as_f64()) {
+            parsed.evasion = ev.round() as i32;
+        }
+        if let Some(ar) = ext.get("ar").and_then(|v| v.as_f64()) {
+            parsed.armour = ar.round() as i32;
+        }
+    }
+
+    if let Some(socks) = item.get("sockets").and_then(|v| v.as_array()) {
+        parsed.sockets = socks.len() as u8;
+    }
+
+    let mut lines: Vec<String> = vec![
+        "Rarity: Rare".to_string(),
+        canonical.to_string(),
+        "--------".to_string(),
+    ];
+
+    for (field, is_imp, is_rune, is_des, is_craft, is_frac) in [
+        ("implicitMods", true, false, false, false, false),
+        ("runeMods", false, true, false, false, false),
+        ("explicitMods", false, false, false, false, false),
+        ("desecratedMods", false, false, true, false, false),
+        ("craftedMods", false, false, false, true, false),
+        ("fracturedMods", false, false, false, false, true),
+    ] {
+        if let Some(arr) = item.get(field).and_then(|v| v.as_array()) {
+            for mv in arr {
+                let raw_opt = mv
+                    .as_str()
+                    .or_else(|| mv.get("description").and_then(|d| d.as_str()));
+                let Some(raw) = raw_opt else {
+                    continue;
+                };
+                let clean = strip_poe2_markup(raw).replace('\n', " / ");
+                let clean_t = clean.trim();
+                if clean_t.is_empty() {
+                    continue;
+                }
+                lines.push(clean_t.to_string());
+                if is_imp {
+                    parsed.implicits.push(clean_t.to_string());
+                } else if is_rune {
+                    parsed.runes.push(clean_t.to_string());
+                } else {
+                    parsed.mods.push(poe2_craft_solver::ParsedMod {
+                        text: clean_t.to_string(),
+                        desecrated: is_des,
+                        crafted: is_craft,
+                        fractured: is_frac,
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+    }
+
+    if parsed.mods.is_empty() && parsed.implicits.is_empty() {
+        return None;
+    }
+    Some((lines.join("\n"), parsed))
+}
+
+/// Seed `local_factor_model.json` cleanly with **zero API/network calls** from existing
+/// per-league caches and logs (`poe2price_cache.json`, `craft_history.jsonl`, and
+/// `live_comps_ingested.jsonl`). Never touches `model_overrides.json`.
+pub fn seed_local_model_from_caches(
+    league_dir: &Path,
+    league: &str,
+    ex_per_div: f64,
+    pdb: &Poe2Db,
+) -> Result<LocalModelSeedSummary> {
+    let epd = effective_epd(ex_per_div);
+    let now_s = now_epoch_secs();
+    let target_slug = league_slug(league);
+    let overrides = load_model_overrides(league_dir);
+    let mut model = LocalFactorModel::new(league);
+
+    // Pre-scan craft_history.jsonl to build exact hash -> (slot_key, base_type, is_unique) map
+    let mut history_records: Vec<CraftHistoryRecord> = Vec::new();
+    let mut hash_meta: HashMap<String, (String, String, bool)> = HashMap::new();
+    let hist_path = craft_history_path(league_dir);
+    if let Ok(raw) = fs::read_to_string(&hist_path) {
+        for line in raw.lines().filter(|l| !l.trim().is_empty()) {
+            if let Ok(rec) = serde_json::from_str::<CraftHistoryRecord>(line) {
+                let is_unique = rec.rarity.eq_ignore_ascii_case("Unique");
+                if !rec.hash.is_empty() && !rec.slot_key.is_empty() && !rec.base_type.is_empty() {
+                    hash_meta.insert(
+                        rec.hash.clone(),
+                        (rec.slot_key.clone(), rec.base_type.clone(), is_unique),
+                    );
+                }
+                history_records.push(rec);
+            }
+        }
+    }
+
+    // 1. Seed from poe2price_cache.json (sorted chronologically so EWMA & rolling error match reality)
+    let mut poe2price_seeded = 0usize;
+    let cache_path = poe2price_cache_path(league_dir);
+    if let Ok(raw) = fs::read_to_string(&cache_path)
+        && let Ok(cache) = serde_json::from_str::<Poe2PriceCacheFile>(&raw)
+    {
+        let mut entries: Vec<Poe2PriceEstimate> = cache
+            .entries
+            .into_values()
+            .filter(|e| {
+                e.price_ex.is_finite()
+                    && e.price_ex > 0.0
+                    && !e.mod_factors.is_empty()
+                    && (e.league.trim().is_empty() || league_slug(&e.league) == target_slug)
+            })
+            .collect();
+        entries.sort_by_key(|e| e.fetched_at_epoch_s);
+
+        for est in &entries {
+            let (slot_key, base_type) = if let Some((sk, bt, is_u)) = hash_meta.get(&est.item_hash)
+            {
+                if *is_u {
+                    continue;
+                }
+                (sk.clone(), bt.clone())
+            } else if let Some((sk, bt)) = infer_slot_and_base_from_item_name(&est.item_name) {
+                (sk, bt)
+            } else {
+                continue;
+            };
+            let ts = if est.fetched_at_epoch_s > 0 {
+                est.fetched_at_epoch_s
+            } else {
+                now_s
+            };
+            model.observe_poe2price(&slot_key, &base_type, est, ts);
+            poe2price_seeded += 1;
+        }
+    }
+
+    // 2. Seed from craft_history.jsonl records backed by >= 4 live Trade2 comps
+    let mut live_comps_seeded = 0usize;
+    let mut seen_hist_hashes: HashSet<String> = HashSet::new();
+    for rec in &history_records {
+        if rec.rarity.eq_ignore_ascii_case("Unique")
+            || rec.live_comps_count < 4
+            || rec.raw_text.trim().is_empty()
+        {
+            continue;
+        }
+        let live_div = rec
+            .live_comps_median_div
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(rec.sell_div);
+        if !live_div.is_finite() || live_div <= 0.0 {
+            continue;
+        }
+        if !rec.hash.is_empty() && !seen_hist_hashes.insert(rec.hash.clone()) {
+            continue;
+        }
+        if let Ok(parsed) = parse_poe2_item(&rec.raw_text, pdb) {
+            if parsed.rarity.eq_ignore_ascii_case("Unique") {
+                continue;
+            }
+            let ts = parse_utc_to_epoch(&rec.timestamp_utc, now_s);
+            let fair_ex = live_div * epd;
+            if model.observe_live_comps(
+                &overrides,
+                &parsed.slot_key,
+                &parsed.base_type,
+                &rec.raw_text,
+                &parsed,
+                fair_ex,
+                PriceReliability::Moderate,
+                rec.live_comps_count,
+                ts,
+            ) {
+                live_comps_seeded += 1;
+            }
+        }
+    }
+
+    // 3. Seed from live_comps_ingested.jsonl grouped by query_hash (>= 4 valid listings)
+    let ingested_path = live_comps_ingested_path(league_dir);
+    if let Ok(raw) = fs::read_to_string(&ingested_path) {
+        let mut by_query: BTreeMap<String, Vec<(f64, u64, IngestedLiveCompRecord)>> =
+            BTreeMap::new();
+        for line in raw.lines().filter(|l| !l.trim().is_empty()) {
+            let Ok(rec) = serde_json::from_str::<IngestedLiveCompRecord>(line) else {
+                continue;
+            };
+            if !rec.league.trim().is_empty() && league_slug(&rec.league) != target_slug {
+                continue;
+            }
+            let Some(price_ex) = currency_to_ex(rec.price_amount, &rec.price_currency, epd) else {
+                continue;
+            };
+            let ts = parse_utc_to_epoch(&rec.ingested_at_utc, now_s);
+            by_query
+                .entry(rec.query_hash.clone())
+                .or_default()
+                .push((price_ex, ts, rec));
+        }
+
+        for (_qh, mut group) in by_query {
+            if group.len() < 4 {
+                continue;
+            }
+            group.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let n = group.len();
+            let q25 = group[n / 4].0;
+            let med = group[n / 2].0;
+            let fair_ex = 0.60 * q25 + 0.40 * med;
+            let ( _, ts, ref rep) = group[n / 2];
+            if let Some((synth_text, parsed)) =
+                parsed_item_from_trade2_json(&rep.item, &rep.slot_key)
+                && model.observe_live_comps(
+                    &overrides,
+                    &parsed.slot_key,
+                    &parsed.base_type,
+                    &synth_text,
+                    &parsed,
+                    fair_ex,
+                    PriceReliability::Moderate,
+                    n,
+                    ts,
+                )
+            {
+                live_comps_seeded += 1;
+            }
+        }
+    }
+
+    save_local_factor_model_atomic(league_dir, &model)?;
+
+    Ok(LocalModelSeedSummary {
+        poe2price_seeded,
+        live_comps_seeded,
+        slots_learned: model.slots.len(),
+        mod_curves: model.total_mod_curves(),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::Instant;
+
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    struct TestDir(PathBuf);
+    impl TestDir {
+        fn new(label: &str) -> Self {
+            let n = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let p = std::env::temp_dir().join(format!(
+                "poe2-local-model-{label}-{}-{n}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&p);
+            fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+    }
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const SAMPLE_FOCUS_TEXT: &str = "\
+Item Class: Foci
+Rarity: Rare
+Rapture Emblem
+Sacred Focus
+--------
+Quality: +20% (augmented)
+Energy Shield: 326 (augmented)
+--------
+Item Level: 82
+--------
++1 to Level of all Minion Skills (desecrated)
++27% to Chaos Resistance
++36% to Cold Resistance
+96% increased Energy Shield
+";
+
+    fn sample_focus_parsed() -> ParsedItem {
+        let pdb = Poe2Db::default();
+        parse_poe2_item(SAMPLE_FOCUS_TEXT, &pdb).expect("parse sample focus")
+    }
+
+    #[test]
+    fn normalize_mod_key_and_roll_handles_es_spirit_minion_crit_skills_quality_and_ranges() {
+        assert_eq!(
+            normalize_mod_key_and_roll("+45 to Spirit"),
+            ("+# to Spirit".to_string(), 45.0)
+        );
+        assert_eq!(
+            normalize_mod_key_and_roll("Energy Shield: 326 (augmented)"),
+            ("Energy Shield: #".to_string(), 326.0)
+        );
+        assert_eq!(
+            normalize_mod_key_and_roll("Minions have 56% increased Critical Hit Chance"),
+            (
+                "Minions have #% increased Critical Hit Chance".to_string(),
+                56.0
+            )
+        );
+        assert_eq!(
+            normalize_mod_key_and_roll("+4 to Level of all Minion Skills (desecrated)"),
+            ("+# to Level of all Minion Skills".to_string(), 4.0)
+        );
+        assert_eq!(
+            normalize_mod_key_and_roll("Quality (Minion Modifiers): +34% (augmented)"),
+            ("Quality (Minion Modifiers): +#%".to_string(), 34.0)
+        );
+        assert_eq!(
+            normalize_mod_key_and_roll("Adds 14 to 28 Physical Damage to Attacks"),
+            ("Adds # to # Physical Damage to Attacks".to_string(), 21.0)
+        );
+        assert_eq!(
+            normalize_mod_key_and_roll("+45(43-46) to Spirit — Unscalable Value"),
+            ("+# to Spirit".to_string(), 45.0)
+        );
+    }
+
+    #[test]
+    fn online_poe2price_learning_converges_fast_respects_48h_decay_and_grows_confidence() {
+        let parsed = sample_focus_parsed();
+        let overrides = ModelOverridesFile::default();
+        let mut model = LocalFactorModel::new("Conquerors of Wraeclast");
+
+        // True synthetic factor model: base = 20 ex, +1 Minion = 6.0x, +27% Chaos = 2.0x,
+        // +36% Cold = 1.2x, 96% ES = 1.25x, ES 326 = 1.15x, Quality 20 = 1.0x
+        // Product = 20 * 6 * 2 * 1.2 * 1.25 * 1.15 = 414.0 ex
+        let make_est = |price_ex: f64, minion_f: f64| Poe2PriceEstimate {
+            price_ex,
+            price_div: price_ex / 250.0,
+            confidence: 80,
+            mod_factors: vec![
+                Poe2PriceModFactor {
+                    factor: minion_f,
+                    text: "+1 to Level of all Minion Skills".into(),
+                },
+                Poe2PriceModFactor {
+                    factor: 2.0,
+                    text: "+27% to Chaos Resistance".into(),
+                },
+                Poe2PriceModFactor {
+                    factor: 1.2,
+                    text: "+36% to Cold Resistance".into(),
+                },
+                Poe2PriceModFactor {
+                    factor: 1.25,
+                    text: "96% increased Energy Shield".into(),
+                },
+                Poe2PriceModFactor {
+                    factor: 1.15,
+                    text: "Energy Shield: 326".into(),
+                },
+                Poe2PriceModFactor {
+                    factor: 1.0,
+                    text: "Quality: +20%".into(),
+                },
+            ],
+            ..Default::default()
+        };
+
+        let t0 = 1_750_000_000u64;
+        // 1 observation -> confidence must stay <= 40 (base_samples < 3, curve total_samples < 2)
+        model.observe_poe2price("Focus", "Sacred Focus", &make_est(414.0, 6.0), t0);
+        let p1 = model.predict_item_local(
+            &overrides,
+            "Focus",
+            "Sacred Focus",
+            SAMPLE_FOCUS_TEXT,
+            &parsed,
+            250.0,
+        );
+        assert!(p1.confidence <= 40, "1 obs must have low conf, got {}", p1.confidence);
+
+        // Feed 6 more consistent observations -> confidence rises >= 75 and prediction converges
+        for i in 1..=6u64 {
+            model.observe_poe2price("Focus", "Sacred Focus", &make_est(414.0, 6.0), t0 + i * 60);
+        }
+        let start = Instant::now();
+        let p_learned = model.predict_item_local(
+            &overrides,
+            "Focus",
+            "Sacred Focus",
+            SAMPLE_FOCUS_TEXT,
+            &parsed,
+            250.0,
+        );
+        let elapsed_us = start.elapsed().as_micros();
+        assert!(
+            elapsed_us < 10_000,
+            "predict_item_local must run in sub-millisecond (got {elapsed_us}us)"
+        );
+        assert!(
+            p_learned.confidence >= LOCAL_MODEL_HIGH_CONF_THRESHOLD,
+            "expected high confidence >= 75, got {}",
+            p_learned.confidence
+        );
+        assert!(
+            (p_learned.price_ex - 414.0).abs() < 15.0,
+            "expected price_ex ~414.0, got {}",
+            p_learned.price_ex
+        );
+        assert!(p_learned.unseen_mods.is_empty());
+
+        // Test 48h time-decay: after 4 * 48h (192h), old weight decays by (0.5)^4 = 1/16,
+        // so new regime observations at double the minion multiplier shift the curve rapidly.
+        let t_later = t0 + (4 * 172_800);
+        for i in 0..3u64 {
+            model.observe_poe2price("Focus", "Sacred Focus", &make_est(828.0, 12.0), t_later + i * 60);
+        }
+        let p_decayed = model.predict_item_local(
+            &overrides,
+            "Focus",
+            "Sacred Focus",
+            SAMPLE_FOCUS_TEXT,
+            &parsed,
+            250.0,
+        );
+        assert!(
+            p_decayed.price_ex > 600.0,
+            "48h decay should let new regime shift prediction cleanly toward 828 ex, got {}",
+            p_decayed.price_ex
+        );
+    }
+
+    #[test]
+    fn observe_live_comps_shifts_toward_ground_truth_without_modifying_overrides() {
+        let dir = TestDir::new("live-comps-shift");
+        let parsed = sample_focus_parsed();
+        let mut overrides = ModelOverridesFile::default();
+        overrides
+            .mod_mult_overrides
+            .entry("Focus".into())
+            .or_default()
+            .insert("+# to Level of all Minion Skills".into(), 6.0);
+        save_model_overrides_atomic(&dir.0, &overrides).unwrap();
+        let raw_ov_before = fs::read_to_string(model_overrides_path(&dir.0)).unwrap();
+
+        let mut model = LocalFactorModel::new("Conquerors of Wraeclast");
+        let t0 = 1_750_000_000u64;
+        let est = Poe2PriceEstimate {
+            price_ex: 400.0,
+            price_div: 1.6,
+            confidence: 80,
+            mod_factors: vec![
+                Poe2PriceModFactor {
+                    factor: 6.0,
+                    text: "+1 to Level of all Minion Skills".into(),
+                },
+                Poe2PriceModFactor {
+                    factor: 2.0,
+                    text: "+27% to Chaos Resistance".into(),
+                },
+                Poe2PriceModFactor {
+                    factor: 1.2,
+                    text: "+36% to Cold Resistance".into(),
+                },
+                Poe2PriceModFactor {
+                    factor: 1.2,
+                    text: "96% increased Energy Shield".into(),
+                },
+                Poe2PriceModFactor {
+                    factor: 1.1,
+                    text: "Energy Shield: 326".into(),
+                },
+            ],
+            ..Default::default()
+        };
+        for i in 0..5u64 {
+            model.observe_poe2price("Focus", "Sacred Focus", &est, t0 + i * 30);
+        }
+
+        let before = model.predict_item_local(
+            &overrides,
+            "Focus",
+            "Sacred Focus",
+            SAMPLE_FOCUS_TEXT,
+            &parsed,
+            250.0,
+        );
+
+        // Low reliability or <4 comps must be ignored
+        assert!(!model.observe_live_comps(
+            &overrides,
+            "Focus",
+            "Sacred Focus",
+            SAMPLE_FOCUS_TEXT,
+            &parsed,
+            1200.0,
+            PriceReliability::High,
+            3,
+            t0 + 500
+        ));
+        assert!(!model.observe_live_comps(
+            &overrides,
+            "Focus",
+            "Sacred Focus",
+            SAMPLE_FOCUS_TEXT,
+            &parsed,
+            1200.0,
+            PriceReliability::Low,
+            10,
+            t0 + 500
+        ));
+
+        // 4 rounds of high-reliability live comps at 1000 ex must pull prediction strongly upward
+        for i in 0..4u64 {
+            assert!(model.observe_live_comps(
+                &overrides,
+                "Focus",
+                "Sacred Focus",
+                SAMPLE_FOCUS_TEXT,
+                &parsed,
+                1000.0,
+                PriceReliability::High,
+                8,
+                t0 + 600 + i * 60
+            ));
+        }
+        save_local_factor_model_atomic(&dir.0, &model).unwrap();
+
+        let after = model.predict_item_local(
+            &overrides,
+            "Focus",
+            "Sacred Focus",
+            SAMPLE_FOCUS_TEXT,
+            &parsed,
+            250.0,
+        );
+        assert!(
+            after.price_ex > before.price_ex * 1.35 && after.price_ex <= 1050.0,
+            "expected live comps to shift prediction from {} toward 1000, got {}",
+            before.price_ex,
+            after.price_ex
+        );
+        assert_eq!(model.total_live_comp_obs, 4);
+
+        // INVARIANT: model_overrides.json is byte-for-byte untouched!
+        let raw_ov_after = fs::read_to_string(model_overrides_path(&dir.0)).unwrap();
+        assert_eq!(raw_ov_before, raw_ov_after);
+    }
+
+    #[test]
+    fn model_overrides_take_precedence_and_survive_online_updates() {
+        let parsed = sample_focus_parsed();
+        let mut model = LocalFactorModel::new("Conquerors of Wraeclast");
+        let t0 = 1_750_000_000u64;
+        let est = Poe2PriceEstimate {
+            price_ex: 200.0,
+            price_div: 0.8,
+            confidence: 80,
+            mod_factors: vec![
+                Poe2PriceModFactor {
+                    factor: 2.0,
+                    text: "+1 to Level of all Minion Skills".into(),
+                },
+                Poe2PriceModFactor {
+                    factor: 1.5,
+                    text: "+27% to Chaos Resistance".into(),
+                },
+                Poe2PriceModFactor {
+                    factor: 1.1,
+                    text: "+36% to Cold Resistance".into(),
+                },
+                Poe2PriceModFactor {
+                    factor: 1.1,
+                    text: "96% increased Energy Shield".into(),
+                },
+                Poe2PriceModFactor {
+                    factor: 1.0,
+                    text: "Energy Shield: 326".into(),
+                },
+            ],
+            ..Default::default()
+        };
+        for i in 0..5u64 {
+            model.observe_poe2price("Focus", "Sacred Focus", &est, t0 + i * 30);
+        }
+
+        let baseline = model.predict_item_local(
+            &ModelOverridesFile::default(),
+            "Focus",
+            "Sacred Focus",
+            SAMPLE_FOCUS_TEXT,
+            &parsed,
+            250.0,
+        );
+
+        let mut ov = ModelOverridesFile::default();
+        ov.slot_base_mult
+            .entry("Focus".into())
+            .or_default()
+            .insert("Sacred Focus".into(), 2.0);
+        ov.mod_mult_overrides
+            .entry("Focus".into())
+            .or_default()
+            .insert("+# to Level of all Minion Skills".into(), 6.0); // 3x the learned 2.0x
+        ov.synergy_rules.push(SynergyOverride {
+            slot: "Focus".into(),
+            required_mods: vec!["minion skills".into(), "chaos resistance".into()],
+            base_type_contains: Some("Sacred".into()),
+            multiplier: 1.5,
+            note: "Sacred Minion+Chaos synergy".into(),
+        });
+
+        let overridden = model.predict_item_local(
+            &ov,
+            "Focus",
+            "Sacred Focus",
+            SAMPLE_FOCUS_TEXT,
+            &parsed,
+            250.0,
+        );
+        // Expected ratio: 2.0 (base) * 3.0 (mod 6/2) * 1.5 (synergy) = 9.0x
+        let ratio = overridden.price_ex / baseline.price_ex;
+        assert!(
+            (ratio - 9.0).abs() < 0.25,
+            "expected ~9.0x combined override ratio, got {ratio:.3} ({} vs {})",
+            overridden.price_ex,
+            baseline.price_ex
+        );
+
+        // Further poe2price & live-comp updates leave overrides completely intact
+        model.observe_poe2price("Focus", "Sacred Focus", &est, t0 + 500);
+        model.observe_live_comps(
+            &ov,
+            "Focus",
+            "Sacred Focus",
+            SAMPLE_FOCUS_TEXT,
+            &parsed,
+            900.0,
+            PriceReliability::High,
+            10,
+            t0 + 600,
+        );
+        assert_eq!(ov.mod_mult_overrides["Focus"]["+# to Level of all Minion Skills"], 6.0);
+        assert_eq!(ov.slot_base_mult["Focus"]["Sacred Focus"], 2.0);
+        assert_eq!(ov.synergy_rules.len(), 1);
+    }
+
+    #[test]
+    fn seed_local_model_from_caches_ingests_poe2price_and_history_zero_api() {
+        let dir = TestDir::new("seed-caches");
+        let league = "Conquerors of Wraeclast";
+
+        // Populate poe2price_cache.json with 4 Focus entries
+        let mut cache = Poe2PriceCacheFile {
+            schema_version: POE2PRICE_SCHEMA_VERSION,
+            entries: HashMap::new(),
+        };
+        for idx in 0..4u64 {
+            let h = format!("deadbeef0000000{idx}");
+            cache.entries.insert(
+                format!("{h}:conquerors_of_wraeclast"),
+                Poe2PriceEstimate {
+                    schema_version: POE2PRICE_SCHEMA_VERSION,
+                    league: league.into(),
+                    item_hash: h,
+                    item_name: "Rapture Emblem, Sacred Focus".into(),
+                    price_ex: 500.0 + (idx as f64) * 10.0,
+                    price_div: 2.0,
+                    confidence: 82,
+                    mod_factors: vec![
+                        Poe2PriceModFactor {
+                            factor: 6.5,
+                            text: "+1 to Level of all Minion Skills".into(),
+                        },
+                        Poe2PriceModFactor {
+                            factor: 2.1,
+                            text: "+27% to Chaos Resistance".into(),
+                        },
+                    ],
+                    fetched_at_epoch_s: 1_750_000_000 + idx * 60,
+                    ..Default::default()
+                },
+            );
+        }
+        fs::write(
+            poe2price_cache_path(&dir.0),
+            serde_json::to_vec_pretty(&cache).unwrap(),
+        )
+        .unwrap();
+
+        // Populate craft_history.jsonl with 1 record with >= 4 live comps
+        let hist = CraftHistoryRecord {
+            schema_version: 2,
+            timestamp_utc: "2026-12-26T20:00:00Z".into(),
+            league: league.into(),
+            hash: "cafebabe00000001".into(),
+            item_name: "Rapture Emblem".into(),
+            base_type: "Sacred Focus".into(),
+            slot_key: "Focus".into(),
+            rarity: "Rare".into(),
+            sell_div: 2.4,
+            live_comps_count: 6,
+            live_comps_median_div: Some(2.5),
+            raw_text: SAMPLE_FOCUS_TEXT.into(),
+            ..Default::default()
+        };
+        fs::write(
+            craft_history_path(&dir.0),
+            format!("{}\n", serde_json::to_string(&hist).unwrap()),
+        )
+        .unwrap();
+
+        let pdb = Poe2Db::default();
+        let summary = seed_local_model_from_caches(&dir.0, league, 250.0, &pdb).unwrap();
+        assert_eq!(summary.poe2price_seeded, 4);
+        assert_eq!(summary.live_comps_seeded, 1);
+        assert_eq!(summary.slots_learned, 1);
+        assert!(summary.mod_curves >= 2);
+        assert!(local_factor_model_path(&dir.0).is_file());
+    }
+}

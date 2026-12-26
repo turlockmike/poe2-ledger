@@ -1,5 +1,5 @@
 //! Headless wrapper for `poe2price -m` (PoE Overlay II Price & Per-Mod Multiplier tool)
-//! with 20-minute TTL disk cache (`poe2price_cache.json`).
+//! with 6-hour TTL disk cache (`poe2price_cache.json`).
 //!
 //! Zero personal paths, zero UI/OS coupling, `#![forbid(unsafe_code)]` (Invariant #9):
 //! - Binary resolution: `POE2PRICE_BIN` env var -> `PATH` (`poe2price` / `poe2price.exe`) ->
@@ -28,8 +28,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 /// Current schema version for `poe2price_cache.json` and [`Poe2PriceEstimate`].
 pub const POE2PRICE_SCHEMA_VERSION: u32 = 1;
 
-/// Default disk-cache TTL in seconds (20 minutes).
-pub const POE2PRICE_CACHE_TTL_SECS: u64 = 1200;
+/// Default disk-cache TTL in seconds (6 hours).
+pub const POE2PRICE_CACHE_TTL_SECS: u64 = 21_600;
 
 /// Default subprocess timeout in seconds (5 seconds).
 pub const DEFAULT_POE2PRICE_TIMEOUT_SECS: u64 = 5;
@@ -50,7 +50,7 @@ pub const POE2PRICE_BATCH_INTER_REQUEST_DELAY_MS: u64 = 50;
 pub const ENV_POE2PRICE_BIN: &str = "POE2PRICE_BIN";
 
 /// Maximum cached entries retained in `poe2price_cache.json`.
-const MAX_CACHE_ENTRIES: usize = 300;
+const MAX_CACHE_ENTRIES: usize = 5_000;
 
 /// One per-modifier price multiplier emitted by `poe2price -m`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -142,7 +142,7 @@ impl Poe2PriceEstimate {
     }
 }
 
-/// On-disk `poe2price_cache.json` envelope (ephemeral 20-minute TTL cache).
+/// On-disk `poe2price_cache.json` envelope (ephemeral 6-hour TTL cache).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Poe2PriceCacheFile {
     #[serde(default = "default_schema_version")]
@@ -1801,31 +1801,31 @@ mod tests {
         .expect("missing binary must gracefully return Ok(None)");
         assert!(res.is_none());
 
-        // Save estimate into 20m disk cache
+        // Save estimate into 6h disk cache
         let mut est = parse_poe2price_tsv(SAMPLE_EAGLE_WEAVER_TSV, league, &item_hash, 250.0)
             .expect("parse sample");
         est.fetched_at_epoch_s = 1_700_000_000;
         save_cached_poe2price_atomic(&cache_path, &est).expect("save cache");
 
-        // Hit 15 minutes later (within 20m TTL) and recomputes div with updated ex_per_div
+        // Hit 5 hours later (within 6h TTL) and recomputes div with updated ex_per_div
         let hit = lookup_cached_poe2price(
             &cache_path,
             &item_hash,
             league,
-            1_700_000_900,
+            1_700_018_000,
             POE2PRICE_CACHE_TTL_SECS,
             200.0,
         )
-        .expect("expected cache hit within 20m");
+        .expect("expected cache hit within 6h");
         assert!(hit.from_cache);
         assert!((hit.price_div - 5.4035).abs() < 1e-4);
 
-        // Miss 21 minutes later (expired)
+        // Miss 6h + 1m later (expired)
         let miss = lookup_cached_poe2price(
             &cache_path,
             &item_hash,
             league,
-            1_700_001_260,
+            1_700_021_660,
             POE2PRICE_CACHE_TTL_SECS,
             250.0,
         );

@@ -197,6 +197,7 @@ pub(crate) fn v3_source_label(source: V3PriceSource) -> &'static str {
     match source {
         V3PriceSource::LiveCompsAndMl => "Live Trade2",
         V3PriceSource::LiveUnique => "Live Unique",
+        V3PriceSource::LocalModel => "Local Model",
         V3PriceSource::MlPrior => "ML Prior",
         V3PriceSource::Vendor => "Vendor",
         V3PriceSource::Unavailable => "Unavailable",
@@ -629,11 +630,15 @@ pub(crate) fn build_v3_advisor_hud_card(
     if let Some(ref ml) = report.pricing.ml_estimate
         && ml.price_div > 0.0
     {
-        comp_parts.push(format!(
-            "ML {} ({}%)",
-            fmt_hud_craft_val(ml.price_div, cpd),
-            ml.confidence
-        ));
+        if report.pricing.source == V3PriceSource::LocalModel {
+            comp_parts.push(format!("Local · c{}", ml.confidence));
+        } else {
+            comp_parts.push(format!(
+                "ML {} ({}%)",
+                fmt_hud_craft_val(ml.price_div, cpd),
+                ml.confidence
+            ));
+        }
     }
 
     let spread_note = v3_live_vs_ml_spread_note(report, cpd);
@@ -927,7 +932,16 @@ pub(crate) fn build_v3_advisor_hud_card(
         is_high_variance,
         cliff_tip,
         is_jackpot,
-        valuation_source: src_label.to_string(),
+        valuation_source: if report.pricing.source == V3PriceSource::LocalModel {
+            let conf = report
+                .pricing
+                .ml_estimate
+                .as_ref()
+                .map_or(0, |e| e.confidence);
+            format!("Local · c{conf}")
+        } else {
+            src_label.to_string()
+        },
         surface_age_secs: None,
         live_comps_count,
         live_comps_min_d,
@@ -2185,5 +2199,67 @@ Item Level: 82
         let hl = live.price_headline.as_deref().unwrap_or("");
         assert!(hl.contains("8.2d") && hl.contains("HIGH"), "unexpected headline: {hl}");
         assert!(live.price_detail.as_deref().unwrap_or("").contains("9 live comps"));
+    }
+
+    #[test]
+    fn local_model_hud_card_displays_local_conf_badge_and_f9_live_comps_hint() {
+        let report = poe2_merchant::CraftAdvisorReport {
+            item_name: "Storm Loop".into(),
+            base_type: "Sapphire Ring".into(),
+            slot_key: "Ring".into(),
+            rarity: "Rare".into(),
+            ilvl: 82,
+            prefixes: 2,
+            suffixes: 2,
+            max_prefixes: 3,
+            max_suffixes: 3,
+            pricing: poe2_merchant::V3PriceVerdict {
+                fair_div: 1.8,
+                fast_div: 1.4,
+                as_is_ml_div: 1.8,
+                ml_estimate: Some(poe2_merchant::Poe2PriceEstimate {
+                    price_ex: 450.0,
+                    price_div: 1.8,
+                    confidence: 82,
+                    ..Default::default()
+                }),
+                source: V3PriceSource::LocalModel,
+                reliability: PriceReliability::Moderate,
+                ..Default::default()
+            },
+            verdict: poe2_merchant::AdvisorMove {
+                move_id: "stop".into(),
+                short_name: "Sell As-Is".into(),
+                action_label: "STOP & Sell As-Is".into(),
+                badge: "STOP".into(),
+                ev_div: 1.8,
+                hit_prob: 1.0,
+                transparent_summary: "Sell As-Is at 1.80d".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+
+        let card = build_v3_advisor_hud_card(&report, "", None, 25.0, 250.0, 200, 200);
+        let craft = card.craft_hud.as_ref().expect("craft hud card");
+        assert_eq!(craft.valuation_source, "Local · c82");
+        assert!(
+            craft
+                .move_subline
+                .as_deref()
+                .unwrap_or("")
+                .contains("Local · c82")
+        );
+        assert!(
+            craft
+                .move_subline
+                .as_deref()
+                .unwrap_or("")
+                .contains("[F9] Live Comps")
+        );
+        let (badge_lbl, badge_col) = poe2_win::overlay::win::format_hud_market_badge(craft);
+        assert_eq!(badge_lbl, "Local · c82");
+        assert_eq!(badge_col, "#7dd3fc");
+        assert!(!poe2_win::overlay::win::is_hud_market_live_fresh(craft));
     }
 }
