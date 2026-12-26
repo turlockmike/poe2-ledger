@@ -3,7 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::Path;
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -135,20 +135,6 @@ pub struct SlotModDb {
     pub perfect_essence: Vec<EssenceMod>,
     #[serde(default)]
     pub breach: Vec<BreachMod>,
-}
-
-/// Deterministic per-canonical-slot dynamic feature schema derived from `poe2db_1_0.json`.
-///
-/// Indices `0..N_BASE_FEATURES` are the canonical universal stats; indices
-/// `N_BASE_FEATURES..feature_names.len()` are every legal mod family / template for this slot
-/// across `prefix`, `suffix`, `desecrated_prefix`, `desecrated_suffix`, `bloodmark`,
-/// `perfect_essence`, and `breach`.
-#[derive(Clone, Debug, Default)]
-pub struct SlotFeatureSchema {
-    pub slot_id: u8,
-    pub feature_names: Vec<String>,
-    pub template_to_feat: HashMap<String, u16>,
-    pub family_to_feat: HashMap<String, u16>,
 }
 
 /// Strip trailing PoE2 modifier tags (`(implicit)`, `(crafted)`, `(fractured)`, `(desecrated)`,
@@ -490,7 +476,6 @@ pub const CORE_POE2DB_SLOTS: &[&str] = &[
 pub struct Poe2Db {
     slots: Arc<HashMap<String, SlotModDb>>,
     has_capability_tables: bool,
-    feature_schemas: Arc<Vec<OnceLock<SlotFeatureSchema>>>,
 }
 
 struct Poe2DbTop(HashMap<String, SlotModDb>, bool);
@@ -540,7 +525,6 @@ impl Poe2Db {
         Self {
             slots: Arc::new(HashMap::new()),
             has_capability_tables: false,
-            feature_schemas: Arc::new(Vec::new()),
         }
     }
 
@@ -550,160 +534,12 @@ impl Poe2Db {
     }
 
     pub fn load_from_str(json_str: &str) -> Result<Self, String> {
-        use crate::train::NUM_CANONICAL_SLOTS;
         let Poe2DbTop(slots, has_capability_tables) =
             serde_json::from_str(json_str).map_err(|e| format!("parse poe2db json: {e}"))?;
-        let feature_schemas = (0..NUM_CANONICAL_SLOTS).map(|_| OnceLock::new()).collect();
         Ok(Self {
             slots: Arc::new(slots),
             has_capability_tables,
-            feature_schemas: Arc::new(feature_schemas),
         })
-    }
-
-    fn build_single_feature_schema(
-        slots: &HashMap<String, SlotModDb>,
-        target_sid: usize,
-    ) -> SlotFeatureSchema {
-        use crate::gbdt::{FEATURE_NAMES, MAX_SLOT_FEATURES, N_BASE_FEATURES};
-
-        type SlotFamEntries = HashMap<String, (Vec<String>, Option<String>)>;
-        let mut map: SlotFamEntries = HashMap::new();
-
-        let mut register = |family: &str, text: &str| {
-            let fam_trim = family.trim();
-            let norm = normalize_mod_template(text);
-            let use_fam = !fam_trim.is_empty() && !fam_trim.eq_ignore_ascii_case("AbyssJewelMod");
-            let key = if use_fam {
-                format!("mod:{fam_trim}")
-            } else if !norm.is_empty() {
-                let trunc: String = norm.chars().take(64).collect();
-                format!("mod:tpl:{trunc}")
-            } else {
-                return;
-            };
-            let entry = map
-                .entry(key)
-                .or_insert_with(|| (Vec::new(), use_fam.then(|| fam_trim.to_ascii_lowercase())));
-            if !norm.is_empty() && !entry.0.contains(&norm) {
-                entry.0.push(norm);
-            }
-        };
-
-        let mut sorted_keys: Vec<&String> = slots
-            .keys()
-            .filter(|sk| slot_key_to_id(sk) as usize == target_sid)
-            .collect();
-        sorted_keys.sort();
-        for sk in sorted_keys {
-            let slot_db = &slots[sk];
-            for fam in &slot_db.prefix {
-                if fam.tiers.is_empty() {
-                    register(&fam.family, "");
-                } else {
-                    for t in &fam.tiers {
-                        register(&fam.family, &t.text);
-                    }
-                }
-            }
-            for fam in &slot_db.suffix {
-                if fam.tiers.is_empty() {
-                    register(&fam.family, "");
-                } else {
-                    for t in &fam.tiers {
-                        register(&fam.family, &t.text);
-                    }
-                }
-            }
-            for m in &slot_db.desecrated_prefix {
-                register(&m.family, &m.text);
-            }
-            for m in &slot_db.desecrated_suffix {
-                register(&m.family, &m.text);
-            }
-            for m in &slot_db.bloodmark {
-                register(&m.family, &m.text);
-            }
-            for m in &slot_db.perfect_essence {
-                register(&m.family, &m.text);
-            }
-            for m in &slot_db.breach {
-                register(&m.family, &m.text);
-            }
-        }
-
-        let mut keys: Vec<String> = map.keys().cloned().collect();
-        keys.sort();
-        let cap = (N_BASE_FEATURES + keys.len()).min(MAX_SLOT_FEATURES);
-        let mut feature_names: Vec<String> = Vec::with_capacity(cap);
-        for &base_name in &FEATURE_NAMES {
-            feature_names.push(base_name.to_string());
-        }
-        let mut template_to_feat: HashMap<String, u16> = HashMap::new();
-        let mut family_to_feat: HashMap<String, u16> = HashMap::new();
-        for key in keys {
-            if feature_names.len() >= MAX_SLOT_FEATURES {
-                break;
-            }
-            let idx = feature_names.len() as u16;
-            feature_names.push(key.clone());
-            if let Some((templates, fam_low)) = map.get(&key) {
-                if let Some(fl) = fam_low {
-                    family_to_feat.entry(fl.clone()).or_insert(idx);
-                }
-                for tpl in templates {
-                    template_to_feat.entry(tpl.clone()).or_insert(idx);
-                }
-            }
-        }
-        SlotFeatureSchema {
-            slot_id: target_sid as u8,
-            feature_names,
-            template_to_feat,
-            family_to_feat,
-        }
-    }
-
-    /// Return the dynamic per-slot feature schema for canonical `slot_id` (`0..20`),
-    /// built lazily on first access for that slot so cold single-item lookups stay fast.
-    pub fn slot_feature_schema(&self, slot_id: u8) -> Option<&SlotFeatureSchema> {
-        let cell = self.feature_schemas.get(slot_id as usize)?;
-        Some(cell.get_or_init(|| Self::build_single_feature_schema(&self.slots, slot_id as usize)))
-    }
-
-    /// Total feature count (base + dynamic mod families) for `slot_id`.
-    pub fn slot_n_features(&self, slot_id: u8) -> usize {
-        self.slot_feature_schema(slot_id)
-            .map(|s| s.feature_names.len())
-            .unwrap_or(crate::gbdt::N_BASE_FEATURES)
-    }
-
-    /// Match a parsed modifier (`family` + `text`) to its dynamic feature index in `slot_id`.
-    /// Checks exact normalized text template first (handles `breach`, `desecrated`, `bloodmark`,
-    /// `perfect_essence`, and `prefix`/`suffix` identically), then falls back to `family` name.
-    pub fn match_dynamic_mod_feature(&self, slot_id: u8, family: &str, mod_text: &str) -> Option<u16> {
-        let schema = self.slot_feature_schema(slot_id)?;
-        let norm = normalize_mod_template(mod_text);
-        if !norm.is_empty()
-            && let Some(&idx) = schema.template_to_feat.get(&norm)
-        {
-            return Some(idx);
-        }
-        if let Some(rev) = reverse_two_part_hybrid(mod_text) {
-            let rev_norm = normalize_mod_template(&rev);
-            if !rev_norm.is_empty()
-                && let Some(&idx) = schema.template_to_feat.get(&rev_norm)
-            {
-                return Some(idx);
-            }
-        }
-        let fam_low = family.trim().to_ascii_lowercase();
-        if !fam_low.is_empty()
-            && let Some(&idx) = schema.family_to_feat.get(&fam_low)
-        {
-            return Some(idx);
-        }
-        None
     }
 
     pub fn slot_db(&self, slot_key: &str) -> Option<&SlotModDb> {
@@ -2243,7 +2079,7 @@ impl Poe2Db {
                 let fam_id = family_name_to_id(b.fam).unwrap_or(FAM_DEAD_S);
                 // Canonicalize Dead_S ilvl into high (>=50) vs low (<50) so distinct dead suffix
                 // families keep their own `group_id` for exact C(M,3) without-replacement unveil
-                // math while coalescing cleanly in Expectimax transitions (zero state-space blowup).
+                // math while coalescing cleanly in orb transitions (zero state-space blowup).
                 let avg_ilvl = if fam_id == FAM_DEAD_S {
                     if ((b.ilvl_sum as f64) / (b.w as f64)).round() >= 50.0 {
                         55

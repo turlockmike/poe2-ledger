@@ -8,7 +8,6 @@
 #![forbid(unsafe_code)]
 
 use crate::live_comps::Trade2RateLimitState;
-use crate::live_surface::types::now_epoch_millis;
 use crate::paths::TRADE2_GLOBAL_PENALTY_FILENAME;
 use crate::sheet::atomic_write_bytes;
 use anyhow::{Result, bail};
@@ -17,7 +16,15 @@ use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+#[inline]
+fn now_epoch_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
 
 static LOCK_NONCE_SEQ: AtomicU64 = AtomicU64::new(1);
 

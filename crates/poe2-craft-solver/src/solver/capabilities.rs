@@ -485,53 +485,6 @@ pub struct ModPools {
     pub fam_hash_to_group: [Vec<(u64, u16)>; 2],
 }
 
-/// Unified, scale-invariant risk & execution-friction configuration for Expectimax,
-/// Chaos-spam optimal stopping, and Essence-Desecration cycle evaluation.
-///
-/// Friction and actionable-gain floors are expressed in Chaos Orbs and scaled by
-/// `pr.effective_cpd()` so decisions stay consistent across league Divine/Chaos ratios.
-#[derive(Copy, Clone, Debug, PartialEq)]
-pub struct SolverRiskConfig {
-    /// Mean-variance risk aversion coefficient `lambda` (multiplies spend std-dev in cycles).
-    pub risk_aversion_lambda: f64,
-    /// Per-cycle / per-click execution friction in Chaos Orbs (`1.0c` ≈ `0.044d` at `22.5 c/d`).
-    pub click_friction_chaos: f64,
-    /// Minimum actionable EV gain over STOP in Chaos Orbs (`1.125c` = `0.05d` at `22.5 c/d`).
-    pub min_actionable_gain_chaos: f64,
-}
-
-impl Default for SolverRiskConfig {
-    fn default() -> Self {
-        Self {
-            risk_aversion_lambda: 0.15,
-            click_friction_chaos: 1.0,
-            min_actionable_gain_chaos: 1.125,
-        }
-    }
-}
-
-impl SolverRiskConfig {
-    /// Per-click / per-cycle execution friction converted to Divine Orbs at `cpd`.
-    #[inline]
-    pub fn click_friction_div(&self, cpd: f64) -> f64 {
-        let eff_cpd = if cpd.is_finite() && cpd >= 1.0 { cpd } else { 22.5 };
-        (self.click_friction_chaos.max(0.0)) / eff_cpd
-    }
-
-    /// Minimum actionable EV gain over STOP converted to Divine Orbs at `cpd`.
-    #[inline]
-    pub fn min_actionable_gain_div(&self, cpd: f64) -> f64 {
-        let eff_cpd = if cpd.is_finite() && cpd >= 1.0 { cpd } else { 22.5 };
-        (self.min_actionable_gain_chaos.max(0.0)) / eff_cpd
-    }
-
-    /// Tight commutative tie-break band (half of [`Self::min_actionable_gain_div`]).
-    #[inline]
-    pub fn tie_band_div(&self, cpd: f64) -> f64 {
-        0.5 * self.min_actionable_gain_div(cpd)
-    }
-}
-
 #[inline]
 pub(super) fn unveil_desirability(tok: u64, meta: &ItemMeta) -> u32 {
     let f = mod_fam(tok);
@@ -723,18 +676,6 @@ impl ModPools {
         tot
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
-    #[inline]
-    pub(crate) fn unblocked_prefix_weight(&self, min_i: u8, blocked_mask: u64) -> f64 {
-        self.unblocked_side_weight_with_groups(0, min_i, blocked_mask, &[])
-    }
-
-    #[cfg_attr(not(test), allow(dead_code))]
-    #[inline]
-    pub(crate) fn unblocked_suffix_weight(&self, min_i: u8, blocked_mask: u64) -> f64 {
-        self.unblocked_side_weight_with_groups(1, min_i, blocked_mask, &[])
-    }
-
     #[inline]
     pub(crate) fn unblocked_prefix_weight_with_groups(
         &self,
@@ -858,19 +799,6 @@ impl ModPools {
         out: &mut Vec<(f64, u64)>,
     ) {
         self.side_outcomes_with_groups(1, min_i, blocked_mask, blocked_groups, fractured, 0, out);
-    }
-
-    /// Boost mods matching a specific PoE2 1.0 Catalyst tag bitmask (from `poe2db_1_0.json` `tags`).
-    #[cfg_attr(not(test), allow(dead_code))]
-    #[inline]
-    pub(crate) fn prefix_outcomes_catalysed(
-        &self,
-        min_i: u8,
-        blocked_mask: u64,
-        cat_bit: u16,
-        out: &mut Vec<(f64, u64)>,
-    ) {
-        self.side_outcomes_with_groups(0, min_i, blocked_mask, &[], false, cat_bit, out);
     }
 
     /// Boost mods matching a specific PoE2 1.0 Catalyst tag bitmask (from `poe2db_1_0.json` `tags`).
@@ -1009,22 +937,6 @@ impl ModPools {
     }
 
     /// Exact weighted top-of-K (K=3 distinct mod families without replacement when no echo,
-    /// K=6 via exact 2-draw order statistic with Abyssal Echoes) unveil distribution over real
-    /// `meta.ilvl`-capped `p0`/`s0` (or `p40`/`s40` with Family Retention for Ancient bones) +
-    /// `desec_p`/`desec_s` pools respecting `blocked_mask` and optional Abyssal Lord filter
-    /// (`0=Ulaman`, `1=Amanamu`, `2=Kurgal`).
-    #[cfg(test)]
-    pub(crate) fn unveil_outcomes(
-        &self,
-        side: u8,
-        blocked_mask: u64,
-        meta: &ItemMeta,
-        is_echo: bool,
-        out: &mut Vec<(f64, u64)>,
-    ) {
-        self.unveil_outcomes_with_opts(side, blocked_mask, &[], meta, is_echo, 0, None, out);
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn unveil_outcomes_with_opts(
         &self,
@@ -1046,41 +958,6 @@ impl ModPools {
             min_ilvl,
             lord_idx,
             |tok| unveil_desirability(tok, meta) as f64,
-            out,
-        );
-    }
-
-    /// Valuator-backed Well of Souls unveil distribution: ranks every 3-choice tuple strictly
-    /// by `valuator.eval_state(&base.with_added(tok), meta).1` (using `unveil_desirability`
-    /// ONLY as tie-breaker when two choices have equal value within `1e-4`), preserving all
-    /// distinct candidate tokens without collapsing `score == 0` into `dead_tok`.
-    #[allow(clippy::too_many_arguments)]
-    pub fn unveil_outcomes_with_valuator(
-        &self,
-        base: &CraftState,
-        side: u8,
-        meta: &ItemMeta,
-        is_echo: bool,
-        min_ilvl: u8,
-        lord_idx: Option<usize>,
-        valuator: &dyn LeafValuator,
-        out: &mut Vec<(f64, u64)>,
-    ) {
-        let blk = if side == 0 {
-            base.prefix_blocked_mask_for(meta.slot_id)
-        } else {
-            base.suffix_blocked_mask()
-        };
-        let (bg, bgn) = self.blocked_group_ids(base, meta, side);
-        self.unveil_outcomes_with_scorer(
-            side,
-            blk,
-            &bg[..bgn],
-            meta,
-            is_echo,
-            min_ilvl,
-            lord_idx,
-            |tok| valuator.eval_state(&base.with_added(tok), meta).1,
             out,
         );
     }
@@ -1405,9 +1282,9 @@ impl ModPools {
             return;
         }
 
-        // Exact 1-reroll optimal stopping distribution over `D_3` (`E[max(V1, E[V2])]`, matching
-        // `expectimax.rs`): keep any Roll 1 outcome with `score >= ev_d3`, otherwise commit blindly
-        // to Roll 2 (`p_echo(keep) = p1 * (1 + p_reroll)`, `p_echo(reroll) = p1 * p_reroll`).
+        // Exact 1-reroll optimal stopping distribution over `D_3` (`E[max(V1, E[V2])]`):
+        // keep any Roll 1 outcome with `score >= ev_d3`, otherwise commit blindly to Roll 2
+        // (`p_echo(keep) = p1 * (1 + p_reroll)`, `p_echo(reroll) = p1 * p_reroll`).
         let mut ranked_d3: Vec<(f64, u64, i64, u32)> = d3
             .into_iter()
             .map(|(p, tok)| {

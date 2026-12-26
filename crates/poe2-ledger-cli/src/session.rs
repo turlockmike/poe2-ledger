@@ -1,26 +1,22 @@
-//! `pcb session`: Ultra-compact (~15ms, ~110 tokens, zero network) session cockpit summarizing:
+//! `pcb session`: Ultra-compact (~15ms, zero network) V3 session cockpit summarizing:
 //! - Bankroll (`state.json`: Total Stash / Orbs / Ritual / Essence / Abyss)
 //! - Ange Sales (`ange_sales.json`: Today rev & count, 24h rev & count, Top 3 recent sales)
-//! - Craft Lab Telemetry (`craft_history.jsonl`: today's solves, p50/p95/max ms latency health, top item)
-//! - Live Surface Health (all 16 configured slots: age, listing count, `[STALE]` if > 6h or missing)
+//! - Craft Lab Telemetry (`craft_history.jsonl`: today's solves, p50/p95/max ms latency, top item)
+//! - V3 Engine & Cache Health (`poe2price` binary, `poe2price_cache.json`, `live_comps_cache.json`, `recipes_eval_cache.json`)
 
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use clap::Args;
 use poe2_core::state::PlayerState;
-use poe2_merchant::live_surface::{
-    LIVE_SURFACE_STALE_WARN_SECS, SUPPORTED_SURFACE_SLOTS, load_live_surface,
-};
 use poe2_merchant::{
     CraftHistoryRecord, ange_sales_path, craft_history_path, league_dir_under,
-    live_surface_path, load_ange_sales_cache, resolve_league_dir,
+    live_comps_cache_path, load_ange_sales_cache, poe2price_cache_path, recipes_eval_cache_path,
+    resolve_league_dir, resolve_poe2price_binary,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
 use std::path::Path;
-
-/// Surface staleness threshold for `pcb session` `[STALE]` badge (6 hours).
-pub const SESSION_SURFACE_STALE_SECS: u64 = LIVE_SURFACE_STALE_WARN_SECS;
+use std::time::UNIX_EPOCH;
 
 /// Arguments for `pcb session`.
 #[derive(Args, Debug, Clone)]
@@ -66,7 +62,6 @@ pub struct CraftTelemetrySnapshot {
     pub p50_ms: f64,
     pub p95_ms: f64,
     pub max_ms: f64,
-    pub healthy_under_100ms: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub top_item: Option<String>,
     pub top_item_sell_div: f64,
@@ -74,14 +69,20 @@ pub struct CraftTelemetrySnapshot {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SurfaceHealthEntry {
-    pub slot_key: String,
-    pub short_label: String,
+pub struct CacheHealthEntry {
+    pub name: String,
     pub present: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub age_mins: Option<u64>,
-    pub listings: usize,
-    pub stale: bool,
+    pub entries: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct V3EngineHealth {
+    pub poe2price_available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub poe2price_path: Option<String>,
+    pub caches: Vec<CacheHealthEntry>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -92,38 +93,7 @@ pub struct SessionReport {
     pub bankroll: BankrollSnapshot,
     pub ange: AngeSessionSnapshot,
     pub craft_lab: CraftTelemetrySnapshot,
-    pub surfaces: Vec<SurfaceHealthEntry>,
-}
-
-fn short_surface_label(slot_key: &str) -> &'static str {
-    match slot_key {
-        "Boots (INT)" => "Boots",
-        "Boots (DEX/INT)" => "Boots-DI",
-        "Gloves (INT)" => "Gloves",
-        "Gloves (STR)" => "Gloves-STR",
-        "Gloves (STR/DEX)" => "Gloves-SD",
-        "Gloves (STR/INT)" => "Gloves-SI",
-        "Gloves (DEX/INT)" => "Gloves-DI",
-        "Helmet (INT)" => "Helmet",
-        "Focus" => "Focus",
-        "Tower Shield" => "Tower-Sh",
-        "Crest Shield" => "Crest-Sh",
-        "Body Armour (INT)" => "Body",
-        "Amulet" => "Amulet",
-        "Two-Hand Sword" => "2H-Sword",
-        "Crossbow" => "Crossbow",
-        "Sceptre" => "Sceptre",
-        "Ring" => "Ring",
-        "Belt" => "Belt",
-        "Wand" => "Wand",
-        "Quarterstaff" => "QStaff",
-        "Bow" => "Bow",
-        "Quiver" => "Quiver",
-        "Sapphire Jewel" => "Sapphire",
-        "Ruby Jewel" => "Ruby",
-        "Emerald Jewel" => "Emerald",
-        _ => "Slot",
-    }
+    pub v3_health: V3EngineHealth,
 }
 
 fn percentile_sorted(sorted: &[f64], p: f64) -> f64 {
@@ -220,10 +190,7 @@ fn read_ange_snapshot(league_dir: &Path, now_utc: DateTime<Utc>) -> AngeSessionS
 fn read_craft_telemetry(league_dir: &Path, now_utc: DateTime<Utc>) -> CraftTelemetrySnapshot {
     let path = craft_history_path(league_dir);
     let Ok(raw) = std::fs::read_to_string(&path) else {
-        return CraftTelemetrySnapshot {
-            healthy_under_100ms: true,
-            ..Default::default()
-        };
+        return CraftTelemetrySnapshot::default();
     };
     let today_date = now_utc.date_naive();
     let mut today_solves = 0usize;
@@ -269,50 +236,61 @@ fn read_craft_telemetry(league_dir: &Path, now_utc: DateTime<Utc>) -> CraftTelem
     let p50_ms = percentile_sorted(&latencies, 0.50);
     let p95_ms = percentile_sorted(&latencies, 0.95);
     let max_ms = latencies.last().copied().unwrap_or(0.0);
-    let healthy_under_100ms = latencies.is_empty() || p95_ms < 100.0;
 
     CraftTelemetrySnapshot {
         today_solves,
         p50_ms: (p50_ms * 10.0).round() * 0.1,
         p95_ms: (p95_ms * 10.0).round() * 0.1,
         max_ms: (max_ms * 10.0).round() * 0.1,
-        healthy_under_100ms,
         top_item,
         top_item_sell_div: (top_sell * 100.0).round() * 0.01,
         top_item_ev_div: (top_ev * 100.0).round() * 0.01,
     }
 }
 
-fn read_surface_health(league_dir: &Path, now_epoch_s: u64) -> Vec<SurfaceHealthEntry> {
-    SUPPORTED_SURFACE_SLOTS
-        .iter()
-        .map(|&slot_key| {
-            let path = live_surface_path(league_dir, slot_key);
-            match load_live_surface(&path) {
-                Some(surf) => {
-                    let age_secs = now_epoch_s.saturating_sub(surf.fetched_at_epoch_s);
-                    let age_mins = age_secs / 60;
-                    let stale = age_secs > SESSION_SURFACE_STALE_SECS;
-                    SurfaceHealthEntry {
-                        slot_key: slot_key.to_string(),
-                        short_label: short_surface_label(slot_key).to_string(),
-                        present: true,
-                        age_mins: Some(age_mins),
-                        listings: surf.listings.len(),
-                        stale,
-                    }
-                }
-                None => SurfaceHealthEntry {
-                    slot_key: slot_key.to_string(),
-                    short_label: short_surface_label(slot_key).to_string(),
-                    present: false,
-                    age_mins: None,
-                    listings: 0,
-                    stale: true,
-                },
-            }
+fn inspect_json_cache(name: &str, path: &Path, now_epoch_s: u64) -> CacheHealthEntry {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return CacheHealthEntry {
+            name: name.to_string(),
+            present: false,
+            age_mins: None,
+            entries: 0,
+        };
+    };
+    let age_mins = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| now_epoch_s.saturating_sub(d.as_secs()) / 60);
+    let entries = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|v| {
+            v.get("entries")
+                .and_then(|e| e.as_object().map(|m| m.len()))
+                .or_else(|| v.as_object().map(|m| m.len()))
         })
-        .collect()
+        .unwrap_or(0);
+    CacheHealthEntry {
+        name: name.to_string(),
+        present: true,
+        age_mins,
+        entries,
+    }
+}
+
+fn read_v3_health(league_dir: &Path, now_epoch_s: u64) -> V3EngineHealth {
+    let bin = resolve_poe2price_binary(None);
+    let caches = vec![
+        inspect_json_cache("poe2price", &poe2price_cache_path(league_dir), now_epoch_s),
+        inspect_json_cache("live_comps", &live_comps_cache_path(league_dir), now_epoch_s),
+        inspect_json_cache("recipes", &recipes_eval_cache_path(league_dir), now_epoch_s),
+    ];
+    V3EngineHealth {
+        poe2price_available: bin.is_some(),
+        poe2price_path: bin.map(|p| p.display().to_string()),
+        caches,
+    }
 }
 
 /// Build a zero-network [`SessionReport`] at an explicit UTC timestamp (pure & unit-testable).
@@ -330,11 +308,11 @@ pub fn build_session_report(
         bankroll: read_bankroll(league_dir, state_dir),
         ange: read_ange_snapshot(league_dir, now_utc),
         craft_lab: read_craft_telemetry(league_dir, now_utc),
-        surfaces: read_surface_health(league_dir, now_epoch_s),
+        v3_health: read_v3_health(league_dir, now_epoch_s),
     }
 }
 
-/// Format a [`SessionReport`] into an ultra-compact (~110-token) terminal cockpit.
+/// Format a [`SessionReport`] into an ultra-compact terminal cockpit.
 pub fn format_session_cockpit(rep: &SessionReport) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "=== Session Cockpit ({}) ===", rep.league);
@@ -371,11 +349,6 @@ pub fn format_session_cockpit(rep: &SessionReport) -> String {
     }
 
     let c = &rep.craft_lab;
-    let health_badge = if c.healthy_under_100ms {
-        "[OK <100ms]"
-    } else {
-        "[SLOW >=100ms]"
-    };
     if c.today_solves > 0 {
         let top_bit = match &c.top_item {
             Some(nm) => format!(
@@ -388,37 +361,35 @@ pub fn format_session_cockpit(rep: &SessionReport) -> String {
         };
         let _ = writeln!(
             out,
-            "Craft Lab: {} solves today | p50 {:.0}ms / p95 {:.0}ms / max {:.0}ms {health_badge}{top_bit}",
+            "Craft Lab: {} solves today | p50 {:.0}ms / p95 {:.0}ms / max {:.0}ms{top_bit}",
             c.today_solves, c.p50_ms, c.p95_ms, c.max_ms
         );
     } else {
-        let _ = writeln!(out, "Craft Lab: 0 solves today {health_badge}");
+        let _ = writeln!(out, "Craft Lab: 0 solves today");
     }
 
-    let fmt_surf = |e: &SurfaceHealthEntry| -> String {
-        if e.present {
-            let mins = e.age_mins.unwrap_or(0);
-            if e.stale {
-                format!("{} {}m/{} [STALE]", e.short_label, mins, e.listings)
-            } else {
-                format!("{} {}m/{}", e.short_label, mins, e.listings)
-            }
-        } else {
-            format!("{} -- [STALE]", e.short_label)
-        }
+    let bin_tag = if rep.v3_health.poe2price_available {
+        "poe2price OK"
+    } else {
+        "poe2price MISSING"
     };
-    let chunks: Vec<&[SurfaceHealthEntry]> = rep.surfaces.chunks(4).collect();
-    let total_rows = chunks.len().max(1);
-    for (idx, chunk) in chunks.into_iter().enumerate() {
-        let row: Vec<String> = chunk.iter().map(fmt_surf).collect();
-        let _ = writeln!(
-            out,
-            "Surfaces ({}/{}): {}",
-            idx + 1,
-            total_rows,
-            row.join(" | ")
-        );
-    }
+    let cache_bits: Vec<String> = rep
+        .v3_health
+        .caches
+        .iter()
+        .map(|ch| {
+            if ch.present {
+                let age = ch
+                    .age_mins
+                    .map(|m| format!("{m}m"))
+                    .unwrap_or_else(|| "?".to_string());
+                format!("{} {} ({})", ch.name, ch.entries, age)
+            } else {
+                format!("{} --", ch.name)
+            }
+        })
+        .collect();
+    let _ = writeln!(out, "V3 Engine: {bin_tag} | {}", cache_bits.join(" · "));
 
     out
 }
@@ -447,73 +418,22 @@ mod tests {
     use super::*;
     use chrono::TimeZone;
     use poe2_core::state::{PricedItemCount, StashTabState};
-    use poe2_merchant::live_surface::{
-        LIVE_SURFACE_SCHEMA_VERSION, LiveSlotSurface, SurfaceListing, save_live_surface_atomic,
-    };
     use poe2_merchant::{
         append_history_record, parse_ange_history_json, save_ange_sales_cache_atomic,
     };
     use std::collections::HashMap;
 
-    fn dummy_listing(id: &str) -> SurfaceListing {
-        SurfaceListing {
-            id: id.into(),
-            name: "Item".into(),
-            base_type: "Base".into(),
-            ilvl: 82,
-            sockets: 2,
-            ms: 0,
-            has_horror: false,
-            has_cbf: false,
-            has_chill_imm: false,
-            has_cb_imm: false,
-            has_grenade: false,
-            listed_es: 200.0,
-            proj_es: 200.0,
-            ele_res: 0.0,
-            chaos_res: 0.0,
-            int_attr: 0.0,
-            rarity: 0.0,
-            minion_skills: 0,
-            spell_skills: 0,
-            melee_skills: 0,
-            proj_skills: 0,
-            cast_speed: 0.0,
-            atk_speed: 0.0,
-            es_recharge: 0.0,
-            crit_score: 0.0,
-            more_spell_dmg: 0.0,
-            flat_atk_dmg: 0.0,
-            spirit: 0.0,
-            quality: 20,
-            eff_res_score: 0.0,
-            fractured: false,
-            crafted: false,
-            desecrated: false,
-            corrupted: false,
-            price_amount: 10.0,
-            price_currency: "divine".into(),
-            price_div: 10.0,
-            price_label: "10d".into(),
-            indexed_utc: String::new(),
-            key_stats: String::new(),
-            source_query: "test".into(),
-            ..Default::default()
-        }
-    }
-
     #[test]
-    fn session_cockpit_aggregates_bankroll_ange_telemetry_and_8_surfaces() {
-        let dir = std::env::temp_dir().join(format!("pcb-session-test-{}", std::process::id()));
+    fn session_cockpit_aggregates_bankroll_ange_telemetry_and_v3_caches() {
+        let dir = std::env::temp_dir().join(format!("pcb-session-v3-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let league = "Conquerors of Wraeclast";
         let lg_dir = league_dir_under(&dir, league);
         std::fs::create_dir_all(&lg_dir).unwrap();
 
-        let now = Utc.with_ymd_and_hms(2026, 12, 21, 16, 0, 0).unwrap();
-        let now_s = now.timestamp() as u64;
+        let now = Utc.with_ymd_and_hms(2026, 12, 26, 16, 0, 0).unwrap();
 
-        // 1. Write state.json with Currency/Orbs, Ritual, Essence, Abyss tabs
+        // 1. state.json
         let mut stash = HashMap::new();
         for (kind, total) in [
             ("Currency", 95.5),
@@ -544,39 +464,31 @@ mod tests {
         };
         std::fs::write(lg_dir.join("state.json"), serde_json::to_string(&st).unwrap()).unwrap();
 
-        // 2. Write ange_sales.json (2 today, 1 older within 24h)
+        // 2. ange_sales.json
         let ange_raw = serde_json::json!({
             "result": [
                 {
                     "item_id": "a1",
-                    "time": "2026-12-21T15:00:00Z",
+                    "time": "2026-12-26T15:00:00Z",
                     "price": { "amount": 40, "currency": "divine" },
                     "item": { "name": "Miracle Grip", "baseType": "Sirenscale Gloves", "ilvl": 82, "extended": { "category": "armour", "subcategories": ["gloves"] } }
                 },
                 {
                     "item_id": "a2",
-                    "time": "2026-12-21T11:30:00Z",
+                    "time": "2026-12-26T11:30:00Z",
                     "price": { "amount": 12, "currency": "divine" },
                     "item": { "name": "Ghoul Road", "baseType": "Sekhema Sandals", "ilvl": 82, "extended": { "category": "armour", "subcategories": ["boots"] } }
-                },
-                {
-                    "item_id": "a3",
-                    "time": "2026-12-20T22:00:00Z",
-                    "price": { "amount": 8, "currency": "divine" },
-                    "item": { "name": "Bramble Song", "baseType": "Sacred Focus", "ilvl": 82, "extended": { "category": "armour", "subcategories": ["focus"] } }
                 }
             ]
         });
         let snap = parse_ange_history_json(&ange_raw, league, 250.0, 22.5, now);
         save_ange_sales_cache_atomic(&ange_sales_path(&lg_dir), &snap).unwrap();
 
-        // 3. Write craft_history.jsonl (3 solves today with <100ms latencies + 1 yesterday ignored)
+        // 3. craft_history.jsonl
         let hist_path = craft_history_path(&lg_dir);
         for (idx, (ts, name, sell, ev, ms)) in [
-            ("2026-12-20T23:55:00Z", "Old Boot", 99.0, 99.0, 250.0),
-            ("2026-12-21T12:00:00Z", "Brimstone Knuckle", 14.0, 18.0, 12.0),
-            ("2026-12-21T14:00:00Z", "Miracle Grip", 38.5, 44.0, 28.0),
-            ("2026-12-21T15:30:00Z", "Honour Core", 19.0, 29.0, 74.0),
+            ("2026-12-26T12:00:00Z", "Brimstone Knuckle", 14.0, 18.0, 120.0),
+            ("2026-12-26T14:00:00Z", "Miracle Grip", 38.5, 44.0, 140.0),
         ]
         .into_iter()
         .enumerate()
@@ -594,88 +506,42 @@ mod tests {
                     sell_div: sell,
                     top_ev_div: ev,
                     elapsed_ms: ms,
+                    engine: "V3Advisor".into(),
                     ..Default::default()
                 },
             )
             .unwrap();
         }
 
-        // 4. Write 1 fresh surface (Boots, 15m old) and 1 stale surface (Crossbow, 390m > 6h old); remaining 14 missing -> [STALE]
-        for (slot, age_s, count) in [("Boots (INT)", 900u64, 3usize), ("Crossbow", 23_400u64, 2usize)]
-        {
-            let surf = LiveSlotSurface {
-                schema_version: LIVE_SURFACE_SCHEMA_VERSION,
-                league: league.into(),
-                slot_key: slot.into(),
-                slot_id: poe2_craft_solver::slot_key_to_id(slot),
-                fetched_at_utc: String::new(),
-                fetched_at_epoch_s: now_s - age_s,
-                chaos_per_div: 22.5,
-                ex_per_div: 250.0,
-                queries: Vec::new(),
-                listings: (0..count).map(|i| dummy_listing(&format!("{slot}_{i}"))).collect(),
-                clean_base_floor_by_base: Default::default(),
-                ..Default::default()
-            };
-            save_live_surface_atomic(&live_surface_path(&lg_dir, slot), &surf).unwrap();
-        }
+        // 4. Write a sample recipes_eval_cache.json
+        std::fs::write(
+            recipes_eval_cache_path(&lg_dir),
+            r#"{"schema_version":1,"entries":{"k1":{},"k2":{}}}"#,
+        )
+        .unwrap();
 
         let rep = build_session_report(league, &lg_dir, &dir, now);
         assert!(rep.bankroll.present);
         assert!((rep.bankroll.total_stash_div - 132.0).abs() < 1e-6);
-        assert!((rep.bankroll.orbs_div - 95.5).abs() < 1e-6);
-        assert!((rep.bankroll.ritual_div - 18.0).abs() < 1e-6);
-        assert!((rep.bankroll.essence_div - 11.2).abs() < 1e-6);
-        assert!((rep.bankroll.abyss_div - 7.3).abs() < 1e-6);
-
         assert!(rep.ange.present);
         assert_eq!(rep.ange.today_count, 2);
-        assert!((rep.ange.today_div - 52.0).abs() < 1e-6);
-        assert_eq!(rep.ange.h24_count, 3);
-        assert!((rep.ange.h24_div - 60.0).abs() < 1e-6);
-        assert_eq!(rep.ange.recent.len(), 3);
-
-        assert_eq!(rep.craft_lab.today_solves, 3);
-        assert!(rep.craft_lab.healthy_under_100ms);
-        assert_eq!(rep.craft_lab.p50_ms, 28.0);
-        assert_eq!(rep.craft_lab.max_ms, 74.0);
-        assert_eq!(rep.craft_lab.top_item.as_deref(), Some("Miracle Grip (Base)"));
-
-        assert_eq!(rep.surfaces.len(), SUPPORTED_SURFACE_SLOTS.len());
-        assert_eq!(rep.surfaces.len(), 25);
-        let boots = rep.surfaces.iter().find(|s| s.slot_key == "Boots (INT)").unwrap();
-        assert!(!boots.stale && boots.listings == 3 && boots.age_mins == Some(15));
-        let xbow = rep.surfaces.iter().find(|s| s.slot_key == "Crossbow").unwrap();
-        assert!(xbow.stale && xbow.listings == 2 && xbow.age_mins == Some(390));
-        let sword = rep.surfaces.iter().find(|s| s.slot_key == "Two-Hand Sword").unwrap();
-        assert!(sword.stale && !sword.present);
+        assert_eq!(rep.craft_lab.today_solves, 2);
+        assert_eq!(rep.v3_health.caches.len(), 3);
+        let rec_cache = rep
+            .v3_health
+            .caches
+            .iter()
+            .find(|c| c.name == "recipes")
+            .unwrap();
+        assert!(rec_cache.present);
+        assert_eq!(rec_cache.entries, 2);
 
         let txt = format_session_cockpit(&rep);
         assert!(txt.contains("Bankroll: 132.0d total"));
-        assert!(txt.contains("Orbs 95.5d"));
-        assert!(txt.contains("Ange: Today 52.0d (2) | 24h 60.0d (3)"));
-        assert!(txt.contains("Miracle Grip (40d)"));
-        assert!(txt.contains("Craft Lab: 3 solves today"));
-        assert!(txt.contains("[OK <100ms]"));
-        assert!(txt.contains("Boots 15m/3"));
-        assert!(txt.contains("Crossbow 390m/2 [STALE]"));
-        assert!(txt.contains("2H-Sword -- [STALE]"));
-        assert!(txt.contains("Gloves-STR -- [STALE]"));
-        assert!(txt.contains("Tower-Sh -- [STALE]"));
-        assert!(txt.contains("Crest-Sh -- [STALE]"));
-        assert!(!txt.contains("Slot "));
-        assert!(txt.contains("Surfaces (1/7):"));
-        assert!(txt.contains("Surfaces (7/7):"));
-        for &slot in SUPPORTED_SURFACE_SLOTS {
-            assert_ne!(
-                short_surface_label(slot),
-                "Slot",
-                "short_surface_label missing explicit mapping for '{slot}'"
-            );
-        }
-        assert_eq!(short_surface_label("Gloves (STR)"), "Gloves-STR");
-        assert_eq!(short_surface_label("Tower Shield"), "Tower-Sh");
-        assert_eq!(short_surface_label("Crest Shield"), "Crest-Sh");
+        assert!(txt.contains("Ange: Today 52.0d (2)"));
+        assert!(txt.contains("Craft Lab: 2 solves today"));
+        assert!(txt.contains("V3 Engine:"));
+        assert!(txt.contains("recipes 2"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

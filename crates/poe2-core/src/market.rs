@@ -670,7 +670,7 @@ impl RateBucket {
                         self.block_until(now + Duration::from_secs(secs.clamp(1, 300) + 1));
                     } else if cur.saturating_mul(2) >= max_hits {
                         // Reserve 50% headroom across short and long (60s/300s) sliding windows
-                        // matching `live_surface/rate_limit.rs` so multi-query buyout sweeps never
+                        // matching `poe2_merchant::rate_limit` so multi-query buyout sweeps never
                         // burst into GGG's 600s search IP penalty.
                         let window_ms = secs.clamp(1, 300).saturating_mul(1000);
                         let remaining = max_hits.saturating_sub(cur).max(1) as u64;
@@ -936,7 +936,7 @@ impl TradeClient {
 
     /// Construct a [`TradeClient`] bound to a state root directory so every call resolves the
     /// exact per-league `trade2_rate_limit.json` / `trade2_rate_limit.lock` shared with
-    /// `poe2-merchant` (`live_surface`, `live_comps`, `sheet`) and `pcb.exe`.
+    /// `poe2-merchant` (`rate_limit`, `live_comps`, `sheet`) and `pcb.exe`.
     pub fn with_state_dir(state_dir: impl Into<PathBuf>) -> Self {
         Self {
             agent: Self::build_agent(),
@@ -959,7 +959,7 @@ impl TradeClient {
         self
     }
 
-    fn current_session_cookie(&self) -> Option<String> {
+    pub fn current_session_cookie(&self) -> Option<String> {
         self.state
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -1790,7 +1790,7 @@ impl TradeClient {
             // 2. IMMEDIATELY persist ALL GGG `/search` rate-limit headers (including 429
             //    Retry-After + 5s) to shared `trade2_rate_limit.json` under `trade2_rate_limit.lock`
             //    without contaminating `/fetch` pacing on 200 responses.
-            let (ra_opt, _pace_ms) = poe2_merchant::live_surface::record_search_response_headers(
+            let (ra_opt, _pace_ms) = poe2_merchant::rate_limit::record_search_response_headers(
                 rl_path,
                 resp.headers(),
                 status == 429,
@@ -1896,7 +1896,7 @@ impl TradeClient {
             // 2. IMMEDIATELY persist ALL GGG `/fetch` rate-limit headers (including 429
             //    Retry-After + 5s) to shared `trade2_rate_limit.json` under `trade2_rate_limit.lock`
             //    without contaminating `/search` pacing on 200 responses.
-            let (ra_opt, _pace_ms) = poe2_merchant::live_surface::record_fetch_response_headers(
+            let (ra_opt, _pace_ms) = poe2_merchant::rate_limit::record_fetch_response_headers(
                 rl_path,
                 resp.headers(),
                 status == 429,
@@ -1985,7 +1985,7 @@ impl TradeClient {
         match self.agent.get(&url).header("Accept", "application/json").call() {
             Ok(mut resp) => {
                 let status = resp.status().as_u16();
-                let (ra_opt, _) = poe2_merchant::live_surface::record_fetch_response_headers(
+                let (ra_opt, _) = poe2_merchant::rate_limit::record_fetch_response_headers(
                     rl_path,
                     resp.headers(),
                     status == 429,

@@ -1214,9 +1214,7 @@ pub fn build_item_warnings(
     build_item_warnings_with_val(slot_key, root, meta, es_g, es_p, prices, unk_weights, 0.0)
 }
 
-/// Build PoE2 1.0 crafting rule warnings for an item state, gating rune arbitrage on `cur_val_d >= 5.0`
-/// (when called directly without a [`LeafValuator`]; [`crate::CraftSolverEngine`] uses exact
-/// valuator-backed finishing optimization via [`crate::finishing_tips_with_valuator`]).
+/// Build PoE2 1.0 crafting rule warnings for an item state, gating rune arbitrage on `cur_val_d >= 5.0`.
 #[allow(clippy::too_many_arguments)]
 pub fn build_item_warnings_with_val(
     slot_key: &str,

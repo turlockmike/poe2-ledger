@@ -343,15 +343,12 @@ pub fn format_last_brief(records: &[CraftHistoryRecord]) -> String {
                 String::new()
             }
         };
-        let surf_bit = if rec.engine == "LiveSurface" {
-            match (rec.surface_age_secs, rec.surface_listings) {
-                (Some(age), n) if n > 0 => {
-                    format!(" | LS {}m/{}m ({}c)", age / 60, rec.live_comps_count, n)
-                }
-                _ => format!(" | LS ({}m)", rec.live_comps_count),
-            }
+        let eng_bit = if rec.live_comps_count > 0 {
+            format!(" | {} ({}c)", rec.engine, rec.live_comps_count)
+        } else if !rec.engine.is_empty() {
+            format!(" | {}", rec.engine)
         } else {
-            format!(" | {}/d{}", rec.engine, rec.depth)
+            String::new()
         };
         let ask_bit = if let Some(ask_d) = rec.listed_ask_div {
             let profit = rec.top_ev_div - ask_d;
@@ -373,7 +370,7 @@ pub fn format_last_brief(records: &[CraftHistoryRecord]) -> String {
         };
         let _ = writeln!(
             out,
-            "  #1 {act}{tgt} | Sell {:.2}d | EV {:.2}d | Net {:+.2}d | Cost {:.2}d{ask_bit}{surf_bit}",
+            "  #1 {act}{tgt} | Sell {:.2}d | EV {:.2}d | Net {:+.2}d | Cost {:.2}d{ask_bit}{eng_bit}",
             rec.sell_div, rec.top_ev_div, rec.top_net_div, rec.top_cost_div
         );
         if rec.alternatives.len() > 1 {
@@ -504,8 +501,7 @@ pub fn format_history_terminal(
                 .unwrap_or_else(|| "-".to_string())
         };
         let eng_short = match rec.engine.as_str() {
-            "LiveSurface" => "LS",
-            "GBDT" => "GB",
+            "V3Advisor" | "V3" => "V3",
             "" => "-",
             other => other,
         };
@@ -654,8 +650,8 @@ mod tests {
             },
             vendor_for_gold: vendor,
             source: "desktop_ui".into(),
-            engine: "LiveSurface".into(),
-            depth: 3,
+            engine: "V3Advisor".into(),
+            depth: 1,
             projected_es: Some(240.0),
             raw_text: raw,
             ..Default::default()

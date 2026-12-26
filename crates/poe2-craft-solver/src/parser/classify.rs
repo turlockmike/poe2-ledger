@@ -1514,7 +1514,7 @@ fn accumulate_extra_line(
     line: &str,
     slot_id: u8,
     is_rune: bool,
-    extra: &mut [f64; crate::gbdt::N_FEATURES],
+    extra: &mut [f64; crate::state::N_BASE_FEATURES],
     charm_base: &mut u8,
 ) {
     let clean_line = strip_poe2_markup_cow(line);
@@ -1817,7 +1817,7 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
     let mut extra_fams: HashMap<String, u8> = HashMap::new();
     let kept = it.mods.len().min(6);
     let mut toks: Vec<ModToken> = Vec::with_capacity(kept);
-    let mut extra_bonus = [0.0f64; crate::gbdt::N_FEATURES];
+    let mut extra_bonus = [0.0f64; crate::state::N_BASE_FEATURES];
     let mut charm_slots = it.charm_slots;
 
     let mut parsed_es_flat = 0i32;
@@ -2452,55 +2452,6 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
         it.sockets.max(1)
     };
 
-    let mut dynamic_mods = [(0u16, 0.0f32); 16];
-    let mut dynamic_mod_origins = [(0u8, 0u8, 0u16); 16];
-    let dyn_len = if !it.dynamic_mod_entries.is_empty() {
-        // Count kept root mods sharing `(side, fam)` so multi-element mods (e.g. T2 Fire + T5 Cold)
-        // disambiguate cleanly by `val` when one is removed during Expectimax.
-        let mut side_fam_counts: HashMap<(u8, u8), u8> = HashMap::new();
-        for tk in &toks {
-            *side_fam_counts.entry((tk.side, tk.fam)).or_insert(0) += 1;
-        }
-        let mut grouped: HashMap<((u8, u8, u16), u16), f64> = HashMap::new();
-        for &(src_idx, fi, val) in &it.dynamic_mod_entries {
-            if !val.is_finite() || val == 0.0 {
-                continue;
-            }
-            let origin = if src_idx >= 0 && (src_idx as usize) < toks.len() {
-                let tk = toks[src_idx as usize];
-                let dup_bit = if side_fam_counts.get(&(tk.side, tk.fam)).copied().unwrap_or(0) > 1 {
-                    0x8000u16
-                } else {
-                    0u16
-                };
-                (
-                    if tk.side == 0 { 1u8 } else { 2u8 },
-                    tk.fam,
-                    (tk.val & 0x3FF) | dup_bit,
-                )
-            } else {
-                (0u8, 0u8, 0u16)
-            };
-            *grouped.entry((origin, fi)).or_insert(0.0) += val as f64;
-        }
-        let mut rows: Vec<(u16, (u8, u8, u16), f32)> = grouped
-            .into_iter()
-            .filter(|(_, v)| v.is_finite() && *v != 0.0)
-            .map(|((origin, fi), v)| (fi, origin, v as f32))
-            .collect();
-        rows.sort_by_key(|&(fi, origin, _)| (fi, origin));
-        let n_take = rows.len().min(16);
-        for (idx, &(fi, origin, val)) in rows.iter().take(n_take).enumerate() {
-            dynamic_mods[idx] = (fi, val);
-            dynamic_mod_origins[idx] = origin;
-        }
-        n_take
-    } else {
-        let n_take = it.dynamic_mods.len().min(16);
-        dynamic_mods[..n_take].copy_from_slice(&it.dynamic_mods[..n_take]);
-        n_take
-    };
-
     let has_astrids_rune = it
         .runes
         .iter()
@@ -2591,12 +2542,6 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
         slot_key_idx: slot_key_to_canonical_idx(&it.slot_key),
         filled_rune_sockets: it.filled_rune_sockets,
         filled_iron_rune_sockets: it.filled_iron_rune_sockets,
-        dynamic_mods,
-        dynamic_mod_origins,
-        dynamic_mods_len: dyn_len as u8,
-        slot_n_features: it
-            .slot_n_features
-            .max(crate::gbdt::N_BASE_FEATURES as u16),
         fractured_item: it.fractured_item,
         crafted_mod_cap,
         explicit_ele_mask,
@@ -2657,8 +2602,7 @@ pub fn classify_mod_minion_kind(low: &str) -> u8 {
     MINION_KIND_NONE
 }
 
-/// Unscaled Minion modifier score for Belt / Ring / Amulet LiveSurface stratification & valuation.
-/// Must stay 1:1 with `poe2_merchant::live_surface::parse_trade2_surface_entry`.
+/// Unscaled Minion modifier score for Belt / Ring / Amulet modifier classification.
 pub fn compute_mod_minion_score(low: &str, v: f32) -> f32 {
     if low.contains("melee splash") {
         return 55.0;

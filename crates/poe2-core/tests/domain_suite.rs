@@ -1011,6 +1011,7 @@ fn trade2_live_comps_maps_every_poe2_1_0_slot_and_two_hand_sword_category() {
         total_dps: 428.0,
         mods: vec!["111% increased Physical Damage".into(), "+26 to Dexterity".into()],
         mod_factors: Vec::new(),
+        ..Default::default()
     });
     assert_eq!(
         sword_query.query_body["query"]["filters"]["type_filters"]["filters"]["category"]["option"],
@@ -1833,7 +1834,6 @@ fn all_workspace_trade2_search_and_fetch_callers_use_unified_rate_limit_guard() 
         "poe2-core/src/market.rs",
         "poe2-merchant/src/live_comps/fetch.rs",
         "poe2-merchant/src/sheet.rs",
-        "poe2-merchant/src/live_surface/mod.rs",
     ] {
         assert!(
             checked_search_files.iter().any(|p| p.ends_with(expected)),

@@ -10,11 +10,10 @@
 
 use crate::AtomicFlagGuard;
 use crate::hud_cards::{
-    CraftHudMarketMeta, build_craft_solver_hud_card_with_meta, build_instant_price_card,
-    build_unique_price_hud_card, capture_and_build_expedition_card, capture_and_build_unveil_card,
-    compute_unveil_exempt_rects, is_poe2_clipboard_item, load_craft_prices_cached,
-    load_gbdt_bank_cached, load_market_comps_cached, load_poe2db_cached, next_pending_reprice_tab,
-    select_f8_unveil_item_text, should_clear_hud_for_focus_loss,
+    build_instant_price_card, build_unique_price_hud_card, build_v3_advisor_hud_card,
+    capture_and_build_expedition_card, capture_and_build_unveil_card, compute_unveil_exempt_rects,
+    is_poe2_clipboard_item, load_craft_prices_cached, load_market_comps_cached, load_poe2db_cached,
+    next_pending_reprice_tab, select_f8_unveil_item_text, should_clear_hud_for_focus_loss,
 };
 use crate::resolve_live_league;
 use crate::web::{CompanionSnapshot, WebCmd};
@@ -26,7 +25,7 @@ use poe2_core::rare::{
     evaluate_rare_price_unified, parse_clipboard_item,
 };
 use poe2_core::state::league_state_dir;
-use poe2_craft_solver::{GbdtBank, Poe2Db};
+use poe2_craft_solver::Poe2Db;
 use poe2_win::input::{
     HotkeyAction, ScanKey, clipboard_sequence_number, read_clipboard_text,
 };
@@ -157,7 +156,6 @@ pub(crate) fn run_hud_worker(
     let mut pending_ctrl_c: Option<(Instant, u32, i32, i32)> = None;
     // Monotonic Craft Lab solve request ID (prevents stale snapshot hijack & 500 Hz spin)
     let mut next_craft_req_id: u64 = 0;
-    let mut active_craft_depth: u8 = 3;
     // Pending Craft HUD card draw: (req_id, raw_item_text, cursor_x, cursor_y, ctrl_c_started)
     let mut pending_craft_hud: Option<(u64, String, i32, i32, Instant)> = None;
     // Live Trade2 roll-filtered Unique price lookup channel (non-blocking background thread)
@@ -172,26 +170,11 @@ pub(crate) fn run_hud_worker(
     )>();
     let mut next_unique_req_id: u64 = 0;
     let mut active_unique_req_id: Option<u64> = None;
-    // Non-blocking background poe2price disagreement check for Ctrl+C Craft HUD cards
-    let (p2p_check_tx, p2p_check_rx) = mpsc::channel::<(
-        u64,
-        String,
-        String,
-        String,
-        f64,
-        Option<poe2_merchant::Poe2PriceEstimate>,
-    )>();
-    let mut active_craft_hud_card: Option<(u64, poe2_core::models::HudUpgradeCard, String)> = None;
     let mut hud_pob2_upgrade_enabled = false;
     let mut last_item_sim: Option<poe2_core::pob2_bridge::ItemSimOutcome> = None;
     let mut craft_price_cache: Option<(PathBuf, std::time::SystemTime, CraftPriceBook)> = None;
     let mut market_comps_cache: Option<(PathBuf, std::time::SystemTime, MarketCompBook)> = None;
-    let mut gbdt_bank_cache: Option<(PathBuf, std::time::SystemTime, GbdtBank)> = None;
     let mut poe2db_cache: Option<(PathBuf, std::time::SystemTime, Poe2Db)> = None;
-    let mut unveil_surface_cache: std::collections::HashMap<
-        PathBuf,
-        (std::time::SystemTime, poe2_merchant::live_surface::LiveSurfaceValuator),
-    > = std::collections::HashMap::new();
     let mut reprice_tab_name: Option<String> = None;
     let mut reprice_empty_banner = false;
     let mut reprice_panel_rect: Option<poe2_core::models::PixelBox> = None;
@@ -313,7 +296,6 @@ pub(crate) fn run_hud_worker(
                 last_price_refresh: &mut last_price_refresh,
                 last_snap_sync: &mut last_snap_sync,
                 next_craft_req_id: &mut next_craft_req_id,
-                active_craft_depth: &mut active_craft_depth,
                 hud_pob2_upgrade_enabled: &mut hud_pob2_upgrade_enabled,
                 last_item_sim: &last_item_sim,
                 build_req_tx: &build_req_tx,
@@ -398,8 +380,6 @@ pub(crate) fn run_hud_worker(
                             let _ = craft_req_tx.send(crate::craft_lab_worker::CraftLabReq::SolveText {
                                 req_id: next_craft_req_id,
                                 item_text: txt.clone(),
-                                depth: active_craft_depth,
-                                include_mdp: true,
                                 auto_triggered: true,
                             });
                         }
@@ -830,7 +810,6 @@ pub(crate) fn run_hud_worker(
             engine.clear_active_stash();
             pending_craft_hud = None;
             active_unique_req_id = None;
-            active_craft_hud_card = None;
             pending_ctrl_c = None;
             reprice_tab_name = None;
             reprice_empty_banner = false;
@@ -865,8 +844,6 @@ pub(crate) fn run_hud_worker(
                         let _ = craft_req_tx.send(crate::craft_lab_worker::CraftLabReq::SolveText {
                             req_id,
                             item_text: trimmed_txt.clone(),
-                            depth: active_craft_depth,
-                            include_mdp: false,
                             auto_triggered: true,
                         });
 
@@ -893,9 +870,7 @@ pub(crate) fn run_hud_worker(
                                 &data_dir,
                                 &league,
                                 &engine.price_book,
-                                &mut gbdt_bank_cache,
                                 &mut poe2db_cache,
-                                &mut unveil_surface_cache,
                                 t0,
                             ) {
                                 let view = poe2_core::models::GameView::new(
@@ -1130,11 +1105,6 @@ pub(crate) fn run_hud_worker(
                         if enabled
                             && (engine.settings.enable_ctrl_c_sim || engine.settings.enable_rare_check)
                         {
-                            let cpd = if engine.price_book.chaos_per_div > 0.0 {
-                                engine.price_book.chaos_per_div
-                            } else {
-                                22.5
-                            };
                             let craft_book = load_craft_prices_cached(
                                 &state_dir,
                                 &league,
@@ -1146,26 +1116,10 @@ pub(crate) fn run_hud_worker(
                                 &league,
                                 &mut market_comps_cache,
                             );
-                            let gbdt_bank = load_gbdt_bank_cached(
-                                &state_dir,
-                                &data_dir,
-                                &league,
-                                &mut gbdt_bank_cache,
-                            );
-                            let poe2db = load_poe2db_cached(
-                                &state_dir,
-                                &data_dir,
-                                &league,
-                                &mut poe2db_cache,
-                            );
                             if let Some(price_card) = build_instant_price_card(
-                                &trimmed_txt,
                                 &item,
                                 craft_book,
                                 comp_book,
-                                gbdt_bank,
-                                poe2db,
-                                cpd,
                                 cx,
                                 cy,
                             ) && let Some(ref win) = current_win
@@ -1293,13 +1247,8 @@ pub(crate) fn run_hud_worker(
                     }
                 }
                 crate::build_worker::BuildEvt::ItemSimReady(mut outcome) => {
-                    // Attach unified rare price (explicit rules -> 20-slot GBDT -> kNN fallback) onto PoB2 upgrade card
+                    // Attach unified rare price (explicit rules -> kNN fallback) onto PoB2 upgrade card
                     if let Some(item) = parse_clipboard_item(&outcome.raw_item_text) {
-                        let cpd = if engine.price_book.chaos_per_div > 0.0 {
-                            engine.price_book.chaos_per_div
-                        } else {
-                            22.5
-                        };
                         let craft_book = load_craft_prices_cached(
                             &state_dir,
                             &league,
@@ -1313,23 +1262,7 @@ pub(crate) fn run_hud_worker(
                             &league,
                             &mut market_comps_cache,
                         );
-                        let bank = load_gbdt_bank_cached(
-                            &state_dir,
-                            &data_dir,
-                            &league,
-                            &mut gbdt_bank_cache,
-                        );
-                        let poe2db =
-                            load_poe2db_cached(&state_dir, &data_dir, &league, &mut poe2db_cache);
-                        if let Some(m) = evaluate_rare_price_unified(
-                            &outcome.raw_item_text,
-                            &item,
-                            rules,
-                            comps,
-                            bank,
-                            poe2db,
-                            cpd,
-                        ) {
+                        if let Some(m) = evaluate_rare_price_unified(&item, rules, comps) {
                             outcome.card.price_headline = Some(m.headline);
                             outcome.card.price_detail = Some(m.detail);
                         }
@@ -1476,117 +1409,7 @@ pub(crate) fn run_hud_worker(
             }
         }
 
-        // Drain background poe2price disagreement checks -> log to price_disagreements.jsonl
-        // and flash a high-visibility red DISAGREE banner on the active Ctrl+C Craft HUD card!
-        while let Ok((req_id, item_name, base_type, slot_key, our_div, est_opt)) =
-            p2p_check_rx.try_recv()
-        {
-            let Some(est) = est_opt else {
-                continue;
-            };
-            let cpd = if engine.price_book.chaos_per_div > 0.0 {
-                engine.price_book.chaos_per_div
-            } else {
-                25.0
-            };
-            let Some(alert) = poe2_merchant::poe2price_disagreement_banner(
-                our_div,
-                est.price_div,
-                est.confidence,
-                cpd,
-            ) else {
-                continue;
-            };
-            let ratio = our_div.max(est.price_div) / our_div.min(est.price_div).max(0.05);
-            let raw_txt = active_craft_hud_card
-                .as_ref()
-                .filter(|(id, _, _)| *id == req_id)
-                .map(|(_, _, raw)| raw.clone())
-                .unwrap_or_default();
-            let (val_src, surf_age) = active_craft_hud_card
-                .as_ref()
-                .filter(|(id, _, _)| *id == req_id)
-                .and_then(|(_, card, _)| card.craft_hud.as_ref())
-                .map(|ch| (ch.valuation_source.clone(), ch.surface_age_secs))
-                .unwrap_or_else(|| ("LiveSurface".to_string(), None));
-            tracing::warn!(
-                item = %item_name,
-                slot = %slot_key,
-                our_div,
-                poe2price_div = est.price_div,
-                poe2price_conf = est.confidence,
-                ratio,
-                "{alert}"
-            );
-            let league_dir = league_state_dir(&state_dir, &league);
-            let _ = poe2_merchant::append_price_disagreement_jsonl(
-                &league_dir,
-                &poe2_merchant::PriceDisagreementRecord {
-                    timestamp_utc: chrono::Utc::now().to_rfc3339(),
-                    league: league.clone(),
-                    item_hash: est.item_hash.clone(),
-                    item_name,
-                    base_type,
-                    slot_key,
-                    our_div,
-                    poe2price_div: est.price_div,
-                    poe2price_conf: est.confidence,
-                    ratio: (ratio * 100.0).round() * 0.01,
-                    valuation_source: val_src,
-                    surface_age_secs: surf_age,
-                    raw_item_text: raw_txt,
-                },
-            );
-            if hud_visible
-                && enabled
-                && let Some((active_id, ref mut card, _)) = active_craft_hud_card
-                && active_id == req_id
-                && let Some(ref mut ch) = card.craft_hud
-            {
-                if ch.snipe_badge.is_none() {
-                    ch.snipe_badge = Some(alert);
-                    ch.snipe_tier = Some(-1);
-                } else {
-                    ch.warning_short = Some(
-                        alert
-                            .trim_start_matches('⚠')
-                            .trim()
-                            .to_string(),
-                    );
-                }
-                if let Some(ref win) = current_win
-                    && (win.visible_unobstructed
-                        || engine.settings.keep_overlay_visible_when_unfocused)
-                {
-                    let view = poe2_core::models::GameView::new(
-                        win.client_box.width,
-                        win.client_box.height,
-                    );
-                    let mut scene = engine.last_scene.clone().unwrap_or_else(|| {
-                        poe2_core::models::HudScene {
-                            screen: win.client_box,
-                            scale: view.scale,
-                            crop_left: view.crop_left,
-                            labels: Vec::new(),
-                            summary_lines: Vec::new(),
-                            summary_anchor: None,
-                            cutouts: Vec::new(),
-                            filter_badges: Vec::new(),
-                            upgrade_card: None,
-                            unveil_card: None,
-                            expedition_card: None,
-                            theme: engine.settings.theme.clone(),
-                        }
-                    });
-                    scene.upgrade_card = Some(card.clone());
-                    if let Some(h) = &mut hud {
-                        let _ = h.draw(&scene);
-                    }
-                }
-            }
-        }
-
-        // Drain Craft Lab solver snapshots & skip events into companion state + draw live Ctrl+C Craft Solver HUD card
+        // Drain V3 Craft Advisor snapshots & skip events into companion state + draw live Ctrl+C Craft HUD card
         while let Ok(evt) = craft_evt_rx.try_recv() {
             let craft_snap = match evt {
                 crate::craft_lab_worker::CraftLabEvt::SolveSkipped { req_id } => {
@@ -1611,17 +1434,19 @@ pub(crate) fn run_hud_worker(
                 } else {
                     22.5
                 };
+                let epd = if craft_snap.ex_per_div > 0.0 {
+                    craft_snap.ex_per_div
+                } else if engine.price_book.ex_per_div > 0.0 {
+                    engine.price_book.ex_per_div
+                } else {
+                    250.0
+                };
+                let poe2db = load_poe2db_cached(&state_dir, &data_dir, &league, &mut poe2db_cache);
                 if craft_snap.last_raw_text.as_deref() == Some(raw_txt.as_str())
-                    && let Some(ref report) = craft_snap.report
+                    && let Some(ref report) = craft_snap.advisor_report
                 {
-                    let mmeta = CraftHudMarketMeta {
-                        valuation_source: craft_snap.valuation_source.clone(),
-                        surface_age_secs: craft_snap.surface_age_secs,
-                        live_comps_count: craft_snap.live_comps_count,
-                        live_comps_min_d: craft_snap.live_comps_min_d,
-                        live_comps_max_d: craft_snap.live_comps_max_d,
-                    };
-                    let card = build_craft_solver_hud_card_with_meta(report, Some(&mmeta), cpd, cx, cy);
+                    let card =
+                        build_v3_advisor_hud_card(report, &raw_txt, poe2db, cpd, epd, cx, cy);
                     let parsed = parse_clipboard_item(&raw_txt);
                     let outcome = poe2_core::pob2_bridge::ItemSimOutcome {
                         card: card.clone(),
@@ -1629,7 +1454,7 @@ pub(crate) fn run_hud_worker(
                         item_class: parsed
                             .as_ref()
                             .map(|p| p.item_class.clone())
-                            .unwrap_or_else(|| report.item_class.clone()),
+                            .unwrap_or_else(|| report.slot_key.clone()),
                         rarity: parsed
                             .as_ref()
                             .map(|p| p.rarity.clone())
@@ -1651,17 +1476,7 @@ pub(crate) fn run_hud_worker(
                         &league,
                         &mut market_comps_cache,
                     );
-                    let gbdt_bank = load_gbdt_bank_cached(
-                        &state_dir,
-                        &data_dir,
-                        &league,
-                        &mut gbdt_bank_cache,
-                    );
-                    let poe2db =
-                        load_poe2db_cached(&state_dir, &data_dir, &league, &mut poe2db_cache);
-                    build_instant_price_card(
-                        &raw_txt, &item, craft_book, comp_book, gbdt_bank, poe2db, cpd, cx, cy,
-                    )
+                    build_instant_price_card(&item, craft_book, comp_book, cx, cy)
                     .map(|card| {
                         let outcome = poe2_core::pob2_bridge::ItemSimOutcome {
                             card: card.clone(),
@@ -1685,56 +1500,12 @@ pub(crate) fn run_hud_worker(
                 }
             }
 
-            if let Some((craft_card, outcome_for_p2p, ctrl_c_started)) = craft_card_to_draw
+            if let Some((craft_card, _outcome, ctrl_c_started)) = craft_card_to_draw
                 && enabled
                 && poe_in_front
                 && let Some(ref win) = current_win
                 && win.visible_unobstructed
             {
-                let p2p_req_id = next_craft_req_id;
-                let p2p_raw = outcome_for_p2p.raw_item_text.clone();
-                let p2p_our_div = web_snap
-                    .lock()
-                    .ok()
-                    .and_then(|s| s.craft_lab.as_ref().and_then(|c| c.report.as_ref().map(|r| r.current_value_d)))
-                    .unwrap_or(0.0);
-                let p2p_item_name = craft_card.item_title.clone();
-                let p2p_base_type = craft_card.build_name.clone();
-                let p2p_slot_key = craft_card.slot.clone();
-                active_craft_hud_card = Some((p2p_req_id, craft_card.clone(), p2p_raw.clone()));
-                if poe2_merchant::resolve_poe2price_binary(None).is_some() {
-                    let tx = p2p_check_tx.clone();
-                    let lg_bg = league.clone();
-                    let ldir_bg = league_state_dir(&state_dir, &league);
-                    let epd_bg = if engine.price_book.ex_per_div > 0.0 {
-                        engine.price_book.ex_per_div
-                    } else {
-                        300.0
-                    };
-                    let _ = std::thread::Builder::new()
-                        .name("poe2-p2p-check".into())
-                        .spawn(move || {
-                            let est = poe2_merchant::fetch_poe2price_estimate(
-                                &p2p_raw,
-                                &lg_bg,
-                                &ldir_bg,
-                                epd_bg,
-                                false,
-                                false,
-                                None,
-                            )
-                            .ok()
-                            .flatten();
-                            let _ = tx.send((
-                                p2p_req_id,
-                                p2p_item_name,
-                                p2p_base_type,
-                                p2p_slot_key,
-                                p2p_our_div,
-                                est,
-                            ));
-                        });
-                }
                 let mut scene = engine.last_scene.clone().unwrap_or_else(|| {
                     let view = poe2_core::models::GameView::new(
                         win.client_box.width,
@@ -1765,7 +1536,7 @@ pub(crate) fn run_hud_worker(
                             hud_retry_after = None;
                         }
                         Err(e) => {
-                            tracing::warn!(error = %e, "HUD create failed for craft solver card");
+                            tracing::warn!(error = %e, "HUD create failed for V3 craft advisor card");
                             hud_retry_after =
                                 Some(Instant::now() + Duration::from_millis(500));
                         }
@@ -1773,7 +1544,7 @@ pub(crate) fn run_hud_worker(
                 }
                 if let Some(h) = &mut hud {
                     if let Err(e) = h.draw(&scene) {
-                        tracing::warn!(error = %e, "HUD draw failed for craft solver card");
+                        tracing::warn!(error = %e, "HUD draw failed for V3 craft advisor card");
                         hud = None;
                         hud_visible = false;
                         hud_retry_after = Some(Instant::now() + Duration::from_millis(500));
@@ -1790,7 +1561,7 @@ pub(crate) fn run_hud_worker(
                             headline = ?craft_card.price_headline,
                             solve_ms = craft_card.elapsed_ms,
                             e2e_ms,
-                            "drew live Ctrl+C Craft Solver HUD card"
+                            "drew live Ctrl+C V3 Craft Advisor HUD card"
                         );
                     }
                 }
@@ -1919,9 +1690,7 @@ pub(crate) fn run_hud_worker(
                         &data_dir,
                         &league,
                         &engine.price_book,
-                        &mut gbdt_bank_cache,
                         &mut poe2db_cache,
-                        &mut unveil_surface_cache,
                         t0,
                     )
                 {

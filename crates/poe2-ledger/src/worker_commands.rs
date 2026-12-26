@@ -1,9 +1,9 @@
 //! Background sync coordinators and Companion UI / HTTP API / System Tray command dispatch.
 //!
 //! Centralizes all asynchronous network/disk jobs spawned from the HUD worker thread
-//! (`poe.ninja` price refreshes, Ange sales history, Trade2 live surface warming, Merchant
-//! Repricer, Craft Stash scan, and `Client.txt` trade scanning) behind single-flight atomic
-//! guards so concurrent UI clicks never race against GGG's IP rate-limit buckets.
+//! (`poe.ninja` price refreshes, Ange sales history, Merchant Repricer, Craft Stash scan,
+//! and `Client.txt` trade scanning) behind single-flight atomic guards so concurrent UI
+//! clicks never race against GGG's IP rate-limit buckets.
 
 #![cfg(windows)]
 
@@ -39,9 +39,8 @@ pub(crate) struct AsyncSyncTasks {
     pub(crate) ange_manually_signed_out: Arc<AtomicBool>,
     pub(crate) ange_last_auto_refresh: Arc<Mutex<Option<Instant>>>,
     pub(crate) trades_scan_in_flight: Arc<AtomicBool>,
-    pub(crate) surface_warm_in_flight: Arc<AtomicBool>,
-    /// Single-flight gate serializing ALL Trade2 syncs (Reprice, Live Tabs, Craft Stash, Surface Warm)
-    /// so concurrent clicks or background warms can NEVER race against GGG's IP search/fetch buckets.
+    /// Single-flight gate serializing Trade2 syncs (Reprice, Live Tabs, Craft Stash)
+    /// so concurrent clicks can NEVER race against GGG's IP search/fetch buckets.
     pub(crate) trade2_sync_in_flight: Arc<AtomicBool>,
 }
 
@@ -73,7 +72,6 @@ impl AsyncSyncTasks {
             ange_manually_signed_out: Arc::new(AtomicBool::new(false)),
             ange_last_auto_refresh: Arc::new(Mutex::new(None)),
             trades_scan_in_flight: Arc::new(AtomicBool::new(false)),
-            surface_warm_in_flight: Arc::new(AtomicBool::new(false)),
             trade2_sync_in_flight: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -309,7 +307,6 @@ pub(crate) struct WebCmdCtx<'a> {
     pub(crate) last_price_refresh: &'a mut Instant,
     pub(crate) last_snap_sync: &'a mut Instant,
     pub(crate) next_craft_req_id: &'a mut u64,
-    pub(crate) active_craft_depth: &'a mut u8,
     pub(crate) hud_pob2_upgrade_enabled: &'a mut bool,
     pub(crate) last_item_sim: &'a Option<poe2_core::pob2_bridge::ItemSimOutcome>,
     pub(crate) build_req_tx: &'a mpsc::Sender<crate::build_worker::BuildReq>,
@@ -338,7 +335,6 @@ pub(crate) fn drain_web_commands(
         last_price_refresh,
         last_snap_sync,
         next_craft_req_id,
-        active_craft_depth,
         hud_pob2_upgrade_enabled,
         last_item_sim,
         build_req_tx,
@@ -546,26 +542,20 @@ pub(crate) fn drain_web_commands(
             WebCmd::OAuthImportCharacter(name) => {
                 let _ = build_req_tx.send(crate::build_worker::BuildReq::OAuthImportCharacter(name));
             }
-            WebCmd::SolveCraftClipboard { depth } => {
-                *active_craft_depth = depth.clamp(2, 3);
+            WebCmd::SolveCraftClipboard => {
                 *next_craft_req_id = next_craft_req_id.wrapping_add(1).max(1);
                 let text = read_clipboard_text().unwrap_or_default();
                 let _ = craft_req_tx.send(crate::craft_lab_worker::CraftLabReq::SolveText {
                     req_id: *next_craft_req_id,
                     item_text: text,
-                    depth: *active_craft_depth,
-                    include_mdp: true,
                     auto_triggered: false,
                 });
             }
-            WebCmd::SolveCraftText { text, depth } => {
-                *active_craft_depth = depth.clamp(2, 3);
+            WebCmd::SolveCraftText { text } => {
                 *next_craft_req_id = next_craft_req_id.wrapping_add(1).max(1);
                 let _ = craft_req_tx.send(crate::craft_lab_worker::CraftLabReq::SolveText {
                     req_id: *next_craft_req_id,
                     item_text: text,
-                    depth: *active_craft_depth,
-                    include_mdp: true,
                     auto_triggered: false,
                 });
             }
@@ -574,26 +564,21 @@ pub(crate) fn drain_web_commands(
                     no_cache,
                 });
             }
-            WebCmd::WarmCraftSurface { slot_key } => {
-                if !poe2_merchant::live_surface::is_live_surface_supported(&slot_key) {
-                    tracing::info!(slot = %slot_key, "live surface not configured for slot");
-                    continue;
-                }
+            WebCmd::RefreshCraftRecipes { no_cache } => {
                 let rl_path = poe2_merchant::trade2_rate_limit_path(&league_state_dir(
                     &tasks.state_dir, league,
                 ));
                 let rem_cd = poe2_merchant::remaining_cooldown_secs(&rl_path);
-                if rem_cd > poe2_merchant::LONG_COOLDOWN_THRESHOLD_SECS {
+                if no_cache && rem_cd > poe2_merchant::LONG_COOLDOWN_THRESHOLD_SECS {
                     tracing::info!(
-                        slot = %slot_key,
                         cooldown_secs = rem_cd,
-                        "skipping live Trade2 surface warm while cooldown is active"
+                        "skipping live 10-slot recipe scan while Trade2 cooldown is active"
                     );
                     if let Ok(mut s) = tasks.web_snap.lock() {
                         s.trade2_cooldown_secs = rem_cd;
                         if let Some(ref mut cl) = s.craft_lab {
-                            cl.last_error = Some(format!(
-                                "Trade2 cooling down ({}) — cannot warm {slot_key} surface yet",
+                            cl.recipes_error = Some(format!(
+                                "Trade2 cooling down ({}) — retry after cooldown",
                                 poe2_merchant::format_cooldown_duration(rem_cd)
                             ));
                             cl.seq = cl.seq.saturating_add(1);
@@ -601,156 +586,9 @@ pub(crate) fn drain_web_commands(
                     }
                     continue;
                 }
-                if tasks.trade2_sync_in_flight
-                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                    .is_err()
-                {
-                    tracing::info!(
-                        slot = %slot_key,
-                        "skipping live Trade2 surface warm while another Trade2 sync is in flight"
-                    );
-                    if !tasks.surface_warm_in_flight.load(Ordering::Acquire)
-                        && let Ok(mut s) = tasks.web_snap.lock()
-                        && let Some(ref mut cl) = s.craft_lab
-                    {
-                        cl.last_error = Some(format!(
-                            "Cannot warm {slot_key} surface — another Trade2 sync is already in progress"
-                        ));
-                        cl.seq = cl.seq.saturating_add(1);
-                    }
-                    continue;
-                }
-                if tasks.surface_warm_in_flight
-                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                    .is_ok()
-                {
-                    if let Ok(mut s) = tasks.web_snap.lock() {
-                        s.surface_warming_slot = Some(slot_key.clone());
-                    }
-                    let flag_bg = Arc::clone(&tasks.surface_warm_in_flight);
-                    let trade2_gate_bg = Arc::clone(&tasks.trade2_sync_in_flight);
-                    let snap_bg = Arc::clone(&tasks.web_snap);
-                    let craft_tx_bg = craft_req_tx.clone();
-                    let state_dir_bg = tasks.state_dir.clone();
-                    let league_bg = league.clone();
-                    let rl_path_bg = rl_path.clone();
-                    let slot_key_bg = slot_key.clone();
-                    let cpd = if engine.price_book.chaos_per_div > 0.0 {
-                        engine.price_book.chaos_per_div
-                    } else {
-                        22.5
-                    };
-                    let epd = if engine.price_book.ex_per_div > 0.0 {
-                        engine.price_book.ex_per_div
-                    } else {
-                        280.0
-                    };
-                    let spawn_res = std::thread::Builder::new()
-                        .name("poe2-warm-surface".into())
-                        .spawn(move || {
-                            struct WarmSlotGuard {
-                                flag: Arc<AtomicBool>,
-                                trade2_gate: Arc<AtomicBool>,
-                                snap: Arc<Mutex<CompanionSnapshot>>,
-                            }
-                            impl Drop for WarmSlotGuard {
-                                fn drop(&mut self) {
-                                    if let Ok(mut s) = self.snap.lock() {
-                                        s.surface_warming_slot = None;
-                                    }
-                                    self.flag.store(false, Ordering::Release);
-                                    self.trade2_gate.store(false, Ordering::Release);
-                                }
-                            }
-                            let _guard = WarmSlotGuard {
-                                flag: flag_bg,
-                                trade2_gate: trade2_gate_bg,
-                                snap: Arc::clone(&snap_bg),
-                            };
-                            let league_dir = league_state_dir(&state_dir_bg, &league_bg);
-                            let session = poe2_win::credential::read_poe_session();
-                            match poe2_merchant::live_surface::warm_slot_surface_with_cookie(
-                                &slot_key_bg,
-                                &league_bg,
-                                &league_dir,
-                                cpd,
-                                epd,
-                                true,
-                                session.as_deref(),
-                            ) {
-                                Ok(surf) => {
-                                    tracing::info!(
-                                        slot = %surf.slot_key,
-                                        listings = surf.listings.len(),
-                                        "warmed live Trade2 slot surface"
-                                    );
-                                    let rem_cd = poe2_merchant::remaining_cooldown_secs(&rl_path_bg);
-                                    if let Ok(mut s) = snap_bg.lock() {
-                                        s.trade2_cooldown_secs = rem_cd;
-                                    }
-                                    let _ = craft_tx_bg.send(
-                                        crate::craft_lab_worker::CraftLabReq::ReloadSurface(
-                                            surf.slot_key.clone(),
-                                        ),
-                                    );
-                                    let resolve_target = snap_bg.lock().ok().and_then(|s| {
-                                        let cl = s.craft_lab.as_ref()?;
-                                        let rep = cl.report.as_ref()?;
-                                        let raw = cl.last_raw_text.as_ref()?;
-                                        if rep.slot_key.eq_ignore_ascii_case(&surf.slot_key) {
-                                            Some((raw.clone(), rep.depth.clamp(2, 3)))
-                                        } else {
-                                            None
-                                        }
-                                    });
-                                    if let Some((raw, depth)) = resolve_target {
-                                        let _ = craft_tx_bg.send(
-                                            crate::craft_lab_worker::CraftLabReq::SolveText {
-                                                req_id: 0,
-                                                item_text: raw,
-                                                depth,
-                                                include_mdp: true,
-                                                auto_triggered: false,
-                                            },
-                                        );
-                                    }
-                                }
-                                Err(e) => {
-                                    tracing::warn!(
-                                        error = %e,
-                                        slot = %slot_key_bg,
-                                        "failed to warm live Trade2 slot surface"
-                                    );
-                                    let rem_cd = poe2_merchant::remaining_cooldown_secs(&rl_path_bg);
-                                    if let Ok(mut s) = snap_bg.lock() {
-                                        s.trade2_cooldown_secs = rem_cd;
-                                        if let Some(ref mut cl) = s.craft_lab {
-                                            cl.last_error = Some(format!(
-                                                "Failed to warm {slot_key_bg} surface: {e}"
-                                            ));
-                                            cl.seq = cl.seq.saturating_add(1);
-                                        }
-                                    }
-                                }
-                            }
-                        });
-                    if let Err(e) = spawn_res {
-                        tracing::warn!(error = %e, "failed to spawn surface warm thread");
-                        if let Ok(mut s) = tasks.web_snap.lock() {
-                            s.surface_warming_slot = None;
-                            if let Some(ref mut cl) = s.craft_lab {
-                                cl.last_error = Some(format!(
-                                    "Failed to start {slot_key} surface warm: {e}"
-                                ));
-                                cl.seq = cl.seq.saturating_add(1);
-                            }
-                        }
-                        tasks.surface_warm_in_flight.store(false, Ordering::Release);
-                        tasks.trade2_sync_in_flight.store(false, Ordering::Release);
-                    }
-                } else {
-                    tasks.trade2_sync_in_flight.store(false, Ordering::Release);
-                }
+                let _ = craft_req_tx.send(crate::craft_lab_worker::CraftLabReq::RefreshRecipes {
+                    no_cache,
+                });
             }
             WebCmd::MarkRepriceDone { id } => {
                 if let Err(e) = crate::hud_cards::toggle_reprice_done_atomic(&tasks.state_dir, league, &id) {

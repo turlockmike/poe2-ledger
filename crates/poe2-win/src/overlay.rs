@@ -3987,25 +3987,25 @@ pub mod win {
         }
     }
 
-    /// Returns `true` only when the HUD valuation is backed by a fresh (`<= 6h`) Live Trade2
-    /// surface with explicit age metadata and at least 1 matched comparable.
+    /// Returns `true` only when the HUD valuation is backed by live Trade2 comparables
+    /// (`Live Trade2` / `Live Unique`) with at least 1 matched comparable and fresh age metadata
+    /// (when age is tracked).
     pub fn is_hud_market_live_fresh(ch: &poe2_core::models::HudCraftCard) -> bool {
-        ch.valuation_source == "LiveSurface"
+        matches!(ch.valuation_source.as_str(), "Live Trade2" | "Live Unique")
             && ch.live_comps_count > 0
             && ch
                 .surface_age_secs
-                .is_some_and(|age| age <= HUD_SURFACE_STALE_SECS)
+                .is_none_or(|age| age <= HUD_SURFACE_STALE_SECS)
     }
 
     /// Format an honest, compact market confidence badge `(label, hex_color)` for the HUD header.
     /// NEVER says `5c` for comparables (avoids confusion with 5 Chaos) and NEVER renders green on
-    /// stale (`>6h`), missing-age, or estimate-only (`GbdtFallback` / 0 live comps) valuations.
+    /// stale (`>6h`) or estimate-only (`ML Prior` / `Vendor` / 0 live comps) valuations.
     pub fn format_hud_market_badge(ch: &poe2_core::models::HudCraftCard) -> (String, &'static str) {
-        if ch.valuation_source == "LiveSurface" {
-            let Some(age) = ch.surface_age_secs else {
-                return ("Est. only".to_string(), "#f0b94a");
-            };
-            if age > HUD_SURFACE_STALE_SECS {
+        if matches!(ch.valuation_source.as_str(), "Live Trade2" | "Live Unique") {
+            if let Some(age) = ch.surface_age_secs
+                && age > HUD_SURFACE_STALE_SECS
+            {
                 let hrs = (age as f64 / 3600.0).round().max(6.0) as u64;
                 return (format!("{hrs}h old"), "#ff7b7b");
             }
@@ -5061,7 +5061,7 @@ pub mod win {
         use windows::Win32::UI::WindowsAndMessaging::{SW_MINIMIZE, SendMessageW};
 
         #[test]
-        fn format_hud_market_badge_never_green_on_stale_or_gbdt() {
+        fn format_hud_market_badge_never_green_on_stale_or_ml_only() {
             let base: poe2_core::models::HudCraftCard = serde_json::from_value(serde_json::json!({
                 "item_name": "Test",
                 "base_type": "Sekhema Sandals",
@@ -5074,10 +5074,10 @@ pub mod win {
             }))
             .unwrap();
 
-            // Fresh Live Surface with matches -> GREEN and says `5 live`, NEVER `5c`
+            // Fresh Live Trade2 with matches -> GREEN and says `5 live`, NEVER `5c`
             let mut fresh = base.clone();
-            fresh.valuation_source = "LiveSurface".into();
-            fresh.surface_age_secs = Some(600);
+            fresh.valuation_source = "Live Trade2".into();
+            fresh.surface_age_secs = None;
             fresh.live_comps_count = 5;
             fresh.live_comps_min_d = Some(8.0);
             fresh.live_comps_max_d = Some(15.0);
@@ -5087,7 +5087,7 @@ pub mod win {
             assert_eq!(col, "#34d399");
             assert!(is_hud_market_live_fresh(&fresh));
 
-            // Live Surface with 0 matches -> AMBER `Est. only`
+            // Live Trade2 with 0 matches -> AMBER `Est. only`
             let mut extrap = fresh.clone();
             extrap.live_comps_count = 0;
             let (lbl, col) = format_hud_market_badge(&extrap);
@@ -5095,7 +5095,7 @@ pub mod win {
             assert_eq!(col, "#f0b94a");
             assert!(!is_hud_market_live_fresh(&extrap));
 
-            // Stale Live Surface (>6h) -> RED/AMBER `7h old` (never green, never `5c`)
+            // Stale Live Trade2 (>6h) -> RED/AMBER `7h old` (never green, never `5c`)
             let mut stale = fresh.clone();
             stale.surface_age_secs = Some(25_200);
             let (lbl, col) = format_hud_market_badge(&stale);
@@ -5104,21 +5104,13 @@ pub mod win {
             assert_ne!(col, "#34d399");
             assert!(!is_hud_market_live_fresh(&stale));
 
-            // Missing surface_age_secs -> NEVER claims fresh live data!
-            let mut missing_age = fresh.clone();
-            missing_age.surface_age_secs = None;
-            let (lbl, col) = format_hud_market_badge(&missing_age);
+            // ML Prior only -> AMBER `Est. only` (never green)
+            let mut ml_only = base;
+            ml_only.valuation_source = "ML Prior".into();
+            let (lbl, col) = format_hud_market_badge(&ml_only);
             assert_eq!(lbl, "Est. only");
             assert_ne!(col, "#34d399");
-            assert!(!is_hud_market_live_fresh(&missing_age));
-
-            // GBDT fallback -> AMBER `Est. only` (never green)
-            let mut gbdt = base;
-            gbdt.valuation_source = "GbdtFallback".into();
-            let (lbl, col) = format_hud_market_badge(&gbdt);
-            assert_eq!(lbl, "Est. only");
-            assert_ne!(col, "#34d399");
-            assert!(!is_hud_market_live_fresh(&gbdt));
+            assert!(!is_hud_market_live_fresh(&ml_only));
         }
 
         #[test]
@@ -5132,7 +5124,7 @@ pub mod win {
                 "move_name": "Exalt", "net_str": "+15.7d", "net_is_div": true, "net_positive": true,
                 "ev_str": "24.7d", "ev_is_div": true, "cost_str": "18c", "cost_is_div": false,
                 "list_price": "9.0d", "list_is_div": true, "is_stop": false, "vendor_for_gold": false,
-                "valuation_source": "LiveSurface", "surface_age_secs": 300, "live_comps_count": 6,
+                "valuation_source": "Live Trade2", "surface_age_secs": 300, "live_comps_count": 6,
                 "snipe_badge": "BUY +19.7d (Ask 5d)", "snipe_tier": 1,
                 "hit_miss_line": "52% HIT -> 40d · 48% MISS -> 10d"
             }))
@@ -5144,9 +5136,9 @@ pub mod win {
             assert_eq!(bg, "#0c3322");
             assert_eq!(bdr, "#3ee89b");
 
-            // Stale or GBDT BUY -> NEVER green, honestly labeled `est.`
+            // Stale or ML Prior BUY -> NEVER green, honestly labeled `est.`
             let mut est_card = card.clone();
-            est_card.valuation_source = "GbdtFallback".into();
+            est_card.valuation_source = "ML Prior".into();
             let (txt, bg, bdr, _) = format_hud_snipe_banner(&est_card).expect("est buy banner");
             assert_eq!(txt, "BUY · asks 5d, est. 24.7d");
             assert_ne!(bg, "#0c3322");

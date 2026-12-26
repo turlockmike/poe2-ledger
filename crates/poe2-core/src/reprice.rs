@@ -1,5 +1,5 @@
-//! Merchant Tab Reprice Overlay model, native Trade2 + `poe2-craft-solver` Merchant Reprice
-//! scanner (`pcb merchant --refresh` & GPUI **"Refresh Merchant"** button), and 1440p `HudScene`
+//! Merchant Tab Reprice Overlay model, native Trade2 + V3 Velocity-Driven Merchant Repricer
+//! (`pcb merchant --refresh` & GPUI **"Refresh Merchant"** button), and 1440p `HudScene`
 //! builder (`F6`).
 //!
 //! Reads & writes the per-league exchange file `<app_data_root>\leagues\<league>\reprice_sheet.json`
@@ -8,11 +8,12 @@
 //! stash/merchant panel in 1440p reference coordinates so `CompositionHud` can draw click-through
 //! Direct2D price badges directly over the in-game Merchant Tab.
 
-use crate::craft_stash::{
-    discover_cached_tabs_and_tags, fast_slot_key_and_ilvl, format_compact_val,
-    load_league_live_surfaces_for_slots, resolve_solver_artifact, solver_prices_from_book,
-};
 pub use crate::craft_stash::format_empty_tab_diagnostic;
+use crate::craft_stash::{
+    collect_poe2price_warm_texts, discover_cached_tabs_and_tags, format_compact_val,
+    load_poe2db_optional, map_advisor_move_to_kind, resolve_solver_artifact,
+    solver_prices_from_book,
+};
 use crate::market::{
     NinjaClient, TradeClient, TradeMerchantEntry, atomic_write_bytes, filter_merchant_entries,
 };
@@ -20,16 +21,16 @@ use crate::models::{GameView, HudLabel, HudScene, PixelBox, PriceTier};
 use crate::state::{HudTheme, league_state_dir};
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
-use poe2_craft_solver::{CraftSolverEngine, LeafValuator, ModPools, SolveReport};
-use poe2_merchant::live_surface::LiveSurfaceValuator;
+use poe2_craft_solver::{Poe2Db, SolverPrices};
 use poe2_merchant::{
-    CraftStashConfig, DEFAULT_GRID_DIM, DoneState, INFLATION_BLEED_ALERT_PCT, QUAD_GRID_DIM,
-    RateHistory, RepriceAction, SUPPORTED_SHEET_SCHEMA_VERSION, craft_stash_config_path,
-    normalize_grid_dim, rate_history_path, reprice_done_path, tile_rect_in_grid,
+    CraftAdvisorReport, CraftAdvisorRequest, CraftStashConfig, DEFAULT_GRID_DIM, DoneState,
+    INFLATION_BLEED_ALERT_PCT, QUAD_GRID_DIM, RateHistory, RepriceAction,
+    SUPPORTED_SHEET_SCHEMA_VERSION, V3PriceSource, advise_item_v3, craft_stash_config_path,
+    fetch_poe2price_batch, normalize_grid_dim, rate_history_path, reprice_done_path,
+    tile_rect_in_grid,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub use crate::craft_stash::{build_craft_stash_overlay_frame, load_craft_stash_sheet};
 pub use poe2_merchant::{
@@ -37,7 +38,7 @@ pub use poe2_merchant::{
     RepriceSheet, RepriceTabMeta, ordered_tabs, reprice_sheet_path,
 };
 
-/// Parameters for running a native Merchant Tab Trade2 scan + craft solver reprice pass.
+/// Parameters for running a native Merchant Tab Trade2 scan + V3 velocity reprice pass.
 #[derive(Debug, Clone)]
 pub struct MerchantScanOptions {
     pub league: String,
@@ -222,11 +223,61 @@ pub fn round_merchant_price(
     }
 }
 
-/// Apply PoE2 1.0 merchant repricing rules (including Cycle #21's `age_h < 12.0` HOLD cap)
-/// to a single [`TradeMerchantEntry`] + optional depth-2 [`SolveReport`].
+/// Compute Pass 3 velocity-decayed cut target in Divines based on listing age, V3 fair/fast
+/// prices (anchored to live `q25` floor when available), and the `1c` floor:
+/// - `age_hours >= 72.0` -> `(fair_div * 0.65).min(fast_div)`
+/// - `age_hours >= 48.0` -> `(fair_div * 0.75).min(fast_div * 1.05)`
+/// - `age_hours >= 24.0` -> `(fair_div * 0.85).min(fair_div)`
+/// - `age_hours >= 12.0` -> `ask_div * 0.82` (Cycle #21 stale Dutch-auction cut)
+/// - Never exceeds `ask_div * 0.85` on stale cuts so stale listings always step down cleanly.
+pub fn velocity_decay_target_div(
+    age_hours: f64,
+    ask_div: f64,
+    fair_div: f64,
+    fast_div: f64,
+    floor_div: f64,
+) -> f64 {
+    let eff_fast = if fast_div.is_finite() && fast_div > 0.0 {
+        fast_div
+    } else if fair_div.is_finite() && fair_div > 0.0 {
+        fair_div * 0.80
+    } else {
+        0.0
+    };
+
+    if fair_div.is_finite() && fair_div > 0.0 {
+        let decayed = if age_hours >= 72.0 {
+            (fair_div * 0.65).min(eff_fast)
+        } else if age_hours >= 48.0 {
+            (fair_div * 0.75).min(eff_fast * 1.05)
+        } else if age_hours >= 24.0 {
+            (fair_div * 0.85).min(fair_div)
+        } else {
+            return (ask_div * 0.82).max(floor_div);
+        };
+        let capped = if decayed < ask_div {
+            decayed
+        } else {
+            ask_div * 0.82
+        };
+        capped.max(floor_div)
+    } else if age_hours >= 72.0 {
+        (ask_div * 0.65).max(floor_div)
+    } else if age_hours >= 48.0 {
+        (ask_div * 0.75).max(floor_div)
+    } else if age_hours >= 24.0 {
+        (ask_div * 0.80).max(floor_div)
+    } else {
+        (ask_div * 0.82).max(floor_div)
+    }
+}
+
+/// Apply PoE2 1.0 V3 velocity-driven merchant repricing rules (including Pass 3 listing-age
+/// decay at 24h / 48h / 72h and Cycle #21's `age_h < 12.0` HOLD cap) to a single
+/// [`TradeMerchantEntry`] + optional V3 [`CraftAdvisorReport`].
 pub fn classify_merchant_item(
     entry: &TradeMerchantEntry,
-    report: Option<&SolveReport>,
+    report: Option<&CraftAdvisorReport>,
     now: DateTime<Utc>,
     cpd: f64,
     epd: f64,
@@ -238,7 +289,7 @@ pub fn classify_merchant_item(
 /// (effective craft promotion floor is `1.5_f64.max(min_craft_net_div)`).
 pub fn classify_merchant_item_with_min_net(
     entry: &TradeMerchantEntry,
-    report: Option<&SolveReport>,
+    report: Option<&CraftAdvisorReport>,
     now: DateTime<Utc>,
     cpd: f64,
     epd: f64,
@@ -251,7 +302,7 @@ pub fn classify_merchant_item_with_min_net(
 /// erosion (`inflation_bleed_pct`) on Chaos/Exalt listings and attach `INFLATION -X%` hints.
 pub fn classify_merchant_item_with_rates(
     entry: &TradeMerchantEntry,
-    report: Option<&SolveReport>,
+    report: Option<&CraftAdvisorReport>,
     now: DateTime<Utc>,
     cpd: f64,
     epd: f64,
@@ -269,47 +320,57 @@ pub fn classify_merchant_item_with_rates(
     let current_price =
         format_listing_price(entry.price_amount, &entry.price_currency, &entry.price_tag);
 
-    let (model_d, opt_ev_d, top_kind, craft_tip, unverified_gbdt_only) = match report {
-        Some(rep) => {
-            let is_live = rep.engine.contains("Live Trade2 Surface");
-            let unverified = !is_live
-                && !rep.corrupted
-                && (rep.engine.contains("GBDT")
-                    || !poe2_merchant::live_surface::is_live_surface_supported(
-                        rep.slot_key.trim(),
-                    ));
-            let q50 = if rep.current_median_q50_d.is_finite() && rep.current_median_q50_d > 0.0 {
-                rep.current_median_q50_d
-            } else {
-                rep.current_value_d.max(0.0)
-            };
-            let top = rep.ranked_lines.first();
-            let kind = top.map(|m| m.kind.as_str()).unwrap_or("STOP").to_string();
-            let opt = top.map(|m| m.ev_d).unwrap_or(q50).max(0.0);
-            let tip = match top {
-                Some(mv)
-                    if !unverified
-                        && !mv.kind.eq_ignore_ascii_case("STOP")
-                        && !mv.kind.eq_ignore_ascii_case("VENDOR") =>
-                {
-                    let step = if !mv.target_mod_text.is_empty() && mv.target_mode != "none" {
-                        format!("{} -> {}", mv.short_name, mv.target_mod_text)
+    let (fair_div, fast_anchor_div, opt_ev_d, craft_net_d, top_kind, craft_tip, is_live) =
+        match report {
+            Some(rep) => {
+                let fair = rep.pricing.fair_div.max(0.0);
+                let base_fast = if rep.pricing.fast_div.is_finite() && rep.pricing.fast_div > 0.0 {
+                    rep.pricing.fast_div
+                } else {
+                    fair * 0.80
+                };
+                let live_q25 = rep
+                    .pricing
+                    .live_comps
+                    .as_ref()
+                    .and_then(|lc| lc.q25_div)
+                    .filter(|v| v.is_finite() && *v > 0.0);
+                let fast_anchor = match live_q25 {
+                    Some(q25) if base_fast > 0.0 => base_fast.min(q25),
+                    Some(q25) => q25,
+                    None => base_fast,
+                };
+                let kind = map_advisor_move_to_kind(&rep.verdict);
+                let is_stop_or_vendor = kind == "STOP" || kind == "VENDOR";
+                let opt = rep.verdict.ev_div.max(0.0);
+                let net = if is_stop_or_vendor {
+                    0.0
+                } else {
+                    rep.verdict.net_div.max(0.0)
+                };
+                let tip = if !is_stop_or_vendor {
+                    let step = if !rep.verdict.target_mod.trim().is_empty() {
+                        format!("{} -> {}", rep.verdict.short_name, rep.verdict.target_mod)
                     } else {
-                        mv.short_name.clone()
+                        rep.verdict.short_name.clone()
                     };
-                    let delta = (opt - q50).max(0.0);
                     format!(
-                        "Craft: {step} (+{delta:.1}d EV -> {})",
+                        "Craft: {step} (+{net:.1}d EV -> {})",
                         format_compact_val(opt, eff_cpd)
                     )
-                }
-                _ => String::new(),
-            };
-            (q50, opt, kind, tip, unverified)
-        }
-        None => (0.0, 0.0, "STOP".to_string(), String::new(), false),
-    };
+                } else {
+                    String::new()
+                };
+                let live = matches!(
+                    rep.pricing.source,
+                    V3PriceSource::LiveCompsAndMl | V3PriceSource::LiveUnique
+                );
+                (fair, fast_anchor, opt, net, kind, tip, live)
+            }
+            None => (0.0, 0.0, 0.0, 0.0, "STOP", String::new(), false),
+        };
 
+    let src_tag = if is_live { "live" } else { "V3" };
     let high_roll_unique =
         poe2_merchant::analyze_unique_rolls(&entry.item_text).filter(|r| r.is_high_roll);
 
@@ -333,11 +394,42 @@ pub fn classify_merchant_item_with_rates(
             )
         };
         (RepriceAction::Hold, current_price.clone(), why)
-    } else if !unverified_gbdt_only && age_hours >= 4.0 && model_d > 0.0 && ask_div > model_d * 1.15
-    {
-        // Overpriced vs model & sitting >= 4h -> CUT (~15-20% toward model_d, floor 1c)
+    } else if age_hours >= 24.0 {
+        // Pass 3: Listing-Age Velocity Decay toward `fast_div` / live `q25` floor (24h / 48h / 72h).
+        let target_div =
+            velocity_decay_target_div(age_hours, ask_div, fair_div, fast_anchor_div, floor_div);
+        if let Some((np, _)) =
+            round_merchant_price(target_div, eff_cpd, PriceDirection::Cut, ask_div)
+        {
+            let decay_pct = if age_hours >= 72.0 {
+                "72h+ decay"
+            } else if age_hours >= 48.0 {
+                "48h+ decay"
+            } else {
+                "24h+ decay"
+            };
+            let why = if fair_div > 0.0 {
+                format!(
+                    "Stale {:.1}h ({decay_pct}; {src_tag} {}, fast {})",
+                    age_hours,
+                    format_compact_val(fair_div, eff_cpd),
+                    format_compact_val(fast_anchor_div, eff_cpd),
+                )
+            } else {
+                format!("Stale {:.1}h ({decay_pct})", age_hours)
+            };
+            (RepriceAction::Cut, np, why)
+        } else {
+            (
+                RepriceAction::Hold,
+                current_price.clone(),
+                format!("Stale {:.1}h at 1c floor", age_hours),
+            )
+        }
+    } else if age_hours >= 4.0 && fair_div > 0.0 && ask_div > fair_div * 1.15 {
+        // Overpriced vs V3 fair & sitting >= 4h -> CUT (~15-20% toward fair_div, floor 1c)
         let target_div = (ask_div * 0.82)
-            .max(model_d)
+            .max(fair_div)
             .min(ask_div * 0.85)
             .max(floor_div);
         if let Some((np, _)) =
@@ -347,8 +439,8 @@ pub fn classify_merchant_item_with_rates(
                 RepriceAction::Cut,
                 np,
                 format!(
-                    "Overpriced vs model {} ({:.1}h)",
-                    format_compact_val(model_d, eff_cpd),
+                    "Overpriced vs {src_tag} {} ({:.1}h)",
+                    format_compact_val(fair_div, eff_cpd),
                     age_hours
                 ),
             )
@@ -361,24 +453,22 @@ pub fn classify_merchant_item_with_rates(
         }
     } else if age_hours >= 12.0 {
         // Cycle #21 rule: NEVER stay stuck in UNDERPRICED_HOLD once age >= 12h;
-        // always Dutch-auction cut ~15-20% even if model_d > ask_div.
+        // always Dutch-auction cut ~15-20% even if fair_div > ask_div.
         let target_div = (ask_div * 0.82).max(floor_div);
         if let Some((np, _)) =
             round_merchant_price(target_div, eff_cpd, PriceDirection::Cut, ask_div)
         {
-            let why = if unverified_gbdt_only {
-                format!("Stale {:.1}h — Dutch auction cut (no live surface)", age_hours)
-            } else if model_d > ask_div {
+            let why = if fair_div > ask_div {
                 format!(
-                    "Stale {:.1}h — cut despite model {}",
+                    "Stale {:.1}h — cut despite {src_tag} {}",
                     age_hours,
-                    format_compact_val(model_d, eff_cpd)
+                    format_compact_val(fair_div, eff_cpd)
                 )
-            } else if model_d > 0.0 {
+            } else if fair_div > 0.0 {
                 format!(
-                    "Stale {:.1}h (model {})",
+                    "Stale {:.1}h ({src_tag} {})",
                     age_hours,
-                    format_compact_val(model_d, eff_cpd)
+                    format_compact_val(fair_div, eff_cpd)
                 )
             } else {
                 format!("Stale {:.1}h — Dutch auction cut", age_hours)
@@ -391,11 +481,10 @@ pub fn classify_merchant_item_with_rates(
                 format!("Stale {:.1}h at 1c floor", age_hours),
             )
         }
-    } else if !unverified_gbdt_only && age_hours < 12.0 && model_d >= ask_div * 1.50 && ask_div >= 0.5
-    {
-        // Fresh listing severely underpriced vs model -> RAISE
-        let target_div = (ask_div * 0.35 + model_d * 0.65)
-            .min(model_d)
+    } else if age_hours < 12.0 && fair_div >= ask_div * 1.50 && ask_div >= 0.5 {
+        // Fresh listing severely underpriced vs V3 -> RAISE
+        let target_div = (ask_div * 0.35 + fair_div * 0.65)
+            .min(fair_div)
             .min(ask_div * 2.5);
         if let Some((np, _)) =
             round_merchant_price(target_div, eff_cpd, PriceDirection::Raise, ask_div)
@@ -404,8 +493,8 @@ pub fn classify_merchant_item_with_rates(
                 RepriceAction::Raise,
                 np,
                 format!(
-                    "Underpriced vs model {} ({:.1}h)",
-                    format_compact_val(model_d, eff_cpd),
+                    "Underpriced vs {src_tag} {} ({:.1}h)",
+                    format_compact_val(fair_div, eff_cpd),
                     age_hours
                 ),
             )
@@ -414,38 +503,35 @@ pub fn classify_merchant_item_with_rates(
                 RepriceAction::Hold,
                 current_price.clone(),
                 format!(
-                    "Underpriced vs model {} ({:.1}h)",
-                    format_compact_val(model_d, eff_cpd),
+                    "Underpriced vs {src_tag} {} ({:.1}h)",
+                    format_compact_val(fair_div, eff_cpd),
                     age_hours
                 ),
             )
         }
-    } else if !unverified_gbdt_only
-        && opt_ev_d >= ask_div * 1.05
-        && opt_ev_d - model_d
+    } else if opt_ev_d >= ask_div * 1.05
+        && craft_net_d
             >= if min_craft_net_div.is_finite() && min_craft_net_div > 1.5 {
                 min_craft_net_div
             } else {
                 1.5
             }
-        && !top_kind.eq_ignore_ascii_case("STOP")
-        && !top_kind.eq_ignore_ascii_case("VENDOR")
+        && top_kind != "STOP"
+        && top_kind != "VENDOR"
         && !craft_tip.is_empty()
     {
         (RepriceAction::Craft, current_price.clone(), craft_tip)
     } else {
-        let why = if unverified_gbdt_only {
-            format!("Holding ({:.1}h — no live surface)", age_hours)
-        } else if model_d > 0.0 && age_hours < 4.0 {
+        let why = if fair_div > 0.0 && age_hours < 4.0 {
             format!(
-                "Fresh {:.1}h (model {})",
+                "Fresh {:.1}h ({src_tag} {})",
                 age_hours,
-                format_compact_val(model_d, eff_cpd)
+                format_compact_val(fair_div, eff_cpd)
             )
-        } else if model_d > 0.0 {
+        } else if fair_div > 0.0 {
             format!(
-                "Fair vs model {} ({:.1}h)",
-                format_compact_val(model_d, eff_cpd),
+                "Fair vs {src_tag} {} ({:.1}h)",
+                format_compact_val(fair_div, eff_cpd),
                 age_hours
             )
         } else {
@@ -505,194 +591,138 @@ pub fn classify_merchant_item_with_rates(
     }
 }
 
-/// Evaluate all fetched [`TradeMerchantEntry`] items in parallel across up to 8 threads using
-/// `CraftSolverEngine::solve_item_with_pool_cache`, apply repricing rules, auto-detect `12` vs `24`
-/// quad grid dimensions per tab, and assemble a deterministic [`RepriceSheet`].
-pub fn evaluate_merchant_entries(
-    entries: Vec<TradeMerchantEntry>,
-    grid_override: &HashMap<String, u32>,
-    engine: &CraftSolverEngine,
-    now: DateTime<Utc>,
-) -> RepriceSheet {
-    evaluate_merchant_entries_with_min_net(entries, grid_override, engine, now, 0.0)
-}
-
-pub fn evaluate_merchant_entries_with_min_net(
-    entries: Vec<TradeMerchantEntry>,
-    grid_override: &HashMap<String, u32>,
-    engine: &CraftSolverEngine,
-    now: DateTime<Utc>,
-    min_craft_net_div: f64,
-) -> RepriceSheet {
-    evaluate_merchant_entries_with_rates(entries, grid_override, engine, now, min_craft_net_div, None)
-}
-
-pub fn evaluate_merchant_entries_with_rates(
-    entries: Vec<TradeMerchantEntry>,
-    grid_override: &HashMap<String, u32>,
-    engine: &CraftSolverEngine,
-    now: DateTime<Utc>,
-    min_craft_net_div: f64,
-    rate_history: Option<&RateHistory>,
-) -> RepriceSheet {
-    let empty_surfaces: HashMap<String, LiveSurfaceValuator> = HashMap::new();
-    evaluate_merchant_entries_with_surfaces(
-        entries,
-        grid_override,
-        engine,
-        now,
-        min_craft_net_div,
-        rate_history,
-        &empty_surfaces,
-    )
-}
-
-/// Evaluate all fetched [`TradeMerchantEntry`] items using preloaded per-slot
-/// [`LiveSurfaceValuator`]s (full valuation parity with `pcb advise`, Craft Lab, Craft Stash,
-/// and `Ctrl+C` HUD overlays).
+/// Evaluate all fetched [`TradeMerchantEntry`] items with the 3-pass V3 Velocity-Driven Repricer:
+/// - **Pass 1 (`0` Trade2 calls):** Run `fetch_poe2price_batch` across all unique listed items
+///   (including normalized/projected unfinished defence variants).
+/// - **Pass 2 (Selective Live Trade2 Comps):** For items where `ml_div >= 2.0` OR `age_hours >= 24.0`
+///   (and `allow_live_comps == true`), run `advise_item_v3` with `allow_live_comps: true` (using
+///   `poesessid` if available); cheap fresh items (`ml_div < 2.0 && age_hours < 24.0`) run with
+///   `allow_live_comps: false` directly off the Pass 1 batch cache.
+/// - **Pass 3 (Listing-Age Price Decay):** Apply 24h / 48h / 72h velocity decay toward `fast_div` /
+///   live `q25` floor + clean PoE2 price rounding (`1c` floor) + auto-detected `12`/`24` quad grids.
 #[allow(clippy::too_many_arguments)]
-pub fn evaluate_merchant_entries_with_surfaces(
+pub fn evaluate_merchant_entries_v3(
     entries: Vec<TradeMerchantEntry>,
+    league: &str,
+    league_dir: &Path,
     grid_override: &HashMap<String, u32>,
-    engine: &CraftSolverEngine,
+    pdb: &Poe2Db,
+    prices: &SolverPrices,
     now: DateTime<Utc>,
     min_craft_net_div: f64,
     rate_history: Option<&RateHistory>,
-    surfaces: &HashMap<String, LiveSurfaceValuator>,
+    allow_live_comps: bool,
+    poesessid: Option<&str>,
 ) -> RepriceSheet {
-    let prices = engine.prices();
-    let cpd = prices.cpd;
-    let epd = prices.ex_per_div;
+    let cpd = prices.effective_cpd();
+    let epd = prices.effective_epd();
     let total_entries = entries.len();
 
-    let mut groups: Vec<(&str, String, Vec<usize>)> = Vec::new();
+    struct ListingGroup<'a> {
+        text: &'a str,
+        max_age_hours: f64,
+        indices: Vec<usize>,
+    }
+
+    let mut groups: Vec<ListingGroup<'_>> = Vec::new();
     let mut text_to_group: HashMap<&str, usize> = HashMap::new();
     for (idx, entry) in entries.iter().enumerate() {
+        let age_h = compute_age_hours(&entry.indexed_utc, now);
         if let Some(&g_idx) = text_to_group.get(entry.item_text.as_str()) {
-            groups[g_idx].2.push(idx);
+            groups[g_idx].max_age_hours = groups[g_idx].max_age_hours.max(age_h);
+            groups[g_idx].indices.push(idx);
         } else {
             let g_idx = groups.len();
             text_to_group.insert(entry.item_text.as_str(), g_idx);
-            let (slot_key, _) =
-                fast_slot_key_and_ilvl(&entry.item_text, &entry.base_type, entry.ilvl);
-            groups.push((entry.item_text.as_str(), slot_key, vec![idx]));
+            groups.push(ListingGroup {
+                text: entry.item_text.as_str(),
+                max_age_hours: age_h,
+                indices: vec![idx],
+            });
         }
     }
 
-    let mut solved_by_idx: Vec<Option<SolveReport>> = vec![None; total_entries];
+    let mut reports_by_idx: Vec<Option<CraftAdvisorReport>> = vec![None; total_entries];
     if !groups.is_empty() {
-        let max_workers = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4)
-            .clamp(1, 8);
-        let num_workers = max_workers.min(groups.len());
         let total_unique = groups.len();
-        if total_unique >= 8 {
+        if total_unique >= 4 {
             eprintln!(
-                "[merchant] evaluating {total_entries} listings ({total_unique} unique) across {num_workers} threads..."
+                "[merchant] V3 Pass 1 pricing {total_entries} listings ({total_unique} unique) via poe2price batch..."
             );
         }
 
-        let depth = 2u8;
-        let include_mdp = false;
+        // Pass 1: Parallel ML prior (`0` Trade2 calls) across raw + projected texts
+        let unique_texts: Vec<&str> = groups.iter().map(|g| g.text).collect();
+        let (warm_texts, per_group_indices) = collect_poe2price_warm_texts(&unique_texts, pdb);
+        let warm_refs: Vec<&str> = warm_texts.iter().map(String::as_str).collect();
+        let batch_est =
+            fetch_poe2price_batch(&warm_refs, league, league_dir, epd, false, false, None);
 
-        let solve_one =
-            |text: &str,
-             slot_key: &str,
-             local_pools: &mut HashMap<(String, u8), (ModPools, usize)>| {
-                if text.trim().is_empty() {
-                    Err("empty item text".into())
-                } else {
-                    let surface_val: Option<&dyn LeafValuator> = surfaces
-                        .get(slot_key)
-                        .map(|v| v as &dyn LeafValuator);
-                    engine.solve_item_with_pool_cache_and_valuator(
-                        text,
-                        depth,
-                        include_mdp,
-                        local_pools,
-                        surface_val,
-                    )
-                }
+        let group_ml_divs: Vec<f64> = per_group_indices
+            .iter()
+            .map(|&(raw_idx, proj_idx)| {
+                let raw_d = batch_est
+                    .get(raw_idx)
+                    .and_then(|o| o.as_ref())
+                    .map_or(0.0, |e| e.price_div);
+                let proj_d = proj_idx
+                    .and_then(|pi| batch_est.get(pi))
+                    .and_then(|o| o.as_ref())
+                    .map_or(0.0, |e| e.price_div);
+                raw_d.max(proj_d)
+            })
+            .collect();
+
+        // Pass 2: Selective Live Trade2 Comps (`ml_div >= 2.0 || age_hours >= 24.0`)
+        let live_targets = groups
+            .iter()
+            .zip(&group_ml_divs)
+            .filter(|(g, ml_d)| allow_live_comps && (**ml_d >= 2.0 || g.max_age_hours >= 24.0))
+            .count();
+        if live_targets > 0 {
+            eprintln!(
+                "[merchant] V3 Pass 2 fetching live Trade2 comps for {live_targets}/{total_unique} high-value or stale (>=24h) listings..."
+            );
+        }
+
+        for (g_idx, group) in groups.iter().enumerate() {
+            if group.text.trim().is_empty() {
+                continue;
+            }
+            let ml_div = group_ml_divs[g_idx];
+            let want_live = allow_live_comps && (ml_div >= 2.0 || group.max_age_hours >= 24.0);
+            let req = CraftAdvisorRequest {
+                item_text: group.text,
+                league,
+                league_dir,
+                pdb,
+                prices,
+                allow_live_comps: want_live,
+                no_cache: false,
+                min_craft_net_div,
+                poesessid,
+                bin_override: None,
             };
-
-        let group_reports: Vec<Result<SolveReport, String>> = if num_workers <= 1 {
-            let mut local_pools: HashMap<(String, u8), (ModPools, usize)> = HashMap::new();
-            groups
-                .iter()
-                .map(|(text, slot_key, _)| solve_one(text, slot_key, &mut local_pools))
-                .collect()
-        } else {
-            let next_work = AtomicUsize::new(0);
-            let completed = AtomicUsize::new(0);
-            let groups_slice: &[(&str, String, Vec<usize>)] = &groups;
-            let solve_ref = &solve_one;
-
-            let worker_batches: Vec<Vec<(usize, Result<SolveReport, String>)>> =
-                std::thread::scope(|s| {
-                    let handles: Vec<_> = (0..num_workers)
-                        .map(|_| {
-                            let next_ref = &next_work;
-                            let done_ref = &completed;
-                            s.spawn(move || {
-                                let mut local_pools: HashMap<(String, u8), (ModPools, usize)> =
-                                    HashMap::new();
-                                let mut batch = Vec::new();
-                                loop {
-                                    let g_idx = next_ref.fetch_add(1, Ordering::Relaxed);
-                                    if g_idx >= groups_slice.len() {
-                                        break;
-                                    }
-                                    let (text, ref slot_key, _) = groups_slice[g_idx];
-                                    let rep = solve_ref(text, slot_key, &mut local_pools);
-                                    batch.push((g_idx, rep));
-
-                                    let done = done_ref.fetch_add(1, Ordering::Relaxed) + 1;
-                                    if done.is_multiple_of(25) || done == total_unique {
-                                        eprintln!(
-                                            "[merchant] evaluated {done}/{total_unique} unique listings..."
-                                        );
-                                    }
-                                }
-                                batch
-                            })
-                        })
-                        .collect();
-
-                    handles
-                        .into_iter()
-                        .map(|h| h.join().unwrap_or_default())
-                        .collect()
-                });
-
-            let mut out: Vec<Option<Result<SolveReport, String>>> =
-                (0..total_unique).map(|_| None).collect();
-            for batch in worker_batches {
-                for (g_idx, rep) in batch {
-                    out[g_idx] = Some(rep);
+            if let Ok(report) = advise_item_v3(&req) {
+                for &orig_idx in &group.indices {
+                    reports_by_idx[orig_idx] = Some(report.clone());
                 }
             }
-            out.into_iter()
-                .map(|r| r.unwrap_or_else(|| Err("worker did not return result".into())))
-                .collect()
-        };
-
-        for ((_, _, indices), rep) in groups.into_iter().zip(group_reports) {
-            if let Ok(report) = rep {
-                for orig_idx in indices {
-                    solved_by_idx[orig_idx] = Some(report.clone());
-                }
+            let done = g_idx + 1;
+            if total_unique >= 8 && (done.is_multiple_of(25) || done == total_unique) {
+                eprintln!("[merchant] V3 evaluated {done}/{total_unique} unique listings...");
             }
         }
     }
 
+    // Pass 3: Listing-Age Velocity Decay + classification
     let items: Vec<RepriceItem> = entries
         .iter()
         .enumerate()
         .map(|(idx, entry)| {
             classify_merchant_item_with_rates(
                 entry,
-                solved_by_idx[idx].as_ref(),
+                reports_by_idx[idx].as_ref(),
                 now,
                 cpd,
                 epd,
@@ -759,10 +789,9 @@ pub fn evaluate_merchant_entries_with_surfaces(
 ///    or prices from `merchant_item_cache.json` since Trade2 listing IDs do not change when a
 ///    player renames a merchant stash tab), then atomically persist the fresh live snapshot into
 ///    `merchant_item_cache.json` for offline `--from-cache` re-evaluation.
-/// 3. Evaluates all listings in parallel across up to 8 threads via `CraftSolverEngine`
-///    (`eval_trees_1_0.bin`, `poe2db_1_0.json`, and cached `poe.ninja` `SolverPrices`).
-/// 4. Applies PoE2 1.0 repricing rules (including the `age_h < 12.0` HOLD cap), auto-detects
-///    12×12 vs 24×24 quad grids, preserves `reprice_done.json`, and atomically writes
+/// 3. Evaluates all listings via the 3-pass V3 Velocity-Driven Repricer (`fetch_poe2price_batch`
+///    + selective live Trade2 comps via `advise_item_v3` + 24h/48h/72h age decay).
+/// 4. Auto-detects 12×12 vs 24×24 quad grids, preserves `reprice_done.json`, and atomically writes
 ///    `reprice_sheet.json`.
 const MERCHANT_ITEM_CACHE_SCHEMA_VERSION: u32 = 2;
 
@@ -817,10 +846,12 @@ pub fn run_merchant_reprice_scan(
         );
     }
 
-    let item_cache_path =
-        league_state_dir(&opts.state_dir, &opts.league).join("merchant_item_cache.json");
+    let league_dir = league_state_dir(&opts.state_dir, &opts.league);
+    let item_cache_path = league_dir.join("merchant_item_cache.json");
     let mut item_cache =
         load_merchant_item_cache(&item_cache_path, opts.from_cache_only, opts.force_rescan);
+
+    let poesessid: Option<String> = trade.and_then(TradeClient::current_session_cookie);
 
     let mut prefilter_tabs: Vec<String> = Vec::new();
     let mut prefilter_tags: Vec<String> = Vec::new();
@@ -883,7 +914,6 @@ pub fn run_merchant_reprice_scan(
     };
 
     if entries.is_empty() {
-        let league_dir = league_state_dir(&opts.state_dir, &opts.league);
         let rl_path = poe2_merchant::trade2_rate_limit_path(&league_dir);
         let cooldown = poe2_merchant::remaining_cooldown_secs(&rl_path);
         if prefilter_tabs.is_empty() && prefilter_tags.is_empty() {
@@ -904,24 +934,17 @@ pub fn run_merchant_reprice_scan(
         eprintln!("[merchant] {diag}");
     }
 
-    let gbdt_path = resolve_solver_artifact(
-        &opts.state_dir,
-        &opts.data_dir,
-        &opts.league,
-        "eval_trees_1_0.bin",
-    );
     let poe2db_path = resolve_solver_artifact(
         &opts.state_dir,
         &opts.data_dir,
         &opts.league,
         "poe2db_1_0.json",
     );
-    let mut engine = CraftSolverEngine::load_optional(gbdt_path.as_deref(), poe2db_path.as_deref());
+    let pdb = load_poe2db_optional(poe2db_path.as_deref());
 
     let ninja = NinjaClient::new(opts.state_dir.join("ninja"));
     let book = ninja.load_cached_book(&opts.league);
     let solver_prices = solver_prices_from_book(&book);
-    engine.set_prices(solver_prices.clone());
 
     let now = Utc::now();
     let rh_path = rate_history_path(&opts.state_dir, &opts.league);
@@ -933,29 +956,18 @@ pub fn run_merchant_reprice_scan(
     )
     .unwrap_or_else(|_| RateHistory::load(&rh_path));
 
-    let league_dir = league_state_dir(&opts.state_dir, &opts.league);
-    let batch_slots: HashSet<String> = entries
-        .iter()
-        .map(|e| fast_slot_key_and_ilvl(&e.item_text, &e.base_type, e.ilvl).0)
-        .filter(|sk| !sk.is_empty() && !sk.eq_ignore_ascii_case("Unknown"))
-        .collect();
-    let (surfaces, _surface_mtimes) =
-        load_league_live_surfaces_for_slots(&league_dir, Some(&batch_slots));
-    if !surfaces.is_empty() {
-        eprintln!(
-            "[merchant] loaded {} live Trade2 slot surfaces for parity valuation",
-            surfaces.len()
-        );
-    }
-
-    let mut sheet = evaluate_merchant_entries_with_surfaces(
+    let mut sheet = evaluate_merchant_entries_v3(
         entries,
+        &opts.league,
+        &league_dir,
         &cfg.grid_override,
-        &engine,
+        &pdb,
+        &solver_prices,
         now,
         opts.min_craft_net_div,
         Some(&rate_history),
-        &surfaces,
+        !opts.from_cache_only,
+        poesessid.as_deref(),
     );
     sheet.account = Some(cfg.account.clone());
 
@@ -1148,6 +1160,7 @@ pub fn build_reprice_scene(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use poe2_merchant::{AdvisorMove, LiveCompsResult, PriceReliability, V3PriceVerdict};
     use std::collections::HashMap;
 
     fn sample_sheet() -> RepriceSheet {
@@ -1262,7 +1275,6 @@ mod tests {
     #[test]
     fn build_scene_drops_holds_uses_directional_arrows_and_actionable_tabs() {
         let mut sheet = sample_sheet();
-        // Add a RAISE item in Boots and a HOLD-only tab to verify filtering + arrow direction
         sheet.items.push(RepriceItem {
             id: "r1".into(),
             name: "Sky Tread".into(),
@@ -1308,7 +1320,6 @@ mod tests {
             inflation_bleed_pct: None,
         });
 
-        // actionable_tab_names excludes HoldOnly while preserving exact ordered_tabs priority order
         assert_eq!(
             actionable_tab_names(&sheet),
             vec!["Boots".to_string(), "2+d".to_string()]
@@ -1317,7 +1328,6 @@ mod tests {
         let screen = PixelBox::new(0, 0, 2560, 1440);
         let (scene, panel) =
             build_reprice_scene(&sheet, "Boots", 1, 2, screen, &HudTheme::default());
-        // Only CUT + RAISE emitted; HOLD item is dropped completely!
         assert_eq!(scene.labels.len(), 2);
         let cut = scene
             .labels
@@ -1346,7 +1356,6 @@ mod tests {
         assert!(panel.holds(400, 500));
         assert!(!panel.holds(1600, 500));
 
-        // Marking Boots' actionable items done removes it from actionable_tab_names and yields clean empty banner
         sheet.done_ids.push("a".into());
         sheet.done_ids.push("r1".into());
         assert_eq!(actionable_tab_names(&sheet), vec!["2+d".to_string()]);
@@ -1384,71 +1393,72 @@ mod tests {
         }
     }
 
-    fn make_solve_report(q50_d: f64, kind: &str, short_name: &str, ev_d: f64) -> SolveReport {
-        use poe2_craft_solver::{RankedMove, VisualSlots};
-        SolveReport {
-            engine: "test".into(),
-            item: "Ghoul Road".into(),
+    fn make_advisor_report(
+        fair_div: f64,
+        fast_div: f64,
+        move_id: &str,
+        badge: &str,
+        short_name: &str,
+        ev_div: f64,
+        source: V3PriceSource,
+    ) -> CraftAdvisorReport {
+        let net_div = if move_id == "stop" || move_id == "vendor" {
+            0.0
+        } else {
+            ev_div - fair_div
+        };
+        let verdict = AdvisorMove {
+            move_id: move_id.into(),
+            short_name: short_name.into(),
+            action_label: short_name.into(),
+            badge: badge.into(),
+            target_slot: String::new(),
+            target_mod: String::new(),
+            cost_div: 0.3,
+            ev_div,
+            net_div,
+            hit_prob: 0.8,
+            expected_downside_div: 0.0,
+            transparent_summary: format!("{short_name} (EV {ev_div:.2}d)"),
+            outcomes: Vec::new(),
+            plan_steps: Vec::new(),
+        };
+        CraftAdvisorReport {
             item_name: "Ghoul Road".into(),
             base_type: "Sekhema Sandals".into(),
-            item_class: "Boots".into(),
-            rarity: "Rare".into(),
             slot_key: "Boots (INT)".into(),
-            slot_id: 0,
+            rarity: "Rare".into(),
             ilvl: 82,
             quality: 20,
             sockets: 2,
-            corrupted: false,
-            lock_reason: None,
-            slots: String::new(),
-            visual_slots: VisualSlots {
-                prefixes: Vec::new(),
-                suffixes: Vec::new(),
-                max_p: 3,
-                max_s: 3,
+            prefixes: 2,
+            suffixes: 2,
+            max_prefixes: 3,
+            max_suffixes: 3,
+            is_crafted: false,
+            is_fractured: false,
+            is_desecrated: false,
+            is_corrupted: false,
+            observed_es: 210,
+            projected_es: 210,
+            pricing: V3PriceVerdict {
+                fair_div,
+                fast_div,
+                as_is_ml_div: fair_div,
+                projected_ml_div: None,
+                ml_estimate: None,
+                live_comps: None,
+                source,
+                reliability: PriceReliability::Moderate,
+                projected_es: Some(210),
+                observed_es: Some(210),
+                unfinished_finish_note: None,
+                elapsed_ms: 4,
             },
-            chaos_per_div: 25.0,
-            vendor_for_gold: false,
-            projected_es_greater: 0,
-            projected_es_perfect: 0,
-            total_dps: 0.0,
-            phys_dps: 0.0,
-            ele_dps: 0.0,
-            current_value_d: q50_d,
-            current_floor_q30_d: q50_d * 0.85,
-            current_median_q50_d: q50_d,
-            comp_confidence: poe2_craft_solver::CompConfidence::Low,
-            local_k_comps: 0,
-            knn_median_div: None,
-            unk_poe2db_weights: 0,
-            depth: 2,
-            states_evaluated: 8,
-            elapsed_ms: 1.0,
+            verdict: verdict.clone(),
+            alternatives: vec![verdict],
             warnings: Vec::new(),
-            eval_attribution: Vec::new(),
-            ranked_lines: vec![RankedMove {
-                action: short_name.into(),
-                kind: kind.into(),
-                short_name: short_name.into(),
-                badge: String::new(),
-                cost_d: 0.3,
-                ev_d,
-                floor_ev_d: None,
-                gain_d: ev_d - q50_d,
-                exp_total_spend_d: None,
-                std_d: None,
-                target_slot_id: String::new(),
-                target_mod_text: String::new(),
-                target_mode: "none".into(),
-                next_step_short: String::new(),
-                outcomes: Vec::new(),
-                unveil_picks: Vec::new(),
-                unveil_pick_hint: None,
-            }],
-            mdp: None,
-            listed_ask_div: None,
-            listed_ask_label: None,
-            min_net_skipped: None,
+            elapsed_ms: 8,
         }
     }
 
@@ -1457,9 +1467,9 @@ mod tests {
         let now = DateTime::parse_from_rfc3339("2026-12-18T18:00:00Z")
             .unwrap()
             .with_timezone(&Utc);
-        // 13h old, listed at 5d while model thinks it's worth 9d (would be RAISE/HOLD if < 12h)
+        // 13h old, listed at 5d while V3 thinks it's worth 9d (would be RAISE/HOLD if < 12h)
         let entry = make_merchant_entry("stale-under", "Boots", 0, 0, 5.0, "divine", "2026-12-18T05:00:00Z");
-        let rep = make_solve_report(9.0, "STOP", "Sell As-Is", 9.0);
+        let rep = make_advisor_report(9.0, 7.5, "stop", "STOP", "Sell As-Is", 9.0, V3PriceSource::LiveCompsAndMl);
         let item = classify_merchant_item(&entry, Some(&rep), now, 25.0, 200.0);
 
         assert_eq!(item.parsed_action(), RepriceAction::Cut);
@@ -1470,31 +1480,87 @@ mod tests {
     }
 
     #[test]
+    fn velocity_decay_applies_24h_48h_72h_tiers_toward_fast_and_live_q25_floor() {
+        let now = DateTime::parse_from_rfc3339("2026-12-25T18:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let mut rep = make_advisor_report(
+            10.0,
+            8.0,
+            "stop",
+            "STOP",
+            "Sell As-Is",
+            10.0,
+            V3PriceSource::LiveCompsAndMl,
+        );
+        rep.pricing.live_comps = Some(LiveCompsResult {
+            comp_count: 8,
+            floor_div: Some(6.0),
+            q25_div: Some(6.8),
+            median_div: Some(9.5),
+            q75_div: Some(11.0),
+            reliability: PriceReliability::High,
+            ..Default::default()
+        });
+
+        // 24h stale -> target = (10 * 0.85).min(10) = 8.5d -> rounds to 9d (strictly < 10d)
+        let e24 = make_merchant_entry("age24", "Boots", 0, 0, 10.0, "divine", "2026-12-24T18:00:00Z");
+        let i24 = classify_merchant_item(&e24, Some(&rep), now, 25.0, 200.0);
+        assert_eq!(i24.parsed_action(), RepriceAction::Cut);
+        assert_eq!(i24.new_price, "9d");
+        assert!(i24.reason.contains("24h+ decay"));
+
+        // 48h stale -> fast_anchor = min(8.0, q25=6.8) = 6.8; target = min(10*0.75=7.5, 6.8*1.05=7.14) = 7.14d -> 7d
+        let e48 = make_merchant_entry("age48", "Boots", 0, 0, 10.0, "divine", "2026-12-23T18:00:00Z");
+        let i48 = classify_merchant_item(&e48, Some(&rep), now, 25.0, 200.0);
+        assert_eq!(i48.parsed_action(), RepriceAction::Cut);
+        assert_eq!(i48.new_price, "7d");
+        assert!(i48.reason.contains("48h+ decay"));
+
+        // 72h stale -> target = min(10*0.65=6.5, 6.8) = 6.5d -> rounds cleanly to 7d (or 6d with lower fast_div)
+        let e72 = make_merchant_entry("age72", "Boots", 0, 0, 10.0, "divine", "2026-12-22T18:00:00Z");
+        let mut rep72 = rep.clone();
+        rep72.pricing.live_comps.as_mut().unwrap().q25_div = Some(6.0);
+        let i72 = classify_merchant_item(&e72, Some(&rep72), now, 25.0, 200.0);
+        assert_eq!(i72.parsed_action(), RepriceAction::Cut);
+        assert_eq!(i72.new_price, "6d");
+        assert!(i72.reason.contains("72h+ decay"));
+    }
+
+    #[test]
     fn reprice_rules_cut_raise_craft_hold_transitions_and_1c_floor() {
         let now = DateTime::parse_from_rfc3339("2026-12-18T18:00:00Z")
             .unwrap()
             .with_timezone(&Utc);
 
-        // 1) CUT: age >= 4h and ask > model * 1.15
+        // 1) CUT: age >= 4h and ask > fair * 1.15
         let e_cut = make_merchant_entry("cut1", "Boots", 0, 0, 12.0, "divine", "2026-12-18T12:00:00Z");
-        let r_cut = make_solve_report(8.0, "STOP", "Sell As-Is", 8.0);
+        let r_cut = make_advisor_report(8.0, 6.5, "stop", "STOP", "Sell As-Is", 8.0, V3PriceSource::LiveCompsAndMl);
         let i_cut = classify_merchant_item(&e_cut, Some(&r_cut), now, 25.0, 200.0);
         assert_eq!(i_cut.parsed_action(), RepriceAction::Cut);
         assert_eq!(i_cut.current_price, "12d");
         assert_eq!(i_cut.new_price, "10d");
 
-        // 2) RAISE: age < 12h, model >= ask * 1.50, ask >= 0.5d
+        // 2) RAISE: age < 12h, fair >= ask * 1.50, ask >= 0.5d
         let e_raise = make_merchant_entry("raise1", "2+d", 2, 0, 2.0, "divine", "2026-12-18T15:00:00Z");
-        let r_raise = make_solve_report(4.0, "STOP", "Sell As-Is", 4.0);
+        let r_raise = make_advisor_report(4.0, 3.2, "stop", "STOP", "Sell As-Is", 4.0, V3PriceSource::LiveCompsAndMl);
         let i_raise = classify_merchant_item(&e_raise, Some(&r_raise), now, 25.0, 200.0);
         assert_eq!(i_raise.parsed_action(), RepriceAction::Raise);
         assert_eq!(i_raise.current_price, "2d");
         assert_eq!(i_raise.new_price, "3d");
-        assert!(i_raise.reason.contains("Underpriced vs model"));
+        assert!(i_raise.reason.contains("Underpriced vs live"));
 
-        // 3) CRAFT: opt_ev_d - model_d >= 1.5 and top_kind != STOP
+        // 3) CRAFT: opt_ev_d >= ask * 1.05 and net >= 1.5d and move != STOP
         let e_craft = make_merchant_entry("craft1", "2+d", 4, 0, 4.0, "divine", "2026-12-18T16:30:00Z");
-        let r_craft = make_solve_report(4.2, "HORROR", "Essence of Horror", 7.0);
+        let r_craft = make_advisor_report(
+            4.2,
+            3.5,
+            "essence_horror",
+            "HORROR",
+            "Essence of Horror",
+            7.0,
+            V3PriceSource::LiveCompsAndMl,
+        );
         let i_craft = classify_merchant_item(&e_craft, Some(&r_craft), now, 25.0, 200.0);
         assert_eq!(i_craft.parsed_action(), RepriceAction::Craft);
         assert_eq!(i_craft.new_price, "4d");
@@ -1502,14 +1568,14 @@ mod tests {
 
         // 4) HOLD: fresh & fairly priced
         let e_hold = make_merchant_entry("hold1", "Boots", 6, 0, 5.0, "divine", "2026-12-18T17:00:00Z");
-        let r_hold = make_solve_report(4.8, "STOP", "Sell As-Is", 4.8);
+        let r_hold = make_advisor_report(4.8, 4.0, "stop", "STOP", "Sell As-Is", 4.8, V3PriceSource::MlPrior);
         let i_hold = classify_merchant_item(&e_hold, Some(&r_hold), now, 25.0, 200.0);
         assert_eq!(i_hold.parsed_action(), RepriceAction::Hold);
         assert_eq!(i_hold.new_price, "5d");
 
         // 5) 1c floor: never cuts below 1c even when 24h stale
         let e_floor = make_merchant_entry("floor1", "Dump", 8, 0, 1.0, "chaos", "2026-12-17T18:00:00Z");
-        let r_floor = make_solve_report(0.01, "STOP", "Sell As-Is", 0.01);
+        let r_floor = make_advisor_report(0.01, 0.01, "vendor", "VENDOR", "Vendor for Gold", 0.01, V3PriceSource::Vendor);
         let i_floor = classify_merchant_item(&e_floor, Some(&r_floor), now, 25.0, 200.0);
         assert_eq!(i_floor.parsed_action(), RepriceAction::Hold);
         assert_eq!(i_floor.new_price, "1c");
@@ -1564,7 +1630,6 @@ mod tests {
         let lg_dir = league_state_dir(&dir, league);
         std::fs::create_dir_all(&lg_dir).unwrap();
 
-        // Shared craft_stash_config.json provides account
         let cfg = CraftStashConfig {
             account: "TestExile#1234".into(),
             ..Default::default()
@@ -1572,13 +1637,11 @@ mod tests {
         cfg.save_atomic(&craft_stash_config_path(&dir, league))
             .unwrap();
 
-        // Pre-existing reprice_done.json must be preserved
         let done = DoneState {
             done_ids: vec!["m-quad".into()],
         };
         done.save_atomic(&reprice_done_path(&dir, league)).unwrap();
 
-        // Disk-backed merchant_item_cache.json with a 12x12 tab, a 24x24 quad tab, and a wisdom item (excluded)
         let mut cache: HashMap<String, TradeMerchantEntry> = HashMap::new();
         cache.insert(
             "m-boots".into(),
@@ -1609,17 +1672,12 @@ mod tests {
         };
         let sheet = run_merchant_reprice_scan(&opts, None).expect("offline cached merchant scan");
 
-        // Wisdom item excluded; 2 merchant items evaluated
         assert_eq!(sheet.items.len(), 2);
         assert!(sheet.items.iter().all(|i| i.id != "m-wisdom"));
-        // Stale items (>= 12h old) are CUT
         assert!(sheet.items.iter().all(|i| i.is_cut()));
-        // Auto-detected 12x12 vs 24x24 quad grid
         assert_eq!(sheet.grid_dim_for_tab("Boots"), 12);
         assert_eq!(sheet.grid_dim_for_tab("QuadDump"), 24);
-        // Existing reprice_done.json preserved & merged
         assert!(sheet.done_set().contains("m-quad"));
-        // reprice_sheet.json atomically written on disk
         let disk_sheet = load_reprice_sheet(&dir, league).expect("reload saved reprice_sheet.json");
         assert_eq!(disk_sheet.items.len(), 2);
         assert!(disk_sheet.done_set().contains("m-quad"));
@@ -1632,10 +1690,16 @@ mod tests {
         let now = DateTime::parse_from_rfc3339("2026-12-18T18:00:00Z")
             .unwrap()
             .with_timezone(&Utc);
-        // Listed at 16d (fresh 2h), model 4.0d, opt_ev 6.64d (gain 2.64d >= 1.5d, but 6.64 < 16*1.05):
-        // must NOT recommend pulling a 16d listing to craft it into a 6.64d item!
         let e_high = make_merchant_entry("agony-16d", "2+d", 0, 0, 16.0, "divine", "2026-12-18T16:00:00Z");
-        let r_low_ev = make_solve_report(4.0, "ESSENCE_RARE", "Essence of Hysteria", 6.64);
+        let r_low_ev = make_advisor_report(
+            4.0,
+            3.2,
+            "essence_hysteria",
+            "ESSENCE",
+            "Essence of Hysteria",
+            6.64,
+            V3PriceSource::LiveCompsAndMl,
+        );
         let item_high = classify_merchant_item(&e_high, Some(&r_low_ev), now, 25.0, 200.0);
         assert_ne!(
             item_high.parsed_action(),
@@ -1643,13 +1707,19 @@ mod tests {
             "must never recommend Craft when opt_ev_d (6.64d) < ask_div * 1.05 (16.8d)"
         );
 
-        // Listed at 5d (fresh 2h), model 4.5d, opt_ev 7.0d (>= 5.25d and gain 2.5d >= 1.5d): Craft IS legal
         let e_good = make_merchant_entry("good-5d", "2+d", 2, 0, 5.0, "divine", "2026-12-18T16:00:00Z");
-        let r_good_ev = make_solve_report(4.5, "HIDE_35", "Incurable Hide", 7.0);
+        let r_good_ev = make_advisor_report(
+            4.5,
+            3.8,
+            "forgemark_1x",
+            "HIDE",
+            "Incurable Hide",
+            7.0,
+            V3PriceSource::LiveCompsAndMl,
+        );
         let item_good = classify_merchant_item(&e_good, Some(&r_good_ev), now, 25.0, 200.0);
         assert_eq!(item_good.parsed_action(), RepriceAction::Craft);
 
-        // With min_craft_net_div = 3.0, +2.5d gain is below threshold -> HOLD instead of CRAFT
         let item_filtered =
             classify_merchant_item_with_min_net(&e_good, Some(&r_good_ev), now, 25.0, 200.0, 3.0);
         assert_eq!(item_filtered.parsed_action(), RepriceAction::Hold);
@@ -1675,10 +1745,7 @@ mod tests {
         };
         std::fs::write(&cache_path, serde_json::to_vec(&file).unwrap()).unwrap();
 
-        // Offline --from-cache mode loads disk cache cleanly
         assert_eq!(load_merchant_item_cache(&cache_path, true, false).len(), 1);
-        // Live refresh (both normal and --force) must bypass stale listing-ID cache so
-        // renamed tabs, moved items, and reprices always fetch fresh Trade2 metadata.
         assert!(
             load_merchant_item_cache(&cache_path, false, false).is_empty(),
             "live refresh must bypass merchant_item_cache.json so renamed tabs update"
@@ -1700,11 +1767,8 @@ mod tests {
             .with_timezone(&Utc);
 
         let mut hist = RateHistory::default();
-        // At t0: 1d = 20c, 1d = 200ex
         assert!(hist.record_hourly(t0, 20.0, 200.0));
-        // Duplicate same-hour tiny jitter is ignored
         assert!(!hist.record_hourly(t0 + chrono::Duration::minutes(15), 20.0, 200.0));
-        // At t1: Chaos inflated to 25c/d (20% bleed), Exalt inflated to 250ex/d (20% bleed)
         assert!(hist.record_hourly(t1, 25.0, 250.0));
         assert_eq!(hist.snapshots.len(), 2);
 
@@ -1731,7 +1795,6 @@ mod tests {
         assert_eq!(exalt_item.inflation_bleed_pct, Some(20.0));
         assert!(exalt_item.has_inflation_alert());
 
-        // Divine listings never suffer Chaos/Exalt inflation bleed
         let div_entry =
             make_merchant_entry("d1", "Boots", 0, 0, 5.0, "divine", "2026-12-20T10:30:00Z");
         let div_item =
@@ -1739,7 +1802,6 @@ mod tests {
         assert_eq!(div_item.inflation_bleed_pct, None);
         assert!(!div_item.has_inflation_alert());
 
-        // Mild 5% inflation (20 -> 21.05c/d) must NOT trigger the >= 8% alert badge
         let mild_item =
             classify_merchant_item_with_rates(&chaos_entry, None, t1, 21.05, 210.0, 0.0, Some(&hist));
         assert!(mild_item.inflation_bleed_pct.unwrap_or(0.0) < 8.0);
@@ -1749,131 +1811,11 @@ mod tests {
     }
 
     #[test]
-    fn merchant_evaluation_uses_live_surface_valuator_for_valuation_parity() {
-        use poe2_merchant::live_surface::{LiveSlotSurface, SurfaceListing};
-
-        let engine = CraftSolverEngine::from_parts(
-            None,
-            poe2_craft_solver::Poe2Db::empty(),
-            poe2_craft_solver::SolverPrices::default(),
-        );
-        let now = DateTime::parse_from_rfc3339("2026-12-25T20:00:00Z")
-            .unwrap()
-            .with_timezone(&Utc);
-
-        let listings: Vec<SurfaceListing> = [210.0, 220.0, 230.0, 240.0, 250.0]
-            .into_iter()
-            .enumerate()
-            .map(|(i, es)| SurfaceListing {
-                id: format!("b{i}"),
-                base_type: "Sekhema Sandals".into(),
-                ilvl: 82,
-                sockets: 2,
-                ms: 35,
-                listed_es: es,
-                proj_es: es,
-                price_amount: 14.0 + i as f64,
-                price_currency: "divine".into(),
-                price_div: 14.0 + i as f64,
-                price_label: format!("{}d", 14 + i),
-                indexed_utc: "2026-12-25T18:00:00Z".into(),
-                source_query: "s2_ms35_nohorror_es190".into(),
-                ..Default::default()
-            })
-            .collect();
-        let surf = LiveSlotSurface {
-            schema_version: poe2_merchant::LIVE_SURFACE_SCHEMA_VERSION,
-            league: "Conquerors of Wraeclast".into(),
-            slot_key: "Boots (INT)".into(),
-            slot_id: poe2_craft_solver::state::SLOT_BOOTS,
-            fetched_at_utc: "2026-12-25T19:00:00Z".into(),
-            fetched_at_epoch_s: 1_798_225_200,
-            chaos_per_div: 25.0,
-            ex_per_div: 350.0,
-            queries: Vec::new(),
-            listings,
-            complete: true,
-            missing_tags_count: 0,
-            clean_base_floor_by_base: HashMap::new(),
-        };
-        let mut surfaces = HashMap::new();
-        surfaces.insert(
-            "Boots (INT)".to_string(),
-            LiveSurfaceValuator::from_surface(surf),
-        );
-
-        let entry = TradeMerchantEntry {
-            id: "boot-m1".into(),
-            tab: "Boots".into(),
-            x: 0,
-            y: 0,
-            w: 2,
-            h: 2,
-            price_amount: 2.0,
-            price_currency: "divine".into(),
-            price_tag: "2 divine".into(),
-            indexed_utc: "2026-12-25T19:30:00Z".into(),
-            name: "Storm Stride".into(),
-            base_type: "Sekhema Sandals".into(),
-            rarity: "Rare".into(),
-            ilvl: 82,
-            item_text: concat!(
-                "Item Class: Boots\n",
-                "Rarity: Rare\n",
-                "Storm Stride\n",
-                "Sekhema Sandals\n",
-                "--------\n",
-                "Quality: +20% (augmented)\n",
-                "Energy Shield: 230 (augmented)\n",
-                "--------\n",
-                "Sockets: S S\n",
-                "--------\n",
-                "Item Level: 82\n",
-                "--------\n",
-                "35% increased Movement Speed\n",
-                "+45 to maximum Energy Shield\n",
-                "80% increased Energy Shield\n",
-                "+40% to Fire Resistance",
-            )
-            .into(),
-        };
-
-        let sheet_with_surf = evaluate_merchant_entries_with_surfaces(
-            vec![entry.clone()],
-            &HashMap::new(),
-            &engine,
-            now,
-            0.0,
-            None,
-            &surfaces,
-        );
-        let sheet_without_surf = evaluate_merchant_entries_with_rates(
-            vec![entry],
-            &HashMap::new(),
-            &engine,
-            now,
-            0.0,
-            None,
-        );
-        assert_eq!(
-            sheet_with_surf.items[0].parsed_action(),
-            RepriceAction::Raise,
-            "2d ask vs ~16d LiveSurfaceValuator must trigger RAISE, got: {:?}",
-            sheet_with_surf.items[0]
-        );
-        assert_ne!(
-            sheet_with_surf.items[0].reason, sheet_without_surf.items[0].reason,
-            "LiveSurfaceValuator must replace fallback model valuation in Merchant Reprice"
-        );
-    }
-
-    #[test]
     fn high_roll_unique_never_emits_cut_in_merchant_reprice() {
         let now = DateTime::parse_from_rfc3339("2026-12-25T20:00:00Z")
             .unwrap()
             .with_timezone(&Utc);
 
-        // 24h stale listing priced at 15d while model/floor says 1d -> MUST remain HOLD for high-roll Unique!
         let mut entry = make_merchant_entry(
             "u-ingenuity",
             "Uniques",
@@ -1897,7 +1839,7 @@ Item Level: 82
 75(40-80)% increased bonuses gained from Equipped Rings"
             .into();
 
-        let rep = make_solve_report(1.0, "STOP", "Sell As-Is", 1.0);
+        let rep = make_advisor_report(1.0, 0.8, "stop", "STOP", "Sell As-Is", 1.0, V3PriceSource::MlPrior);
         let res = classify_merchant_item(&entry, Some(&rep), now, 25.0, 200.0);
         assert_eq!(
             res.parsed_action(),
@@ -1913,7 +1855,6 @@ Item Level: 82
             res.reason
         );
 
-        // Ordinary low-roll non-sensitive Unique still follows normal stale Dutch-auction CUT
         let mut low_u = make_merchant_entry(
             "u-low",
             "Uniques",

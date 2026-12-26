@@ -1,5 +1,6 @@
-//! Shared Craft Stash (Wisdom Tabs) Trade2 scanner, `poe2-craft-solver` batch evaluator,
-//! and Direct2D 1440p `HudScene` overlay builder (`F7`).
+//! Shared Craft Stash (Wisdom Tabs) Trade2 scanner, V3 Concrete-Outcome Craft Advisor
+//! (`poe2_merchant::craft_advisor::advise_item_v3` + `fetch_poe2price_batch`), and Direct2D
+//! 1440p `HudScene` overlay builder (`F7`).
 //!
 //! Callable from BOTH the `pcb craft-stash` CLI and the native GPUI **"Scan Wisdom Tabs"** button.
 
@@ -8,27 +9,27 @@ use crate::models::{GameView, HudLabel, HudScene, PixelBox, PriceTier};
 use crate::state::{HudTheme, league_state_dir};
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
-use poe2_craft_solver::{CraftSolverEngine, LeafValuator, ModPools, SolveReport, SolverPrices};
-use poe2_merchant::live_surface::{
-    LiveSurfaceValuator, SUPPORTED_SURFACE_SLOTS, load_live_surface,
-};
-use poe2_merchant::paths::live_surface_path;
+use poe2_craft_solver::{Poe2Db, SolverPrices, parse_poe2_item};
 use poe2_merchant::{
-    CRAFT_STASH_SCHEMA_VERSION, CraftStashConfig, CraftStashItem, CraftStashSheet,
-    CraftStashTabMeta, CraftVerdict, DEFAULT_GRID_DIM, DoneState, OrbBucket, QUAD_GRID_DIM,
-    craft_stash_config_path, craft_stash_done_path, craft_stash_sheet_path, format_listable_price,
-    is_corrupted_item_text, normalize_grid_dim, short_tag_for_move,
+    AdvisorMove, CRAFT_STASH_SCHEMA_VERSION, CraftAdvisorReport, CraftAdvisorRequest,
+    CraftStashConfig, CraftStashItem, CraftStashSheet, CraftStashTabMeta, CraftVerdict,
+    DEFAULT_GRID_DIM, DoneState, OrbBucket, QUAD_GRID_DIM, V3PriceSource, advise_item_v3,
+    craft_stash_config_path, craft_stash_done_path, craft_stash_sheet_path, fetch_poe2price_batch,
+    format_listable_price, is_corrupted_item_text, normalize_grid_dim,
+    project_unfinished_defences_for_poe2price, short_tag_for_move,
 };
-use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::SystemTime;
 
 /// Minimum net EV gain (in Divines) over stopping required to recommend crafting (`~1c`).
 pub const MIN_CRAFT_NET_GAIN_D: f64 = 0.05;
 
-/// Parameters for running a live Craft Stash (Wisdom Tabs) Trade2 scan + solve.
+/// Maximum number of top craft/sell hits per scan promoted to Pass 2 live Trade2 comp confirmation
+/// so bulk Wisdom-tab scans stay polite on GGG Trade2 rate limits.
+pub const MAX_CRAFT_STASH_LIVE_COMP_CONFIRMATIONS: usize = 12;
+
+/// Parameters for running a live Craft Stash (Wisdom Tabs) Trade2 scan + V3 advisor evaluation.
 #[derive(Debug, Clone)]
 pub struct CraftStashScanOptions {
     pub league: String,
@@ -43,7 +44,7 @@ pub struct CraftStashScanOptions {
     pub min_craft_net_div: f64,
 }
 
-/// Locate a league-scoped solver artifact (`eval_trees_1_0.bin` or `poe2db_1_0.json`) in
+/// Locate a league-scoped solver artifact (e.g. `poe2db_1_0.json`) in
 /// `league_state_dir(&state_dir, &league)` first, falling back to `data_dir`.
 pub fn resolve_solver_artifact(
     state_dir: &Path,
@@ -60,6 +61,136 @@ pub fn resolve_solver_artifact(
         return Some(data_path);
     }
     None
+}
+
+/// Load `poe2db_1_0.json` from an optional resolved path, falling back cleanly to `Poe2Db::empty()`.
+pub(crate) fn load_poe2db_optional(path: Option<&Path>) -> Poe2Db {
+    path.and_then(|p| Poe2Db::load_from_file(p).ok())
+        .unwrap_or_else(Poe2Db::empty)
+}
+
+/// Collect normalized/projected item texts for a single parallel Pass 1 `fetch_poe2price_batch`
+/// call, returning `(batch_texts, per_item_indices)` where each entry maps `(raw_idx, proj_idx)`
+/// into `batch_texts`.
+pub(crate) fn collect_poe2price_warm_texts(
+    item_texts: &[&str],
+    pdb: &Poe2Db,
+) -> (Vec<String>, Vec<(usize, Option<usize>)>) {
+    let mut batch_texts: Vec<String> = Vec::with_capacity(item_texts.len() * 2);
+    let mut index_map: HashMap<String, usize> = HashMap::with_capacity(item_texts.len() * 2);
+    let mut per_item: Vec<(usize, Option<usize>)> = Vec::with_capacity(item_texts.len());
+
+    let mut intern = |txt: String| -> usize {
+        if let Some(&idx) = index_map.get(&txt) {
+            idx
+        } else {
+            let idx = batch_texts.len();
+            index_map.insert(txt.clone(), idx);
+            batch_texts.push(txt);
+            idx
+        }
+    };
+
+    for &raw in item_texts {
+        let raw_idx = intern(raw.to_string());
+        let proj_idx = parse_poe2_item(raw, pdb)
+            .ok()
+            .and_then(|parsed| project_unfinished_defences_for_poe2price(raw, &parsed))
+            .map(&mut intern);
+        per_item.push((raw_idx, proj_idx));
+    }
+
+    (batch_texts, per_item)
+}
+
+/// Map a V3 [`AdvisorMove`] to a canonical `top_kind` token understood by [`OrbBucket::classify`]
+/// and [`short_tag_for_move`].
+pub(crate) fn map_advisor_move_to_kind(mv: &AdvisorMove) -> &'static str {
+    let id = mv.move_id.trim().to_ascii_lowercase();
+    let badge = mv.badge.trim().to_ascii_uppercase();
+
+    if id == "stop" || badge == "STOP" {
+        return "STOP";
+    }
+    if id == "vendor" || badge == "VENDOR" {
+        return "VENDOR";
+    }
+    if id == "essence_horror" || badge == "HORROR" {
+        return "HORROR";
+    }
+    if id == "essence_breach" || badge == "BREACH" {
+        return "ESSENCE_RARE";
+    }
+    if id == "void_flux" || badge == "FLUX" {
+        return "VOID_FLUX";
+    }
+    if id == "desecrate_liege_open_p" {
+        return "LORD_DESEC";
+    }
+    if id == "desecrate_open_p" {
+        return "RIB_P";
+    }
+    if id == "desecrate_open_s" {
+        return "RIB_S";
+    }
+    if id == "forgemark_1x" {
+        return "HIDE_35";
+    }
+    if id == "forgemark_2x" {
+        return "HIDE_2X_P";
+    }
+    if id.starts_with("whittle") || badge == "WHITTLE" {
+        return "WHITTLE";
+    }
+    if id.starts_with("finish") || badge == "FINISH" {
+        return "FINISH";
+    }
+    if badge == "EXALT" || id.contains("exalt") {
+        return "EXALT_P";
+    }
+
+    let low = mv.short_name.to_ascii_lowercase();
+    if low.contains("horror") {
+        "HORROR"
+    } else if low.contains("essence") {
+        "ESSENCE_RARE"
+    } else if low.contains("omen of light") {
+        "OMEN_LIGHT"
+    } else if low.contains("eldra")
+        || low.contains("rithva")
+        || low.contains("sevira")
+        || low.contains("komaki")
+        || low.contains("bloodvial")
+    {
+        "ELDRA"
+    } else if low.contains("void flux") {
+        "VOID_FLUX"
+    } else if low.contains("whittl") {
+        "WHITTLE"
+    } else if low.contains("annul") {
+        "ANNUL"
+    } else if low.contains("chaos") {
+        "CHAOS_1C"
+    } else if low.contains("exalt") {
+        "EXALT_P"
+    } else if low.contains("desecrat")
+        || low.contains("unveil")
+        || low.contains("hide")
+        || low.contains("forgemark")
+        || badge == "HIDE"
+        || badge == "DESECRATE"
+        || badge == "CYCLE"
+    {
+        "RIB_P"
+    } else if low.contains("transmut") {
+        "TRANSMUTE"
+    } else if low.contains("augment") {
+        "AUGMENT"
+    } else if low.contains("regal") {
+        "REGAL"
+    } else {
+        "CRAFT"
+    }
 }
 
 /// Build live dynamic [`SolverPrices`] from ALL entries in a `poe.ninja` [`PriceBook`].
@@ -151,23 +282,6 @@ pub fn format_compact_signed(div: f64, cpd: f64) -> String {
     }
 }
 
-/// Classify a solved [`TradeStashEntry`] into a [`CraftStashItem`] with verdict, orb bucket,
-/// short badge tag, and human-readable summary line.
-pub fn classify_solved_item(entry: &TradeStashEntry, report: &SolveReport) -> CraftStashItem {
-    classify_solved_item_with_prices(entry, report, None)
-}
-
-/// Classify a solved [`TradeStashEntry`] with optional live `poe.ninja` [`SolverPrices`] lookup so
-/// non-gear items (e.g. currencies like `Bloodvial of Eldra` or Reliquary Keys whose `slot_key` is
-/// empty/unknown/non-craftable) are NEVER marked `JUNK` (`Vendor for Gold`).
-pub fn classify_solved_item_with_prices(
-    entry: &TradeStashEntry,
-    report: &SolveReport,
-    prices: Option<&SolverPrices>,
-) -> CraftStashItem {
-    classify_solved_item_with_min_net(entry, report, prices, 0.0)
-}
-
 /// Format a clear, actionable diagnostic when a Merchant or Craft Stash Trade2 scan finds `0`
 /// matching items, surfacing any discovered public tabs / price-tags or active rate-limit cooldown.
 pub fn format_empty_tab_diagnostic(
@@ -228,25 +342,29 @@ pub fn format_empty_tab_diagnostic(
     msg
 }
 
-/// Classify a solved [`TradeStashEntry`] honoring an explicit `min_craft_net_div` profit floor:
-/// items whose best craft net EV falls below `min_craft_net_div` are demoted from `CRAFT` to
-/// `SELL` (or `JUNK` if below the `2c` vendor floor).
-pub fn classify_solved_item_with_min_net(
+/// Classify a V3-evaluated [`TradeStashEntry`] + [`CraftAdvisorReport`] into a [`CraftStashItem`]
+/// with verdict, orb bucket, short badge tag, and human-readable summary line.
+pub fn classify_v3_advisor_item(
     entry: &TradeStashEntry,
-    report: &SolveReport,
+    report: &CraftAdvisorReport,
+    prices: Option<&SolverPrices>,
+) -> CraftStashItem {
+    classify_v3_advisor_item_with_min_net(entry, report, prices, 0.0)
+}
+
+/// Classify a V3-evaluated [`TradeStashEntry`] + [`CraftAdvisorReport`] honoring an explicit
+/// `min_craft_net_div` profit floor: items whose best craft net EV falls below `min_craft_net_div`
+/// are demoted from `CRAFT` to `SELL` (or `JUNK` if below the `2c` vendor floor).
+pub fn classify_v3_advisor_item_with_min_net(
+    entry: &TradeStashEntry,
+    report: &CraftAdvisorReport,
     prices: Option<&SolverPrices>,
     min_craft_net_div: f64,
 ) -> CraftStashItem {
-    let cpd = if report.chaos_per_div.is_finite() && report.chaos_per_div > 0.0 {
-        report.chaos_per_div
-    } else if let Some(pr) = prices
-        && pr.cpd.is_finite()
-        && pr.cpd > 0.0
-    {
-        pr.cpd
-    } else {
-        22.5
-    };
+    let cpd = prices
+        .map(SolverPrices::effective_cpd)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(22.5);
     let slot_trim = report.slot_key.trim();
 
     // High-roll / roll-sensitive Unique guard: NEVER blindly mark JUNK or undercut to poe.ninja floor.
@@ -274,11 +392,36 @@ pub fn classify_solved_item_with_min_net(
             })
             .map(|ch| ch / cpd)
             .unwrap_or(0.0);
-        let as_is_d = report.current_value_d.max(0.0).max(ninja_div);
-        let summary_line = if uroll.range_mod_count > 0 {
-            format!("High-roll Unique ({:.0}% roll) — check Trade2", uroll.roll_pct)
+        let as_is_d = report.pricing.fair_div.max(0.0).max(ninja_div);
+        let has_live_unique =
+            report.pricing.source == V3PriceSource::LiveUnique && report.pricing.fair_div > 0.0;
+        let (short_tag, best_move, summary_line) = if has_live_unique {
+            (
+                "SELL".to_string(),
+                "Sell As-Is (live Unique comps)".to_string(),
+                if uroll.range_mod_count > 0 {
+                    format!(
+                        "High-roll Unique ({:.0}% roll) — live Trade2 {}",
+                        uroll.roll_pct,
+                        format_listable_price(as_is_d, cpd)
+                    )
+                } else {
+                    format!(
+                        "High-roll Unique ({display_name}) — live Trade2 {}",
+                        format_listable_price(as_is_d, cpd)
+                    )
+                },
+            )
         } else {
-            format!("High-roll Unique ({display_name}) — check Trade2")
+            (
+                "CHK".to_string(),
+                "Check Trade2 (high-roll Unique)".to_string(),
+                if uroll.range_mod_count > 0 {
+                    format!("High-roll Unique ({:.0}% roll) — check Trade2", uroll.roll_pct)
+                } else {
+                    format!("High-roll Unique ({display_name}) — check Trade2")
+                },
+            )
         };
         return CraftStashItem {
             id: entry.id.clone(),
@@ -303,17 +446,18 @@ pub fn classify_solved_item_with_min_net(
             price_tag: entry.price_tag.clone(),
             verdict: CraftVerdict::Sell,
             orb_bucket: OrbBucket::SellAsIs,
-            short_tag: "CHK".to_string(),
+            short_tag,
             as_is_d,
             opt_ev_d: as_is_d,
             net_gain_d: 0.0,
             step_cost_d: 0.0,
-            best_move: "Check Trade2 (high-roll Unique)".to_string(),
+            best_move,
             top_kind: "STOP".to_string(),
             summary_line,
             item_text: entry.item_text.clone(),
         };
     }
+
     let is_non_gear = slot_trim.is_empty()
         || slot_trim.eq_ignore_ascii_case("Unknown")
         || slot_trim.eq_ignore_ascii_case("Non-Craftable")
@@ -383,58 +527,108 @@ pub fn classify_solved_item_with_min_net(
     }
 
     let junk_floor_d = 2.0 / cpd;
-    let is_live_surface = report.engine.contains("Live Trade2 Surface");
-    let as_is_d = report.current_value_d.max(0.0);
+    let as_is_d = report.pricing.fair_div.max(0.0);
+    let top = &report.verdict;
+    let top_kind = map_advisor_move_to_kind(top);
 
-    let top = report.ranked_lines.first();
-    let top_kind = top.map(|m| m.kind.as_str()).unwrap_or("STOP");
-    let mut opt_ev_d = top.map(|m| m.ev_d).unwrap_or(as_is_d);
-    let step_cost_d = top.map(|m| m.cost_d).unwrap_or(0.0);
-    let mut net_gain_d = top.map(|m| m.gain_d).unwrap_or(opt_ev_d - as_is_d);
-
-    if let Some(ref mdp) = report.mdp
-        && !top_kind.eq_ignore_ascii_case("STOP")
-        && mdp.optimal_ev_d > opt_ev_d
+    if report.pricing.source == V3PriceSource::Unavailable
+        || top.badge.eq_ignore_ascii_case("CHECK")
     {
-        opt_ev_d = mdp.optimal_ev_d;
-        net_gain_d = opt_ev_d - as_is_d;
+        return CraftStashItem {
+            id: entry.id.clone(),
+            name: if !entry.name.trim().is_empty() {
+                entry.name.clone()
+            } else {
+                report.item_name.clone()
+            },
+            base: if !entry.base_type.trim().is_empty() {
+                entry.base_type.clone()
+            } else {
+                report.base_type.clone()
+            },
+            rarity: if !entry.rarity.trim().is_empty() {
+                entry.rarity.clone()
+            } else {
+                report.rarity.clone()
+            },
+            ilvl: entry.ilvl.max(report.ilvl),
+            slot: if !slot_trim.is_empty() {
+                slot_trim.to_string()
+            } else {
+                report.slot_key.clone()
+            },
+            tab: entry.tab.clone(),
+            x: entry.x,
+            y: entry.y,
+            w: entry.w.max(1),
+            h: entry.h.max(1),
+            price_tag: entry.price_tag.clone(),
+            verdict: CraftVerdict::Sell,
+            orb_bucket: OrbBucket::Other,
+            short_tag: "CHECK".to_string(),
+            as_is_d: 0.0,
+            opt_ev_d: 0.0,
+            net_gain_d: 0.0,
+            step_cost_d: 0.0,
+            best_move: "Check Manually".to_string(),
+            top_kind: "STOP".to_string(),
+            summary_line: "ML pricer unavailable/rate-limited — check live Trade2 comps"
+                .to_string(),
+            item_text: entry.item_text.clone(),
+        };
     }
 
-    let is_stop = top_kind.eq_ignore_ascii_case("STOP");
-    let is_vendor_kind = top_kind.eq_ignore_ascii_case("VENDOR");
+    let is_stop = top_kind == "STOP";
+    let is_vendor_kind = top_kind == "VENDOR";
+    let opt_ev_d = top.ev_div.max(0.0);
+    let step_cost_d = top.cost_div.max(0.0);
+    let net_gain_d = if is_stop || is_vendor_kind {
+        0.0
+    } else {
+        top.net_div
+    };
+
     let eff_min_net = if min_craft_net_div.is_finite() && min_craft_net_div > 0.0 {
         MIN_CRAFT_NET_GAIN_D.max(min_craft_net_div)
     } else {
         MIN_CRAFT_NET_GAIN_D
     };
-    let below_custom_min = min_craft_net_div.is_finite()
-        && min_craft_net_div > 0.0
-        && !is_stop
-        && !is_vendor_kind
-        && net_gain_d >= MIN_CRAFT_NET_GAIN_D
-        && net_gain_d < eff_min_net - 1e-9;
 
-    // Uncovered-slot safety gate: when a Live Trade2 Surface was NOT used (either an
-    // unsupported slot like Spear / Sacrificial Regalia, or a supported slot falling back
-    // to offline GBDT because its surface hasn't been warmed yet like unwarmed Jewels),
-    // offline GBDT estimates are unverified against live Trade2 comps and MUST NEVER promote
-    // speculative `CRAFT` verdicts!
-    let unverified_gbdt_only = !is_live_surface
-        && !report.corrupted
-        && (report.engine.contains("GBDT")
-            || !poe2_merchant::live_surface::is_live_surface_supported(slot_trim));
-    if unverified_gbdt_only {
-        opt_ev_d = as_is_d;
-        net_gain_d = 0.0;
-    }
+    // Detect if a positive craft was suppressed solely by a custom `min_craft_net_div` threshold.
+    let skipped_craft_below_min: Option<(&str, f64)> =
+        if min_craft_net_div.is_finite() && min_craft_net_div > 0.0 {
+            if !is_stop
+                && !is_vendor_kind
+                && net_gain_d >= MIN_CRAFT_NET_GAIN_D
+                && net_gain_d < eff_min_net - 1e-9
+            {
+                Some((top.short_name.as_str(), net_gain_d))
+            } else if is_stop {
+                report
+                    .alternatives
+                    .iter()
+                    .find(|m| {
+                        let k = map_advisor_move_to_kind(m);
+                        k != "STOP"
+                            && k != "VENDOR"
+                            && m.net_div >= MIN_CRAFT_NET_GAIN_D
+                            && m.net_div < eff_min_net - 1e-9
+                    })
+                    .map(|m| (m.short_name.as_str(), m.net_div))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
 
-    let verdict = if report.vendor_for_gold
-        || opt_ev_d < junk_floor_d
-        || is_vendor_kind
+    let verdict = if is_vendor_kind
+        || (report.pricing.source == V3PriceSource::Vendor && (is_stop || net_gain_d < eff_min_net - 1e-9))
+        || (opt_ev_d < junk_floor_d && as_is_d < junk_floor_d)
         || (is_stop && as_is_d < junk_floor_d)
     {
         CraftVerdict::Junk
-    } else if !unverified_gbdt_only && !is_stop && net_gain_d >= eff_min_net - 1e-9 {
+    } else if !is_stop && !is_vendor_kind && net_gain_d >= eff_min_net - 1e-9 {
         CraftVerdict::Craft
     } else if as_is_d >= junk_floor_d {
         CraftVerdict::Sell
@@ -444,53 +638,59 @@ pub fn classify_solved_item_with_min_net(
 
     let best_move = match verdict {
         CraftVerdict::Junk => "Vendor for Gold".to_string(),
-        CraftVerdict::Sell if unverified_gbdt_only => "Check Trade2 (no live surface)".to_string(),
         CraftVerdict::Sell => "Sell As-Is".to_string(),
-        CraftVerdict::Craft => match top {
-            Some(mv) if !mv.target_mod_text.is_empty() && mv.target_mode != "none" => {
-                format!("{} -> {}", mv.short_name, mv.target_mod_text)
+        CraftVerdict::Craft => {
+            if !top.target_mod.trim().is_empty() {
+                format!("{} -> {}", top.short_name, top.target_mod)
+            } else if !top.short_name.trim().is_empty() {
+                top.short_name.clone()
+            } else {
+                "Craft".to_string()
             }
-            Some(mv) => mv.short_name.clone(),
-            None => "Craft".to_string(),
-        },
+        }
     };
 
-    let orb_bucket = OrbBucket::classify(verdict, top_kind, &best_move);
-    let short_tag = if unverified_gbdt_only && verdict == CraftVerdict::Sell {
-        "CHK".to_string()
+    let orb_bucket = if verdict == CraftVerdict::Craft && top_kind == "FINISH" {
+        OrbBucket::ExaltOmen
+    } else {
+        OrbBucket::classify(verdict, top_kind, &best_move)
+    };
+    let short_tag = if verdict == CraftVerdict::Craft && top_kind == "FINISH" {
+        "FINISH".to_string()
     } else {
         short_tag_for_move(verdict, top_kind, &best_move)
+    };
+
+    let live_tag = match report.pricing.source {
+        V3PriceSource::LiveCompsAndMl | V3PriceSource::LiveUnique => " [Live]",
+        V3PriceSource::MlPrior | V3PriceSource::Vendor | V3PriceSource::Unavailable => "",
     };
 
     let summary_line = match verdict {
         CraftVerdict::Junk => {
             format!(
                 "Vendor for Gold (<2c; est {})",
-                format_compact_val(opt_ev_d, cpd)
-            )
-        }
-        CraftVerdict::Sell if unverified_gbdt_only => {
-            format!(
-                "No Live Surface for {} (offline GBDT est {} — check Trade2)",
-                slot_trim,
-                format_listable_price(as_is_d, cpd),
-            )
-        }
-        CraftVerdict::Sell if below_custom_min => {
-            let skipped = top.map(|m| m.short_name.as_str()).unwrap_or("craft");
-            format!(
-                "Sell As-Is {} (best {} < {} min: {skipped})",
-                format_listable_price(as_is_d, cpd),
-                poe2_craft_solver::fmt_craft_net_div(net_gain_d),
-                poe2_craft_solver::fmt_min_div_threshold(min_craft_net_div),
+                format_compact_val(opt_ev_d.max(as_is_d), cpd)
             )
         }
         CraftVerdict::Sell => {
-            format!("Sell As-Is {}", format_listable_price(as_is_d, cpd))
+            if let Some((skipped, skipped_net)) = skipped_craft_below_min {
+                format!(
+                    "Sell As-Is {}{live_tag} (best {} < {} min: {skipped})",
+                    format_listable_price(as_is_d, cpd),
+                    poe2_craft_solver::fmt_craft_net_div(skipped_net),
+                    poe2_craft_solver::fmt_min_div_threshold(min_craft_net_div),
+                )
+            } else {
+                format!(
+                    "Sell As-Is {}{live_tag}",
+                    format_listable_price(as_is_d, cpd)
+                )
+            }
         }
         CraftVerdict::Craft => {
             format!(
-                "{} | EV {} ({} net, cost {})",
+                "{} | EV {} ({} net, cost {}){live_tag}",
                 best_move,
                 format_compact_val(opt_ev_d, cpd),
                 format_compact_signed(net_gain_d, cpd),
@@ -612,164 +812,40 @@ fn make_skipped_item(entry: &TradeStashEntry, err: &str) -> CraftStashItem {
         step_cost_d: 0.0,
         best_move: "Inspect manually".to_string(),
         top_kind: "STOP".to_string(),
-        summary_line: format!("Solver skipped: {err}"),
+        summary_line: format!("Advisor skipped: {err}"),
         item_text: entry.item_text.clone(),
     }
 }
 
-/// Evaluate a list of fetched [`TradeStashEntry`] items with `engine` in parallel across up to 8
-/// worker threads (lock-free dynamic work stealing + `item_text` deduplication), reusing any
-/// unchanged item IDs from `existing_items`, auto-detecting `12` vs `24` quad grid dimensions per
-/// tab, and assembling a deterministic [`CraftStashSheet`].
-pub fn evaluate_trade_stash_entries(
-    entries: Vec<TradeStashEntry>,
-    league: &str,
-    account: &str,
-    grid_override: &HashMap<String, u32>,
-    engine: &CraftSolverEngine,
-    existing_items: Option<&HashMap<String, CraftStashItem>>,
-) -> CraftStashSheet {
-    let empty_surfaces: HashMap<String, LiveSurfaceValuator> = HashMap::new();
-    evaluate_trade_stash_entries_with_surfaces(
-        entries,
-        league,
-        account,
-        grid_override,
-        engine,
-        existing_items,
-        &empty_surfaces,
-    )
-}
-
-fn parse_first_int_fast(line: &str) -> i32 {
-    let mut in_num = false;
-    let mut val: i32 = 0;
-    for b in line.bytes() {
-        if b.is_ascii_digit() {
-            in_num = true;
-            val = val.saturating_mul(10).saturating_add((b - b'0') as i32);
-        } else if in_num {
-            break;
-        }
-    }
-    val
-}
-
-/// Cheaply derive `(slot_key, ilvl)` from PoE2 item header lines without running the full mod
-/// parser (`parse_poe2_item`), avoiding double parsing per item and enabling pre-batch surface
-/// filtering and shared `ModPools` precomputation.
-pub(crate) fn fast_slot_key_and_ilvl(text: &str, fallback_base: &str, fallback_ilvl: u8) -> (String, u8) {
-    let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
-    let mut item_class = "";
-    let mut header_base = "";
-    let mut ilvl = if fallback_ilvl > 0 { fallback_ilvl } else { 82 };
-    let mut armour = 0i32;
-    let mut evasion = 0i32;
-    let mut es = 0i32;
-
-    let mut lines = text.lines().map(str::trim).filter(|l| !l.is_empty());
-    while let Some(ln) = lines.next() {
-        if let Some(rest) = ln.strip_prefix("Item Class:") {
-            item_class = rest.trim();
-        } else if let Some(rest) = ln.strip_prefix("Rarity:") {
-            let rarity = rest.trim();
-            if let Some(l1) = lines.next()
-                && l1 != "--------"
-            {
-                let is_rare_or_unique = rarity.eq_ignore_ascii_case("rare")
-                    || rarity.eq_ignore_ascii_case("unique");
-                if is_rare_or_unique {
-                    if let Some(l2) = lines.next() {
-                        if l2 != "--------" {
-                            header_base = l2;
-                        } else {
-                            header_base = l1;
-                        }
-                    } else {
-                        header_base = l1;
-                    }
-                } else {
-                    header_base = l1;
-                }
-            }
-        } else if let Some(rest) = ln.strip_prefix("Item Level:") {
-            if let Ok(v) = rest.trim().parse::<u8>() {
-                ilvl = v;
-            }
-            break;
-        } else if ln.starts_with("Energy Shield:") {
-            es = parse_first_int_fast(ln).max(0);
-        } else if ln.starts_with("Evasion Rating:") {
-            evasion = parse_first_int_fast(ln).max(0);
-        } else if ln.starts_with("Armour:") {
-            armour = parse_first_int_fast(ln).max(0);
-        }
-    }
-
-    let raw_base = if !header_base.is_empty() {
-        header_base
-    } else {
-        fallback_base
-    };
-    let stripped = poe2_craft_solver::strip_base_prefixes(raw_base);
-    let canonical_base = if poe2_craft_solver::lookup_base(stripped).is_some() {
-        stripped
-    } else if let Some(c) =
-        poe2_craft_solver::extract_canonical_base_for_class(stripped, item_class)
-    {
-        c
-    } else {
-        stripped
-    };
-    let slot_key =
-        poe2_craft_solver::resolve_slot_key(item_class, canonical_base, armour, evasion, es);
-    (slot_key, ilvl)
-}
-
-/// Evaluate fetched [`TradeStashEntry`] items using preloaded per-slot [`LiveSurfaceValuator`]s
-/// (matching `pcb advise`, Craft Lab, and live `Ctrl+C` HUD valuation parity).
-pub fn evaluate_trade_stash_entries_with_surfaces(
-    entries: Vec<TradeStashEntry>,
-    league: &str,
-    account: &str,
-    grid_override: &HashMap<String, u32>,
-    engine: &CraftSolverEngine,
-    existing_items: Option<&HashMap<String, CraftStashItem>>,
-    surfaces: &HashMap<String, LiveSurfaceValuator>,
-) -> CraftStashSheet {
-    evaluate_trade_stash_entries_with_surfaces_and_min_net(
-        entries,
-        league,
-        account,
-        grid_override,
-        engine,
-        existing_items,
-        surfaces,
-        0.0,
-    )
-}
-
-/// Evaluate fetched [`TradeStashEntry`] items using preloaded per-slot [`LiveSurfaceValuator`]s
-/// while enforcing a minimum crafting profit threshold (`min_craft_net_div`).
+/// Evaluate fetched [`TradeStashEntry`] items with the V3 2-pass pipeline:
+/// - **Pass 1 (`0` Trade2 calls):** Warm `poe2price_cache.json` across all unique stash items in
+///   ONE parallel `fetch_poe2price_batch` call, then run `advise_item_v3` (`allow_live_comps: false`)
+///   on each unique item.
+/// - **Pass 2 (Selective Live Trade2 Comps):** When `allow_live_comps` is true, confirm the top
+///   craft/sell hits (`fair_div >= 2.0` or `verdict.net_div >= 1.5`, capped at
+///   [`MAX_CRAFT_STASH_LIVE_COMP_CONFIRMATIONS`] = 12 per scan) via `advise_item_v3` with
+///   `allow_live_comps: true`.
 #[allow(clippy::too_many_arguments)]
-pub fn evaluate_trade_stash_entries_with_surfaces_and_min_net(
+pub fn evaluate_trade_stash_entries_v3(
     entries: Vec<TradeStashEntry>,
     league: &str,
+    league_dir: &Path,
     account: &str,
     grid_override: &HashMap<String, u32>,
-    engine: &CraftSolverEngine,
+    pdb: &Poe2Db,
+    prices: &SolverPrices,
     existing_items: Option<&HashMap<String, CraftStashItem>>,
-    surfaces: &HashMap<String, LiveSurfaceValuator>,
     min_craft_net_div: f64,
+    allow_live_comps: bool,
+    poesessid: Option<&str>,
 ) -> CraftStashSheet {
     struct UnsolvedGroup<'a> {
         text: &'a str,
-        slot_key: String,
-        ilvl: u8,
         indices: Vec<usize>,
     }
 
-    let cpd = engine.prices().cpd;
+    let cpd = prices.effective_cpd();
+    let epd = prices.effective_epd();
     let total_entries = entries.len();
     let mut results: Vec<Option<CraftStashItem>> = vec![None; total_entries];
     let mut unsolved_groups: Vec<UnsolvedGroup<'_>> = Vec::new();
@@ -808,150 +884,123 @@ pub fn evaluate_trade_stash_entries_with_surfaces_and_min_net(
             unsolved_groups[g_idx].indices.push(idx);
         } else {
             let g_idx = unsolved_groups.len();
-            let (slot_key, ilvl) =
-                fast_slot_key_and_ilvl(&entry.item_text, &entry.base_type, entry.ilvl);
             text_to_group.insert(entry.item_text.as_str(), g_idx);
             unsolved_groups.push(UnsolvedGroup {
                 text: entry.item_text.as_str(),
-                slot_key,
-                ilvl,
                 indices: vec![idx],
             });
         }
     }
 
     if !unsolved_groups.is_empty() {
-        let max_workers = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4)
-            .clamp(1, 8);
-        let num_workers = max_workers.min(unsolved_groups.len());
         let total_unique = unsolved_groups.len();
         let total_unsolved = total_entries - reused_count;
-
         if reused_count > 0 {
             eprintln!(
-                "[craft-stash] reusing {reused_count} unchanged items, solving {total_unsolved} items ({total_unique} unique) across {num_workers} threads..."
+                "[craft-stash] reusing {reused_count} unchanged items, running V3 Pass 1 on {total_unsolved} items ({total_unique} unique)..."
             );
-        } else if total_unique >= 8 {
+        } else if total_unique >= 4 {
             eprintln!(
-                "[craft-stash] solving {total_unsolved} items ({total_unique} unique) in parallel across {num_workers} threads..."
+                "[craft-stash] running V3 Pass 1 on {total_unsolved} items ({total_unique} unique)..."
             );
         }
 
-        // Pre-build a shared read-only `ModPools` map for all unique `(slot_key, ilvl)` pairs
-        // across the batch in parallel BEFORE spawning workers so 8 workers never redundantly
-        // rebuild identical `ModPools` from `poe2db_1_0.json` up to 8x.
-        let unique_pool_keys: Vec<(String, u8)> = {
-            let mut seen: HashSet<(String, u8)> = HashSet::new();
-            for g in &unsolved_groups {
-                if !g.slot_key.is_empty() && !g.slot_key.eq_ignore_ascii_case("Unknown") {
-                    seen.insert((g.slot_key.clone(), g.ilvl));
-                }
-            }
-            seen.into_iter().collect()
-        };
-        let shared_pools: HashMap<(String, u8), (ModPools, usize)> = if unique_pool_keys.is_empty()
-        {
-            HashMap::new()
-        } else {
-            unique_pool_keys
-                .par_iter()
-                .map(|(sk, ilvl)| {
-                    let built = engine.poe2db().build_mod_pools(sk, *ilvl);
-                    ((sk.clone(), *ilvl), built)
-                })
-                .collect()
-        };
+        // Pass 1a: Warm poe2price cache across all unique items (raw + projected) in ONE parallel batch (`0` Trade2 calls)
+        let unique_texts: Vec<&str> = unsolved_groups.iter().map(|g| g.text).collect();
+        let (warm_texts, _) = collect_poe2price_warm_texts(&unique_texts, pdb);
+        if !warm_texts.is_empty() {
+            let warm_refs: Vec<&str> = warm_texts.iter().map(String::as_str).collect();
+            let _ = fetch_poe2price_batch(
+                &warm_refs,
+                league,
+                league_dir,
+                epd,
+                false,
+                false,
+                None,
+            );
+        }
 
-        // Depth-2 batch triage (Normal items already expand 4-ply through Transmute->Augment->Regal/Essence->Exalt);
-        // clicking "Open in Craft Lab" runs full depth-3 + infinite-horizon MDP + 3k risk rollouts.
-        let depth = 2u8;
-        let include_mdp = false;
-
-        let solve_one =
-            |g: &UnsolvedGroup<'_>,
-             local_pools: &mut HashMap<(String, u8), (ModPools, usize)>| {
-                let surface_val: Option<&dyn LeafValuator> = surfaces
-                    .get(&g.slot_key)
-                    .map(|v| v as &dyn LeafValuator);
-                engine.solve_item_with_pool_cache_and_valuator(
-                    g.text,
-                    depth,
-                    include_mdp,
-                    local_pools,
-                    surface_val,
-                )
+        // Pass 1b: Run V3 Craft Advisor with `allow_live_comps: false` using the warm ML cache
+        let mut reports: Vec<std::result::Result<CraftAdvisorReport, String>> =
+            Vec::with_capacity(total_unique);
+        for (idx, group) in unsolved_groups.iter().enumerate() {
+            let req = CraftAdvisorRequest {
+                item_text: group.text,
+                league,
+                league_dir,
+                pdb,
+                prices,
+                allow_live_comps: false,
+                no_cache: false,
+                min_craft_net_div,
+                poesessid,
+                bin_override: None,
             };
+            let res = advise_item_v3(&req).map_err(|e| format!("{e:#}"));
+            reports.push(res);
+            let done = idx + 1;
+            if total_unique >= 8 && (done.is_multiple_of(25) || done == total_unique) {
+                eprintln!("[craft-stash] V3 Pass 1 evaluated {done}/{total_unique} unique items...");
+            }
+        }
 
-        let solved_reports: Vec<Result<SolveReport, String>> = if num_workers <= 1 {
-            let mut local_pools = shared_pools;
-            unsolved_groups
+        // Pass 2: Selective live Trade2 comp confirmation on top hits (capped at 12 per scan)
+        if allow_live_comps {
+            let mut top_candidates: Vec<(usize, f64)> = reports
                 .iter()
-                .map(|g| solve_one(g, &mut local_pools))
-                .collect()
-        } else {
-            let next_work = AtomicUsize::new(0);
-            let completed = AtomicUsize::new(0);
-            let groups_slice: &[UnsolvedGroup<'_>] = &unsolved_groups;
-            let shared_pools_ref = &shared_pools;
+                .enumerate()
+                .filter_map(|(g_idx, res)| {
+                    let rep = res.as_ref().ok()?;
+                    let kind = map_advisor_move_to_kind(&rep.verdict);
+                    let craft_net = if kind == "STOP" || kind == "VENDOR" {
+                        0.0
+                    } else {
+                        rep.verdict.net_div
+                    };
+                    if rep.pricing.fair_div >= 2.0 || craft_net >= 1.5 {
+                        Some((g_idx, craft_net.max(rep.pricing.fair_div)))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            top_candidates.sort_by(|a, b| b.1.total_cmp(&a.1));
+            top_candidates.truncate(MAX_CRAFT_STASH_LIVE_COMP_CONFIRMATIONS);
 
-            let worker_batches: Vec<Vec<(usize, Result<SolveReport, String>)>> =
-                std::thread::scope(|s| {
-                    let handles: Vec<_> = (0..num_workers)
-                        .map(|_| {
-                            let next_ref = &next_work;
-                            let done_ref = &completed;
-                            let solve_ref = &solve_one;
-                            s.spawn(move || {
-                                let mut local_pools = shared_pools_ref.clone();
-                                let mut batch = Vec::new();
-                                loop {
-                                    let g_idx = next_ref.fetch_add(1, Ordering::Relaxed);
-                                    if g_idx >= groups_slice.len() {
-                                        break;
-                                    }
-                                    let rep = solve_ref(&groups_slice[g_idx], &mut local_pools);
-                                    batch.push((g_idx, rep));
-
-                                    let done = done_ref.fetch_add(1, Ordering::Relaxed) + 1;
-                                    if done.is_multiple_of(25) || done == total_unique {
-                                        eprintln!(
-                                            "[craft-stash] evaluated {done}/{total_unique} unique items..."
-                                        );
-                                    }
-                                }
-                                batch
-                            })
-                        })
-                        .collect();
-
-                    handles
-                        .into_iter()
-                        .map(|h| h.join().unwrap_or_default())
-                        .collect()
-                });
-
-            let mut out: Vec<Option<Result<SolveReport, String>>> =
-                (0..total_unique).map(|_| None).collect();
-            for batch in worker_batches {
-                for (g_idx, rep) in batch {
-                    out[g_idx] = Some(rep);
+            if !top_candidates.is_empty() {
+                eprintln!(
+                    "[craft-stash] V3 Pass 2 confirming {} top hit(s) against live Trade2 comps...",
+                    top_candidates.len()
+                );
+                for (g_idx, _) in top_candidates {
+                    let req = CraftAdvisorRequest {
+                        item_text: unsolved_groups[g_idx].text,
+                        league,
+                        league_dir,
+                        pdb,
+                        prices,
+                        allow_live_comps: true,
+                        no_cache: false,
+                        min_craft_net_div,
+                        poesessid,
+                        bin_override: None,
+                    };
+                    if let Ok(live_rep) = advise_item_v3(&req) {
+                        reports[g_idx] = Ok(live_rep);
+                    }
                 }
             }
-            out.into_iter()
-                .map(|r| r.unwrap_or_else(|| Err("worker did not return result".into())))
-                .collect()
-        };
+        }
 
-        for (group, rep) in unsolved_groups.into_iter().zip(solved_reports) {
+        for (group, rep) in unsolved_groups.into_iter().zip(reports) {
             match rep {
                 Ok(report) => {
                     for orig_idx in group.indices {
-                        results[orig_idx] = Some(classify_solved_item_with_min_net(
+                        results[orig_idx] = Some(classify_v3_advisor_item_with_min_net(
                             &entries[orig_idx],
                             &report,
-                            Some(engine.prices()),
+                            Some(prices),
                             min_craft_net_div,
                         ));
                     }
@@ -1052,8 +1101,9 @@ fn load_craft_stash_item_cache(
 /// Shared end-to-end runner for BOTH `pcb craft-stash --refresh` and the GPUI **"Scan Wisdom Tabs"** button:
 /// 1. Loads `craft_stash_config.json` (applying any CLI overrides).
 /// 2. Queries Trade2 public buyout listings for the configured account + Wisdom prices (`997/998/999`).
-/// 3. Loads `eval_trees_1_0.bin`, `poe2db_1_0.json`, and cached `poe.ninja` currency rates.
-/// 4. Runs `poe2-craft-solver` on every fetched item and classifies `CRAFT` / `SELL` / `JUNK`.
+/// 3. Loads `poe2db_1_0.json` and cached `poe.ninja` currency rates.
+/// 4. Runs the V3 2-pass pipeline (`fetch_poe2price_batch` + `advise_item_v3` Pass 1 offline ML
+///    followed by Pass 2 live Trade2 comp confirmation on top hits) and classifies `CRAFT` / `SELL` / `JUNK`.
 /// 5. Atomically persists `craft_stash_sheet.json` and merges any existing `craft_stash_done.json`.
 pub fn run_craft_stash_scan(
     opts: &CraftStashScanOptions,
@@ -1085,10 +1135,12 @@ pub fn run_craft_stash_scan(
         );
     }
 
-    let item_cache_path =
-        league_state_dir(&opts.state_dir, &opts.league).join("craft_stash_item_cache.json");
+    let league_dir = league_state_dir(&opts.state_dir, &opts.league);
+    let item_cache_path = league_dir.join("craft_stash_item_cache.json");
     let mut item_cache: HashMap<String, TradeStashEntry> =
         load_craft_stash_item_cache(&item_cache_path, opts.from_cache_only, opts.force_rescan);
+
+    let poesessid: Option<String> = trade.and_then(TradeClient::current_session_cookie);
 
     let entries = if opts.from_cache_only {
         if item_cache.is_empty() {
@@ -1137,10 +1189,10 @@ pub fn run_craft_stash_scan(
     };
 
     if entries.is_empty() {
-        let league_dir = league_state_dir(&opts.state_dir, &opts.league);
         let rl_path = poe2_merchant::trade2_rate_limit_path(&league_dir);
         let cooldown = poe2_merchant::remaining_cooldown_secs(&rl_path);
-        let (disc_tabs, disc_tags) = discover_cached_tabs_and_tags(&league_dir.join("merchant_item_cache.json"));
+        let (disc_tabs, disc_tags) =
+            discover_cached_tabs_and_tags(&league_dir.join("merchant_item_cache.json"));
         let diag = format_empty_tab_diagnostic(
             "Craft Stash",
             &cfg.account,
@@ -1153,56 +1205,38 @@ pub fn run_craft_stash_scan(
         eprintln!("[craft-stash] {diag}");
     }
 
-    let gbdt_path = resolve_solver_artifact(
-        &opts.state_dir,
-        &opts.data_dir,
-        &opts.league,
-        "eval_trees_1_0.bin",
-    );
     let poe2db_path = resolve_solver_artifact(
         &opts.state_dir,
         &opts.data_dir,
         &opts.league,
         "poe2db_1_0.json",
     );
-    let mut engine = CraftSolverEngine::load_optional(gbdt_path.as_deref(), poe2db_path.as_deref());
+    let pdb = load_poe2db_optional(poe2db_path.as_deref());
 
     let ninja = NinjaClient::new(opts.state_dir.join("ninja"));
     let book = ninja.load_cached_book(&opts.league);
-    engine.set_prices(solver_prices_from_book(&book));
-
-    let league_dir = league_state_dir(&opts.state_dir, &opts.league);
-    let batch_slots: HashSet<String> = entries
-        .iter()
-        .map(|e| fast_slot_key_and_ilvl(&e.item_text, &e.base_type, e.ilvl).0)
-        .filter(|sk| !sk.is_empty() && !sk.eq_ignore_ascii_case("Unknown"))
-        .collect();
-    let (surfaces, surface_mtimes) =
-        load_league_live_surfaces_for_slots(&league_dir, Some(&batch_slots));
-    if !surfaces.is_empty() {
-        eprintln!(
-            "[craft-stash] loaded {} live Trade2 slot surfaces for parity valuation",
-            surfaces.len()
-        );
-    }
+    let solver_prices = solver_prices_from_book(&book);
 
     let sheet_path = craft_stash_sheet_path(&opts.state_dir, &opts.league);
     let existing_items: Option<HashMap<String, CraftStashItem>> =
         if !opts.from_cache_only && !opts.force_rescan {
-            load_reusable_existing_items(&sheet_path, gbdt_path.as_deref(), &surface_mtimes)
+            load_reusable_existing_items(&sheet_path, poe2db_path.as_deref())
         } else {
             None
         };
 
-    let mut sheet = evaluate_trade_stash_entries_with_surfaces_and_min_net(
+    let mut sheet = evaluate_trade_stash_entries_v3(
         entries,
         &opts.league,
+        &league_dir,
         &cfg.account,
         &cfg.grid_override,
-        &engine,
+        &pdb,
+        &solver_prices,
         existing_items.as_ref(),
-        &surfaces,
         opts.min_craft_net_div,
+        !opts.from_cache_only,
+        poesessid.as_deref(),
     );
 
     sheet
@@ -1215,63 +1249,6 @@ pub fn run_craft_stash_scan(
     }
 
     Ok(sheet)
-}
-
-/// Preload `live_surface_<slot>.json` valuators in `league_dir` in parallel via `rayon`,
-/// restricted to `needed_slots` when provided (or all supported slots when `None`).
-/// Returns both the slot-keyed valuator map and per-slot file `mtime`s for granular invalidation.
-pub fn load_league_live_surfaces_for_slots(
-    league_dir: &Path,
-    needed_slots: Option<&HashSet<String>>,
-) -> (
-    HashMap<String, LiveSurfaceValuator>,
-    HashMap<String, SystemTime>,
-) {
-    let slot_keys: Vec<&str> = SUPPORTED_SURFACE_SLOTS
-        .iter()
-        .chain(["Ruby Jewel", "Emerald Jewel"].iter())
-        .copied()
-        .filter(|&slot_key| needed_slots.is_none_or(|needed| needed.contains(slot_key)))
-        .collect();
-
-    let loaded: Vec<(String, LiveSurfaceValuator, Option<SystemTime>)> = slot_keys
-        .par_iter()
-        .filter_map(|&slot_key| {
-            let path = live_surface_path(league_dir, slot_key);
-            if !path.is_file() {
-                return None;
-            }
-            let surf = load_live_surface(&path)?;
-            let mt = path_mtime(&path);
-            Some((
-                slot_key.to_string(),
-                LiveSurfaceValuator::from_surface(surf),
-                mt,
-            ))
-        })
-        .collect();
-
-    let mut surfaces = HashMap::with_capacity(loaded.len());
-    let mut mtimes = HashMap::with_capacity(loaded.len());
-    for (slot_key, val, mt) in loaded {
-        if let Some(t) = mt {
-            mtimes.insert(slot_key.clone(), t);
-        }
-        surfaces.insert(slot_key, val);
-    }
-    (surfaces, mtimes)
-}
-
-/// Preload all available `live_surface_<slot>.json` valuators in `league_dir` across every
-/// supported slot (plus `"Ruby Jewel"` and `"Emerald Jewel"`), returning both the slot-keyed
-/// valuator map and per-slot file `mtime`s.
-pub fn load_league_live_surfaces(
-    league_dir: &Path,
-) -> (
-    HashMap<String, LiveSurfaceValuator>,
-    HashMap<String, SystemTime>,
-) {
-    load_league_live_surfaces_for_slots(league_dir, None)
 }
 
 fn path_mtime(path: &Path) -> Option<SystemTime> {
@@ -1311,19 +1288,16 @@ pub(crate) fn discover_cached_tabs_and_tags(cache_path: &Path) -> (Vec<String>, 
     (tabs, tags)
 }
 
-/// Load existing `craft_stash_sheet.json` items for incremental reuse.
-/// Invalidates the entire sheet if `eval_trees_1_0.bin` is newer than `sheet_path`, and performs
-/// per-slot invalidation against `surface_mtimes` so refreshing one slot's `live_surface_<slot>.json`
-/// only invalidates cached items in THAT slot.
+/// Load existing `craft_stash_sheet.json` items for incremental reuse, invalidating the cache if
+/// `poe2db_1_0.json` is newer than `sheet_path`.
 fn load_reusable_existing_items(
     sheet_path: &Path,
-    gbdt_path: Option<&Path>,
-    surface_mtimes: &HashMap<String, SystemTime>,
+    poe2db_path: Option<&Path>,
 ) -> Option<HashMap<String, CraftStashItem>> {
     let sheet_mtime = path_mtime(sheet_path)?;
-    if let Some(gbdt) = gbdt_path
-        && let Some(gbdt_mtime) = path_mtime(gbdt)
-        && gbdt_mtime > sheet_mtime
+    if let Some(pdb) = poe2db_path
+        && let Some(pdb_mtime) = path_mtime(pdb)
+        && pdb_mtime > sheet_mtime
     {
         return None;
     }
@@ -1331,11 +1305,6 @@ fn load_reusable_existing_items(
     let map: HashMap<String, CraftStashItem> = sheet
         .items
         .into_iter()
-        .filter(|it| {
-            !surface_mtimes
-                .get(&it.slot)
-                .is_some_and(|&surf_mtime| surf_mtime > sheet_mtime)
-        })
         .map(|it| (it.id.clone(), it))
         .collect();
     (!map.is_empty()).then_some(map)
@@ -1545,7 +1514,7 @@ pub fn build_craft_stash_overlay_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use poe2_craft_solver::{RankedMove, VisualSlots};
+    use poe2_merchant::{PriceReliability, V3PriceVerdict};
 
     fn sample_entry(id: &str, tab: &str, x: u32, y: u32) -> TradeStashEntry {
         TradeStashEntry {
@@ -1564,114 +1533,144 @@ mod tests {
         }
     }
 
-    fn make_report(
-        as_is_d: f64,
-        kind: &str,
+    fn make_v3_report(
+        fair_div: f64,
+        move_id: &str,
+        badge: &str,
         short_name: &str,
-        ev_d: f64,
-        cost_d: f64,
-        vendor: bool,
-    ) -> SolveReport {
-        SolveReport {
-            engine: "test".into(),
-            item: "Storm Stride".into(),
+        ev_div: f64,
+        cost_div: f64,
+        source: V3PriceSource,
+    ) -> CraftAdvisorReport {
+        let net_div = if move_id == "stop" || move_id == "vendor" {
+            0.0
+        } else {
+            ev_div - fair_div
+        };
+        let verdict = AdvisorMove {
+            move_id: move_id.into(),
+            short_name: short_name.into(),
+            action_label: short_name.into(),
+            badge: badge.into(),
+            target_slot: String::new(),
+            target_mod: String::new(),
+            cost_div,
+            ev_div,
+            net_div,
+            hit_prob: 0.75,
+            expected_downside_div: 0.0,
+            transparent_summary: format!("{short_name} (EV {ev_div:.2}d)"),
+            outcomes: Vec::new(),
+            plan_steps: Vec::new(),
+        };
+        CraftAdvisorReport {
             item_name: "Storm Stride".into(),
             base_type: "Sekhema Sandals".into(),
-            item_class: "Boots".into(),
-            rarity: "Rare".into(),
             slot_key: "Boots (INT)".into(),
-            slot_id: 0,
+            rarity: "Rare".into(),
             ilvl: 82,
             quality: 20,
             sockets: 2,
-            corrupted: false,
-            lock_reason: None,
-            slots: String::new(),
-            visual_slots: VisualSlots {
-                prefixes: Vec::new(),
-                suffixes: Vec::new(),
-                max_p: 3,
-                max_s: 3,
+            prefixes: 2,
+            suffixes: 2,
+            max_prefixes: 3,
+            max_suffixes: 3,
+            is_crafted: false,
+            is_fractured: false,
+            is_desecrated: false,
+            is_corrupted: false,
+            observed_es: 210,
+            projected_es: 210,
+            pricing: V3PriceVerdict {
+                fair_div,
+                fast_div: fair_div * 0.82,
+                as_is_ml_div: fair_div,
+                projected_ml_div: None,
+                ml_estimate: None,
+                live_comps: None,
+                source,
+                reliability: PriceReliability::Moderate,
+                projected_es: Some(210),
+                observed_es: Some(210),
+                unfinished_finish_note: None,
+                elapsed_ms: 5,
             },
-            chaos_per_div: 20.0,
-            vendor_for_gold: vendor,
-            projected_es_greater: 0,
-            projected_es_perfect: 0,
-            total_dps: 0.0,
-            phys_dps: 0.0,
-            ele_dps: 0.0,
-            current_value_d: as_is_d,
-            current_floor_q30_d: as_is_d,
-            current_median_q50_d: as_is_d,
-            comp_confidence: poe2_craft_solver::CompConfidence::Low,
-            local_k_comps: 0,
-            knn_median_div: None,
-            unk_poe2db_weights: 0,
-            depth: 3,
-            states_evaluated: 10,
-            elapsed_ms: 1.0,
+            verdict: verdict.clone(),
+            alternatives: vec![verdict],
             warnings: Vec::new(),
-            eval_attribution: Vec::new(),
-            ranked_lines: vec![RankedMove {
-                action: short_name.into(),
-                kind: kind.into(),
-                short_name: short_name.into(),
-                badge: String::new(),
-                cost_d,
-                ev_d,
-                floor_ev_d: None,
-                gain_d: ev_d - as_is_d,
-                exp_total_spend_d: None,
-                std_d: None,
-                target_slot_id: String::new(),
-                target_mod_text: String::new(),
-                target_mode: if vendor { "vendor" } else { "none" }.into(),
-                next_step_short: String::new(),
-                outcomes: Vec::new(),
-                unveil_picks: Vec::new(),
-                unveil_pick_hint: None,
-            }],
-            mdp: None,
-            listed_ask_div: None,
-            listed_ask_label: None,
-            min_net_skipped: None,
+            elapsed_ms: 10,
         }
     }
 
     #[test]
-    fn classify_solved_item_distinguishes_junk_sell_and_craft() {
+    fn classify_v3_advisor_item_distinguishes_junk_sell_and_craft() {
         let entry = sample_entry("e1", "Craft", 0, 0);
+        let pr = SolverPrices::empty(20.0, 200.0);
 
         // < 2c (0.10d at 20c/d) -> JUNK
-        let r_junk = make_report(0.03, "STOP", "Vendor for Gold", 0.03, 0.0, true);
-        let junk = classify_solved_item(&entry, &r_junk);
+        let r_junk = make_v3_report(
+            0.03,
+            "vendor",
+            "VENDOR",
+            "Vendor for Gold",
+            0.03,
+            0.0,
+            V3PriceSource::Vendor,
+        );
+        let junk = classify_v3_advisor_item(&entry, &r_junk, Some(&pr));
         assert_eq!(junk.verdict, CraftVerdict::Junk);
         assert_eq!(junk.orb_bucket, OrbBucket::Junk);
         assert_eq!(junk.short_tag, "JUNK");
 
         // STOP with >= 2c -> SELL
-        let r_sell = make_report(1.40, "STOP", "Sell As-Is", 1.40, 0.0, false);
-        let sell = classify_solved_item(&entry, &r_sell);
+        let r_sell = make_v3_report(
+            1.40,
+            "stop",
+            "STOP",
+            "Sell As-Is",
+            1.40,
+            0.0,
+            V3PriceSource::LiveCompsAndMl,
+        );
+        let sell = classify_v3_advisor_item(&entry, &r_sell, Some(&pr));
         assert_eq!(sell.verdict, CraftVerdict::Sell);
         assert_eq!(sell.orb_bucket, OrbBucket::SellAsIs);
         assert_eq!(sell.short_tag, "SELL");
+        assert!(sell.summary_line.contains("[Live]"));
 
         // Positive net gain >= 0.05d -> CRAFT with matching orb bucket & short tag
-        let r_craft = make_report(1.20, "HORROR", "Essence of Horror", 3.40, 0.80, false);
-        let craft = classify_solved_item(&entry, &r_craft);
+        let r_craft = make_v3_report(
+            1.20,
+            "essence_horror",
+            "HORROR",
+            "Essence of Horror",
+            3.40,
+            0.80,
+            V3PriceSource::LiveCompsAndMl,
+        );
+        let craft = classify_v3_advisor_item(&entry, &r_craft, Some(&pr));
         assert_eq!(craft.verdict, CraftVerdict::Craft);
         assert_eq!(craft.orb_bucket, OrbBucket::Essence);
         assert_eq!(craft.short_tag, "HORROR");
         assert!((craft.net_gain_d - 2.20).abs() < 1e-6);
 
         // Tiny net gain (< 0.05d) on sellable item -> SELL instead of churning clicks
-        let r_tiny = make_report(1.20, "EXALT_P", "Greater Exalt", 1.22, 0.05, false);
-        let tiny = classify_solved_item(&entry, &r_tiny);
+        let r_tiny = make_v3_report(
+            1.20,
+            "exalt_open_p",
+            "EXALT",
+            "Greater Exalt",
+            1.22,
+            0.05,
+            V3PriceSource::MlPrior,
+        );
+        let tiny = classify_v3_advisor_item(&entry, &r_tiny, Some(&pr));
         assert_eq!(tiny.verdict, CraftVerdict::Sell);
     }
 
     #[test]
     fn build_craft_stash_overlay_frame_renders_all_verdicts_and_f7_banner() {
+        let pr = SolverPrices::empty(25.0, 250.0);
         let mut tabs = HashMap::new();
         tabs.insert(
             "Wisdom1".into(),
@@ -1693,17 +1692,44 @@ mod tests {
             grid_rect: None,
             tabs,
             items: vec![
-                classify_solved_item(
+                classify_v3_advisor_item(
                     &sample_entry("c1", "Wisdom1", 0, 0),
-                    &make_report(1.0, "ELDRA", "Bloodvial of Eldra", 2.8, 0.4, false),
+                    &make_v3_report(
+                        1.0,
+                        "bloodvial_eldra",
+                        "CRAFT",
+                        "Bloodvial of Eldra",
+                        2.8,
+                        0.4,
+                        V3PriceSource::LiveCompsAndMl,
+                    ),
+                    Some(&pr),
                 ),
-                classify_solved_item(
+                classify_v3_advisor_item(
                     &sample_entry("s1", "Wisdom1", 2, 0),
-                    &make_report(1.4, "STOP", "Sell As-Is", 1.4, 0.0, false),
+                    &make_v3_report(
+                        1.4,
+                        "stop",
+                        "STOP",
+                        "Sell As-Is",
+                        1.4,
+                        0.0,
+                        V3PriceSource::MlPrior,
+                    ),
+                    Some(&pr),
                 ),
-                classify_solved_item(
+                classify_v3_advisor_item(
                     &sample_entry("j1", "Wisdom1", 4, 0),
-                    &make_report(0.02, "STOP", "Vendor for Gold", 0.02, 0.0, true),
+                    &make_v3_report(
+                        0.02,
+                        "vendor",
+                        "VENDOR",
+                        "Vendor for Gold",
+                        0.02,
+                        0.0,
+                        V3PriceSource::Vendor,
+                    ),
+                    Some(&pr),
                 ),
             ],
             done_ids: HashSet::new(),
@@ -1782,97 +1808,62 @@ mod tests {
     }
 
     #[test]
-    fn parallel_evaluation_matches_sequential_deterministically_and_respects_cache() {
-        let mut engine = CraftSolverEngine::from_parts(
-            None,
-            poe2_craft_solver::Poe2Db::empty(),
-            SolverPrices::default(),
+    fn evaluate_v3_reuses_unchanged_cached_items_and_updates_coordinates() {
+        let dir = std::env::temp_dir().join(format!(
+            "poe2_craft_stash_v3_cache_reuse_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut e0 = sample_entry("item-0", "Wisdom1", 0, 0);
+        e0.item_text = "Item Class: Boots\nRarity: Rare\nStorm Stride\nSekhema Sandals\n--------\nItem Level: 82\n--------\n+30 to maximum Energy Shield".into();
+
+        let mut cached_item = classify_v3_advisor_item(
+            &e0,
+            &make_v3_report(
+                2.5,
+                "stop",
+                "STOP",
+                "Sell As-Is",
+                2.5,
+                0.0,
+                V3PriceSource::LiveCompsAndMl,
+            ),
+            Some(&SolverPrices::empty(25.0, 250.0)),
         );
-
-        let entries: Vec<TradeStashEntry> = (0..12)
-            .map(|i| TradeStashEntry {
-                id: format!("item-{i:02}"),
-                tab: if i % 2 == 0 { "Wisdom1" } else { "Wisdom2" }.into(),
-                x: (i % 6) as u32 * 2,
-                y: (i / 6) as u32 * 2,
-                w: 2,
-                h: 2,
-                price_tag: "999 wisdom".into(),
-                name: if i % 3 == 0 {
-                    String::new()
-                } else {
-                    format!("Storm Stride {i}")
-                },
-                base_type: "Sekhema Sandals".into(),
-                rarity: if i % 3 == 0 { "Normal" } else { "Rare" }.into(),
-                ilvl: 82,
-                item_text: if i % 3 == 0 {
-                    "Item Class: Boots\nRarity: Normal\nSekhema Sandals\n--------\nItem Level: 82"
-                        .into()
-                } else {
-                    format!(
-                        "Item Class: Boots\nRarity: Rare\nStorm Stride {i}\nSekhema Sandals\n--------\nItem Level: 82\n--------\n+30 to maximum Energy Shield"
-                    )
-                },
-            })
-            .collect();
-
-        // Sequential reference evaluation
-        let seq_items: Vec<CraftStashItem> = entries
-            .iter()
-            .map(|e| match engine.solve_item(&e.item_text, 2, false) {
-                Ok(report) => classify_solved_item(e, &report),
-                Err(err) => panic!("unexpected solve error: {err}"),
-            })
-            .collect();
-
-        // Parallel evaluation without cache
-        let par_sheet = evaluate_trade_stash_entries(
-            entries.clone(),
-            "Conquerors of Wraeclast",
-            "TestExile#1234",
-            &HashMap::new(),
-            &engine,
-            None,
-        );
-        assert_eq!(par_sheet.items.len(), seq_items.len());
-        for (par, seq) in par_sheet.items.iter().zip(&seq_items) {
-            assert_eq!(par.id, seq.id);
-            assert_eq!(par.verdict, seq.verdict);
-            assert_eq!(par.orb_bucket, seq.orb_bucket);
-            assert_eq!(par.short_tag, seq.short_tag);
-            assert_eq!(par.best_move, seq.best_move);
-            assert!((par.opt_ev_d - seq.opt_ev_d).abs() < 1e-9);
-            assert!((par.net_gain_d - seq.net_gain_d).abs() < 1e-9);
-        }
-
-        // Unchanged-ID cache reuse (with a sentinel verdict + moved slot coords)
+        cached_item.summary_line = "CACHED_V3_SENTINEL".into();
         let mut cached_map = HashMap::new();
-        let mut sentinel = par_sheet.items[0].clone();
-        sentinel.summary_line = "CACHED_SENTINEL".into();
-        sentinel.x = 99;
-        cached_map.insert(sentinel.id.clone(), sentinel);
+        cached_map.insert(cached_item.id.clone(), cached_item);
 
-        let mut moved_entries = entries.clone();
-        moved_entries[0].x = 4;
-        moved_entries[0].y = 6;
-        moved_entries[0].tab = "MovedTab".into();
+        // Move the item to a new tab & coordinates while keeping identical item_text
+        let mut moved = e0.clone();
+        moved.tab = "MovedTab".into();
+        moved.x = 4;
+        moved.y = 6;
 
-        let cached_sheet = evaluate_trade_stash_entries(
-            moved_entries,
+        let pdb = Poe2Db::empty();
+        let prices = SolverPrices::empty(25.0, 250.0);
+        let sheet = evaluate_trade_stash_entries_v3(
+            vec![moved],
             "Conquerors of Wraeclast",
+            &dir,
             "TestExile#1234",
             &HashMap::new(),
-            &engine,
+            &pdb,
+            &prices,
             Some(&cached_map),
+            0.0,
+            false,
+            None,
         );
-        // Item 0 reused the cached solve result while updating live stash coords
-        assert_eq!(cached_sheet.items[0].summary_line, "CACHED_SENTINEL");
-        assert_eq!(cached_sheet.items[0].tab, "MovedTab");
-        assert_eq!((cached_sheet.items[0].x, cached_sheet.items[0].y), (4, 6));
-        // Remaining items solved fresh and match sequential output
-        assert_eq!(cached_sheet.items[1].id, seq_items[1].id);
-        assert_eq!(cached_sheet.items[1].summary_line, seq_items[1].summary_line);
+
+        assert_eq!(sheet.items.len(), 1);
+        assert_eq!(sheet.items[0].summary_line, "CACHED_V3_SENTINEL");
+        assert_eq!(sheet.items[0].tab, "MovedTab");
+        assert_eq!((sheet.items[0].x, sheet.items[0].y), (4, 6));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -2025,233 +2016,6 @@ mod tests {
     }
 
     #[test]
-    fn evaluate_with_live_surfaces_uses_surface_valuator_and_invalidates_on_newer_surface() {
-        use poe2_merchant::live_surface::{
-            LIVE_SURFACE_SCHEMA_VERSION, LiveSlotSurface, SurfaceListing,
-        };
-
-        let make_boot_listing = |id: &str, proj_es: f64, price_div: f64| SurfaceListing {
-            id: id.into(),
-            name: "Surface Boot".into(),
-            base_type: "Sekhema Sandals".into(),
-            ilvl: 82,
-            sockets: 2,
-            ms: 35,
-            has_horror: false,
-            has_cbf: false,
-            has_chill_imm: false,
-            has_cb_imm: false,
-            has_grenade: false,
-            listed_es: proj_es,
-            proj_es,
-            ele_res: 40.0,
-            chaos_res: 0.0,
-            int_attr: 0.0,
-            rarity: 0.0,
-            minion_skills: 0,
-            spell_skills: 0,
-            melee_skills: 0,
-            proj_skills: 0,
-            cast_speed: 0.0,
-            atk_speed: 0.0,
-            es_recharge: 0.0,
-            crit_score: 0.0,
-            more_spell_dmg: 0.0,
-            flat_atk_dmg: 0.0,
-            spirit: 0.0,
-            quality: 20,
-            eff_res_score: 40.0,
-            fractured: false,
-            crafted: false,
-            desecrated: false,
-            corrupted: false,
-            price_amount: price_div,
-            price_currency: "divine".into(),
-            price_div,
-            price_label: format!("{price_div}d"),
-            indexed_utc: "2026-12-22T00:00:00Z".into(),
-            key_stats: String::new(),
-            source_query: "s2_ms35_nohorror_es190".into(),
-            ..Default::default()
-        };
-
-        let surf = LiveSlotSurface {
-            schema_version: LIVE_SURFACE_SCHEMA_VERSION,
-            league: "Conquerors of Wraeclast".into(),
-            slot_key: "Boots (INT)".into(),
-            slot_id: poe2_craft_solver::state::SLOT_BOOTS,
-            fetched_at_utc: "2026-12-22T00:00:00Z".into(),
-            fetched_at_epoch_s: 1_766_361_600,
-            chaos_per_div: 25.0,
-            ex_per_div: 250.0,
-            queries: Vec::new(),
-            listings: vec![
-                make_boot_listing("b1", 210.0, 14.0),
-                make_boot_listing("b2", 220.0, 15.0),
-                make_boot_listing("b3", 230.0, 16.0),
-                make_boot_listing("b4", 240.0, 17.0),
-                make_boot_listing("b5", 250.0, 18.0),
-            ],
-            clean_base_floor_by_base: HashMap::new(),
-            ..Default::default()
-        };
-
-        let mut surfaces = HashMap::new();
-        surfaces.insert(
-            "Boots (INT)".to_string(),
-            LiveSurfaceValuator::from_surface(surf),
-        );
-
-        let engine = CraftSolverEngine::from_parts(
-            None,
-            poe2_craft_solver::Poe2Db::empty(),
-            SolverPrices::default(),
-        );
-        let boot_text = "Item Class: Boots\nRarity: Rare\nStorm Stride\nSekhema Sandals\n--------\nQuality: +20% (augmented)\nEnergy Shield: 230 (augmented)\n--------\nSockets: S S\n--------\nItem Level: 82\n--------\n35% increased Movement Speed\n+45 to maximum Energy Shield\n80% increased Energy Shield\n+40% to Fire Resistance";
-        let entry = TradeStashEntry {
-            id: "boot-surface-1".into(),
-            tab: "Craft1".into(),
-            x: 0,
-            y: 0,
-            w: 2,
-            h: 2,
-            price_tag: "999 wisdom".into(),
-            name: "Storm Stride".into(),
-            base_type: "Sekhema Sandals".into(),
-            rarity: "Rare".into(),
-            ilvl: 82,
-            item_text: boot_text.into(),
-        };
-
-        let sheet_without = evaluate_trade_stash_entries(
-            vec![entry.clone()],
-            "Conquerors of Wraeclast",
-            "TestExile#1234",
-            &HashMap::new(),
-            &engine,
-            None,
-        );
-        let sheet_with = evaluate_trade_stash_entries_with_surfaces(
-            vec![entry],
-            "Conquerors of Wraeclast",
-            "TestExile#1234",
-            &HashMap::new(),
-            &engine,
-            None,
-            &surfaces,
-        );
-        assert!(
-            sheet_with.items[0].as_is_d > 10.0,
-            "supplied LiveSurfaceValuator must drive as_is_d (~15d), got {} (without={})",
-            sheet_with.items[0].as_is_d,
-            sheet_without.items[0].as_is_d
-        );
-        assert!(
-            (sheet_with.items[0].as_is_d - sheet_without.items[0].as_is_d).abs() > 5.0,
-            "surface valuation must differ from raw fallback"
-        );
-
-        // Verify cache invalidation when a live surface mtime is newer than craft_stash_sheet.json
-        let dir = std::env::temp_dir().join(format!(
-            "poe2_craft_stash_surface_inv_{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let sheet_path = dir.join("craft_stash_sheet.json");
-        sheet_with.save_atomic(&sheet_path).unwrap();
-        let sheet_mt = path_mtime(&sheet_path).unwrap();
-
-        let older_surface_mt = sheet_mt - std::time::Duration::from_secs(60);
-        let newer_surface_mt = sheet_mt + std::time::Duration::from_secs(60);
-        let mut mtimes_older = HashMap::new();
-        mtimes_older.insert("Boots (INT)".to_string(), older_surface_mt);
-        let mut mtimes_newer = HashMap::new();
-        mtimes_newer.insert("Boots (INT)".to_string(), newer_surface_mt);
-        assert!(
-            load_reusable_existing_items(&sheet_path, None, &mtimes_older).is_some(),
-            "older surface must allow reusing cached sheet items"
-        );
-        assert!(
-            load_reusable_existing_items(&sheet_path, None, &mtimes_newer).is_none(),
-            "newer surface for the only slot in the sheet MUST invalidate its cached items"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn per_slot_surface_invalidation_only_invalidates_matching_slot_entries() {
-        let dir = std::env::temp_dir().join(format!(
-            "poe2_craft_stash_per_slot_inv_{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-
-        let mut boot_item = classify_solved_item(
-            &sample_entry("boot-1", "Craft1", 0, 0),
-            &make_report(2.0, "STOP", "Sell As-Is", 2.0, 0.0, false),
-        );
-        boot_item.slot = "Boots (INT)".into();
-
-        let mut helmet_rep = make_report(3.0, "STOP", "Sell As-Is", 3.0, 0.0, false);
-        helmet_rep.slot_key = "Helmet (INT)".into();
-        let mut helmet_item =
-            classify_solved_item(&sample_entry("helm-1", "Craft1", 2, 0), &helmet_rep);
-        helmet_item.slot = "Helmet (INT)".into();
-
-        let mut focus_rep = make_report(1.5, "STOP", "Sell As-Is", 1.5, 0.0, false);
-        focus_rep.slot_key = "Focus".into();
-        let mut focus_item =
-            classify_solved_item(&sample_entry("focus-1", "Craft1", 4, 0), &focus_rep);
-        focus_item.slot = "Focus".into();
-
-        let sheet = CraftStashSheet {
-            schema_version: CRAFT_STASH_SCHEMA_VERSION,
-            at_utc: "2026-12-23T00:00:00Z".into(),
-            league: "Conquerors of Wraeclast".into(),
-            account: "TestExile#1234".into(),
-            chaos_per_div: 25.0,
-            grid_rect: None,
-            tabs: HashMap::new(),
-            items: vec![boot_item, helmet_item, focus_item],
-            done_ids: HashSet::new(),
-        };
-
-        let sheet_path = dir.join("craft_stash_sheet.json");
-        sheet.save_atomic(&sheet_path).unwrap();
-        let sheet_mt = path_mtime(&sheet_path).unwrap();
-
-        // Only `Boots (INT)` surface refreshed; `Helmet (INT)` is older, `Focus` has no surface.
-        let mut surface_mtimes = HashMap::new();
-        surface_mtimes.insert(
-            "Boots (INT)".to_string(),
-            sheet_mt + std::time::Duration::from_secs(60),
-        );
-        surface_mtimes.insert(
-            "Helmet (INT)".to_string(),
-            sheet_mt - std::time::Duration::from_secs(60),
-        );
-
-        let reusable = load_reusable_existing_items(&sheet_path, None, &surface_mtimes)
-            .expect("unaffected slots must remain reusable");
-        assert!(
-            !reusable.contains_key("boot-1"),
-            "Boots (INT) item must be invalidated when Boots (INT) surface is newer"
-        );
-        assert!(
-            reusable.contains_key("helm-1"),
-            "Helmet (INT) item must remain cached when only Boots (INT) surface updated"
-        );
-        assert!(
-            reusable.contains_key("focus-1"),
-            "Focus item must remain cached when only Boots (INT) surface updated"
-        );
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
     fn non_gear_currency_and_keys_are_never_marked_junk() {
         let mut pr = SolverPrices::empty(25.0, 300.0);
         pr.insert("Bloodvial of Eldra", 55.0);
@@ -2260,11 +2024,18 @@ mod tests {
         bloodvial.name = String::new();
         bloodvial.base_type = "Bloodvial of Eldra".into();
         bloodvial.rarity = "Currency".into();
-        let mut rep_empty_slot = make_report(0.0, "STOP", "Sell As-Is", 0.0, 0.0, true);
-        rep_empty_slot.chaos_per_div = 25.0;
+        let mut rep_empty_slot = make_v3_report(
+            0.0,
+            "vendor",
+            "VENDOR",
+            "Vendor for Gold",
+            0.0,
+            0.0,
+            V3PriceSource::Vendor,
+        );
         rep_empty_slot.slot_key = String::new();
 
-        let item_bv = classify_solved_item_with_prices(&bloodvial, &rep_empty_slot, Some(&pr));
+        let item_bv = classify_v3_advisor_item(&bloodvial, &rep_empty_slot, Some(&pr));
         assert_eq!(item_bv.verdict, CraftVerdict::Sell);
         assert_eq!(item_bv.short_tag, "SELL");
         assert!((item_bv.as_is_d - 2.2).abs() < 0.05);
@@ -2273,22 +2044,31 @@ mod tests {
         key.name = String::new();
         key.base_type = "Twilight Reliquary Key".into();
         key.rarity = "Rare".into();
-        let item_key = classify_solved_item_with_prices(&key, &rep_empty_slot, Some(&pr));
+        let item_key = classify_v3_advisor_item(&key, &rep_empty_slot, Some(&pr));
         assert_eq!(item_key.verdict, CraftVerdict::Sell);
         assert_eq!(item_key.short_tag, "CHECK");
         assert!(!item_key.best_move.contains("Vendor"));
     }
 
     #[test]
-    fn classify_solved_item_honors_min_craft_net_div_threshold() {
+    fn classify_v3_advisor_item_honors_min_craft_net_div_threshold() {
         let entry = sample_entry("e-min", "Craft", 0, 0);
+        let pr = SolverPrices::empty(20.0, 200.0);
 
         // +0.15d net gain: CRAFT when threshold is 0.0, SELL when threshold is 1.0
-        let rep_low = make_report(2.0, "HIDE_2X_P", "2x Incurable Hide", 2.15, 0.70, false);
-        let item_off = classify_solved_item_with_min_net(&entry, &rep_low, None, 0.0);
+        let rep_low = make_v3_report(
+            2.0,
+            "forgemark_2x",
+            "HIDE",
+            "2x Incurable Hide",
+            2.15,
+            0.70,
+            V3PriceSource::LiveCompsAndMl,
+        );
+        let item_off = classify_v3_advisor_item_with_min_net(&entry, &rep_low, Some(&pr), 0.0);
         assert_eq!(item_off.verdict, CraftVerdict::Craft);
 
-        let item_filtered = classify_solved_item_with_min_net(&entry, &rep_low, None, 1.0);
+        let item_filtered = classify_v3_advisor_item_with_min_net(&entry, &rep_low, Some(&pr), 1.0);
         assert_eq!(item_filtered.verdict, CraftVerdict::Sell);
         assert_eq!(item_filtered.best_move, "Sell As-Is");
         assert!(
@@ -2298,8 +2078,16 @@ mod tests {
         );
 
         // +5.0d net gain: stays CRAFT even with threshold 1.0
-        let rep_hi = make_report(2.0, "HIDE_2X_P", "2x Incurable Hide", 7.0, 0.70, false);
-        let item_hi = classify_solved_item_with_min_net(&entry, &rep_hi, None, 1.0);
+        let rep_hi = make_v3_report(
+            2.0,
+            "forgemark_2x",
+            "HIDE",
+            "2x Incurable Hide",
+            7.0,
+            0.70,
+            V3PriceSource::LiveCompsAndMl,
+        );
+        let item_hi = classify_v3_advisor_item_with_min_net(&entry, &rep_hi, Some(&pr), 1.0);
         assert_eq!(item_hi.verdict, CraftVerdict::Craft);
     }
 
@@ -2321,9 +2109,17 @@ Item Level: 75
 24(15-25)% increased Movement Speed"
             .into();
 
-        // Even when solver says vendor_for_gold=true and as_is_d=0.0, high-roll Unique must stay Sell + CHK!
-        let rep_junk = make_report(0.0, "STOP", "Vendor for Gold", 0.0, 0.0, true);
-        let classified = classify_solved_item(&entry, &rep_junk);
+        // Even when advisor says VENDOR and fair_div=0.0, high-roll Unique must stay Sell + CHK!
+        let rep_junk = make_v3_report(
+            0.0,
+            "vendor",
+            "VENDOR",
+            "Vendor for Gold",
+            0.0,
+            0.0,
+            V3PriceSource::Vendor,
+        );
+        let classified = classify_v3_advisor_item(&entry, &rep_junk, None);
         assert_eq!(classified.verdict, CraftVerdict::Sell);
         assert_eq!(classified.short_tag, "CHK");
         assert!(

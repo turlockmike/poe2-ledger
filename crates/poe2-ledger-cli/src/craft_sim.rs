@@ -375,7 +375,7 @@ pub fn validate_sweetspot_args(args: &SweetspotArgs) -> Result<()> {
 fn load_league_prices(state_dir: &Path, league: &str) -> SolverPrices {
     let ninja = NinjaClient::new(state_dir.join("ninja"));
     let book = ninja.load_cached_book(league);
-    crate::craft_solve::solver_prices_from_book(&book)
+    crate::item_cmd::solver_prices_from_book(&book)
 }
 
 /// Partition CLI `--target` inputs into exact `Poe2Db` family keys (including friendly aliases)

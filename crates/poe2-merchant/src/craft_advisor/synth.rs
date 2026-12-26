@@ -1,0 +1,897 @@
+//! Pure deterministic PoE2 item-text synthesizer (`craft_advisor::synth`).
+//!
+//! Produces concrete, `poe2price -m`-ready PoE2 clipboard texts for hypothetical crafting
+//! outcomes (mod removal/addition, Catalyst quality scaling, `Void Flux` Ele->Chaos Res,
+//! and `Essence of Horror` + `Q20` + `2× Greater Iron Rune` defence projection).
+//!
+//! Zero I/O, zero network, 100% deterministic, `#![forbid(unsafe_code)]`.
+
+#![forbid(unsafe_code)]
+
+use crate::poe2price::normalize_ctrl_alt_c_for_poe2price;
+use poe2_craft_solver::{
+    ParsedItem, ParsedMod, Poe2Db, parse_poe2_item, projected_defences, state_from_parsed,
+};
+
+/// Canonical modifier text for `Essence of Horror` on Gloves / Boots / Helmets.
+pub const HORROR_MOD_TEXT: &str = "60% increased effect of Socketed Augment Items";
+
+/// Canonical modifier text for `Essence of the Breach` on Amulets & Rings.
+pub const BREACH_MAX_QUALITY_MOD_TEXT: &str = "+20% to Maximum Quality";
+
+/// Strip `Ctrl+Alt+C` inline roll ranges like `35(29-36)%` -> `35%` or `+81(70-85)` -> `+81`.
+pub fn strip_inline_roll_ranges(line: &str) -> String {
+    let bytes = line.as_bytes();
+    let n = bytes.len();
+    let mut out = String::with_capacity(n);
+    let mut i = 0usize;
+    while i < n {
+        if bytes[i] == b'('
+            && i > 0
+            && (bytes[i - 1].is_ascii_digit() || bytes[i - 1] == b'%')
+            && let Some(rel_end) = line[i + 1..].find(')')
+        {
+            let inner = &line[i + 1..i + 1 + rel_end];
+            let is_range = inner.chars().any(|c| c.is_ascii_digit())
+                && inner
+                    .chars()
+                    .all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '–' | '—' | '+' | ' '));
+            if is_range {
+                i += rel_end + 2;
+                continue;
+            }
+        }
+        let ch = line[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Scale every numeric value in `line` by `mult` using PoE2's integer floor rule
+/// (`floor(v * mult)`), stripping any trailing `(lo-hi)` roll range.
+pub fn scale_mod_numbers_floor(line: &str, mult: f64) -> String {
+    let bytes = line.as_bytes();
+    let n = bytes.len();
+    let mut out = String::with_capacity(n);
+    let mut i = 0usize;
+    while i < n {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            let mut has_dot = false;
+            while i < n && (bytes[i].is_ascii_digit() || (!has_dot && bytes[i] == b'.')) {
+                if bytes[i] == b'.' {
+                    has_dot = true;
+                }
+                i += 1;
+            }
+            let num_str = &line[start..i];
+            if let Ok(v) = num_str.parse::<f64>() {
+                if has_dot {
+                    let sv = ((v * mult) * 10.0).floor() * 0.1;
+                    out.push_str(&format!("{sv:.1}"));
+                } else {
+                    let sv = (v * mult).floor() as i64;
+                    out.push_str(&sv.to_string());
+                }
+                if i < n
+                    && bytes[i] == b'('
+                    && let Some(rel_end) = line[i + 1..].find(')')
+                {
+                    let inner = &line[i + 1..i + 1 + rel_end];
+                    let is_range = inner.chars().any(|c| c.is_ascii_digit())
+                        && inner.chars().all(|c| {
+                            c.is_ascii_digit() || matches!(c, '.' | '-' | '–' | '—' | '+' | ' ')
+                        });
+                    if is_range {
+                        i += rel_end + 2;
+                    }
+                }
+            } else {
+                out.push_str(num_str);
+            }
+        } else {
+            let ch = line[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn format_mod_lines(
+    raw_text: &str,
+    quality_inc_pct: u8,
+    crafted: bool,
+    fractured: bool,
+    desecrated: bool,
+) -> Vec<String> {
+    let base_clean = if quality_inc_pct > 0 {
+        let mult = 1.0 + (quality_inc_pct as f64) * 0.01;
+        scale_mod_numbers_floor(raw_text, mult)
+    } else {
+        strip_inline_roll_ranges(raw_text)
+    };
+
+    let mut suffix_tags = String::new();
+    let low = base_clean.to_ascii_lowercase();
+    if fractured && !low.contains("(fractured)") {
+        suffix_tags.push_str(" (fractured)");
+    }
+    if desecrated && !low.contains("(desecrated)") {
+        suffix_tags.push_str(" (desecrated)");
+    }
+    if crafted && !low.contains("(crafted)") {
+        suffix_tags.push_str(" (crafted)");
+    }
+
+    base_clean
+        .split(" + ")
+        .flat_map(|part| part.lines())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("{s}{suffix_tags}"))
+        .collect()
+}
+
+fn is_rune_section(lines: &[&str]) -> bool {
+    let mut saw_content = false;
+    for l in lines {
+        let t = l.trim();
+        if t.is_empty() {
+            continue;
+        }
+        saw_content = true;
+        let low = t.to_ascii_lowercase();
+        if t.starts_with('{') && t.ends_with('}') {
+            if !low.contains("rune") && !low.contains("augment") && !low.contains("soul core") {
+                return false;
+            }
+            continue;
+        }
+        if !low.contains("(rune)") && !low.contains("bonded:") {
+            return false;
+        }
+    }
+    saw_content
+}
+
+fn is_implicit_or_enchant_section(lines: &[&str]) -> bool {
+    let mut saw_content = false;
+    for l in lines {
+        let t = l.trim();
+        if t.is_empty() {
+            continue;
+        }
+        saw_content = true;
+        let low = t.to_ascii_lowercase();
+        if t.starts_with('{') && t.ends_with('}') {
+            if !low.contains("implicit") && !low.contains("enchant") {
+                return false;
+            }
+            continue;
+        }
+        if !low.contains("(implicit)")
+            && !low.contains("(enchant)")
+            && !low.starts_with("grants skill: level ")
+            && low != "grants skill: raise shield"
+            && low != "grants skill: parry"
+        {
+            return false;
+        }
+    }
+    saw_content
+}
+
+fn is_footer_section(lines: &[&str]) -> bool {
+    let mut saw_content = false;
+    for l in lines {
+        let t = l.trim();
+        if t.is_empty() {
+            continue;
+        }
+        saw_content = true;
+        let low = t.to_ascii_lowercase();
+        let ok = matches!(
+            low.as_str(),
+            "fractured item"
+                | "corrupted"
+                | "mirrored"
+                | "sanctified"
+                | "unidentified"
+                | "desecrated"
+        ) || low.starts_with("note:");
+        if !ok {
+            return false;
+        }
+    }
+    saw_content
+}
+
+fn split_sections(text: &str) -> Vec<Vec<&str>> {
+    let mut sections: Vec<Vec<&str>> = Vec::new();
+    let mut cur: Vec<&str> = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim_end_matches('\r');
+        if trimmed.trim().starts_with("--------") {
+            sections.push(cur);
+            cur = Vec::new();
+        } else {
+            cur.push(trimmed);
+        }
+    }
+    if !cur.is_empty() {
+        sections.push(cur);
+    }
+    sections
+}
+
+fn rebuild_item_with_explicit_lines(
+    base_text: &str,
+    explicit_lines: &[String],
+    ensure_fractured_footer: bool,
+) -> String {
+    let norm = normalize_ctrl_alt_c_for_poe2price(base_text);
+    let sections = split_sections(&norm);
+
+    let ilvl_sec_idx = sections.iter().position(|sec| {
+        sec.iter()
+            .any(|l| l.trim().starts_with("Item Level:"))
+    });
+
+    let mut out_sections: Vec<Vec<String>> = Vec::new();
+    let mut footer_lines: Vec<String> = Vec::new();
+    let mut has_fractured_footer = false;
+
+    if let Some(ilvl_idx) = ilvl_sec_idx {
+        for sec in &sections[..=ilvl_idx] {
+            let kept: Vec<String> = sec
+                .iter()
+                .map(|l| l.trim_end().to_string())
+                .filter(|l| !l.trim().is_empty())
+                .collect();
+            if !kept.is_empty() {
+                out_sections.push(kept);
+            }
+        }
+        for sec in &sections[(ilvl_idx + 1)..] {
+            if sec.iter().all(|l| l.trim().is_empty()) {
+                continue;
+            }
+            if is_rune_section(sec) || is_implicit_or_enchant_section(sec) {
+                let kept: Vec<String> = sec
+                    .iter()
+                    .map(|l| l.trim_end().to_string())
+                    .filter(|l| {
+                        let t = l.trim();
+                        !t.is_empty() && !(t.starts_with('{') && t.ends_with('}'))
+                    })
+                    .collect();
+                if !kept.is_empty() {
+                    out_sections.push(kept);
+                }
+            } else if is_footer_section(sec) {
+                for l in sec {
+                    let t = l.trim();
+                    if t.is_empty() || t.to_ascii_lowercase().starts_with("note:") {
+                        continue;
+                    }
+                    if t.eq_ignore_ascii_case("Fractured Item") {
+                        has_fractured_footer = true;
+                    }
+                    footer_lines.push(t.to_string());
+                }
+            }
+            // Any other post-ilvl section is the old explicit mod block -> replaced below.
+        }
+    } else {
+        // Fallback for minimal synthetic text without `Item Level:`
+        if let Some(first) = sections.first() {
+            let kept: Vec<String> = first
+                .iter()
+                .map(|l| l.trim_end().to_string())
+                .filter(|l| !l.trim().is_empty())
+                .collect();
+            if !kept.is_empty() {
+                out_sections.push(kept);
+            }
+        }
+    }
+
+    if !explicit_lines.is_empty() {
+        out_sections.push(explicit_lines.to_vec());
+    }
+
+    if ensure_fractured_footer && !has_fractured_footer {
+        footer_lines.insert(0, "Fractured Item".to_string());
+    }
+    if !footer_lines.is_empty() {
+        out_sections.push(footer_lines);
+    }
+
+    out_sections
+        .into_iter()
+        .map(|sec| sec.join("\n"))
+        .collect::<Vec<_>>()
+        .join("\n--------\n")
+}
+
+fn mod_touches_local_defence(text: &str) -> bool {
+    let low = text.to_ascii_lowercase();
+    (low.contains("energy shield")
+        || low.contains("evasion rating")
+        || low.contains("armour"))
+        && (low.contains("to maximum")
+            || low.contains("to evasion")
+            || low.contains("to armour")
+            || low.contains("increased"))
+        && !low.contains("minions")
+}
+
+/// Update header `Energy Shield:` / `Evasion Rating:` / `Armour:` lines after an explicit local
+/// defence mod change so `poe2price -m` sees the exact resulting defence values.
+fn refresh_armour_defence_headers(
+    text: &str,
+    orig_parsed: &ParsedItem,
+    force_quality: Option<u8>,
+    force_rune_pct: Option<i32>,
+) -> String {
+    let is_armour = orig_parsed.energy_shield > 0
+        || orig_parsed.evasion > 0
+        || orig_parsed.armour > 0;
+    if !is_armour {
+        return text.to_string();
+    }
+
+    let pdb = Poe2Db::empty();
+    let Ok(new_parsed) = parse_poe2_item(text, &pdb) else {
+        return text.to_string();
+    };
+    let (orig_st, orig_meta) = state_from_parsed(orig_parsed);
+    let (new_st, mut new_meta) = state_from_parsed(&new_parsed);
+
+    // Preserve inferred base defences from original item if `base_items` DB wasn't initialized
+    if new_meta.base_es == 0 && orig_meta.base_es > 0 {
+        new_meta.base_es = orig_meta.base_es;
+    }
+    if new_meta.base_ev == 0 && orig_meta.base_ev > 0 {
+        new_meta.base_ev = orig_meta.base_ev;
+    }
+    if new_meta.base_ar == 0 && orig_meta.base_ar > 0 {
+        new_meta.base_ar = orig_meta.base_ar;
+    }
+
+    let (new_es, new_ev, new_ar) = compute_exact_defences(
+        &new_st,
+        &new_meta,
+        &orig_st,
+        &orig_meta,
+        orig_parsed,
+        force_quality.unwrap_or(new_parsed.quality),
+        force_rune_pct.unwrap_or(new_parsed.rune_es_inc.max(new_parsed.rune_ev_inc).max(new_parsed.rune_ar_inc)),
+    );
+
+    let mut out_lines: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("Energy Shield:") && new_es > 0 {
+            out_lines.push(format!("Energy Shield: {new_es} (augmented)"));
+        } else if trimmed.starts_with("Evasion Rating:") && new_ev > 0 {
+            out_lines.push(format!("Evasion Rating: {new_ev} (augmented)"));
+        } else if trimmed.starts_with("Armour:") && new_ar > 0 {
+            out_lines.push(format!("Armour: {new_ar} (augmented)"));
+        } else {
+            out_lines.push(line.to_string());
+        }
+    }
+    out_lines.join("\n")
+}
+
+fn sum_local_es_ev_ar(
+    st: &poe2_craft_solver::CraftState,
+    meta: &poe2_craft_solver::ItemMeta,
+) -> (i32, i32, i32, i32, i32, i32) {
+    use poe2_craft_solver::state::*;
+    let mut flat_es = meta.extra_flat_es;
+    let mut inc_es = meta.extra_inc_es;
+    let mut flat_ev = meta.extra_flat_ev;
+    let mut inc_ev = meta.extra_inc_ev;
+    let mut flat_ar = meta.extra_flat_ar;
+    let mut inc_ar = meta.extra_inc_ar;
+    for i in 0..(st.len as usize) {
+        let m = st.mods[i];
+        if mod_side(m) != 0 {
+            continue;
+        }
+        let f = mod_fam(m);
+        let v = mod_val(m) as i32;
+        match f {
+            FAM_FLAT_ES => flat_es += v,
+            FAM_PCT_ES => inc_es += v,
+            FAM_HYB_STUN | FAM_HYB_LIFE | FAM_HYB_MANA => {
+                if meta.base_es > 0 || (meta.base_ev == 0 && meta.base_ar == 0) {
+                    inc_es += v;
+                }
+                if meta.base_ev > 0 {
+                    inc_ev += v;
+                }
+                if meta.base_ar > 0 {
+                    inc_ar += v;
+                }
+            }
+            FAM_HYB_ES_FLAT => {
+                if meta.base_es > 0 || (meta.base_ev == 0 && meta.base_ar == 0) {
+                    inc_es += v;
+                    flat_es += hybrid_es_flat_from_pct(v as u16);
+                }
+                if meta.base_ev > 0 {
+                    inc_ev += v;
+                }
+                if meta.base_ar > 0 {
+                    inc_ar += v;
+                }
+            }
+            FAM_FLAT_EV => flat_ev += v,
+            FAM_PCT_EV => inc_ev += v,
+            FAM_FLAT_AR => flat_ar += v,
+            FAM_PCT_AR => inc_ar += v,
+            FAM_PCT_AR_ES => {
+                inc_ar += v;
+                inc_es += v;
+            }
+            FAM_PCT_EV_ES => {
+                inc_ev += v;
+                inc_es += v;
+            }
+            FAM_PCT_AR_EV => {
+                inc_ar += v;
+                inc_ev += v;
+            }
+            FAM_PCT_AR_EV_ES => {
+                inc_ar += v;
+                inc_ev += v;
+                inc_es += v;
+            }
+            _ => {}
+        }
+    }
+    (flat_es, inc_es, flat_ev, inc_ev, flat_ar, inc_ar)
+}
+
+fn compute_exact_defences(
+    new_st: &poe2_craft_solver::CraftState,
+    new_meta: &poe2_craft_solver::ItemMeta,
+    orig_st: &poe2_craft_solver::CraftState,
+    orig_meta: &poe2_craft_solver::ItemMeta,
+    orig_parsed: &ParsedItem,
+    target_q: u8,
+    target_rune_pct: i32,
+) -> (i32, i32, i32) {
+    let (o_fes, o_ies, o_fev, o_iev, o_far, o_iar) = sum_local_es_ev_ar(orig_st, orig_meta);
+    let (n_fes, n_ies, n_fev, n_iev, n_far, n_iar) = sum_local_es_ev_ar(new_st, new_meta);
+
+    let obs_q_mult = 1.0 + (orig_parsed.quality as f64) * 0.01;
+    let tgt_q_mult = 1.0 + (target_q as f64) * 0.01;
+
+    let calc_one = |base_known: i32,
+                    obs_total: i32,
+                    o_flat: i32,
+                    o_inc: i32,
+                    o_rune: i32,
+                    n_flat: i32,
+                    n_inc: i32|
+     -> i32 {
+        if obs_total <= 0 && base_known <= 0 {
+            return 0;
+        }
+        let base_val = if base_known > 0 {
+            base_known as f64
+        } else {
+            let denom = (1.0 + ((o_inc + o_rune) as f64) * 0.01) * obs_q_mult;
+            ((obs_total as f64) / denom.max(1e-6) - (o_flat as f64)).max(0.0)
+        };
+        let total = (base_val + n_flat as f64)
+            * (1.0 + ((n_inc + target_rune_pct) as f64) * 0.01)
+            * tgt_q_mult;
+        total.round().max(0.0) as i32
+    };
+
+    let es = calc_one(
+        new_meta.base_es,
+        orig_parsed.energy_shield,
+        o_fes,
+        o_ies,
+        orig_parsed.rune_es_inc,
+        n_fes,
+        n_ies,
+    );
+    let ev = calc_one(
+        new_meta.base_ev,
+        orig_parsed.evasion,
+        o_fev,
+        o_iev,
+        orig_parsed.rune_ev_inc,
+        n_fev,
+        n_iev,
+    );
+    let ar = calc_one(
+        new_meta.base_ar,
+        orig_parsed.armour,
+        o_far,
+        o_iar,
+        orig_parsed.rune_ar_inc,
+        n_far,
+        n_iar,
+    );
+    (es, ev, ar)
+}
+
+/// Deterministically remove an explicit modifier (`remove_idx`) and/or append a new modifier
+/// (`add_mod_line`) with optional `(crafted)` / `(fractured)` / `(desecrated)` tags.
+///
+/// Rebuilds the explicit modifier block cleanly from `parsed.mods` (preserving header, sockets,
+/// item level, runes, implicits, and footers) and refreshes local armour defence headers whenever
+/// a local ES/EV/AR modifier was added or removed.
+pub fn remove_mod_and_add(
+    base_text: &str,
+    parsed: &ParsedItem,
+    remove_idx: Option<usize>,
+    add_mod_line: Option<&str>,
+    mark_crafted: bool,
+    mark_fractured: bool,
+    mark_desecrated: bool,
+) -> String {
+    let mut explicit_lines: Vec<String> = Vec::with_capacity(parsed.mods.len() + 2);
+    let mut any_fractured = mark_fractured || parsed.fractured_item;
+    let mut defence_changed = false;
+
+    for (idx, m) in parsed.mods.iter().enumerate() {
+        if remove_idx == Some(idx) {
+            if mod_touches_local_defence(&m.text) {
+                defence_changed = true;
+            }
+            continue;
+        }
+        if m.fractured {
+            any_fractured = true;
+        }
+        explicit_lines.extend(format_mod_lines(
+            &m.text,
+            m.quality_inc_pct,
+            m.crafted,
+            m.fractured,
+            m.desecrated,
+        ));
+    }
+
+    if let Some(added) = add_mod_line
+        && !added.trim().is_empty()
+    {
+        if mod_touches_local_defence(added) {
+            defence_changed = true;
+        }
+        explicit_lines.extend(format_mod_lines(
+            added,
+            0,
+            mark_crafted,
+            mark_fractured,
+            mark_desecrated,
+        ));
+    }
+
+    let rebuilt = rebuild_item_with_explicit_lines(base_text, &explicit_lines, any_fractured);
+    if defence_changed {
+        refresh_armour_defence_headers(&rebuilt, parsed, None, None)
+    } else {
+        rebuilt
+    }
+}
+
+/// True when `mod_text` is scaled by PoE2 Catalyst quality of `catalyst_kind`
+/// (e.g. `"Minion Modifiers"`, `"Caster Modifiers"`, `"Attack Modifiers"`, `"Life Modifiers"`,
+/// `"Defence Modifiers"`, `"Fire Modifiers"`, `"Cold Modifiers"`, `"Lightning Modifiers"`,
+/// `"Chaos Modifiers"`, `"Attribute Modifiers"`, `"Speed Modifiers"`, `"Mana Modifiers"`).
+pub fn mod_matches_catalyst_kind(mod_text: &str, catalyst_kind: &str) -> bool {
+    let low = mod_text.to_ascii_lowercase();
+    let kind = catalyst_kind.trim().to_ascii_lowercase();
+    if low.contains("to maximum quality") || low.contains("effect of socketed") {
+        return false;
+    }
+    if kind.contains("minion") || kind.contains("necrotic") {
+        return low.contains("minion") && !low.contains("melee splash");
+    }
+    if kind.contains("caster") || kind.contains("sibilant") {
+        return low.contains("spell") || low.contains("cast speed");
+    }
+    if kind.contains("attack") || kind.contains("reaver") {
+        return low.contains("attack")
+            || low.contains("melee")
+            || low.contains("accuracy")
+            || (low.contains("adds ") && low.contains(" to attacks"));
+    }
+    if kind.contains("life") || kind.contains("flesh") {
+        return low.contains("maximum life") || low.contains("life regeneration");
+    }
+    if kind.contains("mana") || kind.contains("neural") {
+        return low.contains("maximum mana") || low.contains("mana regeneration");
+    }
+    if kind.contains("defence") || kind.contains("defense") || kind.contains("carapace") {
+        return (low.contains("energy shield") || low.contains("evasion") || low.contains("armour"))
+            && !low.contains("minion");
+    }
+    if kind.contains("attribute") || kind.contains("adaptive") {
+        return low.contains("to strength")
+            || low.contains("to dexterity")
+            || low.contains("to intelligence")
+            || low.contains("to all attributes");
+    }
+    if kind.contains("chaos") || kind.contains("chayula") {
+        return low.contains("chaos");
+    }
+    if kind.contains("fire") || kind.contains("xoph") {
+        return low.contains("fire");
+    }
+    if kind.contains("cold") || kind.contains("tul") {
+        return low.contains("cold");
+    }
+    if kind.contains("lightning") || kind.contains("esh") {
+        return low.contains("lightning");
+    }
+    if kind.contains("speed") || kind.contains("skittering") {
+        return low.contains("speed");
+    }
+    false
+}
+
+/// Set jewellery Catalyst quality (`Quality ({catalyst_kind}): +{target_q}% (augmented)`) AND
+/// scale every modifier matching `catalyst_kind` using PoE2's exact `floor(v * (1 + q/100))`
+/// formula (e.g. `+3 -> +4` Minion Skills at `Q34`, `35% / 20% -> 56% / 32%` at `Q60`).
+pub fn set_catalyst_quality(
+    text: &str,
+    parsed: &ParsedItem,
+    target_q: u8,
+    catalyst_kind: &str,
+) -> String {
+    let kind_label = if catalyst_kind.trim().is_empty() {
+        "Minion Modifiers"
+    } else {
+        catalyst_kind.trim()
+    };
+
+    // Detect if existing plain text already had this same catalyst quality applied.
+    let existing_same_cat = text.lines().any(|l| {
+        let low = l.trim().to_ascii_lowercase();
+        low.starts_with("quality (") && low.contains(&kind_label.to_ascii_lowercase())
+    });
+
+    let mult_target = 1.0 + (target_q as f64) * 0.01;
+    let mut explicit_lines: Vec<String> = Vec::with_capacity(parsed.mods.len());
+    let mut any_fractured = parsed.fractured_item;
+
+    for m in &parsed.mods {
+        if m.fractured {
+            any_fractured = true;
+        }
+        if mod_matches_catalyst_kind(&m.text, kind_label) && target_q > 0 {
+            let scaled_text = if m.quality_inc_pct > 0 || !existing_same_cat || parsed.quality == 0 {
+                // `m.text` holds unscaled base roll values -> apply target_q directly
+                scale_mod_numbers_floor(&m.text, mult_target)
+            } else {
+                // Plain Ctrl+C already scaled by `parsed.quality` -> rescale ratio safely
+                let ratio = mult_target / (1.0 + (parsed.quality as f64) * 0.01);
+                scale_mod_numbers_floor(&m.text, ratio)
+            };
+            explicit_lines.extend(format_mod_lines(
+                &scaled_text,
+                0,
+                m.crafted,
+                m.fractured,
+                m.desecrated,
+            ));
+        } else {
+            explicit_lines.extend(format_mod_lines(
+                &m.text,
+                m.quality_inc_pct,
+                m.crafted,
+                m.fractured,
+                m.desecrated,
+            ));
+        }
+    }
+
+    let rebuilt = rebuild_item_with_explicit_lines(text, &explicit_lines, any_fractured);
+    let q_line = format!("Quality ({kind_label}): +{target_q}% (augmented)");
+    upsert_quality_line(&rebuilt, &q_line)
+}
+
+fn upsert_quality_line(text: &str, quality_line: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.iter().any(|l| l.trim().starts_with("Quality")) {
+        return lines
+            .into_iter()
+            .map(|l| {
+                if l.trim().starts_with("Quality") {
+                    quality_line.to_string()
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+
+    // Insert right after the first `--------` separator (standard PoE2 header placement)
+    let mut out: Vec<String> = Vec::with_capacity(lines.len() + 2);
+    let mut inserted = false;
+    for l in lines {
+        out.push(l.to_string());
+        if !inserted && l.trim().starts_with("--------") {
+            out.push(quality_line.to_string());
+            inserted = true;
+        }
+    }
+    if !inserted {
+        out.push("--------".to_string());
+        out.push(quality_line.to_string());
+    }
+    out.join("\n")
+}
+
+/// Map a PoE2 1.0 Elemental Resistance tier (`1..=5`) or rolled percentage to the exact
+/// same-tier Chaos Resistance percentage produced by `Void Flux`:
+/// T1 `25%`, T2 `21%`, T3 `17%`, T4 `13%`, T5+ `9%`.
+pub fn void_flux_chaos_res_pct(m: &ParsedMod) -> u16 {
+    let tier = if m.tier > 0 {
+        m.tier
+    } else {
+        let roll = first_int_in_mod(&m.text).unwrap_or(0);
+        if roll >= 41 {
+            1
+        } else if roll >= 36 {
+            2
+        } else if roll >= 30 {
+            3
+        } else if roll >= 24 {
+            4
+        } else {
+            5
+        }
+    };
+    match tier {
+        1 => 25,
+        2 => 21,
+        3 => 17,
+        4 => 13,
+        _ => 9,
+    }
+}
+
+fn first_int_in_mod(text: &str) -> Option<u16> {
+    let bytes = text.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if let Ok(v) = text[start..i].parse::<u16>() {
+                return Some(v);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Apply `Void Flux` to explicit Elemental Resistance modifier `res_idx`, replacing it with
+/// same-tier Chaos Resistance (T1 `25%`, T2 `21%`, T3 `17%`, T4 `13%`).
+pub fn replace_ele_res_with_chaos_res(text: &str, parsed: &ParsedItem, res_idx: usize) -> String {
+    let Some(target_mod) = parsed.mods.get(res_idx) else {
+        return text.to_string();
+    };
+    let chaos_pct = void_flux_chaos_res_pct(target_mod);
+    let chaos_line = format!("+{chaos_pct}% to Chaos Resistance");
+    remove_mod_and_add(
+        text,
+        parsed,
+        Some(res_idx),
+        Some(&chaos_line),
+        false,
+        false,
+        false,
+    )
+}
+
+/// Apply `Essence of Horror` (removing `remove_suffix_idx` if present), add
+/// `60% increased effect of Socketed Augment Items (crafted)`, set `Quality: +20% (augmented)`,
+/// socket `2× Greater Iron Rune` (or `sockets×`, scaled by `+60%` -> `58%` ES/AR/EV for `2S`),
+/// and recompute exact projected header Energy Shield / Armour / Evasion!
+pub fn add_horror_and_project_runes(
+    text: &str,
+    parsed: &ParsedItem,
+    remove_suffix_idx: Option<usize>,
+) -> String {
+    let with_horror = remove_mod_and_add(
+        text,
+        parsed,
+        remove_suffix_idx,
+        Some(HORROR_MOD_TEXT),
+        true,
+        false,
+        false,
+    );
+
+    let with_q20 = upsert_quality_line(&with_horror, "Quality: +20% (augmented)");
+    let sockets = parsed.sockets.max(2);
+    // 2x Greater Iron Rune (18% ea = 36%) * 1.60 = 57.6% -> 58% increased Armour, Evasion and Energy Shield
+    let horror_rune_pct = ((sockets as f64) * 18.0 * 1.60).round() as i32;
+    let rune_line = format!(
+        "{horror_rune_pct}% increased Armour, Evasion and Energy Shield (rune)"
+    );
+
+    let with_rune = upsert_defence_rune_line(&with_q20, &rune_line);
+    refresh_armour_defence_headers(&with_rune, parsed, Some(20), Some(horror_rune_pct))
+}
+
+fn upsert_defence_rune_line(text: &str, rune_line: &str) -> String {
+    let lines: Vec<&str> = text.lines().collect();
+    let has_def_rune = lines.iter().any(|l| {
+        let low = l.trim().to_ascii_lowercase();
+        low.contains("(rune)") && low.contains("armour, evasion and energy shield")
+    });
+    if has_def_rune {
+        return lines
+            .into_iter()
+            .map(|l| {
+                let low = l.trim().to_ascii_lowercase();
+                if low.contains("(rune)") && low.contains("armour, evasion and energy shield") {
+                    rune_line.to_string()
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
+
+    // Insert right after the `Item Level:` section's trailing `--------`
+    let mut out: Vec<String> = Vec::with_capacity(lines.len() + 3);
+    let mut after_ilvl = false;
+    let mut inserted = false;
+    for l in lines {
+        let trimmed = l.trim();
+        out.push(l.to_string());
+        if trimmed.starts_with("Item Level:") {
+            after_ilvl = true;
+            continue;
+        }
+        if after_ilvl && !inserted && trimmed.starts_with("--------") {
+            out.push(rune_line.to_string());
+            out.push("--------".to_string());
+            inserted = true;
+            after_ilvl = false;
+        }
+    }
+    if !inserted {
+        out.push("--------".to_string());
+        out.push(rune_line.to_string());
+    }
+    out.join("\n")
+}
+
+/// Extract observed and projected Q20+Iron Energy Shield for reporting.
+pub fn observe_and_project_es(parsed: &ParsedItem) -> (i32, i32) {
+    let (st, meta) = state_from_parsed(parsed);
+    if poe2_craft_solver::is_attack_weapon_slot(meta.slot_id) {
+        return (0, 0);
+    }
+    let (proj_es, _, _) = projected_defences(&st, &meta, false);
+    let obs = parsed.energy_shield.max(0);
+    let proj = if obs > 0 || meta.base_es > 0 {
+        proj_es.max(obs)
+    } else {
+        0
+    };
+    (obs, proj)
+}

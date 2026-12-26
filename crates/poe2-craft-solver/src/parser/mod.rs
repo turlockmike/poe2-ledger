@@ -252,14 +252,6 @@ pub struct ParsedItem {
     pub filled_rune_sockets: u8,
     #[serde(default)]
     pub filled_iron_rune_sockets: u8,
-    #[serde(default)]
-    pub dynamic_mods: Vec<(u16, f32)>,
-    /// Per-source dynamic mod entries `(mod_idx_or_neg1, feature_idx, val)` where `>= 0`
-    /// identifies `self.mods[mod_idx]` and `-1` denotes an implicit modifier.
-    #[serde(default)]
-    pub dynamic_mod_entries: Vec<(i8, u16, f32)>,
-    #[serde(default)]
-    pub slot_n_features: u16,
     /// Parsed hideout merchant buyout note `(amount, canonical_currency)` from `Note: ~b/o ...` / `Note: ~price ...`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note_buyout: Option<(f64, String)>,
@@ -300,9 +292,6 @@ impl Default for ParsedItem {
             runes: Vec::new(),
             filled_rune_sockets: 0,
             filled_iron_rune_sockets: 0,
-            dynamic_mods: Vec::new(),
-            dynamic_mod_entries: Vec::new(),
-            slot_n_features: crate::gbdt::N_BASE_FEATURES as u16,
             note_buyout: None,
             mods: Vec::new(),
         }
@@ -1383,6 +1372,13 @@ fn infer_plain_mod_side(low: &str, slot_key: &str) -> &'static str {
             "rarity of items",
             "stun threshold",
             "reduced attribute requirements",
+            "reduced ignite duration",
+            "reduced chill duration",
+            "reduced shock duration",
+            "reduced freeze duration",
+            "reduced poison duration",
+            "reduced bleed duration",
+            "reduced slow potency",
             "effect of socketed augment",
             "charm slot",
             "cannot be frozen",
@@ -2628,59 +2624,6 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
     }
     it.filled_rune_sockets = non_bonded_runes.min(it.sockets);
     it.filled_iron_rune_sockets = iron_runes.min(it.sockets);
-
-    // Populate ALL dynamic per-slot poe2db_1_0.json mod-family features (zero dropped mods!).
-    let slot_id = slot_key_to_id(&it.slot_key);
-    it.slot_n_features = pdb.slot_n_features(slot_id) as u16;
-    if pdb.slot_feature_schema(slot_id).is_some() {
-        let mut dyn_map: HashMap<u16, f64> = HashMap::new();
-        let mut dyn_entries: Vec<(i8, u16, f32)> = Vec::new();
-        let mut record_mod_line = |src_idx: i8, family: &str, text: &str| {
-            // Try full text first (handles multi-line / exact hybrid templates)
-            if let Some(fi) = pdb.match_dynamic_mod_feature(slot_id, family, text) {
-                let val = crate::poe2db::extract_mod_rolled_value(text);
-                if val.is_finite() && val != 0.0 {
-                    *dyn_map.entry(fi).or_insert(0.0) += val;
-                    dyn_entries.push((src_idx, fi, val as f32));
-                }
-                return;
-            }
-            // If merged 2-line hybrid (`a + b`), try each half independently
-            if text.contains(" + ") {
-                for part in text.split(" + ") {
-                    let p = part.trim();
-                    if !p.is_empty()
-                        && let Some(fi) = pdb.match_dynamic_mod_feature(slot_id, "", p)
-                    {
-                        let val = crate::poe2db::extract_mod_rolled_value(p);
-                        if val.is_finite() && val != 0.0 {
-                            *dyn_map.entry(fi).or_insert(0.0) += val;
-                            dyn_entries.push((src_idx, fi, val as f32));
-                        }
-                    }
-                }
-            }
-        };
-        for (mi, m) in it.mods.iter().enumerate() {
-            let src_idx = if mi <= i8::MAX as usize {
-                mi as i8
-            } else {
-                -1
-            };
-            record_mod_line(src_idx, &m.family, &m.text);
-        }
-        for imp in &it.implicits {
-            record_mod_line(-1, "", imp);
-        }
-        let mut dyn_vec: Vec<(u16, f32)> = dyn_map
-            .into_iter()
-            .filter(|(_, v)| v.is_finite() && *v != 0.0)
-            .map(|(fi, v)| (fi, v as f32))
-            .collect();
-        dyn_vec.sort_by_key(|&(fi, _)| fi);
-        it.dynamic_mods = dyn_vec;
-        it.dynamic_mod_entries = dyn_entries;
-    }
 
     Ok(it)
 }

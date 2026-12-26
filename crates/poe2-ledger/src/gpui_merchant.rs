@@ -523,8 +523,7 @@ pub(crate) fn render_merchant_tab(
     let overflow_open = app.merchant_ui.overflow_open;
 
     let is_any_trade2_busy = app.snap.merchant_refreshing
-        || app.snap.craft_stash_scanning
-        || app.snap.surface_warming_slot.is_some();
+        || app.snap.craft_stash_scanning;
     let is_busy = match sub_tab {
         MerchantSubTab::CraftStash => app.snap.craft_stash_scanning,
         _ => app.snap.merchant_refreshing,
@@ -682,7 +681,6 @@ pub(crate) fn render_merchant_tab(
                             );
                         } else if this.snap.merchant_refreshing
                             || this.snap.craft_stash_scanning
-                            || this.snap.surface_warming_slot.is_some()
                         {
                             this.show_toast("Another Trade2 sync is already in progress", AMBER);
                         } else if this.merchant_ui.sub_tab == MerchantSubTab::CraftStash {
@@ -721,7 +719,6 @@ pub(crate) fn render_merchant_tab(
                             );
                         } else if this.snap.merchant_refreshing
                             || this.snap.craft_stash_scanning
-                            || this.snap.surface_warming_slot.is_some()
                         {
                             this.show_toast("Another Trade2 sync is already in progress", AMBER);
                         } else {
@@ -871,7 +868,6 @@ pub(crate) fn render_merchant_tab(
                                 );
                             } else if this.snap.merchant_refreshing
                                 || this.snap.craft_stash_scanning
-                                || this.snap.surface_warming_slot.is_some()
                             {
                                 this.show_toast(
                                     "Another Trade2 sync is already in progress",

@@ -3,7 +3,7 @@
 
 use crate::craft_stash::CraftStashConfig;
 use crate::live_comps::{format_price_label, url_encode_segment};
-use crate::live_surface::rate_limit::{
+use crate::rate_limit::{
     FETCH_MIN_PACE_MS, record_response_headers, wait_for_fetch_rate_limit_with_max,
     wait_for_search_rate_limit_with_max,
 };

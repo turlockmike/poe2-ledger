@@ -1164,7 +1164,6 @@ fn render_craft_stash_empty(cx: &mut Context<LedgerApp>) -> Div {
                         );
                     } else if this.snap.craft_stash_scanning
                         || this.snap.merchant_refreshing
-                        || this.snap.surface_warming_slot.is_some()
                     {
                         this.show_toast("Another Trade2 sync is already in progress", AMBER);
                     } else {
@@ -1439,7 +1438,6 @@ fn render_craft_stash_inspector(
                             this.craft_lab_unread = false;
                             let _ = this.cmd_tx.send(WebCmd::SolveCraftText {
                                 text: open_text.clone(),
-                                depth: 3,
                             });
                             this.show_toast("Opened item in Craft Lab…", GOLD);
                             cx.notify();

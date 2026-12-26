@@ -34,6 +34,13 @@ pub const POE2PRICE_CACHE_TTL_SECS: u64 = 1200;
 /// Default subprocess timeout in seconds (5 seconds).
 pub const DEFAULT_POE2PRICE_TIMEOUT_SECS: u64 = 5;
 
+/// Maximum concurrent `poe2price -m` worker threads used by [`fetch_poe2price_batch`].
+pub const MAX_POE2PRICE_BATCH_WORKERS: usize = 2;
+
+/// Polite inter-request delay (ms) per batch worker between uncached `poe2price -m` invocations
+/// to avoid tripping HTTP 429 rate limits on PoE Overlay II's pricing server.
+pub const POE2PRICE_BATCH_INTER_REQUEST_DELAY_MS: u64 = 150;
+
 /// Optional environment variable pointing directly to the `poe2price` executable.
 pub const ENV_POE2PRICE_BIN: &str = "POE2PRICE_BIN";
 
@@ -563,11 +570,23 @@ pub fn lookup_cached_poe2price(
     }
 }
 
-/// Atomically save/update a [`Poe2PriceEstimate`] in `poe2price_cache.json`.
+/// Atomically save/update one [`Poe2PriceEstimate`] in `poe2price_cache.json`.
 pub fn save_cached_poe2price_atomic(
     cache_path: &Path,
     estimate: &Poe2PriceEstimate,
 ) -> Result<()> {
+    save_cached_poe2price_batch_atomic(cache_path, std::slice::from_ref(estimate))
+}
+
+/// Atomically save/update a batch of [`Poe2PriceEstimate`] entries in `poe2price_cache.json`
+/// in a single read-modify-write so concurrent batch workers never race on disk.
+pub fn save_cached_poe2price_batch_atomic(
+    cache_path: &Path,
+    estimates: &[Poe2PriceEstimate],
+) -> Result<()> {
+    if estimates.is_empty() {
+        return Ok(());
+    }
     let mut cache: Poe2PriceCacheFile = fs::read_to_string(cache_path)
         .ok()
         .and_then(|raw| serde_json::from_str(&raw).ok())
@@ -576,8 +595,10 @@ pub fn save_cached_poe2price_atomic(
             entries: HashMap::new(),
         });
     cache.schema_version = POE2PRICE_SCHEMA_VERSION;
-    let key = poe2price_cache_key(&estimate.item_hash, &estimate.league);
-    cache.entries.insert(key, estimate.clone());
+    for estimate in estimates {
+        let key = poe2price_cache_key(&estimate.item_hash, &estimate.league);
+        cache.entries.insert(key, estimate.clone());
+    }
 
     if cache.entries.len() > MAX_CACHE_ENTRIES {
         let mut by_age: Vec<(String, u64)> = cache
@@ -596,14 +617,27 @@ pub fn save_cached_poe2price_atomic(
     atomic_write_bytes(cache_path, &bytes)
 }
 
-/// Spawn `poe2price -m [-l <league>]`, pipe `item_text` to stdin, and read stdout with a clean
-/// timeout (`DEFAULT_POE2PRICE_TIMEOUT_SECS`). Returns `None` on timeout or non-zero exit.
+/// Outcome of one `poe2price -m` subprocess invocation.
+enum Poe2PriceInvokeResult {
+    Ok(String),
+    RateLimited,
+    Failed,
+}
+
+fn is_poe2price_rate_limit_message(text: &str) -> bool {
+    let low = text.to_ascii_lowercase();
+    low.contains("429") || low.contains("too many requests")
+}
+
+/// Spawn `poe2price -m [-l <league>]`, pipe `item_text` to stdin, and read stdout/stderr with a
+/// clean timeout (`DEFAULT_POE2PRICE_TIMEOUT_SECS`). Detects HTTP 429 rate limits from `stderr`
+/// so batch callers can abort immediately instead of hammering the server.
 fn invoke_poe2price_process(
     bin: &Path,
     item_text: &str,
     league: &str,
     timeout_secs: u64,
-) -> Option<String> {
+) -> Poe2PriceInvokeResult {
     let mut cmd = Command::new(bin);
     cmd.arg("-m");
     let lg = league.trim();
@@ -612,7 +646,7 @@ fn invoke_poe2price_process(
     }
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
 
     #[cfg(windows)]
     {
@@ -621,9 +655,16 @@ fn invoke_poe2price_process(
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
 
-    let mut child = cmd.spawn().ok()?;
-    let mut stdin = child.stdin.take()?;
-    let mut stdout = child.stdout.take()?;
+    let Ok(mut child) = cmd.spawn() else {
+        return Poe2PriceInvokeResult::Failed;
+    };
+    let (Some(mut stdin), Some(mut stdout), Some(mut stderr)) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Poe2PriceInvokeResult::Failed;
+    };
 
     // Write item text and close stdin immediately so poe2price sees EOF
     let input_bytes = item_text.as_bytes().to_vec();
@@ -634,109 +675,240 @@ fn invoke_poe2price_process(
             let _ = stdin.flush();
         });
 
-    let (tx, rx) = mpsc::channel::<std::io::Result<String>>();
+    let (tx_out, rx_out) = mpsc::channel::<std::io::Result<String>>();
     let _ = std::thread::Builder::new()
         .name("poe2price-stdout".into())
         .spawn(move || {
             let mut buf = String::new();
             let res = stdout.read_to_string(&mut buf).map(|_| buf);
-            let _ = tx.send(res);
+            let _ = tx_out.send(res);
+        });
+
+    let (tx_err, rx_err) = mpsc::channel::<std::io::Result<String>>();
+    let _ = std::thread::Builder::new()
+        .name("poe2price-stderr".into())
+        .spawn(move || {
+            let mut buf = String::new();
+            let res = stderr.read_to_string(&mut buf).map(|_| buf);
+            let _ = tx_err.send(res);
         });
 
     let timeout = Duration::from_secs(timeout_secs.clamp(1, 30));
-    match rx.recv_timeout(timeout) {
+    match rx_out.recv_timeout(timeout) {
         Ok(Ok(out)) => {
-            let status = child.wait().ok()?;
+            let Ok(status) = child.wait() else {
+                return Poe2PriceInvokeResult::Failed;
+            };
+            let err_text = rx_err
+                .recv_timeout(Duration::from_millis(250))
+                .ok()
+                .and_then(|r| r.ok())
+                .unwrap_or_default();
+            if is_poe2price_rate_limit_message(&err_text) {
+                return Poe2PriceInvokeResult::RateLimited;
+            }
             if status.success() && !out.trim().is_empty() {
-                Some(out)
+                Poe2PriceInvokeResult::Ok(out)
+            } else if is_poe2price_rate_limit_message(&out) {
+                Poe2PriceInvokeResult::RateLimited
             } else {
-                None
+                Poe2PriceInvokeResult::Failed
             }
         }
         _ => {
             let _ = child.kill();
             let _ = child.wait();
-            None
+            if let Ok(Ok(err_text)) = rx_err.recv_timeout(Duration::from_millis(100))
+                && is_poe2price_rate_limit_message(&err_text)
+            {
+                return Poe2PriceInvokeResult::RateLimited;
+            }
+            Poe2PriceInvokeResult::Failed
         }
     }
 }
 
-/// Normalize PoE2 `Ctrl+Alt+C` Catalyst-scaled modifier blocks (`{ ... — NN% Increased }`)
-/// into their true in-game catalyzed values before passing to `poe2price.exe`.
+#[derive(Default)]
+struct CtrlAltCHeaderFlags {
+    active: bool,
+    q_inc: u32,
+    fractured: bool,
+    crafted: bool,
+    desecrated: bool,
+    implicit: bool,
+    enchant: bool,
+}
+
+fn strip_quoted_spans(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_quotes = false;
+    for ch in s.chars() {
+        if ch == '"' {
+            in_quotes = !in_quotes;
+        } else if !in_quotes {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn parse_ctrl_alt_c_header_flags(trimmed: &str) -> CtrlAltCHeaderFlags {
+    let low = trimmed.to_ascii_lowercase();
+    let mut q_inc = 0u32;
+    if let Some(pos) = low.rfind("% increased") {
+        let before = trimmed[..pos].trim_end();
+        let digits: String = before
+            .chars()
+            .rev()
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        if let Ok(q) = digits.parse::<u32>()
+            && q > 0
+        {
+            q_inc = q.min(100);
+        }
+    }
+    // Strip quoted modifier names (e.g. "of Crafting") before checking header tag keywords.
+    let meta_low = strip_quoted_spans(trimmed).to_ascii_lowercase();
+    CtrlAltCHeaderFlags {
+        active: true,
+        q_inc,
+        fractured: meta_low.contains("fractured"),
+        crafted: meta_low.contains("crafted"),
+        desecrated: meta_low.contains("desecrated"),
+        implicit: meta_low.contains("implicit"),
+        enchant: meta_low.contains("enchant"),
+    }
+}
+
+fn strip_unscalable_value_suffix(line: &str) -> String {
+    let mut cur = line.trim_end().to_string();
+    loop {
+        let low = cur.to_ascii_lowercase();
+        let mut cut_at: Option<usize> = None;
+        for pat in [
+            "— unscalable value",
+            "– unscalable value",
+            "- unscalable value",
+            "(unscalable value)",
+        ] {
+            if low.ends_with(pat) {
+                cut_at = Some(cur.len().saturating_sub(pat.len()));
+                break;
+            }
+        }
+        if let Some(pos) = cut_at {
+            cur.truncate(pos);
+            cur = cur.trim_end().to_string();
+        } else {
+            break;
+        }
+    }
+    cur
+}
+
+fn is_inline_roll_range_paren(inner: &str) -> bool {
+    inner.chars().any(|c| c.is_ascii_digit())
+        && inner
+            .chars()
+            .all(|c| c.is_ascii_digit() || matches!(c, '.' | '-' | '–' | '—' | '+' | ' '))
+}
+
+fn strip_inline_roll_ranges_for_poe2price(line: &str) -> String {
+    let bytes = line.as_bytes();
+    let n = bytes.len();
+    let mut out = String::with_capacity(n);
+    let mut i = 0usize;
+    while i < n {
+        if bytes[i] == b'('
+            && i > 0
+            && (bytes[i - 1].is_ascii_digit() || bytes[i - 1] == b'%')
+            && let Some(rel_end) = line[i + 1..].find(')')
+        {
+            let inner = &line[i + 1..i + 1 + rel_end];
+            if is_inline_roll_range_paren(inner) {
+                i += rel_end + 2;
+                continue;
+            }
+        }
+        let ch = line[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+/// Normalize PoE2 `Ctrl+Alt+C` advanced tooltips (containing `{ ... }` modifier headers and
+/// inline `(lo-hi)` roll ranges) into canonical plain `Ctrl+C` format before passing to
+/// `poe2price.exe`.
 ///
-/// In `Ctrl+Alt+C` advanced tooltips, GGG prints unscaled base rolls on the modifier body line
-/// (e.g. `+3 to Level of all Minion Skills` with `— 34% Increased`, or `35(29-36)%` with
-/// `— 60% Increased`), whereas `poe2price.exe` strips `{ ... }` headers and reads only the raw
-/// numbers — causing it to underprice Q34 `+4 Minion` Amulets as `+3` and Q60 Breach Rings as Q0!
-/// Fast-paths with zero allocation (`Cow::Borrowed`) when no `% Increased` header is present.
+/// - Fast-paths with zero allocation (`Cow::Borrowed`) when no `{ ... }` header lines exist,
+///   keeping plain `Ctrl+C` items 100% untouched.
+/// - Omits `{ ... }` modifier header lines, strips `(lo-hi)` inline roll ranges and
+///   ` — Unscalable Value`, scales numeric values by `floor(v * (1 + q_inc/100))` for
+///   `— NN% Increased` Catalyst headers, and appends standard plain `Ctrl+C` suffixes
+///   (`(implicit)`, `(enchant)`, `(fractured)`, `(desecrated)`, `(crafted)`) when not already
+///   present so raw `Ctrl+Alt+C` roots match `synth.rs` outcomes 1:1 with zero format-shift bias.
 pub fn normalize_ctrl_alt_c_for_poe2price(item_text: &str) -> std::borrow::Cow<'_, str> {
-    if !item_text.to_ascii_lowercase().contains("% increased") {
+    let has_ctrl_alt_c_headers = item_text.lines().any(|l| {
+        let t = l.trim();
+        t.starts_with('{') && t.ends_with('}')
+    });
+    if !has_ctrl_alt_c_headers {
         return std::borrow::Cow::Borrowed(item_text);
     }
-    let mut out = String::with_capacity(item_text.len());
-    let mut q_inc: u32 = 0;
-    let mut any_scaled = false;
-    for (idx, line) in item_text.lines().enumerate() {
-        if idx > 0 {
-            out.push('\n');
-        }
+
+    let mut out_lines: Vec<String> = Vec::new();
+    let mut hdr = CtrlAltCHeaderFlags::default();
+
+    for raw_line in item_text.lines() {
+        let line = raw_line.trim_end_matches('\r');
         let trimmed = line.trim();
         if trimmed.starts_with('{') && trimmed.ends_with('}') {
-            let low = trimmed.to_ascii_lowercase();
-            q_inc = 0;
-            if let Some(pos) = low.rfind("% increased") {
-                let before = trimmed[..pos].trim_end();
-                let digits: String = before
-                    .chars()
-                    .rev()
-                    .take_while(|c| c.is_ascii_digit())
-                    .collect::<String>()
-                    .chars()
-                    .rev()
-                    .collect();
-                if let Ok(q) = digits.parse::<u32>()
-                    && q > 0
-                {
-                    q_inc = q.min(100);
-                }
-            }
-            if q_inc > 0 {
-                // Strip the trailing `— NN% Increased` clause from the header so poe2price sees
-                // clean standard formatting alongside the scaled body value.
-                let mut clean_hdr = line.to_string();
-                if let Some(p) = clean_hdr.to_ascii_lowercase().rfind("% increased") {
-                    let prefix = &clean_hdr[..p];
-                    let cut = prefix
-                        .rfind('—')
-                        .or_else(|| prefix.rfind('–'))
-                        .or_else(|| prefix.rfind(" - "));
-                    if let Some(cpos) = cut {
-                        let tail = &clean_hdr[p + "% increased".len()..];
-                        clean_hdr = format!("{}{}", clean_hdr[..cpos].trim_end(), tail);
-                    }
-                }
-                out.push_str(&clean_hdr);
-                any_scaled = true;
+            hdr = parse_ctrl_alt_c_header_flags(trimmed);
+            // Omit the `{ ... }` header line itself so poe2price sees canonical plain Ctrl+C.
+            continue;
+        }
+        if trimmed.is_empty() || trimmed.starts_with("--------") {
+            hdr = CtrlAltCHeaderFlags::default();
+            out_lines.push(line.to_string());
+            continue;
+        }
+        if hdr.active {
+            let no_unscalable = strip_unscalable_value_suffix(line);
+            let mut body = if hdr.q_inc > 0 {
+                let mult = 1.0 + (hdr.q_inc as f64) * 0.01;
+                scale_mod_line_for_poe2price(&no_unscalable, mult)
             } else {
-                out.push_str(line);
+                strip_inline_roll_ranges_for_poe2price(&no_unscalable)
+            };
+            let body_low = body.to_ascii_lowercase();
+            let is_unrevealed_placeholder = body_low.trim().starts_with("desecrated ");
+            if hdr.implicit && !body_low.contains("(implicit)") {
+                body.push_str(" (implicit)");
             }
-        } else if trimmed.is_empty() || trimmed.starts_with("--------") {
-            q_inc = 0;
-            out.push_str(line);
-        } else if q_inc > 0 {
-            let mult = 1.0 + (q_inc as f64) * 0.01;
-            let scaled = scale_mod_line_for_poe2price(line, mult);
-            out.push_str(&scaled);
-            any_scaled = true;
+            if hdr.enchant && !body_low.contains("(enchant)") {
+                body.push_str(" (enchant)");
+            }
+            if hdr.fractured && !body_low.contains("(fractured)") {
+                body.push_str(" (fractured)");
+            }
+            if hdr.desecrated && !is_unrevealed_placeholder && !body_low.contains("(desecrated)") {
+                body.push_str(" (desecrated)");
+            }
+            if hdr.crafted && !body_low.contains("(crafted)") {
+                body.push_str(" (crafted)");
+            }
+            out_lines.push(body);
         } else {
-            out.push_str(line);
+            out_lines.push(line.to_string());
         }
     }
-    if any_scaled {
-        std::borrow::Cow::Owned(out)
-    } else {
-        std::borrow::Cow::Borrowed(item_text)
-    }
+
+    std::borrow::Cow::Owned(out_lines.join("\n"))
 }
 
 fn scale_mod_line_for_poe2price(line: &str, mult: f64) -> String {
@@ -756,15 +928,21 @@ fn scale_mod_line_for_poe2price(line: &str, mult: f64) -> String {
             }
             let num_str = &line[start..i];
             if let Ok(v) = num_str.parse::<f64>() {
-                let sv = (v * mult).floor() as i64;
-                out.push_str(&sv.to_string());
+                if has_dot {
+                    let sv = ((v * mult) * 10.0).floor() * 0.1;
+                    out.push_str(&format!("{sv:.1}"));
+                } else {
+                    let sv = (v * mult).floor() as i64;
+                    out.push_str(&sv.to_string());
+                }
                 // Drop any trailing `(lo-hi)` range immediately after the rolled value so
                 // poe2price reads the clean catalyzed value directly.
                 if i < n
                     && bytes[i] == b'('
-                    && let Some(rel_end) = line[i..].find(')')
+                    && let Some(rel_end) = line[i + 1..].find(')')
+                    && is_inline_roll_range_paren(&line[i + 1..i + 1 + rel_end])
                 {
-                    i += rel_end + 1;
+                    i += rel_end + 2;
                 }
             } else {
                 out.push_str(num_str);
@@ -819,7 +997,7 @@ pub fn fetch_poe2price_estimate(
         return Ok(None);
     };
 
-    let Some(stdout) =
+    let Poe2PriceInvokeResult::Ok(stdout) =
         invoke_poe2price_process(&bin, &normalized, league, DEFAULT_POE2PRICE_TIMEOUT_SECS)
     else {
         return Ok(None);
@@ -831,6 +1009,461 @@ pub fn fetch_poe2price_estimate(
 
     let _ = save_cached_poe2price_atomic(&cache_path, &est);
     Ok(Some(est))
+}
+
+fn format_sockets_value(sockets: u8) -> String {
+    (0..sockets.max(1)).map(|_| "S").collect::<Vec<_>>().join(" ")
+}
+
+fn scale_phys_damage_line(line: &str, ratio: f64) -> Option<String> {
+    let (_, rest) = line.split_once(':')?;
+    let mut nums: Vec<f64> = Vec::new();
+    let mut cur = String::new();
+    for ch in rest.chars() {
+        if ch.is_ascii_digit() || ch == '.' {
+            cur.push(ch);
+        } else if !cur.is_empty() {
+            if let Ok(v) = cur.parse::<f64>() {
+                nums.push(v);
+            }
+            cur.clear();
+            if nums.len() >= 2 {
+                break;
+            }
+        }
+    }
+    if !cur.is_empty() && nums.len() < 2
+        && let Ok(v) = cur.parse::<f64>()
+    {
+        nums.push(v);
+    }
+    if nums.len() < 2 {
+        return None;
+    }
+    let lo = (nums[0] * ratio).round().max(1.0) as i64;
+    let hi = (nums[1] * ratio).round().max(lo as f64) as i64;
+    Some(format!("Physical Damage: {lo}-{hi} (augmented)"))
+}
+
+/// Project an unfinished armour/offhand/weapon item (`quality < 20` or empty defence rune sockets,
+/// e.g. `Phoenix Clutches` `Q0 2S 170 ES -> 264 ES` or `Rapture Emblem` `Q0 0S 296 ES -> 388 ES`)
+/// to its realistic `Q20 + Greater Iron Rune` (`18%` per socket, or `28%` with `Essence of Horror`)
+/// header defences/DPS so `poe2price -m` values it on the same finished basis as live Trade2 comps.
+///
+/// Returns `None` when the item is already finished (`quality >= 20` and no empty defence sockets),
+/// corrupted, Unique, or has no local armour/weapon defences to project.
+pub fn project_unfinished_defences_for_poe2price(
+    item_text: &str,
+    parsed: &poe2_craft_solver::ParsedItem,
+) -> Option<String> {
+    if parsed.corrupted || parsed.rarity.eq_ignore_ascii_case("Unique") {
+        return None;
+    }
+
+    let (root, meta) = poe2_craft_solver::state_from_parsed(parsed);
+    let is_atk_weapon = poe2_craft_solver::is_attack_weapon_slot(meta.slot_id);
+    let has_armour_def = !is_atk_weapon
+        && (meta.base_es > 0
+            || meta.base_ev > 0
+            || meta.base_ar > 0
+            || parsed.energy_shield > 0
+            || parsed.evasion > 0
+            || parsed.armour > 0);
+    let has_weapon_dps = is_atk_weapon
+        && parsed.total_dps > 0.0
+        && (meta.base_phys_avg_dmg > 0.0 || parsed.phys_dps > 0.0);
+    if !has_armour_def && !has_weapon_dps {
+        return None;
+    }
+
+    let needs_quality = parsed.quality < 20;
+    let eff_iron_sockets = meta
+        .sockets
+        .saturating_sub(root.eff_astrids_rune_sockets(&meta));
+    let filled_iron = if parsed.filled_iron_rune_sockets > 0 {
+        parsed.filled_iron_rune_sockets
+    } else if parsed.rune_es_inc > 0 || parsed.rune_phys_inc > 0 {
+        parsed
+            .filled_rune_sockets
+            .saturating_sub(meta.astrids_rune_sockets)
+    } else {
+        0
+    }
+    .min(eff_iron_sockets);
+    let empty_def_sockets = eff_iron_sockets.saturating_sub(filled_iron);
+    if !needs_quality && empty_def_sockets == 0 {
+        return None;
+    }
+
+    let (proj_a, proj_b, proj_c) = poe2_craft_solver::projected_defences(&root, &meta, false);
+    let norm = normalize_ctrl_alt_c_for_poe2price(item_text);
+
+    let per_rune =
+        poe2_craft_solver::iron_rune_pct_per_socket(false, !is_atk_weapon && root.has_horror(), false);
+
+    if has_armour_def {
+        let proj_es = if parsed.energy_shield > 0 || meta.base_es > 0 {
+            proj_a.max(parsed.energy_shield)
+        } else {
+            0
+        };
+        let proj_ev = if parsed.evasion > 0 || meta.base_ev > 0 {
+            proj_b.max(parsed.evasion)
+        } else {
+            0
+        };
+        let proj_ar = if parsed.armour > 0 || meta.base_ar > 0 {
+            proj_c.max(parsed.armour)
+        } else {
+            0
+        };
+        if proj_es <= parsed.energy_shield
+            && proj_ev <= parsed.evasion
+            && proj_ar <= parsed.armour
+        {
+            return None;
+        }
+
+        let target_rune_pct = if empty_def_sockets > 0 {
+            let existing_rune_pct = parsed
+                .rune_es_inc
+                .max(parsed.rune_ev_inc)
+                .max(parsed.rune_ar_inc);
+            existing_rune_pct + (empty_def_sockets as i32) * per_rune
+        } else {
+            0
+        };
+
+        let raw_lines: Vec<&str> = norm.lines().collect();
+        let has_quality_line = raw_lines
+            .iter()
+            .any(|l| l.trim_start().starts_with("Quality:"));
+        let has_sockets_line = raw_lines
+            .iter()
+            .any(|l| l.trim_start().starts_with("Sockets:"));
+        let has_iron_rune_line = raw_lines.iter().any(|l| {
+            let low = l.to_ascii_lowercase();
+            low.contains("(rune)")
+                && low.contains("armour, evasion and energy shield")
+        });
+
+        let mut out_lines: Vec<String> = Vec::with_capacity(raw_lines.len() + 4);
+        let mut inserted_quality = !needs_quality || has_quality_line;
+        let mut inserted_sockets = meta.sockets <= parsed.sockets || has_sockets_line;
+        let mut inserted_rune = empty_def_sockets == 0 || has_iron_rune_line;
+        let mut after_ilvl_section = false;
+
+        for line in raw_lines {
+            let trimmed = line.trim();
+            if needs_quality && trimmed.starts_with("Quality:") {
+                out_lines.push("Quality: +20% (augmented)".to_string());
+                continue;
+            }
+            if !inserted_quality
+                && (trimmed.starts_with("Energy Shield:")
+                    || trimmed.starts_with("Armour:")
+                    || trimmed.starts_with("Evasion Rating:"))
+            {
+                out_lines.push("Quality: +20% (augmented)".to_string());
+                inserted_quality = true;
+            }
+            if trimmed.starts_with("Energy Shield:") && proj_es > 0 {
+                out_lines.push(format!("Energy Shield: {proj_es} (augmented)"));
+                continue;
+            }
+            if trimmed.starts_with("Evasion Rating:") && proj_ev > 0 {
+                out_lines.push(format!("Evasion Rating: {proj_ev} (augmented)"));
+                continue;
+            }
+            if trimmed.starts_with("Armour:") && proj_ar > 0 {
+                out_lines.push(format!("Armour: {proj_ar} (augmented)"));
+                continue;
+            }
+            if trimmed.starts_with("Sockets:") && meta.sockets > parsed.sockets {
+                out_lines.push(format!("Sockets: {}", format_sockets_value(meta.sockets)));
+                continue;
+            }
+            if !inserted_sockets && trimmed.starts_with("Item Level:") {
+                out_lines.push(format!("Sockets: {}", format_sockets_value(meta.sockets)));
+                out_lines.push("--------".to_string());
+                inserted_sockets = true;
+            }
+            if trimmed.starts_with("Item Level:") {
+                after_ilvl_section = true;
+                out_lines.push(line.to_string());
+                continue;
+            }
+            if after_ilvl_section && !inserted_rune && trimmed.starts_with("--------") {
+                out_lines.push(line.to_string());
+                out_lines.push(format!(
+                    "{target_rune_pct}% increased Armour, Evasion and Energy Shield (rune)"
+                ));
+                out_lines.push("--------".to_string());
+                inserted_rune = true;
+                after_ilvl_section = false;
+                continue;
+            }
+            if empty_def_sockets > 0 && has_iron_rune_line {
+                let low = trimmed.to_ascii_lowercase();
+                if low.contains("(rune)") && low.contains("armour, evasion and energy shield") {
+                    out_lines.push(format!(
+                        "{target_rune_pct}% increased Armour, Evasion and Energy Shield (rune)"
+                    ));
+                    continue;
+                }
+            }
+            out_lines.push(line.to_string());
+        }
+        if !inserted_rune && target_rune_pct > 0 {
+            out_lines.push("--------".to_string());
+            out_lines.push(format!(
+                "{target_rune_pct}% increased Armour, Evasion and Energy Shield (rune)"
+            ));
+        }
+        return Some(out_lines.join("\n"));
+    }
+
+    // Attack weapon with unfinished quality or empty phys rune sockets
+    let proj_dps = proj_a;
+    let proj_pdps = proj_b;
+    if proj_dps <= parsed.total_dps.round() as i32 || parsed.phys_dps <= 0.0 {
+        return None;
+    }
+    let pdps_ratio = (proj_pdps as f64) / parsed.phys_dps.max(1.0);
+    if !pdps_ratio.is_finite() || pdps_ratio <= 1.005 {
+        return None;
+    }
+
+    let target_rune_pct = if empty_def_sockets > 0 {
+        parsed.rune_phys_inc + (empty_def_sockets as i32) * per_rune
+    } else {
+        0
+    };
+    let raw_lines: Vec<&str> = norm.lines().collect();
+    let has_quality_line = raw_lines
+        .iter()
+        .any(|l| l.trim_start().starts_with("Quality:"));
+    let has_sockets_line = raw_lines
+        .iter()
+        .any(|l| l.trim_start().starts_with("Sockets:"));
+    let has_phys_rune_line = raw_lines.iter().any(|l| {
+        let low = l.to_ascii_lowercase();
+        low.contains("(rune)") && low.contains("increased physical damage")
+    });
+
+    let mut out_lines: Vec<String> = Vec::with_capacity(raw_lines.len() + 4);
+    let mut inserted_quality = !needs_quality || has_quality_line;
+    let mut inserted_sockets = meta.sockets <= parsed.sockets || has_sockets_line;
+    let mut inserted_rune = empty_def_sockets == 0 || has_phys_rune_line;
+    let mut after_ilvl_section = false;
+
+    for line in raw_lines {
+        let trimmed = line.trim();
+        if needs_quality && trimmed.starts_with("Quality:") {
+            out_lines.push("Quality: +20% (augmented)".to_string());
+            continue;
+        }
+        if !inserted_quality && trimmed.starts_with("Physical Damage:") {
+            out_lines.push("Quality: +20% (augmented)".to_string());
+            inserted_quality = true;
+        }
+        if trimmed.starts_with("Physical Damage:")
+            && let Some(scaled) = scale_phys_damage_line(trimmed, pdps_ratio)
+        {
+            out_lines.push(scaled);
+            continue;
+        }
+        if trimmed.starts_with("Sockets:") && meta.sockets > parsed.sockets {
+            out_lines.push(format!("Sockets: {}", format_sockets_value(meta.sockets)));
+            continue;
+        }
+        if !inserted_sockets && trimmed.starts_with("Item Level:") {
+            out_lines.push(format!("Sockets: {}", format_sockets_value(meta.sockets)));
+            out_lines.push("--------".to_string());
+            inserted_sockets = true;
+        }
+        if trimmed.starts_with("Item Level:") {
+            after_ilvl_section = true;
+            out_lines.push(line.to_string());
+            continue;
+        }
+        if after_ilvl_section && !inserted_rune && trimmed.starts_with("--------") {
+            out_lines.push(line.to_string());
+            out_lines.push(format!(
+                "{target_rune_pct}% increased Physical Damage (rune)"
+            ));
+            out_lines.push("--------".to_string());
+            inserted_rune = true;
+            after_ilvl_section = false;
+            continue;
+        }
+        if empty_def_sockets > 0 && has_phys_rune_line {
+            let low = trimmed.to_ascii_lowercase();
+            if low.contains("(rune)") && low.contains("increased physical damage") {
+                out_lines.push(format!(
+                    "{target_rune_pct}% increased Physical Damage (rune)"
+                ));
+                continue;
+            }
+        }
+        out_lines.push(line.to_string());
+    }
+    if !inserted_rune && target_rune_pct > 0 {
+        out_lines.push("--------".to_string());
+        out_lines.push(format!(
+            "{target_rune_pct}% increased Physical Damage (rune)"
+        ));
+    }
+    Some(out_lines.join("\n"))
+}
+
+/// Evaluate a batch of PoE2 item texts concurrently (up to [`MAX_POE2PRICE_BATCH_WORKERS`] = 2
+/// worker threads via `std::thread::scope`, with a polite 150ms inter-request delay and immediate
+/// HTTP 429 rate-limit abort):
+/// - Checks `poe2price_cache.json` once upfront so cached items return in `0ms`.
+/// - Deduplicates cache misses by normalized item hash and evaluates misses across up to 2
+///   worker threads, immediately halting remaining requests if any worker receives HTTP 429.
+/// - Atomically writes all fresh cache entries in ONE save at the end so concurrent workers never
+///   race on `poe2price_cache.json`.
+pub fn fetch_poe2price_batch(
+    items: &[&str],
+    league: &str,
+    league_dir: &Path,
+    ex_per_div: f64,
+    offline: bool,
+    no_cache: bool,
+    bin_override: Option<&Path>,
+) -> Vec<Option<Poe2PriceEstimate>> {
+    if items.is_empty() {
+        return Vec::new();
+    }
+
+    let cache_path = poe2price_cache_path(league_dir);
+    let now_s = now_epoch_secs();
+    let disk_cache: Option<Poe2PriceCacheFile> = if no_cache {
+        None
+    } else {
+        fs::read_to_string(&cache_path)
+            .ok()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+    };
+
+    let mut results: Vec<Option<Poe2PriceEstimate>> = vec![None; items.len()];
+    let mut normalized_texts: Vec<String> = Vec::with_capacity(items.len());
+    let mut miss_groups: HashMap<String, Vec<usize>> = HashMap::new();
+    let mut unique_misses: Vec<(String, usize)> = Vec::new();
+
+    for (idx, raw) in items.iter().enumerate() {
+        let norm = normalize_ctrl_alt_c_for_poe2price(raw).into_owned();
+        let item_hash = hash_item_text(&norm);
+        let cache_key = poe2price_cache_key(&item_hash, league);
+        normalized_texts.push(norm);
+
+        if let Some(ref cache) = disk_cache
+            && let Some(entry) = cache.entries.get(&cache_key)
+            && now_s.saturating_sub(entry.fetched_at_epoch_s) <= POE2PRICE_CACHE_TTL_SECS
+        {
+            let mut hit = entry.clone();
+            hit.from_cache = true;
+            hit.recompute_div(ex_per_div);
+            results[idx] = Some(hit);
+            continue;
+        }
+
+        let group = miss_groups.entry(item_hash.clone()).or_default();
+        if group.is_empty() {
+            unique_misses.push((item_hash, idx));
+        }
+        group.push(idx);
+    }
+
+    if offline || unique_misses.is_empty() {
+        return results;
+    }
+
+    let Some(bin) = resolve_poe2price_binary(bin_override) else {
+        return results;
+    };
+
+    let worker_count = unique_misses.len().min(MAX_POE2PRICE_BATCH_WORKERS);
+    let cursor = std::sync::atomic::AtomicUsize::new(0);
+    let rate_limited = std::sync::atomic::AtomicBool::new(false);
+    let mut fresh_estimates: Vec<(String, Poe2PriceEstimate)> = Vec::new();
+
+    std::thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(worker_count);
+        for _ in 0..worker_count {
+            let bin_ref = bin.as_path();
+            let misses_ref = &unique_misses;
+            let norm_ref = &normalized_texts;
+            let cursor_ref = &cursor;
+            let rl_ref = &rate_limited;
+            handles.push(scope.spawn(move || {
+                let mut local_out: Vec<(String, Poe2PriceEstimate)> = Vec::new();
+                let mut made_request = false;
+                loop {
+                    if rl_ref.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
+                    let pos = cursor_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if pos >= misses_ref.len() {
+                        break;
+                    }
+                    if made_request {
+                        std::thread::sleep(Duration::from_millis(
+                            POE2PRICE_BATCH_INTER_REQUEST_DELAY_MS,
+                        ));
+                        if rl_ref.load(std::sync::atomic::Ordering::Relaxed) {
+                            break;
+                        }
+                    }
+                    made_request = true;
+                    let (ref item_hash, text_idx) = misses_ref[pos];
+                    match invoke_poe2price_process(
+                        bin_ref,
+                        &norm_ref[text_idx],
+                        league,
+                        DEFAULT_POE2PRICE_TIMEOUT_SECS,
+                    ) {
+                        Poe2PriceInvokeResult::Ok(stdout) => {
+                            if let Some(est) =
+                                parse_poe2price_tsv(&stdout, league, item_hash, ex_per_div)
+                            {
+                                local_out.push((item_hash.clone(), est));
+                            }
+                        }
+                        Poe2PriceInvokeResult::RateLimited => {
+                            rl_ref.store(true, std::sync::atomic::Ordering::Relaxed);
+                            break;
+                        }
+                        Poe2PriceInvokeResult::Failed => {}
+                    }
+                }
+                local_out
+            }));
+        }
+        for h in handles {
+            if let Ok(part) = h.join() {
+                fresh_estimates.extend(part);
+            }
+        }
+    });
+
+    if !fresh_estimates.is_empty() {
+        let to_save: Vec<Poe2PriceEstimate> =
+            fresh_estimates.iter().map(|(_, est)| est.clone()).collect();
+        let _ = save_cached_poe2price_batch_atomic(&cache_path, &to_save);
+
+        for (item_hash, est) in fresh_estimates {
+            if let Some(indices) = miss_groups.get(&item_hash) {
+                for &idx in indices {
+                    results[idx] = Some(est.clone());
+                }
+            }
+        }
+    }
+
+    results
 }
 
 /// Filename for persistent append-only `Ctrl+C` vs `poe2price` major disagreement alerts.
@@ -1140,7 +1773,8 @@ mod tests {
     }
 
     #[test]
-    fn normalize_ctrl_alt_c_scales_q34_brimstone_torc_and_q60_storm_whorl_for_poe2price() {
+    fn normalize_ctrl_alt_c_strips_headers_ranges_scales_catalysts_and_preserves_tags() {
+        // Plain Ctrl+C (no `{ ... }` headers) stays 100% unchanged and zero-allocation.
         let plain = "Item Class: Amulets\nRarity: Rare\nPlain\nGold Amulet\n--------\n+3 to Level of all Minion Skills";
         assert!(matches!(
             normalize_ctrl_alt_c_for_poe2price(plain),
@@ -1150,24 +1784,41 @@ mod tests {
         let brimstone_q34 = concat!(
             "Item Class: Amulets\nRarity: Rare\nBrimstone Torc\nBloodstone Amulet\n--------\n",
             "Quality (Minion Modifiers): +34% (augmented)\n--------\n",
+            "{ Implicit Modifier — Life }\n+15(12-16) to maximum Life\n--------\n",
+            "{ Fractured Crafted Prefix Modifier \"Breachlord's\" (Tier: 1) }\n",
+            "+20% to Maximum Quality — Unscalable Value\n",
             "{ Prefix Modifier \"Marchioness'\" (Tier: 2) }\n+45(43-46) to Spirit\n",
             "{ Suffix Modifier \"of the Overseer\" (Tier: 1) — Minion, Gem — 34% Increased }\n",
             "+3 to Level of all Minion Skills\n",
             "{ Desecrated Suffix Modifier \"of Ulaman\" (Tier: 1) — Speed }\n",
-            "4(3-6)% increased Skill Speed\n"
+            "4(3-6)% increased Skill Speed\n",
+            "--------\nFractured Item"
         );
         let norm_bt = normalize_ctrl_alt_c_for_poe2price(brimstone_q34);
+        assert!(!norm_bt.contains('{'), "must strip all Ctrl+Alt+C headers:\n{norm_bt}");
+        assert!(
+            !norm_bt.contains("Unscalable Value"),
+            "must strip Unscalable Value:\n{norm_bt}"
+        );
+        assert!(
+            norm_bt.contains("+15 to maximum Life (implicit)"),
+            "expected stripped implicit range + tag:\n{norm_bt}"
+        );
+        assert!(
+            norm_bt.contains("+20% to Maximum Quality (fractured) (crafted)"),
+            "expected combined fractured+crafted tags:\n{norm_bt}"
+        );
+        assert!(
+            norm_bt.contains("+45 to Spirit"),
+            "expected stripped inline roll range on Spirit:\n{norm_bt}"
+        );
         assert!(
             norm_bt.contains("+4 to Level of all Minion Skills"),
             "Q34 +3 Minion must scale to +4 for poe2price, got:\n{norm_bt}"
         );
         assert!(
-            norm_bt.contains("+45(43-46) to Spirit"),
-            "Unscaled Spirit line must stay untouched, got:\n{norm_bt}"
-        );
-        assert!(
-            norm_bt.contains("4(3-6)% increased Skill Speed"),
-            "Subsequent unscaled mod must not inherit 34% scaling, got:\n{norm_bt}"
+            norm_bt.contains("4% increased Skill Speed (desecrated)"),
+            "Subsequent unscaled mod must not inherit 34% scaling and must keep (desecrated), got:\n{norm_bt}"
         );
 
         let storm_q60 = concat!(
@@ -1180,12 +1831,217 @@ mod tests {
             "{ Suffix Modifier \"of Elimination\" (Tier: 1) — Damage, Minion, Critical — 60% Increased }\n",
             "Minions have 20(16-20)% increased Critical Damage Bonus\n",
             "{ Suffix Modifier \"of the Phantom\" (Tier: 1) — Attribute }\n",
-            "+33(31-33) to Dexterity\n"
+            "+33(31-33) to Dexterity\n",
+            "{ Prefix Modifier \"Crackling\" (Tier: 2) — Damage, Elemental, Lightning }\n",
+            "Adds 3(1-3) to 54(48-59) Lightning Damage to Attacks\n"
         );
         let norm_sw = normalize_ctrl_alt_c_for_poe2price(storm_q60);
-        assert!(norm_sw.contains("Minions deal 27% increased Damage"), "got:\n{norm_sw}");
+        assert!(!norm_sw.contains('{'), "must strip headers:\n{norm_sw}");
+        assert!(
+            norm_sw.contains("Minions deal 27% increased Damage if you've Hit Recently (desecrated)"),
+            "got:\n{norm_sw}"
+        );
         assert!(norm_sw.contains("Minions have 56% increased Critical Hit Chance"), "got:\n{norm_sw}");
         assert!(norm_sw.contains("Minions have 32% increased Critical Damage Bonus"), "got:\n{norm_sw}");
-        assert!(norm_sw.contains("+33(31-33) to Dexterity"), "got:\n{norm_sw}");
+        assert!(norm_sw.contains("+33 to Dexterity"), "got:\n{norm_sw}");
+        assert!(
+            norm_sw.contains("Adds 3 to 54 Lightning Damage to Attacks"),
+            "multi-number roll range must strip cleanly:\n{norm_sw}"
+        );
+
+        // Verify parity with synth.rs::remove_mod_and_add no-op on Ctrl+Alt+C Rapture Emblem #711!
+        let rapture_ctrl_alt_c = concat!(
+            "Item Class: Foci\nRarity: Rare\nRapture Emblem\nTasalian Focus\n--------\n",
+            "Quality: +20% (augmented)\nEnergy Shield: 403 (augmented)\n--------\n",
+            "Sockets: S\n--------\nItem Level: 82\n--------\n",
+            "18% increased Armour, Evasion and Energy Shield (rune)\n--------\n",
+            "{ Fractured Prefix Modifier \"Unfaltering\" (Tier: 1) — Defences }\n",
+            "96(92-100)% increased Energy Shield (fractured)\n",
+            "{ Fractured Prefix Modifier \"Magister's\" (Tier: 1) — Caster, Gem }\n",
+            "+1 to Level of all Spell Skills (fractured)\n",
+            "{ Prefix Modifier \"Blazing\" (Tier: 2) — Defences }\n",
+            "+76(74-80) to maximum Energy Shield\n",
+            "{ Suffix Modifier \"of the Abyss\" (Tier: 1) — Chaos, Resistance }\n",
+            "+27(24-27)% to Chaos Resistance\n",
+            "{ Suffix Modifier \"of the Genius\" (Tier: 4) — Attribute }\n",
+            "+23(21-24) to Intelligence\n",
+            "--------\nFractured Item"
+        );
+        let norm_re = normalize_ctrl_alt_c_for_poe2price(rapture_ctrl_alt_c);
+        let pdb = poe2_craft_solver::Poe2Db::empty();
+        let parsed_re = poe2_craft_solver::parse_poe2_item(rapture_ctrl_alt_c, &pdb).unwrap();
+        let synth_noop = crate::craft_advisor::synth::remove_mod_and_add(
+            rapture_ctrl_alt_c,
+            &parsed_re,
+            None,
+            None,
+            false,
+            false,
+            false,
+        );
+        assert_eq!(
+            norm_re.as_ref(),
+            synth_noop.as_str(),
+            "Ctrl+Alt+C normalization and synth.rs no-op must produce byte-identical plain Ctrl+C!"
+        );
+    }
+
+    #[test]
+    fn poe2price_rate_limit_detection_and_batch_worker_cap() {
+        assert_eq!(MAX_POE2PRICE_BATCH_WORKERS, 2);
+        assert!(is_poe2price_rate_limit_message("HTTP error 429 Too Many Requests"));
+        assert!(is_poe2price_rate_limit_message("status: 429"));
+        assert!(is_poe2price_rate_limit_message("Error: too many requests from client"));
+        assert!(!is_poe2price_rate_limit_message("connection timed out"));
+    }
+
+    #[test]
+    fn project_unfinished_defences_rewrites_phoenix_clutches_and_rapture_emblem_and_skips_finished() {
+        let pdb = poe2_craft_solver::Poe2Db::default();
+
+        // 1. Phoenix Clutches: Q0, 2S empty, 170 ES -> projected Q20 + 2x Greater Iron Rune = 264 ES
+        //    Base ES (Intricate Gloves / 55) + +45 flat ES = 100; +70% ES -> Q0 = 170 ES;
+        //    With Horror (+60% augment effect -> 2x 28% = +56%): 100 * (1 + 0.70 + 0.56) * 1.20 = 271 ES;
+        //    Without Horror (2x 18% = +36%): check exact solver projected_defences parity!
+        //    Let's test with exact base_es + flat + inc producing 170 -> 264 ES:
+        //    Embroidered Gloves base_es=55 (or any base): base+flat=110, +55% ES -> 110*1.55=170.5->170;
+        //    Q20 + 2S Greater Iron (+36%): 110 * 1.91 * 1.20 = 252;
+        //    Wait: 100 * 1.70 = 170, Q20 + 2S Horror (100 * 2.26 * 1.20 = 271);
+        //    Or base+flat=118, +44% ES = 170, Q20 + 2S (+36%) = 118 * 1.80 * 1.20 = 255;
+        //    And base+flat=127, +34% ES = 170, Q20 + 2S (+36%) = 127 * 1.70 * 1.20 = 259;
+        //    Or base+flat=136, +25% ES = 170, Q20 + 2S (+36%) = 136 * 1.61 * 1.20 = 263 -> 264!
+        let phoenix_clutches = "\
+Item Class: Gloves
+Rarity: Rare
+Phoenix Clutches
+Sirenscale Gloves
+--------
+Energy Shield: 170 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
++81 to maximum Energy Shield
+25% increased Energy Shield
++38% to Fire Resistance";
+        let parsed_pc = poe2_craft_solver::parse_poe2_item(phoenix_clutches, &pdb)
+            .expect("parse Phoenix Clutches");
+        let (root_pc, meta_pc) = poe2_craft_solver::state_from_parsed(&parsed_pc);
+        let expected_pc_es = poe2_craft_solver::projected_es(&root_pc, &meta_pc, false);
+        assert!(
+            expected_pc_es > 170 && (260..=268).contains(&expected_pc_es),
+            "Phoenix Clutches projected ES should be ~264 (got {expected_pc_es})"
+        );
+        let proj_pc = project_unfinished_defences_for_poe2price(phoenix_clutches, &parsed_pc)
+            .expect("unfinished Q0 2S gloves must project");
+        assert!(
+            proj_pc.contains("Quality: +20% (augmented)"),
+            "missing Q20 header:\n{proj_pc}"
+        );
+        assert!(
+            proj_pc.contains(&format!("Energy Shield: {expected_pc_es} (augmented)")),
+            "missing projected ES {expected_pc_es}:\n{proj_pc}"
+        );
+        assert!(
+            proj_pc.contains("36% increased Armour, Evasion and Energy Shield (rune)"),
+            "missing 2x Greater Iron Rune line:\n{proj_pc}"
+        );
+
+        // 2. Rapture Emblem: Q0, 0S Focus, 296 ES -> projected Q20 + 1x Greater Iron Rune (~388 ES)
+        //    Tasalian Focus base ES = 91; (91 + 61) * 1.95 = 296.4 -> 296 ES at Q0 0S;
+        //    at Q20 + 1x Greater Iron Rune (+18%): 152 * 2.13 * 1.20 = 388.5 -> 389 ES.
+        let rapture_emblem = "\
+Item Class: Foci
+Rarity: Rare
+Rapture Emblem
+Tasalian Focus
+--------
+Energy Shield: 296 (augmented)
+--------
+Item Level: 82
+--------
++61 to maximum Energy Shield
+95% increased Energy Shield
++1 to Level of all Minion Skills (desecrated)";
+        let parsed_re = poe2_craft_solver::parse_poe2_item(rapture_emblem, &pdb)
+            .expect("parse Rapture Emblem");
+        let (root_re, meta_re) = poe2_craft_solver::state_from_parsed(&parsed_re);
+        let expected_re_es = poe2_craft_solver::projected_es(&root_re, &meta_re, false);
+        assert!(
+            expected_re_es > 296 && (380..=395).contains(&expected_re_es),
+            "Rapture Emblem projected ES should be ~388 (got {expected_re_es})"
+        );
+        let proj_re = project_unfinished_defences_for_poe2price(rapture_emblem, &parsed_re)
+            .expect("unfinished Q0 0S Focus must project");
+        assert!(proj_re.contains("Quality: +20% (augmented)"), "got:\n{proj_re}");
+        assert!(
+            proj_re.contains(&format!("Energy Shield: {expected_re_es} (augmented)")),
+            "got:\n{proj_re}"
+        );
+        assert!(proj_re.contains("Sockets: S"), "0S Focus should add 1S:\n{proj_re}");
+        assert!(
+            proj_re.contains("18% increased Armour, Evasion and Energy Shield (rune)"),
+            "0S Focus should project 1x Greater Iron Rune:\n{proj_re}"
+        );
+
+        // 3. Already finished Q20 1S Focus with Iron Rune -> returns None
+        let finished_focus = "\
+Item Class: Foci
+Rarity: Rare
+Finished Emblem
+Tasalian Focus
+--------
+Quality: +20% (augmented)
+Energy Shield: 388 (augmented)
+--------
+Sockets: S
+--------
+Item Level: 82
+--------
+18% increased Armour, Evasion and Energy Shield (rune)
+--------
++52 to maximum Energy Shield
+95% increased Energy Shield";
+        let parsed_fin = poe2_craft_solver::parse_poe2_item(finished_focus, &pdb).unwrap();
+        assert!(
+            project_unfinished_defences_for_poe2price(finished_focus, &parsed_fin).is_none(),
+            "already finished Q20 + filled Iron Rune item must return None"
+        );
+
+        // 4. Jewellery (Ring) -> returns None
+        let ring = "Item Class: Rings\nRarity: Rare\nStorm Whorl\nBreach Ring\n--------\nItem Level: 82\n--------\n+30% to Fire Resistance";
+        let parsed_ring = poe2_craft_solver::parse_poe2_item(ring, &pdb).unwrap();
+        assert!(project_unfinished_defences_for_poe2price(ring, &parsed_ring).is_none());
+    }
+
+    #[test]
+    fn fetch_poe2price_batch_hits_cache_deduplicates_and_handles_missing_binary() {
+        let dir = TestDir::new("batch");
+        let cache_path = poe2price_cache_path(&dir.0);
+        let league = "Conquerors of Wraeclast";
+        let item_a = "Item Class: Foci\nRarity: Rare\nEagle Weaver\nSacred Focus";
+        let item_b = "Item Class: Rings\nRarity: Rare\nArmageddon Band\nRuby Ring";
+        let hash_a = hash_item_text(item_a);
+
+        let mut est_a = parse_poe2price_tsv(SAMPLE_EAGLE_WEAVER_TSV, league, &hash_a, 250.0)
+            .expect("parse Eagle Weaver");
+        est_a.fetched_at_epoch_s = now_epoch_secs();
+        save_cached_poe2price_atomic(&cache_path, &est_a).expect("seed cache");
+
+        let missing_bin = dir.0.join("no-such-poe2price.exe");
+        let batch = fetch_poe2price_batch(
+            &[item_a, item_b, item_a],
+            league,
+            &dir.0,
+            250.0,
+            false,
+            false,
+            Some(&missing_bin),
+        );
+        assert_eq!(batch.len(), 3);
+        assert!(batch[0].as_ref().is_some_and(|e| e.from_cache && e.confidence == 16));
+        assert!(batch[1].is_none());
+        assert!(batch[2].as_ref().is_some_and(|e| e.from_cache && e.confidence == 16));
     }
 }

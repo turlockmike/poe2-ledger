@@ -2,8 +2,8 @@
 //!
 //! Runs with zero disk or network I/O so any external LLM or shell workflow can load
 //! verified Path of Exile 2 (`1.0.1 Conquerors of Wraeclast`) crafting laws, trap tables,
-//! solver/simulator CLI commands, loot-filter/regex workflows, and MCP integration guides
-//! straight from the `pcb` binary.
+//! V3 advisor/pricing/recipe/simulator CLI commands, loot-filter/regex workflows, and MCP
+//! integration guides straight from the `pcb` binary.
 
 use crate::crafting_truth::{
     CRAFTING_GROUND_TRUTH_LEAGUE, CRAFTING_GROUND_TRUTH_PATCH, crafting_rule_count,
@@ -60,13 +60,15 @@ fn render_overview() -> String {
 pcb --skill                  # This overview
 pcb --skill crafting-laws    # Full verified PoE2 1.0.1 crafting law sheet
 pcb --skill traps            # Full PoE1/1.0.1 crafting trap & replacement table
-pcb --skill advise           # Craft solver & probability simulator commands
+pcb --skill advise           # V3 Craft Advisor, Pricer, Recipes, Unveil & Simulator commands
 pcb --skill filter           # 1.0.1 Loot Filter audit/heal/sync & 0-FP regex compiler
 pcb --skill mcp              # Native MCP stdio server, resources, prompts & claim verifier
 
-# Fast offline crafting inspection
+# V3 crafting inspection, unified pricing & recipe catalog
 pcb legal-moves --file item.txt --json
-pcb advise --file item.txt --no-warm --no-log --json
+pcb advise --file item.txt --no-live --no-log --json
+pcb price-item --file item.txt --json
+pcb recipes --validate
 
 # Native MCP stdio server (Claude Code, Codex, Cursor, Gemini CLI, Antigravity)
 pcb mcp --print-config
@@ -77,7 +79,7 @@ pcb mcp
 - `overview` — Grounding contract, top PoE1 traps, and quickstart
 - `crafting-laws` — Full authoritative PoE2 1.0.1 crafting mechanics sheet
 - `traps` — Complete {rule_count}-rule PoE1-to-PoE2 crafting violation table
-- `advise` — `legal-moves`, `advise`, `odds`, `sweetspot`, `markov`, `funnel` workflows
+- `advise` — `legal-moves`, `advise`, `price-item`, `recipes`, `unveil`, `odds`, `sweetspot`, `markov`, `funnel`
 - `filter` — `filter audit|heal|sync` and `regex` 0-FP Waystone/Tablet compilation
 - `mcp` — `pcb mcp` tools, resources (`pcb://crafting-laws`), prompts, and verification loop
 "#,
@@ -88,7 +90,7 @@ pcb mcp
 }
 
 fn render_advise() -> String {
-    r#"# `pcb` Crafting Advisor & Simulator Workflows (PoE2 1.0.1)
+    r#"# `pcb` V3 Crafting Advisor, Pricer, Recipes & Simulator Workflows (PoE2 1.0.1)
 
 ## 1. Mandatory Verification Order for Any Item
 1. **Enumerate exact legal moves & blocked reasons (0% hallucination):**
@@ -98,22 +100,29 @@ fn render_advise() -> String {
    ```
    Shows exact parsed affixes (`P/S`, `Crafted`, `Desecrated`, `Fractured`, `ilvl`), every legal PoE2 1.0.1 move with `poe2db` pool counts and live currency cost, plus every blocked move with its exact reason.
 
-2. **Solve multi-step EV (Depth-3/4 Expectimax + Live Trade2 Slot Surface):**
+2. **Evaluate concrete-outcome crafting moves (`pcb advise` V3):**
    ```bash
-   pcb advise --file item.txt --no-warm --no-log --json
-   # Pass --warm to refresh the Live Trade2 Slot Surface first
-   # Pass --depth 4 for deeper lookahead, --min-net 1.5 for minimum Divine profit
+   pcb advise --file item.txt --no-log --json
+   # Pass --no-live for fast offline ML-only pricing, --min-net 1.5 for minimum Divine profit
    ```
-   Always inspect `#1` alongside `#2-#4` alternatives and any `warnings` (`Unmodeled T1/T2`, stale surface, `weight_known: false` pools).
+   Combines Unified Live Trade2 + normalized `poe2price -m` pricing with concrete synthesized post-craft outcomes, `transparent_summary`, hit/miss breakdown, and `#2..#6` alternatives.
 
-3. **Full solver with infinite-horizon MDP + Monte Carlo risk rollouts:**
+3. **Unified live item pricing (`pcb price-item` V3):**
    ```bash
-   pcb craft-solve --file item.txt --mdp --json
+   pcb price-item --file item.txt --json
+   # Pass --no-live for offline ML prior only
    ```
 
-4. **Well of Souls Unveil Ranker (<1 ms):**
+4. **Live 10-slot crafting recipes & Trade2 buy/sell scanner (`pcb recipes`):**
    ```bash
-   pcb unveil --file item.txt --choices "mod1" "mod2" "mod3" --json
+   pcb recipes --validate
+   pcb recipes --slot boots
+   pcb recipes --live --json
+   ```
+
+5. **Well of Souls 3-Way Unveil Ranker (`pcb unveil` V3):**
+   ```bash
+   pcb unveil --item item.txt --choice "mod1" --choice "mod2" --choice "mod3" --json
    ```
 
 ## 2. Headless Probability & Profit Simulation (`poe2-craft-sim`)
@@ -135,7 +144,7 @@ fn render_advise() -> String {
   ```
 
 ## 3. Stash, Merchant & Market Context
-- `pcb session --json` — Ultra-compact (~15 ms, zero network) Bankroll, Ange Sales, Craft Lab latency, & Surface health
+- `pcb session --json` — Ultra-compact (~15 ms, zero network) Bankroll, Ange Sales, Craft Lab latency, & V3 cache health
 - `pcb merchant --cached --playbook --json` — Merchant Tab reprice sheet (`CUT`/`HOLD`/`CRAFT`/`RAISE`) + morning craft playbook
 - `pcb sales --json` — Ange Merchant completed sales history
 - `pcb prices --search "Omen"` — Cached/live `poe.ninja` + GGG CX outlier-guarded prices
@@ -196,15 +205,16 @@ pcb mcp --print-config
 - `poe2_craft_plan` (`item_text` optional) — Grounded crafting plan loop: `pcb://crafting-laws` -> `pcb_legal_moves` -> `pcb_advise` -> `pcb_check_crafting_claim`
 - `poe2_verify_craft` (`plan` required) — Audit any proposed crafting recipe or advice against `pcb_check_crafting_claim` & `pcb://crafting-laws`
 
-## 4. MCP Tools (11 Read-Only, Idempotent Tools)
+## 4. MCP Tools (12 Read-Only, Idempotent Tools)
 | Tool | Purpose |
 |---|---|
 | `pcb_check_crafting_claim` | Deterministically audit free-text PoE2 crafting advice against 1.0.1 rules (catches PoE1 traps & illegal moves) |
 | `pcb_legal_moves` | Enumerate every legal PoE2 1.0.1 crafting move + blocked move reasons for an item |
-| `pcb_advise` | Fast (<150 ms cached) Depth-3/4 Expectimax crafting advisor + Live Trade2 Slot Surface |
+| `pcb_advise` | V3 Concrete-Outcome Craft Advisor (Unified Live Trade2 + `poe2price -m` + curated legal moves) |
+| `pcb_price_item` | V3 Unified Live Pricer (normalized `poe2price -m` + gated 2-step auto-relaxing Trade2 comps) |
+| `pcb_recipes` | 10-slot PoE2 1.0 crafting recipe catalog validator, orb-cost calculator, & live Trade2 scanner |
 | `pcb_odds` | Exact single-step odds, CI tries, mod blocking, & currency costs |
 | `pcb_sweetspot` | Sweep base item levels to find optimal ilvl breakpoints & avoid dilution traps |
-| `pcb_price_item` | Query Trade2 (`status: securable`) for comparable live listings |
 | `pcb_prices` | Read cached/live `poe.ninja` + GGG CX outlier-guarded prices |
 | `pcb_merchant` | Inspect Merchant Tab reprice sheet & optional morning craft playbook |
 | `pcb_sales` | Inspect Ange Merchant completed sales history |
@@ -233,9 +243,11 @@ mod tests {
         assert!(render_skill_topic("crafting-laws").unwrap().contains("Family Retention"));
         assert!(render_skill_topic("traps").unwrap().contains("poe1_recombinator"));
         assert!(render_skill_topic("advise").unwrap().contains("pcb legal-moves"));
+        assert!(render_skill_topic("advise").unwrap().contains("pcb recipes"));
         assert!(render_skill_topic("filter").unwrap().contains("pcb filter audit"));
         assert!(render_skill_topic("mcp").unwrap().contains("pcb://crafting-laws"));
         assert!(render_skill_topic("mcp").unwrap().contains("pcb_check_crafting_claim"));
+        assert!(render_skill_topic("mcp").unwrap().contains("pcb_recipes"));
         assert!(render_skill_topic("nonexistent-topic").is_err());
     }
 }

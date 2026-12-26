@@ -66,6 +66,13 @@ const STAT_MINION_CRIT_CHANCE_EXP: &str = "explicit.stat_491450213";
 const STAT_MINION_CRIT_DMG_EXP: &str = "explicit.stat_1854213750";
 const STAT_MINION_SPEED_EXP: &str = "explicit.stat_3091578504";
 const STAT_MINION_ALL_RES_EXP: &str = "explicit.stat_1423639565";
+const STAT_MINION_DMG_EXP: &str = "explicit.stat_1589917703";
+const STAT_MINION_DMG_DES: &str = "desecrated.stat_1589917703";
+const STAT_MINION_DMG_RECENT_EXP: &str = "explicit.stat_2337295272";
+const STAT_MINION_DMG_RECENT_DES: &str = "desecrated.stat_2337295272";
+const STAT_MAX_QUALITY_CRAFT: &str = "crafted.stat_2039822488";
+const STAT_HORROR_CRAFT: &str = "crafted.stat_2081918629";
+const STAT_PCT_MAX_ES_EXP: &str = "explicit.stat_2482852589";
 const STAT_CAST_SPEED_EXP: &str = "explicit.stat_2891184298";
 const STAT_MANA_EFF_EXP: &str = "explicit.stat_4101445926";
 const STAT_MORE_SPELL_DMG_IDS: [&str; 3] = [
@@ -114,7 +121,7 @@ const STAT_QUIVER_BONUS_EXP: &str = "explicit.stat_1200678966";
 const STAT_SOCKET_AUG_EFF_EXP: &str = "explicit.stat_2081918629";
 
 /// Chase implicit bases whose exact base type meaningfully shifts comp pricing.
-const CHASE_IMPLICIT_BASES: &[&str] = &[
+pub const CHASE_IMPLICIT_BASES: &[&str] = &[
     "Unset Ring",
     "Breach Ring",
     "Mnemonic Ring",
@@ -123,6 +130,17 @@ const CHASE_IMPLICIT_BASES: &[&str] = &[
     "Gold Ring",
     "Amethyst Ring",
 ];
+
+/// Returns `true` if `base_type` is one of PoE2 1.0's [`CHASE_IMPLICIT_BASES`] whose exact base
+/// type meaningfully shifts Trade2 market pricing (`Unset Ring`, `Breach Ring`, `Solar Amulet`,
+/// `Gold Amulet`, `Gold Ring`, `Amethyst Ring`, `Mnemonic Ring`).
+pub fn is_chase_implicit_base(base_type: &str) -> bool {
+    let trimmed = base_type.trim();
+    !trimmed.is_empty()
+        && CHASE_IMPLICIT_BASES
+            .iter()
+            .any(|b| b.eq_ignore_ascii_case(trimmed))
+}
 
 /// Confidence rating for a live comp price estimate derived from sample count,
 /// interquartile dispersion (`q75 / q25`), and median listing age.
@@ -195,6 +213,26 @@ pub struct LiveCompQueryInput {
     /// high-leverage stat filters into GGG's 4-filter unauthenticated cap.
     #[serde(default)]
     pub mod_factors: Vec<(String, f64)>,
+    /// Optional minimum Quality filter (`misc_filters.filters.quality.min`), e.g. `34` for Q34+
+    /// `+4 Minion` Amulets or `50` for Q50+ catalyzed Breach Rings.
+    #[serde(default)]
+    pub min_quality: Option<u8>,
+    /// Optional minimum Rune Sockets filter (`equipment_filters.filters.rune_sockets.min`).
+    #[serde(default)]
+    pub min_sockets: Option<u8>,
+    /// Optional explicit exact base type override (`query.type`). Note: [`CHASE_IMPLICIT_BASES`]
+    /// are automatically pinned even when this is `None`.
+    #[serde(default)]
+    pub exact_base_type: Option<String>,
+    /// True when the item carries at least one Desecrated modifier.
+    #[serde(default)]
+    pub is_desecrated: bool,
+    /// True when the item carries `Essence of Horror` (`60% increased effect of Socketed Augment Items`).
+    #[serde(default)]
+    pub has_horror: bool,
+    /// True when the item carries `Essence of the Breach` (`+20% to Maximum Quality`).
+    #[serde(default)]
+    pub has_max_quality_20: bool,
 }
 
 /// Built Trade2 search payload + deterministic hash & trade URL.
@@ -237,6 +275,8 @@ pub struct LiveCompsResult {
     pub from_cache: bool,
     #[serde(default)]
     pub stale: bool,
+    #[serde(default)]
+    pub relaxed: bool,
     pub elapsed_ms: f64,
     pub total_matches: u64,
     pub comp_count: usize,
@@ -272,7 +312,7 @@ pub struct LiveCompsCacheFile {
     pub entries: HashMap<String, LiveCompsResult>,
 }
 
-/// Durable raw comp record appended to `live_comps_ingested.jsonl` for GBDT retraining.
+/// Durable raw comp record appended to `live_comps_ingested.jsonl` for offline market audits.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct IngestedLiveCompRecord {
     pub schema_version: u32,

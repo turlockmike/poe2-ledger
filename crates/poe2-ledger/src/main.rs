@@ -6,11 +6,11 @@
 //! - [`hud_worker`]: Dedicated passive DirectComposition HUD worker thread (window tracking,
 //!   `Client.txt` tailing, focus-gated hotkeys, `Ctrl+C` Craft Solver popup, `~` manual scan, `F8` unveil).
 //! - [`worker_commands`]: Companion UI / HTTP API / System Tray `WebCmd` dispatch and single-flight
-//!   background sync jobs (`poe.ninja`, Ange sales, Trade2 surface warm, Merchant Repricer, Craft Stash).
-//! - [`hud_cards`]: Pure Direct2D HUD card builders, unveil OCR evaluator, and mtime-cached disk loaders.
+//!   background sync jobs (`poe.ninja`, Ange sales, Merchant Repricer, Craft Stash, 10-slot Recipes).
+//! - [`hud_cards`]: Pure Direct2D HUD card builders, V3 Well of Souls unveil OCR evaluator, and mtime-cached disk loaders.
 //! - [`desktop`]: Single-instance Win32 guard, System Tray thread, and native GPUI (`gpui 0.2.2`) shell.
 //! - [`web`]: Built-in loopback Companion HTTP API (`127.0.0.1:47821`) and `CompanionSnapshot` / `WebCmd`.
-//! - [`craft_lab_worker`] / [`build_worker`]: Dedicated Expectimax/MDP craft solver and warm `pob2.exe` workers.
+//! - [`craft_lab_worker`] / [`build_worker`]: Dedicated V3 Craft Advisor + Recipe Scanner and warm `pob2.exe` workers.
 //! - `gpui_*.rs` / [`theme_presets`]: Native GPUI Companion UI tabs and themes.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]

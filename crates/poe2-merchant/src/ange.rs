@@ -11,7 +11,7 @@ use crate::live_comps::{
     convert_price_to_div, format_price_label, load_trade2_rate_limit, strip_poe2_markup,
     url_encode_segment,
 };
-use crate::live_surface::rate_limit::record_response_headers;
+use crate::rate_limit::record_response_headers;
 use crate::paths::{
     ANGE_HISTORY_RATE_LIMIT_FILENAME, ange_history_rate_limit_path, ange_sales_path_under,
 };

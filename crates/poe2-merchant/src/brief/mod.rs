@@ -6,7 +6,7 @@
 //! `craft_lessons.json`, `morning_craft_playbook.json`) into a crisp ~35–60 line brief
 //! ready for terminal review or AI crafting chat.
 //!
-//! Zero GBDT guesswork, zero UI/OS coupling, `#![forbid(unsafe_code)]`.
+//! Zero UI/OS coupling, `#![forbid(unsafe_code)]`.
 
 #![forbid(unsafe_code)]
 
@@ -26,8 +26,9 @@ use crate::trades::{TradeRecord, TradeSide, read_trades};
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use poe2_craft_solver::{
-    CraftSolverEngine, IllegalMoveReason, LegalMovesReport, ParsedItem, is_attack_weapon_slot,
-    projected_defences, slot_key_to_short, state_from_parsed,
+    IllegalMoveReason, LegalMovesReport, ParsedItem, Poe2Db, SolverPrices, compute_legal_moves,
+    is_attack_weapon_slot, parse_poe2_item, projected_defences, slot_key_to_short,
+    state_from_parsed,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
@@ -454,22 +455,20 @@ impl CraftBriefOptions {
 /// Build a complete, deterministic [`CraftBrief`] for a raw PoE2 item (`Ctrl+C` / `Ctrl+Alt+C`).
 pub fn build_craft_brief(
     item_text: &str,
-    engine: &mut CraftSolverEngine,
+    poe2db: &Poe2Db,
+    prices: &SolverPrices,
     opts: &CraftBriefOptions,
 ) -> Result<CraftBrief> {
     let now = Utc::now();
-    let parsed = engine
-        .parse_item(item_text)
+    let parsed = parse_poe2_item(item_text, poe2db)
         .map_err(|e| anyhow::anyhow!("Failed to parse PoE2 item: {e}"))?;
     let (root, meta) = state_from_parsed(&parsed);
-    let legal_report = engine
-        .list_legal_moves(item_text)
-        .map_err(|e| anyhow::anyhow!("Failed to compute legal moves: {e}"))?;
+    let (pools, _) = poe2db.build_mod_pools(&parsed.slot_key, meta.ilvl);
+    let legal_report = compute_legal_moves(&parsed, &root, &meta, prices, &pools);
 
-    let pr = engine.prices();
-    let cpd = pr.effective_cpd();
-    let epd = if pr.ex_per_div.is_finite() && pr.ex_per_div > 0.0 {
-        pr.ex_per_div
+    let cpd = prices.effective_cpd();
+    let epd = if prices.ex_per_div.is_finite() && prices.ex_per_div > 0.0 {
+        prices.ex_per_div
     } else {
         250.0
     };
@@ -552,7 +551,7 @@ pub fn build_craft_brief(
         mods,
     };
 
-    // Deterministic legal moves sorted cleanly (STOP first, then cheapest-to-priciest so no GBDT bias!)
+    // Deterministic legal moves sorted cleanly (STOP first, then cheapest-to-priciest).
     let mut legal_moves: Vec<BriefLegalMove> = legal_report
         .legal_moves
         .iter()

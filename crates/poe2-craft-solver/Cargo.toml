@@ -3,10 +3,9 @@ name = "poe2-craft-solver"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Standalone PoE2 1.0 crafting Expectimax + Infinite-Horizon MDP solver and Monotonic Quantile GBDT item evaluator"
+description = "Standalone PoE2 1.0 item parser, poe2db modifier rules, legal-moves engine, and Well of Souls OCR helpers"
 
 [dependencies]
-rayon.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 

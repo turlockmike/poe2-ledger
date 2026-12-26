@@ -3,28 +3,23 @@
 //! Covers all 19 supported PoE2 1.0 slots across Normal, Magic, Rare, Fractured, Desecrated,
 //! Corrupted, Lament Amulet, Breach Ring, 2S/3S, Astrid's Creativity, and i64 vs i82 states.
 //! Asserts:
-//! - Zero panics, zero NaN/inf EVs, costs, or branch probabilities
+//! - Zero panics, zero NaN/inf costs or branch probabilities
 //! - Zero illegal moves (Greater Essence on Rare, Lord Omen on Armour/Focus/Jewel, ineligible
 //!   Bloodvial, Fracturing Orb with <4 non-desecrated mods, Base/Gnawed on i65+, Recombinator/Homogenising)
-//! - Bit-exact determinism across repeated solves
-//! - `astrid_socketed` preservation across Forgemark Reveal / 2x Forgemark / `abstract_state`
+//! - `astrid_socketed` preservation across Forgemark Reveal / 2x Forgemark
 //! - Non-negative weapon physical damage on `ACT_SOCKET_ASTRID`
-//! - `eval_terminal_net_with_valuator` Astrid rune-cost adjustment & Breach Ring 60% GBDT uplift
 
 use std::collections::HashMap;
 use std::path::Path;
 
-use poe2_craft_solver::gbdt::MAX_SLOT_FEATURES;
 use poe2_craft_solver::parser::{parse_poe2_item, state_from_parsed};
 use poe2_craft_solver::poe2db::Poe2Db;
 use poe2_craft_solver::solver::{
     ACT_ELDRA, ACT_FRACTURE, ACT_G_ESSENCE, ACT_GNAWED_RIB_P, ACT_GNAWED_RIB_S, ACT_HIDE_1,
     ACT_HIDE_2X_P, ACT_HIDE_S_1, ACT_LORD_DESEC, ACT_UNVEIL_FM, Action, ModPools, SolverPrices,
-    abstract_state, action_label_with_pools, eval_terminal_net_with_valuator,
-    legal_actions_with_pools, run_expectimax_with_valuator, transitions,
+    action_label_with_pools, legal_actions_with_pools, transitions,
 };
 use poe2_craft_solver::state::*;
-use poe2_craft_solver::{CraftSolverEngine, LeafValuator};
 
 fn load_fuzz_poe2db() -> Poe2Db {
     let mut candidates = vec![Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/poe2db_1_0.json")];
@@ -187,35 +182,6 @@ fn default_test_prices() -> SolverPrices {
         prices.insert(name.to_string(), c);
     }
     SolverPrices::from_map(25.0, 250.0, prices)
-}
-
-/// Deterministic monotonic synthetic valuator for fast, bank-independent fuzz testing.
-struct DeterministicTestValuator;
-
-impl LeafValuator for DeterministicTestValuator {
-    fn eval_state(&self, st: &CraftState, meta: &ItemMeta) -> (f64, f64) {
-        let mut x = [0.0f64; MAX_SLOT_FEATURES];
-        let len = build_feature_vec_into(st, meta, FeaturizeMode::Projected, &mut x);
-        let mut score = 0.0f64;
-        for (i, &v) in x.iter().enumerate().take(len.min(28)) {
-            if v.is_finite() && v > 0.0 {
-                let w = match i {
-                    0..=2 => 0.015,
-                    5 | 6 | 14..=17 => 0.25,
-                    25..=27 => 2.5,
-                    _ => 0.03,
-                };
-                score += v * w;
-            }
-        }
-        let q50 = (score * 0.25).clamp(0.05, 120.0);
-        let q30 = (q50 * 0.80).max(0.02);
-        (q30, q50)
-    }
-
-    fn uses_flags_in_eval(&self) -> bool {
-        true
-    }
 }
 
 fn assert_legal_actions_invariants(
@@ -604,7 +570,6 @@ fn build_item_text(
 fn fuzz_all_19_slots_and_special_states_invariants_and_determinism() {
     let pdb = load_fuzz_poe2db();
     let pr = default_test_prices();
-    let val = DeterministicTestValuator;
     let mut pools_cache: HashMap<(String, u8), ModPools> = HashMap::new();
     let mut actions = Vec::with_capacity(64);
     let mut pbuf = Vec::with_capacity(64);
@@ -663,40 +628,6 @@ fn fuzz_all_19_slots_and_special_states_invariants_and_determinism() {
                     }
                 }
             }
-
-            // Depth-2 Expectimax solve + bit-exact determinism check on rare_i82 & rare_i64
-            if matches!(vname, "rare_i82" | "rare_i64" | "corrupted") {
-                let out1 = run_expectimax_with_valuator(st, meta, &pr, pools, &val, 2);
-                let out2 = run_expectimax_with_valuator(st, meta, &pr, pools, &val, 2);
-                assert!(
-                    out1.current_value_d.is_finite() && out1.current_value_d >= 0.0,
-                    "[{tag}] non-finite current_value_d={}",
-                    out1.current_value_d
-                );
-                assert_eq!(
-                    out1.current_value_d.to_bits(),
-                    out2.current_value_d.to_bits(),
-                    "[{tag}] current_value_d must be bit-exact deterministic"
-                );
-                assert_eq!(
-                    out1.ranked_lines.len(),
-                    out2.ranked_lines.len(),
-                    "[{tag}] ranked move count must be deterministic"
-                );
-                for (r1, r2) in out1.ranked_lines.iter().zip(out2.ranked_lines.iter()) {
-                    assert!(
-                        r1.ev_d.is_finite() && r1.cost_d.is_finite() && r1.gain_d.is_finite(),
-                        "[{tag}] non-finite ranked move: {:?}",
-                        r1.action
-                    );
-                    assert_eq!(r1.action, r2.action, "[{tag}] move order drift");
-                    assert_eq!(
-                        r1.ev_d.to_bits(),
-                        r2.ev_d.to_bits(),
-                        "[{tag}] move EV must be bit-exact deterministic"
-                    );
-                }
-            }
         }
     }
 
@@ -748,40 +679,10 @@ Adds 18 to 32 Fire Damage to Attacks
     actions.clear();
     legal_actions_with_pools(&st_br, &meta_br, &pr, Some(&pools_rg), &mut actions);
     assert_legal_actions_invariants("BreachRing", &st_br, &meta_br, &pr, &pools_rg, &actions);
-
-    // 3. Full `CraftSolverEngine::solve_item` sanity across Fractured + 3S + Desecrated
-    let mut engine = CraftSolverEngine::load_optional(None, None);
-    let frac_body = "\
-Item Class: Body Armours
-Rarity: Rare
-Fractured Robe
-Vile Robe
---------
-Quality: +20% (augmented)
-Energy Shield: 920 (augmented)
-Sockets: S S S
---------
-Item Level: 82
---------
-+95 to maximum Energy Shield (fractured)
-102% increased Energy Shield
-+45 to Spirit
-+40% to Fire Resistance
-+14% to Cold and Chaos Resistances (desecrated)
---------
-Fractured Item";
-    let rep1 = engine.solve_item(frac_body, 2, false).expect("solve frac_body 1");
-    let rep2 = engine.solve_item(frac_body, 2, false).expect("solve frac_body 2");
-    assert!(rep1.current_value_d.is_finite());
-    assert_eq!(rep1.ranked_lines.len(), rep2.ranked_lines.len());
-    for (a, b) in rep1.ranked_lines.iter().zip(rep2.ranked_lines.iter()) {
-        assert!(a.ev_d.is_finite() && a.cost_d.is_finite() && a.gain_d.is_finite());
-        assert_eq!(a.ev_d.to_bits(), b.ev_d.to_bits());
-    }
 }
 
 #[test]
-fn wave_g2_fix1_fix2_fix3_fix4_fix9_core_regressions() {
+fn wave_g2_fix1_fix4_core_regressions() {
     let pdb = load_fuzz_poe2db();
     let pr = default_test_prices();
     let pools_boots = pdb.build_mod_pools("Boots (INT)", 82).0;
@@ -789,7 +690,7 @@ fn wave_g2_fix1_fix2_fix3_fix4_fix9_core_regressions() {
     let mut pbuf2 = Vec::new();
     let mut out = Vec::new();
 
-    // Fix 1: `astrid_socketed` preserved across Forgemark Reveal, 2x Forgemark, and `abstract_state`
+    // Fix 1: `astrid_socketed` preserved across Forgemark Reveal and 2x Forgemark
     let st_astrid = CraftState::from_slice(&[
         pack_mod(0, FAM_MS, 1, 82, 35, 0),
         pack_mod(0, FAM_DEAD_P, 4, 20, 0, 0),
@@ -805,14 +706,7 @@ fn wave_g2_fix1_fix2_fix3_fix4_fix9_core_regressions() {
         ..ItemMeta::default()
     };
 
-    // 1a. abstract_state preserves astrid_socketed
-    let abs = abstract_state(&st_astrid);
-    assert!(
-        abs.astrid_socketed,
-        "abstract_state MUST preserve astrid_socketed"
-    );
-
-    // 1b. 2x Forgemark (ForgemarkStacked2) preserves astrid_socketed on every outcome
+    // 1a. 2x Forgemark (ForgemarkStacked2) preserves astrid_socketed on every outcome
     let mut legal_boots = Vec::new();
     legal_actions_with_pools(&st_astrid, &meta_boots, &pr, Some(&pools_boots), &mut legal_boots);
     let act_2x = legal_boots
@@ -840,7 +734,7 @@ fn wave_g2_fix1_fix2_fix3_fix4_fix9_core_regressions() {
         "ForgemarkStacked2 MUST preserve astrid_socketed on every outcome"
     );
 
-    // 1c. Single Forgemark Reveal preserves astrid_socketed on every outcome
+    // 1b. Single Forgemark Reveal preserves astrid_socketed on every outcome
     let st_veiled_astrid = CraftState::from_slice(&[
         pack_mod(0, FAM_MS, 1, 82, 35, 0),
         pack_mod(0, FAM_HIDE35_VEIL, 0, 65, 0, FLG_FM_VEILED),
@@ -866,61 +760,6 @@ fn wave_g2_fix1_fix2_fix3_fix4_fix9_core_regressions() {
     assert!(
         out.iter().all(|(_, ns)| ns.astrid_socketed),
         "apply_forgemark_reveal MUST preserve astrid_socketed on every outcome"
-    );
-
-    // Fix 2a: Pure Minion Crit Ring preserves newly rolled Minion Attack & Cast Speed (v <= 4)
-    // while still zeroing player Attack Speed (v > 4).
-    let root_crit_tok = pack_mod(1, FAM_CRIT_CHANCE, 1, 76, 8, 0);
-    let mut meta_mring = ItemMeta {
-        slot_id: SLOT_RING,
-        ilvl: 82,
-        ..ItemMeta::default()
-    };
-    meta_mring.root_mod_minion_scores[0] = (root_crit_tok, 80.0);
-    let st_min_as = CraftState::from_slice(&[
-        root_crit_tok,
-        pack_mod(1, FAM_ATK_SPEED, 1, 72, 3, 0), // 15% Minion Attack & Cast Speed (0.2x = 3)
-    ]);
-    let st_ply_as = CraftState::from_slice(&[
-        root_crit_tok,
-        pack_mod(1, FAM_ATK_SPEED, 1, 72, 10, 0), // 10% player Attack Speed
-    ]);
-    let f_min = build_feature_vec(&st_min_as, &meta_mring);
-    let f_ply = build_feature_vec(&st_ply_as, &meta_mring);
-    assert_eq!(f_min[8], 3.0, "Minion AS (v <= 4) must NOT be zeroed");
-    assert_eq!(f_ply[8], 0.0, "Player AS (v > 4) on pure Minion Crit Ring must be zeroed");
-
-    // Fix 3d: Breach Ring + `Essence of the Breach` applies 1.60 / 1.40 (+14.3%) uplift to GBDT features
-    let meta_breach = ItemMeta {
-        slot_id: SLOT_RING,
-        ilvl: 82,
-        is_breach_ring: true,
-        actual_quality: 40,
-        quality: 40,
-        ..ItemMeta::default()
-    };
-    let st_br_plain = CraftState::from_slice(&[
-        pack_mod(0, FAM_GOOD_LIFE, 1, 70, 100, 0),
-        pack_mod(1, FAM_GOOD_RES_T1, 1, 72, 42, 0),
-        pack_mod(1, FAM_GOOD_CHAOS_RES, 1, 75, 21, 0),
-    ]);
-    let st_br_ess = st_br_plain.with_added(pack_mod(0, FAM_CRAFTED_CHASE, 1, 72, 20, FLG_CRAFTED));
-    let fv_plain = build_feature_vec(&st_br_plain, &meta_breach);
-    let fv_ess = build_feature_vec(&st_br_ess, &meta_breach);
-    let expected_ratio = 1.60 / 1.40;
-    assert!(
-        (fv_ess[3] / fv_plain[3] - expected_ratio).abs() < 1e-6,
-        "Breach Ring Life feature must uplift by 1.60/1.40: plain={} ess={}",
-        fv_plain[3],
-        fv_ess[3]
-    );
-    assert!(
-        (fv_ess[9] / fv_plain[9] - expected_ratio).abs() < 1e-6,
-        "Breach Ring Ele Res feature must uplift by 1.60/1.40"
-    );
-    assert!(
-        (fv_ess[10] / fv_plain[10] - expected_ratio).abs() < 1e-6,
-        "Breach Ring Chaos Res feature must uplift by 1.60/1.40"
     );
 
     // Fix 4: `ACT_SOCKET_ASTRID` on a Q20 2S unsocketed weapon properly projects 2 -> 1 Iron Rune
@@ -957,7 +796,6 @@ fn wave_g2_fix1_fix2_fix3_fix4_fix9_core_regressions() {
         pdps_astrid, pdps_plain,
         "Q20 weapon with all sockets filled by non-Iron runes must clamp rune phys inc at 0 (no -18% bug!)"
     );
-    // And on a Q0 phys weapon with 1 socket, Astrid drops projected rune phys from 18% -> 0% (never -18%)
     let meta_wep_1s_q0 = ItemMeta {
         sockets: 1,
         filled_rune_sockets: 0,
@@ -968,41 +806,4 @@ fn wave_g2_fix1_fix2_fix3_fix4_fix9_core_regressions() {
     let (_, pdps_1s_before, _) = projected_defences(&st_wep_plain, &meta_wep_1s_q0, false);
     let (_, pdps_1s_after, _) = projected_defences(&st_wep_astrid, &meta_wep_1s_q0, false);
     assert!(pdps_1s_after < pdps_1s_before && pdps_1s_after == pdps_plain);
-
-    // Fix 9: `eval_terminal_net_with_valuator` deducts 1 fewer Iron Rune when `astrid_socketed == true`
-    struct ConstVal(f64);
-    impl LeafValuator for ConstVal {
-        fn eval_state(&self, _st: &CraftState, _meta: &ItemMeta) -> (f64, f64) {
-            (self.0, self.0)
-        }
-    }
-    let meta_2s_empty = ItemMeta {
-        slot_id: SLOT_BODY,
-        ilvl: 82,
-        sockets: 2,
-        actual_sockets: 2,
-        actual_quality: 20,
-        quality: 20,
-        base_es: 180,
-        actual_rune_es_inc: 0,
-        ..ItemMeta::default()
-    };
-    let mut pr_expensive_rune = pr.clone();
-    pr_expensive_rune
-        .prices_chaos
-        .insert("greater iron rune".to_string(), 50.0); // 2.0d per rune at 25c/d
-    let st_no_a = CraftState::from_slice(&[pack_mod(0, FAM_FLAT_ES, 1, 75, 90, 0)]);
-    let st_yes_a = st_no_a.with_astrid_socketed();
-    let (_, net_no_a) =
-        eval_terminal_net_with_valuator(&st_no_a, &meta_2s_empty, &ConstVal(20.0), &pr_expensive_rune);
-    let (_, net_yes_a) = eval_terminal_net_with_valuator(
-        &st_yes_a,
-        &meta_2s_empty,
-        &ConstVal(20.0),
-        &pr_expensive_rune,
-    );
-    assert!(
-        (net_yes_a - net_no_a - 2.0).abs() < 0.02,
-        "astrid_socketed must save 1 Iron Rune (2.0d) in eval_terminal_net_with_valuator: no={net_no_a}, yes={net_yes_a}"
-    );
 }

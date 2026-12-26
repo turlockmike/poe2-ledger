@@ -15,19 +15,20 @@ use crate::advise::{AdviseArgs, run_advise_item_text};
 use crate::craft_sim::{
     GradeArg, MechanicArg, OddsArgs, SideArg, SweetspotArgs, run_odds, run_sweetspot,
 };
-use crate::craft_solve::{ItemInputSource, LegalMovesArgs, run_legal_moves};
 use crate::crafting_truth::{
     check_crafting_claim, render_crafting_laws_markdown, render_traps_catalog_json,
 };
+use crate::item_cmd::{
+    ItemInputSource, LegalMovesArgs, PriceItemArgs, run_legal_moves, run_price_item_text,
+};
 use crate::merchant::{MerchantArgs, run_merchant};
+use crate::recipes_cmd::{RecipesArgs, run_recipes};
 use crate::regex_cmd::{RegexArgs, RegexCatalogArg, run_regex};
 use crate::sales::{SalesArgs, run_sales};
 use anyhow::Result;
 use clap::Args;
 use poe2_core::loot_filter::audit_filter;
-use poe2_core::market::{NinjaClient, TradeClient};
-use poe2_core::rare::{build_rare_trade_query, parse_clipboard_item};
-use poe2_craft_solver::DEFAULT_SOLVE_DEPTH;
+use poe2_core::market::NinjaClient;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::io::{BufRead, Write};
@@ -122,15 +123,15 @@ pub fn tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "pcb_advise",
-            "description": "Fast (<150ms cached) PoE2 1.0 multi-step crafting advisor powered by Depth-3/4 Expectimax + Live Trade2 Slot Surface.",
+            "description": "V3 Concrete-Outcome PoE2 1.0 crafting advisor (Unified Live Trade2 + poe2price -m + curated legal move synthesis).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
                     "item_text": { "type": "string", "description": "Raw PoE2 Ctrl+C / Ctrl+Alt+C item text." },
                     "file": { "type": "string", "description": "Optional path to a file containing raw PoE2 item text." },
                     "league": { "type": "string", "description": "PoE2 league name (optional)." },
-                    "depth": { "type": "integer", "minimum": 1, "maximum": 4, "default": 3 },
-                    "warm": { "type": "boolean", "default": false, "description": "Force-refresh Live Trade2 Slot Surface." },
+                    "no_live": { "type": "boolean", "default": false, "description": "Offline ML-only mode (skip live Trade2 comp fetches)." },
+                    "no_cache": { "type": "boolean", "default": false, "description": "Bypass ephemeral disk caches." },
                     "min_net": { "type": "number", "default": 0.0, "description": "Minimum net Divine profit threshold." }
                 }
             },
@@ -138,7 +139,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "pcb_legal_moves",
-            "description": "Deterministically list every legal PoE2 1.0 crafting move (Omen, poe2db pool/outcome, live cost, 1-step EV) and blocked move reasons.",
+            "description": "Deterministically list every legal PoE2 1.0 crafting move (Omen, poe2db pool/outcome, live cost) and blocked move reasons.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -151,14 +152,30 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "pcb_price_item",
-            "description": "Parse PoE2 clipboard item text and query Trade2 (`status: securable`) for comparable live listings.",
+            "description": "Price a PoE2 item via the V3 Unified Live Pricer (normalized poe2price -m + gated 2-step auto-relaxing Trade2 comps).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
-                    "item_text": { "type": "string", "description": "Raw PoE2 Ctrl+C item text." },
+                    "item_text": { "type": "string", "description": "Raw PoE2 Ctrl+C / Ctrl+Alt+C item text." },
                     "file": { "type": "string", "description": "Optional path to an item text file." },
                     "league": { "type": "string" },
-                    "tolerance_pct": { "type": "integer", "minimum": 0, "maximum": 50, "default": 10, "description": "Stat lower-bound tolerance percentage (default: 10)." }
+                    "no_live": { "type": "boolean", "default": false, "description": "Offline ML-only pricing (skip live Trade2 comps)." },
+                    "no_cache": { "type": "boolean", "default": false, "description": "Bypass ephemeral disk caches." }
+                }
+            },
+            "annotations": ro_net
+        }),
+        json!({
+            "name": "pcb_recipes",
+            "description": "Inspect, validate, or live-scan the 10-slot PoE2 1.0 crafting recipe catalog (orb mat costs, clickable Trade2 buy/sell URLs, optional live profit/ROI).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "slot": { "type": "string", "description": "Optional slot/id/title substring filter (e.g. 'boots', 'ring')." },
+                    "league": { "type": "string" },
+                    "live": { "type": "boolean", "default": false, "description": "Fetch live Trade2 buy/sell floors and rank by Expected Profit / ROI." },
+                    "no_cache": { "type": "boolean", "default": false },
+                    "validate": { "type": "boolean", "default": false, "description": "Validate catalog legality rules." }
                 }
             },
             "annotations": ro_net
@@ -654,12 +671,8 @@ fn dispatch_tool(name: &str, args: &Value, ctx: &McpContext) -> Value {
                     );
                 }
             };
-            let warm = args.get("warm").and_then(|v| v.as_bool()).unwrap_or(false);
-            let depth = args
-                .get("depth")
-                .and_then(|v| v.as_u64())
-                .map(|d| d.clamp(1, 4) as u8)
-                .unwrap_or(DEFAULT_SOLVE_DEPTH);
+            let no_live = args.get("no_live").and_then(|v| v.as_bool()).unwrap_or(false);
+            let no_cache = args.get("no_cache").and_then(|v| v.as_bool()).unwrap_or(false);
             let min_net = args.get("min_net").and_then(|v| v.as_f64()).unwrap_or(0.0);
             let advise_args = AdviseArgs {
                 file: None,
@@ -667,9 +680,8 @@ fn dispatch_tool(name: &str, args: &Value, ctx: &McpContext) -> Value {
                 stdin: false,
                 clipboard: false,
                 league: Some(league.clone()),
-                depth,
-                warm,
-                no_warm: !warm,
+                no_live,
+                no_cache,
                 no_log: true,
                 min_net,
                 json: true,
@@ -728,37 +740,52 @@ fn dispatch_tool(name: &str, args: &Value, ctx: &McpContext) -> Value {
                     );
                 }
             };
-            let Some(item) = parse_clipboard_item(&item_text) else {
-                return structured_tool_error(
-                    "parse_failed",
-                    "Could not parse PoE2 item text.",
-                    name,
-                    &["pcb_legal_moves"],
-                );
+            let p_args = PriceItemArgs {
+                text_file: None,
+                file: None,
+                trade2_json: None,
+                stdin: false,
+                clipboard: false,
+                league: Some(league.clone()),
+                no_live: args.get("no_live").and_then(|v| v.as_bool()).unwrap_or(false),
+                no_cache: args.get("no_cache").and_then(|v| v.as_bool()).unwrap_or(false),
+                json: true,
             };
-            let tolerance_pct = args
-                .get("tolerance_pct")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(10)
-                .clamp(0, 50) as i32;
-            let ninja = NinjaClient::new(ctx.state_dir.join("ninja"));
-            let book = ninja.load_cached_book(&league);
-            let q = build_rare_trade_query(&item, tolerance_pct, false);
-            let trade = TradeClient::with_state_dir(&ctx.state_dir);
-            match trade.query_price(&league, &q, &book) {
-                Ok(quote) => structured_tool_ok(json!({
-                    "league": league,
-                    "name": item.name,
-                    "base_type": item.base_type,
-                    "rarity": item.rarity,
-                    "item_level": item.item_level,
-                    "quote": quote,
-                })),
+            match run_price_item_text(&item_text, &p_args, &league, &ctx.state_dir, &ctx.data_dir) {
+                Ok(raw_json) => {
+                    let parsed: Value =
+                        serde_json::from_str(&raw_json).unwrap_or_else(|_| json!({ "raw": raw_json }));
+                    structured_tool_ok(parsed)
+                }
                 Err(e) => structured_tool_error(
                     "trade_price_failed",
                     e.to_string(),
                     name,
                     &["pcb_advise", "pcb_prices"],
+                ),
+            }
+        }
+        "pcb_recipes" => {
+            let r_args = RecipesArgs {
+                slot: arg_str(args, "slot"),
+                league: Some(league.clone()),
+                live: args.get("live").and_then(|v| v.as_bool()).unwrap_or(false),
+                no_cache: args.get("no_cache").and_then(|v| v.as_bool()).unwrap_or(false),
+                json: true,
+                validate: args.get("validate").and_then(|v| v.as_bool()).unwrap_or(false),
+                catalog: None,
+            };
+            match run_recipes(&r_args, &league, &ctx.state_dir, &ctx.data_dir) {
+                Ok(raw_json) => {
+                    let parsed: Value =
+                        serde_json::from_str(&raw_json).unwrap_or_else(|_| json!({ "raw": raw_json }));
+                    structured_tool_ok(parsed)
+                }
+                Err(e) => structured_tool_error(
+                    "recipes_failed",
+                    e.to_string(),
+                    name,
+                    &["pcb_prices", "pcb_advise"],
                 ),
             }
         }
@@ -1059,6 +1086,7 @@ fn dispatch_tool(name: &str, args: &Value, ctx: &McpContext) -> Value {
                 "pcb_legal_moves",
                 "pcb_check_crafting_claim",
                 "pcb_price_item",
+                "pcb_recipes",
                 "pcb_regex",
                 "pcb_sales",
                 "pcb_merchant",
@@ -1366,12 +1394,12 @@ mod tests {
             .expect("ping response");
         assert_eq!(r_ping["result"], json!({}));
 
-        // 5. tools/list contains all 11 typed tools with ToolAnnotations
+        // 5. tools/list contains all 12 typed tools with ToolAnnotations
         let r_list =
             handle_jsonrpc_line(r#"{"jsonrpc":"2.0","id":4,"method":"tools/list"}"#, &ctx)
                 .expect("tools/list response");
         let tools = r_list["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 11);
+        assert_eq!(tools.len(), 12);
         let names: Vec<&str> = tools
             .iter()
             .filter_map(|t| t["name"].as_str())
@@ -1381,6 +1409,7 @@ mod tests {
             "pcb_legal_moves",
             "pcb_check_crafting_claim",
             "pcb_price_item",
+            "pcb_recipes",
             "pcb_regex",
             "pcb_sales",
             "pcb_merchant",

@@ -272,7 +272,6 @@ struct SnapshotFingerprint {
     oauth_busy: bool,
     oauth_chars_len: usize,
     craft_lab_seq: u64,
-    surface_warming_slot: Option<String>,
     hud_pob2_upgrade_enabled: bool,
     craft_stash_scanning: bool,
     craft_stash_status: Option<String>,
@@ -346,7 +345,6 @@ impl SnapshotFingerprint {
             oauth_busy: s.oauth_busy,
             oauth_chars_len: s.oauth_characters.len(),
             craft_lab_seq: s.craft_lab.as_ref().map(|c| c.seq).unwrap_or(0),
-            surface_warming_slot: s.surface_warming_slot.clone(),
             hud_pob2_upgrade_enabled: s.hud_pob2_upgrade_enabled,
             craft_stash_scanning: s.craft_stash_scanning,
             craft_stash_status: s.craft_stash_status.clone(),
@@ -789,27 +787,33 @@ impl LedgerApp {
         cx.notify();
     }
 
-    pub(crate) fn trigger_warm_craft_surface(
+    pub(crate) fn trigger_scan_craft_recipes(
         &mut self,
-        slot_key: String,
-        accent_color: u32,
+        no_cache: bool,
         cx: &mut Context<Self>,
     ) {
-        if let Some(reason) = warm_craft_surface_block_reason(
-            self.snap.trade2_cooldown_secs,
-            self.snap.surface_warming_slot.as_deref(),
-            self.snap.merchant_refreshing,
-            self.snap.craft_stash_scanning,
-        ) {
-            self.show_toast(reason, AMBER);
-        } else {
-            let _ = self.cmd_tx.send(WebCmd::WarmCraftSurface {
-                slot_key: slot_key.clone(),
-            });
+        let already_loading = self
+            .snap
+            .craft_lab
+            .as_ref()
+            .is_some_and(|c| c.recipes_loading);
+        if already_loading {
+            self.show_toast("Already scanning 10-slot recipes…", AMBER);
+        } else if no_cache
+            && self.snap.trade2_cooldown_secs > poe2_merchant::LONG_COOLDOWN_THRESHOLD_SECS
+        {
             self.show_toast(
-                format!("Warming {slot_key} surface in background…"),
-                accent_color,
+                format!(
+                    "Trade2 cooling down ({}) — recipe scan paused",
+                    poe2_merchant::format_cooldown_duration(self.snap.trade2_cooldown_secs)
+                ),
+                AMBER,
             );
+        } else {
+            let _ = self
+                .cmd_tx
+                .send(WebCmd::RefreshCraftRecipes { no_cache });
+            self.show_toast("Scanning 10-slot live craft recipes…", GOLD);
         }
         cx.notify();
     }
@@ -982,7 +986,7 @@ impl LedgerApp {
         let _ = self.cmd_tx.send(WebCmd::RefreshPrices);
         match self.active_tab {
             ActiveTab::CraftLab => {
-                let _ = self.cmd_tx.send(WebCmd::SolveCraftClipboard { depth: 3 });
+                let _ = self.cmd_tx.send(WebCmd::SolveCraftClipboard);
                 self.show_toast("Refreshing prices & solving clipboard…", GOLD);
             }
             ActiveTab::Merchant => {
@@ -997,7 +1001,6 @@ impl LedgerApp {
                     );
                 } else if self.snap.merchant_refreshing
                     || self.snap.craft_stash_scanning
-                    || self.snap.surface_warming_slot.is_some()
                 {
                     self.show_toast("Another Trade2 sync is already in progress", AMBER);
                 } else if self.merchant_ui.sub_tab
@@ -1065,7 +1068,7 @@ impl LedgerApp {
             && ks.key.eq_ignore_ascii_case("v")
             && self.active_tab == ActiveTab::CraftLab
         {
-            let _ = self.cmd_tx.send(WebCmd::SolveCraftClipboard { depth: 3 });
+            let _ = self.cmd_tx.send(WebCmd::SolveCraftClipboard);
             self.show_toast("Reading clipboard & solving…", GOLD);
             cx.notify();
             return;
@@ -1164,10 +1167,10 @@ impl LedgerApp {
             },
             "[" | "]" if self.active_tab == ActiveTab::CraftLab => {
                 if let Some(ref cl) = self.snap.craft_lab
-                    && let Some(ref rep) = cl.report
-                    && rep.ranked_lines.len() > 1
+                    && let Some(ref rep) = cl.advisor_report
+                    && rep.alternatives.len() > 1
                 {
-                    let n = rep.ranked_lines.len().min(3);
+                    let n = rep.alternatives.len().min(6);
                     if key == "]" {
                         self.craft_lab_ui.selected_move_idx =
                             (self.craft_lab_ui.selected_move_idx + 1) % n;
@@ -1181,7 +1184,7 @@ impl LedgerApp {
             "c" | "C" => match self.active_tab {
                 ActiveTab::CraftLab => {
                     if let Some(ref cl) = self.snap.craft_lab
-                        && let Some(ref rep) = cl.report
+                        && let Some(ref rep) = cl.advisor_report
                     {
                         let cpd = if cl.chaos_per_div > 0.0 {
                             cl.chaos_per_div
@@ -1191,7 +1194,7 @@ impl LedgerApp {
                             22.5
                         };
                         let price =
-                            poe2_merchant::format_listable_price(rep.current_value_d, cpd);
+                            poe2_merchant::format_listable_price(rep.pricing.fair_div, cpd);
                         cx.write_to_clipboard(ClipboardItem::new_string(price.clone()));
                         self.show_toast(format!("Copied \"{price}\" to clipboard"), GREEN);
                         cx.notify();
@@ -1202,25 +1205,17 @@ impl LedgerApp {
                 }
                 _ => {}
             },
-            "w" | "W" if self.active_tab == ActiveTab::CraftLab => {
-                if let Some(slot_key) = self
-                    .snap
-                    .craft_lab
-                    .as_ref()
-                    .and_then(|c| c.report.as_ref())
-                    .map(|r| r.slot_key.clone())
-                    .filter(|sk| poe2_merchant::live_surface::is_live_surface_supported(sk))
-                {
-                    self.trigger_warm_craft_surface(slot_key, GOLD, cx);
-                }
-            }
             "t" | "T" => match self.active_tab {
                 ActiveTab::CraftLab => {
                     if let Some(url) = self
                         .snap
                         .craft_lab
                         .as_ref()
-                        .and_then(|c| c.live_comps.as_ref())
+                        .and_then(|c| {
+                            c.live_comps
+                                .as_ref()
+                                .or_else(|| c.advisor_report.as_ref().and_then(|r| r.pricing.live_comps.as_ref()))
+                        })
                         .map(|lc| lc.trade_url.trim().to_string())
                         .filter(|u| !u.is_empty())
                     {
@@ -1231,13 +1226,13 @@ impl LedgerApp {
                         .snap
                         .craft_lab
                         .as_ref()
-                        .is_some_and(|c| c.report.is_some())
+                        .is_some_and(|c| c.advisor_report.is_some())
                     {
                         self.craft_lab_ui.details_expanded = true;
                         let _ = self
                             .cmd_tx
-                            .send(WebCmd::FetchCraftLiveComps { no_cache: false });
-                        self.show_toast("Checking Trade2 listings…", GOLD);
+                            .send(WebCmd::FetchCraftLiveComps { no_cache: true });
+                        self.show_toast("Checking live Trade2 listings…", GOLD);
                         cx.notify();
                     }
                 }
@@ -4508,27 +4503,6 @@ fn infer_data_dir_from_icons(item_icons: &HashMap<String, PathBuf>) -> Option<Pa
     None
 }
 
-pub(crate) fn warm_craft_surface_block_reason(
-    trade2_cooldown_secs: u64,
-    surface_warming_slot: Option<&str>,
-    merchant_refreshing: bool,
-    craft_stash_scanning: bool,
-) -> Option<String> {
-    if trade2_cooldown_secs > poe2_merchant::LONG_COOLDOWN_THRESHOLD_SECS {
-        return Some(format!(
-            "Trade2 cooling down ({}) — surface warm paused",
-            poe2_merchant::format_cooldown_duration(trade2_cooldown_secs)
-        ));
-    }
-    if let Some(slot) = surface_warming_slot {
-        return Some(format!("Already warming {slot} surface…"));
-    }
-    if merchant_refreshing || craft_stash_scanning {
-        return Some("Another Trade2 sync is already in progress".to_string());
-    }
-    None
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4706,31 +4680,5 @@ mod tests {
         let mut changed_ts = base;
         changed_ts.prices_updated_at = Some(chrono::Utc::now());
         assert_ne!(fp_base, SnapshotFingerprint::from_snap(&changed_ts));
-    }
-
-    #[test]
-    fn warm_craft_surface_block_reason_reports_cooldown_and_inflight_syncs() {
-        assert_eq!(warm_craft_surface_block_reason(0, None, false, false), None);
-        assert!(
-            warm_craft_surface_block_reason(
-                poe2_merchant::LONG_COOLDOWN_THRESHOLD_SECS + 5,
-                None,
-                false,
-                false
-            )
-            .is_some_and(|s| s.contains("cooling down"))
-        );
-        assert!(
-            warm_craft_surface_block_reason(0, Some("Boots (INT)"), false, false)
-                .is_some_and(|s| s.contains("Boots (INT)"))
-        );
-        assert!(
-            warm_craft_surface_block_reason(0, None, true, false)
-                .is_some_and(|s| s.contains("Another Trade2 sync"))
-        );
-        assert!(
-            warm_craft_surface_block_reason(0, None, false, true)
-                .is_some_and(|s| s.contains("Another Trade2 sync"))
-        );
     }
 }

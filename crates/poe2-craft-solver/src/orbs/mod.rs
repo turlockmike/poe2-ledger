@@ -17,10 +17,6 @@ pub use legal::{
     cheapest_cycle_essence, find_essence_desec_cycle_target, generate_legal_actions,
     is_repeatable_chaos_base,
 };
-pub(crate) use legal::{
-    ActionEmitFilter, ResolvedPrices, cheapest_cycle_essence_resolved,
-    generate_legal_actions_resolved,
-};
 
 use crate::solver::{
     ACT_ALCHEMY, ACT_ANCIENT_RIB_P, ACT_ANCIENT_RIB_S, ACT_ANNUL, ACT_ANNUL_P, ACT_ANNUL_S,

@@ -438,7 +438,7 @@ mod tests {
             vendor_for_gold: false,
             raw_text: "Item Class: Boots\nRarity: Rare\nWrath Road\nElaborate Sandals".into(),
             source: "desktop_ui".into(),
-            engine: "LiveSurface".into(),
+            engine: "V3".into(),
             depth: 4,
             elapsed_ms: 142.5,
             surface_age_secs: Some(320),
@@ -482,7 +482,7 @@ mod tests {
         // Newest-first: index 0 is v2, index 1 is v1
         assert_eq!(tail[0].schema_version, 2);
         assert_eq!(tail[0].source, "desktop_ui");
-        assert_eq!(tail[0].engine, "LiveSurface");
+        assert_eq!(tail[0].engine, "V3");
         assert_eq!(tail[0].depth, 4);
         assert_eq!(tail[0].plan_steps.len(), 2);
         assert_eq!(tail[0].alternatives.len(), 1);

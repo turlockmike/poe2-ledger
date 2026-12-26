@@ -1,37 +1,27 @@
-//! Universal 20-Slot / 54-Class PoE2 1.0 Legal Actions, Transitions, Depth-N Expectimax, and BiCGSTAB Policy Iteration MDP.
+//! Universal 20-Slot / 54-Class PoE2 1.0 Legal Actions, Transitions, Prices, and Capabilities.
 //!
 //! Module map:
-//! - `mod.rs`: Action kind constants (`ACT_*`), `Action`, depth policy (`recommended_search_depth`),
-//!   legality/transition wrappers, state coalescing/pruning, and `pub use` re-exports.
+//! - `mod.rs`: Action kind constants (`ACT_*`), `Action`, legality/transition wrappers,
+//!   state coalescing/pruning, and `pub use` re-exports.
 //! - [`prices`]: `SolverPrices` live currency map and canonical price key normalization.
-//! - [`capabilities`]: `SlotCapabilities`, `ModPools`, catalyst/essence tables, and `SolverRiskConfig`.
-//! - [`expectimax`]: Depth-limited Expectimax search, dynamic pruning, chaos optimal stopping, and BiCGSTAB MDP.
-//! - [`report`]: Output report structs, outcome summarization, action labels, unveil hints, and `compute_legal_moves`.
-//! - `tests`: Comprehensive solver mechanics and regression test suite.
+//! - [`capabilities`]: `SlotCapabilities`, `ModPools`, and catalyst/essence tables.
+//! - [`report`]: Output report structs, action labels, and `compute_legal_moves`.
 
 mod capabilities;
-mod expectimax;
 mod prices;
 mod report;
-#[cfg(test)]
-mod tests;
 
 pub use capabilities::{
     CAT_TAG_ATTACK, CAT_TAG_ATTR, CAT_TAG_CASTER, CAT_TAG_CHAOS, CAT_TAG_COLD, CAT_TAG_DEFENCES,
     CAT_TAG_FIRE, CAT_TAG_LIFE, CAT_TAG_LIGHTNING, CAT_TAG_MANA, CAT_TAG_MINION, CAT_TAG_PHYS,
     CAT_TAG_SPEED, CATALYST_20Q_WEIGHT_MULT, CATALYST_SPECS, CycleEssenceEntry, EssenceEntry,
-    ModPools, PoolEntry, SlotCapabilities, SolverRiskConfig,
-};
-pub use expectimax::{
-    abstract_state, eval_terminal_net, eval_terminal_net_with_valuator, run_expectimax,
-    run_expectimax_with_valuator, run_mdp,
+    ModPools, PoolEntry, SlotCapabilities,
 };
 pub use prices::{SolverPrices, normalize_price_key};
 pub use report::{
-    ActionOutcome, ExpectimaxOutput, IllegalMoveReason, LegalMoveInfo, LegalMovesReport,
-    MdpSummary, ParetoMove, RawRankedLine, RiskRollout, UnveilPickTarget, action_label,
-    action_label_with_pools, compute_legal_moves, concise_action_label,
-    concise_action_label_with_prices, describe_mod_token, format_unveil_pick_hint,
+    ActionOutcome, IllegalMoveReason, LegalMoveInfo, LegalMovesReport, RawRankedLine,
+    UnveilPickTarget, action_label, action_label_with_pools, compute_legal_moves,
+    concise_action_label, concise_action_label_with_prices, describe_mod_token,
 };
 
 use crate::state::*;
@@ -115,31 +105,6 @@ pub const ACT_ESSENCE_RARE_CROSS_S: u8 = 56;
 /// Socket `Astrid's Creativity` permanently into 1 rune socket (consumes 1 Iron Rune slot, raises
 /// effective Crafted/Essence/Alloy cap from `1 -> 2`).
 pub const ACT_SOCKET_ASTRID: u8 = 57;
-
-/// Default Expectimax search depth shared by both Desktop UI and CLI (`pcb advise`).
-pub const DEFAULT_SOLVE_DEPTH: u8 = 3;
-
-/// Canonical shared depth policy ensuring UI/CLI parity and automatic Depth-4 lookahead
-/// on full `max_p/max_s` (`3P/3S`) uncorrupted, unfractured, undesecrated Rare items without pending veils.
-#[inline]
-pub fn recommended_search_depth(st: &CraftState, meta: &ItemMeta, requested: u8) -> u8 {
-    let clamped = requested.clamp(1, 4);
-    if st.is_normal() {
-        return clamped.min(2);
-    }
-    if clamped == DEFAULT_SOLVE_DEPTH && st.is_rare() && !meta.corrupted && !meta.fractured_item {
-        let (p_cnt, s_cnt) = st.count_ps();
-        let (max_p, max_s) = meta.max_ps();
-        let flg = st.flags_union();
-        if ((p_cnt == max_p && s_cnt >= max_s.saturating_sub(1))
-            || (s_cnt == max_s && p_cnt >= max_p.saturating_sub(1)))
-            && (flg & (FLG_FRAC | FLG_DESEC | FLG_VEILED | FLG_FM_VEILED)) == 0
-        {
-            return 4;
-        }
-    }
-    clamped
-}
 
 #[derive(Copy, Clone, Debug)]
 pub struct Action {

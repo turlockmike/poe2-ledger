@@ -8,17 +8,20 @@
 
 pub mod ange;
 pub mod brief;
+pub mod craft_advisor;
 pub mod craft_stash;
 pub mod history;
 pub mod live_comps;
-pub mod live_surface;
 pub mod outcomes;
 pub mod paths;
 pub mod playbook;
 pub mod poe2price;
+pub mod rate_limit;
+pub mod recipes;
 pub mod sheet;
 pub mod trades;
 pub mod unique_rolls;
+pub mod v3_pricer;
 
 pub use ange::{
     ANGE_SALES_CACHE_TTL_SECS, ANGE_SALES_SCHEMA_VERSION, AngeError, AngeSale, AngeSalesCache,
@@ -35,6 +38,15 @@ pub use brief::{
     load_slot_playbook_hits, slot_matches,
 };
 
+pub use craft_advisor::{
+    AdvisorMove, BREACH_MAX_QUALITY_MOD_TEXT, CandidateMove, CandidateOutcome,
+    CraftAdvisorReport, CraftAdvisorRequest, HORROR_MOD_TEXT, OutcomeDetail, V3UnveilContext,
+    V3UnveilOption, V3UnveilReport, add_horror_and_project_runes, advise_item_v3,
+    advise_item_v3_with_evaluator, evaluate_candidates, evaluate_candidates_with_evaluator,
+    evaluate_well_unveil_v3, evaluate_well_unveil_v3_with_evaluator, generate_candidate_moves,
+    remove_mod_and_add, replace_ele_res_with_chaos_res, set_catalyst_quality,
+};
+
 pub use craft_stash::{
     CRAFT_STASH_SCHEMA_VERSION, CraftStashCache, CraftStashConfig, CraftStashItem,
     CraftStashLoadStatus, CraftStashSheet, CraftStashSweepFilter, CraftStashTabMeta,
@@ -46,42 +58,40 @@ pub use history::{
     CRAFT_HISTORY_SCHEMA_VERSION, CraftHistoryAlt, CraftHistoryRecord, append_history_record,
     hash_item_text, is_craftable_clipboard_item, non_craftable_reason, read_history_tail,
 };
+pub use recipes::{
+    CraftRecipeCatalog, CraftRecipeMat, CraftRecipeSpec, RECIPES_EVAL_CACHE_FILENAME,
+    RECIPES_EVAL_CACHE_TTL_SECS, RECIPES_SCHEMA_VERSION, RecipeEvalSheet, RecipeLiveEval,
+    build_trade2_search_url, evaluate_recipe_live, evaluate_recipe_offline_math,
+    evaluate_recipe_offline_math_for_league, load_recipe_catalog, recipes_eval_cache_path,
+    validate_recipe_catalog,
+};
 pub use live_comps::{
-    BuiltLiveCompQuery, IngestedLiveCompRecord, LIVE_COMPS_CACHE_TTL_SECS,
+    BuiltLiveCompQuery, CHASE_IMPLICIT_BASES, IngestedLiveCompRecord, LIVE_COMPS_CACHE_TTL_SECS,
     LIVE_COMPS_SCHEMA_VERSION, LiveCompListing, LiveCompQueryInput, LiveCompSummary,
     LiveCompsCacheFile, LiveCompsResult, MAX_UNAUTH_STAT_FILTERS, PriceReliability,
     Trade2RateLimitState, VALID_TRADE2_CATEGORIES, append_ingested_live_comps,
-    build_live_comp_search_query, build_magic_base_search_query, build_unique_high_roll_query,
-    compute_price_reliability, extract_listing_key_stats, fetch_live_comps,
-    fetch_unique_high_roll_comps, load_trade2_rate_limit, lookup_cached_live_comps,
-    lookup_cached_unique_high_roll_comps, lookup_stale_cached_live_comps,
+    build_live_comp_search_query, build_magic_base_search_query,
+    build_relaxed_live_comp_search_query, build_unique_high_roll_query, compute_price_reliability,
+    extract_listing_key_stats, fetch_live_comps, fetch_live_comps_auto,
+    fetch_unique_high_roll_comps, is_chase_implicit_base, load_trade2_rate_limit,
+    lookup_cached_live_comps, lookup_cached_unique_high_roll_comps, lookup_stale_cached_live_comps,
     prune_conflicting_stat_filters, query_hash_hex, save_cached_live_comps_atomic,
     save_trade2_rate_limit, slot_key_to_trade2_category, split_mod_clauses, strip_poe2_markup,
     unique_high_roll_query_hash,
 };
-pub use live_surface::{
+pub use rate_limit::{
     FETCH_MIN_PACE_MS, GLOBAL_PENALTY_CAP_SECS, GLOBAL_PENALTY_TRIGGER_SECS,
-    INTERACTIVE_RATE_LIMIT_MAX_WAIT_MS, LIVE_SURFACE_SCHEMA_VERSION,
-    LIVE_SURFACE_STALE_WARN_SECS, LIVE_SURFACE_TTL_SECS, LONG_COOLDOWN_THRESHOLD_SECS,
-    LiveSlotSurface, LiveSurfaceValuator, MAX_RETRYABLE_429_SECS, ObservedRateLimitTier,
-    RATE_LIMIT_LOCK_STALE_SECS, RETRY_AFTER_SAFETY_MARGIN_SECS, SEARCH_LONG_MAX_HITS,
-    SEARCH_LONG_WINDOW_MS, SEARCH_MID_MAX_HITS, SEARCH_MID_WINDOW_MS, SEARCH_MIN_PACE_MS,
-    SEARCH_SHORT_MAX_HITS, SEARCH_SHORT_WINDOW_MS, SUPPORTED_SURFACE_SLOTS, StratumSummary,
-    SurfaceCompMatch, SurfaceEntry, SurfaceEstimate, SurfaceListing, SurfaceQueryMeta,
-    Trade2RateLimitLock, WARM_SURFACE_RATE_LIMIT_MAX_WAIT_MS, WarmReport, active_spec_tags,
-    format_cooldown_duration, global_penalty_path, is_live_surface_supported, listing_age_weight,
-    load_fresh_live_surface, load_live_surface, merge_and_prune_surface,
-    merge_surface_with_previous, parse_iso8601_utc_secs, parse_observed_rate_limit_tiers,
-    parse_rate_limit_header_pairs, parse_rate_limit_headers, parse_trade2_surface_entry,
-    plan_search_slot_at, prune_obsolete_surface_tags, rate_limit_lock_path, record_pace,
-    record_response_headers, remaining_cooldown_secs, save_live_surface_atomic,
-    select_resumable_tags, wait_for_fetch_rate_limit_with_max,
+    INTERACTIVE_RATE_LIMIT_MAX_WAIT_MS, LONG_COOLDOWN_THRESHOLD_SECS, MAX_RETRYABLE_429_SECS,
+    ObservedRateLimitTier, RATE_LIMIT_LOCK_STALE_SECS, RETRY_AFTER_SAFETY_MARGIN_SECS,
+    SEARCH_LONG_MAX_HITS, SEARCH_LONG_WINDOW_MS, SEARCH_MID_MAX_HITS, SEARCH_MID_WINDOW_MS,
+    SEARCH_MIN_PACE_MS, SEARCH_SHORT_MAX_HITS, SEARCH_SHORT_WINDOW_MS, Trade2RateLimitLock,
+    WARM_SURFACE_RATE_LIMIT_MAX_WAIT_MS, format_cooldown_duration, global_penalty_path,
+    parse_observed_rate_limit_tiers, parse_rate_limit_header_pairs, parse_rate_limit_headers,
+    plan_search_slot_at, rate_limit_lock_path, record_pace, record_response_headers,
+    remaining_cooldown_secs, wait_for_fetch_rate_limit_with_max,
     wait_for_fetch_rate_limit_with_options, wait_for_rate_limit, wait_for_rate_limit_with_max,
     wait_for_rate_limit_with_options, wait_for_search_rate_limit_with_max,
     wait_for_search_rate_limit_with_options,
-    warm_body_armour_int_surface, warm_boots_int_surface, warm_focus_surface,
-    warm_gloves_int_surface, warm_gloves_str_surface, warm_slot_surface,
-    warm_slot_surface_with_cookie,
 };
 pub use outcomes::{
     MoveOutcomeSummary, OutcomeBranch, build_outcome_branches, summarize_move_outcomes,
@@ -91,19 +101,17 @@ pub use paths::{
     ANGE_HISTORY_RATE_LIMIT_FILENAME, ANGE_SALES_FILENAME, CRAFT_HISTORY_FILENAME,
     CRAFT_LESSONS_FILENAME, CRAFT_STASH_CONFIG_FILENAME, CRAFT_STASH_DONE_FILENAME,
     CRAFT_STASH_SHEET_FILENAME, ENV_LEGACY_DATA_DIR, ENV_PRIMARY_DATA_DIR, LEGACY_APP_DIR_NAME,
-    LIVE_COMPS_CACHE_FILENAME, LIVE_COMPS_INGESTED_FILENAME, LIVE_SURFACE_BOOTS_INT_FILENAME,
-    LIVE_SURFACE_FOCUS_FILENAME, LIVE_SURFACE_GLOVES_INT_FILENAME, MERCHANT_SALES_FILENAME,
+    LIVE_COMPS_CACHE_FILENAME, LIVE_COMPS_INGESTED_FILENAME, MERCHANT_SALES_FILENAME,
     PLAYBOOK_FILENAME, POE2PRICE_CACHE_FILENAME, PRIMARY_APP_DIR_NAME, RATE_HISTORY_FILENAME,
     REPRICE_DONE_FILENAME, REPRICE_SHEET_FILENAME, TRADE2_GLOBAL_PENALTY_FILENAME,
     TRADE2_RATE_LIMIT_FILENAME, TRADES_EXPORT_CSV_FILENAME, TRADES_FILENAME,
     ange_history_rate_limit_path, ange_sales_path, ange_sales_path_under, craft_history_path,
     craft_lessons_path, craft_stash_config_path, craft_stash_done_path, craft_stash_sheet_path,
     league_dir_under, league_slug, live_comps_cache_path, live_comps_ingested_path,
-    live_surface_filename, live_surface_path, merchant_sales_path, playbook_path,
-    poe2price_cache_path, rate_history_path, reprice_done_path, reprice_sheet_path,
-    resolve_app_data_root, resolve_app_data_root_with, resolve_league_dir, resolve_league_dir_with,
-    resolve_playbook_path, trade2_rate_limit_path, trades_export_csv_path, trades_path,
-    trades_path_in_league_dir,
+    merchant_sales_path, playbook_path, poe2price_cache_path, rate_history_path, reprice_done_path,
+    reprice_sheet_path, resolve_app_data_root, resolve_app_data_root_with, resolve_league_dir,
+    resolve_league_dir_with, resolve_playbook_path, trade2_rate_limit_path, trades_export_csv_path,
+    trades_path, trades_path_in_league_dir,
 };
 pub use playbook::{
     CraftPlaybook, DEFAULT_PLAYBOOK_POLL_COOLDOWN, PlaybookCache, PlaybookCounts, PlaybookFilter,
@@ -111,12 +119,15 @@ pub use playbook::{
     sort_strategies,
 };
 pub use poe2price::{
-    DEFAULT_POE2PRICE_TIMEOUT_SECS, ENV_POE2PRICE_BIN, POE2PRICE_CACHE_TTL_SECS,
-    POE2PRICE_SCHEMA_VERSION, PRICE_DISAGREEMENTS_FILENAME, Poe2PriceCacheFile, Poe2PriceEstimate,
-    Poe2PriceModFactor, PriceDisagreementRecord, append_price_disagreement_jsonl,
-    compact_poe2price_mod_label, fetch_poe2price_estimate, lookup_cached_poe2price,
+    DEFAULT_POE2PRICE_TIMEOUT_SECS, ENV_POE2PRICE_BIN, MAX_POE2PRICE_BATCH_WORKERS,
+    POE2PRICE_CACHE_TTL_SECS, POE2PRICE_SCHEMA_VERSION, PRICE_DISAGREEMENTS_FILENAME,
+    Poe2PriceCacheFile, Poe2PriceEstimate, Poe2PriceModFactor, PriceDisagreementRecord,
+    append_price_disagreement_jsonl, compact_poe2price_mod_label, fetch_poe2price_batch,
+    fetch_poe2price_estimate, lookup_cached_poe2price, normalize_ctrl_alt_c_for_poe2price,
     parse_poe2price_tsv, poe2price_cache_key, poe2price_disagreement_banner,
-    resolve_poe2price_binary, resolve_poe2price_binary_with, save_cached_poe2price_atomic,
+    project_unfinished_defences_for_poe2price, resolve_poe2price_binary,
+    resolve_poe2price_binary_with, save_cached_poe2price_atomic,
+    save_cached_poe2price_batch_atomic,
 };
 pub use sheet::{
     CellBounds, DEFAULT_GRID_DIM, DEFAULT_GRID_H, DEFAULT_GRID_W, DEFAULT_GRID_X, DEFAULT_GRID_Y,
@@ -137,6 +148,10 @@ pub use trades::{
 pub use unique_rolls::{
     ROLL_SENSITIVE_UNIQUES, UniqueModRoll, UniqueRollReport, analyze_unique_rolls,
     is_roll_sensitive_unique_name, parse_mod_roll_ranges, roll_percentile,
+};
+pub use v3_pricer::{
+    V3PriceRequest, V3PriceSource, V3PriceVerdict, price_item_v3, reconcile_v3_price,
+    should_auto_fetch_live_comps,
 };
 
 #[cfg(test)]

@@ -11,13 +11,13 @@ use poe2_craft_solver::parser::{
 };
 use poe2_craft_solver::poe2db::{normalize_mod_template, strip_mod_tags, Poe2Db};
 use poe2_craft_solver::solver::{
-    action_label_with_pools, legal_actions_with_pools, run_expectimax_with_valuator, transitions,
-    Action, SlotCapabilities, SolverPrices, ACT_ANNUL, ACT_ANNUL_P, ACT_ANNUL_S, ACT_ELDRA,
-    ACT_EXALT_P, ACT_FRACTURE, ACT_LORD_DESEC, ACT_OMEN_LIGHT, ACT_VOID_FLUX,
-    ACT_WHITTLE_ERASURE_P, ACT_WHITTLE_ERASURE_S, ACT_WHITTLE_G, ACT_WHITTLE_P,
+    action_label_with_pools, legal_actions_with_pools, transitions, Action, SlotCapabilities,
+    SolverPrices, ACT_ANNUL, ACT_ANNUL_P, ACT_ANNUL_S, ACT_ELDRA, ACT_EXALT_P, ACT_FRACTURE,
+    ACT_LORD_DESEC, ACT_OMEN_LIGHT, ACT_VOID_FLUX, ACT_WHITTLE_ERASURE_P, ACT_WHITTLE_ERASURE_S,
+    ACT_WHITTLE_G, ACT_WHITTLE_P,
 };
 use poe2_craft_solver::state::*;
-use poe2_craft_solver::{CraftSolverEngine, LeafValuator, RankedMove};
+use poe2_craft_solver::RankedMove;
 
 fn build_wave2a_poe2db() -> Poe2Db {
     let json = r#"{
@@ -591,9 +591,6 @@ fn wave2a_p1_9_and_p1_10_lament_amulet_and_parser_edge_cases() {
     let (st_l, meta_l) = state_from_parsed(&pl);
     assert_eq!(meta_l.max_ps(), (2, 3));
     assert_eq!(st_l.open_ps_for(&meta_l), (0, 2));
-    let feat_l = build_feature_vec(&st_l, &meta_l);
-    assert_eq!(feat_l[29], 0.0, "Lament Amulet with 2P must have open_p=0 in feature vec");
-    assert_eq!(feat_l[30], 2.0);
     let (vs, _) = build_visual_plan(&pl, &meta_l, &[], 22.5, 2.0);
     assert_eq!(vs.max_p, 2);
     assert_eq!(vs.max_s, 3);
@@ -662,29 +659,6 @@ fn wave2a_p1_9_and_p1_10_lament_amulet_and_parser_edge_cases() {
         base_sabre,
         Some("Sapphire"),
         "Sapphire Sabre must never match Sapphire Jewel"
-    );
-
-    // Non-INT Armour has_horror retains out[25] == 1.0 when EV >= 150 on 2S Boots
-    let ev_boots = CraftState::from_slice(&[
-        pack_mod(0, FAM_MS, 1, 82, 35, 0),
-        pack_mod(0, FAM_PCT_EV, 1, 65, 95, 0),
-        pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
-    ]);
-    let ev_meta = ItemMeta {
-        slot_id: SLOT_BOOTS,
-        base_es: 0,
-        base_ev: 140,
-        base_ar: 0,
-        sockets: 2,
-        actual_sockets: 2,
-        quality: 20,
-        ilvl: 82,
-        ..ItemMeta::default()
-    };
-    let ev_feat = build_feature_vec(&ev_boots, &ev_meta);
-    assert_eq!(
-        ev_feat[25], 1.0,
-        "2S Evasion Boots with Horror + >=150 EV must retain has_horror=1.0"
     );
 }
 
@@ -763,35 +737,11 @@ fn wave2a_b1_to_b8_mechanics_void_flux_whittling_echo_risk_lord_warnings_and_fal
         "Exact ilvl tie (30 == 30) MUST allow stacked Whittling + Sinistral/Dextral Erasure"
     );
 
-    // B.3: Exact Omen of Abyssal Echoes optimal-stopping monotonicity (`EV_echo + cost >= EV_no_echo`) on M <= 10!
-    struct EsValuator;
-    impl LeafValuator for EsValuator {
-        fn eval_state(&self, st: &CraftState, _meta: &ItemMeta) -> (f64, f64) {
-            let mut v = 1.0;
-            for i in 0..st.len as usize {
-                let f = mod_fam(st.mods[i]);
-                if f == FAM_FLAT_ES || f == FAM_PCT_ES {
-                    v += 8.0;
-                } else if f == FAM_GOOD_LIFE {
-                    v += 2.0;
-                }
-            }
-            (v, v)
-        }
-    }
+    // B.3: Action label parity for Unveil / Forgemark / Greater Essence
     let st_veiled = CraftState::from_slice(&[
         pack_mod(0, FAM_DESEC_VEIL_P, 1, 65, 0, FLG_DESEC | FLG_VEILED),
         pack_mod(1, FAM_GOOD_RES_T1, 1, 60, 38, 0),
     ]);
-    let exp_v = run_expectimax_with_valuator(st_veiled, helm_meta, &pr, &helm_pools, &EsValuator, 2);
-    let no_echo = exp_v.ranked_lines.iter().find(|l| l.kind == "UNVEIL_NO_ECHO").expect("UNVEIL_NO_ECHO");
-    let with_echo = exp_v.ranked_lines.iter().find(|l| l.kind == "UNVEIL_ECHO").expect("UNVEIL_ECHO");
-    assert!(
-        with_echo.ev_d + with_echo.cost_d + 0.02 >= no_echo.ev_d,
-        "Echo optimal stopping MUST satisfy EV_echo + cost >= EV_no_echo: echo_gross={:.3}, no_echo={:.3}",
-        with_echo.ev_d + with_echo.cost_d,
-        no_echo.ev_d
-    );
     assert_eq!(short_action_name("UNVEIL_NO_ECHO", "").0, "Unveil (No Echo)");
     assert_eq!(
         short_action_name("UNVEIL_ECHO", ""),
@@ -837,52 +787,7 @@ fn wave2a_b1_to_b8_mechanics_void_flux_whittling_echo_risk_lord_warnings_and_fal
     let (_, planned) = build_visual_plan(&p_2fm, &m_2fm, &[dummy_line], 22.5, 2.0);
     assert_eq!(planned[0].target_slot_id, "P0+P1", "2 stacked Forgemarks must highlight P0+P1");
 
-    // B.4: Risk / Brick-Downside Calibration promotes STOP over marginal high-downside gamble
-    // while keeping zero-downside open-slot move above STOP.
-    struct RiskyGambleValuator;
-    impl LeafValuator for RiskyGambleValuator {
-        fn eval_state(&self, st: &CraftState, _meta: &ItemMeta) -> (f64, f64) {
-            let has_flat = (0..st.len as usize).any(|i| mod_fam(st.mods[i]) == FAM_FLAT_ES);
-            let has_pct = (0..st.len as usize).any(|i| mod_fam(st.mods[i]) == FAM_PCT_ES);
-            if has_flat && has_pct && st.len == 2 {
-                (10.0, 10.0)
-            } else if has_flat && !has_pct && st.len == 1 {
-                // Both mods are Prefixes -> Annul / Sinistral Annul is strictly 50/50:
-                // 50% removes PctES -> 20.25d, 50% removes FlatES -> 0.0d:
-                // gross EV = 10.125d, expected_downside = 5.0d, gain <= 0.40d -> STOP MUST win!
-                (20.25, 20.25)
-            } else {
-                (0.0, 0.0)
-            }
-        }
-    }
-    let risky_st = CraftState::from_slice(&[
-        pack_mod(0, FAM_PCT_ES, 1, 65, 95, 0),
-        pack_mod(0, FAM_FLAT_ES, 1, 60, 68, 0),
-    ]);
-    let exp_risky = run_expectimax_with_valuator(risky_st, helm_meta, &pr, &helm_pools, &RiskyGambleValuator, 1);
-    assert_eq!(
-        exp_risky.ranked_lines[0].kind, "STOP",
-        "marginal high-downside gamble (ds=5.0d, gain~0.10d) MUST be demoted below STOP, got {:?}",
-        exp_risky.ranked_lines[0].kind
-    );
-
-    // Zero-downside open-slot Exalt stays above STOP
     let open_st = CraftState::from_slice(&[pack_mod(1, FAM_GOOD_RES_T1, 1, 60, 38, 0)]);
-    struct OpenWinValuator;
-    impl LeafValuator for OpenWinValuator {
-        fn eval_state(&self, st: &CraftState, _meta: &ItemMeta) -> (f64, f64) {
-            let has_es = (0..st.len as usize)
-                .any(|i| matches!(mod_fam(st.mods[i]), FAM_FLAT_ES | FAM_PCT_ES | FAM_HYB_STUN));
-            if has_es {
-                (6.0, 6.0)
-            } else {
-                (2.0, 2.0)
-            }
-        }
-    }
-    let exp_open = run_expectimax_with_valuator(open_st, helm_meta, &pr, &helm_pools, &OpenWinValuator, 1);
-    assert_ne!(exp_open.ranked_lines[0].kind, "STOP", "zero-downside open-slot Exalt must beat STOP");
 
     // B.5: Bloodvial of Sevira legal at Belt ilvl 65 & 70 (blocked at 64)
     let (belt_pools70, _) = pdb.build_mod_pools("Belt", 70);
@@ -982,8 +887,6 @@ fn wave2a_b1_to_b8_mechanics_void_flux_whittling_echo_risk_lord_warnings_and_fal
         pack_mod(1, FAM_GOOD_CHAOS_RES, 1, 65, 24, 0),
         pack_mod(1, FAM_DESEC_S, 1, 65, 15, FLG_DESEC),
     ]);
-    let eng = CraftSolverEngine::from_parts(None, pdb, pr.clone());
-    let _ = eng.prices();
     legal_actions_with_pools(&frac_st, &helm_meta, &pr, Some(&helm_pools), &mut acts);
     assert!(
         acts.iter().any(|a| a.kind == ACT_OMEN_LIGHT),
@@ -996,218 +899,144 @@ fn wave2a_b1_to_b8_mechanics_void_flux_whittling_echo_risk_lord_warnings_and_fal
 }
 
 #[test]
-fn unveil_and_forgemark_reveal_emit_dynamic_pick_hints_on_es_gloves() {
-    let gloves_json = r#"{
-      "_meta": {"version": "unveil-picks-test-1.0"},
-      "Gloves (INT)": {
-        "prefix": [
-          {
-            "family": "BaseLocalDefences",
-            "tiers": [
-              {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(50—60) to maximum Energy Shield", "name": "Dazzling"},
-              {"ilvl": 46, "weight": 1000, "weight_known": true, "str": "+(36—44) to maximum Energy Shield", "name": "Pulsing"}
-            ]
-          },
-          {
-            "family": "DefencesPercent",
-            "tiers": [
-              {"ilvl": 65, "weight": 1000, "weight_known": true, "str": "(92—100)% increased Energy Shield", "name": "Unassailable"},
-              {"ilvl": 50, "weight": 1000, "weight_known": true, "str": "(74—91)% increased Energy Shield", "name": "Dauntless"}
-            ]
-          },
-          {
-            "family": "DefencesPercentAndStunThreshold",
-            "tiers": [
-              {"ilvl": 74, "weight": 1000, "weight_known": true, "str": "(39—42)% increased Energy Shield+(95—136) to Stun Threshold", "name": "Seraphim's"}
-            ]
-          },
-          {
-            "family": "BaseLocalDefencesAndLife",
-            "tiers": [
-              {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(20—26) to maximum Energy Shield+(20—29) to maximum Life", "name": "Pixie's"}
-            ]
-          },
-          {
-            "family": "IncreasedLife",
-            "tiers": [
-              {"ilvl": 54, "weight": 1000, "weight_known": true, "str": "+(60—74) to maximum Life", "name": "Robust"}
-            ]
-          },
-          {
-            "family": "IncreasedMana",
-            "tiers": [
-              {"ilvl": 50, "weight": 1000, "weight_known": true, "str": "+(60—75) to maximum Mana", "name": "Zaffre"}
-            ]
-          }
-        ],
-        "suffix": [
-          {
-            "family": "ChaosResistance",
-            "tiers": [
-              {"ilvl": 65, "weight": 800, "weight_known": true, "str": "+(22—25)% to Chaos Resistance", "name": "of Bameth"},
-              {"ilvl": 44, "weight": 800, "weight_known": true, "str": "+(14—17)% to Chaos Resistance", "name": "of Exile"}
-            ]
-          },
-          {
-            "family": "FireResistance",
-            "tiers": [
-              {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Fire Resistance", "name": "of the Volcano"},
-              {"ilvl": 40, "weight": 1000, "weight_known": true, "str": "+(24—29)% to Fire Resistance", "name": "of the Furnace"}
-            ]
-          },
-          {
-            "family": "Intelligence",
-            "tiers": [
-              {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(28—33) to Intelligence", "name": "of the Genius"},
-              {"ilvl": 44, "weight": 1000, "weight_known": true, "str": "+(18—22) to Intelligence", "name": "of the Prodigy"}
-            ]
-          },
-          {
-            "family": "AttackSpeed",
-            "tiers": [
-              {"ilvl": 50, "weight": 1000, "weight_known": true, "str": "(14—16)% increased Attack Speed", "name": "of Mastery"}
-            ]
-          },
-          {
-            "family": "EnergyShieldRechargeRate",
-            "tiers": [
-              {"ilvl": 55, "weight": 1000, "weight_known": true, "str": "(25—30)% increased Energy Shield Recharge Rate", "name": "of Restoring"}
-            ]
-          },
-          {
-            "family": "ItemFoundRarityIncrease",
-            "tiers": [
-              {"ilvl": 40, "weight": 800, "weight_known": true, "str": "(15—18)% increased Rarity of Items found", "name": "of Excavation"}
-            ]
-          }
-        ],
-        "desecrated": [
-          {"side": "prefix", "ilvl": 65, "weight": 500, "weight_known": false, "str": "+(28—34) to maximum Energy Shield+(35—42) to maximum Mana", "name": "Abyssal"}
-        ]
-      }
-    }"#;
-    let pdb = Poe2Db::load_from_str(gloves_json).expect("parse synthetic gloves db");
-    let (pools, _) = pdb.build_mod_pools("Gloves (INT)", 82);
-    let pr = SolverPrices::test_fixture();
+fn test_hybrid_armour_flat_defence_no_cross_contamination() {
+    let pdb = Poe2Db::empty();
 
-    // Realistic ES-glove valuator: values projected ES steeply, plus Chaos Res > Ele Res > Atk Speed > Int > Rarity.
-    struct EsGloveValuator;
-    impl LeafValuator for EsGloveValuator {
-        fn eval_state(&self, st: &CraftState, meta: &ItemMeta) -> (f64, f64) {
-            let es = projected_es(st, meta, false) as f64;
-            let mut v = ((es - 180.0).max(0.0) / 10.0).powf(1.35) * 0.75;
-            for i in 0..(st.len as usize) {
-                let m = st.mods[i];
-                if (mod_flags(m) & (FLG_VEILED | FLG_FM_VEILED)) != 0 {
-                    continue;
-                }
-                let val = mod_val(m) as f64;
-                match mod_fam(m) {
-                    FAM_GOOD_CHAOS_RES => v += 0.36 * val,
-                    FAM_GOOD_RES_T1 | FAM_GOOD_RES => v += 0.16 * val,
-                    FAM_ATK_SPEED => v += 0.30 * val,
-                    FAM_GOOD_INT => v += 0.12 * val,
-                    FAM_ES_RECHARGE => v += 0.10 * val,
-                    FAM_GOOD_RARITY => v += 0.10 * val,
-                    _ => {}
-                }
-            }
-            (v * 0.85, v)
-        }
-        fn label(&self) -> &'static str {
-            "Synthetic ES Glove Surface"
-        }
-    }
-
-    // 1. Veiled-prefix Glyph Hold-like ES glove: T1 Hybrid ES + T2 %ES + Desecrated Prefix + Horror
-    let glyph_hold_txt = concat!(
-        "Item Class: Gloves\nRarity: Rare\nGlyph Hold\nSirenscale Gloves\n--------\n",
-        "Quality: +20%\nEnergy Shield: 205\nSockets: S S\nItem Level: 82\n--------\n",
-        "{ Prefix Modifier \"Seraphim's\" (Tier: 1) }\n41% increased Energy Shield\n+120 to Stun Threshold\n",
-        "{ Prefix Modifier \"Dauntless\" (Tier: 2) }\n86% increased Energy Shield\n",
-        "Desecrated Prefix\n",
-        "{ Crafted Suffix Modifier \"of Horror\" (Tier: 1) }\n60% increased effect of Socketed Items\n",
-    );
-    let parsed_gh = parse_poe2_item(glyph_hold_txt, &pdb).expect("parse Glyph Hold");
-    let (st_gh, meta_gh) = state_from_parsed(&parsed_gh);
-    let exp_gh = run_expectimax_with_valuator(st_gh, meta_gh, &pr, &pools, &EsGloveValuator, 2);
-    let (_, moves_gh) = build_visual_plan(&parsed_gh, &meta_gh, &exp_gh.ranked_lines, pr.cpd, 2.0);
-
-    let mv_echo = moves_gh
-        .iter()
-        .find(|m| m.kind == "UNVEIL_ECHO")
-        .expect("UNVEIL_ECHO present on veiled-prefix ES glove");
-    let mv_no_echo = moves_gh
-        .iter()
-        .find(|m| m.kind == "UNVEIL_NO_ECHO")
-        .expect("UNVEIL_NO_ECHO present on veiled-prefix ES glove");
-
-    let hint_echo = mv_echo
-        .unveil_pick_hint
-        .as_deref()
-        .expect("UNVEIL_ECHO must emit unveil_pick_hint");
-    let hint_no_echo = mv_no_echo
-        .unveil_pick_hint
-        .as_deref()
-        .expect("UNVEIL_NO_ECHO must emit unveil_pick_hint");
-    assert!(
-        hint_echo.chars().count() < 72 && hint_no_echo.chars().count() < 72,
-        "hints must be <72 chars: echo='{hint_echo}', no_echo='{hint_no_echo}'"
-    );
-    assert!(
-        hint_echo.starts_with("PICK: Flat ES") && hint_echo.ends_with(" · Reroll if miss"),
-        "Glyph Hold UNVEIL_ECHO must rank Flat ES #1 with Echo reroll cue, got: {hint_echo}"
-    );
-    assert!(
-        hint_no_echo.starts_with("PICK: Flat ES") && !hint_no_echo.contains("Reroll if miss"),
-        "Glyph Hold UNVEIL_NO_ECHO must rank Flat ES #1 without Echo suffix, got: {hint_no_echo}"
-    );
-    assert_eq!(mv_echo.unveil_picks[0].label, "Flat ES");
-    assert!(mv_echo.unveil_picks.len() >= 2);
-
-    // 2. Pending-Forgemark-suffix ES glove: 326 ES (3P) + T1 ES Recharge + Greater Forgemark + Horror
-    let fm_glove_txt = concat!(
-        "Item Class: Gloves\nRarity: Rare\nEmpyrean Grasp\nSirenscale Gloves\n--------\n",
-        "Quality: +20%\nEnergy Shield: 326\nSockets: S S\nItem Level: 82\n--------\n",
-        "{ Prefix Modifier \"Dazzling\" (Tier: 1) }\n+56 to maximum Energy Shield\n",
-        "{ Prefix Modifier \"Unassailable\" (Tier: 1) }\n96% increased Energy Shield\n",
-        "{ Prefix Modifier \"Seraphim's\" (Tier: 1) }\n41% increased Energy Shield\n+120 to Stun Threshold\n",
-        "{ Suffix Modifier \"of Restoring\" (Tier: 1) }\n28% increased Energy Shield Recharge Rate\n",
-        "Incurable Hide Forgemarked Suffix\n",
-        "{ Crafted Suffix Modifier \"of Horror\" (Tier: 1) }\n60% increased effect of Socketed Items\n",
-    );
-    let parsed_fm = parse_poe2_item(fm_glove_txt, &pdb).expect("parse pending-Forgemark glove");
-    let (st_fm, meta_fm) = state_from_parsed(&parsed_fm);
-    let exp_fm = run_expectimax_with_valuator(st_fm, meta_fm, &pr, &pools, &EsGloveValuator, 2);
-    let (_, moves_fm) = build_visual_plan(&parsed_fm, &meta_fm, &exp_fm.ranked_lines, pr.cpd, 2.0);
-
-    let mv_fm = moves_fm
-        .iter()
-        .find(|m| m.kind == "UNVEIL_FM")
-        .expect("UNVEIL_FM present on pending-Forgemark-suffix ES glove");
-    let hint_fm = mv_fm
-        .unveil_pick_hint
-        .as_deref()
-        .expect("UNVEIL_FM must emit unveil_pick_hint");
-    assert!(
-        hint_fm.starts_with("PICK:") && hint_fm.chars().count() < 72 && !hint_fm.contains("Reroll if miss"),
-        "Forgemark suffix hint must be concise PICK: without Echo reroll, got: {hint_fm}"
-    );
-    assert!(
-        mv_fm.unveil_picks.len() >= 2,
-        "Forgemark suffix reveal must rank >=2 target suffix families, got: {:?}",
-        mv_fm.unveil_picks
-    );
-    let allowed_suffixes = ["Chaos Res", "Ele Res", "Atk Speed", "Int", "Rarity", "ES Recharge"];
-    for pick in &mv_fm.unveil_picks {
-        assert!(
-            allowed_suffixes.contains(&pick.label.as_str()),
-            "Unexpected suffix pick '{}' in hint '{hint_fm}'",
-            pick.label
-        );
-    }
+    // 1. Direct classify_universal_mod unit checks: primary clause governs family (never cross-contaminates)
     assert_eq!(
-        mv_fm.unveil_picks[0].label, "Chaos Res",
-        "Highest-EV suffix (Chaos Res) must rank #1, got: {hint_fm}"
+        poe2_craft_solver::parser::classify_universal_mod(
+            0,
+            "+69 to evasion rating + +23 to maximum energy shield",
+            "",
+            0,
+            69,
+            "Gloves (DEX/INT)"
+        ),
+        ("FlatEV", 69)
     );
+    assert_eq!(
+        poe2_craft_solver::parser::classify_universal_mod(
+            0,
+            "+149 to armour + +37 to maximum energy shield",
+            "",
+            0,
+            149,
+            "Shield"
+        ),
+        ("FlatAR", 149)
+    );
+    assert_eq!(
+        poe2_craft_solver::parser::classify_universal_mod(
+            0,
+            "+80 to armour + +60 to evasion rating",
+            "",
+            0,
+            80,
+            "Body Armour"
+        ),
+        ("FlatAR", 80)
+    );
+    assert_eq!(
+        poe2_craft_solver::parser::classify_universal_mod(
+            0,
+            "+23 to maximum energy shield + +69 to evasion rating",
+            "",
+            0,
+            23,
+            "Gloves (DEX/INT)"
+        ),
+        ("BaseLocalDefences", 23)
+    );
+
+    // 2. Real Vaal Wraps (EV/ES gloves, 8-line plain Ctrl+C -> merges +69 EV / +23 ES & 37% EV+ES / +38 Life)
+    let vaal_wraps = concat!(
+        "Item Class: Gloves\nRarity: Rare\nHorror Clutches\nVaal Wraps\n--------\n",
+        "Quality: +20% (augmented)\nEvasion Rating: 412 (augmented)\nEnergy Shield: 130 (augmented)\n--------\n",
+        "Sockets: S\n--------\nItem Level: 82\n--------\n",
+        "20% increased Magnitude of Damaging Ailments you inflict (rune)\n",
+        "Bonded: 15% increased Duration of Damaging Ailments on Enemies (rune)\n--------\n",
+        "37% increased Evasion and Energy Shield (fractured)\n",
+        "+38 to maximum Life (fractured)\n",
+        "+69 to Evasion Rating\n",
+        "+23 to maximum Energy Shield\n",
+        "79% increased Evasion and Energy Shield\n",
+        "+42% to Cold Resistance\n",
+        "+26% to Lightning Resistance\n",
+        "Gain Deflection Rating equal to 20% of Evasion Rating\n--------\nFractured Item\n",
+    );
+    let p_vw = parse_poe2_item(vaal_wraps, &pdb).expect("parse Vaal Wraps");
+    let (st_vw, meta_vw) = state_from_parsed(&p_vw);
+    assert_eq!(meta_vw.extra_flat_es, 23, "Vaal Wraps secondary +23 ES captured");
+    assert_eq!(meta_vw.extra_flat_ev, 0);
+    let (vw_es, vw_ev, vw_ar) = projected_defences(&st_vw, &meta_vw, false);
+    assert!((130..=150).contains(&vw_es), "got {vw_es}");
+    assert!((420..=470).contains(&vw_ev), "got {vw_ev}");
+    assert_eq!(vw_ar, 0);
+
+    // 3. Real Sleek Jacket (EV/ES body)
+    let sleek_jacket = concat!(
+        "Item Class: Body Armours\nRarity: Rare\nCarrion Salvation\nSleek Jacket\n--------\n",
+        "Evasion Rating: 939 (augmented)\nEnergy Shield: 286 (augmented)\n--------\n",
+        "Sockets: S S\n--------\nItem Level: 80\n--------\n",
+        "36% increased Armour, Evasion and Energy Shield (rune)\n",
+        "Bonded: +40 to maximum Life (rune)\n",
+        "Bonded: +40 to maximum Mana (rune)\n--------\n",
+        "+267 to Stun Threshold (fractured)\n",
+        "+150 to Evasion Rating\n",
+        "+45 to maximum Energy Shield\n",
+        "+186 to maximum Life\n",
+        "+36% to Cold Resistance\n",
+        "100% increased Evasion and Energy Shield (desecrated)\n",
+        "+35% to Lightning Resistance (crafted)\n--------\nFractured Item\n",
+    );
+    let p_sj = parse_poe2_item(sleek_jacket, &pdb).expect("parse Sleek Jacket");
+    let (st_sj, meta_sj) = state_from_parsed(&p_sj);
+    assert_eq!(meta_sj.extra_flat_es, 45);
+    let (sj_es, sj_ev, sj_ar) = projected_defences(&st_sj, &meta_sj, false);
+    assert!((330..=360).contains(&sj_es), "got {sj_es}");
+    assert!((1080..=1180).contains(&sj_ev), "got {sj_ev}");
+    assert_eq!(sj_ar, 0);
+
+    // 4. Real Deified Crest Shield (AR/ES shield)
+    let crest_shield = concat!(
+        "Item Class: Shields\nRarity: Rare\nRapture Sanctuary\nDeified Crest Shield\n--------\n",
+        "Quality: +20% (augmented)\nBlock chance: 25%\n",
+        "Armour: 628 (augmented)\nEnergy Shield: 163 (augmented)\n--------\n",
+        "Sockets: S\n--------\nItem Level: 77\n--------\n",
+        "+18% to Cold Resistance (rune)\n--------\n",
+        "+149 to Armour\n",
+        "+37 to maximum Energy Shield\n",
+        "106% increased Armour and Energy Shield\n",
+        "+125 to maximum Life\n",
+        "+15% to all Elemental Resistances\n",
+        "+32% to Fire Resistance\n",
+        "+23% to Chaos Resistance\n",
+    );
+    let p_cs = parse_poe2_item(crest_shield, &pdb).expect("parse Deified Crest Shield");
+    let (st_cs, meta_cs) = state_from_parsed(&p_cs);
+    assert_eq!(meta_cs.extra_flat_es, 37);
+    let (cs_es, cs_ev, cs_ar) = projected_defences(&st_cs, &meta_cs, false);
+    assert!((165..=190).contains(&cs_es), "got {cs_es}");
+    assert_eq!(cs_ev, 0);
+    assert!((650..=710).contains(&cs_ar), "got {cs_ar}");
+
+    // 5. Unknown base fallback + Advanced Ctrl+Alt+C 2-line hybrid
+    let unknown_adv = concat!(
+        "Item Class: Gloves\nRarity: Rare\nTest Clutches\nSynthetic Unknown Wraps\n--------\n",
+        "Quality: +20% (augmented)\nEvasion Rating: 432 (augmented)\nEnergy Shield: 144 (augmented)\n--------\n",
+        "Item Level: 82\n--------\n",
+        "{ Prefix Modifier \"Mysterious\" (Tier: 1) }\n",
+        "+60 to Evasion Rating\n",
+        "+20 to maximum Energy Shield\n",
+        "{ Prefix Modifier \"Seraphim's\" (Tier: 1) }\n",
+        "100% increased Evasion and Energy Shield\n",
+    );
+    let p_unk = parse_poe2_item(unknown_adv, &pdb).expect("parse unknown adv hybrid");
+    let (st_unk, meta_unk) = state_from_parsed(&p_unk);
+    assert_eq!(meta_unk.base_es, 40);
+    assert_eq!(meta_unk.base_ev, 120);
+    assert_eq!(meta_unk.extra_flat_es, 20);
+    let (u_es, u_ev, _) = projected_defences(&st_unk, &meta_unk, false);
+    assert!((u_es - 157).abs() <= 1, "got {u_es}");
+    assert!((u_ev - 471).abs() <= 1, "got {u_ev}");
 }

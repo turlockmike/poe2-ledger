@@ -263,10 +263,8 @@ fn behemoth_grip_3_fractured_suffixes_blocks_horror_and_suppresses_bogus_warning
         "3/3 fractured suffixes MUST emit explicit fractured-suffix warning, got: {warnings:?}"
     );
 
-    let mut engine = crate::CraftSolverEngine::from_parts(None, pdb.clone(), prices);
-    let lm = engine
-        .list_legal_moves(behemoth_grip)
-        .expect("list_legal_moves on Behemoth Grip");
+    let (pools, _) = pdb.build_mod_pools(&parsed.slot_key, meta.ilvl);
+    let lm = crate::compute_legal_moves(&parsed, &root, &meta, &prices, &pools);
     assert!(
         !lm.legal_moves
             .iter()
@@ -825,11 +823,15 @@ fn transcendent_alloy_focus_does_not_double_count_cast_speed() {
     );
     let parsed = parse_poe2_item(txt, &pdb).expect("parse Honour Spell with Transcendent Alloy");
     let (st, meta) = state_from_parsed(&parsed);
-    let x = crate::state::build_feature_vec(&st, &meta);
+    let cast_spd_tok: u16 = (0..(st.len as usize))
+        .filter(|&i| crate::state::mod_fam(st.mods[i]) == crate::state::FAM_CAST_SPEED)
+        .map(|i| crate::state::mod_val(st.mods[i]))
+        .sum();
+    let total_cast_spd = (cast_spd_tok as f64) + meta.extra_bonus[7];
     assert!(
-        (x[7] - 28.0).abs() < 1e-6,
+        (total_cast_spd - 28.0).abs() < 1e-6,
         "28% Cast Speed on 2-line Transcendent Alloy 'of the Stars' must NOT double-count into extra_bonus[7] (got {})",
-        x[7]
+        total_cast_spd
     );
 }
 

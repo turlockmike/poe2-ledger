@@ -552,7 +552,7 @@ pub struct HudCraftCard {
     /// High-value jackpot flag (`current_value_d >= 30d` or top move `ev_d >= 40d`).
     #[serde(default)]
     pub is_jackpot: bool,
-    /// Valuation backing source: `"LiveSurface"` or `"GbdtFallback"`.
+    /// Valuation backing source: `"LiveCompsAndMl"`, `"LiveUnique"`, `"MlPrior"`, or `"Vendor"`.
     #[serde(default)]
     pub valuation_source: String,
     /// Age in seconds of the loaded Live Trade2 Surface (if used).

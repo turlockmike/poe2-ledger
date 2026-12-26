@@ -1,0 +1,921 @@
+//! V3 Unified Live Pricer (`poe2-merchant`): combines Stage A `poe2price -m` (normalized
+//! `Ctrl+Alt+C` + unfinished `Q0`/empty-socket defence projection) with Stage B gated 2-step
+//! auto-relaxing live Trade2 comps (`live_comps::fetch_live_comps_auto`) and Unique roll-filtered
+//! comps (`unique_rolls` + `fetch_unique_high_roll_comps`).
+//!
+//! Zero personal paths, `#![forbid(unsafe_code)]`.
+
+#![forbid(unsafe_code)]
+
+use crate::brief::live_comp_input_from_parsed;
+use crate::live_comps::{
+    LIVE_COMPS_CACHE_TTL_SECS, LiveCompsResult, PriceReliability, build_live_comp_search_query,
+    build_relaxed_live_comp_search_query, fetch_live_comps_auto, fetch_unique_high_roll_comps,
+    is_chase_implicit_base, lookup_cached_live_comps, lookup_cached_unique_high_roll_comps,
+};
+use crate::paths::live_comps_cache_path;
+use crate::poe2price::{
+    Poe2PriceEstimate, fetch_poe2price_estimate, project_unfinished_defences_for_poe2price,
+};
+use crate::unique_rolls::analyze_unique_rolls;
+use anyhow::Result;
+use poe2_craft_solver::{
+    ItemMeta, ParsedItem, Poe2Db, is_attack_weapon_slot, parse_poe2_item, projected_defences,
+    state_from_parsed,
+};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+/// Primary valuation source selected by the V3 Unified Live Pricer.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum V3PriceSource {
+    /// Reconciled live Trade2 comps + `poe2price -m` model.
+    LiveCompsAndMl,
+    /// Roll-filtered live Trade2 comps for a `Rarity: Unique` item.
+    LiveUnique,
+    /// Normalized/projected `poe2price -m` prior (offline, gated skip, or live comps unavailable).
+    #[default]
+    MlPrior,
+    /// Low-value vendor trash (fast-path skip, zero Trade2 calls).
+    Vendor,
+    /// Pricer unavailable, rate-limited (HTTP 429), or offline with no cached estimate/live comps.
+    Unavailable,
+}
+
+impl V3PriceSource {
+    pub const fn as_str(&self) -> &'static str {
+        match self {
+            Self::LiveCompsAndMl => "LiveCompsAndMl",
+            Self::LiveUnique => "LiveUnique",
+            Self::MlPrior => "MlPrior",
+            Self::Vendor => "Vendor",
+            Self::Unavailable => "Unavailable",
+        }
+    }
+}
+
+impl std::fmt::Display for V3PriceSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Input parameters for [`price_item_v3`].
+#[derive(Clone, Debug)]
+pub struct V3PriceRequest {
+    pub item_text: String,
+    pub league: String,
+    pub league_dir: PathBuf,
+    pub chaos_per_div: f64,
+    pub ex_per_div: f64,
+    /// Permit Stage B live Trade2 comp lookups when [`should_auto_fetch_live_comps`] triggers.
+    pub allow_live_comps: bool,
+    /// Offline mode: use `<1ms` disk caches only, zero subprocess/network calls on cache miss.
+    pub offline: bool,
+    /// Bypass ephemeral disk caches (`poe2price_cache.json` and `live_comps_cache.json`).
+    pub no_cache: bool,
+    /// Optional `POESESSID` cookie for authenticated Trade2 `/fetch` budget (`45/305s`).
+    pub poesessid: Option<String>,
+    /// Optional explicit `poe2price` binary path override (primarily for CLI/tests).
+    pub poe2price_bin: Option<PathBuf>,
+    /// Optional pre-parsed [`ParsedItem`] so callers that already parsed do not re-parse.
+    pub parsed: Option<ParsedItem>,
+    /// Optional pre-computed finishing cost in Divines (Q20 + Greater Iron Runes + Artificer's Orbs).
+    /// When `None`, estimated conservatively from `chaos_per_div` + missing quality/sockets/runes.
+    pub finishing_cost_div: Option<f64>,
+}
+
+impl V3PriceRequest {
+    /// Construct a standard online V3 pricing request with sensible defaults.
+    pub fn new(
+        item_text: impl Into<String>,
+        league: impl Into<String>,
+        league_dir: PathBuf,
+        chaos_per_div: f64,
+        ex_per_div: f64,
+    ) -> Self {
+        Self {
+            item_text: item_text.into(),
+            league: league.into(),
+            league_dir,
+            chaos_per_div,
+            ex_per_div,
+            allow_live_comps: true,
+            offline: false,
+            no_cache: false,
+            poesessid: None,
+            poe2price_bin: None,
+            parsed: None,
+            finishing_cost_div: None,
+        }
+    }
+}
+
+/// Unified V3 pricing verdict combining Stage A (`poe2price -m` normalized/projected) and Stage B
+/// (gated live Trade2 comps).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct V3PriceVerdict {
+    pub fair_div: f64,
+    pub fast_div: f64,
+    pub as_is_ml_div: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projected_ml_div: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ml_estimate: Option<Poe2PriceEstimate>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_comps: Option<LiveCompsResult>,
+    pub source: V3PriceSource,
+    pub reliability: PriceReliability,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub projected_es: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub observed_es: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unfinished_finish_note: Option<String>,
+    pub elapsed_ms: u64,
+}
+
+fn now_epoch_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn round_4dp(v: f64) -> f64 {
+    if v.is_finite() && v > 0.0 {
+        (v * 10_000.0).round() * 0.0001
+    } else {
+        0.0
+    }
+}
+
+fn first_number_in_str(s: &str) -> Option<f64> {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+                i += 1;
+            }
+            if let Ok(v) = s[start..i].parse::<f64>() {
+                return Some(v);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn has_high_plus_skill_mod(parsed: &ParsedItem) -> bool {
+    for m in &parsed.mods {
+        let low = m.text.to_ascii_lowercase();
+        if !low.contains("level of all ") || !low.contains(" skills") {
+            continue;
+        }
+        if let Some(raw_val) = first_number_in_str(&low) {
+            let eff = if m.quality_inc_pct > 0 {
+                (raw_val * (1.0 + (m.quality_inc_pct as f64) * 0.01)).floor()
+            } else {
+                raw_val
+            };
+            if eff >= 3.0 {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Decide whether an item warrants an automatic Stage B Live Trade2 comp lookup.
+///
+/// Returns `true` when ANY of the following holds:
+/// - `ml_div >= 0.50` (meaningful value)
+/// - `ml_conf < 60` (low ML confidence or unavailable ML estimate)
+/// - `parsed.sockets >= 2` (exceptional 2S/3S craft/endgame base)
+/// - `parsed.quality >= 34` (catalyzed Q34+ Amulet / Q40-60 Breach Ring)
+/// - `parsed.fractured_item` (fractured / Forgemark / Bloodmark item)
+/// - [`is_chase_implicit_base`] (`Unset Ring`, `Breach Ring`, `Solar Amulet`, `Gold Amulet`,
+///   `Gold Ring`, `Amethyst Ring`, `Mnemonic Ring`)
+/// - Any `+3` / `+4` (or higher) skill level modifier
+///
+/// Clear vendor trash (`ml_div < 0.50 && ml_conf >= 60` on a plain base) returns `false` so it
+/// prices in `~50ms` with `0` Trade2 calls.
+pub fn should_auto_fetch_live_comps(parsed: &ParsedItem, ml_div: f64, ml_conf: u32) -> bool {
+    if !ml_div.is_finite() || ml_div >= 0.50 || ml_conf < 60 {
+        return true;
+    }
+    if parsed.sockets >= 2 || parsed.quality >= 34 || parsed.fractured_item {
+        return true;
+    }
+    if is_chase_implicit_base(&parsed.base_type) {
+        return true;
+    }
+    if has_high_plus_skill_mod(parsed) {
+        return true;
+    }
+    false
+}
+
+/// Reconcile Stage A (`poe2price -m`) and Stage B (live Trade2 comps) into `(fair_div, fast_div,
+/// source, reliability)`.
+///
+/// - **High/Moderate live comps (`comp_count >= 4 && reliability != Low`)**: anchor directly to
+///   live Trade2 (`fair = 0.60 * q25 + 0.40 * median`, `fast = q25.min(floor * 1.15)`), never
+///   allowing a wild ML outlier to override live Trade2.
+/// - **Sparse live comps (`1..=3` listings or `Low` reliability)**: log-blend live anchor with ML
+///   (`0.55 * ln(live) + 0.45 * ln(ml)`), clamped within sane bounds of live floor/high.
+/// - **Offline / no live comps**: fall back cleanly to ML prior (`fair = ml`, `fast = (ml * 0.78).max(low)`),
+///   `Vendor` ONLY when an ML estimate was actually received (`0 < ml < 0.08d && conf >= 60`), or
+///   `Unavailable` when `ml <= 0` and no live comps exist (rate-limited, offline, or missing binary).
+pub fn reconcile_v3_price(
+    ml_div: f64,
+    ml_low_div: f64,
+    _ml_high_div: f64,
+    ml_conf: u32,
+    live_comps: Option<&LiveCompsResult>,
+    is_unique: bool,
+) -> (f64, f64, V3PriceSource, PriceReliability) {
+    let eff_ml = if ml_div.is_finite() && ml_div > 0.0 {
+        ml_div
+    } else {
+        0.0
+    };
+    let eff_ml_low = if ml_low_div.is_finite() && ml_low_div > 0.0 {
+        ml_low_div
+    } else {
+        0.0
+    };
+
+    if let Some(lc) = live_comps
+        && lc.comp_count > 0
+    {
+        let floor = lc.floor_div.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0);
+        let q25 = lc.q25_div.filter(|v| v.is_finite() && *v > 0.0).unwrap_or(floor);
+        let median = lc
+            .median_div
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(q25);
+        let q75 = lc
+            .q75_div
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(median);
+        let src = if is_unique {
+            V3PriceSource::LiveUnique
+        } else {
+            V3PriceSource::LiveCompsAndMl
+        };
+
+        if lc.comp_count >= 4 && lc.reliability != PriceReliability::Low && median > 0.0 {
+            let fair_raw = if q25 > 0.0 && median >= q25 {
+                0.60 * q25 + 0.40 * median
+            } else {
+                median
+            };
+            let fast_cap = if floor > 0.0 {
+                q25.min(floor * 1.15)
+            } else {
+                q25
+            };
+            let fast_raw = if fast_cap > 0.0 {
+                fast_cap.min(fair_raw)
+            } else {
+                fair_raw * 0.85
+            };
+            return (round_4dp(fair_raw), round_4dp(fast_raw), src, lc.reliability);
+        }
+
+        // Sparse (1..=3 comps) or Low reliability: log-blend live anchor with ML (clamped to sane bounds)
+        let live_anchor = if median > 0.0 {
+            median
+        } else if q25 > 0.0 {
+            q25
+        } else {
+            floor
+        };
+        if live_anchor > 0.0 {
+            let fair_raw = if !is_unique && eff_ml > 0.0 {
+                let blended = (0.55 * live_anchor.ln() + 0.45 * eff_ml.ln()).exp();
+                let lo_bound = if floor > 0.0 {
+                    (floor * 0.55).min(live_anchor * 0.60)
+                } else {
+                    live_anchor * 0.55
+                };
+                let hi_bound = (q75.max(live_anchor) * 1.80).max(live_anchor * 1.60);
+                blended.clamp(lo_bound, hi_bound)
+            } else {
+                live_anchor
+            };
+            let fast_raw = if floor > 0.0 {
+                (fair_raw * 0.82).min(floor * 1.05).min(fair_raw)
+            } else {
+                fair_raw * 0.80
+            };
+            return (round_4dp(fair_raw), round_4dp(fast_raw), src, lc.reliability);
+        }
+    }
+
+    // Offline or live comps unavailable -> normalized/projected ML prior
+    if eff_ml > 0.0 {
+        let fair_raw = eff_ml;
+        let fast_raw = (eff_ml * 0.78).max(eff_ml_low).min(fair_raw);
+        if !is_unique && eff_ml < 0.08 && ml_conf >= 60 {
+            return (
+                round_4dp(fair_raw),
+                round_4dp(fast_raw),
+                V3PriceSource::Vendor,
+                PriceReliability::Low,
+            );
+        }
+        let rel = if ml_conf >= 75 {
+            PriceReliability::Moderate
+        } else {
+            PriceReliability::Low
+        };
+        return (
+            round_4dp(fair_raw),
+            round_4dp(fast_raw),
+            V3PriceSource::MlPrior,
+            rel,
+        );
+    }
+
+    (0.0, 0.0, V3PriceSource::Unavailable, PriceReliability::Low)
+}
+
+fn estimate_simple_finish_cost_div(parsed: &ParsedItem, meta: &ItemMeta, chaos_per_div: f64) -> f64 {
+    if parsed.corrupted {
+        return 0.0;
+    }
+    let cpd = if chaos_per_div.is_finite() && chaos_per_div > 0.0 {
+        chaos_per_div
+    } else {
+        25.0
+    };
+    let missing_q = 20u8.saturating_sub(parsed.quality) as f64;
+    let missing_socks = meta.sockets.saturating_sub(parsed.sockets) as f64;
+    let eff_iron_socks = meta
+        .sockets
+        .saturating_sub(meta.astrids_rune_sockets);
+    let filled_iron = if parsed.filled_iron_rune_sockets > 0 {
+        parsed.filled_iron_rune_sockets
+    } else if parsed.rune_es_inc > 0 || parsed.rune_phys_inc > 0 {
+        parsed
+            .filled_rune_sockets
+            .saturating_sub(meta.astrids_rune_sockets)
+    } else {
+        0
+    }
+    .min(eff_iron_socks);
+    let missing_runes = eff_iron_socks.saturating_sub(filled_iron) as f64;
+    // Conservative chaos equivalents (~0.08c/Scrap, ~0.5c/Greater Iron Rune, ~0.5c/Artificer's Orb)
+    let cost_c = missing_q * 0.08 + missing_runes * 0.5 + missing_socks * 0.5;
+    round_4dp(cost_c / cpd)
+}
+
+/// Run the V3 Unified Live Pricer end-to-end on a raw PoE2 clipboard item.
+///
+/// - **Uniques**: analyzes explicit roll percentiles via [`analyze_unique_rolls`] and fetches
+///   roll-filtered live Trade2 comps via [`fetch_unique_high_roll_comps`] (or `<1ms` disk cache when
+///   offline).
+/// - **Rares / Magics / Normals**:
+///   1. Stage A runs normalized `poe2price -m` (and projected `Q20 + Greater Iron Rune` `poe2price -m`
+///      when unfinished, picking `max(as_is, projected - finish_cost)`).
+///   2. Stage B runs gated 2-step auto-relaxing [`fetch_live_comps_auto`] using Stage A's mod
+///      multipliers whenever `req.allow_live_comps && should_auto_fetch_live_comps(...)`.
+///   3. Reconciles via [`reconcile_v3_price`] into a crisp [`V3PriceVerdict`].
+pub fn price_item_v3(req: &V3PriceRequest) -> Result<V3PriceVerdict> {
+    let t0 = Instant::now();
+    let parsed = match req.parsed.clone() {
+        Some(p) => p,
+        None => {
+            let pdb = Poe2Db::default();
+            parse_poe2_item(&req.item_text, &pdb)
+                .map_err(|e| anyhow::anyhow!("Failed to parse PoE2 item: {e}"))?
+        }
+    };
+
+    // Unique item path
+    if parsed.rarity.eq_ignore_ascii_case("Unique") {
+        let _roll_report = analyze_unique_rolls(&req.item_text);
+        let ml_est = fetch_poe2price_estimate(
+            &req.item_text,
+            &req.league,
+            &req.league_dir,
+            req.ex_per_div,
+            req.offline,
+            req.no_cache,
+            req.poe2price_bin.as_deref(),
+        )
+        .ok()
+        .flatten();
+        let live_comps = if req.allow_live_comps {
+            if req.offline {
+                lookup_cached_unique_high_roll_comps(&req.item_text, &req.league, &req.league_dir)
+            } else {
+                fetch_unique_high_roll_comps(
+                    &req.item_text,
+                    &req.league,
+                    &req.league_dir,
+                    req.chaos_per_div,
+                    req.ex_per_div,
+                    req.no_cache,
+                    req.poesessid.as_deref(),
+                )
+                .ok()
+            }
+        } else {
+            None
+        };
+        let as_is_ml_div = ml_est.as_ref().map_or(0.0, |e| e.price_div);
+        let ml_low = ml_est.as_ref().map_or(0.0, |e| e.low_div);
+        let ml_high = ml_est.as_ref().map_or(0.0, |e| e.high_div);
+        let ml_conf = ml_est.as_ref().map_or(0, |e| e.confidence);
+        let (fair_div, fast_div, source, reliability) =
+            reconcile_v3_price(as_is_ml_div, ml_low, ml_high, ml_conf, live_comps.as_ref(), true);
+
+        return Ok(V3PriceVerdict {
+            fair_div,
+            fast_div,
+            as_is_ml_div,
+            projected_ml_div: None,
+            ml_estimate: ml_est,
+            live_comps,
+            source,
+            reliability,
+            projected_es: None,
+            observed_es: (parsed.energy_shield > 0).then_some(parsed.energy_shield),
+            unfinished_finish_note: None,
+            elapsed_ms: t0.elapsed().as_millis() as u64,
+        });
+    }
+
+    // Rare / Magic / Normal path
+    let (root, meta) = state_from_parsed(&parsed);
+    let is_atk_weapon = is_attack_weapon_slot(meta.slot_id);
+    let (proj_a, _, _) = projected_defences(&root, &meta, false);
+    let observed_es = (!is_atk_weapon && parsed.energy_shield > 0).then_some(parsed.energy_shield);
+    let projected_es = (!is_atk_weapon && proj_a > 0).then_some(proj_a);
+
+    // Stage A: Normalized as-is ML estimate (+ projected Q20/Runes ML estimate when unfinished)
+    let as_is_est = fetch_poe2price_estimate(
+        &req.item_text,
+        &req.league,
+        &req.league_dir,
+        req.ex_per_div,
+        req.offline,
+        req.no_cache,
+        req.poe2price_bin.as_deref(),
+    )
+    .ok()
+    .flatten();
+    let as_is_ml_div = as_is_est.as_ref().map_or(0.0, |e| e.price_div);
+
+    let proj_text_opt = project_unfinished_defences_for_poe2price(&req.item_text, &parsed);
+    let proj_est = proj_text_opt.as_deref().and_then(|pt| {
+        fetch_poe2price_estimate(
+            pt,
+            &req.league,
+            &req.league_dir,
+            req.ex_per_div,
+            req.offline,
+            req.no_cache,
+            req.poe2price_bin.as_deref(),
+        )
+        .ok()
+        .flatten()
+    });
+    let projected_ml_div = proj_est.as_ref().map(|e| e.price_div);
+
+    let finish_cost_div = req
+        .finishing_cost_div
+        .unwrap_or_else(|| estimate_simple_finish_cost_div(&parsed, &meta, req.chaos_per_div));
+
+    let mut unfinished_finish_note: Option<String> = None;
+    let chosen_ml: Option<Poe2PriceEstimate> = match (as_is_est, proj_est) {
+        (Some(as_is), Some(mut proj)) => {
+            let net_proj = round_4dp((proj.price_div - finish_cost_div).max(0.0));
+            if let (Some(obs), Some(pes)) = (observed_es, projected_es)
+                && pes > obs
+            {
+                let gain = round_4dp((net_proj - as_is.price_div).max(0.0));
+                unfinished_finish_note = Some(format!(
+                    "Unfinished Q{} {}S ({obs} -> {pes} ES after Q20 + Iron): proj {:.2}d (net +{:.2}d after {:.2}d finish)",
+                    parsed.quality, parsed.sockets, proj.price_div, gain, finish_cost_div
+                ));
+            }
+            if net_proj > as_is.price_div {
+                proj.price_div = net_proj;
+                proj.low_div = round_4dp((proj.low_div - finish_cost_div).max(0.0));
+                proj.high_div = round_4dp((proj.high_div - finish_cost_div).max(0.0));
+                Some(proj)
+            } else {
+                Some(as_is)
+            }
+        }
+        (None, Some(mut proj)) => {
+            let net_proj = round_4dp((proj.price_div - finish_cost_div).max(0.0));
+            if let (Some(obs), Some(pes)) = (observed_es, projected_es)
+                && pes > obs
+            {
+                unfinished_finish_note = Some(format!(
+                    "Unfinished Q{} {}S ({obs} -> {pes} ES after Q20 + Iron): proj {:.2}d (net {:.2}d)",
+                    parsed.quality, parsed.sockets, proj.price_div, net_proj
+                ));
+            }
+            proj.price_div = net_proj;
+            proj.low_div = round_4dp((proj.low_div - finish_cost_div).max(0.0));
+            proj.high_div = round_4dp((proj.high_div - finish_cost_div).max(0.0));
+            Some(proj)
+        }
+        (as_is, None) => {
+            if proj_text_opt.is_some()
+                && let (Some(obs), Some(pes)) = (observed_es, projected_es)
+                && pes > obs
+            {
+                unfinished_finish_note = Some(format!(
+                    "Unfinished Q{} {}S ({obs} -> {pes} ES after Q20 + Iron)",
+                    parsed.quality, parsed.sockets
+                ));
+            }
+            as_is
+        }
+    };
+
+    let eff_ml_div = chosen_ml.as_ref().map_or(0.0, |e| e.price_div);
+    let eff_ml_low = chosen_ml.as_ref().map_or(0.0, |e| e.low_div);
+    let eff_ml_high = chosen_ml.as_ref().map_or(0.0, |e| e.high_div);
+    let eff_ml_conf = chosen_ml.as_ref().map_or(0, |e| e.confidence);
+
+    // Stage B: Gated Live Trade2 Comps (with 2-step auto-relaxation)
+    let live_comps = if req.allow_live_comps
+        && should_auto_fetch_live_comps(&parsed, eff_ml_div, eff_ml_conf)
+    {
+        let mut lc_input = live_comp_input_from_parsed(&parsed, &req.league);
+        if let Some(ref est) = chosen_ml {
+            lc_input.mod_factors = est.as_factor_pairs();
+        }
+        if req.offline {
+            let cache_path = live_comps_cache_path(&req.league_dir);
+            let now_s = now_epoch_secs();
+            let tight = build_live_comp_search_query(&lc_input);
+            lookup_cached_live_comps(
+                &cache_path,
+                &tight.query_hash,
+                now_s,
+                LIVE_COMPS_CACHE_TTL_SECS,
+            )
+            .or_else(|| {
+                let relaxed = build_relaxed_live_comp_search_query(&lc_input);
+                lookup_cached_live_comps(
+                    &cache_path,
+                    &relaxed.query_hash,
+                    now_s,
+                    LIVE_COMPS_CACHE_TTL_SECS,
+                )
+            })
+        } else {
+            fetch_live_comps_auto(
+                &lc_input,
+                &req.league_dir,
+                req.chaos_per_div,
+                req.ex_per_div,
+                req.no_cache,
+                req.poesessid.as_deref(),
+            )
+            .ok()
+        }
+    } else {
+        None
+    };
+
+    let (fair_div, fast_div, source, reliability) = reconcile_v3_price(
+        eff_ml_div,
+        eff_ml_low,
+        eff_ml_high,
+        eff_ml_conf,
+        live_comps.as_ref(),
+        false,
+    );
+
+    Ok(V3PriceVerdict {
+        fair_div,
+        fast_div,
+        as_is_ml_div,
+        projected_ml_div,
+        ml_estimate: chosen_ml,
+        live_comps,
+        source,
+        reliability,
+        projected_es,
+        observed_es,
+        unfinished_finish_note,
+        elapsed_ms: t0.elapsed().as_millis() as u64,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::history::hash_item_text;
+    use crate::live_comps::{
+        LIVE_COMPS_SCHEMA_VERSION, save_cached_live_comps_atomic, unique_high_roll_query_hash,
+    };
+    use crate::paths::poe2price_cache_path;
+    use crate::poe2price::{
+        POE2PRICE_SCHEMA_VERSION, Poe2PriceModFactor, save_cached_poe2price_atomic,
+    };
+    use poe2_craft_solver::ParsedMod;
+    use std::fs;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+    struct TestDir(PathBuf);
+    impl TestDir {
+        fn new(label: &str) -> Self {
+            let n = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+            let p = std::env::temp_dir().join(format!(
+                "poe2-v3-pricer-{label}-{}-{n}",
+                std::process::id()
+            ));
+            let _ = fs::remove_dir_all(&p);
+            fs::create_dir_all(&p).unwrap();
+            Self(p)
+        }
+    }
+    impl Drop for TestDir {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn auto_fetch_gating_skips_vendor_trash_and_enables_chase_or_uncertain_items() {
+        // Clear vendor trash: plain base, 1S, Q0, not fractured, no +3 skill, ML 0.04d conf 82 -> false
+        let plain_trash = ParsedItem {
+            slot_key: "Ring".into(),
+            base_type: "Iron Ring".into(),
+            sockets: 0,
+            quality: 0,
+            fractured_item: false,
+            ..Default::default()
+        };
+        assert!(!should_auto_fetch_live_comps(&plain_trash, 0.04, 82));
+        assert!(!should_auto_fetch_live_comps(&plain_trash, 0.49, 60));
+
+        // ML >= 0.50d -> true
+        assert!(should_auto_fetch_live_comps(&plain_trash, 0.50, 85));
+        // ML conf < 60 -> true
+        assert!(should_auto_fetch_live_comps(&plain_trash, 0.05, 59));
+
+        // 2S base -> true even with low ML & high conf
+        let mut two_sock = plain_trash.clone();
+        two_sock.sockets = 2;
+        assert!(should_auto_fetch_live_comps(&two_sock, 0.10, 90));
+
+        // Q34+ catalyzed item -> true
+        let mut q34 = plain_trash.clone();
+        q34.quality = 34;
+        assert!(should_auto_fetch_live_comps(&q34, 0.10, 90));
+
+        // Fractured item -> true
+        let mut frac = plain_trash.clone();
+        frac.fractured_item = true;
+        assert!(should_auto_fetch_live_comps(&frac, 0.10, 90));
+
+        // Chase implicit bases -> true
+        for base in [
+            "Unset Ring",
+            "Breach Ring",
+            "Solar Amulet",
+            "Gold Amulet",
+            "Gold Ring",
+            "Amethyst Ring",
+            "Mnemonic Ring",
+        ] {
+            let mut chase = plain_trash.clone();
+            chase.base_type = base.into();
+            assert!(
+                should_auto_fetch_live_comps(&chase, 0.05, 92),
+                "chase base '{base}' must trigger live comps"
+            );
+        }
+
+        // +3/+4 skill mod -> true
+        let mut plus_skill = plain_trash.clone();
+        plus_skill.mods.push(ParsedMod {
+            side: "suffix".into(),
+            text: "+3 to Level of all Minion Skills".into(),
+            ..Default::default()
+        });
+        assert!(should_auto_fetch_live_comps(&plus_skill, 0.05, 92));
+    }
+
+    #[test]
+    fn reconcile_v3_price_anchors_high_reliability_blends_sparse_and_falls_back_offline() {
+        // 1. High-reliability live comps (>= 4 listings, High): wild 120d ML outlier must NOT override ~10d Trade2!
+        let high_lc = LiveCompsResult {
+            comp_count: 9,
+            floor_div: Some(8.5),
+            q25_div: Some(9.5),
+            median_div: Some(11.0),
+            q75_div: Some(13.0),
+            reliability: PriceReliability::High,
+            ..Default::default()
+        };
+        let (fair, fast, src, rel) =
+            reconcile_v3_price(120.0, 50.0, 200.0, 80, Some(&high_lc), false);
+        assert_eq!(src, V3PriceSource::LiveCompsAndMl);
+        assert_eq!(rel, PriceReliability::High);
+        // 0.60 * 9.5 + 0.40 * 11.0 = 10.1d
+        assert!((fair - 10.1).abs() < 1e-4, "expected 10.1d, got {fair}");
+        // q25.min(floor * 1.15) = 9.5.min(9.775) = 9.5d
+        assert!((fast - 9.5).abs() < 1e-4, "expected 9.5d, got {fast}");
+
+        // 2. Sparse 2-comp Low reliability: log-blend 0.55 * live + 0.45 * ml, clamped cleanly
+        let sparse_lc = LiveCompsResult {
+            comp_count: 2,
+            floor_div: Some(10.0),
+            q25_div: Some(10.5),
+            median_div: Some(12.0),
+            q75_div: Some(13.5),
+            reliability: PriceReliability::Low,
+            ..Default::default()
+        };
+        let (fair_sp, fast_sp, src_sp, rel_sp) =
+            reconcile_v3_price(20.0, 8.0, 35.0, 40, Some(&sparse_lc), false);
+        assert_eq!(src_sp, V3PriceSource::LiveCompsAndMl);
+        assert_eq!(rel_sp, PriceReliability::Low);
+        let expected_blend = (0.55 * 12.0f64.ln() + 0.45 * 20.0f64.ln()).exp();
+        assert!(
+            (fair_sp - expected_blend).abs() < 0.01,
+            "expected log-blend ~{expected_blend:.3}d, got {fair_sp}"
+        );
+        assert!(fast_sp > 0.0 && fast_sp <= fair_sp);
+
+        // Extreme ML outlier (500d) on sparse 2-comp (10..13.5d) gets clamped to sane live ceiling (<= 1.8 * 13.5 = 24.3d)
+        let (fair_clamped, _, _, _) =
+            reconcile_v3_price(500.0, 200.0, 900.0, 20, Some(&sparse_lc), false);
+        assert!(
+            fair_clamped <= 24.31,
+            "sparse blend must clamp wild ML outliers, got {fair_clamped}"
+        );
+
+        // 3. Offline ML fallback (no live comps)
+        let (fair_off, fast_off, src_off, rel_off) =
+            reconcile_v3_price(6.0, 4.0, 9.0, 78, None, false);
+        assert_eq!(src_off, V3PriceSource::MlPrior);
+        assert_eq!(rel_off, PriceReliability::Moderate);
+        assert!((fair_off - 6.0).abs() < 1e-4);
+        assert!((fast_off - 4.68).abs() < 1e-4);
+
+        // 4. Clear vendor trash offline (< 0.08d, conf >= 60) -> Vendor
+        let (fair_v, _, src_v, _) = reconcile_v3_price(0.03, 0.02, 0.05, 80, None, false);
+        assert_eq!(src_v, V3PriceSource::Vendor);
+        assert!((fair_v - 0.03).abs() < 1e-4);
+
+        // 5. Unique with live comps -> LiveUnique
+        let (fair_u, _, src_u, _) =
+            reconcile_v3_price(2.0, 1.0, 4.0, 70, Some(&high_lc), true);
+        assert_eq!(src_u, V3PriceSource::LiveUnique);
+        assert!((fair_u - 10.1).abs() < 1e-4);
+
+        // 6. Missing/rate-limited ML (`0.0`) with no live comps -> Unavailable (NEVER Vendor!)
+        let (fair_unavail, fast_unavail, src_unavail, rel_unavail) =
+            reconcile_v3_price(0.0, 0.0, 0.0, 0, None, false);
+        assert_eq!(src_unavail, V3PriceSource::Unavailable);
+        assert_eq!(rel_unavail, PriceReliability::Low);
+        assert!((fair_unavail - 0.0).abs() < 1e-6);
+        assert!((fast_unavail - 0.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn price_item_v3_projects_unfinished_armour_and_uses_cached_live_comps_offline() {
+        let dir = TestDir::new("e2e-offline");
+        let league = "Conquerors of Wraeclast";
+        let phoenix = "\
+Item Class: Gloves
+Rarity: Rare
+Phoenix Clutches
+Sirenscale Gloves
+--------
+Energy Shield: 170 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
++81 to maximum Energy Shield
+25% increased Energy Shield
++38% to Fire Resistance";
+
+        let pdb = Poe2Db::default();
+        let parsed = parse_poe2_item(phoenix, &pdb).expect("parse Phoenix Clutches");
+        let proj_text = project_unfinished_defences_for_poe2price(phoenix, &parsed)
+            .expect("unfinished Q0 2S must project");
+
+        // Seed both as-is (1.2d) and projected (8.5d) ML cache entries
+        let p2p_cache = poe2price_cache_path(&dir.0);
+        let now_s = now_epoch_secs();
+        let seed_ml = |txt: &str, div: f64| Poe2PriceEstimate {
+            schema_version: POE2PRICE_SCHEMA_VERSION,
+            league: league.into(),
+            item_hash: hash_item_text(txt),
+            item_name: "Phoenix Clutches".into(),
+            price_ex: div * 250.0,
+            low_ex: div * 0.7 * 250.0,
+            high_ex: div * 1.4 * 250.0,
+            price_div: div,
+            low_div: div * 0.7,
+            high_div: div * 1.4,
+            confidence: 72,
+            mod_factors: vec![Poe2PriceModFactor {
+                factor: 2.4,
+                text: "+38% to Fire Resistance".into(),
+            }],
+            fetched_at_utc: "2026-12-26T00:00:00Z".into(),
+            fetched_at_epoch_s: now_s,
+            from_cache: false,
+        };
+        save_cached_poe2price_atomic(&p2p_cache, &seed_ml(phoenix, 1.2)).unwrap();
+        save_cached_poe2price_atomic(&p2p_cache, &seed_ml(&proj_text, 8.5)).unwrap();
+
+        // Seed cached live comps matching the projected input + ML mod factors
+        let mut lc_inp = live_comp_input_from_parsed(&parsed, league);
+        lc_inp.mod_factors = vec![("+38% to Fire Resistance".into(), 2.4)];
+        let built = build_live_comp_search_query(&lc_inp);
+        let lc_cache = live_comps_cache_path(&dir.0);
+        save_cached_live_comps_atomic(
+            &lc_cache,
+            &LiveCompsResult {
+                schema_version: LIVE_COMPS_SCHEMA_VERSION,
+                league: league.into(),
+                slot_key: parsed.slot_key.clone(),
+                query_hash: built.query_hash.clone(),
+                fetched_at_epoch_s: now_s,
+                comp_count: 8,
+                floor_div: Some(7.5),
+                q25_div: Some(8.0),
+                median_div: Some(9.0),
+                q75_div: Some(10.5),
+                reliability: PriceReliability::High,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let mut req = V3PriceRequest::new(phoenix, league, dir.0.clone(), 25.0, 250.0);
+        req.offline = true;
+        req.finishing_cost_div = Some(0.10);
+        let verdict = price_item_v3(&req).expect("v3 price verdict");
+
+        assert_eq!(verdict.source, V3PriceSource::LiveCompsAndMl);
+        assert_eq!(verdict.reliability, PriceReliability::High);
+        assert_eq!(verdict.observed_es, Some(170));
+        assert!(verdict.projected_es.unwrap_or(0) > 250);
+        assert!((verdict.as_is_ml_div - 1.2).abs() < 1e-4);
+        assert_eq!(verdict.projected_ml_div, Some(8.5));
+        assert!(verdict.unfinished_finish_note.is_some());
+        // Live comps High anchor: 0.60 * 8.0 + 0.40 * 9.0 = 8.4d
+        assert!((verdict.fair_div - 8.4).abs() < 1e-4, "got {}", verdict.fair_div);
+        assert!((verdict.fast_div - 8.0).abs() < 1e-4, "got {}", verdict.fast_div);
+
+        // Unique offline cached path
+        let ingenuity = "\
+Item Class: Belts
+Rarity: Unique
+Ingenuity
+Utility Belt
+--------
+Item Level: 82
+--------
+78(40-80)% increased bonuses gained from Equipped Rings";
+        let (uhash, _, _) = unique_high_roll_query_hash(ingenuity, league).unwrap();
+        save_cached_live_comps_atomic(
+            &lc_cache,
+            &LiveCompsResult {
+                schema_version: LIVE_COMPS_SCHEMA_VERSION,
+                league: league.into(),
+                slot_key: "Unique".into(),
+                query_hash: uhash,
+                fetched_at_epoch_s: now_s,
+                comp_count: 9,
+                floor_div: Some(14.0),
+                q25_div: Some(15.0),
+                median_div: Some(16.0),
+                q75_div: Some(18.0),
+                reliability: PriceReliability::High,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut ureq = V3PriceRequest::new(ingenuity, league, dir.0.clone(), 25.0, 250.0);
+        ureq.offline = true;
+        let uverdict = price_item_v3(&ureq).expect("unique v3 verdict");
+        assert_eq!(uverdict.source, V3PriceSource::LiveUnique);
+        assert!((uverdict.fair_div - 15.4).abs() < 1e-4);
+    }
+}

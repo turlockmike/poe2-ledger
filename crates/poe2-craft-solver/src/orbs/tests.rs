@@ -402,13 +402,12 @@ fn amulet_breach_34q_finishing_cost_and_focus_eldra_deterministic_pool() {
 fn p0_1_astrid_sockets_feature_weapon_iron_penalty_and_spirit_pile_3p3s_gate() {
     use crate::solver::EssenceEntry;
     use crate::state::{
-        FAM_ATK_SPEED, FAM_MELEE_LVL, FAM_PHYS_PCT, FeaturizeMode, SLOT_QUARTERSTAFF,
-        build_feature_vec_with_mode, projected_defences,
+        FAM_ATK_SPEED, FAM_MELEE_LVL, FAM_PHYS_PCT, SLOT_QUARTERSTAFF, projected_defences,
     };
 
     let pr = SolverPrices::test_fixture();
 
-    // 1. P0-1.1: `out[24]` deducts `eff_astrids_rune_sockets` in BOTH Projected and Actual modes
+    // 1. P0-1.1: `eff_astrids_rune_sockets` deducts 1 Iron Rune socket in BOTH Projected and Actual modes
     let meta_2s = ItemMeta {
         slot_id: SLOT_QUARTERSTAFF,
         ilvl: 82,
@@ -425,18 +424,24 @@ fn p0_1_astrid_sockets_feature_weapon_iron_penalty_and_spirit_pile_3p3s_gate() {
     let st_base = CraftState::from_slice(&[pack_mod(0, FAM_PHYS_PCT, 1, 78, 170, 0)]);
     let st_astrid = st_base.with_astrid_socketed();
     assert_eq!(
-        build_feature_vec_with_mode(&st_base, &meta_2s, FeaturizeMode::Projected)[24],
-        2.0
+        meta_2s
+            .sockets
+            .saturating_sub(st_base.eff_astrids_rune_sockets(&meta_2s)),
+        2
     );
     assert_eq!(
-        build_feature_vec_with_mode(&st_astrid, &meta_2s, FeaturizeMode::Projected)[24],
-        1.0,
-        "Projected mode out[24] must subtract dynamic astrid_socketed"
+        meta_2s
+            .sockets
+            .saturating_sub(st_astrid.eff_astrids_rune_sockets(&meta_2s)),
+        1,
+        "Projected sockets must subtract dynamic astrid_socketed"
     );
     assert_eq!(
-        build_feature_vec_with_mode(&st_astrid, &meta_2s, FeaturizeMode::Actual)[24],
-        1.0,
-        "Actual mode out[24] must subtract dynamic astrid_socketed"
+        meta_2s
+            .actual_sockets
+            .saturating_sub(st_astrid.eff_astrids_rune_sockets(&meta_2s)),
+        1,
+        "Actual sockets must subtract dynamic astrid_socketed"
     );
 
     // 2. P0-1.2: Unsocketed Q20 2S weapon projects 2 -> 1 Iron Runes, penalizing DPS when Astrid is socketed
@@ -814,116 +819,5 @@ fn breach_catalyse_stop_banner_and_free_unveil_exempt_from_min_craft_net() {
         jewellery_catalyst_finish_step(&st_ring_min, &meta_ring),
         Some(("Necrotic Catalyst", 40, "Q40% Minion"))
     );
-
-    // 3. `SolveReport::apply_min_craft_net_threshold` MUST NEVER suppress a zero-cost positive-EV
-    //    Unveil (`UNVEIL_NO_ECHO` or `UNVEIL_FM`), even when `gain_d < min_craft_net_div`!
-    let mk_report = |top_kind: &str, top_short: &str, cost_d: f64, gain_d: f64| crate::SolveReport {
-        engine: "Test".into(),
-        item: "Viper Locket".into(),
-        item_name: "Viper Locket".into(),
-        base_type: "Gold Amulet".into(),
-        item_class: "Amulets".into(),
-        rarity: "Rare".into(),
-        slot_key: "Amulet".into(),
-        slot_id: SLOT_AMULET,
-        ilvl: 79,
-        quality: 0,
-        sockets: 0,
-        corrupted: false,
-        lock_reason: None,
-        slots: "P3/S3".into(),
-        visual_slots: crate::VisualSlots {
-            prefixes: Vec::new(),
-            suffixes: Vec::new(),
-            max_p: 3,
-            max_s: 3,
-        },
-        chaos_per_div: 23.35,
-        vendor_for_gold: false,
-        projected_es_greater: 0,
-        projected_es_perfect: 0,
-        total_dps: 0.0,
-        phys_dps: 0.0,
-        ele_dps: 0.0,
-        current_value_d: 1.80,
-        current_floor_q30_d: 1.50,
-        current_median_q50_d: 1.80,
-        comp_confidence: crate::gbdt::CompConfidence::High,
-        local_k_comps: 10,
-        knn_median_div: Some(3.0),
-        unk_poe2db_weights: 0,
-        depth: 3,
-        states_evaluated: 50,
-        elapsed_ms: 1.0,
-        warnings: Vec::new(),
-        eval_attribution: Vec::new(),
-        ranked_lines: vec![
-            crate::RankedMove {
-                action: top_short.into(),
-                kind: top_kind.into(),
-                short_name: top_short.into(),
-                badge: "CHOOSE 1/3".into(),
-                cost_d,
-                ev_d: 1.80 + gain_d,
-                floor_ev_d: Some(1.80),
-                gain_d,
-                exp_total_spend_d: None,
-                std_d: None,
-                target_slot_id: "P3".into(),
-                target_mod_text: "Desecrated mod (pick 1 of 3)".into(),
-                target_mode: "unveil".into(),
-                next_step_short: String::new(),
-                outcomes: Vec::new(),
-                unveil_picks: Vec::new(),
-                unveil_pick_hint: None,
-            },
-            crate::RankedMove {
-                action: "STOP & SELL AS-IS".into(),
-                kind: "STOP".into(),
-                short_name: "Sell As-Is".into(),
-                badge: "DONE".into(),
-                cost_d: 0.0,
-                ev_d: 1.80,
-                floor_ev_d: Some(1.50),
-                gain_d: 0.0,
-                exp_total_spend_d: None,
-                std_d: None,
-                target_slot_id: String::new(),
-                target_mod_text: "Ready to list as-is".into(),
-                target_mode: "none".into(),
-                next_step_short: String::new(),
-                outcomes: Vec::new(),
-                unveil_picks: Vec::new(),
-                unveil_pick_hint: None,
-            },
-        ],
-        mdp: None,
-        listed_ask_div: None,
-        listed_ask_label: None,
-        min_net_skipped: None,
-    };
-
-    let mut rep_unveil = mk_report("UNVEIL_NO_ECHO", "Unveil (No Echo)", 0.0, 1.44);
-    assert!(
-        !rep_unveil.apply_min_craft_net_threshold(1.50),
-        "FREE (cost=0) Unveil (No Echo) with +1.44d MUST NOT be suppressed by 1.50d min_craft_net_div!"
-    );
-    assert_eq!(rep_unveil.ranked_lines[0].kind, "UNVEIL_NO_ECHO");
-    assert!(rep_unveil.min_net_skipped.is_none());
-
-    let mut rep_fm = mk_report("UNVEIL_FM", "Reveal Forgemark", 0.0, 0.85);
-    assert!(
-        !rep_fm.apply_min_craft_net_threshold(1.50),
-        "FREE (cost=0) Reveal Forgemark with +0.85d MUST NOT be suppressed by 1.50d min_craft_net_div!"
-    );
-    assert_eq!(rep_fm.ranked_lines[0].kind, "UNVEIL_FM");
-
-    let mut rep_paid = mk_report("ESSENCE_RARE", "Essence of the Breach", 0.15, 1.44);
-    assert!(
-        rep_paid.apply_min_craft_net_threshold(1.50),
-        "Paid craft with +1.44d < 1.50d threshold MUST still be demoted"
-    );
-    assert_eq!(rep_paid.ranked_lines[0].kind, "STOP");
-    assert!(rep_paid.min_net_skipped.is_some());
 }
 

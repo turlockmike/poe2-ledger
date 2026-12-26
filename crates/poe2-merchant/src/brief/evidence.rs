@@ -261,13 +261,55 @@ pub fn live_comp_input_from_parsed(parsed: &ParsedItem, league: &str) -> LiveCom
         .iter()
         .filter(|m| !m.text.trim().is_empty())
         .map(|m| {
-            if m.desecrated && !m.text.contains("(desecrated)") {
-                format!("{} (desecrated)", m.text)
+            let scaled = if m.quality_inc_pct > 0 {
+                scale_mod_numbers_for_quality(&m.text, m.quality_inc_pct)
             } else {
                 m.text.clone()
+            };
+            if m.desecrated && !scaled.to_ascii_lowercase().contains("(desecrated)") {
+                format!("{scaled} (desecrated)")
+            } else {
+                scaled
             }
         })
         .collect();
+
+    let min_quality = if parsed.quality >= 50 {
+        Some(50u8)
+    } else if parsed.quality >= 34 {
+        Some(parsed.quality.min(40))
+    } else {
+        None
+    };
+    let cat = poe2_craft_solver::slot_category(meta.slot_id);
+    let min_sockets = if parsed.sockets >= 2
+        && !matches!(
+            cat,
+            poe2_craft_solver::CAT_JEWELLERY
+                | poe2_craft_solver::CAT_QUIVER
+                | poe2_craft_solver::CAT_JEWEL
+        ) {
+        Some(parsed.sockets)
+    } else {
+        None
+    };
+    let exact_base_type = crate::live_comps::CHASE_IMPLICIT_BASES
+        .iter()
+        .copied()
+        .find(|b| b.eq_ignore_ascii_case(parsed.base_type.trim()))
+        .map(String::from);
+    let is_desecrated = parsed.mods.iter().any(|m| m.desecrated);
+    let has_horror = root.has_horror()
+        || parsed
+            .mods
+            .iter()
+            .any(|m| m.text.to_ascii_lowercase().contains("effect of socketed augment"));
+    let has_max_quality_20 = root.has_crafted_chase()
+        || parsed
+            .mods
+            .iter()
+            .any(|m| m.text.to_ascii_lowercase().contains("to maximum quality"));
+
     LiveCompQueryInput {
         league: league.to_string(),
         slot_key: parsed.slot_key.clone(),
@@ -280,5 +322,49 @@ pub fn live_comp_input_from_parsed(parsed: &ParsedItem, league: &str) -> LiveCom
         total_dps,
         mods,
         mod_factors: Vec::new(),
+        min_quality,
+        min_sockets,
+        exact_base_type,
+        is_desecrated,
+        has_horror,
+        has_max_quality_20,
     }
+}
+
+fn scale_mod_numbers_for_quality(line: &str, quality_inc_pct: u8) -> String {
+    let mult = 1.0 + (quality_inc_pct as f64) * 0.01;
+    let bytes = line.as_bytes();
+    let n = bytes.len();
+    let mut out = String::with_capacity(n);
+    let mut i = 0usize;
+    while i < n {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            let mut has_dot = false;
+            while i < n && (bytes[i].is_ascii_digit() || (!has_dot && bytes[i] == b'.')) {
+                if bytes[i] == b'.' {
+                    has_dot = true;
+                }
+                i += 1;
+            }
+            let num_str = &line[start..i];
+            if let Ok(v) = num_str.parse::<f64>() {
+                let sv = (v * mult).floor() as i64;
+                out.push_str(&sv.to_string());
+                if i < n
+                    && bytes[i] == b'('
+                    && let Some(rel_end) = line[i..].find(')')
+                {
+                    i += rel_end + 1;
+                }
+            } else {
+                out.push_str(num_str);
+            }
+        } else {
+            let ch = line[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
 }

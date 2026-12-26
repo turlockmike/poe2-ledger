@@ -186,9 +186,10 @@ fn craft_brief_captures_flags_legal_moves_lessons_ttl_sales_and_prompt() {
     )
     .unwrap();
 
-    let mut engine = CraftSolverEngine::load_optional(None, None);
+    let pdb = Poe2Db::empty();
+    let prices = SolverPrices::default();
     let opts = CraftBriefOptions::offline("Conquerors of Wraeclast", lg_dir);
-    let brief = build_craft_brief(SAMPLE_FOCUS, &mut engine, &opts).expect("build brief");
+    let brief = build_craft_brief(SAMPLE_FOCUS, &pdb, &prices, &opts).expect("build brief");
 
     assert_eq!(brief.schema_version, CRAFT_BRIEF_SCHEMA_VERSION);
     assert_eq!(brief.item.name, "Sorrow Weaver");
@@ -258,7 +259,7 @@ fn slot_matches_prevents_quarterstaff_staff_and_crossbow_bow_collisions() {
 
 #[test]
 fn live_comp_input_uses_projected_q20_iron_es_unless_corrupted() {
-    let engine = CraftSolverEngine::load_optional(None, None);
+    let pdb = Poe2Db::empty();
     let uncorrupted = "\
 Item Class: Foci
 Rarity: Rare
@@ -274,7 +275,7 @@ Item Level: 82
 +1 to Level of all Minion Skills (desecrated)
 +40% to Fire Resistance
 +38% to Cold Resistance";
-    let parsed = engine.parse_item(uncorrupted).unwrap();
+    let parsed = parse_poe2_item(uncorrupted, &pdb).unwrap();
     let inp = live_comp_input_from_parsed(&parsed, "Conquerors of Wraeclast");
     assert!(!inp.corrupted);
     assert!(
@@ -284,7 +285,7 @@ Item Level: 82
     );
 
     let corrupted_txt = format!("{uncorrupted}\n--------\nCorrupted");
-    let parsed_corr = engine.parse_item(&corrupted_txt).unwrap();
+    let parsed_corr = parse_poe2_item(&corrupted_txt, &pdb).unwrap();
     let inp_corr = live_comp_input_from_parsed(&parsed_corr, "Conquerors of Wraeclast");
     assert!(inp_corr.corrupted);
     assert_eq!(inp_corr.es, 310.0, "corrupted Focus must use exact observed ES");
@@ -438,10 +439,6 @@ fn round2_whittle_priority_keeper_guard_no_dup_life_and_reserved_whittle_slots()
         has_desecrated: true,
         chaos_per_div: 22.5,
         finishing_cost: Default::default(),
-        sell_as_is_ev_d: 25.0,
-        comp_confidence: Default::default(),
-        local_k_comps: 0,
-        knn_median_div: None,
         legal_moves: vec![
             LegalMoveInfo {
                 kind: "ESSENCE_RARE".into(),
@@ -697,10 +694,6 @@ fn gale_song_open_prefix_two_hand_sword_uses_twosword_category_and_never_queries
         has_desecrated: false,
         chaos_per_div: 20.0,
         finishing_cost: Default::default(),
-        sell_as_is_ev_d: 0.05,
-        comp_confidence: Default::default(),
-        local_k_comps: 0,
-        knn_median_div: None,
         legal_moves: vec![
             LegalMoveInfo {
                 kind: "RIB_P".into(),
@@ -968,9 +961,10 @@ Item Level: 81
 --------
 Fractured Item";
 
-    let mut engine = CraftSolverEngine::load_optional(None, None);
+    let pdb = Poe2Db::empty();
+    let prices = SolverPrices::default();
     let opts = CraftBriefOptions::offline("Conquerors of Wraeclast", tmp.0.clone());
-    let brief = build_craft_brief(lament_txt, &mut engine, &opts).expect("build Lament brief");
+    let brief = build_craft_brief(lament_txt, &pdb, &prices, &opts).expect("build Lament brief");
 
     assert_eq!(brief.item.prefixes, 2);
     assert_eq!(brief.item.max_prefixes, 2, "Lament Amulet must cap max_prefixes at 2");
@@ -1007,9 +1001,10 @@ Item Level: 81
 111% increased Physical Damage
 +26 to Dexterity";
 
-    let mut engine = CraftSolverEngine::load_optional(None, None);
+    let pdb = Poe2Db::empty();
+    let prices = SolverPrices::default();
     let opts = CraftBriefOptions::offline("Conquerors of Wraeclast", tmp.0.clone());
-    let brief = build_craft_brief(sword_txt, &mut engine, &opts).expect("build sword brief");
+    let brief = build_craft_brief(sword_txt, &pdb, &prices, &opts).expect("build sword brief");
 
     assert!(brief.item.total_dps > 300.0, "expected sword DPS > 300, got {}", brief.item.total_dps);
     assert_eq!(brief.item.current_es, 0);

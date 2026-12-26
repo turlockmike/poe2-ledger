@@ -46,6 +46,7 @@ fn query_builder_caps_stat_filters_at_4_and_uses_securable_asc_and_090x_high_es(
             "+35 to Intelligence".into(),
         ],
         mod_factors: Vec::new(),
+        ..Default::default()
     };
     let q = build_live_comp_search_query(&input);
     assert_eq!(q.query_hash.len(), 16);
@@ -122,6 +123,7 @@ fn query_builder_supports_ring_minion_melee_skills_chase_bases_and_lowered_res_a
             "Minions have +16% to all Elemental Resistances".into(),
         ],
         mod_factors: Vec::new(),
+        ..Default::default()
     };
     let qr = build_live_comp_search_query(&ring);
     assert_eq!(qr.query_body["query"]["type"], "Unset Ring");
@@ -146,6 +148,7 @@ fn query_builder_supports_ring_minion_melee_skills_chase_bases_and_lowered_res_a
         total_dps: 700.0,
         mods: vec!["+4 to Level of all Melee Skills".into()],
         mod_factors: Vec::new(),
+        ..Default::default()
     };
     let qqs = build_live_comp_search_query(&qs);
     assert_eq!(
@@ -172,6 +175,7 @@ fn query_builder_supports_ring_minion_melee_skills_chase_bases_and_lowered_res_a
             "+26 to Intelligence".into(),
         ],
         mod_factors: Vec::new(),
+        ..Default::default()
     };
     let qf = build_live_comp_search_query(&foc);
     assert_eq!(
@@ -241,6 +245,7 @@ fn compound_alloy_splitting_and_t1_9pct_minion_speed_filter() {
             "(15—20)% increased Physical Damage+(7—10) to all Attributes".into(),
         ],
         mod_factors: Vec::new(),
+        ..Default::default()
     };
     let q_qs = build_live_comp_search_query(&qs);
     let attrs_min = q_qs.query_body["query"]["stats"][0]["filters"]
@@ -273,6 +278,7 @@ fn compound_alloy_splitting_and_t1_9pct_minion_speed_filter() {
             "Minions have +16% to all Elemental Resistances".into(),
         ],
         mod_factors: Vec::new(),
+        ..Default::default()
     };
     let q_r = build_live_comp_search_query(&ring);
     let spd_filter = q_r.query_body["query"]["stats"][0]["filters"]
@@ -301,6 +307,7 @@ fn disk_cache_hit_within_ttl_and_stale_fallback_during_429_cooldown() {
         fetched_at_epoch_s: 1_700_000_000,
         from_cache: false,
         stale: false,
+        relaxed: false,
         elapsed_ms: 420.0,
         total_matches: 14,
         comp_count: 2,
@@ -443,6 +450,7 @@ fn poe2price_mod_factors_boost_high_multiplier_filters_into_top_4() {
             "+37% to Cold Resistance".into(),
         ],
         mod_factors: Vec::new(),
+        ..Default::default()
     };
 
     let base_q = build_live_comp_search_query(&inp);
@@ -606,6 +614,7 @@ fn all_54_poe2_1_0_slots_and_item_classes_map_to_valid_trade2_categories() {
             "+26 to Dexterity".into(),
         ],
         mod_factors: Vec::new(),
+        ..Default::default()
     };
     let built = build_live_comp_search_query(&sword);
     assert_eq!(
@@ -644,6 +653,7 @@ fn smart_stat_selection_handles_uncovered_slots_spirit_exact_min_rarity_implicit
             "22% increased Rarity of Items found".into(),
         ],
         mod_factors: Vec::new(),
+        ..Default::default()
     };
     let q_amu = build_live_comp_search_query(&amu);
     assert_eq!(q_amu.query_body["query"]["type"], "Gold Amulet");
@@ -678,6 +688,7 @@ fn smart_stat_selection_handles_uncovered_slots_spirit_exact_min_rarity_implicit
             "38% of Armour also applies to Elemental Damage".into(),
         ],
         mod_factors: Vec::new(),
+        ..Default::default()
     };
     let q_hyb = build_live_comp_search_query(&hybrid);
     assert_eq!(
@@ -709,6 +720,7 @@ fn smart_stat_selection_handles_uncovered_slots_spirit_exact_min_rarity_implicit
         total_dps: 0.0,
         mods: vec!["+31 to Intelligence".into(), "+95 to maximum Life".into()],
         mod_factors: Vec::new(),
+        ..Default::default()
     };
     let q_ring = build_live_comp_search_query(&ring);
     let ring_ids: Vec<&str> = q_ring.query_body["query"]["stats"][0]["filters"]
@@ -745,6 +757,7 @@ fn smart_stat_selection_handles_uncovered_slots_spirit_exact_min_rarity_implicit
             "20% increased Attack Speed".into(),
         ],
         mod_factors: Vec::new(),
+        ..Default::default()
     };
     let q_dag = build_live_comp_search_query(&dagger);
     assert_eq!(
@@ -773,6 +786,7 @@ fn smart_stat_selection_handles_uncovered_slots_spirit_exact_min_rarity_implicit
         total_dps: 0.0,
         mods: vec!["Rarity: Magic".into(), "35% increased Movement Speed".into()],
         mod_factors: Vec::new(),
+        ..Default::default()
     };
     let q_mag = build_live_comp_search_query(&magic);
     assert_eq!(
@@ -823,6 +837,7 @@ fn conflict_pruning_separates_attack_damage_and_spell_chaos_caster_mods() {
             "+22% to Chaos Resistance".into(),
         ],
         mod_factors: Vec::new(),
+        ..Default::default()
     };
     let q_staff = build_live_comp_search_query(&staff);
     let s_ids: Vec<&str> = q_staff.query_body["query"]["stats"][0]["filters"]
@@ -994,4 +1009,175 @@ fn sceptre_ally_ele_res_never_leaks_into_player_ele_res_filter() {
         !s.contains(STAT_ELE_RES),
         "Allies in your Presence All Ele Res must NEVER emit player pseudo_total_elemental_resistance: {s}"
     );
+}
+
+#[test]
+fn two_step_relaxation_handles_ghoul_knuckle_storm_whorl_and_brimstone_torc() {
+    // 1. Ghoul Knuckle (Unset Ring with Minion Speed, Minion Crit, Minion Dmg, Chaos Res)
+    let ghoul_knuckle = LiveCompQueryInput {
+        league: "Conquerors of Wraeclast".into(),
+        slot_key: "Ring".into(),
+        base_type: "Unset Ring".into(),
+        ilvl: 82,
+        mods: vec![
+            "Minions deal 28% increased Damage".into(),
+            "Minions have 14% increased Attack and Cast Speed".into(),
+            "Minions have 30% increased Critical Hit Chance".into(),
+            "+24% to Chaos Resistance".into(),
+        ],
+        mod_factors: vec![
+            ("Minions have 14% increased Attack and Cast Speed".into(), 3.8),
+            ("Minions have 30% increased Critical Hit Chance".into(), 2.9),
+            ("Minions deal 28% increased Damage".into(), 2.1),
+            ("+24% to Chaos Resistance".into(), 1.3),
+        ],
+        ..Default::default()
+    };
+    let gk_tight = build_live_comp_search_query(&ghoul_knuckle);
+    let gk_relax = build_relaxed_live_comp_search_query(&ghoul_knuckle);
+    assert_eq!(gk_tight.query_body["query"]["type"], "Unset Ring");
+    assert_eq!(gk_relax.query_body["query"]["type"], "Unset Ring");
+    let gk_t_filters = gk_tight.query_body["query"]["stats"][0]["filters"]
+        .as_array()
+        .unwrap();
+    let gk_r_filters = gk_relax.query_body["query"]["stats"][0]["filters"]
+        .as_array()
+        .unwrap();
+    assert_eq!(gk_t_filters.len(), 4);
+    assert_eq!(
+        gk_r_filters.len(),
+        3,
+        "Step 2 must drop the lowest-weight stat filter (4 -> 3): {gk_r_filters:?}"
+    );
+    // Chaos Res (lowest factor x1.3) dropped in Step 2; top 3 Minion mods preserved with relaxed ~70% mins
+    let gk_r_ids: Vec<&str> = gk_r_filters
+        .iter()
+        .filter_map(|f| f["id"].as_str())
+        .collect();
+    assert!(gk_r_ids.contains(&STAT_MINION_SPEED_EXP));
+    assert!(gk_r_ids.contains(&STAT_MINION_CRIT_CHANCE_EXP));
+    assert!(gk_r_ids.contains(&STAT_MINION_DMG_EXP));
+    assert!(!gk_r_ids.contains(&STAT_CHAOS_RES));
+    let dmg_tight_min = gk_t_filters
+        .iter()
+        .find(|f| f["id"] == STAT_MINION_DMG_EXP)
+        .unwrap()["value"]["min"]
+        .as_u64()
+        .unwrap();
+    let dmg_relax_min = gk_r_filters
+        .iter()
+        .find(|f| f["id"] == STAT_MINION_DMG_EXP)
+        .unwrap()["value"]["min"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(dmg_tight_min, 23); // floor(28 * 0.85)
+    assert_eq!(dmg_relax_min, 19); // floor(28 * 0.70)
+
+    // 2. Storm Whorl (Q60 Breach Ring with +20% Max Quality, Amanamu Desecrated Minion Dmg Recent,
+    //    56% Minion Crit Chance, 32% Minion Crit Dmg)
+    let storm_whorl = LiveCompQueryInput {
+        league: "Conquerors of Wraeclast".into(),
+        slot_key: "Ring".into(),
+        base_type: "Breach Ring".into(),
+        ilvl: 82,
+        min_quality: Some(50),
+        is_desecrated: true,
+        has_max_quality_20: true,
+        mods: vec![
+            "+20% to Maximum Quality".into(),
+            "Minions deal 27% increased Damage if you've Hit Recently (desecrated)".into(),
+            "Minions have 56% increased Critical Hit Chance".into(),
+            "Minions have 32% increased Critical Damage Bonus".into(),
+        ],
+        mod_factors: vec![
+            ("+20% to Maximum Quality".into(), 4.5),
+            ("Minions have 56% increased Critical Hit Chance".into(), 3.2),
+            ("Minions have 32% increased Critical Damage Bonus".into(), 2.6),
+            (
+                "Minions deal 27% increased Damage if you've Hit Recently".into(),
+                1.8,
+            ),
+        ],
+        ..Default::default()
+    };
+    let sw_tight = build_live_comp_search_query(&storm_whorl);
+    let sw_relax = build_relaxed_live_comp_search_query(&storm_whorl);
+    assert_eq!(sw_tight.query_body["query"]["type"], "Breach Ring");
+    assert_eq!(
+        sw_tight.query_body["query"]["filters"]["misc_filters"]["filters"]["quality"]["min"],
+        50
+    );
+    assert_eq!(
+        sw_relax.query_body["query"]["filters"]["misc_filters"]["filters"]["quality"]["min"],
+        40,
+        "Q50+ Breach Ring should relax to Q40+ in Step 2"
+    );
+    let sw_t_ids: Vec<&str> = sw_tight.query_body["query"]["stats"][0]["filters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["id"].as_str())
+        .collect();
+    assert!(sw_t_ids.contains(&STAT_MAX_QUALITY_CRAFT));
+    assert!(sw_t_ids.contains(&STAT_MINION_DMG_RECENT_DES));
+    assert_eq!(
+        sw_relax.query_body["query"]["stats"][0]["filters"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+
+    // 3. Brimstone Torc (Q34 +4 Minion Amulet with +45 Spirit, 24% Max ES, +20% Max Quality)
+    let brimstone_torc = LiveCompQueryInput {
+        league: "Conquerors of Wraeclast".into(),
+        slot_key: "Amulet".into(),
+        base_type: "Bloodstone Amulet".into(),
+        ilvl: 82,
+        min_quality: Some(34),
+        has_max_quality_20: true,
+        mods: vec![
+            "+4 to Level of all Minion Skills".into(),
+            "+45 to Spirit".into(),
+            "24% increased maximum Energy Shield".into(),
+            "+20% to Maximum Quality".into(),
+        ],
+        mod_factors: vec![
+            ("+4 to Level of all Minion Skills".into(), 18.0),
+            ("+20% to Maximum Quality".into(), 5.0),
+            ("+45 to Spirit".into(), 3.2),
+            ("24% increased maximum Energy Shield".into(), 1.6),
+        ],
+        ..Default::default()
+    };
+    let bt_tight = build_live_comp_search_query(&brimstone_torc);
+    let bt_relax = build_relaxed_live_comp_search_query(&brimstone_torc);
+    // Q34 breakpoint MUST stay 34 in BOTH Step 1 and Step 2!
+    assert_eq!(
+        bt_tight.query_body["query"]["filters"]["misc_filters"]["filters"]["quality"]["min"],
+        34
+    );
+    assert_eq!(
+        bt_relax.query_body["query"]["filters"]["misc_filters"]["filters"]["quality"]["min"],
+        34
+    );
+    let bt_r_filters = bt_relax.query_body["query"]["stats"][0]["filters"]
+        .as_array()
+        .unwrap();
+    assert_eq!(bt_r_filters.len(), 3);
+    // +4 Minion stays exact +4, while Spirit relaxes from 45 -> floor(45 * 0.70) = 31
+    let min_lvl_r = bt_r_filters
+        .iter()
+        .find(|f| f["id"] == STAT_MINION_LVL_EXP)
+        .unwrap()["value"]["min"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(min_lvl_r, 4);
+    let spirit_r = bt_r_filters
+        .iter()
+        .find(|f| f["id"] == STAT_SPIRIT_EXP)
+        .unwrap()["value"]["min"]
+        .as_u64()
+        .unwrap();
+    assert_eq!(spirit_r, 31);
 }

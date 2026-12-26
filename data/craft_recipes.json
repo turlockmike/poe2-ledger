@@ -1,0 +1,1170 @@
+{
+  "schema_version": 1,
+  "updated_utc": "2026-12-26T20:05:00Z",
+  "recipes": [
+    {
+      "id": "boots_2s_i82_35ms_horror",
+      "slot": "Boots (INT)",
+      "title": "2S i82+ INT 35% MS Pre-Horror ES Boots",
+      "buy_query": {
+        "query": {
+          "status": { "option": "securable" },
+          "filters": {
+            "type_filters": {
+              "filters": {
+                "category": { "option": "armour.boots" },
+                "rarity": { "option": "nonunique" }
+              }
+            },
+            "req_filters": {
+              "filters": {
+                "lvl": { "min": 64 }
+              }
+            },
+            "equipment_filters": {
+              "filters": {
+                "ar": { "max": 0 },
+                "ev": { "max": 0 },
+                "es": { "min": 130 },
+                "rune_sockets": { "min": 2 }
+              }
+            },
+            "misc_filters": {
+              "filters": {
+                "ilvl": { "min": 82 },
+                "corrupted": { "option": "false" },
+                "sanctified": { "option": "false" },
+                "crafted": { "option": "false" },
+                "fractured_item": { "option": "false" }
+              }
+            }
+          },
+          "stats": [
+            {
+              "type": "and",
+              "filters": [
+                {
+                  "id": "pseudo.pseudo_increased_movement_speed",
+                  "value": { "min": 35 }
+                }
+              ]
+            }
+          ]
+        },
+        "sort": { "price": "asc" }
+      },
+      "sell_query": {
+        "query": {
+          "status": { "option": "securable" },
+          "filters": {
+            "type_filters": {
+              "filters": {
+                "category": { "option": "armour.boots" },
+                "rarity": { "option": "nonunique" }
+              }
+            },
+            "equipment_filters": {
+              "filters": {
+                "ar": { "max": 0 },
+                "ev": { "max": 0 },
+                "es": { "min": 240 },
+                "rune_sockets": { "min": 2 }
+              }
+            },
+            "misc_filters": {
+              "filters": {
+                "corrupted": { "option": "false" }
+              }
+            }
+          },
+          "stats": [
+            {
+              "type": "and",
+              "filters": [
+                {
+                  "id": "pseudo.pseudo_increased_movement_speed",
+                  "value": { "min": 35 }
+                },
+                {
+                  "id": "crafted.stat_2081918629",
+                  "value": { "min": 55 }
+                }
+              ]
+            }
+          ]
+        },
+        "sort": { "price": "asc" }
+      },
+      "mat_costs": [
+        { "name": "Greater Exalted Orb", "qty": 1.0 },
+        { "name": "Essence of Horror", "qty": 1.0 },
+        { "name": "Incurable Hide", "qty": 1.0 },
+        { "name": "Armourer's Scrap", "qty": 20.0 },
+        { "name": "Greater Iron Rune", "qty": 2.0 }
+      ],
+      "hit_prob": 0.85,
+      "miss_salvage_ratio": 0.60,
+      "avg_cycles": 1.0,
+      "steps": [
+        "Buy an uncorrupted, uncrafted, unfractured 2S i82+ Pure-ES Boot with 35% Movement Speed and >=130 ES.",
+        "Fill to 3/3 Suffixes with Greater Exalted Orb if open so Essence of Horror targets ONLY a Suffix (0% risk to 35% MS Prefix, no Crystallisation Omen needed).",
+        "Optionally apply Incurable Hide on a dead Prefix (check explicit %ES <= 100% first) and Reveal to boost final ES.",
+        "Apply Essence of Horror (60% increased effect of Socketed Augment Items), then Q20 with 20x Armourer's Scrap and socket 2x Greater Iron Rune."
+      ],
+      "notes": "Requires ilvl >= 82 for 35% MS tier (Hellion's). Never apply Essence of Horror with <3 Suffixes without a Dextral Crystallisation Omen.",
+      "tags": ["boots", "es", "horror", "35ms", "2s"]
+    },
+    {
+      "id": "gloves_2s_i78_es_horror_rescue",
+      "slot": "Gloves (INT)",
+      "title": "2S i78+ INT 170+ ES Pre-Horror Gloves Rescue",
+      "buy_query": {
+        "query": {
+          "status": { "option": "securable" },
+          "filters": {
+            "type_filters": {
+              "filters": {
+                "category": { "option": "armour.gloves" },
+                "rarity": { "option": "nonunique" }
+              }
+            },
+            "req_filters": {
+              "filters": {
+                "lvl": { "min": 70 }
+              }
+            },
+            "equipment_filters": {
+              "filters": {
+                "ar": { "max": 0 },
+                "ev": { "max": 0 },
+                "es": { "min": 170 },
+                "rune_sockets": { "min": 2 }
+              }
+            },
+            "misc_filters": {
+              "filters": {
+                "ilvl": { "min": 78 },
+                "corrupted": { "option": "false" },
+                "sanctified": { "option": "false" },
+                "crafted": { "option": "false" },
+                "fractured_item": { "option": "false" }
+              }
+            }
+          },
+          "stats": [
+            {
+              "type": "and",
+              "filters": []
+            }
+          ]
+        },
+        "sort": { "price": "asc" }
+      },
+      "sell_query": {
+        "query": {
+          "status": { "option": "securable" },
+          "filters": {
+            "type_filters": {
+              "filters": {
+                "category": { "option": "armour.gloves" },
+                "rarity": { "option": "nonunique" }
+              }
+            },
+            "equipment_filters": {
+              "filters": {
+                "ar": { "max": 0 },
+                "ev": { "max": 0 },
+                "es": { "min": 260 },
+                "rune_sockets": { "min": 2 }
+              }
+            },
+            "misc_filters": {
+              "filters": {
+                "corrupted": { "option": "false" }
+              }
+            }
+          },
+          "stats": [
+            {
+              "type": "and",
+              "filters": [
+                {
+                  "id": "crafted.stat_2081918629",
+                  "value": { "min": 55 }
+                }
+              ]
+            }
+          ]
+        },
+        "sort": { "price": "asc" }
+      },
+      "mat_costs": [
+        { "name": "Greater Exalted Orb", "qty": 1.0 },
+        { "name": "Essence of Horror", "qty": 1.0 },
+        { "name": "Armourer's Scrap", "qty": 20.0 },
+        { "name": "Greater Iron Rune", "qty": 2.0 }
+      ],
+      "hit_prob": 0.95,
+      "miss_salvage_ratio": 0.70,
+      "avg_cycles": 1.0,
+      "steps": [
+        "Buy an uncorrupted, uncrafted, unfractured 2S i78+ Pure-ES Glove (req lvl >= 70) with >=170 ES.",
+        "Fill to 3/3 Suffixes with Greater Exalted Orb so Essence of Horror removes only a Suffix at 0% risk to ES Prefixes.",
+        "Apply Essence of Horror (no Crystallisation Omen needed on 3/3 Suffixes).",
+        "Finish with 20x Armourer's Scrap (Q20) and 2x Greater Iron Rune to push total ES to 260-320+."
+      ],
+      "notes": "Low-variance rescue flip: req lvl >= 70 excludes low-tier Adorned/Grim Gloves traps; Horror + Q20 + 2x Greater Iron adds +85-115 ES immediately.",
+      "tags": ["gloves", "es", "horror", "rescue", "2s"]
+    },
+    {
+      "id": "body_3s_i81_vile_robe_es_spirit",
+      "slot": "Body Armour (INT)",
+      "title": "3S i81+ Vile Robe High-ES / Spirit Prefix Cycle",
+      "buy_query": {
+        "query": {
+          "status": { "option": "securable" },
+          "type": "Vile Robe",
+          "filters": {
+            "type_filters": {
+              "filters": {
+                "category": { "option": "armour.chest" },
+                "rarity": { "option": "nonunique" }
+              }
+            },
+            "equipment_filters": {
+              "filters": {
+                "ar": { "max": 0 },
+                "ev": { "max": 0 },
+                "es": { "min": 500 },
+                "rune_sockets": { "min": 3 }
+              }
+            },
+            "misc_filters": {
+              "filters": {
+                "ilvl": { "min": 81 },
+                "corrupted": { "option": "false" },
+                "sanctified": { "option": "false" },
+                "crafted": { "option": "false" },
+                "fractured_item": { "option": "false" }
+              }
+            }
+          },
+          "stats": [
+            {
+              "type": "and",
+              "filters": []
+            }
+          ]
+        },
+        "sort": { "price": "asc" }
+      },
+      "sell_query": {
+        "query": {
+          "status": { "option": "securable" },
+          "type": "Vile Robe",
+          "filters": {
+            "type_filters": {
+              "filters": {
+                "category": { "option": "armour.chest" },
+                "rarity": { "option": "nonunique" }
+              }
+            },
+            "equipment_filters": {
+              "filters": {
+                "ar": { "max": 0 },
+                "ev": { "max": 0 },
+                "es": { "min": 950 },
+                "rune_sockets": { "min": 3 }
+              }
+            },
+            "misc_filters": {
+              "filters": {
+                "corrupted": { "option": "false" }
+              }
+            }
+          },
+          "stats": [
+            {
+              "type": "and",
+              "filters": []
+            }
+          ]
+        },
+        "sort": { "price": "asc" }
+      },
+      "mat_costs": [
+        { "name": "Incurable Hide", "qty": 2.0 },
+        { "name": "Perfect Essence of the Body", "qty": 3.0 },
+        { "name": "Omen of Sinistral Necromancy", "qty": 3.0 },
+        { "name": "Preserved Rib", "qty": 3.0 },
+        { "name": "Armourer's Scrap", "qty": 20.0 },
+        { "name": "Greater Iron Rune", "qty": 3.0 }
+      ],
+      "hit_prob": 0.72,
+      "miss_salvage_ratio": 0.55,
+      "avg_cycles": 3.0,
+      "steps": [
+        "Buy an uncorrupted, uncrafted, unfractured 3S i81+ Vile Robe (>=500 ES; pin Vile Robe to avoid Flowing/Sacramental Raiment traps).",
+        "Stack 2x Incurable Hide onto 2 weak Prefixes (check explicit %ES <= 110% before veiling) and click Reveal once to lock 2 Fractured ES Prefixes.",
+        "Cycle the 3rd unfractured Prefix with Perfect Essence of the Body (wipes only P3, no omen needed) -> Omen of Sinistral Necromancy + Preserved Rib until T1-T2 Hybrid ES or 45+ Spirit lands.",
+        "Quality to Q20 with 20x Armourer's Scrap and socket 3x Greater Iron Rune for 950-1150+ ES."
+      ],
+      "notes": "Preserved Rib on Body Armour does NOT accept Abyssal Lord Omens; use Sinistral Necromancy + Preserved Rib only.",
+      "tags": ["body", "vile_robe", "es", "spirit", "3s", "cycle"]
+    },
+    {
+      "id": "helmet_2s_i80_minion2_horror",
+      "slot": "Helmet (INT)",
+      "title": "2S i80+ INT +2 Minion High-ES Horror Helmet",
+      "buy_query": {
+        "query": {
+          "status": { "option": "securable" },
+          "filters": {
+            "type_filters": {
+              "filters": {
+                "category": { "option": "armour.helmet" },
+                "rarity": { "option": "nonunique" }
+              }
+            },
+            "req_filters": {
+              "filters": {
+                "lvl": { "min": 65 }
+              }
+            },
+            "equipment_filters": {
+              "filters": {
+                "ar": { "max": 0 },
+                "ev": { "max": 0 },
+                "es": { "min": 220 },
+                "rune_sockets": { "min": 2 }
+              }
+            },
+            "misc_filters": {
+              "filters": {
+                "ilvl": { "min": 80 },
+                "corrupted": { "option": "false" },
+                "sanctified": { "option": "false" },
+                "crafted": { "option": "false" },
+                "fractured_item": { "option": "false" }
+              }
+            }
+          },
+          "stats": [
+            {
+              "type": "and",
+              "filters": [
+                {
+                  "id": "explicit.stat_2162097452",
+                  "value": { "min": 2 }
+                }
+              ]
+            }
+          ]
+        },
+        "sort": { "price": "asc" }
+      },
+      "sell_query": {
+        "query": {
+          "status": { "option": "securable" },
+          "filters": {
+            "type_filters": {
+              "filters": {
+                "category": { "option": "armour.helmet" },
+                "rarity": { "option": "nonunique" }
+              }
+            },
+            "equipment_filters": {
+              "filters": {
+                "ar": { "max": 0 },
+                "ev": { "max": 0 },
+                "es": { "min": 340 },
+                "rune_sockets": { "min": 2 }
+              }
+            },
+            "misc_filters": {
+              "filters": {
+                "corrupted": { "option": "false" }
+              }
+            }
+          },
+          "stats": [
+            {
+              "type": "and",
+              "filters": [
+                {
+                  "id": "explicit.stat_2162097452",
+                  "value": { "min": 2 }
+                },
+                {
+                  "id": "crafted.stat_2081918629",
+                  "value": { "min": 55 }
+                }
+              ]
+            }
+          ]
+        },
+        "sort": { "price": "asc" }
+      },
+      "mat_costs": [
+        { "name": "Greater Exalted Orb", "qty": 1.0 },
+        { "name": "Essence of Horror", "qty": 1.0 },
+        { "name": "Incurable Hide", "qty": 1.0 },
+        { "name": "Armourer's Scrap", "qty": 20.0 },
+        { "name": "Greater Iron Rune", "qty": 2.0 }
+      ],
+      "hit_prob": 0.67,
+      "miss_salvage_ratio": 0.45,
+      "avg_cycles": 1.0,
+      "steps": [
+        "Buy an uncorrupted, uncrafted, unfractured 2S i80+ Pure-ES Helmet (req lvl >= 65) with +2 to Level of all Minion Skills and >=220 ES.",
+        "Optionally apply Incurable Hide to a dead Prefix (verify explicit %ES <= 100% first) and Reveal to push base ES above 340.",
+        "Ensure 3/3 Suffixes are full (Greater Exalted Orb if open), then apply Essence of Horror (67% chance to preserve unfractured +2 Minion Suffix; 100% if +2 Minion is Fractured).",
+        "Finish with 20x Armourer's Scrap and 2x Greater Iron Rune; if Horror deletes +2 Minion, salvage as a 340+ ES 2S Horror Helmet."
+      ],
+      "notes": "+2 Minion Skills is a Helmet Suffix (ilvl 41 cap); full 3/3 Suffixes maximize survival odds under Essence of Horror.",
+      "tags": ["helmet", "minion", "es", "horror", "2s"]
+    },
+    {
+      "id": "amulet_breach_minion3_to_4_spirit",
+      "slot": "Amulet",
+      "title": "+3 Minion + 40+ Spirit Amulet -> Breach +4 Minion",
+      "buy_query": {
+        "query": {
+          "status": { "option": "securable" },
+          "filters": {
+            "type_filters": {
+              "filters": {
+                "category": { "option": "accessory.amulet" },
+                "rarity": { "option": "nonunique" }
+              }
+            },
+            "misc_filters": {
+              "filters": {
+                "ilvl": { "min": 75 },
+                "corrupted": { "option": "false" },
+                "sanctified": { "option": "false" },
+                "crafted": { "option": "false" },
+                "fractured_item": { "option": "false" }
+              }
+            }
+          },
+          "stats": [
+            {
+              "type": "and",
+              "filters": [
+                {
+                  "id": "explicit.stat_2162097452",
+                  "value": { "min": 3 }
+                },
+                {
+                  "id": "explicit.stat_3981240776",
+                  "value": { "min": 40 }
+                }
+              ]
+            }
+          ]
+        },
+        "sort": { "price": "asc" }
+      },
+      "sell_query": {
+        "query": {
+          "status": { "option": "securable" },
+          "filters": {
+            "type_filters": {
+              "filters": {
+                "category": { "option": "accessory.amulet" },
+                "rarity": { "option": "nonunique" }
+              }
+            },
+            "misc_filters": {
+              "filters": {
+                "corrupted": { "option": "false" }
+              }
+            }
+          },
+          "stats": [
+            {
+              "type": "and",
+              "filters": [
+                {
+                  "id": "explicit.stat_2162097452",
+                  "value": { "min": 4 }
+                },
+                {
+                  "id": "explicit.stat_3981240776",
+                  "value": { "min": 40 }
+                }
+              ]
+            }
+          ]
+        },
+        "sort": { "price": "asc" }
+      },
+      "mat_costs": [
+        { "name": "Greater Exalted Orb", "qty": 1.0 },
+        { "name": "Essence of the Breach", "qty": 1.0 },
+        { "name": "Necrotic Catalyst", "qty": 34.0 }
+      ],
+      "hit_prob": 0.67,
+      "miss_salvage_ratio": 0.45,
+      "avg_cycles": 1.0,
+      "steps": [
+        "Buy an uncorrupted, uncrafted, unfractured i75+ Amulet with +3 Minion Skills and >=40 Spirit.",
+        "Fill to 3/3 Prefixes with Greater Exalted Orb if any Prefix is open so Essence of the Breach targets ONLY a Prefix (100% keeps +3 Minion Suffix, 67% keeps 40+ Spirit Prefix).",
+        "Apply Essence of the Breach (+20% to Maximum Quality Fractured+Crafted Prefix; no Crystallisation Omen needed on 3/3 Prefixes).",
+        "Apply ~34x Necrotic Catalyst to reach >=34% Minion Quality, scaling +3 Minion Skills to +4 Minion Skills."
+      ],
+      "notes": "Essence of the Breach fractures itself on application; apply any desired Forgemark/Bloodvial BEFORE Essence of the Breach. Standard Necrotic Catalyst applies to Rings & Amulets (never Refined).",
+      "tags": ["amulet", "minion", "breach", "catalyst", "arbitrage"]
+    },
+    {
+      "id": "breach_dual_crit_minion_ring",
+      "slot": "Ring",
+      "title": "Breach Ring Dual Minion Crit -> Q60 Breach + Liege Collarbone",
+      "buy_query": {
+        "query": {
+          "status": { "option": "securable" },
+          "type": "Breach Ring",
+          "filters": {
+            "type_filters": {
+              "filters": {
+                "category": { "option": "accessory.ring" },
+                "rarity": { "option": "nonunique" }
+              }
+            },
+            "misc_filters": {
+              "filters": {
+                "ilvl": { "min": 75 },
+                "corrupted": { "option": "false" },
+                "sanctified": { "option": "false" },
+                "crafted": { "option": "false" },
+                "desecrated": { "option": "false" },
+                "fractured_item": { "option": "false" }
+              }
+            }
+          },
+          "stats": [
+            {
+              "type": "and",
+              "filters": [
+                {
+                  "id": "explicit.stat_491450213",
+                  "value": { "min": 25 }
+                },
+                {
+                  "id": "explicit.stat_1854213750",
+                  "value": { "min": 20 }
+                }
+              ]
+            }
+          ]
+        },
+        "sort": { "price": "asc" }
+      },
+      "sell_query": {
+        "query": {
+          "status": { "option": "securable" },
+          "type": "Breach Ring",
+          "filters": {
+            "type_filters": {
+              "filters": {
+                "category": { "option": "accessory.ring" },
+                "rarity": { "option": "nonunique" }
+              }
+            },
+            "misc_filters": {
+              "filters": {
+                "quality": { "min": 50 },
+                "corrupted": { "option": "false" }
+              }
+            }
+          },
+          "stats": [
+            {
+              "type": "and",
+              "filters": [
+                {
+                  "id": "explicit.stat_491450213",
+                  "value": { "min": 36 }
+                },
+                {
+                  "id": "explicit.stat_1854213750",
+                  "value": { "min": 28 }
+                },
+                {
+                  "id": "crafted.stat_2039822488",
+                  "value": { "min": 20 }
+                }
+              ]
+            }
+          ]
+        },
+        "sort": { "price": "asc" }
+      },
+      "mat_costs": [
+        { "name": "Omen of Sinistral Crystallisation", "qty": 1.0 },
+        { "name": "Essence of the Breach", "qty": 1.0 },
+        { "name": "Omen of the Liege", "qty": 1.0 },
+        { "name": "Preserved Collarbone", "qty": 1.0 },
+        { "name": "Necrotic Catalyst", "qty": 60.0 }
+      ],
+      "hit_prob": 0.75,
+      "miss_salvage_ratio": 0.55,
+      "avg_cycles": 1.0,
+      "steps": [
+        "Buy an uncorrupted, uncrafted, undesecrated, unfractured i75+ Breach Ring with >=25% Minion Crit Chance and >=20% Minion Crit Damage Bonus.",
+        "Activate Omen of Sinistral Crystallisation + Essence of the Breach to remove a Prefix (0% risk to Dual Minion Crit Suffixes) and lock +20% Maximum Quality (enabling Q60 on Breach Ring).",
+        "Activate Omen of the Liege + Preserved Collarbone to target Amanamu Minion mods on the desecrated slot.",
+        "Catalyze to Q60 with ~60x Necrotic Catalyst to scale both Minion Crit rolls and Amanamu Minion mod by +60%."
+      ],
+      "notes": "Omen of the Liege is legal on Preserved Collarbone (Jewellery). Breach Ring reaches 60% Quality with Essence of the Breach.",
+      "tags": ["ring", "breach_ring", "minion", "crit", "q60"]
+    },
+    {
+      "id": "unset_minion_ring",
+      "slot": "Ring",
+      "title": "Unset Ring Minion Speed + Crit/Dmg Open-Prefix Desecrate",
+      "buy_query": {
+        "query": {
+          "status": { "option": "securable" },
+          "type": "Unset Ring",
+          "filters": {
+            "type_filters": {
+              "filters": {
+                "category": { "option": "accessory.ring" },
+                "rarity": { "option": "nonunique" }
+              }
+            },
+            "misc_filters": {
+              "filters": {
+                "ilvl": { "min": 75 },
+                "corrupted": { "option": "false" },
+                "sanctified": { "option": "false" },
+                "desecrated": { "option": "false" }
+              }
+            }
+          },
+          "stats": [
+            {
+              "type": "and",
+              "filters": [
+                {
+                  "id": "explicit.stat_3091578504",
+                  "value": { "min": 7 }
+                },
+                {
+                  "id": "pseudo.pseudo_number_of_empty_prefix_mods",
+                  "value": { "min": 1 }
+                }
+              ]
+            },
+            {
+              "type": "count",
+              "value": { "min": 1 },
+              "filters": [
+                {
+                  "id": "explicit.stat_1589917703",
+                  "value": { "min": 18 }
+                },
+                {
+                  "id": "explicit.stat_491450213",
+                  "value": { "min": 20 }
+                }
+              ]
+            }
+          ]
+        },
+        "sort": { "price": "asc" }
+      },
+      "sell_query": {
+        "query": {
+          "status": { "option": "securable" },
+          "type": "Unset Ring",
+          "filters": {
+            "type_filters": {
+              "filters": {
+                "category": { "option": "accessory.ring" },
+                "rarity": { "option": "nonunique" }
+              }
+            },
+            "misc_filters": {
+              "filters": {
+                "corrupted": { "option": "false" },
+                "desecrated": { "option": "true" }
+              }
+            }
+          },
+          "stats": [
+            {
+              "type": "and",
+              "filters": [
+                {
+                  "id": "explicit.stat_3091578504",
+                  "value": { "min": 7 }
+                },
+                {
+                  "id": "explicit.stat_1589917703",
+                  "value": { "min": 20 }
+                }
+              ]
+            }
+          ]
+        },
+        "sort": { "price": "asc" }
+      },
+      "mat_costs": [
+        { "name": "Omen of Dextral Exaltation", "qty": 1.0 },
+        { "name": "Omen of the Liege", "qty": 1.0 },
+        { "name": "Preserved Collarbone", "qty": 1.0 },
+        { "name": "Necrotic Catalyst", "qty": 20.0 }
+      ],
+      "hit_prob": 0.62,
+      "miss_salvage_ratio": 0.50,
+      "avg_cycles": 1.0,
+      "steps": [
+        "Buy an uncorrupted, undesecrated i75+ Unset Ring with >=7% Minion Attack & Cast Speed, >=1 Empty Prefix, and either >=18% Minion Damage or >=20% Minion Crit Chance.",
+        "If Suffixes are open, cap Suffixes first with Omen of Dextral Exaltation + Exalt so Preserved Collarbone lands cleanly on the open Prefix.",
+        "Apply Omen of the Liege + Preserved Collarbone to unveil Amanamu Minion Damage / Life / ES Prefix.",
+        "Catalyze to Q20 with 20x Necrotic Catalyst to boost all Minion-tagged lines."
+      ],
+      "notes": "Unset Ring is a high-demand chase implicit base (+1 Skill Socket) for Minion builds capped at 9 active gems.",
+      "tags": ["ring", "unset_ring", "minion", "desecrate", "liege"]
+    },
+    {
+      "id": "focus_i81_es_spell1_hide_cycle",
+      "slot": "Focus",
+      "title": "i81+ High-ES Focus -> 2x Incurable Hide + Alloy/Rib (+1 Spell 380+ ES)",
+      "buy_query": {
+        "query": {
+          "status": { "option": "securable" },
+          "filters": {
+            "type_filters": {
+              "filters": {
+                "category": { "option": "armour.focus" },
+                "rarity": { "option": "nonunique" }
+              }
+            },
+            "req_filters": {
+              "filters": {
+                "lvl": { "min": 65 }
+              }
+            },
+            "equipment_filters": {
+              "filters": {
+                "es": { "min": 280 }
+              }
+            },
+            "misc_filters": {
+              "filters": {
+                "ilvl": { "min": 81 },
+                "corrupted": { "option": "false" },
+                "sanctified": { "option": "false" },
+                "crafted": { "option": "false" },
+                "fractured_item": { "option": "false" }
+              }
+            }
+          },
+          "stats": [
+            {
+              "type": "and",
+              "filters": []
+            }
+          ]
+        },
+        "sort": { "price": "asc" }
+      },
+      "sell_query": {
+        "query": {
+          "status": { "option": "securable" },
+          "filters": {
+            "type_filters": {
+              "filters": {
+                "category": { "option": "armour.focus" },
+                "rarity": { "option": "nonunique" }
+              }
+            },
+            "equipment_filters": {
+              "filters": {
+                "es": { "min": 380 }
+              }
+            },
+            "misc_filters": {
+              "filters": {
+                "corrupted": { "option": "false" }
+              }
+            }
+          },
+          "stats": [
+            {
+              "type": "count",
+              "value": { "min": 1 },
+              "filters": [
+                {
+                  "id": "explicit.stat_124131830",
+                  "value": { "min": 1 }
+                },
+                {
+                  "id": "fractured.stat_124131830",
+                  "value": { "min": 1 }
+                }
+              ]
+            }
+          ]
+        },
+        "sort": { "price": "asc" }
+      },
+      "mat_costs": [
+        { "name": "Incurable Hide", "qty": 2.0 },
+        { "name": "Sovereign Alloy", "qty": 3.5 },
+        { "name": "Omen of Sinistral Necromancy", "qty": 3.5 },
+        { "name": "Preserved Rib", "qty": 3.5 },
+        { "name": "Armourer's Scrap", "qty": 20.0 },
+        { "name": "Artificer's Orb", "qty": 1.0 },
+        { "name": "Greater Iron Rune", "qty": 1.0 }
+      ],
+      "hit_prob": 0.78,
+      "miss_salvage_ratio": 0.45,
+      "avg_cycles": 3.5,
+      "steps": [
+        "Buy an uncorrupted, uncrafted, unfractured i81+ Focus (req lvl >= 65 to block Druidic Focus) with >=280 ES.",
+        "Stack 2x Incurable Hide on 2 weak/mid ES Prefixes (confirm explicit %ES <= 100% first) and click Reveal once to fracture 2 strong ES Prefixes.",
+        "Cycle the 3rd unfractured Prefix via Sovereign Alloy (wipes P3 cleanly, 0 omen) -> Omen of Sinistral Necromancy + Preserved Rib until +1 Spell Skills, +1 Minion Skills, or high More Spell Damage unveils.",
+        "Quality with 20x Armourer's Scrap, add socket with Artificer's Orb if 0S, and socket Greater Iron Rune for 380+ ES."
+      ],
+      "notes": "Preserved Rib on Focus does NOT accept Lord Omens; dual-win Prefix cycling (+1 Spell / +1 Minion / More Spell Damage) achieves ~78% hit within 3.5 cycles.",
+      "tags": ["focus", "es", "spell", "hide", "cycle"]
+    },
+    {
+      "id": "shield_i81_tower_ar_eldra_hide",
+      "slot": "Tower Shield",
+      "title": "i81+ High-Armour Tower Shield -> Bloodvial of Eldra + Hide Finish",
+      "buy_query": {
+        "query": {
+          "status": { "option": "securable" },
+          "filters": {
+            "type_filters": {
+              "filters": {
+                "category": { "option": "armour.towershield" },
+                "rarity": { "option": "nonunique" }
+              }
+            },
+            "equipment_filters": {
+              "filters": {
+                "ar": { "min": 950 }
+              }
+            },
+            "misc_filters": {
+              "filters": {
+                "ilvl": { "min": 81 },
+                "corrupted": { "option": "false" },
+                "sanctified": { "option": "false" },
+                "crafted": { "option": "false" },
+                "fractured_item": { "option": "false" }
+              }
+            }
+          },
+          "stats": [
+            {
+              "type": "and",
+              "filters": []
+            }
+          ]
+        },
+        "sort": { "price": "asc" }
+      },
+      "sell_query": {
+        "query": {
+          "status": { "option": "securable" },
+          "filters": {
+            "type_filters": {
+              "filters": {
+                "category": { "option": "armour.towershield" },
+                "rarity": { "option": "nonunique" }
+              }
+            },
+            "equipment_filters": {
+              "filters": {
+                "ar": { "min": 1200 }
+              }
+            },
+            "misc_filters": {
+              "filters": {
+                "corrupted": { "option": "false" }
+              }
+            }
+          },
+          "stats": [
+            {
+              "type": "and",
+              "filters": [
+                {
+                  "id": "pseudo.pseudo_total_life",
+                  "value": { "min": 120 }
+                },
+                {
+                  "id": "pseudo.pseudo_total_elemental_resistance",
+                  "value": { "min": 45 }
+                }
+              ]
+            }
+          ]
+        },
+        "sort": { "price": "asc" }
+      },
+      "mat_costs": [
+        { "name": "Bloodvial of Eldra", "qty": 1.0 },
+        { "name": "Incurable Hide", "qty": 1.0 },
+        { "name": "Preserved Rib", "qty": 1.0 },
+        { "name": "Void Flux", "qty": 1.0 },
+        { "name": "Armourer's Scrap", "qty": 20.0 },
+        { "name": "Greater Iron Rune", "qty": 2.0 }
+      ],
+      "hit_prob": 0.68,
+      "miss_salvage_ratio": 0.55,
+      "avg_cycles": 1.0,
+      "steps": [
+        "Buy an uncorrupted, uncrafted, unfractured i81+ Tower Shield (Tawhoan/Vaal/Fortress preferred) with >=950 Armour.",
+        "Stack Bloodvial of Eldra on a dead Suffix AND Incurable Hide on a dead Prefix BEFORE clicking Reveal once (locks both simultaneously as Fractured).",
+        "Desecrate remaining open/dead Suffix with Preserved Rib (targeting +Max Res / Armour-to-Elemental / Block), and optionally Void Flux a spare Ele Res into matching-tier Chaos Res if Chaos Res is 0.",
+        "Finish with 20x Armourer's Scrap and Greater Iron Runes to push 1200+ Armour."
+      ],
+      "notes": "Verified 1.0.1: Bloodvial of Eldra is eligible on Tower Shield, Crest Shield, Targe, and Buckler (4 chase mods). Preserved Rib does NOT accept Lord Omens.",
+      "tags": ["shield", "tower_shield", "armour", "eldra", "hide"]
+    },
+    {
+      "id": "sceptre_2s_i78_minion4_spirit_komaki",
+      "slot": "Sceptre",
+      "title": "2S i78+ +4 Minion / Spirit Sceptre -> Komaki + Preserved Jawbone",
+      "buy_query": {
+        "query": {
+          "status": { "option": "securable" },
+          "filters": {
+            "type_filters": {
+              "filters": {
+                "category": { "option": "weapon.sceptre" },
+                "rarity": { "option": "nonunique" }
+              }
+            },
+            "equipment_filters": {
+              "filters": {
+                "rune_sockets": { "min": 2 }
+              }
+            },
+            "misc_filters": {
+              "filters": {
+                "ilvl": { "min": 78 },
+                "corrupted": { "option": "false" },
+                "sanctified": { "option": "false" },
+                "crafted": { "option": "false" },
+                "desecrated": { "option": "false" },
+                "fractured_item": { "option": "false" }
+              }
+            }
+          },
+          "stats": [
+            {
+              "type": "and",
+              "filters": [
+                {
+                  "id": "explicit.stat_2162097452",
+                  "value": { "min": 4 }
+                },
+                {
+                  "id": "explicit.stat_3984865854",
+                  "value": { "min": 45 }
+                }
+              ]
+            }
+          ]
+        },
+        "sort": { "price": "asc" }
+      },
+      "sell_query": {
+        "query": {
+          "status": { "option": "securable" },
+          "filters": {
+            "type_filters": {
+              "filters": {
+                "category": { "option": "weapon.sceptre" },
+                "rarity": { "option": "nonunique" }
+              }
+            },
+            "equipment_filters": {
+              "filters": {
+                "rune_sockets": { "min": 2 }
+              }
+            },
+            "misc_filters": {
+              "filters": {
+                "corrupted": { "option": "false" }
+              }
+            }
+          },
+          "stats": [
+            {
+              "type": "and",
+              "filters": [
+                {
+                  "id": "explicit.stat_2162097452",
+                  "value": { "min": 4 }
+                },
+                {
+                  "id": "explicit.stat_3984865854",
+                  "value": { "min": 45 }
+                },
+                {
+                  "id": "explicit.stat_1998951374",
+                  "value": { "min": 15 }
+                }
+              ]
+            }
+          ]
+        },
+        "sort": { "price": "asc" }
+      },
+      "mat_costs": [
+        { "name": "Bloodvial of Komaki", "qty": 1.0 },
+        { "name": "Sanguine Iron", "qty": 1.0 },
+        { "name": "Perfect Essence of Command", "qty": 3.0 },
+        { "name": "Omen of Dextral Necromancy", "qty": 3.0 },
+        { "name": "Preserved Jawbone", "qty": 3.0 },
+        { "name": "Arcanist's Etcher", "qty": 20.0 }
+      ],
+      "hit_prob": 0.70,
+      "miss_salvage_ratio": 0.55,
+      "avg_cycles": 3.0,
+      "steps": [
+        "Buy an uncorrupted, uncrafted, undesecrated, unfractured 2S i78+ Sceptre with +4 Minion Skills and >=45% increased Spirit.",
+        "Stack Bloodvial of Komaki (Puppeteer Effect / Allies Gain Rage) + Sanguine Iron onto 2 weak Suffixes BEFORE clicking Reveal once.",
+        "Cycle the 3rd unfractured Suffix with Perfect Essence of Command (wipes S3, 0 omen) -> Omen of Dextral Necromancy + Preserved Jawbone until Allies Attack Speed / Allies Crit lands.",
+        "Quality to Q20 with 20x Arcanist's Etcher to scale base Spirit."
+      ],
+      "notes": "Verified 1.0.1: Bloodvial of Komaki is eligible on Sceptres (2 chase mods). +4 Minion Skills requires ilvl >= 78.",
+      "tags": ["sceptre", "minion", "spirit", "komaki", "jawbone", "2s"]
+    },
+    {
+      "id": "quarterstaff_i81_pdps_crit_jawbone_sovereign",
+      "slot": "Quarterstaff",
+      "title": "i81+ High-pDPS Crit Quarterstaff -> Sovereign Jawbone + Iron Runes",
+      "buy_query": {
+        "query": {
+          "status": { "option": "securable" },
+          "filters": {
+            "type_filters": {
+              "filters": {
+                "category": { "option": "weapon.warstaff" },
+                "rarity": { "option": "nonunique" }
+              }
+            },
+            "equipment_filters": {
+              "filters": {
+                "pdps": { "min": 520 },
+                "rune_sockets": { "min": 2 }
+              }
+            },
+            "misc_filters": {
+              "filters": {
+                "ilvl": { "min": 81 },
+                "corrupted": { "option": "false" },
+                "sanctified": { "option": "false" },
+                "crafted": { "option": "false" },
+                "desecrated": { "option": "false" },
+                "fractured_item": { "option": "false" }
+              }
+            }
+          },
+          "stats": [
+            {
+              "type": "and",
+              "filters": [
+                {
+                  "id": "explicit.stat_518292764",
+                  "value": { "min": 2 }
+                },
+                {
+                  "id": "pseudo.pseudo_number_of_empty_suffix_mods",
+                  "value": { "min": 1 }
+                }
+              ]
+            }
+          ]
+        },
+        "sort": { "price": "asc" }
+      },
+      "sell_query": {
+        "query": {
+          "status": { "option": "securable" },
+          "filters": {
+            "type_filters": {
+              "filters": {
+                "category": { "option": "weapon.warstaff" },
+                "rarity": { "option": "nonunique" }
+              }
+            },
+            "equipment_filters": {
+              "filters": {
+                "pdps": { "min": 700 },
+                "rune_sockets": { "min": 2 }
+              }
+            },
+            "misc_filters": {
+              "filters": {
+                "corrupted": { "option": "false" }
+              }
+            }
+          },
+          "stats": [
+            {
+              "type": "and",
+              "filters": [
+                {
+                  "id": "explicit.stat_518292764",
+                  "value": { "min": 2 }
+                }
+              ]
+            },
+            {
+              "type": "count",
+              "value": { "min": 1 },
+              "filters": [
+                {
+                  "id": "explicit.stat_3035140377",
+                  "value": { "min": 3 }
+                },
+                {
+                  "id": "crafted.stat_3035140377",
+                  "value": { "min": 3 }
+                },
+                {
+                  "id": "explicit.stat_9187492",
+                  "value": { "min": 3 }
+                }
+              ]
+            }
+          ]
+        },
+        "sort": { "price": "asc" }
+      },
+      "mat_costs": [
+        { "name": "Omen of Sinistral Crystallisation", "qty": 1.0 },
+        { "name": "Perfect Essence of Battle", "qty": 1.0 },
+        { "name": "Omen of Dextral Necromancy", "qty": 1.0 },
+        { "name": "Omen of the Sovereign", "qty": 1.0 },
+        { "name": "Preserved Jawbone", "qty": 1.0 },
+        { "name": "Blacksmith's Whetstone", "qty": 20.0 },
+        { "name": "Greater Iron Rune", "qty": 2.0 }
+      ],
+      "hit_prob": 0.65,
+      "miss_salvage_ratio": 0.55,
+      "avg_cycles": 1.0,
+      "steps": [
+        "Buy an uncorrupted, uncrafted, undesecrated, unfractured 2S i81+ Quarterstaff with >=520 pDPS, >=2% Local Crit Chance, and >=1 Empty Suffix.",
+        "Activate Omen of Sinistral Crystallisation + Perfect Essence of Battle to add +3 to Level of all Attack Skills into the open Suffix (removes a dead Prefix, protecting Local Crit).",
+        "Activate Omen of Dextral Necromancy + Omen of the Sovereign + Preserved Jawbone to target high-leverage Ulaman weapon Suffixes.",
+        "Quality to Q20 with 20x Blacksmith's Whetstone and socket 2x Greater Iron Rune (or Perfect Iron Runes on 750+ pDPS hits) to cross 700+ pDPS."
+      ],
+      "notes": "Omen of the Sovereign IS legal on Preserved Jawbone (Weapons). Never use Perfect Essence of Haste expecting local Attack Speed on Quarterstaves (it grants Onslaught on Kill).",
+      "tags": ["quarterstaff", "pdps", "crit", "sovereign", "jawbone", "2s"]
+    }
+  ]
+}

@@ -1,0 +1,865 @@
+//! Comprehensive offline unit & real-session fixture tests for `poe2_merchant::craft_advisor`.
+
+use super::*;
+use crate::live_comps::{LiveCompsResult, PriceReliability};
+use crate::v3_pricer::{V3PriceSource, V3PriceVerdict};
+use poe2_craft_solver::{Poe2Db, SolverPrices, parse_poe2_item};
+use std::path::PathBuf;
+
+// =========================================================================
+// Real-session item fixtures
+// =========================================================================
+
+const BRIMSTONE_TORC: &str = "\
+Item Class: Amulets
+Rarity: Rare
+Brimstone Torc
+Solar Amulet
+--------
+Requirements:
+Level: 64
+--------
+Item Level: 82
+--------
++15 to Spirit (implicit)
+--------
++20% to Maximum Quality (fractured) (crafted)
++42 to Spirit
++68 to maximum Energy Shield
++3 to Level of all Minion Skills
++38% to Fire Resistance
++24 to Intelligence
+--------
+Fractured Item";
+
+const STORM_WHORL: &str = "\
+Item Class: Rings
+Rarity: Rare
+Storm Whorl
+Breach Ring
+--------
+Requirements:
+Level: 64
+--------
+Item Level: 82
+--------
+Maximum Quality is 40% (implicit)
+--------
++72 to maximum Life
++24 to Accuracy Rating
+Minions have 35% increased Critical Hit Chance
+Minions have +20% to Critical Damage Bonus
++36% to Lightning Resistance";
+
+const PHOENIX_CLUTCHES: &str = "\
+Item Class: Gloves
+Rarity: Rare
+Phoenix Clutches
+Sirenscale Gloves
+--------
+Energy Shield: 170 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
++81 to maximum Energy Shield
+25% increased Energy Shield
++44 to maximum Life
++38% to Fire Resistance
++34% to Cold Resistance
+14% reduced Ignite Duration on you";
+
+const GALE_HOLD: &str = "\
+Item Class: Gloves
+Rarity: Rare
+Gale Hold
+Sirenscale Gloves
+--------
+Energy Shield: 195 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
++82 to maximum Energy Shield
+78% increased Energy Shield
++38 to maximum Life
++40% to Fire Resistance";
+
+const GLYPH_HOLD: &str = "\
+Item Class: Gloves
+Rarity: Rare
+Glyph Hold
+Sirenscale Gloves
+--------
+Quality: +20% (augmented)
+Energy Shield: 326 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+58% increased Armour, Evasion and Energy Shield (rune)
+--------
++84 to maximum Energy Shield
+112% increased Energy Shield
++110 to Stun Threshold
+60% increased effect of Socketed Augment Items (crafted)
++42% to Fire Resistance
++24% to Chaos Resistance";
+
+const RAPTURE_EMBLEM_705: &str = "\
+Item Class: Foci
+Rarity: Rare
+Rapture Emblem
+Tasalian Focus
+--------
+Energy Shield: 296 (augmented)
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Unfaltering\" (Tier: 1) }
+96(92-100)% increased Energy Shield (fractured)
+{ Prefix Modifier \"Magister's\" (Tier: 1) }
++1 to Level of all Spell Skills (fractured)
+{ Prefix Modifier \"Resplendent\" (Tier: 3) }
++70(63-74) to maximum Energy Shield
+{ Suffix Modifier \"of the Abyss\" (Tier: 1) }
++25(23-27)% to Chaos Resistance
+{ Suffix Modifier \"of the Inuit\" (Tier: 2) }
++38(36-40)% to Cold Resistance
+{ Suffix Modifier \"of the Virtuoso\" (Tier: 2) }
+21(20-23)% increased Cast Speed
+--------
+Fractured Item";
+
+const GRIM_COLLAR_15: &str = "\
+Item Class: Amulets
+Rarity: Rare
+Grim Collar
+Solar Amulet
+--------
+Item Level: 82
+--------
++15 to Spirit (implicit)
+--------
++45 to Spirit
++74 to Accuracy Rating
+42% increased maximum Energy Shield
++3 to Level of all Minion Skills
++41% to Fire Resistance
++26 to Intelligence";
+
+const HORROR_HEART_31: &str = "\
+Item Class: Amulets
+Rarity: Rare
+Horror Heart
+Solar Amulet
+--------
+Item Level: 82
+--------
++14 to Spirit (implicit)
+--------
++48 to Spirit
++66 to maximum Life
++38 to maximum Mana
++3 to Level of all Minion Skills
++39% to Cold Resistance
++21% to Chaos Resistance";
+
+const GHOUL_KNUCKLE_712: &str = "\
+Item Class: Rings
+Rarity: Rare
+Ghoul Knuckle
+Unset Ring
+--------
+Item Level: 82
+--------
+Grants 1 additional Skill Slot (implicit)
+--------
++76 to maximum Life
++42 to maximum Energy Shield
+Minions have 34% increased Critical Hit Chance
+Minions have +19% to Critical Damage Bonus
++39% to Cold Resistance";
+
+const AMETHYST_FLUX_RING: &str = "\
+Item Class: Rings
+Rarity: Rare
+Dusk Band
+Amethyst Ring
+--------
+Item Level: 82
+--------
++13% to Chaos Resistance (implicit)
+--------
++78 to maximum Life
++45 to maximum Energy Shield
++42% to Fire Resistance
++30 to Intelligence";
+
+fn make_verdict(
+    fair_div: f64,
+    as_is_ml_div: f64,
+    projected_ml_div: Option<f64>,
+    live_comps: Option<LiveCompsResult>,
+    source: V3PriceSource,
+) -> V3PriceVerdict {
+    V3PriceVerdict {
+        fair_div,
+        fast_div: (fair_div * 0.85 * 100.0).round() * 0.01,
+        as_is_ml_div,
+        projected_ml_div,
+        live_comps,
+        source,
+        reliability: PriceReliability::High,
+        ..Default::default()
+    }
+}
+
+// =========================================================================
+// 1. synth.rs deterministic tests
+// =========================================================================
+
+#[test]
+fn synth_brimstone_torc_q34_scales_plus3_minion_to_plus4() {
+    let pdb = Poe2Db::empty();
+    let parsed = parse_poe2_item(BRIMSTONE_TORC, &pdb).expect("parse Brimstone Torc");
+    let catalyzed = set_catalyst_quality(BRIMSTONE_TORC, &parsed, 34, "Minion Modifiers");
+
+    assert!(
+        catalyzed.contains("Quality (Minion Modifiers): +34% (augmented)"),
+        "expected Q34 Minion header, got:\n{catalyzed}"
+    );
+    assert!(
+        catalyzed.contains("+4 to Level of all Minion Skills"),
+        "expected floor(3 * 1.34) = +4 Minion Skills, got:\n{catalyzed}"
+    );
+    // Non-minion mods stay untouched
+    assert!(catalyzed.contains("+42 to Spirit"));
+    assert!(catalyzed.contains("+20% to Maximum Quality"));
+}
+
+#[test]
+fn synth_storm_whorl_q60_scales_minion_crit_and_crit_dmg() {
+    let pdb = Poe2Db::empty();
+    let parsed = parse_poe2_item(STORM_WHORL, &pdb).expect("parse Storm Whorl");
+    let catalyzed = set_catalyst_quality(STORM_WHORL, &parsed, 60, "Minion Modifiers");
+
+    assert!(catalyzed.contains("Quality (Minion Modifiers): +60% (augmented)"));
+    assert!(
+        catalyzed.contains("Minions have 56% increased Critical Hit Chance"),
+        "expected floor(35 * 1.60) = 56%, got:\n{catalyzed}"
+    );
+    assert!(
+        catalyzed.contains("Minions have +32% to Critical Damage Bonus"),
+        "expected floor(20 * 1.60) = +32%, got:\n{catalyzed}"
+    );
+    assert!(catalyzed.contains("+72 to maximum Life"));
+}
+
+#[test]
+fn synth_phoenix_clutches_horror_projects_q20_and_58pct_iron_runes() {
+    let pdb = Poe2Db::empty();
+    let parsed = parse_poe2_item(PHOENIX_CLUTCHES, &pdb).expect("parse Phoenix Clutches");
+    let dead_s_idx = parsed
+        .mods
+        .iter()
+        .position(|m| m.text.to_ascii_lowercase().contains("ignite duration"))
+        .expect("find ignite duration suffix");
+
+    let synth_txt = add_horror_and_project_runes(PHOENIX_CLUTCHES, &parsed, Some(dead_s_idx));
+    assert!(synth_txt.contains("Quality: +20% (augmented)"));
+    assert!(synth_txt.contains("60% increased effect of Socketed Augment Items (crafted)"));
+    assert!(synth_txt.contains("58% increased Armour, Evasion and Energy Shield (rune)"));
+    assert!(!synth_txt.to_ascii_lowercase().contains("ignite duration"));
+
+    let re_parsed = parse_poe2_item(&synth_txt, &pdb).expect("reparse horror output");
+    // 170 observed at Q0 25% ES => base+flat = 136 => 136 * (1 + 0.25 + 0.58) * 1.20 = 299 ES (>= 264 ES!)
+    assert!(
+        re_parsed.energy_shield >= 264,
+        "expected projected Horror ES >= 264, got {}",
+        re_parsed.energy_shield
+    );
+    assert_eq!(re_parsed.quality, 20);
+}
+
+#[test]
+fn synth_void_flux_converts_ele_res_to_exact_same_tier_chaos_res() {
+    let pdb = Poe2Db::empty();
+    let parsed = parse_poe2_item(AMETHYST_FLUX_RING, &pdb).expect("parse Amethyst Ring");
+    let fire_idx = parsed
+        .mods
+        .iter()
+        .position(|m| m.text.contains("Fire Resistance"))
+        .expect("find T1 Fire Res");
+
+    let fluxed = replace_ele_res_with_chaos_res(AMETHYST_FLUX_RING, &parsed, fire_idx);
+    assert!(
+        fluxed.contains("+25% to Chaos Resistance"),
+        "expected T1 +25% Chaos Res, got:\n{fluxed}"
+    );
+    assert!(!fluxed.contains("Fire Resistance"));
+    // Implicit Chaos Res on Amethyst Ring is preserved!
+    assert!(fluxed.contains("+13% to Chaos Resistance (implicit)"));
+}
+
+// =========================================================================
+// 2. moves.rs hard trap guards & curated move generation tests
+// =========================================================================
+
+#[test]
+fn moves_glyph_hold_blocks_annul_and_incurable_hide() {
+    let pdb = Poe2Db::empty();
+    let prices = SolverPrices::test_fixture();
+    let parsed = parse_poe2_item(GLYPH_HOLD, &pdb).expect("parse Glyph Hold");
+    let pricing = make_verdict(24.0, 22.0, None, None, V3PriceSource::MlPrior);
+
+    let (cands, warnings) = generate_candidate_moves(&parsed, GLYPH_HOLD, &pdb, &prices, &pricing);
+    let ids: Vec<&str> = cands.iter().map(|c| c.move_id.as_str()).collect();
+
+    assert!(ids.contains(&"stop"));
+    assert!(
+        !ids.iter().any(|id| id.contains("annul")),
+        "Glyph Hold must NEVER emit Annulment: {ids:?}"
+    );
+    assert!(
+        !ids.iter().any(|id| id.contains("forgemark") || id.contains("hide")),
+        "Glyph Hold (>100% combined ES + finished Horror) must NEVER emit Incurable Hide: {ids:?}"
+    );
+    assert!(
+        !ids.contains(&"essence_horror"),
+        "Already-Horror crafted Glyph Hold must not re-emit Horror: {ids:?}"
+    );
+    assert!(
+        warnings.iter().any(|w| w.contains("Combined Hybrid %ES")),
+        "expected Combined Hybrid %ES warning, got {warnings:?}"
+    );
+}
+
+#[test]
+fn moves_rapture_emblem_705_emits_cycle_and_stop_never_chaos_orb() {
+    let pdb = Poe2Db::empty();
+    let prices = SolverPrices::test_fixture();
+    let parsed = parse_poe2_item(RAPTURE_EMBLEM_705, &pdb).expect("parse Rapture Emblem");
+    let pricing = make_verdict(15.0, 14.0, None, None, V3PriceSource::MlPrior);
+
+    let (cands, _) =
+        generate_candidate_moves(&parsed, RAPTURE_EMBLEM_705, &pdb, &prices, &pricing);
+    let ids: Vec<&str> = cands.iter().map(|c| c.move_id.as_str()).collect();
+
+    assert!(ids.contains(&"stop"));
+    let cycle = cands
+        .iter()
+        .find(|c| c.move_id == "cycle_2frac_p")
+        .expect("Rapture Emblem (2 fractured prefixes + T3 +70 ES) must emit 2-Frac Cycle");
+    // Bug 3 regression: `+1 Spell Skills` is already fractured (`IncreaseSocketedGemLevel`), so
+    // `2-Frac P3 Cycle` MUST NOT target `+1 to Level of all Minion Skills` — it must target
+    // `T1 +85 to maximum Energy Shield` with realistic 3-choice unveil odds (`<= 0.25`, `>= 4.0 cycles`).
+    assert_eq!(cycle.outcomes.len(), 1);
+    let outcome = &cycle.outcomes[0];
+    assert!(
+        !outcome.label.contains("Minion Skills"),
+        "2-Frac P3 Cycle must NOT target +1 Minion Skills when +1 Spell Skills is fractured: {}",
+        outcome.label
+    );
+    assert!(
+        outcome.label.contains("+85 to maximum Energy Shield"),
+        "2-Frac P3 Cycle on %ES + +1 Spell fractured Focus must target T1 +85 Flat ES: {}",
+        outcome.label
+    );
+    assert!(
+        !outcome
+            .synthesized_text
+            .as_deref()
+            .unwrap_or("")
+            .contains("Minion Skills"),
+        "synthesized cycle outcome must NOT contain conflicting +1 Minion Skills"
+    );
+    assert!(
+        outcome
+            .synthesized_text
+            .as_deref()
+            .unwrap_or("")
+            .contains("+85 to maximum Energy Shield"),
+        "synthesized cycle outcome must contain T1 +85 Flat ES"
+    );
+    assert!(
+        !outcome.label.contains("~2.5 cycles"),
+        "p_hit_cycle must reflect realistic 3-choice unveil odds (<= 0.25 -> >= 4.0 cycles), got: {}",
+        outcome.label
+    );
+    assert!(
+        !ids.iter().any(|id| id.contains("chaos_1c") || id == &"chaos"),
+        "Rapture Emblem must NEVER emit bare Chaos Orb: {ids:?}"
+    );
+    assert!(
+        !ids.iter().any(|id| id.contains("forgemark")),
+        "Fractured Rapture Emblem must NEVER emit Forgemark: {ids:?}"
+    );
+}
+
+#[test]
+fn moves_grim_collar_and_horror_heart_emit_breach_without_crystallisation_omen() {
+    let pdb = Poe2Db::empty();
+    let prices = SolverPrices::test_fixture();
+    let pricing = make_verdict(8.0, 8.0, None, None, V3PriceSource::MlPrior);
+
+    for (label, text) in [("Grim Collar #15", GRIM_COLLAR_15), ("Horror Heart #31", HORROR_HEART_31)]
+    {
+        let parsed = parse_poe2_item(text, &pdb).expect(label);
+        let (cands, _) = generate_candidate_moves(&parsed, text, &pdb, &prices, &pricing);
+        let breach = cands
+            .iter()
+            .find(|c| c.move_id == "essence_breach")
+            .unwrap_or_else(|| panic!("{label} must emit Essence of the Breach"));
+
+        assert!(
+            !breach.action_label.contains("Crystallisation"),
+            "{label} is 3P/3S -> must NOT add Sinistral Crystallisation omen: {}",
+            breach.action_label
+        );
+        assert_eq!(breach.outcomes.len(), 3, "{label} must enumerate all 3 prefix removals");
+        let prob_sum: f64 = breach.outcomes.iter().map(|o| o.prob).sum();
+        assert!((prob_sum - 1.0).abs() < 1e-6);
+        assert!(
+            breach
+                .outcomes
+                .iter()
+                .all(|o| o.synthesized_text.as_deref().unwrap_or("").contains("+4 to Level of all Minion Skills")),
+            "{label} Breach outcomes must project Q34 +4 Minion Skills!"
+        );
+    }
+}
+
+#[test]
+fn moves_storm_whorl_2p3s_emits_sinistral_crystallisation_plus_breach() {
+    let pdb = Poe2Db::empty();
+    let prices = SolverPrices::test_fixture();
+    let parsed = parse_poe2_item(STORM_WHORL, &pdb).expect("parse Storm Whorl");
+    let pricing = make_verdict(6.0, 6.0, None, None, V3PriceSource::MlPrior);
+
+    let (cands, _) = generate_candidate_moves(&parsed, STORM_WHORL, &pdb, &prices, &pricing);
+    let breach = cands
+        .iter()
+        .find(|c| c.move_id == "essence_breach")
+        .expect("Storm Whorl must emit Sinistral Crystallisation + Essence of the Breach");
+
+    assert!(
+        breach.action_label.contains("Sinistral Crystallisation"),
+        "2P/3S Storm Whorl MUST pair Sinistral Crystallisation: {}",
+        breach.action_label
+    );
+    assert_eq!(breach.outcomes.len(), 2, "must enumerate both prefixes");
+    assert!(
+        breach
+            .outcomes
+            .iter()
+            .all(|o| o.synthesized_text.as_deref().unwrap_or("").contains("Quality (Minion Modifiers): +60%")),
+        "Storm Whorl Breach outcomes must project Q60 Minion Catalysts"
+    );
+}
+
+#[test]
+fn moves_ghoul_knuckle_712_emits_liege_and_plain_collarbone_zero_risk() {
+    let pdb = Poe2Db::empty();
+    let prices = SolverPrices::test_fixture();
+    let parsed = parse_poe2_item(GHOUL_KNUCKLE_712, &pdb).expect("parse Ghoul Knuckle");
+    let pricing = make_verdict(4.5, 4.5, None, None, V3PriceSource::MlPrior);
+
+    let (cands, _) = generate_candidate_moves(&parsed, GHOUL_KNUCKLE_712, &pdb, &prices, &pricing);
+    let liege = cands
+        .iter()
+        .find(|c| c.move_id == "desecrate_liege_open_p")
+        .expect("Ghoul Knuckle #712 must emit Omen of the Liege + Preserved Collarbone");
+    let plain = cands
+        .iter()
+        .find(|c| c.move_id == "desecrate_open_p")
+        .expect("Ghoul Knuckle #712 must emit Preserved Collarbone");
+
+    assert!(liege.is_zero_risk);
+    assert!(plain.is_zero_risk);
+    assert!(liege.action_label.contains("Omen of the Liege"));
+    assert!(liege.action_label.contains("Preserved Collarbone"));
+    assert!(
+        !liege.action_label.contains("Necromancy"),
+        "2P/3S has 0 open suffixes -> no Sinistral Necromancy omen needed!"
+    );
+}
+
+#[test]
+fn moves_phoenix_clutches_and_gale_hold_horror_omen_legality() {
+    let pdb = Poe2Db::empty();
+    let prices = SolverPrices::test_fixture();
+    let pricing = make_verdict(5.0, 2.0, Some(5.0), None, V3PriceSource::MlPrior);
+
+    // Phoenix Clutches: 2S 3P/3S -> Essence of Horror with NO Crystallisation omen!
+    let p_phoenix = parse_poe2_item(PHOENIX_CLUTCHES, &pdb).expect("parse Phoenix");
+    let (c_phoenix, _) =
+        generate_candidate_moves(&p_phoenix, PHOENIX_CLUTCHES, &pdb, &prices, &pricing);
+    let h_phoenix = c_phoenix
+        .iter()
+        .find(|c| c.move_id == "essence_horror")
+        .expect("Phoenix Clutches must emit Essence of Horror");
+    assert!(
+        !h_phoenix.action_label.contains("Crystallisation"),
+        "3P/3S Phoenix Clutches needs NO Dextral Crystallisation: {}",
+        h_phoenix.action_label
+    );
+    assert_eq!(h_phoenix.outcomes.len(), 3);
+
+    // Gale Hold: 2S 3P/1S -> Omen of Dextral Crystallisation + Essence of Horror!
+    let p_gale = parse_poe2_item(GALE_HOLD, &pdb).expect("parse Gale Hold");
+    let (c_gale, _) = generate_candidate_moves(&p_gale, GALE_HOLD, &pdb, &prices, &pricing);
+    let h_gale = c_gale
+        .iter()
+        .find(|c| c.move_id == "essence_horror")
+        .expect("Gale Hold must emit Dextral Crystallisation + Essence of Horror");
+    assert!(
+        h_gale.action_label.contains("Dextral Crystallisation"),
+        "3P/1S Gale Hold MUST use Dextral Crystallisation: {}",
+        h_gale.action_label
+    );
+    assert_eq!(h_gale.outcomes.len(), 1);
+    // Also verify Omen of the Liege is NEVER emitted on Gloves (Rib)!
+    assert!(
+        !c_gale
+            .iter()
+            .any(|c| c.action_label.contains("Omen of the Liege")),
+        "Omen of the Liege must NEVER be emitted on Rib (Armour)"
+    );
+}
+
+#[test]
+fn moves_amethyst_ring_is_eligible_for_void_flux() {
+    let pdb = Poe2Db::empty();
+    let prices = SolverPrices::test_fixture();
+    let parsed = parse_poe2_item(AMETHYST_FLUX_RING, &pdb).expect("parse Amethyst Ring");
+    let pricing = make_verdict(3.0, 3.0, None, None, V3PriceSource::MlPrior);
+
+    let (cands, _) =
+        generate_candidate_moves(&parsed, AMETHYST_FLUX_RING, &pdb, &prices, &pricing);
+    let flux = cands
+        .iter()
+        .find(|c| c.move_id == "void_flux")
+        .expect("Amethyst Ring with 0 explicit Chaos Res must be Void Flux eligible");
+    assert_eq!(flux.outcomes.len(), 1);
+    assert!(
+        flux.outcomes[0]
+            .synthesized_text
+            .as_deref()
+            .unwrap_or("")
+            .contains("+25% to Chaos Resistance")
+    );
+}
+
+// =========================================================================
+// 3. eval.rs ratio anchoring, downside guard & full pipeline tests
+// =========================================================================
+
+#[test]
+fn eval_ratio_anchoring_and_downside_guard_behave_accurately() {
+    let pdb = Poe2Db::empty();
+    let prices = SolverPrices::test_fixture();
+    let dir = PathBuf::from(".");
+
+    // Live Trade2 says Grim Collar is worth 10.0d, while ML prior was 5.0d -> ratio anchor = 2.0x!
+    let live_lc = LiveCompsResult {
+        comp_count: 8,
+        floor_div: Some(9.0),
+        q25_div: Some(9.6),
+        median_div: Some(10.6),
+        reliability: PriceReliability::High,
+        ..Default::default()
+    };
+    let pricing = make_verdict(
+        10.0,
+        5.0,
+        None,
+        Some(live_lc),
+        V3PriceSource::LiveCompsAndMl,
+    );
+    assert!((eval::compute_ratio_anchor_scale(&pricing) - 2.0).abs() < 1e-6);
+
+    let req = CraftAdvisorRequest {
+        item_text: GRIM_COLLAR_15,
+        league: "Conquerors of Wraeclast",
+        league_dir: &dir,
+        pdb: &pdb,
+        prices: &prices,
+        allow_live_comps: false,
+        no_cache: true,
+        min_craft_net_div: 0.25,
+        poesessid: None,
+        bin_override: None,
+    };
+
+    // Mock poe2price returns raw ML prices:
+    // - If Spirit is KEPT (+45 Spirit + +4 Minion): raw ML = 12.0d -> anchored 24.0d!
+    // - If Spirit is DELETED (+4 Minion only): raw ML = 2.5d -> anchored 5.0d!
+    let report = advise_item_v3_with_evaluator(&req, pricing.clone(), |texts| {
+        texts
+            .iter()
+            .map(|t| {
+                if t.contains("+4 to Level of all Minion Skills") && t.contains("+45 to Spirit") {
+                    Some(12.0)
+                } else if t.contains("+4 to Level of all Minion Skills") {
+                    Some(2.5)
+                } else {
+                    Some(5.0)
+                }
+            })
+            .collect()
+    })
+    .expect("advise Grim Collar");
+
+    assert_eq!(
+        report.verdict.move_id, "essence_breach",
+        "expected Breach to win with +4.5d+ anchored EV, got verdict {:?}, alts: {:?}",
+        report.verdict, report.alternatives
+    );
+    assert!(report.verdict.net_div > 4.0);
+    assert!(report.verdict.transparent_summary.contains("67%"));
+    assert!(report.alternatives.iter().any(|a| a.move_id == "stop"));
+
+    // Now test the downside guard: risky gamble with tiny +0.12d net vs 3.0d expected downside
+    // (0.10 * 3.0 = 0.30d hurdle > 0.12d) MUST promote Sell As-Is!
+    let risky_cand = CandidateMove {
+        move_id: "risky_test".into(),
+        short_name: "Risky Gamble".into(),
+        action_label: "Risky Gamble".into(),
+        badge: "BREACH".into(),
+        target_slot: "RAND_P".into(),
+        target_mod: "Test".into(),
+        cost_div: 1.0,
+        is_zero_risk: false,
+        outcomes: vec![
+            CandidateOutcome {
+                label: "Hit".into(),
+                prob: 0.5,
+                is_hit: true,
+                synthesized_text: Some("HIT_TEXT".into()),
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+            },
+            CandidateOutcome {
+                label: "Brick".into(),
+                prob: 0.5,
+                is_hit: false,
+                synthesized_text: Some("BRICK_TEXT".into()),
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+            },
+        ],
+        plan_steps: vec![],
+    };
+    let stop_cand = CandidateMove {
+        move_id: "stop".into(),
+        short_name: "Sell As-Is".into(),
+        action_label: "STOP & Sell As-Is".into(),
+        badge: "STOP".into(),
+        target_slot: String::new(),
+        target_mod: String::new(),
+        cost_div: 0.0,
+        is_zero_risk: true,
+        outcomes: vec![CandidateOutcome {
+            label: "Sell".into(),
+            prob: 1.0,
+            is_hit: true,
+            synthesized_text: None,
+            extra_cost_div: 0.0,
+            fixed_value_div: None,
+        }],
+        plan_steps: vec![],
+    };
+    let flat_pricing = make_verdict(10.0, 10.0, None, None, V3PriceSource::MlPrior);
+    // Hit = 18.24d, Brick = 4.0d -> gross EV = 11.12d - 1.0d = 10.12d -> net = +0.12d
+    // Expected downside = 0.5 * (10 - 4) = 3.0d -> required_net = 0.30d > 0.12d -> STOP wins!
+    let ranked = evaluate_candidates_with_evaluator(
+        &[stop_cand, risky_cand],
+        &flat_pricing,
+        0.05,
+        |texts| {
+            texts
+                .iter()
+                .map(|&t| if t == "HIT_TEXT" { Some(18.24) } else { Some(4.0) })
+                .collect()
+        },
+    );
+    assert_eq!(ranked[0].move_id, "stop", "downside guard must promote Sell As-Is");
+    assert_eq!(ranked[1].move_id, "risky_test");
+    assert!((ranked[1].expected_downside_div - 3.0).abs() < 1e-4);
+}
+
+#[test]
+fn eval_unavailable_pricer_emits_check_verdict_never_vendor() {
+    let pdb = Poe2Db::empty();
+    let prices = SolverPrices::test_fixture();
+    let dir = PathBuf::from(".");
+
+    // Simulate HTTP 429 / missing poe2price: ml_estimate = None, live_comps = None
+    let (fair, fast, source, reliability) =
+        crate::v3_pricer::reconcile_v3_price(0.0, 0.0, 0.0, 0, None, false);
+    assert_eq!(source, V3PriceSource::Unavailable);
+    assert_eq!(reliability, PriceReliability::Low);
+
+    let unavailable_pricing = V3PriceVerdict {
+        fair_div: fair,
+        fast_div: fast,
+        as_is_ml_div: 0.0,
+        projected_ml_div: None,
+        ml_estimate: None,
+        live_comps: None,
+        source,
+        reliability,
+        ..Default::default()
+    };
+
+    let req = CraftAdvisorRequest {
+        item_text: GHOUL_KNUCKLE_712,
+        league: "Conquerors of Wraeclast",
+        league_dir: &dir,
+        pdb: &pdb,
+        prices: &prices,
+        allow_live_comps: false,
+        no_cache: true,
+        min_craft_net_div: 0.25,
+        poesessid: None,
+        bin_override: None,
+    };
+
+    let mut batch_calls = 0usize;
+    let report = advise_item_v3_with_evaluator(&req, unavailable_pricing, |texts| {
+        batch_calls += 1;
+        vec![None; texts.len()]
+    })
+    .expect("advise unavailable item");
+
+    assert_eq!(report.pricing.source, V3PriceSource::Unavailable);
+    assert_eq!(report.verdict.move_id, "stop");
+    assert_eq!(report.verdict.badge, "CHECK");
+    assert_eq!(report.verdict.short_name, "Check Manually");
+    assert!(
+        report
+            .verdict
+            .transparent_summary
+            .contains("ML pricer unavailable/rate-limited"),
+        "unexpected summary: {}",
+        report.verdict.transparent_summary
+    );
+    assert!(
+        !report.verdict.badge.eq_ignore_ascii_case("VENDOR"),
+        "Unavailable pricer must NEVER emit VENDOR!"
+    );
+    assert!(
+        !report
+            .verdict
+            .short_name
+            .to_ascii_lowercase()
+            .contains("vendor"),
+        "Unavailable pricer must NEVER recommend Vendor for Gold!"
+    );
+    assert_eq!(
+        batch_calls, 0,
+        "Unavailable root pricing must not fire doomed batch calls"
+    );
+}
+
+// =========================================================================
+// 4. unveil.rs 3-way ranking & Abyssal Echoes reroll tests
+// =========================================================================
+
+#[test]
+fn unveil_v3_ranks_three_options_and_detects_weak_echoes_reroll() {
+    let pdb = Poe2Db::empty();
+    let prices = SolverPrices::test_fixture();
+    let dir = PathBuf::from(".");
+    let veiled_ring = "\
+Item Class: Rings
+Rarity: Rare
+Ghoul Knuckle
+Unset Ring
+--------
+Item Level: 82
+--------
+Grants 1 additional Skill Slot (implicit)
+--------
++76 to maximum Life
++42 to maximum Energy Shield
+Desecrated Prefix
+Minions have 34% increased Critical Hit Chance
+Minions have +19% to Critical Damage Bonus
++39% to Cold Resistance";
+
+    let ctx = V3UnveilContext {
+        league: "Conquerors of Wraeclast",
+        league_dir: &dir,
+        pdb: &pdb,
+        prices: &prices,
+        no_cache: true,
+        bin_override: None,
+    };
+
+    // Case A: Clear strong winner (#2 Minions deal 22% increased Damage = 14.5d vs 7.2d vs 5.0d)
+    let opts_strong = [
+        "+65 to maximum Life".to_string(),
+        "Minions deal 22% increased Damage".to_string(),
+        "+18 to Accuracy Rating".to_string(),
+    ];
+    let rep = evaluate_well_unveil_v3_with_evaluator(veiled_ring, &opts_strong, &ctx, |texts| {
+        texts
+            .iter()
+            .map(|t| {
+                if t.contains("Minions deal 22% increased Damage") {
+                    Some(14.5)
+                } else if t.contains("+65 to maximum Life") {
+                    Some(7.2)
+                } else if t.contains("Accuracy Rating") {
+                    Some(5.0)
+                } else {
+                    Some(4.8) // base
+                }
+            })
+            .collect()
+    })
+    .expect("evaluate strong unveil");
+
+    assert_eq!(rep.best_index, 1);
+    assert_eq!(rep.options[0].rank, 1);
+    assert!((rep.best_value_div - 14.5).abs() < 1e-4);
+    assert!((rep.margin_over_second_div - 7.3).abs() < 1e-4);
+    assert!(!rep.recommend_echoes_reroll);
+    assert!(rep.verdict_banner.contains("PICK #2"));
+
+    // Case B: High-value 12d base where all 3 unveil options are junk (+0.1d lift vs 2.8d Echoes)
+    let opts_weak = [
+        "+12 to Accuracy Rating".to_string(),
+        "10% increased Light Radius".to_string(),
+        "+14 to maximum Mana".to_string(),
+    ];
+    let rep_weak = evaluate_well_unveil_v3_with_evaluator(veiled_ring, &opts_weak, &ctx, |texts| {
+        texts
+            .iter()
+            .map(|t| {
+                if t.contains("Accuracy") {
+                    Some(12.1)
+                } else if t.contains("Light Radius") {
+                    Some(12.0)
+                } else if t.contains("Mana") {
+                    Some(12.2)
+                } else {
+                    Some(12.0) // high-value base
+                }
+            })
+            .collect()
+    })
+    .expect("evaluate weak unveil");
+
+    assert!(
+        rep_weak.recommend_echoes_reroll,
+        "expected Abyssal Echoes reroll recommendation on weak 3-way options, got: {}",
+        rep_weak.verdict_banner
+    );
+    assert!(rep_weak.verdict_banner.contains("REROLL"));
+}

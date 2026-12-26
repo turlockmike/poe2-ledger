@@ -1,61 +1,59 @@
-//! `pcb` (`poe2-ledger-cli`): PoE2 Crafting Bench CLI — Expectimax/MDP crafting solver,
-//! exact crafting odds / ilvl sweetspot / Markov chain / Monte Carlo funnel simulator,
-//! 12x12 & 24x24 merchant repricer + craft playbook desk, poe.ninja price fetcher,
-//! Trade2 `status: securable` price checker, offline stash-screenshot analyzer, and run ledger.
+//! `pcb` (`poe2-ledger-cli`): PoE2 Crafting Bench V3 CLI — Concrete-Outcome V3 Craft Advisor,
+//! Unified Live Trade2 + `poe2price -m` pricer, 10-slot live crafting recipe scanner,
+//! 3-way Well of Souls unveil ranker, exact crafting odds / ilvl sweetspot / Markov / Monte Carlo
+//! simulator, 12x12 & 24x24 merchant repricer + craft stash desk, poe.ninja price fetcher,
+//! offline stash-screenshot analyzer, and run ledger.
 
 mod advise;
 mod brief;
 mod craft_sim;
-mod craft_solve;
 mod craft_stash;
 mod crafting_truth;
-mod featurize;
 mod filter_cmd;
 mod history;
+mod item_cmd;
 mod market_cmd;
 mod mcp_cmd;
 mod merchant;
+mod recipes_cmd;
 mod regex_cmd;
 mod sales;
 mod session;
 mod skill_cmd;
 mod trades;
-mod train;
 mod unveil;
 
-use advise::{AdviseArgs, WarmSurfaceArgs, run_advise, run_warm_surface};
+use advise::{AdviseArgs, run_advise};
 use anyhow::Result;
+use brief::{BriefArgs, run_brief};
 use clap::{CommandFactory, Parser, Subcommand};
 use craft_sim::{
     FunnelArgs, MarkovArgs, OddsArgs, SweetspotArgs, run_funnel, run_markov, run_odds,
     run_sweetspot,
 };
-use craft_solve::{
-    CraftSolveArgs, ItemInputSource, LegalMovesArgs, LiveCompsArgs, run_craft_solve,
-    run_legal_moves, run_live_comps,
-};
 use craft_stash::{CraftStashArgs, run_craft_stash};
-use featurize::{FeaturizeArgs, run_featurize};
 use filter_cmd::{FilterArgs, run_filter};
-use brief::{BriefArgs, run_brief};
 use history::{HistoryArgs, LastArgs, run_history, run_last};
+use item_cmd::{
+    ItemInputSource, LegalMovesArgs, LiveCompsArgs, PriceItemArgs, run_legal_moves, run_live_comps,
+    run_price_item,
+};
 use market_cmd::{MarketArgs, run_market};
 use mcp_cmd::{McpArgs, McpContext, run_mcp};
 use merchant::{MerchantArgs, run_merchant};
+use recipes_cmd::{RecipesArgs, run_recipes};
 use regex_cmd::{RegexArgs, run_regex};
 use sales::{LoginArgs, SalesArgs, run_login, run_sales};
 use session::{SessionArgs, run_session};
 use skill_cmd::render_skill_topic;
 use trades::{TradesArgs, run_trades};
-use train::{TrainArgs, run_train};
 use unveil::{UnveilArgs, run_unveil};
 use poe2_core::engine::{FrameOutcome, NoopOcr, OverlayEngine};
 use poe2_core::item_filter::{
     FilterDb, ItemFilterConfig, diagnose_all_rules, parse_clipboard_for_filter,
 };
-use poe2_core::market::{NinjaClient, PriceBook, TradeClient};
+use poe2_core::market::NinjaClient;
 use poe2_core::models::PixelBox;
-use poe2_core::rare::{build_rare_trade_query, parse_clipboard_item};
 use poe2_core::stash::StashTabReader;
 use poe2_core::state::{MapRunRecord, PlayerState, Settings, league_state_dir};
 use poe2_cv::{ImageBgr, imread_bgr, imwrite_bgr_png};
@@ -114,12 +112,8 @@ enum Cmd {
         #[arg(long)]
         league: Option<String>,
     },
-    /// Price an item from a clipboard text file via Trade2 (`status: securable`).
-    PriceItem {
-        text_file: PathBuf,
-        #[arg(long)]
-        league: Option<String>,
-    },
+    /// Price a PoE2 item via the V3 Unified Live Pricer (`poe2price -m` + gated Trade2 comps).
+    PriceItem(PriceItemArgs),
     /// Simulate `OverlayEngine::process_frame` offline across a sequence of clean PNG screenshots,
     /// reporting exact ms, label counts, and tooltip cutouts, and optionally saving debug PNGs.
     SimulateHud {
@@ -136,32 +130,7 @@ enum Cmd {
         #[arg(long)]
         manual: bool,
     },
-    /// Solve optimal PoE2 1.0 crafting moves for an item via `poe2-craft-solver` (GBDT + Expectimax + optional MDP).
-    #[command(alias = "solve")]
-    CraftSolve {
-        /// Read raw PoE2 item text (`Ctrl+C` / `Ctrl+Alt+C`) from a file.
-        #[arg(long, conflicts_with_all = ["stdin", "clipboard"])]
-        file: Option<PathBuf>,
-        /// Read raw PoE2 item text from stdin.
-        #[arg(long, conflicts_with = "clipboard")]
-        stdin: bool,
-        /// Read raw PoE2 item text from the OS clipboard.
-        #[arg(long)]
-        clipboard: bool,
-        /// League name (defaults to configured active league or "Conquerors of Wraeclast").
-        #[arg(long)]
-        league: Option<String>,
-        /// Expectimax search depth (default: 3).
-        #[arg(long, default_value_t = 3)]
-        depth: u8,
-        /// Include exact infinite-horizon MDP policy iteration + 3k Monte Carlo risk rollouts.
-        #[arg(long)]
-        mdp: bool,
-        /// Emit full `poe2_craft_solver::SolveReport` JSON to stdout for AI agents.
-        #[arg(long)]
-        json: bool,
-    },
-    /// Deterministically list EVERY legal PoE2 1.0 crafting move (Omen, poe2db pool/outcome, live cost, 1-step EV) and blocked move reasons.
+    /// Deterministically list EVERY legal PoE2 1.0 crafting move (Omen, poe2db pool/outcome, live cost) and blocked move reasons.
     LegalMoves {
         /// Read raw PoE2 item text (`Ctrl+C` / `Ctrl+Alt+C`) from a file.
         #[arg(long, conflicts_with_all = ["stdin", "clipboard"])]
@@ -179,7 +148,7 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Fetch disk-cached (15m TTL) live Trade2 comps for a PoE2 item and auto-ingest raw comps for GBDT training.
+    /// Fetch disk-cached (15m TTL) live Trade2 comps for a PoE2 item with 2-step auto-relaxation.
     LiveComps {
         /// Read raw PoE2 item text (`Ctrl+C` / `Ctrl+Alt+C`) from a file.
         #[arg(long, conflicts_with_all = ["stdin", "clipboard"])]
@@ -252,19 +221,15 @@ enum Cmd {
     Sales(SalesArgs),
     /// Sign in to PoE via an isolated browser popup and save verified `POESESSID` into Windows Credential Manager.
     Login(LoginArgs),
-    /// Stream JSONL PoE2 items on stdin and emit 28-feature vectors + GBDT `(q30_d, q50_d)` on stdout.
-    Featurize(FeaturizeArgs),
-    /// Train the 20-slot strictly-monotonic Histogram GBDT (`POE2TR02`) natively in Rust.
-    Train(TrainArgs),
-    /// Rank 2–3 Well of Souls unveil choices against a PoE2 item in <1ms.
+    /// Rank 2–3 Well of Souls unveil choices via normalized V3 `poe2price` batching + Echoes reroll hint.
     Unveil(UnveilArgs),
     /// Build a deterministic PoE2 1.0 Craft Brief (legal moves, cached Trade2 comps, poe2price, slot memory).
     Brief(BriefArgs),
-    /// Fast (<150ms cached) multi-step crafting advisor powered by Depth-3/4 Expectimax + Live Trade2 Slot Surface.
+    /// V3 Concrete-Outcome Crafting Advisor (Unified Live Trade2 + `poe2price -m` + curated legal moves).
     Advise(AdviseArgs),
-    /// Warm (or refresh) the disk-cached Live Trade2 Slot Surface (`live_surface_<slot>.json`).
-    WarmSurface(WarmSurfaceArgs),
-    /// Ultra-compact (~15ms, zero network) session cockpit: Bankroll, Ange Sales, Craft Lab latency, & 8-slot Surface health.
+    /// Inspect, validate, or live-scan the 10-slot PoE2 1.0 crafting recipe catalog (`craft_recipes.json`).
+    Recipes(RecipesArgs),
+    /// Ultra-compact (~15ms, zero network) session cockpit: Bankroll, Ange Sales, Craft Lab latency, & V3 cache health.
     Session(SessionArgs),
     /// Compile a 0-false-positive PoE2 Waystone / Tablet stash-search regex under a 50 or 250 char budget.
     Regex(RegexArgs),
@@ -482,25 +447,10 @@ fn main() -> Result<()> {
                 );
             }
         }
-        Cmd::PriceItem { text_file, league } => {
-            let raw = std::fs::read_to_string(&text_file)?;
-            let item = parse_clipboard_item(&raw)
-                .ok_or_else(|| anyhow::anyhow!("Could not parse PoE2 item text"))?;
-            let ninja = NinjaClient::new(state_dir.join("ninja"));
-            let lg = match league {
-                Some(l) => l,
-                None => ninja.default_league()?,
-            };
-            let book: PriceBook = ninja.fetch_book(&lg, false)?;
-            let q = build_rare_trade_query(&item, 10, false);
-            let trade = TradeClient::with_state_dir(&state_dir);
-            match trade.query_price(&lg, &q, &book)? {
-                Some(quote) => println!(
-                    "{} ({}) -> {:.2} div ({} securable listings)",
-                    item.name, item.base_type, quote.divine, quote.total_listings
-                ),
-                None => println!("No securable listings found for {}", item.base_type),
-            }
+        Cmd::PriceItem(args) => {
+            let lg = resolve_league(args.league.clone(), &state_dir);
+            let out = run_price_item(&args, &lg, &state_dir, &cli.data_dir)?;
+            print_output(&out);
         }
         Cmd::SimulateHud {
             images,
@@ -606,36 +556,6 @@ fn main() -> Result<()> {
             }
             let _ = std::fs::remove_dir_all(&tmp_state);
         }
-        Cmd::CraftSolve {
-            file,
-            stdin,
-            clipboard,
-            league,
-            depth,
-            mdp,
-            json,
-        } => {
-            let input = if let Some(path) = file {
-                ItemInputSource::File(path)
-            } else if stdin {
-                ItemInputSource::Stdin
-            } else if clipboard {
-                ItemInputSource::Clipboard
-            } else {
-                ItemInputSource::Auto
-            };
-            let lg = resolve_league(league, &state_dir);
-            let out = run_craft_solve(&CraftSolveArgs {
-                input,
-                league: lg,
-                state_dir,
-                data_dir: cli.data_dir,
-                depth,
-                mdp,
-                json,
-            })?;
-            print_output(&out);
-        }
         Cmd::Merchant {
             refresh,
             force,
@@ -722,15 +642,6 @@ fn main() -> Result<()> {
             let out = run_login(&args, &lg)?;
             print_output(&out);
         }
-        Cmd::Featurize(args) => {
-            let lg = resolve_league(args.league.clone(), &state_dir);
-            run_featurize(&args, &lg, &state_dir, &cli.data_dir)?;
-        }
-        Cmd::Train(args) => {
-            let lg = resolve_league(args.league.clone(), &state_dir);
-            let out = run_train(&args, &lg, &state_dir, &cli.data_dir)?;
-            print_output(&out);
-        }
         Cmd::Unveil(args) => {
             let lg = resolve_league(args.league.clone(), &state_dir);
             let out = run_unveil(&args, &lg, &state_dir, &cli.data_dir)?;
@@ -746,9 +657,9 @@ fn main() -> Result<()> {
             let out = run_advise(&args, &lg, &state_dir, &cli.data_dir)?;
             print_output(&out);
         }
-        Cmd::WarmSurface(args) => {
+        Cmd::Recipes(args) => {
             let lg = resolve_league(args.league.clone(), &state_dir);
-            let out = run_warm_surface(&args, &lg, &state_dir)?;
+            let out = run_recipes(&args, &lg, &state_dir, &cli.data_dir)?;
             print_output(&out);
         }
         Cmd::Session(args) => {
@@ -914,75 +825,93 @@ mod tests {
     use craft_sim::{GradeArg, MechanicArg, SideArg};
 
     #[test]
-    fn parse_craft_solve_defaults_and_flags() {
+    fn parse_advise_v3_defaults_and_flags() {
         let cli = Cli::try_parse_from([
             "pcb",
             "--state-dir",
             "/tmp/state",
-            "craft-solve",
+            "advise",
             "--file",
             "item.txt",
             "--league",
             "Conquerors of Wraeclast",
-            "--depth",
-            "2",
-            "--mdp",
+            "--no-live",
+            "--no-cache",
+            "--no-log",
+            "--min-net",
+            "1.5",
             "--json",
         ])
-        .expect("parse craft-solve");
+        .expect("parse pcb advise");
 
         assert_eq!(cli.state_dir, Some(PathBuf::from("/tmp/state")));
         match cli.cmd.expect("subcommand") {
-            Cmd::CraftSolve {
-                file,
-                stdin,
-                clipboard,
-                league,
-                depth,
-                mdp,
-                json,
-            } => {
-                assert_eq!(file, Some(PathBuf::from("item.txt")));
-                assert!(!stdin);
-                assert!(!clipboard);
-                assert_eq!(league.as_deref(), Some("Conquerors of Wraeclast"));
-                assert_eq!(depth, 2);
-                assert!(mdp);
-                assert!(json);
+            Cmd::Advise(args) => {
+                assert_eq!(args.file, Some(PathBuf::from("item.txt")));
+                assert!(!args.stdin);
+                assert!(!args.clipboard);
+                assert_eq!(args.league.as_deref(), Some("Conquerors of Wraeclast"));
+                assert!(args.no_live);
+                assert!(args.no_cache);
+                assert!(args.no_log);
+                assert!((args.min_net - 1.5).abs() < 1e-9);
+                assert!(args.json);
             }
             other => panic!("unexpected command: {other:?}"),
         }
     }
 
     #[test]
-    fn parse_solve_alias_maps_to_craft_solve() {
-        let cli = Cli::try_parse_from(["pcb", "solve", "--clipboard", "--mdp"])
-            .expect("parse pcb solve alias");
-        match cli.cmd.expect("subcommand") {
-            Cmd::CraftSolve {
-                file,
-                stdin,
-                clipboard,
-                depth,
-                mdp,
-                json,
-                ..
-            } => {
-                assert!(file.is_none());
-                assert!(!stdin);
-                assert!(clipboard);
-                assert_eq!(depth, 3);
-                assert!(mdp);
-                assert!(!json);
-            }
-            other => panic!("unexpected command: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn parse_craft_solve_rejects_conflicting_inputs() {
-        let res = Cli::try_parse_from(["pcb", "craft-solve", "--file", "a.txt", "--stdin"]);
+    fn parse_advise_rejects_conflicting_inputs() {
+        let res = Cli::try_parse_from(["pcb", "advise", "--file", "a.txt", "--stdin"]);
         assert!(res.is_err());
+    }
+
+    #[test]
+    fn parse_recipes_and_price_item_flags() {
+        let rec = Cli::try_parse_from([
+            "pcb",
+            "recipes",
+            "--slot",
+            "boots",
+            "--league",
+            "Conquerors of Wraeclast",
+            "--live",
+            "--no-cache",
+            "--json",
+            "--validate",
+        ])
+        .expect("parse pcb recipes");
+        match rec.cmd.expect("subcommand") {
+            Cmd::Recipes(args) => {
+                assert_eq!(args.slot.as_deref(), Some("boots"));
+                assert_eq!(args.league.as_deref(), Some("Conquerors of Wraeclast"));
+                assert!(args.live);
+                assert!(args.no_cache);
+                assert!(args.json);
+                assert!(args.validate);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let price = Cli::try_parse_from([
+            "pcb",
+            "price-item",
+            "item.txt",
+            "--no-live",
+            "--no-cache",
+            "--json",
+        ])
+        .expect("parse pcb price-item");
+        match price.cmd.expect("subcommand") {
+            Cmd::PriceItem(args) => {
+                assert_eq!(args.text_file, Some(PathBuf::from("item.txt")));
+                assert!(args.no_live);
+                assert!(args.no_cache);
+                assert!(args.json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
     }
 
     #[test]
@@ -1266,35 +1195,6 @@ mod tests {
     }
 
     #[test]
-    fn parse_featurize_args_defaults_and_flags() {
-        let defaults = Cli::try_parse_from(["pcb", "featurize"]).expect("parse pcb featurize");
-        match defaults.cmd.expect("subcommand") {
-            Cmd::Featurize(args) => {
-                assert_eq!(args.mode, featurize::FeaturizeModeArg::Actual);
-                assert!(args.league.is_none());
-            }
-            other => panic!("unexpected command: {other:?}"),
-        }
-
-        let custom = Cli::try_parse_from([
-            "pcb",
-            "featurize",
-            "--mode",
-            "projected",
-            "--league",
-            "conquerors_of_wraeclast",
-        ])
-        .expect("parse pcb featurize custom");
-        match custom.cmd.expect("subcommand") {
-            Cmd::Featurize(args) => {
-                assert_eq!(args.mode, featurize::FeaturizeModeArg::Projected);
-                assert_eq!(args.league.as_deref(), Some("conquerors_of_wraeclast"));
-            }
-            other => panic!("unexpected command: {other:?}"),
-        }
-    }
-
-    #[test]
     fn parse_craft_stash_args_flags() {
         let cli = Cli::try_parse_from([
             "pcb",
@@ -1372,57 +1272,6 @@ mod tests {
                 assert!(args.refresh);
                 assert!(args.json);
                 assert_eq!(args.league.as_deref(), Some("Conquerors of Wraeclast"));
-            }
-            other => panic!("unexpected command: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn parse_train_args_defaults_and_flags() {
-        let minimal = Cli::try_parse_from([
-            "pcb",
-            "train",
-            "--input",
-            "rows.jsonl",
-            "--output",
-            "eval_trees_1_0.bin",
-        ])
-        .expect("parse pcb train minimal");
-        match minimal.cmd.expect("subcommand") {
-            Cmd::Train(args) => {
-                assert_eq!(args.input, PathBuf::from("rows.jsonl"));
-                assert_eq!(args.output, PathBuf::from("eval_trees_1_0.bin"));
-                assert!(!args.cv);
-                assert!(!args.json);
-                assert!(args.league.is_none());
-                assert!(args.poe2db.is_none());
-            }
-            other => panic!("unexpected command: {other:?}"),
-        }
-
-        let full = Cli::try_parse_from([
-            "pcb",
-            "train",
-            "--input",
-            "rows.jsonl",
-            "--output",
-            "out.bin",
-            "--cv",
-            "--json",
-            "--league",
-            "Conquerors of Wraeclast",
-            "--poe2db",
-            "poe2db_1_0.json",
-        ])
-        .expect("parse pcb train full");
-        match full.cmd.expect("subcommand") {
-            Cmd::Train(args) => {
-                assert_eq!(args.input, PathBuf::from("rows.jsonl"));
-                assert_eq!(args.output, PathBuf::from("out.bin"));
-                assert!(args.cv);
-                assert!(args.json);
-                assert_eq!(args.league.as_deref(), Some("Conquerors of Wraeclast"));
-                assert_eq!(args.poe2db, Some(PathBuf::from("poe2db_1_0.json")));
             }
             other => panic!("unexpected command: {other:?}"),
         }

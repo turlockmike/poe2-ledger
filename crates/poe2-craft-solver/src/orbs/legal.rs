@@ -7,7 +7,7 @@ use super::*;
 // =========================================================================
 
 /// Flat pre-resolved currency / omen / essence / forgemark / bone / catalyst prices built ONCE
-/// per `solve()` call so inner Expectimax nodes perform zero `HashMap<String, f64>` lookups.
+/// per call so legal-action enumeration performs zero `HashMap<String, f64>` lookups.
 #[derive(Clone, Debug)]
 pub(crate) struct ResolvedPrices {
     pub cpd: f64,
@@ -184,24 +184,6 @@ impl ActionEmitFilter {
             allow_inner_hide_2x_side: None,
             inner_rare_essence_mask: u128::MAX,
             inner_greater_essence_mask: u128::MAX,
-        }
-    }
-
-    #[inline]
-    pub(crate) const fn inner(
-        depth: u8,
-        cur_eval: f64,
-        allow_inner_hide_2x_side: Option<u8>,
-        inner_rare_essence_mask: u128,
-        inner_greater_essence_mask: u128,
-    ) -> Self {
-        Self {
-            inner_ply: true,
-            depth,
-            cur_eval,
-            allow_inner_hide_2x_side,
-            inner_rare_essence_mask,
-            inner_greater_essence_mask,
         }
     }
 }
@@ -1667,8 +1649,9 @@ pub fn is_repeatable_chaos_base(root: &CraftState, meta: &ItemMeta) -> bool {
     if fractured && unfrac_cnt == 1 {
         return true;
     }
-    // Case B: Any item (Fractured or Clean) with 0 strong prefix/chase unfractured mods and < 2
-    // strong unfractured mods -> misses remain equivalent brick bases with the same anchor!
+    // Case B: Any item (Fractured or Clean) with `unfrac_cnt > 1` MUST have 0 strong
+    // unfractured T1/T2 keeper mods — even ONE unfractured keeper (e.g. T1 Chaos Res)
+    // is destroyed on a random Chaos miss and breaks Markov renewal stationarity!
     // On fractured items, a non-chase T2+ Desecrated mod is itself scrubbable filler rather than a keeper.
     let is_unfrac_keeper = |m: u64| -> bool {
         let mt = mod_tier(m);
@@ -1689,10 +1672,6 @@ pub fn is_repeatable_chaos_base(root: &CraftState, meta: &ItemMeta) -> bool {
         .take(unfrac_cnt)
         .filter(|&&i| is_unfrac_keeper(root.mods[i]))
         .count();
-    let has_strong_prefix_or_chase = u_idxs.iter().take(unfrac_cnt).any(|&i| {
-        let m = root.mods[i];
-        is_unfrac_keeper(m) && (mod_side(m) == 0 || is_chase_family(mod_fam(m)))
-    });
-    !(has_strong_prefix_or_chase || strong_unfrac_cnt >= 2)
+    strong_unfrac_cnt == 0
 }
 

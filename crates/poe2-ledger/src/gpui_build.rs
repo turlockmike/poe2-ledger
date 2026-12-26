@@ -1078,7 +1078,7 @@ impl LedgerApp {
                     let tip = if can_equip {
                         "Non-destructive: Equip stages in-session (stack slots freely, then Save XML or Undo)"
                     } else {
-                        "Live Craft Solver / GBDT price card (toggle PoB2 HUD above for DPS/EHP diffs)"
+                        "Live Craft Advisor / V3 price card (toggle PoB2 HUD above for DPS/EHP diffs)"
                     };
                     div()
                         .flex()

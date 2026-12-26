@@ -11,7 +11,7 @@ pub(super) fn check_cross_process_rate_limit(
     cache_path: &Path,
     query_hash: &str,
 ) -> Result<Option<LiveCompsResult>> {
-    match crate::live_surface::rate_limit::wait_for_search_rate_limit_with_max(rl_path, 5_000) {
+    match crate::rate_limit::wait_for_search_rate_limit_with_max(rl_path, 5_000) {
         Ok(_) => Ok(None),
         Err(err) => {
             if let Some(stale) = lookup_stale_cached_live_comps(cache_path, query_hash) {
@@ -44,7 +44,7 @@ where
     for attempt in 0..2u8 {
         let resp = send()?;
         let status = resp.status().as_u16();
-        let (ra_opt, _pace_ms) = crate::live_surface::rate_limit::record_response_headers(
+        let (ra_opt, _pace_ms) = crate::rate_limit::record_response_headers(
             rl_path,
             resp.headers(),
             status == 429,
@@ -53,7 +53,7 @@ where
             let ra_secs = ra_opt.unwrap_or(60).max(1);
             if ra_secs <= 5 && attempt == 0 {
                 std::thread::sleep(Duration::from_secs(
-                    ra_secs + crate::live_surface::rate_limit::RETRY_AFTER_SAFETY_MARGIN_SECS,
+                    ra_secs + crate::rate_limit::RETRY_AFTER_SAFETY_MARGIN_SECS,
                 ));
                 continue;
             }
@@ -96,6 +96,7 @@ fn execute_trade2_comp_query(
     ex_per_div: f64,
     no_cache: bool,
     poesessid: Option<&str>,
+    relaxed: bool,
 ) -> Result<LiveCompsResult> {
     let t0 = Instant::now();
     let cache_path = live_comps_cache_path(league_dir);
@@ -193,9 +194,9 @@ fn execute_trade2_comp_query(
 
     if !ids.is_empty() && !search_id.is_empty() {
         // Strictly enforce rolling 305s /fetch budget (`<= 45` auth, `<= 14` unauth) & >= 2.5s pacing
-        if let Err(err) = crate::live_surface::rate_limit::wait_for_fetch_rate_limit_with_options(
+        if let Err(err) = crate::rate_limit::wait_for_fetch_rate_limit_with_options(
             &rl_path,
-            crate::live_surface::rate_limit::FETCH_MIN_PACE_MS,
+            crate::rate_limit::FETCH_MIN_PACE_MS,
             5_000,
             authenticated,
             5_000,
@@ -337,6 +338,7 @@ fn execute_trade2_comp_query(
         fetched_at_epoch_s: now_s,
         from_cache: false,
         stale: false,
+        relaxed,
         elapsed_ms: (t0.elapsed().as_secs_f64() * 10000.0).round() * 0.1,
         total_matches,
         comp_count: listings.len(),
@@ -377,7 +379,73 @@ pub fn fetch_live_comps(
         ex_per_div,
         no_cache,
         None,
+        false,
     )
+}
+
+/// Fetch live Trade2 comps with 2-step auto-relaxation:
+/// - **Step 1 (Tight):** Top 3-4 weighted mods at ~85% roll mins + exact base/sockets/quality
+///   (optional `POESESSID` auth unlocking `45/305s` fetch budget).
+/// - **Step 2 (Auto-Relaxed):** ONLY if Step 1 succeeds without HTTP 429 / stale fallback AND
+///   returns `< 3` listings, drops the lowest-weight stat filter (keeping `>= 2`) and relaxes
+///   continuous numeric minimums to ~70%, re-querying once and marking `relaxed = true`.
+pub fn fetch_live_comps_auto(
+    input: &LiveCompQueryInput,
+    league_dir: &Path,
+    chaos_per_div: f64,
+    ex_per_div: f64,
+    no_cache: bool,
+    poesessid: Option<&str>,
+) -> Result<LiveCompsResult> {
+    let tight = build_live_comp_search_query(input);
+    let step1 = execute_trade2_comp_query(
+        &tight.query_body,
+        &tight.query_hash,
+        tight.filter_summary,
+        &input.slot_key,
+        &input.league,
+        league_dir,
+        chaos_per_div,
+        ex_per_div,
+        no_cache,
+        poesessid,
+        false,
+    )?;
+
+    // Never fire Step 2 if Step 1 already found >= 3 comps or fell back to stale cache due to 429
+    if step1.comp_count >= 3 || step1.stale {
+        return Ok(step1);
+    }
+
+    let relaxed_q = build_relaxed_live_comp_search_query(input);
+    if relaxed_q.query_hash == tight.query_hash {
+        return Ok(step1);
+    }
+
+    match execute_trade2_comp_query(
+        &relaxed_q.query_body,
+        &relaxed_q.query_hash,
+        relaxed_q.filter_summary,
+        &input.slot_key,
+        &input.league,
+        league_dir,
+        chaos_per_div,
+        ex_per_div,
+        no_cache,
+        poesessid,
+        true,
+    ) {
+        Ok(mut step2) => {
+            step2.relaxed = true;
+            if step2.comp_count > step1.comp_count {
+                Ok(step2)
+            } else {
+                Ok(step1)
+            }
+        }
+        // Gracefully keep Step 1 if Step 2 hits rate limit or transient error
+        Err(_) => Ok(step1),
+    }
 }
 
 /// Build the deterministic `(query_hash, query_body, unique_name)` tuple for a Unique item's
@@ -456,6 +524,7 @@ pub fn fetch_unique_high_roll_comps(
         ex_per_div,
         no_cache,
         poesessid,
+        false,
     )
 }
 
