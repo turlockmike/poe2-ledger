@@ -196,16 +196,19 @@ impl LiveSurfaceValuator {
                 // Q20 (or Q40 for Breach / +20% max quality) Skeletal Catalyst scale so Q0
                 // listings and Q0 evaluated items live on the exact same Q20/Q40 scale.
                 // Guard against double-projecting Trade2 listings whose JSON omitted `quality`
-                // despite already displaying Q20+/Q40+ values above PoE2 1.0 Q0 T1 caps!
-                let already_catalyzed = l.minion_crit_chance > 36.0
-                    || l.minion_crit_damage > 25.0
+                // despite already displaying Q20+/Q40+ values above PoE2 1.0 Q0 T1 caps:
+                // T1 Crit Chance = 44% (`of Lacinating`), T1 Crit Dmg = 30% (`of Annihilation`),
+                // T1 Minion Dmg = 30%, T1 Speed = 8% (`of Management`), T1 Minion Life = 30%.
+                let already_catalyzed = l.minion_crit_chance > 44.0
+                    || l.minion_crit_damage > 30.0
                     || l.minion_dmg > 30.0
                     || l.minion_speed > 9.0
-                    || l.minion_life > 26.0;
+                    || l.minion_life > 30.0;
                 if !l.corrupted && l.quality == 0 && min_cnt >= 2 && !already_catalyzed {
                     let is_breach_l = l.base_type.to_ascii_lowercase().contains("breach ring");
                     let has_breach_ess = if is_breach_l {
                         l.source_query == "rg_breach_q60"
+                            || l.source_query == "rg_minion_breach_q60_dualcrit"
                             || (l.has_max_quality_20 && (l.crafted || l.fractured))
                     } else {
                         l.has_max_quality_20
@@ -1198,6 +1201,7 @@ impl LiveSurfaceValuator {
                     let has_breach_ess = if is_breach {
                         l.source_query == "rg_breach_q60"
                             || l.source_query == "rg_minion_dualcrit_q60"
+                            || l.source_query == "rg_minion_breach_q60_dualcrit"
                             || (l.has_max_quality_20 && (l.crafted || l.fractured))
                     } else {
                         l.has_max_quality_20
@@ -1372,6 +1376,7 @@ impl LiveSurfaceValuator {
                         minion_life: l.minion_life,
                         minion_mod_count: rf.minion_mod_count as f64,
                         rithva_reseff: l.rithva_reseff,
+                        is_unset: ring_base_tier_from_name(&l.base_type) == 1,
                     });
                 }
                 ring_strata.insert(*key, rpts);

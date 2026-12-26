@@ -1325,4 +1325,251 @@ mod warm_unit_tests {
             "326 ES 2S Horror Gloves ({v_326:.2}d) must NEVER price below 290 ES ({v_290:.2}d)!"
         );
     }
+
+    #[test]
+    fn amulet_increase_socketed_gem_level_never_spoofs_all_skills_and_promotes_breach_plus4() {
+        use poe2_craft_solver::state::{
+            CraftState, FAM_CRAFTED_CHASE, FAM_GOOD_RARITY, FAM_GOOD_SPIRIT, FAM_MINION,
+            FLG_CRAFTED, FLG_FRAC, ItemMeta, LeafValuator, SLOT_AMULET, fnv1a_lower_hash,
+            pack_mod,
+        };
+
+        let mut listings = Vec::new();
+        for i in 0..8 {
+            listings.push(SurfaceListing {
+                id: format!("m0_{i}"),
+                base_type: "Amber Amulet".into(),
+                ilvl: 80,
+                spirit: 45.0 + (i as f64),
+                proj_es: 45.0 + (i as f64),
+                eff_res_score: 40.0,
+                price_div: 0.05,
+                source_query: "a_spirit45".into(),
+                ..Default::default()
+            });
+            listings.push(SurfaceListing {
+                id: format!("m2_{i}"),
+                base_type: "Gold Amulet".into(),
+                ilvl: 74,
+                minion_skills: 2,
+                spirit: 44.0 + (i as f64),
+                proj_es: 44.0 + (i as f64),
+                eff_res_score: 45.0,
+                price_div: 1.0 + (i as f64) * 0.15,
+                source_query: "a_minion2_spirit".into(),
+                ..Default::default()
+            });
+            listings.push(SurfaceListing {
+                id: format!("m3_{i}"),
+                base_type: "Bloodstone Amulet".into(),
+                ilvl: 80,
+                minion_skills: 3,
+                spirit: 38.0 + (i as f64),
+                proj_es: 38.0 + (i as f64),
+                eff_res_score: 45.0,
+                price_div: 6.0 + (i as f64) * 0.5,
+                source_query: "a_minion3_spirit".into(),
+                ..Default::default()
+            });
+            listings.push(SurfaceListing {
+                id: format!("m4_{i}"),
+                base_type: "Bloodstone Amulet".into(),
+                ilvl: 80,
+                minion_skills: 4,
+                spirit: 38.0 + (i as f64),
+                proj_es: 38.0 + (i as f64),
+                eff_res_score: 45.0,
+                price_div: 18.0 + (i as f64) * 0.75,
+                source_query: "a_minion4_spirit".into(),
+                ..Default::default()
+            });
+        }
+        let val = LiveSurfaceValuator::from_surface(LiveSlotSurface {
+            slot_key: "Amulet".into(),
+            slot_id: SLOT_AMULET,
+            listings,
+            ..Default::default()
+        });
+
+        let tok_m3 = pack_mod(1, FAM_MINION, 1, 75, 3, 0);
+        let tok_m2 = pack_mod(1, FAM_MINION, 2, 41, 2, 0);
+        let tok_sp = pack_mod(0, FAM_GOOD_SPIRIT, 2, 46, 44, 0);
+        let tok_rar = pack_mod(0, FAM_GOOD_RARITY, 1, 47, 16, 0);
+        let tok_breach = pack_mod(0, FAM_CRAFTED_CHASE, 1, 72, 20, FLG_CRAFTED | FLG_FRAC);
+        let gem_lvl_hash = fnv1a_lower_hash("IncreaseSocketedGemLevel");
+
+        // Regression for Grim Collar / Horror Heart / Brimstone Torc:
+        // `poe2db_1_0.json` assigns `family = "IncreaseSocketedGemLevel"` to ALL Amulet
+        // `+X to Level of all Minion/Spell/Melee/Proj Skills` mods. That MUST NOT set `all_skills`!
+        let mut meta = ItemMeta {
+            slot_id: SLOT_AMULET,
+            ilvl: 79,
+            ..Default::default()
+        };
+        meta.root_mod_fam_hashes[0] = (tok_m3, gem_lvl_hash);
+
+        let st_plus3 = CraftState::from_slice(&[tok_sp, tok_rar, tok_m3]);
+        let st_plus3_breach = CraftState::from_slice(&[tok_breach, tok_sp, tok_rar, tok_m3]);
+
+        let s3 = LiveSurfaceValuator::extract_state_stats(&st_plus3, &meta);
+        assert_eq!(s3.minion_skills, 3);
+        assert_eq!(s3.all_skills, 0, "+3 Minion must NEVER spoof all_skills=3!");
+
+        let s4 = LiveSurfaceValuator::extract_state_stats(&st_plus3_breach, &meta);
+        assert_eq!(s4.minion_skills, 4, "Breach +3 Minion must promote to +4 Minion!");
+        assert_eq!(s4.all_skills, 0, "Breach +3 Minion must NEVER spoof all_skills!");
+
+        let (_, v3) = val.eval_state_checked(&st_plus3, &meta).expect("+3 Minion eval");
+        let (_, v4) = val
+            .eval_state_checked(&st_plus3_breach, &meta)
+            .expect("+4 Minion Breach eval");
+        assert!(
+            v3 < 12.0,
+            "+3 Minion + 44 Spirit on 6d..9.5d comps must stay near market (got {v3:.2}d)"
+        );
+        assert!(
+            v4 >= 16.0 && v4 > v3 + 5.0,
+            "+4 Breach Minion ({v4:.2}d) must price in the +4 stratum strictly above +3 ({v3:.2}d)!"
+        );
+
+        let comps4 = val.matching_comps(&st_plus3_breach, &meta, 5);
+        assert!(!comps4.is_empty());
+        assert!(
+            comps4.iter().all(|c| c.minion_skills == 4),
+            "Breach +3->+4 Amulet matching_comps must show +4 comps, got: {comps4:?}"
+        );
+
+        // Regression for Armageddon Collar (+2 Minion + 49 Spirit when no +2 stratum exists):
+        // Must stay grounded on LiveSurface (Some(..), ~1-2d) instead of returning None -> GBDT!
+        let mut meta2 = ItemMeta {
+            slot_id: SLOT_AMULET,
+            ilvl: 74,
+            ..Default::default()
+        };
+        meta2.root_mod_fam_hashes[0] = (tok_m2, gem_lvl_hash);
+        let st_plus2 = CraftState::from_slice(&[pack_mod(0, FAM_GOOD_SPIRIT, 1, 56, 49, 0), tok_m2]);
+        let (_, v2) = val
+            .eval_state_checked(&st_plus2, &meta2)
+            .expect("+2 Minion Amulet must NEVER escape LiveSurface to GBDT!");
+        assert!(
+            (0.8..=4.0).contains(&v2) && v2 < v3,
+            "+2 Minion + 49 Spirit ({v2:.2}d) must interpolate cleanly below +3 ({v3:.2}d)"
+        );
+    }
+
+    #[test]
+    fn ring_q0_breach_t1_projection_and_q60_mid_roll_anchoring() {
+        use poe2_craft_solver::state::{
+            CraftState, FAM_CRAFTED_CHASE, FAM_CRIT_CHANCE, FAM_CRIT_MULTI, FLG_CRAFTED, FLG_FRAC,
+            ItemMeta, LeafValuator, MINION_KIND_CRIT_CHANCE, MINION_KIND_CRIT_DAMAGE, SLOT_RING,
+            pack_mod,
+        };
+
+        let mut listings = Vec::new();
+        // Realistic Q0 Breach +20% MaxQ Dual-Crit comps (3d..10d) from `rg_minion_breach_q60_dualcrit`
+        for (i, (cc, cd, price)) in [
+            (32.0, 22.0, 3.0),
+            (34.0, 25.0, 3.5),
+            (33.0, 20.0, 8.0),
+            (36.0, 20.0, 10.0),
+            (41.0, 30.0, 17.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            listings.push(SurfaceListing {
+                id: format!("q0b_{i}"),
+                base_type: "Breach Ring".into(),
+                ilvl: 80,
+                quality: 0,
+                has_max_quality_20: true,
+                crafted: true,
+                fractured: true,
+                minion_crit_chance: cc,
+                minion_crit_damage: cd,
+                minion_score: cc * 2.2 + cd * 2.8,
+                proj_es: (cc * 2.2 + cd * 2.8) * 0.9,
+                eff_res_score: cc * 2.2 + cd * 2.8,
+                price_div: price,
+                source_query: "rg_minion_breach_q60_dualcrit".into(),
+                ..Default::default()
+            });
+        }
+        // High-end Q60 T1/T1 comps (50d..100d)
+        for (i, (cc, cd, price)) in [
+            (57.0, 48.0, 50.0),
+            (57.0, 52.0, 60.0),
+            (57.0, 54.0, 80.0),
+            (60.0, 54.0, 100.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            listings.push(SurfaceListing {
+                id: format!("q60hi_{i}"),
+                base_type: "Breach Ring".into(),
+                ilvl: 80,
+                quality: 60,
+                has_max_quality_20: true,
+                crafted: true,
+                fractured: true,
+                minion_crit_chance: cc,
+                minion_crit_damage: cd,
+                minion_score: cc * 2.2 + cd * 2.8,
+                proj_es: (cc * 2.2 + cd * 2.8) * 0.9,
+                eff_res_score: cc * 2.2 + cd * 2.8,
+                price_div: price,
+                source_query: "rg_minion_dualcrit_q60".into(),
+                ..Default::default()
+            });
+        }
+
+        let val = LiveSurfaceValuator::from_surface(LiveSlotSurface {
+            slot_key: "Ring".into(),
+            slot_id: SLOT_RING,
+            listings,
+            ..Default::default()
+        });
+
+        // Verify T1 Q0 Breach Ring (`41% CC, 30% CD`) projected to Q60 (`65% CC, 48% CD`) instead
+        // of being skipped by old `> 36.0 / > 25.0` caps!
+        let t1_l = val
+            .surface()
+            .listings
+            .iter()
+            .find(|l| l.id == "q0b_4")
+            .unwrap();
+        assert!(
+            t1_l.minion_crit_chance >= 64.0 && t1_l.minion_crit_damage >= 47.0,
+            "T1 Q0 Breach Ring (41/30) must project to Q60 (65/48), got {}/{}",
+            t1_l.minion_crit_chance,
+            t1_l.minion_crit_damage
+        );
+
+        // Mid-roll Q60 Breach Ring (Storm Whorl / Fate Coil: 56% CC, 32% CD) must anchor near
+        // the 3d..17d mid-roll Q60 comps instead of exploding to 50d..80d!
+        let tok_breach = pack_mod(0, FAM_CRAFTED_CHASE, 1, 72, 20, FLG_CRAFTED | FLG_FRAC);
+        let tok_cc = pack_mod(1, FAM_CRIT_CHANCE, 1, 58, 11, 0);
+        let tok_cd = pack_mod(1, FAM_CRIT_MULTI, 1, 45, 6, 0);
+        let mut meta = ItemMeta {
+            slot_id: SLOT_RING,
+            ilvl: 81,
+            is_breach_ring: true,
+            quality: 60,
+            actual_quality: 60,
+            ..Default::default()
+        };
+        meta.root_mod_minion_scores[0] = (tok_cc, 56.0 * 2.2);
+        meta.root_mod_minion_stats[0] = (MINION_KIND_CRIT_CHANCE, 56.0);
+        meta.root_mod_minion_scores[1] = (tok_cd, 32.0 * 2.8);
+        meta.root_mod_minion_stats[1] = (MINION_KIND_CRIT_DAMAGE, 32.0);
+        let st = CraftState::from_slice(&[tok_breach, tok_cc, tok_cd]);
+        let (_, v_mid) = val
+            .eval_state_checked(&st, &meta)
+            .expect("mid-roll Q60 Breach Ring eval");
+        assert!(
+            (3.0..=22.0).contains(&v_mid),
+            "Mid-roll Q60 Breach Ring (56/32) must anchor near real 3d..17d floor (got {v_mid:.2}d)!"
+        );
+    }
 }

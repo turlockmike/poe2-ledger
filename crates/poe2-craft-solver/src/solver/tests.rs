@@ -3834,3 +3834,27 @@ fn p2_19_frontier_fm_reveal_cycle_and_mdp_frontier_auto_reveal() {
         "MDP frontier auto-reveal must never degrade below STOP EV"
     );
 }
+
+#[test]
+fn ring_optional_catalyst_finishing_cost_never_crushes_positive_ring_to_vendor() {
+    use super::expectimax::apply_finishing_cost_net;
+
+    // Below catalyst breakeven (e.g. Skull Circle gross 0.40d vs 1.15d 40x Necrotic Catalyst):
+    // must retain smooth positive un-catalyzed resale value rather than collapsing to 0.00d VENDOR!
+    let net_low = apply_finishing_cost_net(0.40, 1.15, 0.0, SLOT_RING);
+    assert!(
+        net_low > 0.10 && net_low < 0.40,
+        "Positive-value Q0 Ring below catalyst cost must not crush to 0.00d (got {net_low})"
+    );
+    // Monotonicity across breakeven
+    let net_mid = apply_finishing_cost_net(1.50, 1.15, 0.0, SLOT_RING);
+    let net_hi = apply_finishing_cost_net(4.00, 1.15, 0.0, SLOT_RING);
+    assert!(net_low < net_mid && net_mid < net_hi);
+    // Above breakeven (raw >= 1.54 * fin): exact full catalyst cost deduction!
+    assert!(
+        (net_hi - 2.85).abs() < 1e-6,
+        "Above breakeven, full catalyst cost must be deducted (got {net_hi})"
+    );
+    // Amulet (+3->+4 Breach) still deducts full catalyst cost normally
+    assert!((apply_finishing_cost_net(18.0, 0.97, 0.0, SLOT_AMULET) - 17.03).abs() < 1e-6);
+}

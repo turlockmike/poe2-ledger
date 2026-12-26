@@ -2344,7 +2344,8 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
                     let ml = m.text.to_ascii_lowercase();
                     ml.contains("to maximum quality") || ml.contains("maximum quality is 40%")
                 })));
-    let is_mnemonic_ring = bt_trimmed.eq_ignore_ascii_case("mnemonic ring");
+    let is_mnemonic_ring = bt_trimmed.eq_ignore_ascii_case("mnemonic ring")
+        || bt_trimmed.eq_ignore_ascii_case("unset ring");
 
     let mut packed: Vec<u64> = toks.iter().map(|t| t.pack()).collect();
     let mut root_mod_fam_hashes = [(0u64, 0u64); 6];

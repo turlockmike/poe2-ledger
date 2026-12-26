@@ -825,18 +825,22 @@ impl LiveSurfaceValuator {
                     let has_breach_ess = if is_breach_l {
                         l.source_query == "rg_breach_q60"
                             || l.source_query == "rg_minion_dualcrit_q60"
+                            || l.source_query == "rg_minion_breach_q60_dualcrit"
                             || (l.has_max_quality_20 && (l.crafted || l.fractured))
                     } else {
                         l.has_max_quality_20
                     };
-                    let inferred_min_q = if l.source_query == "rg_minion_dualcrit_q60"
-                        || l.minion_crit_chance >= 51.0
-                        || l.minion_crit_damage >= 36.0
+                    let inferred_min_q = if l.quality > 0 {
+                        0.0
+                    } else if is_breach_l
+                        && (l.source_query == "rg_minion_dualcrit_q60"
+                            || l.minion_crit_chance >= 62.0
+                            || l.minion_crit_damage >= 48.0)
                     {
                         60.0
                     } else if l.source_query == "rg_minion_dualcrit_q40"
-                        || l.minion_crit_chance >= 44.0
-                        || l.minion_crit_damage >= 31.0
+                        || l.minion_crit_chance >= 53.0
+                        || l.minion_crit_damage >= 41.0
                     {
                         40.0
                     } else {
@@ -851,8 +855,10 @@ impl LiveSurfaceValuator {
                     };
                     let l_q = if l.corrupted {
                         if l.quality > 0 { l.quality as f64 } else { 20.0 }
+                    } else if l.quality > 0 {
+                        (l.quality as f64).max(cap_q)
                     } else {
-                        (l.quality as f64).max(cap_q).max(inferred_min_q)
+                        cap_q.max(inferred_min_q)
                     };
                     let target_q = s.eff_quality as f64;
                     if target_q >= 35.0 || l_q >= 35.0 {

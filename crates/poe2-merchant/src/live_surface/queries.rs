@@ -938,6 +938,9 @@ pub(crate) fn amulet_query_specs() -> Vec<SurfaceQuerySpec> {
         a().group(skill_count(STAT_MINION_LVL_EXP, STAT_MINION_LVL_FRAC, 3))
             .group(spirit_pair(35))
             .build("a_minion3_spirit", 25),
+        a().stat_range(STAT_MINION_LVL_EXP, Some(2), Some(2))
+            .group(spirit_pair(35))
+            .build("a_minion2_spirit", 20),
         a().group(skill_count(STAT_MINION_LVL_EXP, STAT_MINION_LVL_FRAC, 3))
             .build("a_minion3", 20),
         a().group(skill_count(STAT_PROJ_LVL_EXP, STAT_PROJ_LVL_FRAC, 3))
@@ -1227,9 +1230,18 @@ pub(crate) fn ring_query_specs() -> Vec<SurfaceQuerySpec> {
             .build("rg_minion_dualcrit_q40", 25),
         rg().base_type("Breach Ring")
             .min_quality(50)
-            .stat_range(STAT_MINION_CRIT_CHANCE_EXP, Some(48), None)
-            .stat_range(STAT_MINION_CRIT_DMG_EXP, Some(36), None)
+            .stat_range(STAT_MINION_CRIT_CHANCE_EXP, Some(36), None)
+            .stat_range(STAT_MINION_CRIT_DMG_EXP, Some(24), None)
             .build("rg_minion_dualcrit_q60", 25),
+        rg().base_type("Breach Ring")
+            .stat_range(STAT_MAX_QUALITY_CRAFT, Some(20), None)
+            .stat_range(STAT_MINION_CRIT_CHANCE_EXP, Some(28), None)
+            .stat_range(STAT_MINION_CRIT_DMG_EXP, Some(18), None)
+            .build("rg_minion_breach_q60_dualcrit", 25),
+        rg().min_quality(40)
+            .stat_range(STAT_MINION_SPEED_EXP, Some(10), None)
+            .stat_range(STAT_MINION_CRIT_CHANCE_EXP, Some(50), None)
+            .build("rg_minion_spd_crit_q40", 25),
         rg().stat_range(STAT_MINION_CRIT_CHANCE_EXP, Some(45), None)
             .stat_range(STAT_MINION_CRIT_DMG_EXP, Some(33), None)
             .stat_range(STAT_MINION_DMG_EXP, Some(20), None)
@@ -1242,6 +1254,10 @@ pub(crate) fn ring_query_specs() -> Vec<SurfaceQuerySpec> {
             .stat_range(STAT_MINION_SPEED_EXP, Some(7), None)
             .stat_range(STAT_MINION_CRIT_CHANCE_EXP, Some(30), None)
             .build("rg_minion_dmg_spd_crit", 25),
+        rg().stat_range(STAT_MINION_DMG_EXP, Some(25), None)
+            .stat_range(STAT_MINION_SPEED_EXP, Some(10), None)
+            .stat_range(STAT_MINION_CRIT_CHANCE_EXP, Some(28), None)
+            .build("rg_minion_t1_dmg_spd_crit", 25),
         rg().stat_range(STAT_MINION_DMG_EXP, Some(20), None)
             .stat_range(STAT_MINION_SPEED_EXP, Some(7), None)
             .build("rg_minion_dmg_spd", 20),
@@ -1751,8 +1767,12 @@ mod query_unit_tests {
             50
         );
         assert!(ring_query_specs().iter().any(|s| s.tag == "rg_minion_dualcrit_dmg"));
+        assert!(ring_query_specs().iter().any(|s| s.tag == "rg_minion_breach_q60_dualcrit"));
+        assert!(ring_query_specs().iter().any(|s| s.tag == "rg_minion_spd_crit_q40"));
+        assert!(ring_query_specs().iter().any(|s| s.tag == "rg_minion_t1_dmg_spd_crit"));
         assert!(amulet_query_specs().iter().any(|s| s.tag == "a_melee4_spirit"));
         assert!(amulet_query_specs().iter().any(|s| s.tag == "a_proj3_spirit"));
+        assert!(amulet_query_specs().iter().any(|s| s.tag == "a_minion2_spirit"));
 
         // Sapphire Jewel queries ONLY PoE2 base type "Sapphire" (NOT "Sapphire Jewel" -> HTTP 400!)
         let sap = jewel_query_specs("Sapphire Jewel");

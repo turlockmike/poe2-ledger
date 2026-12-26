@@ -36,9 +36,9 @@ fn amulet_surface_stratifies_plus3_skills_and_spirit_monotonically() {
     assert!(is_live_surface_supported("amulet"));
     assert!(is_live_surface_supported("amulets"));
 
-    // 1. Verify query specs: 16 Amulet queries (incl. +4 Breach & +3 Proj Spirit strata), accessory.amulet, securable, price asc, <= 4 stat filters
+    // 1. Verify query specs: 17 Amulet queries (incl. +4 Breach, +3 Proj Spirit, & +2 Minion Spirit strata), accessory.amulet, securable, price asc, <= 4 stat filters
     let specs = amulet_query_specs();
-    assert_eq!(specs.len(), 16);
+    assert_eq!(specs.len(), 17);
     let tags: Vec<&str> = specs.iter().map(|s| s.tag).collect();
     assert_eq!(
         tags,
@@ -53,6 +53,7 @@ fn amulet_surface_stratifies_plus3_skills_and_spirit_monotonically() {
             "a_melee3_spirit",
             "a_melee3",
             "a_minion3_spirit",
+            "a_minion2_spirit",
             "a_minion3",
             "a_proj3_spirit",
             "a_proj3",

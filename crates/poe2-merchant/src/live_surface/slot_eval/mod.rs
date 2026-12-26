@@ -548,6 +548,7 @@ struct RingPointFast {
     minion_life: f64,
     minion_mod_count: f64,
     rithva_reseff: f64,
+    is_unset: bool,
 }
 
 /// Cache-friendly contiguous per-listing snapshot for Belt strata (zero indirect indexing into

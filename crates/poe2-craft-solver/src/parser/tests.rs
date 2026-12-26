@@ -1358,3 +1358,71 @@ fn poe2_1_0_1_greentusk_and_verisium_multiline_unique_and_rare_resilience() {
     assert_eq!(tok_ver.fam, crate::state::FAM_SPELL_LVL);
     assert_eq!(tok_ver.val, 1);
 }
+
+#[test]
+fn brimstone_torc_q34_and_storm_whorl_q60_ctrl_alt_c_scaling() {
+    let pdb = Poe2Db::empty();
+
+    // 1. Live Ctrl+Alt+C paste of Q34% Brimstone Torc (`— 34% Increased` on `+3 Minion Skills`)
+    let brimstone_q34 = concat!(
+        "Item Class: Amulets\r\nRarity: Rare\r\nBrimstone Torc\r\nBloodstone Amulet\r\n--------\r\n",
+        "Quality (Minion Modifiers): +34% (augmented)\r\n--------\r\nRequires: Level 60\r\n--------\r\n",
+        "Item Level: 79\r\n--------\r\n{ Implicit Modifier — Life }\n+35(30-40) to maximum Life\r\n--------\r\n",
+        "{ Fractured Crafted Prefix Modifier \"Breachlord's\" (Tier: 1) }\n+20% to Maximum Quality — Unscalable Value\r\n",
+        "{ Prefix Modifier \"Marchioness'\" (Tier: 2) }\n+45(43-46) to Spirit\r\n",
+        "{ Prefix Modifier \"Consistent\" (Tier: 4) — Attack }\n+167(124-167) to Accuracy Rating\r\n",
+        "{ Suffix Modifier \"of Stitching\" (Tier: 3) — Life }\n18(16-18)% of Damage taken Recouped as Life\r\n",
+        "{ Suffix Modifier \"of the Overseer\" (Tier: 1) — Minion, Gem — 34% Increased }\n+3 to Level of all Minion Skills\r\n",
+        "{ Desecrated Suffix Modifier \"of Ulaman\" (Tier: 1) — Speed }\n4(3-6)% increased Skill Speed\r\n--------\r\nFractured Item",
+    );
+    let parsed_bt = parse_poe2_item(brimstone_q34, &pdb).expect("parse Q34 Brimstone Torc");
+    assert_eq!(parsed_bt.quality, 34);
+    let m_min = parsed_bt
+        .mods
+        .iter()
+        .find(|m| m.text.contains("Minion Skills"))
+        .expect("minion skill mod");
+    assert_eq!(m_min.quality_inc_pct, 34);
+    let (st_bt, meta_bt) = state_from_parsed(&parsed_bt);
+    assert_eq!(meta_bt.actual_quality, 34);
+    let min_tok_val = (0..(st_bt.len as usize))
+        .find_map(|i| {
+            let m = st_bt.mods[i];
+            (crate::state::mod_fam(m) == crate::state::FAM_MINION)
+                .then_some(crate::state::mod_val(m))
+        })
+        .expect("FAM_MINION token");
+    assert_eq!(
+        min_tok_val, 4,
+        "Q34% Brimstone Torc Ctrl+Alt+C `+3` with `— 34% Increased` MUST scale to +4 (`floor(3 * 1.34)`)"
+    );
+
+    // 2. Live Ctrl+Alt+C paste of Q60% Storm Whorl (`— 60% Increased` on 35% CC / 20% CD / 17% Amanamu)
+    let storm_q60 = concat!(
+        "Item Class: Rings\r\nRarity: Rare\r\nStorm Whorl\r\nBreach Ring\r\n--------\r\n",
+        "Quality (Minion Modifiers): +60% (augmented)\r\n--------\r\nRequires: Level 59\r\n--------\r\n",
+        "Item Level: 81\r\n--------\r\n{ Implicit Modifier }\n+20% to Maximum Quality\r\n--------\r\n",
+        "{ Fractured Crafted Prefix Modifier \"Breachlord's\" (Tier: 1) }\n+20% to Maximum Quality — Unscalable Value\r\n",
+        "{ Prefix Modifier \"Chalybeous\" (Tier: 4) — Mana }\n+116(105-124) to maximum Mana\r\n",
+        "{ Desecrated Prefix Modifier \"Amanamu's\" (Tier: 1) — Damage, Minion — 60% Increased }\nMinions deal 17(15-25)% increased Damage if you've Hit Recently\r\n",
+        "{ Suffix Modifier \"of Puncturing\" (Tier: 1) — Minion, Critical — 60% Increased }\nMinions have 35(29-36)% increased Critical Hit Chance\r\n",
+        "{ Suffix Modifier \"of Elimination\" (Tier: 1) — Damage, Minion, Critical — 60% Increased }\nMinions have 20(16-20)% increased Critical Damage Bonus\r\n",
+        "{ Suffix Modifier \"of the Phantom\" (Tier: 1) — Attribute }\n+33(31-33) to Dexterity\r\n--------\r\nFractured Item",
+    );
+    let parsed_sw = parse_poe2_item(storm_q60, &pdb).expect("parse Q60 Storm Whorl");
+    assert_eq!(parsed_sw.quality, 60);
+    let (_st_sw, meta_sw) = state_from_parsed(&parsed_sw);
+    assert_eq!(meta_sw.actual_quality, 60);
+    let cc = meta_sw
+        .root_mod_minion_stats
+        .iter()
+        .find_map(|&(k, v)| (k == crate::state::MINION_KIND_CRIT_CHANCE).then_some(v))
+        .unwrap_or(0.0);
+    let cd = meta_sw
+        .root_mod_minion_stats
+        .iter()
+        .find_map(|&(k, v)| (k == crate::state::MINION_KIND_CRIT_DAMAGE).then_some(v))
+        .unwrap_or(0.0);
+    assert_eq!(cc, 56.0, "Q60 Storm Whorl 35% CC must scale to floor(35*1.6)=56%");
+    assert_eq!(cd, 32.0, "Q60 Storm Whorl 20% CD must scale to floor(20*1.6)=32%");
+}

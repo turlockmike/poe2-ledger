@@ -83,7 +83,7 @@ fn prune_dynamic_actions_with_valuator(
                     finishing_cost_div
                 };
                 let net_q50 =
-                    ((raw_q50 - eff_fin).max(floor).max(0.0) * 100.0).round() * 0.01;
+                    apply_finishing_cost_net(raw_q50, eff_fin, floor, meta.slot_id);
                 cache.insert(fh, fh.0, net_q50, |k| k.0);
                 net_q50
             }
@@ -95,7 +95,7 @@ fn prune_dynamic_actions_with_valuator(
             } else {
                 finishing_cost_div
             };
-            ((raw_q50 - eff_fin).max(floor).max(0.0) * 100.0).round() * 0.01
+            apply_finishing_cost_net(raw_q50, eff_fin, floor, meta.slot_id)
         };
         if let Some(scache) = state_eval_cache.as_deref_mut() {
             scache.insert(*s, s.fx_hash(), q50, |k| k.fx_hash());
@@ -590,6 +590,21 @@ pub(crate) fn effective_base_floor_d(
     effective_base_floor_d_fast(st, meta, valuator, chaos_c, pr.effective_cpd())
 }
 
+/// Deduct finishing cost from gross value without forcing optional Ring Catalyst spend to drive
+/// a positive-value un-catalyzed Ring to `0.00d VENDOR`: a rational player never pays 40× Necrotic
+/// Catalyst (~1.1d) on a 0.40d ring, so below the catalyst breakeven (`raw_v < 1.54 * fin`) the
+/// ring smoothly retains its un-catalyzed resale floor (`0.35 * raw_v`), while full `fin` is
+/// deducted above breakeven. Continuous and strictly monotonic in `raw_v`.
+#[inline]
+pub(crate) fn apply_finishing_cost_net(raw_v: f64, fin: f64, floor: f64, slot_id: u8) -> f64 {
+    let after_fin = if slot_id == SLOT_RING && fin > 0.0 && raw_v > 0.0 {
+        (raw_v - fin).max(raw_v * 0.35)
+    } else {
+        raw_v - fin
+    };
+    (after_fin.max(floor).max(0.0) * 100.0).round() * 0.01
+}
+
 #[inline]
 pub fn eval_terminal_net_with_valuator(
     st: &CraftState,
@@ -600,12 +615,9 @@ pub fn eval_terminal_net_with_valuator(
     let (q30, q50) = valuator.eval_state(st, meta);
     let fin = compute_finishing_cost_for_state(st, meta, pr).total_div;
     let floor = effective_base_floor_d(st, meta, valuator, pr);
-    let net_q30 = (q30 - fin).max(floor * 0.85).max(0.0);
-    let net_q50 = (q50 - fin).max(floor).max(0.0);
-    (
-        (net_q30 * 100.0).round() * 0.01,
-        (net_q50 * 100.0).round() * 0.01,
-    )
+    let net_q30 = apply_finishing_cost_net(q30, fin, floor * 0.85, meta.slot_id);
+    let net_q50 = apply_finishing_cost_net(q50, fin, floor, meta.slot_id);
+    (net_q30, net_q50)
 }
 
 #[inline]
@@ -845,7 +857,7 @@ impl<'a> ExpectimaxEngine<'a> {
             } else {
                 self.finishing_cost_div
             };
-            let net_q50 = ((raw_q50 - eff_fin).max(floor).max(0.0) * 100.0).round() * 0.01;
+            let net_q50 = apply_finishing_cost_net(raw_q50, eff_fin, floor, self.meta.slot_id);
             self.eval_cache.insert(fh, fh.0, net_q50, |k| k.0);
             net_q50
         };
@@ -3030,12 +3042,7 @@ impl<'a> MdpFrontierExpectimax<'a> {
             } else {
                 self.act_ctx.finishing_cost_div
             };
-            let net = ((raw_q50 - eff_fin)
-                .max(floor)
-                .max(0.0)
-                * 100.0)
-                .round()
-                * 0.01;
+            let net = apply_finishing_cost_net(raw_q50, eff_fin, floor, self.meta.slot_id);
             self.act_ctx.eval_cache.insert(fh, fh.0, net, |k| k.0);
             net
         };

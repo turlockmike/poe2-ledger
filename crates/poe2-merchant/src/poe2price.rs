@@ -661,6 +661,123 @@ fn invoke_poe2price_process(
     }
 }
 
+/// Normalize PoE2 `Ctrl+Alt+C` Catalyst-scaled modifier blocks (`{ ... — NN% Increased }`)
+/// into their true in-game catalyzed values before passing to `poe2price.exe`.
+///
+/// In `Ctrl+Alt+C` advanced tooltips, GGG prints unscaled base rolls on the modifier body line
+/// (e.g. `+3 to Level of all Minion Skills` with `— 34% Increased`, or `35(29-36)%` with
+/// `— 60% Increased`), whereas `poe2price.exe` strips `{ ... }` headers and reads only the raw
+/// numbers — causing it to underprice Q34 `+4 Minion` Amulets as `+3` and Q60 Breach Rings as Q0!
+/// Fast-paths with zero allocation (`Cow::Borrowed`) when no `% Increased` header is present.
+pub fn normalize_ctrl_alt_c_for_poe2price(item_text: &str) -> std::borrow::Cow<'_, str> {
+    if !item_text.to_ascii_lowercase().contains("% increased") {
+        return std::borrow::Cow::Borrowed(item_text);
+    }
+    let mut out = String::with_capacity(item_text.len());
+    let mut q_inc: u32 = 0;
+    let mut any_scaled = false;
+    for (idx, line) in item_text.lines().enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        let trimmed = line.trim();
+        if trimmed.starts_with('{') && trimmed.ends_with('}') {
+            let low = trimmed.to_ascii_lowercase();
+            q_inc = 0;
+            if let Some(pos) = low.rfind("% increased") {
+                let before = trimmed[..pos].trim_end();
+                let digits: String = before
+                    .chars()
+                    .rev()
+                    .take_while(|c| c.is_ascii_digit())
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect();
+                if let Ok(q) = digits.parse::<u32>()
+                    && q > 0
+                {
+                    q_inc = q.min(100);
+                }
+            }
+            if q_inc > 0 {
+                // Strip the trailing `— NN% Increased` clause from the header so poe2price sees
+                // clean standard formatting alongside the scaled body value.
+                let mut clean_hdr = line.to_string();
+                if let Some(p) = clean_hdr.to_ascii_lowercase().rfind("% increased") {
+                    let prefix = &clean_hdr[..p];
+                    let cut = prefix
+                        .rfind('—')
+                        .or_else(|| prefix.rfind('–'))
+                        .or_else(|| prefix.rfind(" - "));
+                    if let Some(cpos) = cut {
+                        let tail = &clean_hdr[p + "% increased".len()..];
+                        clean_hdr = format!("{}{}", clean_hdr[..cpos].trim_end(), tail);
+                    }
+                }
+                out.push_str(&clean_hdr);
+                any_scaled = true;
+            } else {
+                out.push_str(line);
+            }
+        } else if trimmed.is_empty() || trimmed.starts_with("--------") {
+            q_inc = 0;
+            out.push_str(line);
+        } else if q_inc > 0 {
+            let mult = 1.0 + (q_inc as f64) * 0.01;
+            let scaled = scale_mod_line_for_poe2price(line, mult);
+            out.push_str(&scaled);
+            any_scaled = true;
+        } else {
+            out.push_str(line);
+        }
+    }
+    if any_scaled {
+        std::borrow::Cow::Owned(out)
+    } else {
+        std::borrow::Cow::Borrowed(item_text)
+    }
+}
+
+fn scale_mod_line_for_poe2price(line: &str, mult: f64) -> String {
+    let bytes = line.as_bytes();
+    let n = bytes.len();
+    let mut out = String::with_capacity(n);
+    let mut i = 0usize;
+    while i < n {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            let mut has_dot = false;
+            while i < n && (bytes[i].is_ascii_digit() || (!has_dot && bytes[i] == b'.')) {
+                if bytes[i] == b'.' {
+                    has_dot = true;
+                }
+                i += 1;
+            }
+            let num_str = &line[start..i];
+            if let Ok(v) = num_str.parse::<f64>() {
+                let sv = (v * mult).floor() as i64;
+                out.push_str(&sv.to_string());
+                // Drop any trailing `(lo-hi)` range immediately after the rolled value so
+                // poe2price reads the clean catalyzed value directly.
+                if i < n
+                    && bytes[i] == b'('
+                    && let Some(rel_end) = line[i..].find(')')
+                {
+                    i += rel_end + 1;
+                }
+            } else {
+                out.push_str(num_str);
+            }
+        } else {
+            let ch = line[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
 /// Fetch a [`Poe2PriceEstimate`] for `item_text` with 20-minute disk cache (`poe2price_cache.json`).
 ///
 /// - Checks disk cache first (unless `no_cache == true`), returning in `0ms` on hit (even when `offline == true`).
@@ -676,7 +793,8 @@ pub fn fetch_poe2price_estimate(
     no_cache: bool,
     bin_override: Option<&Path>,
 ) -> Result<Option<Poe2PriceEstimate>> {
-    let item_hash = hash_item_text(item_text);
+    let normalized = normalize_ctrl_alt_c_for_poe2price(item_text);
+    let item_hash = hash_item_text(&normalized);
     let cache_path = poe2price_cache_path(league_dir);
     let now_s = now_epoch_secs();
 
@@ -702,7 +820,7 @@ pub fn fetch_poe2price_estimate(
     };
 
     let Some(stdout) =
-        invoke_poe2price_process(&bin, item_text, league, DEFAULT_POE2PRICE_TIMEOUT_SECS)
+        invoke_poe2price_process(&bin, &normalized, league, DEFAULT_POE2PRICE_TIMEOUT_SECS)
     else {
         return Ok(None);
     };
@@ -1019,5 +1137,55 @@ mod tests {
         assert!(poe2price_disagreement_banner(15.0, 30.0, 60, 25.0).is_some());
         assert!(poe2price_disagreement_banner(0.01, 0.08, 25, 25.0).is_none());
         assert!(poe2price_disagreement_banner(4.5, 5.2, 55, 25.0).is_none());
+    }
+
+    #[test]
+    fn normalize_ctrl_alt_c_scales_q34_brimstone_torc_and_q60_storm_whorl_for_poe2price() {
+        let plain = "Item Class: Amulets\nRarity: Rare\nPlain\nGold Amulet\n--------\n+3 to Level of all Minion Skills";
+        assert!(matches!(
+            normalize_ctrl_alt_c_for_poe2price(plain),
+            std::borrow::Cow::Borrowed(_)
+        ));
+
+        let brimstone_q34 = concat!(
+            "Item Class: Amulets\nRarity: Rare\nBrimstone Torc\nBloodstone Amulet\n--------\n",
+            "Quality (Minion Modifiers): +34% (augmented)\n--------\n",
+            "{ Prefix Modifier \"Marchioness'\" (Tier: 2) }\n+45(43-46) to Spirit\n",
+            "{ Suffix Modifier \"of the Overseer\" (Tier: 1) — Minion, Gem — 34% Increased }\n",
+            "+3 to Level of all Minion Skills\n",
+            "{ Desecrated Suffix Modifier \"of Ulaman\" (Tier: 1) — Speed }\n",
+            "4(3-6)% increased Skill Speed\n"
+        );
+        let norm_bt = normalize_ctrl_alt_c_for_poe2price(brimstone_q34);
+        assert!(
+            norm_bt.contains("+4 to Level of all Minion Skills"),
+            "Q34 +3 Minion must scale to +4 for poe2price, got:\n{norm_bt}"
+        );
+        assert!(
+            norm_bt.contains("+45(43-46) to Spirit"),
+            "Unscaled Spirit line must stay untouched, got:\n{norm_bt}"
+        );
+        assert!(
+            norm_bt.contains("4(3-6)% increased Skill Speed"),
+            "Subsequent unscaled mod must not inherit 34% scaling, got:\n{norm_bt}"
+        );
+
+        let storm_q60 = concat!(
+            "Item Class: Rings\nRarity: Rare\nStorm Whorl\nBreach Ring\n--------\n",
+            "Quality (Minion Modifiers): +60% (augmented)\n--------\n",
+            "{ Desecrated Prefix Modifier \"Amanamu's\" (Tier: 1) — Damage, Minion — 60% Increased }\n",
+            "Minions deal 17(15-25)% increased Damage if you've Hit Recently\n",
+            "{ Suffix Modifier \"of Puncturing\" (Tier: 1) — Minion, Critical — 60% Increased }\n",
+            "Minions have 35(29-36)% increased Critical Hit Chance\n",
+            "{ Suffix Modifier \"of Elimination\" (Tier: 1) — Damage, Minion, Critical — 60% Increased }\n",
+            "Minions have 20(16-20)% increased Critical Damage Bonus\n",
+            "{ Suffix Modifier \"of the Phantom\" (Tier: 1) — Attribute }\n",
+            "+33(31-33) to Dexterity\n"
+        );
+        let norm_sw = normalize_ctrl_alt_c_for_poe2price(storm_q60);
+        assert!(norm_sw.contains("Minions deal 27% increased Damage"), "got:\n{norm_sw}");
+        assert!(norm_sw.contains("Minions have 56% increased Critical Hit Chance"), "got:\n{norm_sw}");
+        assert!(norm_sw.contains("Minions have 32% increased Critical Damage Bonus"), "got:\n{norm_sw}");
+        assert!(norm_sw.contains("+33(31-33) to Dexterity"), "got:\n{norm_sw}");
     }
 }

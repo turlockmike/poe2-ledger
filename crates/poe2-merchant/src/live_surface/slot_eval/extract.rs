@@ -281,7 +281,16 @@ impl LiveSurfaceValuator {
             } else {
                 MINION_KIND_NONE
             };
-            if meta.slot_id == SLOT_AMULET && is_all_skills_fam_hash(fam_hash) {
+            // In poe2db_1_0.json, ALL Amulet `+X to Level of all Minion/Spell/Melee/Proj Skills`
+            // mods share GGG's `IncreaseSocketedGemLevel` family name. Only promote to `all_skills`
+            // when the mod is NOT already a specific skill-type family (`FAM_MINION`, `FAM_SPELL_LVL`,
+            // `FAM_MELEE_LVL`, `FAM_PROJ_LVL`); otherwise every `+3/+4` Minion/Spell/Melee/Proj
+            // Amulet gets a phantom `all_skills = 3..4`, missing its direct stratum and inflating
+            // `f15_special` by +240!
+            if meta.slot_id == SLOT_AMULET
+                && !matches!(f, FAM_MINION | FAM_SPELL_LVL | FAM_MELEE_LVL | FAM_PROJ_LVL)
+                && is_all_skills_fam_hash(fam_hash)
+            {
                 all_skills = all_skills.max((mod_val(m).min(5) as u8).max(1));
             }
             if matches!(meta.slot_id, SLOT_BOOTS | SLOT_BELT | SLOT_FOCUS | SLOT_SHIELD)

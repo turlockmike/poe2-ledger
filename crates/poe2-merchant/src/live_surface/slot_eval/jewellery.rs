@@ -15,7 +15,12 @@ impl LiveSurfaceValuator {
     /// `ele_res`, `rarity`, `minion_score`, `eff_quality` (`Essence of the Breach`), `rithva_reseff`,
     /// and open-affix craftability — strictly zero heap allocation using contiguous `RingPointFast`
     /// slices and stack-resident [`TopK64`].
-    fn eval_ring_stratum(&self, key: StratumKey, s: ExtractedStateStats) -> Option<(f64, f64)> {
+    fn eval_ring_stratum(
+        &self,
+        key: StratumKey,
+        s: ExtractedStateStats,
+        target_is_unset: bool,
+    ) -> Option<(f64, f64)> {
         let pts = self.ring_strata.get(&key)?;
         if pts.is_empty() {
             return None;
@@ -23,37 +28,26 @@ impl LiveSurfaceValuator {
         let target_is_minion = s.minion_score >= 25.0;
         let target_q = s.eff_quality as f64;
         let s_mcnt = s.minion_mod_count as f64;
-        let s_proj_eff = if target_is_minion {
-            (s.proj_es - s.max_life * 0.5 - s.flat_es * 1.4).max(0.0)
-        } else {
-            s.proj_es
-        };
-        let s_res_eff = if target_is_minion {
-            (s.eff_res - s.max_life * 0.35).max(0.0)
-        } else {
-            s.eff_res
-        };
 
         let mut top = TopK64::new();
         for p in pts {
-            // On Minion Rings (`target_is_minion`), `rg_minion_*` Trade2 queries filter by Minion
-            // stats rather than Life/ES, so ~98% of real Minion Ring comps have `life=0, es=0`
-            // while an occasional `10d` listing carries Life. Use minion-anchored `proj`/`res` and
-            // gentle secondary Life/ES weights so rolling Life/ES on a cheap Q20 dual-crit ring
-            // NEVER crushes 22 real `0-Life` comps below `w_floor` to hijack the quantile onto one
-            // `10d` outlier!
-            let p_proj_eff = if target_is_minion {
-                (p.proj_es - p.max_life * 0.5 - p.flat_es * 1.4).max(0.0)
+            // On Minion Rings (`target_is_minion`), every individual minion axis (`crit_chance`,
+            // `crit_damage`, `dmg`, `speed`, `life`, `mod_count`, `eff_minion_score`) AND every
+            // non-minion axis (`life`, `es`, `chaos_res`, `ele_res`, `rarity`, `rithva`, `l_q`)
+            // are already in `dist2` explicitly. Do NOT also add `d_proj` + `d_res` (which are
+            // ~90% `minion_score` and previously triple-counted `minion_score`, allowing a cheap
+            // `3c` Amanamu or Minion All Res roll to drown out exact `cc/cd` comps and jump a
+            // 10d Q60 Breach Ring to 35-50d!).
+            let (d_proj, w_proj, d_res, w_res) = if target_is_minion {
+                (0.0, 0.0, 0.0, 0.0)
             } else {
-                p.proj_es
+                (
+                    (p.proj_es - s.proj_es) / 36.0,
+                    0.60,
+                    (p.eff_res - s.eff_res) / 42.0,
+                    0.75,
+                )
             };
-            let p_res_eff = if target_is_minion {
-                (p.eff_res - p.max_life * 0.35).max(0.0)
-            } else {
-                p.eff_res
-            };
-            let d_proj = (p_proj_eff - s_proj_eff) / 36.0;
-            let d_res = (p_res_eff - s_res_eff) / 42.0;
             let (d_life, w_life, d_es, w_es) = if target_is_minion {
                 (
                     (p.max_life - s.max_life) / 90.0,
@@ -83,8 +77,8 @@ impl LiveSurfaceValuator {
                 (0.0, 0.0)
             };
 
-            let mut dist2 = 0.60 * d_proj * d_proj
-                + 0.75 * d_res * d_res
+            let mut dist2 = w_proj * d_proj * d_proj
+                + w_res * d_res * d_res
                 + w_life * d_life * d_life
                 + w_es * d_es * d_es
                 + 0.80 * d_chaos * d_chaos
@@ -94,7 +88,7 @@ impl LiveSurfaceValuator {
                 + w_qual * d_qual * d_qual;
 
             if target_is_minion {
-                let d_min = (p.eff_minion_score - s.minion_score) / 34.0;
+                let d_min = (p.eff_minion_score - s.minion_score) / 44.0;
                 let d_mcc = if s.minion_crit_chance > 0.0 || p.minion_crit_chance > 0.0 {
                     (p.minion_crit_chance - s.minion_crit_chance) / 7.5
                 } else {
@@ -116,7 +110,7 @@ impl LiveSurfaceValuator {
                     0.0
                 };
                 let d_mlife = if s.minion_life > 0.0 || p.minion_life > 0.0 {
-                    (p.minion_life - s.minion_life) / 9.0
+                    (p.minion_life - s.minion_life) / 11.0
                 } else {
                     0.0
                 };
@@ -125,13 +119,19 @@ impl LiveSurfaceValuator {
                 } else {
                     0.0
                 };
-                dist2 += 1.15 * d_min * d_min
+                let d_unset = if target_is_unset != p.is_unset {
+                    1.0
+                } else {
+                    0.0
+                };
+                dist2 += 0.80 * d_min * d_min
                     + 1.35 * d_mcc * d_mcc
                     + 1.35 * d_mcd * d_mcd
                     + 1.10 * d_mdmg * d_mdmg
                     + 1.45 * d_mspd * d_mspd
-                    + 0.75 * d_mlife * d_mlife
-                    + 1.30 * d_mcnt * d_mcnt;
+                    + 0.65 * d_mlife * d_mlife
+                    + 1.30 * d_mcnt * d_mcnt
+                    + 0.85 * d_unset;
             }
             top.push(dist2, p.price_div, p.age_weight);
         }
@@ -205,7 +205,7 @@ impl LiveSurfaceValuator {
             let r_key = [mk(bt, is_minion, 1), mk(0, is_minion, 1), mk(0, 0, 1)]
                 .into_iter()
                 .find(|k| self.strata.get(k).is_some_and(|v| v.len() >= 3))?;
-            return self.eval_ring_stratum(r_key, s);
+            return self.eval_ring_stratum(r_key, s, bt == 1);
         }
 
         // Minion Rings MUST ONLY price against populated Minion Ring strata (`n >= 3`)!
@@ -253,7 +253,7 @@ impl LiveSurfaceValuator {
             {
                 return None;
             }
-            return self.eval_ring_stratum(m_key, s);
+            return self.eval_ring_stratum(m_key, s, bt == 1);
         }
 
         let target_key = [mk(bt, 0, 0), mk(0, 0, 0), mk(2, 0, 0)]
@@ -279,7 +279,7 @@ impl LiveSurfaceValuator {
                 return None;
             }
         }
-        self.eval_ring_stratum(target_key, s)
+        self.eval_ring_stratum(target_key, s, bt == 1)
     }
 
     /// Multi-dimensional Belt evaluation separating `chaos_res` cleanly from `ele_res` (so
@@ -459,7 +459,17 @@ impl LiveSurfaceValuator {
             let clamped_res = s.eff_res.min(max_res + 35.0);
             self.eval_in_stratum_mf(k0, s.proj_es, clamped_res, Some(&q_mf))?
         } else if self.strata.get(&direct).is_some_and(|v| v.len() >= 3) {
-            eval_k(direct)?
+            let (mut df, mut dm) = eval_k(direct)?;
+            // Monotonicity floor: a `+4` Skill Amulet never dips below its matching `+3` stratum
+            // at identical Spirit and secondary stats.
+            if max_skill >= 4
+                && let Some((f3, m3)) = eval_matching_plus3()
+                && dm < m3
+            {
+                dm = m3;
+                df = df.max(f3);
+            }
+            (df, dm)
         } else if max_skill >= 3 {
             eval_matching_plus3()?
         } else {
