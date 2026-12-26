@@ -35,7 +35,8 @@ pub use rate_limit::{
     UNAUTH_FETCH_WINDOW_MS, WARM_FETCH_MIN_PACE_MS, WARM_SEARCH_MIN_PACE_MS,
     WARM_SURFACE_RATE_LIMIT_MAX_WAIT_MS, fetch_budget_wait_ms, format_cooldown_duration,
     global_penalty_path, parse_observed_rate_limit_tiers, parse_rate_limit_header_pairs,
-    parse_rate_limit_headers, plan_search_slot_at, preflight_fetch_budget_with_max,
+    parse_rate_limit_headers, plan_search_slot_at, preflight_fetch_budget_with_auth,
+    preflight_fetch_budget_with_max,
     rate_limit_lock_path, record_fetch_pace, record_fetch_response_headers, record_pace,
     record_response_headers, record_search_pace, record_search_response_headers,
     remaining_cooldown_secs, wait_for_fetch_rate_limit_with_max,
@@ -436,13 +437,7 @@ pub fn warm_focus_surface(
     )
 }
 
-/// Warm (or resumingly top-up) a Live Trade2 Slot Surface for `slot_key`.
-///
-/// - Uses unified lockfile pacing (`trade2_rate_limit.lock` + `trade2_rate_limit.json`) with up
-///   to `65s` window waits so GGG's 60s sliding window never aborts a warm at 2/7 tags.
-/// - Resumable warming: skips any active spec tag that already succeeded with `fetched_count > 0`
-///   within `LIVE_SURFACE_STALE_WARN_SECS` (6h) unless `force == true`.
-/// - Prunes obsolete query tags on every merge & save and persists `complete` / `missing_tags_count`.
+/// Warm (or resumingly top-up) a Live Trade2 Slot Surface for `slot_key` (unauthenticated).
 pub fn warm_slot_surface(
     slot_key: &str,
     league: &str,
@@ -451,6 +446,43 @@ pub fn warm_slot_surface(
     ex_per_div: f64,
     force: bool,
 ) -> Result<LiveSlotSurface> {
+    warm_slot_surface_with_cookie(
+        slot_key,
+        league,
+        league_dir,
+        chaos_per_div,
+        ex_per_div,
+        force,
+        None,
+    )
+}
+
+/// Warm (or resumingly top-up) a Live Trade2 Slot Surface for `slot_key`, optionally attaching a
+/// `POESESSID` cookie to unlock GGG's authenticated `/fetch` budget (`<= 45/305s` vs `<= 14/305s`
+/// unauthenticated).
+///
+/// - Uses unified lockfile pacing (`trade2_rate_limit.lock` + `trade2_rate_limit.json`) with up
+///   to `65s` window waits so GGG's 60s sliding window never aborts a warm at 2/7 tags.
+/// - Resumable warming: skips any active spec tag that already succeeded with `fetched_count > 0`
+///   within `LIVE_SURFACE_STALE_WARN_SECS` (6h) unless `force == true`.
+/// - Prunes obsolete query tags on every merge & save and persists `complete` / `missing_tags_count`.
+pub fn warm_slot_surface_with_cookie(
+    slot_key: &str,
+    league: &str,
+    league_dir: &Path,
+    chaos_per_div: f64,
+    ex_per_div: f64,
+    force: bool,
+    poesessid: Option<&str>,
+) -> Result<LiveSlotSurface> {
+    let cookie_header: Option<String> = poesessid
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let sid = s.strip_prefix("POESESSID=").unwrap_or(s).trim();
+            format!("POESESSID={sid}")
+        });
+    let authenticated = cookie_header.is_some();
     let Some((canon_key, slot_id)) = resolve_supported_surface_slot(slot_key) else {
         bail!(
             "Live Trade2 surface warming is not yet configured for slot '{slot_key}' (supported: {})",
@@ -527,10 +559,11 @@ pub fn warm_slot_surface(
         }
         // Pre-flight check `/fetch` budget BEFORE burning a `/search` POST so an exhausted
         // rolling 305s fetch budget never wastes search quota!
-        if let Err(e) = preflight_fetch_budget_with_max(
+        if let Err(e) = preflight_fetch_budget_with_auth(
             &rl_path,
             WARM_FETCH_MIN_PACE_MS,
             WARM_SURFACE_RATE_LIMIT_MAX_WAIT_MS,
+            authenticated,
         ) {
             if first_abort_err.is_none() {
                 first_abort_err = Some(e);
@@ -550,12 +583,14 @@ pub fn warm_slot_surface(
 
         let mut search_resp = None;
         for attempt in 0..2u8 {
-            let resp = match agent
+            let mut req = agent
                 .post(&search_url)
                 .header("User-Agent", SURFACE_USER_AGENT)
-                .header("Accept", "application/json")
-                .send_json(&spec.body)
-            {
+                .header("Accept", "application/json");
+            if let Some(ref c) = cookie_header {
+                req = req.header("Cookie", c);
+            }
+            let resp = match req.send_json(&spec.body) {
                 Ok(r) => r,
                 Err(err) => {
                     if first_abort_err.is_none() {
@@ -667,9 +702,11 @@ pub fn warm_slot_surface(
         let mut query_interrupted = false;
         if !search_id.is_empty() && !ids.is_empty() {
             for chunk in ids.chunks(10) {
-                if let Err(e) = wait_for_fetch_rate_limit_with_max(
+                if let Err(e) = wait_for_fetch_rate_limit_with_options(
                     &rl_path,
                     WARM_FETCH_MIN_PACE_MS,
+                    WARM_SURFACE_RATE_LIMIT_MAX_WAIT_MS,
+                    authenticated,
                     WARM_SURFACE_RATE_LIMIT_MAX_WAIT_MS,
                 ) {
                     if first_abort_err.is_none() {
@@ -685,12 +722,14 @@ pub fn warm_slot_surface(
                 );
                 let mut fetch_resp = None;
                 for attempt in 0..2u8 {
-                    let resp = match agent
+                    let mut req = agent
                         .get(&fetch_url)
                         .header("User-Agent", SURFACE_USER_AGENT)
-                        .header("Accept", "application/json")
-                        .call()
-                    {
+                        .header("Accept", "application/json");
+                    if let Some(ref c) = cookie_header {
+                        req = req.header("Cookie", c);
+                    }
+                    let resp = match req.call() {
                         Ok(r) => r,
                         Err(err) => {
                             if first_abort_err.is_none() {
@@ -1019,5 +1058,168 @@ mod warm_unit_tests {
         assert_eq!(surf_after.fetched_at_utc, old_utc);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preflight_fetch_budget_with_auth_unlocks_45_per_window() {
+        let dir = std::env::temp_dir().join(format!(
+            "poe2_auth_preflight_{}_{}",
+            std::process::id(),
+            now_epoch_millis()
+        ));
+        let _ = fs::create_dir_all(&dir);
+        let rl_path = trade2_rate_limit_path(&dir);
+        let now_ms = now_epoch_millis();
+        save_trade2_rate_limit(
+            &rl_path,
+            &Trade2RateLimitState {
+                recent_fetch_epochs_ms: (0..UNAUTH_FETCH_MAX_PER_WINDOW)
+                    .map(|i| now_ms - 30_000 + (i as u64) * 1_500)
+                    .collect(),
+                ..Default::default()
+            },
+        );
+        assert!(
+            preflight_fetch_budget_with_auth(&rl_path, 2_500, 65_000, false).is_err(),
+            "14 recent fetches must block unauthenticated warm preflight"
+        );
+        assert!(
+            preflight_fetch_budget_with_auth(&rl_path, 2_500, 65_000, true).is_ok(),
+            "14 recent fetches must pass authenticated warm preflight (45/305s budget)"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn q40_non_breach_ring_never_masquerades_as_q60_and_q60_breach_ring_prices_accurately() {
+        use poe2_craft_solver::LeafValuator;
+        use poe2_craft_solver::state::SLOT_RING;
+
+        let mut listings: Vec<SurfaceListing> = (0..15)
+            .map(|i| SurfaceListing {
+                id: format!("q40_{i}"),
+                base_type: "Lazuli Ring".into(),
+                ilvl: 82,
+                quality: 40,
+                has_max_quality_20: true,
+                quality_is_minion: true,
+                minion_skills: 1,
+                minion_score: 239.0,
+                minion_crit_chance: 58.0,
+                minion_crit_damage: 40.0,
+                minion_dmg: 0.0,
+                proj_es: 215.0,
+                eff_res_score: 239.0,
+                price_div: 12.0 + (i % 4) as f64,
+                source_query: "rg_minion_dualcrit_q40".into(),
+                ..Default::default()
+            })
+            .collect();
+
+        let ring_db_json = r#"{
+          "_meta": {"version": "q60-breach-regression-1.0"},
+          "Ring": {
+            "prefix": [
+              {"family": "IncreasedMana", "tiers": [
+                {"ilvl": 44, "weight": 1000, "weight_known": true, "tags": ["mana"], "str": "+(55—64) to maximum Mana", "name": "Cerulean"}
+              ]}
+            ],
+            "suffix": [
+              {"family": "MinionCriticalStrikeChance", "tiers": [
+                {"ilvl": 64, "weight": 500, "weight_known": true, "tags": ["minion","critical"], "str": "Minions have (29—36)% increased Critical Hit Chance", "name": "of Puncturing"}
+              ]},
+              {"family": "MinionCriticalStrikeMultiplier", "tiers": [
+                {"ilvl": 64, "weight": 500, "weight_known": true, "tags": ["minion","critical"], "str": "Minions have (21—25)% increased Critical Damage Bonus", "name": "of Devastation"}
+              ]},
+              {"family": "LightningResistance", "tiers": [
+                {"ilvl": 40, "weight": 1000, "weight_known": true, "tags": ["elemental","lightning","resistance"], "str": "+(26—30)% to Lightning Resistance", "name": "of the Tempest"}
+              ]}
+            ],
+            "essence": [],
+            "perfect_essence": [
+              {"name": "Essence of the Breach", "gen": "prefix", "family": "MaximumQuality", "ilvl": 1, "str": "+20% to Maximum Quality"}
+            ],
+            "desecrated_prefix": [
+              {"family": "AmanamuMinionDamage", "lord": "Amanamu", "ilvl": 65, "weight": 500, "weight_known": false, "str": "Minions deal (15—25)% increased Damage if you've Hit Recently"}
+            ],
+            "desecrated_suffix": [],
+            "bloodmark": []
+          }
+        }"#;
+        let pdb = poe2_craft_solver::Poe2Db::load_from_str(ring_db_json).unwrap();
+        let emp_post_q60 = concat!(
+            "Item Class: Rings\nRarity: Rare\nEmpyrean Grip\nBreach Ring\n--------\n",
+            "Quality (Minion Modifiers): +60% (augmented)\n--------\n",
+            "Item Level: 82\n--------\n",
+            "{ Implicit Modifier }\n+20% to Maximum Quality\n--------\n",
+            "{ Fractured Crafted Prefix Modifier \"Breachlord's\" (Tier: 1) }\n+20% to Maximum Quality — Unscalable Value\n",
+            "{ Prefix Modifier \"Cerulean\" (Tier: 8) — Mana }\n+61(55-64) to maximum Mana\n",
+            "{ Desecrated Prefix Modifier \"Amanamu's\" (Tier: 1) — Damage, Minion — 60% Increased }\nMinions deal 20(15-25)% increased Damage if you've Hit Recently\n",
+            "{ Suffix Modifier \"of Devastation\" (Tier: 1) — Damage, Minion, Critical — 60% Increased }\nMinions have 25(21-25)% increased Critical Damage Bonus\n",
+            "{ Suffix Modifier \"of Puncturing\" (Tier: 1) — Minion, Critical — 60% Increased }\nMinions have 34(29-36)% increased Critical Hit Chance\n",
+            "{ Suffix Modifier \"of the Tempest\" (Tier: 4) — Elemental, Lightning, Resistance }\n+28(26-30)% to Lightning Resistance\n--------\nFractured Item\n",
+        );
+        let (st, meta) = poe2_craft_solver::state_from_parsed(
+            &poe2_craft_solver::parse_poe2_item(emp_post_q60, &pdb).unwrap(),
+        );
+
+        // 1. With ONLY Q40 non-Breach rings on the surface, Q60 Breach Ring MUST return None
+        //    (Q40 Lazuli Rings with 58%/40% must NEVER inflate ring_q60_comps_minion!).
+        let surf_q40_only = LiveSlotSurface {
+            slot_key: "Ring".into(),
+            slot_id: SLOT_RING,
+            listings: listings.clone(),
+            ..Default::default()
+        };
+        let val_q40_only = LiveSurfaceValuator::from_surface(surf_q40_only);
+        assert!(
+            val_q40_only.eval_state_checked(&st, &meta).is_none(),
+            "Q40 non-Breach rings must NOT masquerade as Q60 comps for a Q60 Breach Ring"
+        );
+
+        // 2. Once real Q60 Breach Ring comps (30d-50d, matching Amanamu conditional damage
+        //    so `minion_dmg == 0.0` while `minion_score` reflects Amanamu) are present,
+        //    Q60 Breach Ring prices against them (>= 26d) instead of collapsing to 12-15d Q40 rings!
+        for i in 0..6 {
+            let mcc = 54.0 + (i % 3) as f64 * 2.0;
+            let mcd = 40.0 + (i % 2) as f64 * 2.0;
+            let amanamu_scaled = 32.0;
+            let ms = mcc * 2.2 + mcd * 2.8 + amanamu_scaled * 1.2;
+            listings.push(SurfaceListing {
+                id: format!("q60_{i}"),
+                base_type: "Breach Ring".into(),
+                ilvl: 82,
+                quality: 60,
+                crafted: true,
+                fractured: true,
+                has_max_quality_20: true,
+                quality_is_minion: true,
+                minion_skills: 1,
+                minion_score: ms,
+                minion_crit_chance: mcc,
+                minion_crit_damage: mcd,
+                minion_dmg: 0.0,
+                ele_res: 28.0,
+                proj_es: ms * 0.9,
+                eff_res_score: ms + 28.0,
+                price_div: 30.0 + (i as f64) * 4.0,
+                source_query: "rg_minion_dualcrit_q60".into(),
+                ..Default::default()
+            });
+        }
+        let surf_with_q60 = LiveSlotSurface {
+            slot_key: "Ring".into(),
+            slot_id: SLOT_RING,
+            listings,
+            ..Default::default()
+        };
+        let val_with_q60 = LiveSurfaceValuator::from_surface(surf_with_q60);
+        let (q_fast, q_fair) = val_with_q60
+            .eval_state_checked(&st, &meta)
+            .expect("Q60 Breach Ring must evaluate when real Q60 comps are present");
+        assert!(
+            q_fair >= 26.0 && q_fast >= 24.0,
+            "Q60 Breach Ring with 3 Minion mods should price near 30-45d, got fast={q_fast:.2}d fair={q_fair:.2}d"
+        );
     }
 }

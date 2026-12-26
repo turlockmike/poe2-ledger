@@ -1202,16 +1202,21 @@ impl LiveSurfaceValuator {
                     } else {
                         l.has_max_quality_20
                     };
-                    // Catalyzed Minion Crit rolls above Q20% (43%/30%) or Q40% (50%/35%) T1 caps
-                    // prove Q40%+ / Q60% quality even when Trade2 JSON omits `properties.quality`.
-                    let inferred_min_q = if l.source_query == "rg_minion_dualcrit_q60"
-                        || l.minion_crit_chance >= 51.0
-                        || l.minion_crit_damage >= 36.0
+                    // True PoE2 1.0 Minion Crit T1 caps: base 36-44% Crit Chance / 27-34% Crit Dmg.
+                    // At Q20 (x1.20): <= 52% / 40%. At Q40 (x1.40): <= 61% / 47%.
+                    // Non-Breach rings physically cap at Q40 even with Essence of the Breach, so
+                    // ONLY infer Q60 on real Breach Rings (and NEVER override an observed l.quality > 0!).
+                    let inferred_min_q = if l.quality > 0 {
+                        0.0
+                    } else if is_breach
+                        && (l.source_query == "rg_minion_dualcrit_q60"
+                            || l.minion_crit_chance >= 62.0
+                            || l.minion_crit_damage >= 48.0)
                     {
                         60.0
                     } else if l.source_query == "rg_minion_dualcrit_q40"
-                        || l.minion_crit_chance >= 44.0
-                        || l.minion_crit_damage >= 31.0
+                        || l.minion_crit_chance >= 53.0
+                        || l.minion_crit_damage >= 41.0
                     {
                         40.0
                     } else {
@@ -1226,13 +1231,14 @@ impl LiveSurfaceValuator {
                     };
                     let l_q = if l.corrupted {
                         if l.quality > 0 { l.quality as f64 } else { 20.0 }
+                    } else if l.quality > 0 {
+                        (l.quality as f64).max(cap_q)
                     } else {
-                        (l.quality as f64).max(cap_q).max(inferred_min_q)
+                        cap_q.max(inferred_min_q)
                     };
                     if !l.corrupted {
                         let is_q60 = l.quality >= 50
-                            || (is_breach && has_breach_ess)
-                            || inferred_min_q >= 55.0;
+                            || (is_breach && (has_breach_ess || inferred_min_q >= 55.0));
                         let is_q40 = l.quality >= 35
                             || has_breach_ess
                             || is_breach

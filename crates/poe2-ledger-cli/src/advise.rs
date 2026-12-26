@@ -20,7 +20,7 @@ use poe2_merchant::{
     StratumSummary, SurfaceCompMatch, append_history_record, craft_history_path,
     format_listable_price, hash_item_text, is_craftable_clipboard_item, is_live_surface_supported,
     live_surface_path, load_fresh_live_surface, load_live_surface, non_craftable_reason,
-    summarize_move_outcomes_for_slot, warm_slot_surface,
+    summarize_move_outcomes_for_slot, warm_slot_surface_with_cookie,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
@@ -448,13 +448,15 @@ pub fn run_warm_surface(
 
     let league_dir = league_state_dir(state_dir, league);
     let surf_path = live_surface_path(&league_dir, &args.slot);
-    let surface = warm_slot_surface(
+    let session = poe2_win::credential::read_poe_session();
+    let surface = warm_slot_surface_with_cookie(
         &args.slot,
         league,
         &league_dir,
         prices.cpd,
         prices.ex_per_div,
         args.force,
+        session.as_deref(),
     )?;
     let valuator = LiveSurfaceValuator::from_surface(surface.clone());
     let report = WarmSurfaceReport {
@@ -630,13 +632,15 @@ pub fn run_advise_item_text(
 
     // Load fresh surface (<2ms), or auto-warm if supported & requested, falling back smoothly to stale cache
     let surface_opt = if args.warm {
-        warm_slot_surface(
+        let session = poe2_win::credential::read_poe_session();
+        warm_slot_surface_with_cookie(
             &parsed.slot_key,
             league,
             &league_dir,
             prices.cpd,
             prices.ex_per_div,
             true,
+            session.as_deref(),
         )
         .ok()
         .or_else(|| load_live_surface(&surf_path))
@@ -646,13 +650,15 @@ pub fn run_advise_item_text(
         && is_live_surface_supported(&parsed.slot_key)
         && (meta.slot_id != SLOT_BOOTS || meta.sockets >= 2)
     {
-        warm_slot_surface(
+        let session = poe2_win::credential::read_poe_session();
+        warm_slot_surface_with_cookie(
             &parsed.slot_key,
             league,
             &league_dir,
             prices.cpd,
             prices.ex_per_div,
             false,
+            session.as_deref(),
         )
         .ok()
         .or_else(|| load_live_surface(&surf_path))

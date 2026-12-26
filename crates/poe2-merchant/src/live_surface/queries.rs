@@ -1214,9 +1214,15 @@ pub(crate) fn ring_query_specs() -> Vec<SurfaceQuerySpec> {
         rg().stat_range(STAT_MINION_CRIT_CHANCE_EXP, Some(44), None)
             .stat_range(STAT_MINION_CRIT_DMG_EXP, Some(32), None)
             .build("rg_minion_dualcrit_q40", 25),
-        rg().stat_range(STAT_MINION_CRIT_CHANCE_EXP, Some(50), None)
-            .stat_range(STAT_MINION_CRIT_DMG_EXP, Some(38), None)
+        rg().base_type("Breach Ring")
+            .min_quality(50)
+            .stat_range(STAT_MINION_CRIT_CHANCE_EXP, Some(48), None)
+            .stat_range(STAT_MINION_CRIT_DMG_EXP, Some(36), None)
             .build("rg_minion_dualcrit_q60", 25),
+        rg().stat_range(STAT_MINION_CRIT_CHANCE_EXP, Some(45), None)
+            .stat_range(STAT_MINION_CRIT_DMG_EXP, Some(33), None)
+            .stat_range(STAT_MINION_DMG_EXP, Some(20), None)
+            .build("rg_minion_dualcrit_dmg", 25),
         rg().stat_range(STAT_MINION_CRIT_CHANCE_EXP, Some(30), None)
             .stat_range(STAT_MINION_CRIT_DMG_EXP, Some(20), None)
             .stat_range(STAT_RARITY_EXP, Some(14), None)
@@ -1724,7 +1730,16 @@ mod query_unit_tests {
         assert!(ring_query_specs().iter().any(|s| s.tag == "rg_flat_atk_crit"));
         assert!(ring_query_specs().iter().any(|s| s.tag == "rg_ele_dmg_cast"));
         assert!(ring_query_specs().iter().any(|s| s.tag == "rg_minion_dualcrit_q40"));
-        assert!(ring_query_specs().iter().any(|s| s.tag == "rg_minion_dualcrit_q60"));
+        let rg_q60 = ring_query_specs()
+            .into_iter()
+            .find(|s| s.tag == "rg_minion_dualcrit_q60")
+            .unwrap();
+        assert_eq!(rg_q60.body["query"]["type"], "Breach Ring");
+        assert_eq!(
+            rg_q60.body["query"]["filters"]["misc_filters"]["filters"]["quality"]["min"],
+            50
+        );
+        assert!(ring_query_specs().iter().any(|s| s.tag == "rg_minion_dualcrit_dmg"));
         assert!(amulet_query_specs().iter().any(|s| s.tag == "a_melee4_spirit"));
         assert!(amulet_query_specs().iter().any(|s| s.tag == "a_proj3_spirit"));
 

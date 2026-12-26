@@ -666,13 +666,15 @@ pub(crate) fn drain_web_commands(
                                 snap: Arc::clone(&snap_bg),
                             };
                             let league_dir = league_state_dir(&state_dir_bg, &league_bg);
-                            match poe2_merchant::live_surface::warm_slot_surface(
+                            let session = poe2_win::credential::read_poe_session();
+                            match poe2_merchant::live_surface::warm_slot_surface_with_cookie(
                                 &slot_key_bg,
                                 &league_bg,
                                 &league_dir,
                                 cpd,
                                 epd,
                                 true,
+                                session.as_deref(),
                             ) {
                                 Ok(surf) => {
                                     tracing::info!(

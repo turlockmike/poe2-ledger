@@ -76,6 +76,7 @@ pub use live_surface::{
     wait_for_search_rate_limit_with_options,
     warm_body_armour_int_surface, warm_boots_int_surface, warm_focus_surface,
     warm_gloves_int_surface, warm_gloves_str_surface, warm_slot_surface,
+    warm_slot_surface_with_cookie,
 };
 pub use outcomes::{
     MoveOutcomeSummary, OutcomeBranch, build_outcome_branches, summarize_move_outcomes,

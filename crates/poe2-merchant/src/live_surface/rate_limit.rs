@@ -905,26 +905,39 @@ pub fn fetch_budget_wait_ms(
 }
 
 /// Pre-flight check of `trade2_rate_limit.json` `/fetch` budget before issuing a `/search` POST,
+/// honoring independent `next_fetch_allowed_epoch_ms` and authenticated (`<= 45/305s`) vs
+/// unauthenticated (`<= 14/305s`) fetch windows.
+pub fn preflight_fetch_budget_with_auth(
+    rl_path: &Path,
+    min_pace_ms: u64,
+    max_wait_ms: u64,
+    authenticated: bool,
+) -> Result<()> {
+    let s = load_split_rate_limit(rl_path)?;
+    let now_ms = now_epoch_millis();
+    let shared_global_ms = load_shared_global_penalty_ms(rl_path);
+    let (wait_ms, reason) = compute_fetch_wait_ms_with_budget(
+        &s.recent_fetch_epochs_ms,
+        s.effective_retry_after_ms(shared_global_ms),
+        s.effective_fetch_allowed_ms(),
+        min_pace_ms,
+        now_ms,
+        authenticated,
+    );
+    if wait_ms > max_wait_ms {
+        bail!("{reason} ({}s remaining)", wait_ms.div_ceil(1000));
+    }
+    Ok(())
+}
+
+/// Pre-flight check of `trade2_rate_limit.json` `/fetch` budget before issuing a `/search` POST,
 /// honoring independent `next_fetch_allowed_epoch_ms` (never falsely tripped by `/search` spacing).
 pub fn preflight_fetch_budget_with_max(
     rl_path: &Path,
     min_pace_ms: u64,
     max_wait_ms: u64,
 ) -> Result<()> {
-    let s = load_split_rate_limit(rl_path)?;
-    let now_ms = now_epoch_millis();
-    let shared_global_ms = load_shared_global_penalty_ms(rl_path);
-    let (wait_ms, reason) = compute_fetch_wait_ms(
-        &s.recent_fetch_epochs_ms,
-        s.effective_retry_after_ms(shared_global_ms),
-        s.effective_fetch_allowed_ms(),
-        min_pace_ms,
-        now_ms,
-    );
-    if wait_ms > max_wait_ms {
-        bail!("{reason} ({}s remaining)", wait_ms.div_ceil(1000));
-    }
-    Ok(())
+    preflight_fetch_budget_with_auth(rl_path, min_pace_ms, max_wait_ms, false)
 }
 
 /// Atomically enforce BOTH `retry_after`/`next_fetch_allowed_epoch_ms`, `>= 2,500 ms` minimum
