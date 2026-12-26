@@ -1118,6 +1118,13 @@ pub(crate) fn sceptre_query_specs() -> Vec<SurfaceQuerySpec> {
         sc().stat_range(STAT_MINION_LVL_EXP, Some(3), Some(3))
             .stat_range(STAT_PCT_SPIRIT_EXP, Some(45), None)
             .build("sc_m3_spirit", 20),
+        sc().sockets(2, None)
+            .group(m4())
+            .build("sc_2s_m4", 25),
+        sc().sockets(2, None)
+            .stat_range(STAT_PCT_SPIRIT_EXP, Some(45), None)
+            .stat_range(STAT_ALLY_ATK_SPEED_EXP, Some(10), None)
+            .build("sc_2s_spirit_ally", 25),
     ]
 }
 

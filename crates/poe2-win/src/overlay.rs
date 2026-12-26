@@ -4028,6 +4028,10 @@ pub mod win {
         if raw.is_empty() {
             return None;
         }
+        // High-visibility crimson disagreement alert banner (`Ctrl+C` vs `poe2price`)
+        if raw.starts_with('⚠') || raw.starts_with("DISAGREE") {
+            return Some((raw.to_string(), "#3d0c12", "#f25555", "#ffd6d6"));
+        }
         let is_live_fresh = is_hud_market_live_fresh(ch);
         let tier = ch.snipe_tier.unwrap_or_else(|| {
             if raw.starts_with("BUY") {

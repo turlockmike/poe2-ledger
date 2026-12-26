@@ -972,3 +972,26 @@ Item Level: 82
     assert_eq!(hit.reliability, PriceReliability::High);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn sceptre_ally_ele_res_never_leaks_into_player_ele_res_filter() {
+    let inp = LiveCompQueryInput {
+        league: "Conquerors of Wraeclast".into(),
+        slot_key: "Sceptre".into(),
+        base_type: "Chronal Sceptre".into(),
+        ilvl: 83,
+        mods: vec![
+            "59% increased Spirit".into(),
+            "Allies in your Presence deal 85% increased Damage".into(),
+            "Allies in your Presence have +12% to all Elemental Resistances".into(),
+            "Allies in your Presence have 13% increased Attack Speed".into(),
+        ],
+        ..Default::default()
+    };
+    let built = build_live_comp_search_query(&inp);
+    let s = built.query_body.to_string();
+    assert!(
+        !s.contains(STAT_ELE_RES),
+        "Allies in your Presence All Ele Res must NEVER emit player pseudo_total_elemental_resistance: {s}"
+    );
+}

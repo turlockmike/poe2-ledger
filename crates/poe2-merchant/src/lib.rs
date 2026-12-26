@@ -112,10 +112,11 @@ pub use playbook::{
 };
 pub use poe2price::{
     DEFAULT_POE2PRICE_TIMEOUT_SECS, ENV_POE2PRICE_BIN, POE2PRICE_CACHE_TTL_SECS,
-    POE2PRICE_SCHEMA_VERSION, Poe2PriceCacheFile, Poe2PriceEstimate, Poe2PriceModFactor,
+    POE2PRICE_SCHEMA_VERSION, PRICE_DISAGREEMENTS_FILENAME, Poe2PriceCacheFile, Poe2PriceEstimate,
+    Poe2PriceModFactor, PriceDisagreementRecord, append_price_disagreement_jsonl,
     compact_poe2price_mod_label, fetch_poe2price_estimate, lookup_cached_poe2price,
-    parse_poe2price_tsv, poe2price_cache_key, resolve_poe2price_binary,
-    resolve_poe2price_binary_with, save_cached_poe2price_atomic,
+    parse_poe2price_tsv, poe2price_cache_key, poe2price_disagreement_banner,
+    resolve_poe2price_binary, resolve_poe2price_binary_with, save_cached_poe2price_atomic,
 };
 pub use sheet::{
     CellBounds, DEFAULT_GRID_DIM, DEFAULT_GRID_H, DEFAULT_GRID_W, DEFAULT_GRID_X, DEFAULT_GRID_Y,

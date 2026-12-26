@@ -172,6 +172,16 @@ pub(crate) fn run_hud_worker(
     )>();
     let mut next_unique_req_id: u64 = 0;
     let mut active_unique_req_id: Option<u64> = None;
+    // Non-blocking background poe2price disagreement check for Ctrl+C Craft HUD cards
+    let (p2p_check_tx, p2p_check_rx) = mpsc::channel::<(
+        u64,
+        String,
+        String,
+        String,
+        f64,
+        Option<poe2_merchant::Poe2PriceEstimate>,
+    )>();
+    let mut active_craft_hud_card: Option<(u64, poe2_core::models::HudUpgradeCard, String)> = None;
     let mut hud_pob2_upgrade_enabled = false;
     let mut last_item_sim: Option<poe2_core::pob2_bridge::ItemSimOutcome> = None;
     let mut craft_price_cache: Option<(PathBuf, std::time::SystemTime, CraftPriceBook)> = None;
@@ -820,6 +830,7 @@ pub(crate) fn run_hud_worker(
             engine.clear_active_stash();
             pending_craft_hud = None;
             active_unique_req_id = None;
+            active_craft_hud_card = None;
             pending_ctrl_c = None;
             reprice_tab_name = None;
             reprice_empty_banner = false;
@@ -1465,6 +1476,110 @@ pub(crate) fn run_hud_worker(
             }
         }
 
+        // Drain background poe2price disagreement checks -> log to price_disagreements.jsonl
+        // and flash a high-visibility red DISAGREE banner on the active Ctrl+C Craft HUD card!
+        while let Ok((req_id, item_name, base_type, slot_key, our_div, est_opt)) =
+            p2p_check_rx.try_recv()
+        {
+            let Some(est) = est_opt else {
+                continue;
+            };
+            let cpd = if engine.price_book.chaos_per_div > 0.0 {
+                engine.price_book.chaos_per_div
+            } else {
+                25.0
+            };
+            let Some(alert) = poe2_merchant::poe2price_disagreement_banner(
+                our_div,
+                est.price_div,
+                est.confidence,
+                cpd,
+            ) else {
+                continue;
+            };
+            let ratio = our_div.max(est.price_div) / our_div.min(est.price_div).max(0.05);
+            let raw_txt = active_craft_hud_card
+                .as_ref()
+                .filter(|(id, _, _)| *id == req_id)
+                .map(|(_, _, raw)| raw.clone())
+                .unwrap_or_default();
+            let (val_src, surf_age) = active_craft_hud_card
+                .as_ref()
+                .filter(|(id, _, _)| *id == req_id)
+                .and_then(|(_, card, _)| card.craft_hud.as_ref())
+                .map(|ch| (ch.valuation_source.clone(), ch.surface_age_secs))
+                .unwrap_or_else(|| ("LiveSurface".to_string(), None));
+            tracing::warn!(
+                item = %item_name,
+                slot = %slot_key,
+                our_div,
+                poe2price_div = est.price_div,
+                poe2price_conf = est.confidence,
+                ratio,
+                "{alert}"
+            );
+            let league_dir = league_state_dir(&state_dir, &league);
+            let _ = poe2_merchant::append_price_disagreement_jsonl(
+                &league_dir,
+                &poe2_merchant::PriceDisagreementRecord {
+                    timestamp_utc: chrono::Utc::now().to_rfc3339(),
+                    league: league.clone(),
+                    item_hash: est.item_hash.clone(),
+                    item_name,
+                    base_type,
+                    slot_key,
+                    our_div,
+                    poe2price_div: est.price_div,
+                    poe2price_conf: est.confidence,
+                    ratio: (ratio * 100.0).round() * 0.01,
+                    valuation_source: val_src,
+                    surface_age_secs: surf_age,
+                    raw_item_text: raw_txt,
+                },
+            );
+            if hud_visible
+                && enabled
+                && let Some((active_id, ref mut card, _)) = active_craft_hud_card
+                && active_id == req_id
+                && let Some(ref mut ch) = card.craft_hud
+            {
+                if ch.snipe_badge.is_none() {
+                    ch.snipe_badge = Some(alert.clone());
+                    ch.snipe_tier = Some(-1);
+                }
+                ch.warning_short = Some(alert);
+                if let Some(ref win) = current_win
+                    && (win.visible_unobstructed
+                        || engine.settings.keep_overlay_visible_when_unfocused)
+                {
+                    let view = poe2_core::models::GameView::new(
+                        win.client_box.width,
+                        win.client_box.height,
+                    );
+                    let mut scene = engine.last_scene.clone().unwrap_or_else(|| {
+                        poe2_core::models::HudScene {
+                            screen: win.client_box,
+                            scale: view.scale,
+                            crop_left: view.crop_left,
+                            labels: Vec::new(),
+                            summary_lines: Vec::new(),
+                            summary_anchor: None,
+                            cutouts: Vec::new(),
+                            filter_badges: Vec::new(),
+                            upgrade_card: None,
+                            unveil_card: None,
+                            expedition_card: None,
+                            theme: engine.settings.theme.clone(),
+                        }
+                    });
+                    scene.upgrade_card = Some(card.clone());
+                    if let Some(h) = &mut hud {
+                        let _ = h.draw(&scene);
+                    }
+                }
+            }
+        }
+
         // Drain Craft Lab solver snapshots & skip events into companion state + draw live Ctrl+C Craft Solver HUD card
         while let Ok(evt) = craft_evt_rx.try_recv() {
             let craft_snap = match evt {
@@ -1564,12 +1679,56 @@ pub(crate) fn run_hud_worker(
                 }
             }
 
-            if let Some((craft_card, _, ctrl_c_started)) = craft_card_to_draw
+            if let Some((craft_card, outcome_for_p2p, ctrl_c_started)) = craft_card_to_draw
                 && enabled
                 && poe_in_front
                 && let Some(ref win) = current_win
                 && win.visible_unobstructed
             {
+                let p2p_req_id = next_craft_req_id;
+                let p2p_raw = outcome_for_p2p.raw_item_text.clone();
+                let p2p_our_div = web_snap
+                    .lock()
+                    .ok()
+                    .and_then(|s| s.craft_lab.as_ref().and_then(|c| c.report.as_ref().map(|r| r.current_value_d)))
+                    .unwrap_or(0.0);
+                let p2p_item_name = craft_card.item_title.clone();
+                let p2p_base_type = craft_card.build_name.clone();
+                let p2p_slot_key = craft_card.slot.clone();
+                active_craft_hud_card = Some((p2p_req_id, craft_card.clone(), p2p_raw.clone()));
+                if poe2_merchant::resolve_poe2price_binary(None).is_some() {
+                    let tx = p2p_check_tx.clone();
+                    let lg_bg = league.clone();
+                    let ldir_bg = league_state_dir(&state_dir, &league);
+                    let epd_bg = if engine.price_book.ex_per_div > 0.0 {
+                        engine.price_book.ex_per_div
+                    } else {
+                        300.0
+                    };
+                    let _ = std::thread::Builder::new()
+                        .name("poe2-p2p-check".into())
+                        .spawn(move || {
+                            let est = poe2_merchant::fetch_poe2price_estimate(
+                                &p2p_raw,
+                                &lg_bg,
+                                &ldir_bg,
+                                epd_bg,
+                                false,
+                                false,
+                                None,
+                            )
+                            .ok()
+                            .flatten();
+                            let _ = tx.send((
+                                p2p_req_id,
+                                p2p_item_name,
+                                p2p_base_type,
+                                p2p_slot_key,
+                                p2p_our_div,
+                                est,
+                            ));
+                        });
+                }
                 let mut scene = engine.last_scene.clone().unwrap_or_else(|| {
                     let view = poe2_core::models::GameView::new(
                         win.client_box.width,

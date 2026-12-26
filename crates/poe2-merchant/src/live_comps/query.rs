@@ -629,7 +629,10 @@ fn extract_stat_family_totals(input: &LiveCompQueryInput) -> ExtractedStatTotals
                 && !low.contains("companion")
             {
                 totals[StatFamily::AttackSpeed as usize] += val;
-            } else if low.contains("increased cast speed") && !low.contains("minions") {
+            } else if low.contains("increased cast speed")
+                && !low.contains("minions")
+                && !low.contains("allies")
+            {
                 totals[StatFamily::CastSpeed as usize] += val;
             } else if low.contains("increased critical hit chance for spells") {
                 totals[StatFamily::SpellCritChance as usize] += val;
@@ -649,12 +652,14 @@ fn extract_stat_family_totals(input: &LiveCompQueryInput) -> ExtractedStatTotals
                 totals[StatFamily::FlatCritDmg as usize] += val;
             } else if low.contains("increased critical hit chance")
                 && !low.contains("minions")
+                && !low.contains("allies")
                 && !low.contains("monsters")
                 && !low.contains("hazard")
             {
                 totals[StatFamily::CritChance as usize] += val;
             } else if low.contains("increased critical damage bonus")
                 && !low.contains("minions")
+                && !low.contains("allies")
                 && !low.contains("monsters")
                 && !low.contains("hazard")
             {
@@ -686,17 +691,27 @@ fn extract_stat_family_totals(input: &LiveCompQueryInput) -> ExtractedStatTotals
                     rarity_exp += val;
                 }
                 totals[StatFamily::Rarity as usize] += val;
-            } else if low.contains("to maximum life") && !low.contains("minions") {
+            } else if low.contains("to maximum life")
+                && !low.contains("minions")
+                && !low.contains("allies")
+            {
                 totals[StatFamily::Life as usize] += val;
-            } else if low.contains("to all elemental resistances") && !low.contains("minions") {
+            } else if low.contains("to all elemental resistances")
+                && !low.contains("minions")
+                && !low.contains("allies")
+            {
                 totals[StatFamily::EleRes as usize] += val * 3.0;
             } else if (low.contains("to fire resistance")
                 || low.contains("to cold resistance")
                 || low.contains("to lightning resistance"))
                 && !low.contains("minions")
+                && !low.contains("allies")
             {
                 totals[StatFamily::EleRes as usize] += val;
-            } else if low.contains("to chaos resistance") && !low.contains("minions") {
+            } else if low.contains("to chaos resistance")
+                && !low.contains("minions")
+                && !low.contains("allies")
+            {
                 totals[StatFamily::ChaosRes as usize] += val;
             } else if low.contains("to all attributes") {
                 totals[StatFamily::Attrs as usize] += val * 3.0;

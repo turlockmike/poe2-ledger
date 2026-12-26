@@ -715,6 +715,93 @@ pub fn fetch_poe2price_estimate(
     Ok(Some(est))
 }
 
+/// Filename for persistent append-only `Ctrl+C` vs `poe2price` major disagreement alerts.
+pub const PRICE_DISAGREEMENTS_FILENAME: &str = "price_disagreements.jsonl";
+
+/// Structured disagreement alert record persisted whenever our local valuator and `poe2price`
+/// disagree sharply on a `Ctrl+C` item.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PriceDisagreementRecord {
+    pub timestamp_utc: String,
+    pub league: String,
+    pub item_hash: String,
+    pub item_name: String,
+    pub base_type: String,
+    pub slot_key: String,
+    pub our_div: f64,
+    pub poe2price_div: f64,
+    pub poe2price_conf: u32,
+    pub ratio: f64,
+    pub valuation_source: String,
+    pub surface_age_secs: Option<u64>,
+    pub raw_item_text: String,
+}
+
+fn fmt_disagree_val(div: f64, cpd: f64) -> String {
+    let eff_cpd = if cpd.is_finite() && cpd > 0.0 { cpd } else { 25.0 };
+    if div >= 1.0 {
+        format!("{div:.1}d")
+    } else if div > 0.0 {
+        let c = div * eff_cpd;
+        if c >= 1.0 {
+            format!("{c:.0}c")
+        } else {
+            format!("{c:.1}c")
+        }
+    } else {
+        "0c".to_string()
+    }
+}
+
+/// Return an alert banner string when our local estimate (`our_div`) and `poe2price` (`p2p_div`)
+/// disagree materially, so both the in-game HUD and `price_disagreements.jsonl` flag it immediately.
+///
+/// Triggers when:
+/// - `max(our, p2p) >= 0.50d` AND `max / min.max(0.05) >= 3.0`, OR
+/// - `|our - p2p| >= 3.0d` AND `max / min.max(0.05) >= 2.0`.
+pub fn poe2price_disagreement_banner(
+    our_div: f64,
+    p2p_div: f64,
+    p2p_conf: u32,
+    cpd: f64,
+) -> Option<String> {
+    if !our_div.is_finite() || !p2p_div.is_finite() || our_div < 0.0 || p2p_div <= 0.0 {
+        return None;
+    }
+    let hi = our_div.max(p2p_div);
+    let lo = our_div.min(p2p_div);
+    let diff = (our_div - p2p_div).abs();
+    let ratio = hi / lo.max(0.05);
+    let is_major = (hi >= 0.50 && ratio >= 3.0) || (diff >= 3.0 && ratio >= 2.0);
+    if !is_major {
+        return None;
+    }
+    Some(format!(
+        "⚠ DISAGREE: Us {} vs Overlay {} (c{})",
+        fmt_disagree_val(our_div, cpd),
+        fmt_disagree_val(p2p_div, cpd),
+        p2p_conf
+    ))
+}
+
+/// Append a [`PriceDisagreementRecord`] to `<league_dir>/price_disagreements.jsonl` so every
+/// major `Ctrl+C` vs `poe2price` mismatch is recorded for root-cause investigation.
+pub fn append_price_disagreement_jsonl(
+    league_dir: &Path,
+    record: &PriceDisagreementRecord,
+) -> Result<()> {
+    let _ = fs::create_dir_all(league_dir);
+    let path = league_dir.join(PRICE_DISAGREEMENTS_FILENAME);
+    let line = serde_json::to_string(record).context("serialize PriceDisagreementRecord")?;
+    let mut f = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .with_context(|| format!("open {}", path.display()))?;
+    writeln!(f, "{line}").with_context(|| format!("append {}", path.display()))?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -922,5 +1009,15 @@ mod tests {
 
         let r3 = resolve_poe2price_binary_with(None, |_| None, Some(&exe_dir));
         assert_eq!(r3.as_deref(), Some(exe_bin.as_path()));
+    }
+
+    #[test]
+    fn poe2price_disagreement_banner_flags_major_gaps_and_ignores_noise() {
+        let alert = poe2price_disagreement_banner(0.008, 6.1, 43, 25.0)
+            .expect("0.2c vs 6.1d must trigger alert");
+        assert!(alert.contains("DISAGREE") && alert.contains("6.1d") && alert.contains("c43"));
+        assert!(poe2price_disagreement_banner(15.0, 30.0, 60, 25.0).is_some());
+        assert!(poe2price_disagreement_banner(0.01, 0.08, 25, 25.0).is_none());
+        assert!(poe2price_disagreement_banner(4.5, 5.2, 55, 25.0).is_none());
     }
 }
