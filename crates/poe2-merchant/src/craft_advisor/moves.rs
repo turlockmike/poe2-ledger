@@ -318,11 +318,21 @@ pub fn is_keeper_mod(m: &ParsedMod, slot_id: u8) -> bool {
             return true;
         }
     }
-    // Resistances (T1/T2)
+    // Resistances (T1/T2 single-ele, Chaos, All Ele, and T1/T2 Desecrated Dual Res)
     if low.contains("to chaos resistance") && !low.contains("minions") && v >= 19.0 {
         return true;
     }
+    if low.contains("and chaos resistance") && !low.contains("minions") && v >= 12.0 {
+        return true;
+    }
     if low.contains("to all elemental resistances") && !low.contains("minions") && v >= 12.0 {
+        return true;
+    }
+    if low.contains(" and ")
+        && low.contains("resistances")
+        && !low.contains("minions")
+        && v >= 14.0
+    {
         return true;
     }
     if (low.contains("to fire resistance")
@@ -719,6 +729,19 @@ fn representative_pool_outcomes(
         .map(|m| m.family.clone())
         .collect();
 
+    // Pick concrete representative hit/mid/miss lines first so `p_chase_single` reflects the
+    // realistic probability of hitting the T1 chase pool (capped <= 0.14 so 3-choice unveil odds
+    // stay honest <= 36% instead of attributing ALL T1+T2 mod weights to a single best T1 mod!).
+    let (chase_line, mid_line, miss_line) = default_representative_lines(
+        slot_id,
+        side,
+        lord_filter,
+        is_desecrated_pool,
+        parsed,
+        &kept_mods,
+        pdb,
+    );
+
     // Try real `poe2db` pool weights when available
     let (p_chase_single, p_mid_single) = if !pdb.is_empty() {
         let (tiers, _) = pdb.build_mod_pool(
@@ -730,23 +753,25 @@ fn representative_pool_outcomes(
         );
         let core_tot: f64 = tiers.iter().map(|t| t.weight as f64).sum();
         if core_tot > 0.0 {
-            let chase_w: f64 = tiers
+            let t1_chase_w: f64 = tiers
                 .iter()
-                .filter(|t| t.tier <= 2 && is_chase_pool_text(&t.text, slot_id))
+                .filter(|t| t.tier <= 1 && is_chase_pool_text(&t.text, slot_id))
                 .map(|t| t.weight as f64)
                 .sum();
             let mid_w: f64 = tiers
                 .iter()
-                .filter(|t| t.tier <= 4 && is_mid_pool_text(&t.text, slot_id))
+                .filter(|t| t.tier <= 3 && is_mid_pool_text(&t.text, slot_id))
                 .map(|t| t.weight as f64)
                 .sum();
-            let mut pc = (chase_w / core_tot).clamp(0.03, 0.28);
-            let mut pm = ((mid_w - chase_w).max(0.0) / core_tot).clamp(0.10, 0.45);
+            let mut pc = (t1_chase_w / core_tot).clamp(0.025, 0.13);
+            let mut pm = ((mid_w - t1_chase_w).max(0.0) / core_tot).clamp(0.08, 0.30);
             if lord_filter == Some("amanamu") {
-                pc = (pc * 1.45).clamp(0.10, 0.30);
-                pm = pm.clamp(0.15, 0.35);
+                // Omen of the Liege guarantees 1 of the 3 Well options comes from the 3-mod
+                // Amanamu Ring prefix pool (Remnants / conditional Minion Dmg / Ignite).
+                pc = 0.11;
+                pm = 0.22;
             } else if is_desecrated_pool {
-                pc = (pc * 1.15).clamp(0.05, 0.25);
+                pc = pc.clamp(0.03, 0.14);
             }
             (pc, pm)
         } else {
@@ -756,25 +781,16 @@ fn representative_pool_outcomes(
         default_pool_probs(lord_filter, is_desecrated_pool)
     };
 
-    let (chase_line, mid_line, miss_line) = default_representative_lines(
-        slot_id,
-        side,
-        lord_filter,
-        is_desecrated_pool,
-        parsed,
-        &kept_mods,
-        pdb,
-    );
     (chase_line, mid_line, miss_line, p_chase_single, p_mid_single)
 }
 
 fn default_pool_probs(lord_filter: Option<&str>, is_desecrated_pool: bool) -> (f64, f64) {
     if lord_filter == Some("amanamu") {
-        (0.14, 0.24)
+        (0.11, 0.22)
     } else if is_desecrated_pool {
-        (0.08, 0.20)
+        (0.07, 0.18)
     } else {
-        (0.10, 0.25)
+        (0.08, 0.20)
     }
 }
 
@@ -848,9 +864,12 @@ fn default_representative_lines(
 
     if side == "prefix" {
         if lord_filter == Some("amanamu") && slot_id == SLOT_RING {
+            // PoE2 1.0 verified Amanamu Ring Prefix pool has ONLY conditional Minion Damage
+            // ("if you've Hit Recently"), Remnant effect, and Ignite magnitude — NEVER core
+            // unconditional `Minions deal 22% increased Damage`.
             let chase = pick_non_conflicting(
                 &[
-                    "Minions deal 22% increased Damage",
+                    "Minions deal 20% increased Damage if you've Hit Recently",
                     "+82 to maximum Life",
                     "+44 to maximum Energy Shield",
                 ],
@@ -863,7 +882,11 @@ fn default_representative_lines(
                 "+72 to maximum Life",
             );
             let mid = pick_non_conflicting(
-                &["+72 to maximum Life", "+44 to maximum Energy Shield", "16% increased Rarity of Items found"],
+                &[
+                    "+72 to maximum Life",
+                    "+44 to maximum Energy Shield",
+                    "16% increased Rarity of Items found",
+                ],
                 kept_mods,
                 sk,
                 side,
@@ -872,7 +895,11 @@ fn default_representative_lines(
                 Some(&chase),
                 "+72 to maximum Life",
             );
-            return (chase, mid, "+18 to maximum Mana".to_string());
+            return (
+                chase,
+                mid,
+                "Remnants you create have 11% increased effect".to_string(),
+            );
         }
         match slot_id {
             SLOT_RING => {
@@ -1265,6 +1292,42 @@ pub fn generate_candidate_moves(
     let is_rare = parsed.rarity.eq_ignore_ascii_case("Rare");
 
     if has_veiled {
+        let low_txt = item_text.to_ascii_lowercase();
+        let is_forgemark_veil = low_txt.contains("forgemark") || low_txt.contains("bloodmark");
+        let (short_name, action_label, step1) = if is_forgemark_veil {
+            (
+                "Reveal Forgemark".to_string(),
+                "Reveal Forgemark at Reforging Bench".to_string(),
+                "Take item to Reforging Bench and reveal Forgemark before further crafting"
+                    .to_string(),
+            )
+        } else {
+            (
+                "Unveil at Well (F8)".to_string(),
+                "Unveil at Well of Souls (press F8 to rank choices)".to_string(),
+                "Open Well of Souls and press F8 to rank the 3 unveil options".to_string(),
+            )
+        };
+        moves.push(CandidateMove {
+            move_id: "unveil_required".to_string(),
+            short_name,
+            action_label: action_label.clone(),
+            badge: "UNVEIL".to_string(),
+            target_slot: "Veiled".to_string(),
+            target_mod: "Unrevealed modifier".to_string(),
+            cost_div: 0.0,
+            is_zero_risk: true,
+            outcomes: vec![CandidateOutcome {
+                label: action_label,
+                prob: 1.0,
+                is_hit: true,
+                synthesized_text: None,
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            }],
+            plan_steps: vec![step1],
+        });
         warnings.push("Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.".to_string());
     }
 
@@ -1432,8 +1495,17 @@ pub fn generate_candidate_moves(
                 0.0
             };
 
-            // Special Lord Omen on Rings/Jewellery with open Prefix (NEVER on Rib/Cranium!)
-            if allows_lord_omens && slot_id == SLOT_RING {
+            // Special Lord Omen on Minion Rings with open Prefix (NEVER on Rib/Cranium or non-Minion rings!).
+            // Amanamu Ring prefix adds conditional `Minions deal (15-25)% increased Damage if you've Hit Recently`.
+            let has_hit_recently_minion = parsed.mods.iter().any(|m| {
+                let low = m.text.to_ascii_lowercase();
+                low.contains("minion") && low.contains("hit recently")
+            });
+            if allows_lord_omens
+                && slot_id == SLOT_RING
+                && count_minion_mods(parsed) >= 1
+                && !has_hit_recently_minion
+            {
                 let liege_div = price_div_or(prices, "Omen of the Liege", 0.08);
                 let total_cost = round_4dp(liege_div + bone_div + necro_div);
                 let (chase, mid, miss, pc, pm) = representative_pool_outcomes(
@@ -1457,7 +1529,7 @@ pub fn generate_candidate_moves(
                     action_label: format!("{omen_prefix}{bone_name} (Open Prefix)"),
                     badge: "DESECRATE".to_string(),
                     target_slot: format!("P{}", p_cnt + 1),
-                    target_mod: "Open Prefix (Amanamu Minion pool)".to_string(),
+                    target_mod: "Open Prefix (Amanamu conditional Minion pool)".to_string(),
                     cost_div: total_cost,
                     is_zero_risk: true,
                     outcomes: vec![
@@ -1517,7 +1589,7 @@ pub fn generate_candidate_moves(
                     ],
                     plan_steps: vec![
                         format!("Activate {omen_prefix}apply {bone_name} to fill open P{}", p_cnt + 1),
-                        "Unveil at Well of Souls (pick Minion Damage / high Life / ES)".to_string(),
+                        "Unveil at Well of Souls (conditional Minion Dmg if Hit Recently / high Life / ES)".to_string(),
                     ],
                 });
             }
@@ -1861,8 +1933,11 @@ pub fn generate_candidate_moves(
 
     // -----------------------------------------------------------------------
     // 6. Essence of the Breach (+ Sinistral Crystallisation ONLY if prefixes < max_p)
+    //    Verified live in PoE2 1.0 (`Pain Grasp`): Essence of the Breach IS legal on already-
+    //    Fractured items as long as at least 1 unfractured prefix exists (cannot remove existing
+    //    Fractured mods and stamps itself as `{ Fractured Crafted }`).
     // -----------------------------------------------------------------------
-    if !is_crafted_full && !is_fractured && !has_max_quality_mod(parsed) && !unfrac_p.is_empty() {
+    if !is_crafted_full && !has_max_quality_mod(parsed) && !unfrac_p.is_empty() {
         let breach_plan: Option<(&'static str, &'static str, u8, &'static str)> =
             if slot_id == SLOT_AMULET {
                 amulet_scalable_plus3_skill(parsed)

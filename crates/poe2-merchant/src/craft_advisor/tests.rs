@@ -1200,3 +1200,191 @@ fn mod_factors_algebra_prices_breach_and_horror_from_single_anchor_and_skips_mis
         fm_collected.unique_texts.len()
     );
 }
+
+#[test]
+fn live_session_fixes_ratio_anchor_jewel_socket_unveil_dual_res_and_fractured_breach() {
+    let pdb = Poe2Db::empty();
+    let prices = SolverPrices::test_fixture();
+
+    // 1. Torment Rook ratio-anchor bug: ML=5.0d vs Live=0.064d MUST scale ~0.0128 (NOT clamp at 0.45!)
+    let lc = LiveCompsResult {
+        comp_count: 10,
+        floor_div: Some(0.05),
+        q25_div: Some(0.06),
+        median_div: Some(0.10),
+        reliability: PriceReliability::High,
+        ..Default::default()
+    };
+    let over_ml_verdict = make_verdict(0.064, 5.0, None, Some(lc), V3PriceSource::LiveCompsAndMl);
+    let scale = eval::compute_ratio_anchor_scale(&over_ml_verdict);
+    assert!(
+        scale < 0.05,
+        "deep ML overpricing (0.064d live vs 5.0d ML) must scale below 0.05, got {scale}"
+    );
+
+    // 2. Vengeance Touch (Q20 + Jewel Socket rune) & Torment Rook (Q20 + Soul Core) must NEVER
+    //    project `Q20 + Greater Iron Runes` overwriting their occupied sockets!
+    let vengeance_touch = "\
+Item Class: Gloves
+Rarity: Rare
+Vengeance Touch
+Ornate Mitts
+--------
+Quality: +20% (augmented)
+Armour: 591 (augmented)
+--------
+Requires: Level 65, 114 Str
+--------
+Sockets: S J
+--------
+Item Level: 81
+--------
+Destroys all Augment Sockets on the item to create a Jewel Socket (rune)
+--------
+42% increased Armour
++44 to maximum Life
++176 to Armour
+";
+    let p_vt = parse_poe2_item(vengeance_touch, &pdb).expect("parse Vengeance Touch");
+    assert!(
+        crate::poe2price::project_unfinished_defences_for_poe2price(vengeance_touch, &p_vt)
+            .is_none(),
+        "Q20 gloves with Jewel Socket rune must NOT project Greater Iron Runes"
+    );
+
+    let torment_rook = "\
+Item Class: Shields
+Rarity: Rare
+Torment Rook
+Tawhoan Tower Shield
+--------
+Quality: +20% (augmented)
+Block chance: 33% (augmented)
+Armour: 659 (augmented)
+--------
+Sockets: S
+--------
+Item Level: 81
+--------
+Recover 15 Life when you Block (rune)
+--------
++162 to maximum Life
+30% increased Block chance
+";
+    let p_tr = parse_poe2_item(torment_rook, &pdb).expect("parse Torment Rook");
+    assert!(
+        crate::poe2price::project_unfinished_defences_for_poe2price(torment_rook, &p_tr).is_none(),
+        "Q20 shield with Soul Core socketed must NOT project Greater Iron Runes"
+    );
+
+    // 3. Pain Grasp Step 2 (unrevealed Desecrated Suffix) must emit UNVEIL as #1, NEVER SELL AS-IS!
+    let pain_grasp_veiled = "\
+Item Class: Rings
+Rarity: Rare
+Pain Grasp
+Amethyst Ring
+--------
+Item Level: 81
+--------
++10% to Chaos Resistance (implicit)
+--------
+Minions deal 24% increased Damage
+Adds 24 to 33 Fire damage to Attacks
+Minions have 10% increased Attack and Cast Speed
++15% to all Elemental Resistances
+Desecrated Suffix
+";
+    let req_v = CraftAdvisorRequest {
+        item_text: pain_grasp_veiled,
+        league: "Conquerors of Wraeclast",
+        league_dir: Path::new("."),
+        pdb: &pdb,
+        prices: &prices,
+        allow_live_comps: false,
+        no_cache: true,
+        min_craft_net_div: 0.25,
+        poesessid: None,
+        bin_override: None,
+    };
+    let rep_v = advise_item_v3_with_evaluator(
+        &req_v,
+        make_verdict(2.3, 2.3, None, None, V3PriceSource::MlPrior),
+        |_| vec![],
+    )
+    .expect("advise veiled Pain Grasp");
+    assert_eq!(
+        rep_v.verdict.badge, "UNVEIL",
+        "unrevealed item must show UNVEIL as top verdict, got {:?}",
+        rep_v.verdict
+    );
+
+    // 4. Pain Grasp Step 3: T1 Ulaman `+16% to Lightning and Chaos Resistances` is a KEEPER
+    //    (must NOT emit 2x Auric Gold targeting S3!)
+    let pain_grasp_s3 = "\
+Item Class: Rings
+Rarity: Rare
+Pain Grasp
+Amethyst Ring
+--------
+Item Level: 81
+--------
++10% to Chaos Resistance (implicit)
+--------
+Minions deal 24% increased Damage
+Adds 24 to 33 Fire damage to Attacks
+Minions have 10% increased Attack and Cast Speed
++15% to all Elemental Resistances
++16% to Lightning and Chaos Resistances (desecrated)
+";
+    let p_pg3 = parse_poe2_item(pain_grasp_s3, &pdb).expect("parse Pain Grasp S3");
+    let (cands_pg3, _) = generate_candidate_moves(
+        &p_pg3,
+        pain_grasp_s3,
+        &pdb,
+        &prices,
+        &make_verdict(11.0, 11.0, None, None, V3PriceSource::MlPrior),
+    );
+    assert!(
+        !cands_pg3.iter().any(|c| c.move_id == "forgemark_2x"),
+        "T1 Ulaman +16% Light+Chaos Res is a keeper -> must NOT emit 2x Auric Gold: {:?}",
+        cands_pg3.iter().map(|c| &c.move_id).collect::<Vec<_>>()
+    );
+
+    // 5. Already-Fractured Ring with unfractured prefix MUST still allow Essence of the Breach!
+    let pain_grasp_frac = "\
+Item Class: Rings
+Rarity: Rare
+Pain Grasp
+Amethyst Ring
+--------
+Item Level: 81
+--------
++10% to Chaos Resistance (implicit)
+--------
++158 to Accuracy Rating (fractured)
+Minions deal 24% increased Damage
+Adds 12 to 20 Cold damage to Attacks
+Minions have 10% increased Attack and Cast Speed
++15% to all Elemental Resistances
++16% to Lightning and Chaos Resistances (desecrated)
+--------
+Fractured Item
+";
+    let p_pgf = parse_poe2_item(pain_grasp_frac, &pdb).expect("parse fractured Pain Grasp");
+    let (cands_pgf, _) = generate_candidate_moves(
+        &p_pgf,
+        pain_grasp_frac,
+        &pdb,
+        &prices,
+        &make_verdict(12.0, 12.0, None, None, V3PriceSource::MlPrior),
+    );
+    let breach = cands_pgf
+        .iter()
+        .find(|c| c.move_id == "essence_breach")
+        .expect("Already-fractured Minion Ring must still allow Essence of the Breach");
+    assert_eq!(
+        breach.outcomes.len(),
+        2,
+        "Breach must only enumerate the 2 unfractured prefixes (never the fractured Accuracy)"
+    );
+}

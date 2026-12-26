@@ -1135,20 +1135,30 @@ pub fn project_unfinished_defences_for_poe2price(
     }
 
     let needs_quality = parsed.quality < 20;
-    let eff_iron_sockets = meta
-        .sockets
-        .saturating_sub(root.eff_astrids_rune_sockets(&meta));
-    let filled_iron = if parsed.filled_iron_rune_sockets > 0 {
-        parsed.filled_iron_rune_sockets
-    } else if parsed.rune_es_inc > 0 || parsed.rune_phys_inc > 0 {
-        parsed
-            .filled_rune_sockets
-            .saturating_sub(meta.astrids_rune_sockets)
-    } else {
+    let has_jewel_socket_rune = parsed.runes.iter().any(|r| {
+        let low = r.to_ascii_lowercase();
+        low.contains("destroys all augment sockets") || low.contains("create a jewel socket")
+    });
+    let eff_iron_sockets = if has_jewel_socket_rune {
         0
-    }
-    .min(eff_iron_sockets);
-    let empty_def_sockets = eff_iron_sockets.saturating_sub(filled_iron);
+    } else {
+        meta.sockets
+            .saturating_sub(root.eff_astrids_rune_sockets(&meta))
+    };
+    let non_bonded_runes = parsed
+        .runes
+        .iter()
+        .filter(|r| !r.trim().to_ascii_lowercase().starts_with("bonded:"))
+        .count() as u8;
+    // Any already-socketed augment (Iron Rune, Soul Core, Idol, Gaze) occupies its socket and
+    // must NEVER be treated as an empty unfinished socket to overwrite with Greater Iron Runes.
+    let occupied_sockets = parsed
+        .filled_rune_sockets
+        .max(parsed.filled_iron_rune_sockets)
+        .max(non_bonded_runes)
+        .saturating_sub(meta.astrids_rune_sockets)
+        .min(eff_iron_sockets);
+    let empty_def_sockets = eff_iron_sockets.saturating_sub(occupied_sockets);
     if !needs_quality && empty_def_sockets == 0 {
         return None;
     }

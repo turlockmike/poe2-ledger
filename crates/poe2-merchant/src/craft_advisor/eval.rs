@@ -97,12 +97,19 @@ fn round_4dp(v: f64) -> f64 {
 }
 
 /// Compute the bounded ratio-anchor calibration factor mapping `poe2price -m` outcome estimates
-/// onto the V3 Unified Live Pricer's scale (`[0.45, 2.50]`).
+/// onto the V3 Unified Live Pricer's scale (`[0.01, 4.0]`).
+///
+/// Using a deep lower bound (`0.01`) guarantees that even when `poe2price -m` severely overprices
+/// a low-value item compared to live Trade2 comps (e.g., `5.0d` ML vs `0.064d` live floor on
+/// `Torment Rook`), an unchanged/identity outcome still anchors strictly to `root_unified`
+/// instead of inventing a fake `+2.3d` jackpot.
 pub fn compute_ratio_anchor_scale(pricing: &V3PriceVerdict) -> f64 {
     let root_unified = pricing.fair_div;
-    let root_ml = pricing
-        .as_is_ml_div
-        .max(pricing.projected_ml_div.unwrap_or(0.0));
+    let root_ml = if pricing.as_is_ml_div >= 0.02 {
+        pricing.as_is_ml_div
+    } else {
+        pricing.projected_ml_div.unwrap_or(0.0)
+    };
     let has_live_anchor = pricing
         .live_comps
         .as_ref()
@@ -111,8 +118,8 @@ pub fn compute_ratio_anchor_scale(pricing: &V3PriceVerdict) -> f64 {
             pricing.source,
             V3PriceSource::LiveCompsAndMl | V3PriceSource::LiveUnique
         );
-    if has_live_anchor && root_ml >= 0.25 && root_unified.is_finite() && root_unified > 0.0 {
-        (root_unified / root_ml).clamp(0.45, 2.50)
+    if has_live_anchor && root_ml >= 0.02 && root_unified.is_finite() && root_unified > 0.0 {
+        (root_unified / root_ml).clamp(0.01, 4.0)
     } else {
         1.0
     }
@@ -337,6 +344,7 @@ pub fn score_candidates_with_batch_prices(
     struct ScoredMove {
         mv: AdvisorMove,
         is_stop: bool,
+        is_unveil: bool,
         passes_guard: bool,
     }
 
@@ -344,7 +352,10 @@ pub fn score_candidates_with_batch_prices(
 
     for (cand_idx, cand) in candidates.iter().enumerate() {
         let is_stop = cand.move_id == "stop" || cand.badge.eq_ignore_ascii_case("STOP");
+        let is_unveil =
+            cand.move_id == "unveil_required" || cand.badge.eq_ignore_ascii_case("UNVEIL");
         if !is_stop
+            && !is_unveil
             && !collected
                 .included_candidates
                 .get(cand_idx)
@@ -469,44 +480,48 @@ pub fn score_candidates_with_batch_prices(
         }
 
         let cost_div = round_4dp(cand.cost_div.max(0.0));
-        let ev_div = if is_stop {
+        let ev_div = if is_stop || is_unveil {
             round_4dp(root_unified)
         } else {
             round_4dp(gross_ev - cost_div)
         };
-        let net_div = if is_stop {
+        let net_div = if is_stop || is_unveil {
             0.0
         } else {
             round_4dp(ev_div - root_unified)
         };
-        let expected_downside_div = if is_stop {
+        let expected_downside_div = if is_stop || is_unveil {
             0.0
         } else {
             round_4dp(expected_downside)
         };
 
-        let required_net = if is_stop {
+        let required_net = if is_stop || is_unveil {
             0.0
         } else if cand.is_zero_risk || expected_downside_div <= 1e-6 {
             base_hurdle
         } else {
             base_hurdle.max(0.10 * expected_downside_div)
         };
-        let passes_guard = is_stop || net_div >= required_net - 1e-9;
+        let passes_guard = is_stop || is_unveil || net_div >= required_net - 1e-9;
 
-        let transparent_summary = build_transparent_summary(
-            cand,
-            is_stop,
-            root_unified,
-            pricing.fast_div,
-            cost_div,
-            net_div,
-            hit_prob,
-            hit_val_sum,
-            miss_prob,
-            miss_val_sum,
-            &details,
-        );
+        let transparent_summary = if is_unveil {
+            cand.action_label.clone()
+        } else {
+            build_transparent_summary(
+                cand,
+                is_stop,
+                root_unified,
+                pricing.fast_div,
+                cost_div,
+                net_div,
+                hit_prob,
+                hit_val_sum,
+                miss_prob,
+                miss_val_sum,
+                &details,
+            )
+        };
 
         scored.push(ScoredMove {
             mv: AdvisorMove {
@@ -526,17 +541,21 @@ pub fn score_candidates_with_batch_prices(
                 plan_steps: cand.plan_steps.clone(),
             },
             is_stop,
+            is_unveil,
             passes_guard,
         });
     }
 
-    // 4. Rank: passing positive crafts > STOP (or VENDOR when <0.08d & no passing craft) > rejected crafts
+    // 4. Rank: UNVEIL (when unrevealed veil present) > passing positive crafts > STOP (or VENDOR) > rejected
+    let mut unveil_opt: Option<AdvisorMove> = None;
     let mut passing: Vec<AdvisorMove> = Vec::new();
     let mut stop_opt: Option<AdvisorMove> = None;
     let mut rejected: Vec<AdvisorMove> = Vec::new();
 
     for sm in scored {
-        if sm.is_stop {
+        if sm.is_unveil {
+            unveil_opt = Some(sm.mv);
+        } else if sm.is_stop {
             stop_opt = Some(sm.mv);
         } else if sm.passes_guard && sm.mv.net_div > 0.0 {
             passing.push(sm.mv);
@@ -567,8 +586,8 @@ pub fn score_candidates_with_batch_prices(
         ..Default::default()
     });
 
-    // Promote STOP -> Vendor for Gold when < 0.08d and no positive craft exists
-    if passing.is_empty() && root_unified < 0.08 {
+    // Promote STOP -> Vendor for Gold when < 0.08d, no positive craft, and NOT waiting on unveil
+    if unveil_opt.is_none() && passing.is_empty() && root_unified < 0.08 {
         stop_mv.move_id = "vendor".to_string();
         stop_mv.short_name = "Vendor for Gold".to_string();
         stop_mv.action_label = "Vendor for Gold (<0.08d, no +EV craft)".to_string();
@@ -577,7 +596,10 @@ pub fn score_candidates_with_batch_prices(
             format!("Vendor for Gold ({:.2}d < 0.08d, no +EV craft)", root_unified);
     }
 
-    let mut ordered = Vec::with_capacity(passing.len() + rejected.len() + 1);
+    let mut ordered = Vec::with_capacity(passing.len() + rejected.len() + 2);
+    if let Some(uv) = unveil_opt {
+        ordered.push(uv);
+    }
     ordered.extend(passing);
     ordered.push(stop_mv);
     ordered.extend(rejected);
