@@ -1053,6 +1053,7 @@ mod tests {
             transparent_summary: "67% hit (22.0d) / 33% miss (10.0d) -> Net +6.0d".into(),
             outcomes: Vec::new(),
             plan_steps: vec!["Apply Essence of Horror".into()],
+            top_mod_odds: Vec::new(),
         };
         let stop_mv = AdvisorMove {
             move_id: "stop".into(),

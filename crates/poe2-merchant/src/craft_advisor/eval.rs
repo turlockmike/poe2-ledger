@@ -324,6 +324,7 @@ pub fn score_candidates_with_batch_prices(
             plan_steps: vec![
                 "ML pricer unavailable/rate-limited — check live Trade2 comps".to_string(),
             ],
+            top_mod_odds: Vec::new(),
         }];
     }
 
@@ -539,6 +540,7 @@ pub fn score_candidates_with_batch_prices(
                 transparent_summary,
                 outcomes: details,
                 plan_steps: cand.plan_steps.clone(),
+                top_mod_odds: cand.top_mod_odds.clone(),
             },
             is_stop,
             is_unveil,

@@ -1422,6 +1422,7 @@ mod tests {
             transparent_summary: format!("{short_name} (EV {ev_div:.2}d)"),
             outcomes: Vec::new(),
             plan_steps: Vec::new(),
+            top_mod_odds: Vec::new(),
         };
         CraftAdvisorReport {
             item_name: "Ghoul Road".into(),

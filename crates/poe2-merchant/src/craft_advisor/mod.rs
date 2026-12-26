@@ -11,12 +11,14 @@
 
 pub mod eval;
 pub mod moves;
+pub mod pool_eval;
 pub mod synth;
 pub mod unveil;
 
 #[cfg(test)]
 mod tests;
 
+use crate::local_model::{load_local_factor_model_cached, load_model_overrides_cached};
 use crate::v3_pricer::{
     V3PriceRequest, V3PriceVerdict, finish_stage_b_live_comps, stage_a_price_item_v3,
 };
@@ -34,7 +36,13 @@ pub use eval::{
     score_candidates_with_batch_prices,
 };
 pub use moves::{
-    CandidateMove, CandidateOutcome, OutcomeAlgebra, generate_candidate_moves, lookup_mod_factor,
+    CandidateMove, CandidateOutcome, OutcomeAlgebra, generate_candidate_moves,
+    generate_candidate_moves_with_model, lookup_mod_factor,
+};
+pub use pool_eval::{
+    ExactPoolEval, ModOddsEntry, ScoredPoolMod, compute_k_draw_pick_best_probs,
+    compute_lord_omen_distribution, evaluate_lord_pool_move, evaluate_normal_pool_move,
+    render_poe2db_midroll_text,
 };
 pub use synth::{
     BREACH_MAX_QUALITY_MOD_TEXT, HORROR_MOD_TEXT, add_horror_and_project_runes,
@@ -88,6 +96,8 @@ pub struct AdvisorMove {
     pub transparent_summary: String,
     pub outcomes: Vec<OutcomeDetail>,
     pub plan_steps: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub top_mod_odds: Vec<ModOddsEntry>,
 }
 
 /// Complete Concrete-Outcome Craft Advisor report returned by [`advise_item_v3`].
@@ -192,13 +202,17 @@ where
     );
     on_preview(preview_report);
 
-    // 3. Generate candidate moves (<1ms) using Stage A pricing & cap unique synthesized outcomes
-    let (candidates, warnings) = moves::generate_candidate_moves(
+    // 3. Generate candidate moves (<1ms) using Stage A pricing + live learned local model & poe2db
+    let local_model = load_local_factor_model_cached(req.league_dir, req.league);
+    let model_overrides = load_model_overrides_cached(req.league_dir);
+    let (candidates, warnings) = moves::generate_candidate_moves_with_model(
         &parsed,
         req.item_text,
         req.pdb,
         req.prices,
         &stage_a.preliminary_verdict,
+        &local_model,
+        &model_overrides,
     );
     let collected = eval::collect_unique_outcome_texts(
         &candidates,
@@ -269,8 +283,17 @@ where
     let t0 = Instant::now();
     let parsed = parse_poe2_item(req.item_text, req.pdb)
         .map_err(|e| anyhow!("Failed to parse PoE2 item: {e}"))?;
-    let (candidates, warnings) =
-        moves::generate_candidate_moves(&parsed, req.item_text, req.pdb, req.prices, &pricing);
+    let local_model = load_local_factor_model_cached(req.league_dir, req.league);
+    let model_overrides = load_model_overrides_cached(req.league_dir);
+    let (candidates, warnings) = moves::generate_candidate_moves_with_model(
+        &parsed,
+        req.item_text,
+        req.pdb,
+        req.prices,
+        &pricing,
+        &local_model,
+        &model_overrides,
+    );
     let alternatives = eval::evaluate_candidates_with_evaluator(
         &candidates,
         &pricing,

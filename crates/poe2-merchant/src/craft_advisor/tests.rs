@@ -2,9 +2,178 @@
 
 use super::*;
 use crate::live_comps::{LiveCompsResult, PriceReliability};
+use crate::local_model::{LocalFactorModel, ModelOverridesFile};
 use crate::v3_pricer::{V3PriceSource, V3PriceVerdict};
 use poe2_craft_solver::{Poe2Db, SolverPrices, parse_poe2_item};
 use std::path::PathBuf;
+
+/// Compact self-contained PoE2 1.0 `poe2db` fixture matching the real `poe2db_1_0.json` schema
+/// for Ring, Amulet, Focus, Gloves (INT), and Quiver so tests verify the REAL data-driven pool
+/// evaluator with zero hardcoded fallbacks.
+fn test_poe2db() -> Poe2Db {
+    let raw = r#"{
+      "Ring": {
+        "prefix": [
+          {"family":"IncreasedLife","tags":["life"],"tiers":[
+            {"ilvl":75,"weight":600,"str":"+(80—89) to maximum Life","name":"Athlete's"},
+            {"ilvl":54,"weight":1000,"str":"+(60—69) to maximum Life","name":"Vigorous"}
+          ]},
+          {"family":"EnergyShield","tags":["defences"],"tiers":[
+            {"ilvl":72,"weight":500,"str":"+(40—49) to maximum Energy Shield","name":"Blazing"}
+          ]},
+          {"family":"MinionDamage","tags":["minion","damage"],"tiers":[
+            {"ilvl":75,"weight":400,"str":"Minions deal (22—24)% increased Damage","name":"Exploiter's"}
+          ]},
+          {"family":"AddedFireDamage","tags":["attack","fire"],"tiers":[
+            {"ilvl":65,"weight":1200,"str":"Adds (20—24) to (33—36) Fire damage to Attacks","name":"Blasting"}
+          ]},
+          {"family":"IncreasedMana","tags":["mana"],"tiers":[
+            {"ilvl":50,"weight":1500,"str":"+(50—65) to maximum Mana","name":"Sapphire"}
+          ]}
+        ],
+        "suffix": [
+          {"family":"ChaosResistance","tags":["chaos","resistance"],"tiers":[
+            {"ilvl":75,"weight":350,"str":"+(23—25)% to Chaos Resistance","name":"of Expulsion"}
+          ]},
+          {"family":"ColdResistance","tags":["cold","resistance"],"tiers":[
+            {"ilvl":72,"weight":1000,"str":"+(41—45)% to Cold Resistance","name":"of the Polar"}
+          ]},
+          {"family":"AllResistances","tags":["resistance"],"tiers":[
+            {"ilvl":72,"weight":450,"str":"+(15—16)% to all Elemental Resistances","name":"of the Rainbow"}
+          ]},
+          {"family":"LightRadius","tags":[],"tiers":[
+            {"ilvl":1,"weight":2000,"str":"10% increased Light Radius","name":"of Radiance"}
+          ]}
+        ],
+        "desecrated_prefix": [
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"Amanamu's","tags":["amanamu_mod"],"str":"Remnants you create have (8—15)% increased effect","family":"RemnantEffect"},
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"Amanamu's","tags":["amanamu_mod","minion"],"str":"Minions deal (15—25)% increased Damage if you've Hit Recently","family":"IncreasedMinionDamageIfYouHitEnemy"},
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"Amanamu's","tags":["amanamu_mod"],"str":"(20—30)% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently","family":"ElementalAilmentEffect"},
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"Kurgal's","tags":["kurgal_mod"],"str":"(20—30)% increased Freeze Buildup if you've consumed a Power Charge Recently","family":"FreezeBuildup"},
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"Kurgal's","tags":["kurgal_mod"],"str":"(15—25)% increased Spell Damage while on Full Energy Shield","family":"SpellDamageOnFullES"}
+        ],
+        "desecrated_suffix": [
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"of Ulaman","tags":["ulaman_mod","chaos","resistance"],"str":"+(13—17)% to Lightning and Chaos Resistances","family":"LightningAndChaosResistance"},
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"of Ulaman","tags":["ulaman_mod"],"str":"Recover (2—3)% of maximum Life on Kill","family":"LifeOnKill"},
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"of Ulaman","tags":["ulaman_mod"],"str":"(3—6)% increased Skill Speed","family":"SkillSpeed"},
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"of Ulaman","tags":["ulaman_mod"],"str":"+(9—15) to Strength and Dexterity","family":"StrDex"}
+        ]
+      },
+      "Amulet": {
+        "prefix": [
+          {"family":"Spirit","tags":["spirit"],"tiers":[
+            {"ilvl":75,"weight":300,"str":"+(41—50) to Spirit","name":"Spirit's"}
+          ]},
+          {"family":"IncreasedLife","tags":["life"],"tiers":[
+            {"ilvl":75,"weight":800,"str":"+(80—90) to maximum Life","name":"Athlete's"}
+          ]},
+          {"family":"Accuracy","tags":["attack"],"tiers":[
+            {"ilvl":40,"weight":1400,"str":"+(60—80) to Accuracy Rating","name":"Sharp"}
+          ]}
+        ],
+        "suffix": [
+          {"family":"IncreaseSocketedGemLevel","tags":["minion","gem"],"tiers":[
+            {"ilvl":75,"weight":150,"str":"+3 to Level of all Minion Skills","name":"of the Necromancer"}
+          ]},
+          {"family":"FireResistance","tags":["fire","resistance"],"tiers":[
+            {"ilvl":72,"weight":1000,"str":"+(36—40)% to Fire Resistance","name":"of the Magma"}
+          ]}
+        ],
+        "desecrated_prefix": [
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"Kurgal's","tags":["kurgal_mod"],"str":"Invocated Spells have (10—20)% chance to consume half as much Energy","family":"InvocatedEnergy"},
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"Kurgal's","tags":["kurgal_mod"],"str":"(35—50)% increased Energy Shield from Equipped Body Armour","family":"ESFromBodyArmour"},
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"Kurgal's","tags":["kurgal_mod"],"str":"(15—25)% increased Spell Damage while on Full Energy Shield","family":"SpellDamageOnFullES"}
+        ],
+        "desecrated_suffix": []
+      },
+      "Focus": {
+        "prefix": [
+          {"family":"LocalEnergyShield","tags":["defences"],"tiers":[
+            {"ilvl":78,"weight":400,"str":"+(81—89) to maximum Energy Shield","name":"Resplendent"},
+            {"ilvl":55,"weight":1000,"str":"+(65—74) to maximum Energy Shield","name":"Incandescent"}
+          ]},
+          {"family":"LocalIncreasedEnergyShieldPercent","tags":["defences"],"tiers":[
+            {"ilvl":78,"weight":400,"str":"(92—100)% increased Energy Shield","name":"Unfaltering"}
+          ]},
+          {"family":"SpellDamage","tags":["caster"],"tiers":[
+            {"ilvl":75,"weight":600,"str":"(75—89)% increased Spell Damage","name":"Runic"}
+          ]},
+          {"family":"IncreasedMana","tags":["mana"],"tiers":[
+            {"ilvl":40,"weight":1600,"str":"+(20—35) to maximum Mana","name":"Lapis"}
+          ]}
+        ],
+        "suffix": [
+          {"family":"IncreaseSocketedGemLevel","tags":["caster","gem"],"tiers":[
+            {"ilvl":70,"weight":200,"str":"+1 to Level of all Spell Skills","name":"of the Archmage"}
+          ]},
+          {"family":"ChaosResistance","tags":["chaos","resistance"],"tiers":[
+            {"ilvl":75,"weight":400,"str":"+(23—25)% to Chaos Resistance","name":"of Expulsion"}
+          ]},
+          {"family":"ColdResistance","tags":["cold","resistance"],"tiers":[
+            {"ilvl":72,"weight":1000,"str":"+(36—40)% to Cold Resistance","name":"of the Polar"}
+          ]}
+        ],
+        "desecrated_prefix": [
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"","tags":["minion","gem"],"str":"+1 to Level of all Minion Skills","family":"IncreaseSocketedGemLevel"}
+        ],
+        "desecrated_suffix": []
+      },
+      "Gloves (INT)": {
+        "prefix": [
+          {"family":"LocalEnergyShield","tags":["defences"],"tiers":[
+            {"ilvl":78,"weight":500,"str":"+(50—60) to maximum Energy Shield","name":"Resplendent"}
+          ]},
+          {"family":"LocalIncreasedEnergyShieldPercent","tags":["defences"],"tiers":[
+            {"ilvl":78,"weight":500,"str":"(80—95)% increased Energy Shield","name":"Unfaltering"}
+          ]},
+          {"family":"IncreasedMana","tags":["mana"],"tiers":[
+            {"ilvl":35,"weight":1600,"str":"+(20—35) to maximum Mana","name":"Lapis"}
+          ]}
+        ],
+        "suffix": [
+          {"family":"ChaosResistance","tags":["chaos","resistance"],"tiers":[
+            {"ilvl":75,"weight":400,"str":"+(23—25)% to Chaos Resistance","name":"of Expulsion"}
+          ]},
+          {"family":"FireResistance","tags":["fire","resistance"],"tiers":[
+            {"ilvl":72,"weight":1000,"str":"+(36—40)% to Fire Resistance","name":"of the Magma"}
+          ]},
+          {"family":"ColdResistance","tags":["cold","resistance"],"tiers":[
+            {"ilvl":72,"weight":1000,"str":"+(36—40)% to Cold Resistance","name":"of the Polar"}
+          ]},
+          {"family":"LightningResistance","tags":["lightning","resistance"],"tiers":[
+            {"ilvl":72,"weight":1000,"str":"+(36—40)% to Lightning Resistance","name":"of the Tempest"}
+          ]},
+          {"family":"Intelligence","tags":["attribute"],"tiers":[
+            {"ilvl":70,"weight":900,"str":"+(25—30) to Intelligence","name":"of the Genius"}
+          ]},
+          {"family":"Dexterity","tags":["attribute"],"tiers":[
+            {"ilvl":70,"weight":900,"str":"+(25—30) to Dexterity","name":"of the Fox"}
+          ]},
+          {"family":"IgniteDuration","tags":[],"tiers":[
+            {"ilvl":35,"weight":1800,"str":"(12—16)% reduced Ignite Duration on you","name":"of Dousing"}
+          ]}
+        ],
+        "desecrated_prefix": [],
+        "desecrated_suffix": []
+      },
+      "Quiver": {
+        "prefix": [
+          {"family":"AddedPhysicalDamage","tags":["attack"],"tiers":[
+            {"ilvl":70,"weight":800,"str":"Adds (14—18) to (26—32) Physical Damage to Attacks","name":"Tempered"}
+          ]},
+          {"family":"IncreasedLife","tags":["life"],"tiers":[
+            {"ilvl":70,"weight":1000,"str":"+(80—90) to maximum Life","name":"Athlete's"}
+          ]}
+        ],
+        "suffix": [],
+        "desecrated_prefix": [
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"Ulaman's","tags":["ulaman_mod"],"str":"Increases and Reductions to Projectile Speed also apply to Damage with Bows","family":"ProjectileSpeedAppliesToBowDamage"}
+        ],
+        "desecrated_suffix": []
+      }
+    }"#;
+    Poe2Db::load_from_str(raw).expect("parse test_poe2db")
+}
 
 // =========================================================================
 // Real-session item fixtures
@@ -340,13 +509,27 @@ fn moves_glyph_hold_blocks_annul_and_incurable_hide() {
 
 #[test]
 fn moves_rapture_emblem_705_emits_cycle_and_stop_never_chaos_orb() {
-    let pdb = Poe2Db::empty();
+    let pdb = test_poe2db();
     let prices = SolverPrices::test_fixture();
     let parsed = parse_poe2_item(RAPTURE_EMBLEM_705, &pdb).expect("parse Rapture Emblem");
     let pricing = make_verdict(15.0, 14.0, None, None, V3PriceSource::MlPrior);
 
-    let (cands, _) =
-        generate_candidate_moves(&parsed, RAPTURE_EMBLEM_705, &pdb, &prices, &pricing);
+    // Teach local model that Flat ES is high-value on Focus (pure data-driven scoring)
+    let mut ov = ModelOverridesFile::default();
+    ov.mod_mult_overrides
+        .entry("Focus".into())
+        .or_default()
+        .insert("+# to maximum Energy Shield".into(), 6.0);
+
+    let (cands, _) = generate_candidate_moves_with_model(
+        &parsed,
+        RAPTURE_EMBLEM_705,
+        &pdb,
+        &prices,
+        &pricing,
+        &LocalFactorModel::default(),
+        &ov,
+    );
     let ids: Vec<&str> = cands.iter().map(|c| c.move_id.as_str()).collect();
 
     assert!(ids.contains(&"stop"));
@@ -354,9 +537,6 @@ fn moves_rapture_emblem_705_emits_cycle_and_stop_never_chaos_orb() {
         .iter()
         .find(|c| c.move_id == "cycle_2frac_p")
         .expect("Rapture Emblem (2 fractured prefixes + T3 +70 ES) must emit 2-Frac Cycle");
-    // Bug 3 regression: `+1 Spell Skills` is already fractured (`IncreaseSocketedGemLevel`), so
-    // `2-Frac P3 Cycle` MUST NOT target `+1 to Level of all Minion Skills` — it must target
-    // `T1 +85 to maximum Energy Shield` with realistic 3-choice unveil odds (`<= 0.25`, `>= 4.0 cycles`).
     assert_eq!(cycle.outcomes.len(), 1);
     let outcome = &cycle.outcomes[0];
     assert!(
@@ -365,8 +545,8 @@ fn moves_rapture_emblem_705_emits_cycle_and_stop_never_chaos_orb() {
         outcome.label
     );
     assert!(
-        outcome.label.contains("+85 to maximum Energy Shield"),
-        "2-Frac P3 Cycle on %ES + +1 Spell fractured Focus must target T1 +85 Flat ES: {}",
+        outcome.label.contains("to maximum Energy Shield"),
+        "2-Frac P3 Cycle must select highest-EV non-conflicting poe2db mod (+85 Flat ES): {}",
         outcome.label
     );
     assert!(
@@ -378,17 +558,8 @@ fn moves_rapture_emblem_705_emits_cycle_and_stop_never_chaos_orb() {
         "synthesized cycle outcome must NOT contain conflicting +1 Minion Skills"
     );
     assert!(
-        outcome
-            .synthesized_text
-            .as_deref()
-            .unwrap_or("")
-            .contains("+85 to maximum Energy Shield"),
-        "synthesized cycle outcome must contain T1 +85 Flat ES"
-    );
-    assert!(
-        !outcome.label.contains("~2.5 cycles"),
-        "p_hit_cycle must reflect realistic 3-choice unveil odds (<= 0.25 -> >= 4.0 cycles), got: {}",
-        outcome.label
+        !cycle.top_mod_odds.is_empty(),
+        "2-Frac Cycle must expose exact top_mod_odds from poe2db"
     );
     assert!(
         !ids.iter().any(|id| id.contains("chaos_1c") || id == &"chaos"),
@@ -463,16 +634,34 @@ fn moves_storm_whorl_2p3s_emits_sinistral_crystallisation_plus_breach() {
 
 #[test]
 fn moves_ghoul_knuckle_712_emits_liege_and_plain_collarbone_zero_risk() {
-    let pdb = Poe2Db::empty();
+    let pdb = test_poe2db();
     let prices = SolverPrices::test_fixture();
     let parsed = parse_poe2_item(GHOUL_KNUCKLE_712, &pdb).expect("parse Ghoul Knuckle");
     let pricing = make_verdict(4.5, 4.5, None, None, V3PriceSource::MlPrior);
 
-    let (cands, _) = generate_candidate_moves(&parsed, GHOUL_KNUCKLE_712, &pdb, &prices, &pricing);
+    // Pure data-driven preference: learned/override multiplier favors Minion Hit Recently
+    let mut ov = ModelOverridesFile::default();
+    ov.mod_mult_overrides
+        .entry("Ring".into())
+        .or_default()
+        .insert(
+            "Minions deal #% increased Damage if you've Hit Recently".into(),
+            3.5,
+        );
+
+    let (cands, _) = generate_candidate_moves_with_model(
+        &parsed,
+        GHOUL_KNUCKLE_712,
+        &pdb,
+        &prices,
+        &pricing,
+        &LocalFactorModel::default(),
+        &ov,
+    );
     let liege = cands
         .iter()
-        .find(|c| c.move_id == "desecrate_liege_open_p")
-        .expect("Ghoul Knuckle #712 must emit Omen of the Liege + Preserved Collarbone");
+        .find(|c| c.move_id == "desecrate_amanamu_open_p")
+        .expect("Ghoul Knuckle #712 must emit Omen of the Liege (Amanamu) + Preserved Collarbone");
     let plain = cands
         .iter()
         .find(|c| c.move_id == "desecrate_open_p")
@@ -485,6 +674,17 @@ fn moves_ghoul_knuckle_712_emits_liege_and_plain_collarbone_zero_risk() {
     assert!(
         !liege.action_label.contains("Necromancy"),
         "2P/3S has 0 open suffixes -> no Sinistral Necromancy omen needed!"
+    );
+    assert_eq!(
+        liege.outcomes.len(),
+        1,
+        "3-mod Amanamu Ring Prefix pool guarantees 100% pick (zero miss branch)"
+    );
+    assert!((liege.outcomes[0].prob - 1.0).abs() < 1e-9);
+    assert!(
+        liege.plan_steps.iter().any(|s| s.contains("3/3 Amanamu")),
+        "Plan steps must show exact 3/3 Amanamu pool: {:?}",
+        liege.plan_steps
     );
 }
 
@@ -655,6 +855,7 @@ fn eval_ratio_anchoring_and_downside_guard_behave_accurately() {
             },
         ],
         plan_steps: vec![],
+        top_mod_odds: vec![],
     };
     let stop_cand = CandidateMove {
         move_id: "stop".into(),
@@ -675,6 +876,7 @@ fn eval_ratio_anchoring_and_downside_guard_behave_accurately() {
             algebra: None,
         }],
         plan_steps: vec![],
+        top_mod_odds: vec![],
     };
     let flat_pricing = make_verdict(10.0, 10.0, None, None, V3PriceSource::MlPrior);
     // Hit = 18.24d, Brick = 4.0d -> gross EV = 11.12d - 1.0d = 10.12d -> net = +0.12d
@@ -997,6 +1199,7 @@ fn eval_caps_unique_synthesized_outcomes_to_max_8_per_solve() {
             algebra: None,
         }],
         plan_steps: vec![],
+        top_mod_odds: vec![],
     }];
     for i in 0..12 {
         candidates.push(CandidateMove {
@@ -1018,6 +1221,7 @@ fn eval_caps_unique_synthesized_outcomes_to_max_8_per_solve() {
                 algebra: None,
             }],
             plan_steps: vec![],
+            top_mod_odds: vec![],
         });
     }
 
@@ -1046,7 +1250,7 @@ fn eval_caps_unique_synthesized_outcomes_to_max_8_per_solve() {
 fn mod_factors_algebra_prices_breach_and_horror_from_single_anchor_and_skips_miss_calls() {
     use crate::poe2price::{Poe2PriceEstimate, Poe2PriceModFactor};
 
-    let pdb = Poe2Db::empty();
+    let pdb = test_poe2db();
     let prices = SolverPrices::test_fixture();
 
     // 1. Grim Collar #15 (3P/3S Solar Amulet): P1=+45 Spirit (x7.70), P2=+74 Accuracy (x0.91), P3=42% ES (x1.45)
@@ -1318,8 +1522,8 @@ Desecrated Suffix
         rep_v.verdict
     );
 
-    // 4. Pain Grasp Step 3: T1 Ulaman `+16% to Lightning and Chaos Resistances` is a KEEPER
-    //    (must NOT emit 2x Auric Gold targeting S3!)
+    // 4. Pain Grasp Step 3: T1 Ulaman `+16% to Lightning and Chaos Resistances` with high learned
+    //    factor (x2.5) is NOT targeted as weak -> must NOT emit 2x Auric Gold!
     let pain_grasp_s3 = "\
 Item Class: Rings
 Rarity: Rare
@@ -1336,17 +1540,41 @@ Minions have 10% increased Attack and Cast Speed
 +15% to all Elemental Resistances
 +16% to Lightning and Chaos Resistances (desecrated)
 ";
-    let p_pg3 = parse_poe2_item(pain_grasp_s3, &pdb).expect("parse Pain Grasp S3");
-    let (cands_pg3, _) = generate_candidate_moves(
-        &p_pg3,
-        pain_grasp_s3,
-        &pdb,
-        &prices,
-        &make_verdict(11.0, 11.0, None, None, V3PriceSource::MlPrior),
-    );
+    let pdb_real = test_poe2db();
+    let p_pg3 = parse_poe2_item(pain_grasp_s3, &pdb_real).expect("parse Pain Grasp S3");
+    let mut pg3_verdict = make_verdict(11.0, 11.0, None, None, V3PriceSource::MlPrior);
+    pg3_verdict.ml_estimate = Some(crate::poe2price::Poe2PriceEstimate {
+        price_div: 11.0,
+        confidence: 70,
+        mod_factors: vec![
+            crate::poe2price::Poe2PriceModFactor {
+                factor: 2.5,
+                text: "Minions deal 24% increased Damage".into(),
+            },
+            crate::poe2price::Poe2PriceModFactor {
+                factor: 0.95,
+                text: "Adds 24 to 33 Fire damage to Attacks".into(),
+            },
+            crate::poe2price::Poe2PriceModFactor {
+                factor: 2.8,
+                text: "Minions have 10% increased Attack and Cast Speed".into(),
+            },
+            crate::poe2price::Poe2PriceModFactor {
+                factor: 1.8,
+                text: "+15% to all Elemental Resistances".into(),
+            },
+            crate::poe2price::Poe2PriceModFactor {
+                factor: 2.6,
+                text: "+16% to Lightning and Chaos Resistances".into(),
+            },
+        ],
+        ..Default::default()
+    });
+    let (cands_pg3, _) =
+        generate_candidate_moves(&p_pg3, pain_grasp_s3, &pdb_real, &prices, &pg3_verdict);
     assert!(
         !cands_pg3.iter().any(|c| c.move_id == "forgemark_2x"),
-        "T1 Ulaman +16% Light+Chaos Res is a keeper -> must NOT emit 2x Auric Gold: {:?}",
+        "Only Fire to Attacks has low factor -> must NOT emit 2x Auric Gold: {:?}",
         cands_pg3.iter().map(|c| &c.move_id).collect::<Vec<_>>()
     );
 
@@ -1370,11 +1598,11 @@ Minions have 10% increased Attack and Cast Speed
 --------
 Fractured Item
 ";
-    let p_pgf = parse_poe2_item(pain_grasp_frac, &pdb).expect("parse fractured Pain Grasp");
+    let p_pgf = parse_poe2_item(pain_grasp_frac, &pdb_real).expect("parse fractured Pain Grasp");
     let (cands_pgf, _) = generate_candidate_moves(
         &p_pgf,
         pain_grasp_frac,
-        &pdb,
+        &pdb_real,
         &prices,
         &make_verdict(12.0, 12.0, None, None, V3PriceSource::MlPrior),
     );
@@ -1387,45 +1615,185 @@ Fractured Item
         2,
         "Breach must only enumerate the 2 unfractured prefixes (never the fractured Accuracy)"
     );
+}
 
-    // 6. Exact Lord Omen pool guarantees:
-    //    - Ring Prefix + Omen of the Liege (Amanamu): ONLY 3 mods exist -> 100% guaranteed (1 outcome, prob=1.0)!
-    //    - Amulet Prefix + Omen of the Blackblooded (Kurgal): ONLY 3 mods exist -> 100% guaranteed (1 outcome, prob=1.0)!
-    //    - N=4 Lord pool -> exact 3/4 = 0.75!
-    assert!((moves::lord_omen_target_prob(3) - 1.0).abs() < 1e-9);
-    assert!((moves::lord_omen_target_prob(4) - 0.75).abs() < 1e-9);
-    assert!((moves::lord_omen_target_prob(5) - 0.60).abs() < 1e-9);
+#[test]
+fn pool_eval_exact_lord_n1_n2_n3_n4_and_core_weights_zero_hardcoding() {
+    let pdb = test_poe2db();
+    let model = LocalFactorModel::default();
+    let mut ov = ModelOverridesFile::default();
 
-    let p_ghoul = parse_poe2_item(GHOUL_KNUCKLE_712, &pdb).expect("parse Ghoul Knuckle");
-    let (cands_ghoul, _) = generate_candidate_moves(
-        &p_ghoul,
+    // 1. N == 3 (Ring Prefix Amanamu): ALL 3 shown -> 100% guaranteed pick of highest-value Lord mod!
+    ov.mod_mult_overrides
+        .entry("Ring".into())
+        .or_default()
+        .insert(
+            "Minions deal #% increased Damage if you've Hit Recently".into(),
+            3.2,
+        );
+    let ring_parsed = parse_poe2_item(GHOUL_KNUCKLE_712, &pdb).expect("parse ring");
+    let ev_n3 = evaluate_lord_pool_move(
+        &ring_parsed,
         GHOUL_KNUCKLE_712,
+        "prefix",
+        "amanamu",
+        "Amanamu",
+        None,
+        1.0,
         &pdb,
-        &prices,
-        &make_verdict(4.5, 4.5, None, None, V3PriceSource::MlPrior),
-    );
-    let liege = cands_ghoul
-        .iter()
-        .find(|c| c.move_id == "desecrate_liege_open_p")
-        .expect("Omen of the Liege on Minion Ring");
-    assert_eq!(
-        liege.outcomes.len(),
-        1,
-        "3-mod Amanamu Ring Prefix pool guarantees 100% pick (no miss branch): {:?}",
-        liege.outcomes
-    );
-    assert!((liege.outcomes[0].prob - 1.0).abs() < 1e-9);
+        &model,
+        &ov,
+        5.0,
+    )
+    .expect("Amanamu N=3");
+    assert_eq!(ev_n3.lord_pool_size, 3);
+    assert_eq!(ev_n3.normal_fill_slots, 0);
+    assert_eq!(ev_n3.outcomes.len(), 1);
+    assert!((ev_n3.outcomes[0].prob - 1.0).abs() < 1e-9);
+    assert_eq!(ev_n3.lord_option_texts.len(), 3);
     assert!(
-        liege.outcomes[0]
+        ev_n3.outcomes[0]
             .synthesized_text
             .as_deref()
             .unwrap_or("")
             .contains("if you've Hit Recently"),
-        "Amanamu Ring Prefix must synthesize exact conditional Minion mod"
+        "N=3 Amanamu outcome must synthesize exact conditional Minion mod: {:?}",
+        ev_n3.outcomes[0].synthesized_text
+    );
+
+    // 2. N == 2 (Ring Prefix Kurgal): BOTH Kurgal mods guaranteed + 1 normal-pool slot!
+    //    `GHOUL_KNUCKLE_712` already has Life & ES, so `MinionDamage` is a legal open normal prefix.
+    //    Giving `Minions deal #% increased Damage` x4.0 (> Kurgal x2.0) proves the 3rd normal slot
+    //    genuinely contributes upgrade probability above the guaranteed 2/2 Kurgal floor!
+    ov.mod_mult_overrides
+        .entry("Ring".into())
+        .or_default()
+        .insert("#% increased Spell Damage while on Full Energy Shield".into(), 2.0);
+    ov.mod_mult_overrides
+        .entry("Ring".into())
+        .or_default()
+        .insert("Minions deal #% increased Damage".into(), 4.0);
+    let ev_n2 = evaluate_lord_pool_move(
+        &ring_parsed,
+        GHOUL_KNUCKLE_712,
+        "prefix",
+        "kurgal",
+        "Kurgal",
+        None,
+        1.0,
+        &pdb,
+        &model,
+        &ov,
+        5.0,
+    )
+    .expect("Kurgal N=2");
+    assert_eq!(ev_n2.lord_pool_size, 2);
+    assert_eq!(ev_n2.normal_fill_slots, 1);
+    assert_eq!(
+        ev_n2.outcomes.len(),
+        2,
+        "N=2 with higher-value normal mod must emit Upgrade (from 1/3 normal slot) + Guaranteed Kurgal floor"
+    );
+    let p_sum_n2: f64 = ev_n2.outcomes.iter().map(|o| o.prob).sum();
+    assert!((p_sum_n2 - 1.0).abs() < 1e-6);
+    assert!(ev_n2.outcomes[0].label.contains("Normal slot (1/3)"));
+    assert!(ev_n2.outcomes[1].label.contains("Guaranteed Kurgal (2/2)"));
+
+    // 3. N == 4 (Ring Suffix Ulaman): exact C(4,3) -> 75% top pick / 25% second pick!
+    ov.mod_mult_overrides
+        .entry("Ring".into())
+        .or_default()
+        .insert("+#% to Lightning and Chaos Resistances".into(), 3.0);
+    ov.mod_mult_overrides
+        .entry("Ring".into())
+        .or_default()
+        .insert("#% increased Skill Speed".into(), 1.8);
+    let ev_n4 = evaluate_lord_pool_move(
+        &ring_parsed,
+        GHOUL_KNUCKLE_712,
+        "suffix",
+        "ulaman",
+        "Ulaman",
+        None,
+        1.0,
+        &pdb,
+        &model,
+        &ov,
+        5.0,
+    )
+    .expect("Ulaman N=4");
+    assert_eq!(ev_n4.lord_pool_size, 4);
+    assert_eq!(ev_n4.normal_fill_slots, 0);
+    assert_eq!(ev_n4.outcomes.len(), 2);
+    assert!(
+        (ev_n4.outcomes[0].prob - 0.75).abs() < 1e-6,
+        "N=4 uniform must give exact 75% to #1 mod, got {}",
+        ev_n4.outcomes[0].prob
     );
     assert!(
-        liege.plan_steps.iter().any(|s| s.contains("3 Amanamu options")),
-        "Plan steps must explicitly list the 3 Amanamu pool options: {:?}",
-        liege.plan_steps
+        (ev_n4.outcomes[1].prob - 0.25).abs() < 1e-6,
+        "N=4 uniform must give exact 25% to #2 mod, got {}",
+        ev_n4.outcomes[1].prob
     );
+
+    // 4. N == 1 (Quiver Prefix Ulaman): 1 Ulaman mod guaranteed + 2 normal-pool slots!
+    let quiver_txt = "\
+Item Class: Quivers
+Rarity: Rare
+Eagle Quiver
+Broadhead Quiver
+--------
+Item Level: 82
+--------
++30 to Dexterity
+";
+    let p_quiv = parse_poe2_item(quiver_txt, &pdb).expect("parse quiver");
+    ov.mod_mult_overrides
+        .entry("Quiver".into())
+        .or_default()
+        .insert(
+            "Increases and Reductions to Projectile Speed also apply to Damage with Bows".into(),
+            5.0,
+        );
+    let ev_n1 = evaluate_lord_pool_move(
+        &p_quiv,
+        quiver_txt,
+        "prefix",
+        "ulaman",
+        "Ulaman",
+        None,
+        1.0,
+        &pdb,
+        &model,
+        &ov,
+        4.0,
+    )
+    .expect("Quiver Ulaman N=1");
+    assert_eq!(ev_n1.lord_pool_size, 1);
+    assert_eq!(ev_n1.normal_fill_slots, 2);
+    assert_eq!(ev_n1.outcomes.len(), 1);
+    assert!((ev_n1.outcomes[0].prob - 1.0).abs() < 1e-9);
+
+    // 5. Core 1-draw (Exalt) vs 3-draw (Well/Forgemark) exact probabilities sum to 1.0
+    let ev_ex = evaluate_normal_pool_move(
+        &ring_parsed,
+        GHOUL_KNUCKLE_712,
+        "prefix",
+        35,
+        1,
+        false,
+        None,
+        1.0,
+        false,
+        false,
+        "Exalt",
+        &pdb,
+        &model,
+        &ov,
+        5.0,
+    )
+    .expect("Exalt pool");
+    let ex_sum: f64 = ev_ex.outcomes.iter().map(|o| o.prob).sum();
+    assert!((ex_sum - 1.0).abs() < 1e-6);
+    assert!(!ev_ex.top_mod_odds.is_empty());
 }

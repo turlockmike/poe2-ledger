@@ -1806,6 +1806,7 @@ Item Level: 82
                 },
             ],
             plan_steps: vec!["Apply Essence of the Breach".into()],
+            top_mod_odds: Vec::new(),
         };
         let mv2 = AdvisorMove {
             move_id: "stop".into(),

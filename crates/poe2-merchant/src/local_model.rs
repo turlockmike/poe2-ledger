@@ -891,6 +891,52 @@ impl LocalFactorModel {
         self.slots.values().map(|s| s.mods.len()).sum()
     }
 
+    /// Look up the learned (or explicitly overridden) multiplicative value factor for a single
+    /// `(slot_key, mod_key, roll)` in `<0.005ms`:
+    /// 1. Explicit `model_overrides.json` entry for `(slot_key, mod_key)` (highest precedence).
+    /// 2. Learned `SlotFactorModel` curve for `(slot_key, mod_key)` evaluated at `roll`.
+    /// 3. Cross-slot geometric median curve for `mod_key` (lightly damped toward `1.0`) when
+    ///    `slot_key` has not yet observed `mod_key` directly.
+    ///
+    /// Returns `None` when neither overrides nor any learned slot has seen `mod_key` yet.
+    pub fn lookup_learned_mod_mult(
+        &self,
+        overrides: &ModelOverridesFile,
+        slot_key: &str,
+        mod_key: &str,
+        roll: f64,
+    ) -> Option<f64> {
+        if let Some(ov) = lookup_mod_override(overrides, slot_key, mod_key) {
+            return Some(ov);
+        }
+        if let Some(slot) = self.slots.get(slot_key)
+            && let Some(curve) = slot.mods.get(mod_key)
+            && let Some((log_m, _)) = curve.eval(roll)
+        {
+            return Some(log_m.exp().clamp(0.05, 500.0));
+        }
+        // Cross-slot learned fallback (purely data-driven from other slots' observed curves)
+        let mut cross_logs: Vec<f64> = Vec::new();
+        for (sk, slot) in &self.slots {
+            if sk == slot_key {
+                continue;
+            }
+            if let Some(curve) = slot.mods.get(mod_key)
+                && curve.total_samples >= 2
+                && let Some((log_m, _)) = curve.eval(roll)
+            {
+                cross_logs.push(log_m);
+            }
+        }
+        if cross_logs.is_empty() {
+            return None;
+        }
+        cross_logs.sort_by(|a, b| a.total_cmp(b));
+        let med_log = cross_logs[cross_logs.len() / 2];
+        // Dampen cross-slot transfer slightly (0.70x in log-space) so slot-specific curves win
+        Some((med_log * 0.70).clamp(MIN_LOG_MULT, MAX_LOG_MULT).exp())
+    }
+
     /// Predict item price, range, honest confidence (`0..=95`), and per-mod factor breakdown
     /// in `< 0.2ms` with zero I/O or network calls.
     pub fn predict_item_local(

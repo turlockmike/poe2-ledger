@@ -482,6 +482,7 @@ mod tests {
                     },
                 ],
                 plan_steps: vec!["Apply Essence of Horror".into(), "Q20 + 2x Greater Iron".into()],
+                top_mod_odds: Vec::new(),
             },
             alternatives: vec![
                 AdvisorMove {
