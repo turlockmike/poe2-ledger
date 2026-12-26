@@ -35,11 +35,16 @@ pub const POE2PRICE_CACHE_TTL_SECS: u64 = 1200;
 pub const DEFAULT_POE2PRICE_TIMEOUT_SECS: u64 = 5;
 
 /// Maximum concurrent `poe2price -m` worker threads used by [`fetch_poe2price_batch`].
-pub const MAX_POE2PRICE_BATCH_WORKERS: usize = 2;
+pub const MAX_POE2PRICE_BATCH_WORKERS: usize = 3;
+
+/// Maximum uncached items piped together (separated by `\n\n`) into ONE single
+/// `poe2price -m -l <league>` invocation, reusing ONE process + ONE HTTP/2 keep-alive TLS
+/// connection (~85ms per extra item, zero extra `CreateProcess` or TLS handshakes).
+pub const MAX_POE2PRICE_PIPE_CHUNK: usize = 6;
 
 /// Polite inter-request delay (ms) per batch worker between uncached `poe2price -m` invocations
 /// to avoid tripping HTTP 429 rate limits on PoE Overlay II's pricing server.
-pub const POE2PRICE_BATCH_INTER_REQUEST_DELAY_MS: u64 = 150;
+pub const POE2PRICE_BATCH_INTER_REQUEST_DELAY_MS: u64 = 50;
 
 /// Optional environment variable pointing directly to the `poe2price` executable.
 pub const ENV_POE2PRICE_BIN: &str = "POE2PRICE_BIN";
@@ -545,6 +550,59 @@ pub fn parse_poe2price_tsv(
         fetched_at_epoch_s: now_s,
         from_cache: false,
     })
+}
+
+/// Parse multi-item `poe2price -m` TSV stdout (produced when multiple items separated by `\n\n`
+/// are piped into ONE single `poe2price -m -l <league>` process) into one `Option<Poe2PriceEstimate>`
+/// per input `item_hash` in exact input order.
+///
+/// Each non-indented top-level TSV line starts a new item block; subsequent `\t`-indented
+/// `\tx<factor>\t<mod>` lines belong to that item.
+pub fn parse_poe2price_multi_tsv(
+    stdout: &str,
+    league: &str,
+    item_hashes: &[&str],
+    ex_per_div: f64,
+) -> Vec<Option<Poe2PriceEstimate>> {
+    if item_hashes.is_empty() {
+        return Vec::new();
+    }
+    let mut blocks: Vec<String> = Vec::with_capacity(item_hashes.len());
+    for raw_line in stdout.lines() {
+        let line = raw_line.trim_end_matches('\r');
+        if line.trim().is_empty() {
+            continue;
+        }
+        if !line.starts_with('\t') && !line.starts_with(' ') {
+            // Only treat genuine TSV header rows (>= 4 tab columns) as item starts
+            if line.split('\t').count() >= 4 {
+                blocks.push(line.to_string());
+            }
+        } else if let Some(cur) = blocks.last_mut() {
+            cur.push('\n');
+            cur.push_str(line);
+        }
+    }
+
+    let mut out = Vec::with_capacity(item_hashes.len());
+    for (idx, hash) in item_hashes.iter().enumerate() {
+        let parsed = blocks
+            .get(idx)
+            .and_then(|blk| parse_poe2price_tsv(blk, league, hash, ex_per_div));
+        out.push(parsed);
+    }
+    out
+}
+
+/// Prepare a single normalized item for `\n\n`-delimited multi-item piping (strips any stray
+/// internal blank lines so `\n\n` stays an unambiguous item boundary).
+fn sanitize_for_multi_pipe(item_text: &str) -> String {
+    item_text
+        .lines()
+        .map(|l| l.trim_end_matches('\r'))
+        .filter(|l| !l.trim().is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Look up a cached [`Poe2PriceEstimate`] from `poe2price_cache.json` within `ttl_secs`.
@@ -1317,12 +1375,14 @@ pub fn project_unfinished_defences_for_poe2price(
     Some(out_lines.join("\n"))
 }
 
-/// Evaluate a batch of PoE2 item texts concurrently (up to [`MAX_POE2PRICE_BATCH_WORKERS`] = 2
-/// worker threads via `std::thread::scope`, with a polite 150ms inter-request delay and immediate
-/// HTTP 429 rate-limit abort):
+/// Evaluate a batch of PoE2 item texts using single-process multi-item piping (`poe2price -m`
+/// with up to [`MAX_POE2PRICE_PIPE_CHUNK`] = 6 items joined by `\n\n` per process, reusing ONE
+/// process + ONE HTTP/2 keep-alive TLS connection!) across up to [`MAX_POE2PRICE_BATCH_WORKERS`]
+/// = 3 workers with immediate HTTP 429 rate-limit abort:
 /// - Checks `poe2price_cache.json` once upfront so cached items return in `0ms`.
-/// - Deduplicates cache misses by normalized item hash and evaluates misses across up to 2
-///   worker threads, immediately halting remaining requests if any worker receives HTTP 429.
+/// - Deduplicates cache misses by normalized item hash; `<= 6` misses run in ONE single
+///   `poe2price -m -l <league>` subprocess (~85ms per extra item, zero extra `CreateProcess` or
+///   TLS handshakes!).
 /// - Atomically writes all fresh cache entries in ONE save at the end so concurrent workers never
 ///   race on `poe2price_cache.json`.
 pub fn fetch_poe2price_batch(
@@ -1385,7 +1445,10 @@ pub fn fetch_poe2price_batch(
         return results;
     };
 
-    let worker_count = unique_misses.len().min(MAX_POE2PRICE_BATCH_WORKERS);
+    // Group uncached misses into multi-item pipe chunks of <= MAX_POE2PRICE_PIPE_CHUNK (6).
+    // Interactive Ctrl+C (1..=6 misses) runs in ONE single `poe2price -m` process!
+    let chunks: Vec<&[(String, usize)]> = unique_misses.chunks(MAX_POE2PRICE_PIPE_CHUNK).collect();
+    let worker_count = chunks.len().min(MAX_POE2PRICE_BATCH_WORKERS);
     let cursor = std::sync::atomic::AtomicUsize::new(0);
     let rate_limited = std::sync::atomic::AtomicBool::new(false);
     let mut fresh_estimates: Vec<(String, Poe2PriceEstimate)> = Vec::new();
@@ -1394,7 +1457,7 @@ pub fn fetch_poe2price_batch(
         let mut handles = Vec::with_capacity(worker_count);
         for _ in 0..worker_count {
             let bin_ref = bin.as_path();
-            let misses_ref = &unique_misses;
+            let chunks_ref = &chunks;
             let norm_ref = &normalized_texts;
             let cursor_ref = &cursor;
             let rl_ref = &rate_limited;
@@ -1406,7 +1469,7 @@ pub fn fetch_poe2price_batch(
                         break;
                     }
                     let pos = cursor_ref.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if pos >= misses_ref.len() {
+                    if pos >= chunks_ref.len() {
                         break;
                     }
                     if made_request {
@@ -1418,18 +1481,80 @@ pub fn fetch_poe2price_batch(
                         }
                     }
                     made_request = true;
-                    let (ref item_hash, text_idx) = misses_ref[pos];
-                    match invoke_poe2price_process(
-                        bin_ref,
-                        &norm_ref[text_idx],
-                        league,
-                        DEFAULT_POE2PRICE_TIMEOUT_SECS,
-                    ) {
+                    let chunk = chunks_ref[pos];
+                    let timeout_s = (DEFAULT_POE2PRICE_TIMEOUT_SECS + chunk.len() as u64).min(15);
+
+                    if chunk.len() == 1 {
+                        let (ref item_hash, text_idx) = chunk[0];
+                        match invoke_poe2price_process(
+                            bin_ref,
+                            &norm_ref[text_idx],
+                            league,
+                            timeout_s,
+                        ) {
+                            Poe2PriceInvokeResult::Ok(stdout) => {
+                                if let Some(est) =
+                                    parse_poe2price_tsv(&stdout, league, item_hash, ex_per_div)
+                                {
+                                    local_out.push((item_hash.clone(), est));
+                                }
+                            }
+                            Poe2PriceInvokeResult::RateLimited => {
+                                rl_ref.store(true, std::sync::atomic::Ordering::Relaxed);
+                                break;
+                            }
+                            Poe2PriceInvokeResult::Failed => {}
+                        }
+                        continue;
+                    }
+
+                    // Multi-item single-process pipe (separated by `\n\n`)
+                    let combined_input = chunk
+                        .iter()
+                        .map(|(_, text_idx)| sanitize_for_multi_pipe(&norm_ref[*text_idx]))
+                        .collect::<Vec<_>>()
+                        .join("\n\n");
+                    let hashes: Vec<&str> = chunk.iter().map(|(h, _)| h.as_str()).collect();
+                    match invoke_poe2price_process(bin_ref, &combined_input, league, timeout_s) {
                         Poe2PriceInvokeResult::Ok(stdout) => {
-                            if let Some(est) =
-                                parse_poe2price_tsv(&stdout, league, item_hash, ex_per_div)
-                            {
-                                local_out.push((item_hash.clone(), est));
+                            let parsed_vec =
+                                parse_poe2price_multi_tsv(&stdout, league, &hashes, ex_per_div);
+                            let matched = parsed_vec.iter().filter(|o| o.is_some()).count();
+                            if matched == chunk.len() {
+                                for ((item_hash, _), est_opt) in chunk.iter().zip(parsed_vec) {
+                                    if let Some(est) = est_opt {
+                                        local_out.push((item_hash.clone(), est));
+                                    }
+                                }
+                            } else {
+                                // Safe per-item fallback only on unexpected multi-item count mismatch
+                                for (item_hash, text_idx) in chunk {
+                                    if rl_ref.load(std::sync::atomic::Ordering::Relaxed) {
+                                        break;
+                                    }
+                                    match invoke_poe2price_process(
+                                        bin_ref,
+                                        &norm_ref[*text_idx],
+                                        league,
+                                        DEFAULT_POE2PRICE_TIMEOUT_SECS,
+                                    ) {
+                                        Poe2PriceInvokeResult::Ok(single_out) => {
+                                            if let Some(est) = parse_poe2price_tsv(
+                                                &single_out,
+                                                league,
+                                                item_hash,
+                                                ex_per_div,
+                                            ) {
+                                                local_out.push((item_hash.clone(), est));
+                                            }
+                                        }
+                                        Poe2PriceInvokeResult::RateLimited => {
+                                            rl_ref.store(true, std::sync::atomic::Ordering::Relaxed);
+                                            break;
+                                        }
+                                        Poe2PriceInvokeResult::Failed => {}
+                                    }
+                                }
                             }
                         }
                         Poe2PriceInvokeResult::RateLimited => {
@@ -1888,11 +2013,52 @@ mod tests {
 
     #[test]
     fn poe2price_rate_limit_detection_and_batch_worker_cap() {
-        assert_eq!(MAX_POE2PRICE_BATCH_WORKERS, 2);
+        assert_eq!(MAX_POE2PRICE_BATCH_WORKERS, 3);
+        assert_eq!(MAX_POE2PRICE_PIPE_CHUNK, 6);
+        assert_eq!(POE2PRICE_BATCH_INTER_REQUEST_DELAY_MS, 50);
         assert!(is_poe2price_rate_limit_message("HTTP error 429 Too Many Requests"));
         assert!(is_poe2price_rate_limit_message("status: 429"));
         assert!(is_poe2price_rate_limit_message("Error: too many requests from client"));
         assert!(!is_poe2price_rate_limit_message("connection timed out"));
+    }
+
+    #[test]
+    fn parse_poe2price_multi_tsv_parses_piped_multi_item_output_in_order() {
+        let multi_stdout = "\
+18.5\t4.4\t70.2\t49\tA, Breach Ring
+\tx1.98\tMinions have 35% increased Critical Hit Chance
+\tx1.42\t+72 to maximum Life
+15.5\t3.3\t62.5\t46\tB, Breach Ring
+\tx1.68\tMinions have 30% increased Critical Damage Bonus
+500.0\t200.0\t900.0\t72\tC, Solar Amulet
+\tx11.17\t+4 to Level of all Minion Skills
+\tx7.70\t+45 to Spirit
+";
+        let hashes = ["hash_a", "hash_b", "hash_c"];
+        let parsed =
+            parse_poe2price_multi_tsv(multi_stdout, "Conquerors of Wraeclast", &hashes, 250.0);
+        assert_eq!(parsed.len(), 3);
+
+        let a = parsed[0].as_ref().expect("item A");
+        assert_eq!(a.item_hash, "hash_a");
+        assert_eq!(a.item_name, "A, Breach Ring");
+        assert!((a.price_ex - 18.5).abs() < 1e-6);
+        assert_eq!(a.confidence, 49);
+        assert_eq!(a.mod_factors.len(), 2);
+        assert!((a.mod_factors[0].factor - 1.98).abs() < 1e-6);
+
+        let b = parsed[1].as_ref().expect("item B");
+        assert_eq!(b.item_hash, "hash_b");
+        assert_eq!(b.item_name, "B, Breach Ring");
+        assert!((b.price_ex - 15.5).abs() < 1e-6);
+        assert_eq!(b.mod_factors.len(), 1);
+
+        let c = parsed[2].as_ref().expect("item C");
+        assert_eq!(c.item_hash, "hash_c");
+        assert_eq!(c.item_name, "C, Solar Amulet");
+        assert!((c.price_div - 2.0).abs() < 1e-4);
+        assert_eq!(c.mod_factors.len(), 2);
+        assert!((c.mod_factors[0].factor - 11.17).abs() < 1e-6);
     }
 
     #[test]

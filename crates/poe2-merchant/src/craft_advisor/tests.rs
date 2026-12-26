@@ -642,6 +642,7 @@ fn eval_ratio_anchoring_and_downside_guard_behave_accurately() {
                 synthesized_text: Some("HIT_TEXT".into()),
                 extra_cost_div: 0.0,
                 fixed_value_div: None,
+                algebra: None,
             },
             CandidateOutcome {
                 label: "Brick".into(),
@@ -650,6 +651,7 @@ fn eval_ratio_anchoring_and_downside_guard_behave_accurately() {
                 synthesized_text: Some("BRICK_TEXT".into()),
                 extra_cost_div: 0.0,
                 fixed_value_div: None,
+                algebra: None,
             },
         ],
         plan_steps: vec![],
@@ -670,6 +672,7 @@ fn eval_ratio_anchoring_and_downside_guard_behave_accurately() {
             synthesized_text: None,
             extra_cost_div: 0.0,
             fixed_value_div: None,
+            algebra: None,
         }],
         plan_steps: vec![],
     };
@@ -862,4 +865,338 @@ Minions have +19% to Critical Damage Bonus
         rep_weak.verdict_banner
     );
     assert!(rep_weak.verdict_banner.contains("REROLL"));
+}
+
+// =========================================================================
+// 5. Progressive preview callback & outcome cap tests
+// =========================================================================
+
+#[test]
+fn advise_item_v3_with_preview_fires_stage_a_before_final_and_populates_parsed_mods_and_price() {
+    use crate::history::hash_item_text;
+    use crate::paths::poe2price_cache_path;
+    use crate::poe2price::{
+        POE2PRICE_SCHEMA_VERSION, Poe2PriceEstimate, Poe2PriceModFactor,
+        normalize_ctrl_alt_c_for_poe2price, project_unfinished_defences_for_poe2price,
+        save_cached_poe2price_atomic,
+    };
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let tmp = std::env::temp_dir().join(format!(
+        "poe2-advisor-preview-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    let league = "Conquerors of Wraeclast";
+    let pdb = Poe2Db::empty();
+    let prices = SolverPrices::test_fixture();
+    let parsed = parse_poe2_item(PHOENIX_CLUTCHES, &pdb).expect("parse Phoenix Clutches");
+    let proj_txt = project_unfinished_defences_for_poe2price(PHOENIX_CLUTCHES, &parsed)
+        .expect("unfinished Phoenix Clutches must project");
+
+    // Seed Stage A ML cache (as-is + projected) and pass a missing binary path so Stage C makes
+    // zero network/subprocess calls and executes deterministically offline.
+    let now_s = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let cache_path = poe2price_cache_path(&tmp);
+    let seed = |txt: &str, div: f64| {
+        let norm = normalize_ctrl_alt_c_for_poe2price(txt);
+        Poe2PriceEstimate {
+            schema_version: POE2PRICE_SCHEMA_VERSION,
+            league: league.to_string(),
+            item_hash: hash_item_text(&norm),
+            item_name: "Phoenix Clutches".to_string(),
+            price_ex: div * 250.0,
+            low_ex: div * 0.7 * 250.0,
+            high_ex: div * 1.4 * 250.0,
+            price_div: div,
+            low_div: div * 0.7,
+            high_div: div * 1.4,
+            confidence: 74,
+            mod_factors: vec![Poe2PriceModFactor {
+                factor: 2.2,
+                text: "+38% to Fire Resistance".to_string(),
+            }],
+            fetched_at_utc: "2026-12-26T00:00:00Z".to_string(),
+            fetched_at_epoch_s: now_s,
+            from_cache: false,
+        }
+    };
+    save_cached_poe2price_atomic(&cache_path, &seed(PHOENIX_CLUTCHES, 1.5)).unwrap();
+    save_cached_poe2price_atomic(&cache_path, &seed(&proj_txt, 8.6)).unwrap();
+
+    let missing_bin = tmp.join("missing-poe2price.exe");
+    let req = CraftAdvisorRequest {
+        item_text: PHOENIX_CLUTCHES,
+        league,
+        league_dir: &tmp,
+        pdb: &pdb,
+        prices: &prices,
+        allow_live_comps: false,
+        no_cache: false,
+        min_craft_net_div: 0.25,
+        poesessid: None,
+        bin_override: Some(&missing_bin),
+    };
+
+    let mut events: Vec<&'static str> = Vec::new();
+    let mut previews: Vec<CraftAdvisorReport> = Vec::new();
+    let final_report = advise_item_v3_with_preview(&req, |preview| {
+        events.push("preview");
+        previews.push(preview);
+    })
+    .expect("advise_item_v3_with_preview");
+    events.push("final");
+
+    assert_eq!(events, vec!["preview", "final"], "on_preview must fire before returning final");
+    assert_eq!(previews.len(), 1);
+    let preview = &previews[0];
+    assert_eq!(preview.item_name, "Phoenix Clutches");
+    assert_eq!(preview.prefixes, 3);
+    assert_eq!(preview.suffixes, 3);
+    assert_eq!(preview.observed_es, 170);
+    assert!(preview.projected_es > 250, "expected projected ES > 250, got {}", preview.projected_es);
+    assert!(preview.pricing.fair_div > 8.0, "expected Stage A projected ML > 8d, got {}", preview.pricing.fair_div);
+    assert!(preview.pricing.fast_div > 0.0 && preview.pricing.fast_div <= preview.pricing.fair_div);
+    assert_eq!(preview.verdict.badge, "PREVIEW");
+    assert_eq!(preview.verdict.move_id, "preview");
+    assert!(preview.verdict.transparent_summary.contains("Computing craft EV"));
+
+    // Final report completes with real ranked verdict (no longer PREVIEW)
+    assert_ne!(final_report.verdict.badge, "PREVIEW");
+    assert!((final_report.pricing.fair_div - preview.pricing.fair_div).abs() < 1e-4);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn eval_caps_unique_synthesized_outcomes_to_max_8_per_solve() {
+    let pricing = make_verdict(5.0, 5.0, None, None, V3PriceSource::MlPrior);
+
+    // Build STOP + 12 distinct single-outcome moves (12 unique synthesized texts > MAX_ADVISOR_UNIQUE_OUTCOMES = 8)
+    let mut candidates = vec![CandidateMove {
+        move_id: "stop".into(),
+        short_name: "Sell As-Is".into(),
+        action_label: "STOP & Sell As-Is".into(),
+        badge: "STOP".into(),
+        target_slot: String::new(),
+        target_mod: String::new(),
+        cost_div: 0.0,
+        is_zero_risk: true,
+        outcomes: vec![CandidateOutcome {
+            label: "Sell".into(),
+            prob: 1.0,
+            is_hit: true,
+            synthesized_text: None,
+            extra_cost_div: 0.0,
+            fixed_value_div: None,
+            algebra: None,
+        }],
+        plan_steps: vec![],
+    }];
+    for i in 0..12 {
+        candidates.push(CandidateMove {
+            move_id: format!("move_{i}"),
+            short_name: format!("Move {i}"),
+            action_label: format!("Move {i}"),
+            badge: "CRAFT".into(),
+            target_slot: "P3".into(),
+            target_mod: format!("Mod {i}"),
+            cost_div: 0.5,
+            is_zero_risk: true,
+            outcomes: vec![CandidateOutcome {
+                label: format!("Outcome {i}"),
+                prob: 1.0,
+                is_hit: true,
+                synthesized_text: Some(format!("SYNTH_OUTCOME_TEXT_{i}")),
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            }],
+            plan_steps: vec![],
+        });
+    }
+
+    let collected = collect_unique_outcome_texts(&candidates, MAX_ADVISOR_UNIQUE_OUTCOMES);
+    assert_eq!(MAX_ADVISOR_UNIQUE_OUTCOMES, 8);
+    assert_eq!(collected.unique_texts.len(), 8);
+    assert_eq!(collected.unique_texts[0], "SYNTH_OUTCOME_TEXT_0");
+    assert_eq!(collected.unique_texts[7], "SYNTH_OUTCOME_TEXT_7");
+
+    let mut seen_batch_len = 0usize;
+    let ranked = evaluate_candidates_with_evaluator(&candidates, &pricing, 0.05, |texts| {
+        seen_batch_len = texts.len();
+        vec![Some(8.0); texts.len()]
+    });
+    assert!(
+        seen_batch_len <= 8,
+        "batch evaluator must receive at most 8 unique outcomes, got {seen_batch_len}"
+    );
+    assert_eq!(seen_batch_len, 8);
+    // Overflow moves (move_8..move_11) must not be fabricated at root_unified
+    assert!(!ranked.iter().any(|m| m.move_id == "move_8"));
+    assert!(ranked.iter().any(|m| m.move_id == "move_7"));
+}
+
+#[test]
+fn mod_factors_algebra_prices_breach_and_horror_from_single_anchor_and_skips_miss_calls() {
+    use crate::poe2price::{Poe2PriceEstimate, Poe2PriceModFactor};
+
+    let pdb = Poe2Db::empty();
+    let prices = SolverPrices::test_fixture();
+
+    // 1. Grim Collar #15 (3P/3S Solar Amulet): P1=+45 Spirit (x7.70), P2=+74 Accuracy (x0.91), P3=42% ES (x1.45)
+    let grim_parsed = parse_poe2_item(GRIM_COLLAR_15, &pdb).expect("parse Grim Collar");
+    let mut grim_pricing = make_verdict(10.0, 10.0, None, None, V3PriceSource::MlPrior);
+    grim_pricing.ml_estimate = Some(Poe2PriceEstimate {
+        price_div: 10.0,
+        confidence: 70,
+        mod_factors: vec![
+            Poe2PriceModFactor {
+                factor: 7.70,
+                text: "+45 to Spirit".into(),
+            },
+            Poe2PriceModFactor {
+                factor: 0.91,
+                text: "+74 to Accuracy Rating".into(),
+            },
+            Poe2PriceModFactor {
+                factor: 1.45,
+                text: "42% increased maximum Energy Shield".into(),
+            },
+            Poe2PriceModFactor {
+                factor: 11.17,
+                text: "+3 to Level of all Minion Skills".into(),
+            },
+        ],
+        ..Default::default()
+    });
+
+    let (grim_cands, _) =
+        generate_candidate_moves(&grim_parsed, GRIM_COLLAR_15, &pdb, &prices, &grim_pricing);
+    let breach = grim_cands
+        .iter()
+        .find(|c| c.move_id == "essence_breach")
+        .expect("Breach move");
+    assert_eq!(breach.outcomes.len(), 3, "must retain all 3 prefix branches");
+
+    // ONLY 1 anchor branch (weakest prefix = Accuracy x0.91) goes to poe2price; other 2 are RelativeToAnchor!
+    let breach_collected = collect_unique_outcome_texts(std::slice::from_ref(breach), 8);
+    assert_eq!(
+        breach_collected.unique_texts.len(),
+        1,
+        "Essence of the Breach must send ONLY 1 anchor text to poe2price, got {}",
+        breach_collected.unique_texts.len()
+    );
+    assert!(
+        !breach_collected.unique_texts[0].contains("Accuracy Rating"),
+        "anchor must be the weakest prefix removal (removing Accuracy Rating)"
+    );
+    assert!(
+        breach_collected.unique_texts[0].contains("+45 to Spirit"),
+        "anchor must keep Spirit"
+    );
+
+    // Evaluate Breach with anchor priced at 24.0d -> Spirit-deleted branch derives 24 * (0.91/7.70) ~= 2.84d!
+    let evaluated_breach = evaluate_candidates_with_evaluator(
+        std::slice::from_ref(breach),
+        &grim_pricing,
+        0.05,
+        |texts| {
+            assert_eq!(texts.len(), 1, "only 1 anchor call allowed for Breach");
+            vec![Some(24.0)]
+        },
+    );
+    let b_mv = evaluated_breach
+        .iter()
+        .find(|m| m.move_id == "essence_breach")
+        .expect("evaluated breach");
+    assert_eq!(b_mv.outcomes.len(), 3);
+    let del_spirit = b_mv
+        .outcomes
+        .iter()
+        .find(|o| o.label.starts_with("Breach deletes +45 to Spirit"))
+        .expect("delete Spirit outcome");
+    let del_acc = b_mv
+        .outcomes
+        .iter()
+        .find(|o| o.label.starts_with("Breach deletes +74 to Accuracy"))
+        .expect("delete Accuracy anchor outcome");
+    let del_es = b_mv
+        .outcomes
+        .iter()
+        .find(|o| o.label.starts_with("Breach deletes 42%"))
+        .expect("delete ES outcome");
+    assert!(
+        del_acc.value_div > del_es.value_div && del_es.value_div > del_spirit.value_div,
+        "expected anchor (del Acc {:.2}d) > del ES ({:.2}d) > del Spirit ({:.2}d)",
+        del_acc.value_div,
+        del_es.value_div,
+        del_spirit.value_div
+    );
+    assert!(
+        del_spirit.value_div < 4.0,
+        "deleting x7.70 Spirit must sharply reduce value (<4d), got {:.2}d",
+        del_spirit.value_div
+    );
+
+    // 2. Phoenix Clutches (2S 3P/3S Gloves): Horror with 3 suffixes sends ONLY 1 anchor call!
+    let phx_parsed = parse_poe2_item(PHOENIX_CLUTCHES, &pdb).expect("parse Phoenix");
+    let mut phx_pricing = make_verdict(8.0, 8.0, None, None, V3PriceSource::MlPrior);
+    phx_pricing.ml_estimate = Some(Poe2PriceEstimate {
+        price_div: 8.0,
+        confidence: 72,
+        mod_factors: vec![
+            Poe2PriceModFactor {
+                factor: 2.30,
+                text: "+38% to Fire Resistance".into(),
+            },
+            Poe2PriceModFactor {
+                factor: 2.10,
+                text: "+34% to Cold Resistance".into(),
+            },
+            Poe2PriceModFactor {
+                factor: 0.72,
+                text: "14% reduced Ignite Duration on you".into(),
+            },
+        ],
+        ..Default::default()
+    });
+    let (phx_cands, _) =
+        generate_candidate_moves(&phx_parsed, PHOENIX_CLUTCHES, &pdb, &prices, &phx_pricing);
+    let horror = phx_cands
+        .iter()
+        .find(|c| c.move_id == "essence_horror")
+        .expect("Horror move");
+    assert_eq!(horror.outcomes.len(), 3);
+    let horror_collected = collect_unique_outcome_texts(std::slice::from_ref(horror), 8);
+    assert_eq!(
+        horror_collected.unique_texts.len(),
+        1,
+        "Essence of Horror must send ONLY 1 anchor text to poe2price, got {}",
+        horror_collected.unique_texts.len()
+    );
+    assert!(
+        !horror_collected.unique_texts[0]
+            .to_ascii_lowercase()
+            .contains("ignite duration"),
+        "Horror anchor must remove the weakest suffix (Ignite Duration x0.72)"
+    );
+
+    // 3. Pure miss branches (forgemark_1x miss) use RemoveModFactor algebra (0 network calls!)
+    let fm = phx_cands
+        .iter()
+        .find(|c| c.move_id == "forgemark_1x")
+        .expect("forgemark_1x");
+    let fm_collected = collect_unique_outcome_texts(std::slice::from_ref(fm), 8);
+    assert_eq!(
+        fm_collected.unique_texts.len(),
+        2,
+        "forgemark_1x must send only chase + mid (skipping algebraic miss), got {}",
+        fm_collected.unique_texts.len()
+    );
 }

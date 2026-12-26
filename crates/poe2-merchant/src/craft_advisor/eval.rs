@@ -10,13 +10,77 @@
 
 #![forbid(unsafe_code)]
 
-use crate::craft_advisor::moves::CandidateMove;
+use crate::craft_advisor::moves::{CandidateMove, OutcomeAlgebra};
 use crate::craft_advisor::{AdvisorMove, OutcomeDetail};
 use crate::history::hash_item_text;
 use crate::poe2price::{fetch_poe2price_batch, normalize_ctrl_alt_c_for_poe2price};
 use crate::v3_pricer::{V3PriceSource, V3PriceVerdict};
 use std::collections::HashMap;
 use std::path::Path;
+
+/// Maximum unique synthesized outcome texts priced per Craft Advisor solve (prioritized by
+/// candidate move order) so `Ctrl+C` never fires 15+ `poe2price` subprocesses.
+pub const MAX_ADVISOR_UNIQUE_OUTCOMES: usize = 8;
+
+/// Deduplicated, budget-capped outcome batch ready for parallel `fetch_poe2price_batch` execution
+/// alongside Stage B live Trade2 comps.
+#[derive(Clone, Debug, Default)]
+pub struct CollectedOutcomes {
+    pub unique_texts: Vec<String>,
+    pub hash_to_idx: HashMap<String, usize>,
+    pub included_candidates: Vec<bool>,
+}
+
+/// Deduplicate synthesized outcome texts across `candidates` in priority move order, capping at
+/// `max_unique` unique texts so interactive `Ctrl+C` stays fast and bounded.
+///
+/// Preserves whole-move atomicity once at least one text is collected so a multi-outcome risky
+/// move is never half-priced with a missing brick branch silently defaulting to `root_unified`.
+pub fn collect_unique_outcome_texts(
+    candidates: &[CandidateMove],
+    max_unique: usize,
+) -> CollectedOutcomes {
+    let mut unique_texts: Vec<String> = Vec::new();
+    let mut hash_to_idx: HashMap<String, usize> = HashMap::new();
+    let mut included_candidates = vec![false; candidates.len()];
+
+    for (cand_idx, cand) in candidates.iter().enumerate() {
+        let mut needed: Vec<(String, String)> = Vec::new();
+        for out in &cand.outcomes {
+            if out.fixed_value_div.is_some() || out.algebra.is_some() {
+                continue;
+            }
+            if let Some(ref txt) = out.synthesized_text {
+                let norm = normalize_ctrl_alt_c_for_poe2price(txt);
+                let h = hash_item_text(&norm);
+                if !hash_to_idx.contains_key(&h) && !needed.iter().any(|(nh, _)| nh == &h) {
+                    needed.push((h, txt.clone()));
+                }
+            }
+        }
+        if unique_texts.len() + needed.len() <= max_unique {
+            for (h, txt) in needed {
+                let idx = unique_texts.len();
+                hash_to_idx.insert(h, idx);
+                unique_texts.push(txt);
+            }
+            included_candidates[cand_idx] = true;
+        } else if unique_texts.is_empty() && max_unique > 0 {
+            for (h, txt) in needed.into_iter().take(max_unique) {
+                let idx = unique_texts.len();
+                hash_to_idx.insert(h, idx);
+                unique_texts.push(txt);
+            }
+            included_candidates[cand_idx] = true;
+        }
+    }
+
+    CollectedOutcomes {
+        unique_texts,
+        hash_to_idx,
+        included_candidates,
+    }
+}
 
 fn round_4dp(v: f64) -> f64 {
     if v.is_finite() {
@@ -89,6 +153,46 @@ where
     F: FnMut(&[&str]) -> Vec<Option<f64>>,
 {
     if pricing.source == V3PriceSource::Unavailable {
+        return score_candidates_with_batch_prices(
+            candidates,
+            pricing,
+            min_craft_net_div,
+            &CollectedOutcomes::default(),
+            &[],
+        );
+    }
+
+    // 1. Collect & deduplicate unique synthesized outcome texts (capped cleanly to <= 8)
+    let collected = collect_unique_outcome_texts(candidates, MAX_ADVISOR_UNIQUE_OUTCOMES);
+
+    // 2. Single parallel batch call for all unique outcomes
+    let batch_prices: Vec<Option<f64>> = if collected.unique_texts.is_empty() {
+        Vec::new()
+    } else {
+        let refs: Vec<&str> = collected.unique_texts.iter().map(String::as_str).collect();
+        batch_eval(&refs)
+    };
+
+    // 3. Ratio-anchor + rank moves using the reconciled pricing verdict
+    score_candidates_with_batch_prices(
+        candidates,
+        pricing,
+        min_craft_net_div,
+        &collected,
+        &batch_prices,
+    )
+}
+
+/// Pure `<1ms` ratio-anchoring, downside-hurdle, and ranking pass over pre-collected candidate
+/// outcomes and pre-fetched Stage C `batch_prices` against the final Stage B [`V3PriceVerdict`].
+pub fn score_candidates_with_batch_prices(
+    candidates: &[CandidateMove],
+    pricing: &V3PriceVerdict,
+    min_craft_net_div: f64,
+    collected: &CollectedOutcomes,
+    batch_prices: &[Option<f64>],
+) -> Vec<AdvisorMove> {
+    if pricing.source == V3PriceSource::Unavailable {
         return vec![AdvisorMove {
             move_id: "stop".to_string(),
             short_name: "Check Manually".to_string(),
@@ -124,31 +228,6 @@ where
     };
     let scale = compute_ratio_anchor_scale(pricing);
 
-    // 1. Collect & deduplicate all unique synthesized outcome texts across all candidates
-    let mut unique_texts: Vec<String> = Vec::new();
-    let mut hash_to_idx: HashMap<String, usize> = HashMap::new();
-    for cand in candidates {
-        for out in &cand.outcomes {
-            if let Some(ref txt) = out.synthesized_text {
-                let norm = normalize_ctrl_alt_c_for_poe2price(txt);
-                let h = hash_item_text(&norm);
-                if let std::collections::hash_map::Entry::Vacant(e) = hash_to_idx.entry(h) {
-                    let idx = unique_texts.len();
-                    e.insert(idx);
-                    unique_texts.push(txt.clone());
-                }
-            }
-        }
-    }
-
-    // 2. Single parallel batch call for all unique outcomes
-    let batch_prices: Vec<Option<f64>> = if unique_texts.is_empty() {
-        Vec::new()
-    } else {
-        let refs: Vec<&str> = unique_texts.iter().map(String::as_str).collect();
-        batch_eval(&refs)
-    };
-
     // 3. Evaluate each candidate move with ratio-anchored outcome prices
     let base_hurdle = if min_craft_net_div.is_finite() {
         min_craft_net_div.max(0.05)
@@ -164,8 +243,17 @@ where
 
     let mut scored: Vec<ScoredMove> = Vec::with_capacity(candidates.len());
 
-    for cand in candidates {
+    for (cand_idx, cand) in candidates.iter().enumerate() {
         let is_stop = cand.move_id == "stop" || cand.badge.eq_ignore_ascii_case("STOP");
+        if !is_stop
+            && !collected
+                .included_candidates
+                .get(cand_idx)
+                .copied()
+                .unwrap_or(false)
+        {
+            continue;
+        }
 
         // Normalize probabilities safely so they sum to 1.0
         let prob_sum: f64 = cand
@@ -183,27 +271,75 @@ where
         let mut miss_prob = 0.0f64;
         let mut miss_val_sum = 0.0f64;
 
+        // Pass 1: resolve direct outcomes (fixed, batch-priced, or RemoveModFactor algebra)
+        // storing gross values (pre-extra_cost_div) so Pass 2 can derive RelativeToAnchor siblings.
+        let mut gross_vals: Vec<f64> = Vec::with_capacity(cand.outcomes.len());
         for out in &cand.outcomes {
+            let gross = if let Some(fixed) = out.fixed_value_div {
+                fixed.max(0.0)
+            } else if let Some(OutcomeAlgebra::RemoveModFactor { removed_factor }) = out.algebra {
+                let f = if removed_factor.is_finite() {
+                    removed_factor.clamp(0.5, 25.0)
+                } else {
+                    1.0
+                };
+                (root_unified / f).min(root_unified * 1.15).max(0.0)
+            } else if matches!(out.algebra, Some(OutcomeAlgebra::RelativeToAnchor { .. })) {
+                // Resolved in Pass 2 from anchor_outcome_idx
+                0.0
+            } else if let Some(ref txt) = out.synthesized_text {
+                let norm = normalize_ctrl_alt_c_for_poe2price(txt);
+                let h = hash_item_text(&norm);
+                let ml_opt = collected
+                    .hash_to_idx
+                    .get(&h)
+                    .and_then(|&idx| batch_prices.get(idx).copied().flatten())
+                    .filter(|v| v.is_finite() && *v >= 0.0);
+                match ml_opt {
+                    Some(ml_v) => (ml_v * scale).max(0.0),
+                    None => root_unified,
+                }
+            } else {
+                root_unified
+            };
+            gross_vals.push(gross);
+        }
+
+        // Pass 2: derive sibling RelativeToAnchor outcomes in 0.001ms & accumulate EV/downside
+        for (out_idx, out) in cand.outcomes.iter().enumerate() {
             let p = if out.prob.is_finite() && out.prob > 0.0 {
                 out.prob / prob_norm
             } else {
                 0.0
             };
-            let raw_val = if let Some(fixed) = out.fixed_value_div {
-                fixed.max(0.0)
-            } else if let Some(ref txt) = out.synthesized_text {
-                let norm = normalize_ctrl_alt_c_for_poe2price(txt);
-                let h = hash_item_text(&norm);
-                let ml_opt = hash_to_idx
-                    .get(&h)
-                    .and_then(|&idx| batch_prices.get(idx).copied().flatten())
-                    .filter(|v| v.is_finite() && *v >= 0.0);
-                match ml_opt {
-                    Some(ml_v) => (ml_v * scale - out.extra_cost_div).max(0.0),
-                    None => (root_unified - out.extra_cost_div).max(0.0),
+            let gross = match out.algebra {
+                Some(OutcomeAlgebra::RelativeToAnchor {
+                    anchor_outcome_idx,
+                    anchor_removed_factor,
+                    this_removed_factor,
+                }) => {
+                    let anchor_gross = gross_vals
+                        .get(anchor_outcome_idx)
+                        .copied()
+                        .unwrap_or(root_unified);
+                    let af = if anchor_removed_factor.is_finite() {
+                        anchor_removed_factor.clamp(0.5, 25.0)
+                    } else {
+                        1.0
+                    };
+                    let tf = if this_removed_factor.is_finite() {
+                        this_removed_factor.clamp(0.5, 25.0)
+                    } else {
+                        1.0
+                    };
+                    (anchor_gross * (af / tf)).max(0.0)
                 }
+                _ => gross_vals[out_idx],
+            };
+            let raw_val = if out.fixed_value_div.is_some() || out.synthesized_text.is_none() {
+                gross.max(0.0)
             } else {
-                root_unified
+                (gross - out.extra_cost_div).max(0.0)
             };
             let val = round_4dp(raw_val);
 

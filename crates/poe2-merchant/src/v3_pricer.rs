@@ -15,7 +15,8 @@ use crate::live_comps::{
 };
 use crate::paths::live_comps_cache_path;
 use crate::poe2price::{
-    Poe2PriceEstimate, fetch_poe2price_estimate, project_unfinished_defences_for_poe2price,
+    Poe2PriceEstimate, fetch_poe2price_batch, fetch_poe2price_estimate,
+    project_unfinished_defences_for_poe2price,
 };
 use crate::unique_rolls::analyze_unique_rolls;
 use anyhow::Result;
@@ -375,18 +376,24 @@ fn estimate_simple_finish_cost_div(parsed: &ParsedItem, meta: &ItemMeta, chaos_p
     round_4dp(cost_c / cpd)
 }
 
-/// Run the V3 Unified Live Pricer end-to-end on a raw PoE2 clipboard item.
+/// Intermediate output from Stage A ([`stage_a_price_item_v3`]), containing the parsed item
+/// state and preliminary ML-only [`V3PriceVerdict`] ready for immediate progressive display
+/// while [`finish_stage_b_live_comps`] runs in parallel with Stage C craft evaluation.
+#[derive(Clone, Debug)]
+pub struct StageAPriceResult {
+    pub parsed: ParsedItem,
+    pub is_unique: bool,
+    pub preliminary_verdict: V3PriceVerdict,
+    started_at: Instant,
+}
+
+/// Run ONLY Stage A of the V3 Unified Live Pricer: parse item + normalized `poe2price -m`
+/// (plus parallel projected `Q20 + Greater Iron Rune` `poe2price -m` when unfinished).
 ///
-/// - **Uniques**: analyzes explicit roll percentiles via [`analyze_unique_rolls`] and fetches
-///   roll-filtered live Trade2 comps via [`fetch_unique_high_roll_comps`] (or `<1ms` disk cache when
-///   offline).
-/// - **Rares / Magics / Normals**:
-///   1. Stage A runs normalized `poe2price -m` (and projected `Q20 + Greater Iron Rune` `poe2price -m`
-///      when unfinished, picking `max(as_is, projected - finish_cost)`).
-///   2. Stage B runs gated 2-step auto-relaxing [`fetch_live_comps_auto`] using Stage A's mod
-///      multipliers whenever `req.allow_live_comps && should_auto_fetch_live_comps(...)`.
-///   3. Reconciles via [`reconcile_v3_price`] into a crisp [`V3PriceVerdict`].
-pub fn price_item_v3(req: &V3PriceRequest) -> Result<V3PriceVerdict> {
+/// Makes **zero** Trade2 network calls (`~150ms` uncached, `0ms` cached) and produces a
+/// preliminary [`V3PriceVerdict`] suitable for instant progressive HUD rendering before
+/// [`finish_stage_b_live_comps`] reconciles live Trade2 comparables.
+pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> {
     let t0 = Instant::now();
     let parsed = match req.parsed.clone() {
         Some(p) => p,
@@ -397,7 +404,7 @@ pub fn price_item_v3(req: &V3PriceRequest) -> Result<V3PriceVerdict> {
         }
     };
 
-    // Unique item path
+    // Unique item Stage A path (ML estimate + roll check, zero Trade2 calls)
     if parsed.rarity.eq_ignore_ascii_case("Unique") {
         let _roll_report = analyze_unique_rolls(&req.item_text);
         let ml_est = fetch_poe2price_estimate(
@@ -411,72 +418,60 @@ pub fn price_item_v3(req: &V3PriceRequest) -> Result<V3PriceVerdict> {
         )
         .ok()
         .flatten();
-        let live_comps = if req.allow_live_comps {
-            if req.offline {
-                lookup_cached_unique_high_roll_comps(&req.item_text, &req.league, &req.league_dir)
-            } else {
-                fetch_unique_high_roll_comps(
-                    &req.item_text,
-                    &req.league,
-                    &req.league_dir,
-                    req.chaos_per_div,
-                    req.ex_per_div,
-                    req.no_cache,
-                    req.poesessid.as_deref(),
-                )
-                .ok()
-            }
-        } else {
-            None
-        };
         let as_is_ml_div = ml_est.as_ref().map_or(0.0, |e| e.price_div);
         let ml_low = ml_est.as_ref().map_or(0.0, |e| e.low_div);
         let ml_high = ml_est.as_ref().map_or(0.0, |e| e.high_div);
         let ml_conf = ml_est.as_ref().map_or(0, |e| e.confidence);
         let (fair_div, fast_div, source, reliability) =
-            reconcile_v3_price(as_is_ml_div, ml_low, ml_high, ml_conf, live_comps.as_ref(), true);
+            reconcile_v3_price(as_is_ml_div, ml_low, ml_high, ml_conf, None, true);
 
-        return Ok(V3PriceVerdict {
+        let preliminary_verdict = V3PriceVerdict {
             fair_div,
             fast_div,
             as_is_ml_div,
             projected_ml_div: None,
             ml_estimate: ml_est,
-            live_comps,
+            live_comps: None,
             source,
             reliability,
             projected_es: None,
             observed_es: (parsed.energy_shield > 0).then_some(parsed.energy_shield),
             unfinished_finish_note: None,
             elapsed_ms: t0.elapsed().as_millis() as u64,
+        };
+        return Ok(StageAPriceResult {
+            parsed,
+            is_unique: true,
+            preliminary_verdict,
+            started_at: t0,
         });
     }
 
-    // Rare / Magic / Normal path
+    // Rare / Magic / Normal Stage A path
     let (root, meta) = state_from_parsed(&parsed);
     let is_atk_weapon = is_attack_weapon_slot(meta.slot_id);
     let (proj_a, _, _) = projected_defences(&root, &meta, false);
     let observed_es = (!is_atk_weapon && parsed.energy_shield > 0).then_some(parsed.energy_shield);
     let projected_es = (!is_atk_weapon && proj_a > 0).then_some(proj_a);
 
-    // Stage A: Normalized as-is ML estimate (+ projected Q20/Runes ML estimate when unfinished)
-    let as_is_est = fetch_poe2price_estimate(
-        &req.item_text,
-        &req.league,
-        &req.league_dir,
-        req.ex_per_div,
-        req.offline,
-        req.no_cache,
-        req.poe2price_bin.as_deref(),
-    )
-    .ok()
-    .flatten();
-    let as_is_ml_div = as_is_est.as_ref().map_or(0.0, |e| e.price_div);
-
+    // Stage A: Normalized as-is ML estimate (+ projected Q20/Runes ML estimate in parallel when unfinished)
     let proj_text_opt = project_unfinished_defences_for_poe2price(&req.item_text, &parsed);
-    let proj_est = proj_text_opt.as_deref().and_then(|pt| {
-        fetch_poe2price_estimate(
-            pt,
+    let (as_is_est, proj_est) = if let Some(pt) = proj_text_opt.as_deref() {
+        let mut batch = fetch_poe2price_batch(
+            &[req.item_text.as_str(), pt],
+            &req.league,
+            &req.league_dir,
+            req.ex_per_div,
+            req.offline,
+            req.no_cache,
+            req.poe2price_bin.as_deref(),
+        );
+        let proj = batch.pop().flatten();
+        let as_is = batch.pop().flatten();
+        (as_is, proj)
+    } else {
+        let as_is = fetch_poe2price_estimate(
+            &req.item_text,
             &req.league,
             &req.league_dir,
             req.ex_per_div,
@@ -485,8 +480,10 @@ pub fn price_item_v3(req: &V3PriceRequest) -> Result<V3PriceVerdict> {
             req.poe2price_bin.as_deref(),
         )
         .ok()
-        .flatten()
-    });
+        .flatten();
+        (as_is, None)
+    };
+    let as_is_ml_div = as_is_est.as_ref().map_or(0.0, |e| e.price_div);
     let projected_ml_div = proj_est.as_ref().map(|e| e.price_div);
 
     let finish_cost_div = req
@@ -549,16 +546,152 @@ pub fn price_item_v3(req: &V3PriceRequest) -> Result<V3PriceVerdict> {
     let eff_ml_high = chosen_ml.as_ref().map_or(0.0, |e| e.high_div);
     let eff_ml_conf = chosen_ml.as_ref().map_or(0, |e| e.confidence);
 
-    // Stage B: Gated Live Trade2 Comps (with 2-step auto-relaxation)
-    let live_comps = if req.allow_live_comps
-        && should_auto_fetch_live_comps(&parsed, eff_ml_div, eff_ml_conf)
-    {
-        let mut lc_input = live_comp_input_from_parsed(&parsed, &req.league);
-        if let Some(ref est) = chosen_ml {
-            lc_input.mod_factors = est.as_factor_pairs();
-        }
-        if req.offline {
-            let cache_path = live_comps_cache_path(&req.league_dir);
+    let (fair_div, fast_div, source, reliability) =
+        reconcile_v3_price(eff_ml_div, eff_ml_low, eff_ml_high, eff_ml_conf, None, false);
+
+    let preliminary_verdict = V3PriceVerdict {
+        fair_div,
+        fast_div,
+        as_is_ml_div,
+        projected_ml_div,
+        ml_estimate: chosen_ml,
+        live_comps: None,
+        source,
+        reliability,
+        projected_es,
+        observed_es,
+        unfinished_finish_note,
+        elapsed_ms: t0.elapsed().as_millis() as u64,
+    };
+
+    Ok(StageAPriceResult {
+        parsed,
+        is_unique: false,
+        preliminary_verdict,
+        started_at: t0,
+    })
+}
+
+/// Complete Stage B of the V3 Unified Live Pricer: run gated live Trade2 comp lookup
+/// (`fetch_live_comps_auto` for Rares/Magics/Normals or `fetch_unique_high_roll_comps` for
+/// Uniques) and reconcile with the Stage A ML estimate into the final [`V3PriceVerdict`].
+pub fn finish_stage_b_live_comps(
+    req: &V3PriceRequest,
+    stage_a: StageAPriceResult,
+) -> Result<V3PriceVerdict> {
+    let StageAPriceResult {
+        parsed,
+        is_unique,
+        mut preliminary_verdict,
+        started_at,
+    } = stage_a;
+
+    if is_unique {
+        let live_comps = if req.allow_live_comps {
+            if req.offline {
+                lookup_cached_unique_high_roll_comps(&req.item_text, &req.league, &req.league_dir)
+            } else {
+                fetch_unique_high_roll_comps(
+                    &req.item_text,
+                    &req.league,
+                    &req.league_dir,
+                    req.chaos_per_div,
+                    req.ex_per_div,
+                    req.no_cache,
+                    req.poesessid.as_deref(),
+                )
+                .ok()
+            }
+        } else if !req.no_cache && live_comps_cache_path(&req.league_dir).is_file() {
+            // Instant (<1ms) disk-cache reuse with ZERO Trade2 network calls when live fetch is deferred
+            lookup_cached_unique_high_roll_comps(&req.item_text, &req.league, &req.league_dir)
+        } else {
+            None
+        };
+        let ml_est = preliminary_verdict.ml_estimate.as_ref();
+        let as_is_ml_div = ml_est.map_or(0.0, |e| e.price_div);
+        let ml_low = ml_est.map_or(0.0, |e| e.low_div);
+        let ml_high = ml_est.map_or(0.0, |e| e.high_div);
+        let ml_conf = ml_est.map_or(0, |e| e.confidence);
+        let (fair_div, fast_div, source, reliability) = reconcile_v3_price(
+            as_is_ml_div,
+            ml_low,
+            ml_high,
+            ml_conf,
+            live_comps.as_ref(),
+            true,
+        );
+
+        preliminary_verdict.fair_div = fair_div;
+        preliminary_verdict.fast_div = fast_div;
+        preliminary_verdict.live_comps = live_comps;
+        preliminary_verdict.source = source;
+        preliminary_verdict.reliability = reliability;
+        preliminary_verdict.elapsed_ms = started_at.elapsed().as_millis() as u64;
+        return Ok(preliminary_verdict);
+    }
+
+    let eff_ml_div = preliminary_verdict
+        .ml_estimate
+        .as_ref()
+        .map_or(0.0, |e| e.price_div);
+    let eff_ml_low = preliminary_verdict
+        .ml_estimate
+        .as_ref()
+        .map_or(0.0, |e| e.low_div);
+    let eff_ml_high = preliminary_verdict
+        .ml_estimate
+        .as_ref()
+        .map_or(0.0, |e| e.high_div);
+    let eff_ml_conf = preliminary_verdict
+        .ml_estimate
+        .as_ref()
+        .map_or(0, |e| e.confidence);
+
+    // Stage B: Gated Live Trade2 Comps (with 2-step auto-relaxation).
+    // When `allow_live_comps == false` (instant Ctrl+C mode), still reuse any fresh on-disk
+    // `live_comps_cache.json` entry in <1ms with ZERO Trade2 network calls!
+    let live_comps = if should_auto_fetch_live_comps(&parsed, eff_ml_div, eff_ml_conf) {
+        let cache_path = live_comps_cache_path(&req.league_dir);
+        if req.allow_live_comps {
+            let mut lc_input = live_comp_input_from_parsed(&parsed, &req.league);
+            if let Some(ref est) = preliminary_verdict.ml_estimate {
+                lc_input.mod_factors = est.as_factor_pairs();
+            }
+            if req.offline {
+                let now_s = now_epoch_secs();
+                let tight = build_live_comp_search_query(&lc_input);
+                lookup_cached_live_comps(
+                    &cache_path,
+                    &tight.query_hash,
+                    now_s,
+                    LIVE_COMPS_CACHE_TTL_SECS,
+                )
+                .or_else(|| {
+                    let relaxed = build_relaxed_live_comp_search_query(&lc_input);
+                    lookup_cached_live_comps(
+                        &cache_path,
+                        &relaxed.query_hash,
+                        now_s,
+                        LIVE_COMPS_CACHE_TTL_SECS,
+                    )
+                })
+            } else {
+                fetch_live_comps_auto(
+                    &lc_input,
+                    &req.league_dir,
+                    req.chaos_per_div,
+                    req.ex_per_div,
+                    req.no_cache,
+                    req.poesessid.as_deref(),
+                )
+                .ok()
+            }
+        } else if !req.no_cache && cache_path.is_file() {
+            let mut lc_input = live_comp_input_from_parsed(&parsed, &req.league);
+            if let Some(ref est) = preliminary_verdict.ml_estimate {
+                lc_input.mod_factors = est.as_factor_pairs();
+            }
             let now_s = now_epoch_secs();
             let tight = build_live_comp_search_query(&lc_input);
             lookup_cached_live_comps(
@@ -577,15 +710,7 @@ pub fn price_item_v3(req: &V3PriceRequest) -> Result<V3PriceVerdict> {
                 )
             })
         } else {
-            fetch_live_comps_auto(
-                &lc_input,
-                &req.league_dir,
-                req.chaos_per_div,
-                req.ex_per_div,
-                req.no_cache,
-                req.poesessid.as_deref(),
-            )
-            .ok()
+            None
         }
     } else {
         None
@@ -600,20 +725,29 @@ pub fn price_item_v3(req: &V3PriceRequest) -> Result<V3PriceVerdict> {
         false,
     );
 
-    Ok(V3PriceVerdict {
-        fair_div,
-        fast_div,
-        as_is_ml_div,
-        projected_ml_div,
-        ml_estimate: chosen_ml,
-        live_comps,
-        source,
-        reliability,
-        projected_es,
-        observed_es,
-        unfinished_finish_note,
-        elapsed_ms: t0.elapsed().as_millis() as u64,
-    })
+    preliminary_verdict.fair_div = fair_div;
+    preliminary_verdict.fast_div = fast_div;
+    preliminary_verdict.live_comps = live_comps;
+    preliminary_verdict.source = source;
+    preliminary_verdict.reliability = reliability;
+    preliminary_verdict.elapsed_ms = started_at.elapsed().as_millis() as u64;
+    Ok(preliminary_verdict)
+}
+
+/// Run the V3 Unified Live Pricer end-to-end on a raw PoE2 clipboard item.
+///
+/// - **Uniques**: analyzes explicit roll percentiles via [`analyze_unique_rolls`] and fetches
+///   roll-filtered live Trade2 comps via [`fetch_unique_high_roll_comps`] (or `<1ms` disk cache when
+///   offline).
+/// - **Rares / Magics / Normals**:
+///   1. Stage A runs normalized `poe2price -m` (and projected `Q20 + Greater Iron Rune` `poe2price -m`
+///      when unfinished, picking `max(as_is, projected - finish_cost)`).
+///   2. Stage B runs gated 2-step auto-relaxing [`fetch_live_comps_auto`] using Stage A's mod
+///      multipliers whenever `req.allow_live_comps && should_auto_fetch_live_comps(...)`.
+///   3. Reconciles via [`reconcile_v3_price`] into a crisp [`V3PriceVerdict`].
+pub fn price_item_v3(req: &V3PriceRequest) -> Result<V3PriceVerdict> {
+    let stage_a = stage_a_price_item_v3(req)?;
+    finish_stage_b_live_comps(req, stage_a)
 }
 
 #[cfg(test)]

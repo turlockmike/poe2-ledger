@@ -17,7 +17,10 @@ pub mod unveil;
 #[cfg(test)]
 mod tests;
 
-use crate::v3_pricer::{V3PriceRequest, V3PriceVerdict, price_item_v3};
+use crate::poe2price::fetch_poe2price_batch;
+use crate::v3_pricer::{
+    V3PriceRequest, V3PriceVerdict, finish_stage_b_live_comps, stage_a_price_item_v3,
+};
 use anyhow::{Result, anyhow};
 use poe2_craft_solver::{
     ParsedItem, Poe2Db, SolverPrices, compute_finishing_cost, parse_poe2_item, state_from_parsed,
@@ -26,8 +29,13 @@ use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::Instant;
 
-pub use eval::{evaluate_candidates, evaluate_candidates_with_evaluator};
-pub use moves::{CandidateMove, CandidateOutcome, generate_candidate_moves};
+pub use eval::{
+    CollectedOutcomes, MAX_ADVISOR_UNIQUE_OUTCOMES, collect_unique_outcome_texts,
+    evaluate_candidates, evaluate_candidates_with_evaluator, score_candidates_with_batch_prices,
+};
+pub use moves::{
+    CandidateMove, CandidateOutcome, OutcomeAlgebra, generate_candidate_moves, lookup_mod_factor,
+};
 pub use synth::{
     BREACH_MAX_QUALITY_MOD_TEXT, HORROR_MOD_TEXT, add_horror_and_project_runes,
     remove_mod_and_add, replace_ele_res_with_chaos_res, set_catalyst_quality,
@@ -109,8 +117,28 @@ pub struct CraftAdvisorReport {
     pub elapsed_ms: u64,
 }
 
-/// Run the Concrete-Outcome Craft Advisor end-to-end on a pasted PoE2 item.
-pub fn advise_item_v3(req: &CraftAdvisorRequest<'_>) -> Result<CraftAdvisorReport> {
+/// Run the Concrete-Outcome Craft Advisor end-to-end on a pasted PoE2 item with progressive
+/// Stage A preview and parallel Stage B (live Trade2 comps) + Stage C (candidate outcome
+/// `poe2price -m` batch) execution.
+///
+/// 1. Parses the item (`<1ms`) and runs [`stage_a_price_item_v3`] (`~150ms` uncached / `0ms`
+///    cached, `0` Trade2 calls).
+/// 2. Immediately assembles a fast Stage A preview [`CraftAdvisorReport`] (parsed mods, `P/S`,
+///    observed/projected ES, Stage A `fair_div`/`fast_div` ML price, and `"Fetching live Trade2
+///    comps + craft EV…"` status) and invokes `on_preview(preview_report)`.
+/// 3. Generates candidate moves (`<1ms`) and caps unique synthesized outcomes to
+///    [`MAX_ADVISOR_UNIQUE_OUTCOMES`] (`8`).
+/// 4. Runs Stage B ([`finish_stage_b_live_comps`]) and Stage C (`fetch_poe2price_batch`) in
+///    parallel via `std::thread::scope`.
+/// 5. Joins both threads and runs pure ratio-anchoring + ranking (`<1ms`) against the final
+///    reconciled [`V3PriceVerdict`].
+pub fn advise_item_v3_with_preview<F>(
+    req: &CraftAdvisorRequest<'_>,
+    mut on_preview: F,
+) -> Result<CraftAdvisorReport>
+where
+    F: FnMut(CraftAdvisorReport),
+{
     let t0 = Instant::now();
     let parsed = parse_poe2_item(req.item_text, req.pdb)
         .map_err(|e| anyhow!("Failed to parse PoE2 item: {e}"))?;
@@ -131,20 +159,89 @@ pub fn advise_item_v3(req: &CraftAdvisorRequest<'_>) -> Result<CraftAdvisorRepor
     price_req.parsed = Some(parsed.clone());
     price_req.finishing_cost_div = Some(fin.total_div);
 
-    let pricing = price_item_v3(&price_req)?;
+    // 1. Stage A: fast normalized (+ projected) ML estimate, zero Trade2 calls
+    let stage_a = stage_a_price_item_v3(&price_req)?;
 
-    let (candidates, warnings) =
-        moves::generate_candidate_moves(&parsed, req.item_text, req.pdb, req.prices, &pricing);
-    let alternatives = eval::evaluate_candidates(
+    // 2. Immediately emit Stage A preview report for progressive HUD rendering
+    let preview_status = if req.allow_live_comps {
+        "Fetching live Trade2 comps + craft EV…"
+    } else {
+        "Computing craft EV… · [F9] Live Comps"
+    };
+    let preview_move = AdvisorMove {
+        move_id: "preview".to_string(),
+        short_name: if stage_a.preliminary_verdict.fair_div > 0.0 {
+            "ML Estimate".to_string()
+        } else {
+            "Checking…".to_string()
+        },
+        action_label: preview_status.to_string(),
+        badge: "PREVIEW".to_string(),
+        ev_div: stage_a.preliminary_verdict.fair_div,
+        net_div: 0.0,
+        hit_prob: 1.0,
+        transparent_summary: preview_status.to_string(),
+        ..Default::default()
+    };
+    let preview_report = assemble_report(
+        &parsed,
+        stage_a.preliminary_verdict.clone(),
+        vec![preview_move],
+        Vec::new(),
+        t0.elapsed().as_millis() as u64,
+    );
+    on_preview(preview_report);
+
+    // 3. Generate candidate moves (<1ms) using Stage A pricing & cap unique synthesized outcomes
+    let (candidates, warnings) = moves::generate_candidate_moves(
+        &parsed,
+        req.item_text,
+        req.pdb,
+        req.prices,
+        &stage_a.preliminary_verdict,
+    );
+    let collected = eval::collect_unique_outcome_texts(
+        &candidates,
+        eval::MAX_ADVISOR_UNIQUE_OUTCOMES,
+    );
+
+    // 4. Run Stage B (live Trade2 comps) AND Stage C (candidate outcome poe2price batch) IN PARALLEL
+    let run_stage_c =
+        stage_a.preliminary_verdict.ml_estimate.is_some() && !collected.unique_texts.is_empty();
+    let (pricing_res, batch_prices): (Result<V3PriceVerdict>, Vec<Option<f64>>) =
+        std::thread::scope(|scope| {
+            let stage_b_handle = scope.spawn(|| finish_stage_b_live_comps(&price_req, stage_a));
+            let batch_prices = if run_stage_c {
+                let refs: Vec<&str> = collected.unique_texts.iter().map(String::as_str).collect();
+                fetch_poe2price_batch(
+                    &refs,
+                    req.league,
+                    req.league_dir,
+                    req.prices.effective_epd(),
+                    false,
+                    req.no_cache,
+                    req.bin_override,
+                )
+                .into_iter()
+                .map(|opt| opt.map(|e| e.price_div))
+                .collect()
+            } else {
+                vec![None; collected.unique_texts.len()]
+            };
+            let pricing_res = stage_b_handle
+                .join()
+                .unwrap_or_else(|_| Err(anyhow!("Stage B live comps thread panicked")));
+            (pricing_res, batch_prices)
+        });
+    let pricing = pricing_res?;
+
+    // 5. Pure ratio-anchoring + move ranking (<1ms) against final reconciled V3PriceVerdict
+    let alternatives = eval::score_candidates_with_batch_prices(
         &candidates,
         &pricing,
-        req.league,
-        req.league_dir,
-        req.prices.effective_epd(),
-        false,
-        req.no_cache,
         req.min_craft_net_div,
-        req.bin_override,
+        &collected,
+        &batch_prices,
     );
 
     Ok(assemble_report(
@@ -154,6 +251,11 @@ pub fn advise_item_v3(req: &CraftAdvisorRequest<'_>) -> Result<CraftAdvisorRepor
         warnings,
         t0.elapsed().as_millis() as u64,
     ))
+}
+
+/// Run the Concrete-Outcome Craft Advisor end-to-end on a pasted PoE2 item.
+pub fn advise_item_v3(req: &CraftAdvisorRequest<'_>) -> Result<CraftAdvisorReport> {
+    advise_item_v3_with_preview(req, |_| {})
 }
 
 /// Deterministic testable entrypoint allowing unit tests to inject a precomputed [`V3PriceVerdict`]

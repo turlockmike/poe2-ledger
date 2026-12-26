@@ -12,7 +12,7 @@ use crate::craft_advisor::synth::{
     BREACH_MAX_QUALITY_MOD_TEXT, add_horror_and_project_runes, remove_mod_and_add,
     replace_ele_res_with_chaos_res, set_catalyst_quality,
 };
-use crate::poe2price::project_unfinished_defences_for_poe2price;
+use crate::poe2price::{Poe2PriceModFactor, project_unfinished_defences_for_poe2price};
 use crate::v3_pricer::V3PriceVerdict;
 use poe2_craft_solver::state::{
     CAT_ARMOUR, CAT_JEWELLERY, CAT_QUIVER, CAT_WEAPON, SLOT_AMULET, SLOT_BELT,
@@ -24,6 +24,133 @@ use poe2_craft_solver::{
     state_from_parsed,
 };
 use std::collections::HashSet;
+
+/// Zero-call (`0.001ms`) local multiplicative algebra using Stage A `poe2price -m` per-mod
+/// multipliers (`mod_factors`), eliminating redundant HTTP calls on pure miss/removal branches
+/// and sibling multi-removal permutations (`Essence of the Breach`, `Essence of Horror`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum OutcomeAlgebra {
+    /// Pure miss or removal replacing an existing mod with neutral filler:
+    /// `val = (root_unified / removed_factor.clamp(0.5, 25.0)).min(root_unified * 1.15)`.
+    RemoveModFactor { removed_factor: f64 },
+    /// Derived from a sibling anchor outcome at `anchor_outcome_idx` in the SAME `CandidateMove`
+    /// that removes a weaker mod (`anchor_removed_factor`) while this branch removes a different
+    /// mod (`this_removed_factor`):
+    /// `gross_val = anchor_gross_val * (anchor_removed_factor / this_removed_factor)`.
+    RelativeToAnchor {
+        anchor_outcome_idx: usize,
+        anchor_removed_factor: f64,
+        this_removed_factor: f64,
+    },
+}
+
+/// Normalize a PoE2 modifier text into a number-agnostic lowercase template for matching against
+/// Stage A `poe2price -m` `mod_factors` (strips roll ranges, `(fractured)/(crafted)/(desecrated)/
+/// (implicit)/(local)` tags, and replaces numeric literals with `#`).
+fn normalize_mod_for_factor_match(raw: &str) -> String {
+    let stripped = crate::craft_advisor::synth::strip_inline_roll_ranges(raw);
+    let mut low = stripped.to_ascii_lowercase();
+    for tag in [
+        "(fractured)",
+        "(crafted)",
+        "(desecrated)",
+        "(implicit)",
+        "(local)",
+        "(rune)",
+        "(enchant)",
+    ] {
+        if low.contains(tag) {
+            low = low.replace(tag, "");
+        }
+    }
+    let mut out = String::with_capacity(low.len());
+    let bytes = low.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit()
+            || ((bytes[i] == b'+' || bytes[i] == b'-')
+                && i + 1 < bytes.len()
+                && bytes[i + 1].is_ascii_digit())
+        {
+            if bytes[i] == b'+' || bytes[i] == b'-' {
+                i += 1;
+            }
+            while i < bytes.len() && (bytes[i].is_ascii_digit() || bytes[i] == b'.') {
+                i += 1;
+            }
+            out.push('#');
+        } else {
+            let ch = low[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Look up the multiplicative price factor for `mod_text` from Stage A `poe2price -m`
+/// `mod_factors` (clamped to `[0.5, 25.0]`). Returns `None` if `factors` is empty or no matching
+/// concrete/pseudo factor is found.
+pub fn lookup_mod_factor(mod_text: &str, factors: &[Poe2PriceModFactor]) -> Option<f64> {
+    if factors.is_empty() || mod_text.trim().is_empty() {
+        return None;
+    }
+    let target_tmpl = normalize_mod_for_factor_match(mod_text);
+    if target_tmpl.is_empty() {
+        return None;
+    }
+
+    // 1. Exact number-agnostic template match (combines concrete + `(Local)` feature if both exist)
+    let mut concrete_prod = 1.0f64;
+    let mut concrete_hits = 0u32;
+    for f in factors {
+        if !f.factor.is_finite() || f.factor <= 0.0 || f.text.trim().is_empty() {
+            continue;
+        }
+        if f.text.trim().starts_with("pseudo_") {
+            continue;
+        }
+        let f_tmpl = normalize_mod_for_factor_match(&f.text);
+        if f_tmpl == target_tmpl {
+            concrete_prod *= f.factor;
+            concrete_hits += 1;
+        }
+    }
+    if concrete_hits > 0 {
+        return Some(concrete_prod.clamp(0.5, 25.0));
+    }
+
+    // 2. Fallback to `pseudo_total_*` / stat-key match when `poe2price -m` aggregated the stat
+    let pseudo_key: Option<&str> = if target_tmpl.contains("to fire resistance") && !target_tmpl.contains("minions") {
+        Some("pseudo_total_fire_resistance")
+    } else if target_tmpl.contains("to cold resistance") && !target_tmpl.contains("minions") {
+        Some("pseudo_total_cold_resistance")
+    } else if target_tmpl.contains("to lightning resistance") && !target_tmpl.contains("minions") {
+        Some("pseudo_total_lightning_resistance")
+    } else if target_tmpl.contains("to chaos resistance") && !target_tmpl.contains("minions") {
+        Some("pseudo_total_chaos_resistance")
+    } else if target_tmpl.contains("all elemental resistances") && !target_tmpl.contains("minions") {
+        Some("pseudo_total_elemental_resistance")
+    } else if target_tmpl.contains("to maximum life") && !target_tmpl.contains("minions") {
+        Some("pseudo_total_life")
+    } else if target_tmpl.contains("increased movement speed") && !target_tmpl.contains("minions") {
+        Some("pseudo_increased_movement_speed")
+    } else {
+        None
+    };
+
+    if let Some(pk) = pseudo_key {
+        for f in factors {
+            if f.factor.is_finite()
+                && f.factor > 0.0
+                && f.text.trim().eq_ignore_ascii_case(pk)
+            {
+                return Some(f.factor.clamp(0.5, 25.0));
+            }
+        }
+    }
+    None
+}
 
 /// One concrete branch outcome emitted by the move generator before batch pricing.
 #[derive(Clone, Debug)]
@@ -39,6 +166,8 @@ pub struct CandidateOutcome {
     pub extra_cost_div: f64,
     /// Optional fixed Divine value override (e.g. `0.0` for `Vendor for Gold`).
     pub fixed_value_div: Option<f64>,
+    /// Optional zero-call `mod_factors` algebraic derivation (`0.001ms`, skips network batch).
+    pub algebra: Option<OutcomeAlgebra>,
 }
 
 /// One candidate crafting move ready for batch outcome pricing in [`crate::craft_advisor::eval`].
@@ -1054,6 +1183,11 @@ pub fn generate_candidate_moves(
 ) -> (Vec<CandidateMove>, Vec<String>) {
     let mut moves: Vec<CandidateMove> = Vec::new();
     let mut warnings: Vec<String> = Vec::new();
+    let mod_factors: &[Poe2PriceModFactor] = pricing
+        .ml_estimate
+        .as_ref()
+        .map(|e| e.mod_factors.as_slice())
+        .unwrap_or(&[]);
 
     // Always include baseline `STOP & Sell As-Is`
     moves.push(CandidateMove {
@@ -1072,6 +1206,7 @@ pub fn generate_candidate_moves(
             synthesized_text: None,
             extra_cost_div: 0.0,
             fixed_value_div: None,
+            algebra: None,
         }],
         plan_steps: vec!["List item directly at fair/fast Trade2 price".to_string()],
     });
@@ -1180,6 +1315,7 @@ pub fn generate_candidate_moves(
                     synthesized_text: Some(proj_text),
                     extra_cost_div: 0.0,
                     fixed_value_div: None,
+                    algebra: None,
                 }],
                 plan_steps: vec![
                     "Apply Armourer's Scraps / Whetstones to Q20%".to_string(),
@@ -1264,6 +1400,7 @@ pub fn generate_candidate_moves(
                     synthesized_text: Some(synth_txt),
                     extra_cost_div: 0.0,
                     fixed_value_div: None,
+                    algebra: None,
                 }],
                 plan_steps: vec![
                     format!("Apply ~{}x {cat_name} to reach Q{target_q}%", missing_q as u32),
@@ -1339,6 +1476,7 @@ pub fn generate_candidate_moves(
                             )),
                             extra_cost_div: 0.0,
                             fixed_value_div: None,
+                            algebra: None,
                         },
                         CandidateOutcome {
                             label: format!("Unveil {}", short_mod_snippet(&mid)),
@@ -1355,6 +1493,7 @@ pub fn generate_candidate_moves(
                             )),
                             extra_cost_div: 0.0,
                             fixed_value_div: None,
+                            algebra: None,
                         },
                         CandidateOutcome {
                             label: format!("Miss: {}", short_mod_snippet(&miss)),
@@ -1371,6 +1510,9 @@ pub fn generate_candidate_moves(
                             )),
                             extra_cost_div: 0.0,
                             fixed_value_div: None,
+                            algebra: Some(OutcomeAlgebra::RemoveModFactor {
+                                removed_factor: 1.0,
+                            }),
                         },
                     ],
                     plan_steps: vec![
@@ -1415,6 +1557,7 @@ pub fn generate_candidate_moves(
                         )),
                         extra_cost_div: 0.0,
                         fixed_value_div: None,
+                        algebra: None,
                     },
                     CandidateOutcome {
                         label: format!("Unveil {}", short_mod_snippet(&mid)),
@@ -1431,6 +1574,7 @@ pub fn generate_candidate_moves(
                         )),
                         extra_cost_div: 0.0,
                         fixed_value_div: None,
+                        algebra: None,
                     },
                     CandidateOutcome {
                         label: format!("Miss: {}", short_mod_snippet(&miss)),
@@ -1447,6 +1591,9 @@ pub fn generate_candidate_moves(
                         )),
                         extra_cost_div: 0.0,
                         fixed_value_div: None,
+                        algebra: Some(OutcomeAlgebra::RemoveModFactor {
+                            removed_factor: 1.0,
+                        }),
                     },
                 ],
                 plan_steps: vec![
@@ -1498,6 +1645,7 @@ pub fn generate_candidate_moves(
                         )),
                         extra_cost_div: 0.0,
                         fixed_value_div: None,
+                        algebra: None,
                     },
                     CandidateOutcome {
                         label: format!("Unveil {}", short_mod_snippet(&mid)),
@@ -1514,6 +1662,7 @@ pub fn generate_candidate_moves(
                         )),
                         extra_cost_div: 0.0,
                         fixed_value_div: None,
+                        algebra: None,
                     },
                     CandidateOutcome {
                         label: format!("Miss: {}", short_mod_snippet(&miss)),
@@ -1530,6 +1679,9 @@ pub fn generate_candidate_moves(
                         )),
                         extra_cost_div: 0.0,
                         fixed_value_div: None,
+                        algebra: Some(OutcomeAlgebra::RemoveModFactor {
+                            removed_factor: 1.0,
+                        }),
                     },
                 ],
                 plan_steps: vec![
@@ -1609,6 +1761,7 @@ pub fn generate_candidate_moves(
                         )),
                         extra_cost_div: 0.0,
                         fixed_value_div: None,
+                        algebra: None,
                     },
                     CandidateOutcome {
                         label: format!("Mid {}", short_mod_snippet(&mid)),
@@ -1625,6 +1778,7 @@ pub fn generate_candidate_moves(
                         )),
                         extra_cost_div: 0.0,
                         fixed_value_div: None,
+                        algebra: None,
                     },
                     CandidateOutcome {
                         label: format!("Miss {}", short_mod_snippet(&miss)),
@@ -1641,6 +1795,9 @@ pub fn generate_candidate_moves(
                         )),
                         extra_cost_div: 0.0,
                         fixed_value_div: None,
+                        algebra: Some(OutcomeAlgebra::RemoveModFactor {
+                            removed_factor: 1.0,
+                        }),
                     },
                 ],
                 plan_steps: vec![format!(
@@ -1680,6 +1837,7 @@ pub fn generate_candidate_moves(
                     synthesized_text: Some(synth_txt),
                     extra_cost_div: 0.0,
                     fixed_value_div: None,
+                    algebra: None,
                 });
             }
             let first_slot = slot_num_label(parsed, ele_res_indices[0]);
@@ -1734,8 +1892,25 @@ pub fn generate_candidate_moves(
             let cat_cost_div = round_4dp(missing_q * cat_unit_div);
             let k = unfrac_p.len() as f64;
 
+            // When Stage A `mod_factors` are present and >= 2 unfractured prefixes exist, send
+            // ONLY 1 single anchor outcome (removing the weakest/lowest-factor prefix!) to
+            // `poe2price -m` and derive the other k-1 removal branches in 0.001ms via
+            // `anchor_gross * (factor(weakest) / factor(removed_i))`!
+            let p_factors: Vec<f64> = unfrac_p
+                .iter()
+                .map(|&pi| lookup_mod_factor(&parsed.mods[pi].text, mod_factors).unwrap_or(1.0))
+                .collect();
+            let use_anchor_algebra = !mod_factors.is_empty() && unfrac_p.len() >= 2;
+            let anchor_pos = p_factors
+                .iter()
+                .enumerate()
+                .min_by(|a, b| a.1.total_cmp(b.1))
+                .map(|(idx, _)| idx)
+                .unwrap_or(0);
+            let anchor_factor = p_factors.get(anchor_pos).copied().unwrap_or(1.0);
+
             let mut outcomes = Vec::with_capacity(unfrac_p.len());
-            for &pi in &unfrac_p {
+            for (pos, &pi) in unfrac_p.iter().enumerate() {
                 let removed = &parsed.mods[pi];
                 let step1 = remove_mod_and_add(
                     item_text,
@@ -1770,6 +1945,15 @@ pub fn generate_candidate_moves(
                         kept_desc.join(" + ")
                     )
                 };
+                let algebra = if use_anchor_algebra && pos != anchor_pos {
+                    Some(OutcomeAlgebra::RelativeToAnchor {
+                        anchor_outcome_idx: anchor_pos,
+                        anchor_removed_factor: anchor_factor,
+                        this_removed_factor: p_factors[pos],
+                    })
+                } else {
+                    None
+                };
                 outcomes.push(CandidateOutcome {
                     label,
                     prob: 1.0 / k,
@@ -1777,6 +1961,7 @@ pub fn generate_candidate_moves(
                     synthesized_text: Some(finished_text),
                     extra_cost_div: cat_cost_div,
                     fixed_value_div: None,
+                    algebra,
                 });
             }
 
@@ -1835,8 +2020,23 @@ pub fn generate_candidate_moves(
         let rune_finish_div = round_4dp(fin.total_div);
         let k = unfrac_s.len() as f64;
 
+        // Single-anchor `mod_factors` algebra on >= 2 unfractured suffixes: send ONLY the
+        // weakest-suffix removal to `poe2price -m` and derive the other k-1 branches in 0.001ms!
+        let s_factors: Vec<f64> = unfrac_s
+            .iter()
+            .map(|&si| lookup_mod_factor(&parsed.mods[si].text, mod_factors).unwrap_or(1.0))
+            .collect();
+        let use_anchor_algebra = !mod_factors.is_empty() && unfrac_s.len() >= 2;
+        let anchor_pos = s_factors
+            .iter()
+            .enumerate()
+            .min_by(|a, b| a.1.total_cmp(b.1))
+            .map(|(idx, _)| idx)
+            .unwrap_or(0);
+        let anchor_factor = s_factors.get(anchor_pos).copied().unwrap_or(1.0);
+
         let mut outcomes = Vec::with_capacity(unfrac_s.len());
-        for &si in &unfrac_s {
+        for (pos, &si) in unfrac_s.iter().enumerate() {
             let removed = &parsed.mods[si];
             let synth_txt = add_horror_and_project_runes(item_text, parsed, Some(si));
             let is_hit = !is_keeper_mod(removed, slot_id);
@@ -1858,6 +2058,15 @@ pub fn generate_candidate_moves(
                     kept_s.join(" + ")
                 )
             };
+            let algebra = if use_anchor_algebra && pos != anchor_pos {
+                Some(OutcomeAlgebra::RelativeToAnchor {
+                    anchor_outcome_idx: anchor_pos,
+                    anchor_removed_factor: anchor_factor,
+                    this_removed_factor: s_factors[pos],
+                })
+            } else {
+                None
+            };
             outcomes.push(CandidateOutcome {
                 label,
                 prob: 1.0 / k,
@@ -1865,6 +2074,7 @@ pub fn generate_candidate_moves(
                 synthesized_text: Some(synth_txt),
                 extra_cost_div: rune_finish_div,
                 fixed_value_div: None,
+                algebra,
             });
         }
 
@@ -1995,6 +2205,7 @@ pub fn generate_candidate_moves(
                 synthesized_text: Some(synth_hit),
                 extra_cost_div: 0.0,
                 fixed_value_div: None,
+                algebra: None,
             }],
             plan_steps: vec![
                 format!(
@@ -2047,6 +2258,7 @@ pub fn generate_candidate_moves(
             let (p_hit, p_mid, p_miss) = three_choice_probs(pc, pm);
             let slot0 = slot_num_label(parsed, w0);
 
+            let w0_factor = lookup_mod_factor(&m0.text, mod_factors).unwrap_or(1.0);
             moves.push(CandidateMove {
                 move_id: "forgemark_1x".to_string(),
                 short_name: format!("1x {fm_name}"),
@@ -2072,6 +2284,7 @@ pub fn generate_candidate_moves(
                         )),
                         extra_cost_div: 0.0,
                         fixed_value_div: None,
+                        algebra: None,
                     },
                     CandidateOutcome {
                         label: format!("Reveal {}", short_mod_snippet(&mid)),
@@ -2088,6 +2301,7 @@ pub fn generate_candidate_moves(
                         )),
                         extra_cost_div: 0.0,
                         fixed_value_div: None,
+                        algebra: None,
                     },
                     CandidateOutcome {
                         label: format!("Miss {}", short_mod_snippet(&miss)),
@@ -2104,6 +2318,9 @@ pub fn generate_candidate_moves(
                         )),
                         extra_cost_div: 0.0,
                         fixed_value_div: None,
+                        algebra: Some(OutcomeAlgebra::RemoveModFactor {
+                            removed_factor: w0_factor,
+                        }),
                     },
                 ],
                 plan_steps: vec![
@@ -2148,6 +2365,8 @@ pub fn generate_candidate_moves(
                 let p_partial = ((p_hit + p_hit1).min(0.85) - p_double_hit).max(0.05);
                 let p_double_miss = (1.0 - p_double_hit - p_partial).max(0.0);
 
+                let w1_factor = lookup_mod_factor(&m1.text, mod_factors).unwrap_or(1.0);
+                let both_removed_factor = (w0_factor * w1_factor).clamp(0.5, 25.0);
                 moves.push(CandidateMove {
                     move_id: "forgemark_2x".to_string(),
                     short_name: format!("2x {fm_name}"),
@@ -2175,6 +2394,7 @@ pub fn generate_candidate_moves(
                             synthesized_text: Some(synth_both(&chase, &chase1)),
                             extra_cost_div: 0.0,
                             fixed_value_div: None,
+                            algebra: None,
                         },
                         CandidateOutcome {
                             label: format!("Partial hit ({} + {})", short_mod_snippet(&mid), short_mod_snippet(&mid1)),
@@ -2183,6 +2403,7 @@ pub fn generate_candidate_moves(
                             synthesized_text: Some(synth_both(&mid, &mid1)),
                             extra_cost_div: 0.0,
                             fixed_value_div: None,
+                            algebra: None,
                         },
                         CandidateOutcome {
                             label: format!("Miss ({} + {})", short_mod_snippet(&miss), short_mod_snippet(&miss1)),
@@ -2191,6 +2412,9 @@ pub fn generate_candidate_moves(
                             synthesized_text: Some(synth_both(&miss, &miss1)),
                             extra_cost_div: 0.0,
                             fixed_value_div: None,
+                            algebra: Some(OutcomeAlgebra::RemoveModFactor {
+                                removed_factor: both_removed_factor,
+                            }),
                         },
                     ],
                     plan_steps: vec![
@@ -2232,6 +2456,7 @@ pub fn generate_candidate_moves(
                 let p_miss = (1.0 - pc - pm).max(0.0);
                 let w_slot = slot_num_label(parsed, wi);
 
+                let wm_factor = lookup_mod_factor(&wm.text, mod_factors).unwrap_or(1.0);
                 moves.push(CandidateMove {
                     move_id: "whittle_greater_chaos".to_string(),
                     short_name: "Whittle + Gr. Chaos".to_string(),
@@ -2260,6 +2485,7 @@ pub fn generate_candidate_moves(
                             )),
                             extra_cost_div: 0.0,
                             fixed_value_div: None,
+                            algebra: None,
                         },
                         CandidateOutcome {
                             label: format!("Mid {}", short_mod_snippet(&mid)),
@@ -2276,6 +2502,7 @@ pub fn generate_candidate_moves(
                             )),
                             extra_cost_div: 0.0,
                             fixed_value_div: None,
+                            algebra: None,
                         },
                         CandidateOutcome {
                             label: format!("Miss {}", short_mod_snippet(&miss)),
@@ -2292,6 +2519,9 @@ pub fn generate_candidate_moves(
                             )),
                             extra_cost_div: 0.0,
                             fixed_value_div: None,
+                            algebra: Some(OutcomeAlgebra::RemoveModFactor {
+                                removed_factor: wm_factor,
+                            }),
                         },
                     ],
                     plan_steps: vec![

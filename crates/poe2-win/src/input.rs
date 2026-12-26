@@ -100,6 +100,8 @@ pub enum HotkeyAction {
     CycleCraftStashOverlay,
     /// Passive Well of Souls Unveil Advisor single-frame OCR scan (`F8`).
     UnveilScan,
+    /// Fetch on-demand Live Trade2 Comps for the active `Ctrl+C` HUD item (`F9`).
+    FetchLiveComps,
     /// Manual `Ctrl+C` in PoE2 — triggers 1 clipboard read after short settle for instant `pob2-core` upgrade sim.
     CopyItemObserved { x: i32, y: i32 },
     /// Manual `Ctrl+V` in PoE2 — 1 clipboard read; if clipboard holds a valid PoE2 gear item, equips it into active build.
@@ -125,6 +127,7 @@ pub struct KeyPollSnapshot {
     pub f6: bool,
     pub f7: bool,
     pub f8: bool,
+    pub f9: bool,
     pub esc: bool,
     pub move_w: bool,
     pub move_a: bool,
@@ -150,6 +153,7 @@ pub struct KeyEdgeTracker {
     prev_f6: bool,
     prev_f7: bool,
     prev_f8: bool,
+    prev_f9: bool,
     prev_esc: bool,
     prev_move: [bool; 9],
     prev_lbutton: bool,
@@ -175,6 +179,7 @@ impl KeyEdgeTracker {
             prev_f6: false,
             prev_f7: false,
             prev_f8: false,
+            prev_f9: false,
             prev_esc: false,
             prev_move: [false; 9],
             prev_lbutton: false,
@@ -233,6 +238,9 @@ impl KeyEdgeTracker {
         if snap.f8 && !self.prev_f8 && !snap.ctrl && !snap.alt && !snap.shift {
             out.push(HotkeyAction::UnveilScan);
         }
+        if snap.f9 && !self.prev_f9 && !snap.ctrl && !snap.alt && !snap.shift {
+            out.push(HotkeyAction::FetchLiveComps);
+        }
         if snap.c && !self.prev_c && snap.ctrl && !snap.shift {
             out.push(HotkeyAction::CopyItemObserved {
                 x: snap.cursor_pos.0,
@@ -283,6 +291,7 @@ impl KeyEdgeTracker {
         self.prev_f6 = snap.f6;
         self.prev_f7 = snap.f7;
         self.prev_f8 = snap.f8;
+        self.prev_f9 = snap.f9;
         self.prev_esc = snap.esc;
         self.prev_move = cur_move;
         self.prev_lbutton = snap.lbutton;
@@ -322,8 +331,9 @@ pub mod win {
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_A, VK_C, VK_CONTROL,
-        VK_D, VK_DOWN, VK_E, VK_ESCAPE, VK_F, VK_F2, VK_F3, VK_F4, VK_F6, VK_F7, VK_F8, VK_LBUTTON,
-        VK_LEFT, VK_MENU, VK_OEM_3, VK_RIGHT, VK_S, VK_SHIFT, VK_SPACE, VK_UP, VK_V, VK_W,
+        VK_D, VK_DOWN, VK_E, VK_ESCAPE, VK_F, VK_F2, VK_F3, VK_F4, VK_F6, VK_F7, VK_F8, VK_F9,
+        VK_LBUTTON, VK_LEFT, VK_MENU, VK_OEM_3, VK_RIGHT, VK_S, VK_SHIFT, VK_SPACE, VK_UP, VK_V,
+        VK_W,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
         GetCursorPos, GetMessageW, MSG, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, WM_APP,
@@ -596,6 +606,7 @@ pub mod win {
                     f6: if f6_intercepted { false } else { is_down(VK_F6.0) },
                     f7: if f7_intercepted { false } else { is_down(VK_F7.0) },
                     f8: is_down(VK_F8.0),
+                    f9: is_down(VK_F9.0),
                     esc: is_down(VK_ESCAPE.0),
                     move_w: is_down(VK_W.0),
                     move_a: is_down(VK_A.0),
@@ -945,5 +956,50 @@ mod tests {
                 })
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn f9_emits_fetch_live_comps_once_without_modifiers() {
+        let mut tracker = KeyEdgeTracker::new(ScanKey::Tilde);
+        // Plain F9 -> FetchLiveComps once
+        assert_eq!(
+            tracker.step_snapshot(KeyPollSnapshot {
+                f9: true,
+                ..Default::default()
+            }),
+            vec![HotkeyAction::FetchLiveComps]
+        );
+        // Holding F9 -> never repeats
+        assert!(
+            tracker
+                .step_snapshot(KeyPollSnapshot {
+                    f9: true,
+                    ..Default::default()
+                })
+                .is_empty()
+        );
+        assert!(tracker.step_snapshot(KeyPollSnapshot::default()).is_empty());
+
+        // Modified F9 (Ctrl/Alt/Shift) must NOT fire FetchLiveComps
+        for snap in [
+            KeyPollSnapshot {
+                ctrl: true,
+                f9: true,
+                ..Default::default()
+            },
+            KeyPollSnapshot {
+                alt: true,
+                f9: true,
+                ..Default::default()
+            },
+            KeyPollSnapshot {
+                shift: true,
+                f9: true,
+                ..Default::default()
+            },
+        ] {
+            assert!(tracker.step_snapshot(snap).is_empty());
+            assert!(tracker.step_snapshot(KeyPollSnapshot::default()).is_empty());
+        }
     }
 }

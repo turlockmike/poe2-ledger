@@ -4002,6 +4002,9 @@ pub mod win {
     /// NEVER says `5c` for comparables (avoids confusion with 5 Chaos) and NEVER renders green on
     /// stale (`>6h`) or estimate-only (`ML Prior` / `Vendor` / 0 live comps) valuations.
     pub fn format_hud_market_badge(ch: &poe2_core::models::HudCraftCard) -> (String, &'static str) {
+        if ch.valuation_source == "Fetching Live…" {
+            return ("Fetching…".to_string(), "#88b8ff");
+        }
         if matches!(ch.valuation_source.as_str(), "Live Trade2" | "Live Unique") {
             if let Some(age) = ch.surface_age_secs
                 && age > HUD_SURFACE_STALE_SECS

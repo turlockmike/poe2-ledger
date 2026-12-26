@@ -237,37 +237,33 @@ pub(crate) fn v3_live_vs_ml_spread_note(
     }
 }
 
-fn build_v3_mod_rows(
-    report: &CraftAdvisorReport,
-    raw_text: &str,
-    poe2db: Option<&Poe2Db>,
+fn build_v3_mod_rows_from_parsed(
+    parsed: &poe2_craft_solver::ParsedItem,
+    target_slot: &str,
+    target_mod: &str,
+    move_id: &str,
     is_stop: bool,
 ) -> Vec<poe2_core::models::HudCraftModRow> {
-    if report.rarity.eq_ignore_ascii_case("normal") || raw_text.trim().is_empty() {
+    if parsed.rarity.eq_ignore_ascii_case("normal") {
         return Vec::new();
     }
-    let empty_db = Poe2Db::empty();
-    let db_ref = poe2db.unwrap_or(&empty_db);
-    let Ok(parsed) = poe2_craft_solver::parse_poe2_item(raw_text, db_ref) else {
-        return Vec::new();
-    };
-    let cap = if report.rarity.eq_ignore_ascii_case("magic") {
+    let cap = if parsed.rarity.eq_ignore_ascii_case("magic") {
         1usize
     } else {
         3usize
     };
-    let target_slot_up = report.verdict.target_slot.trim().to_ascii_uppercase();
-    let target_mod_low = report.verdict.target_mod.trim().to_ascii_lowercase();
+    let target_slot_up = target_slot.trim().to_ascii_uppercase();
+    let target_mod_low = target_mod.trim().to_ascii_lowercase();
     let is_fill_move = target_mod_low.contains("open") || target_slot_up.contains("OPEN");
-    let is_unveil_move = report.verdict.move_id.contains("unveil");
+    let is_unveil_move = move_id.contains("unveil");
 
-    let mut prefixes: Vec<&poe2_craft_solver::ParsedMod> = parsed
+    let prefixes: Vec<&poe2_craft_solver::ParsedMod> = parsed
         .mods
         .iter()
         .filter(|m| m.side == "prefix")
         .take(cap)
         .collect();
-    let mut suffixes: Vec<&poe2_craft_solver::ParsedMod> = parsed
+    let suffixes: Vec<&poe2_craft_solver::ParsedMod> = parsed
         .mods
         .iter()
         .filter(|m| m.side == "suffix")
@@ -275,7 +271,7 @@ fn build_v3_mod_rows(
         .collect();
 
     let mut rows = Vec::with_capacity(cap * 2);
-    for (is_prefix, list) in [(true, &mut prefixes), (false, &mut suffixes)] {
+    for (is_prefix, list) in [(true, &prefixes), (false, &suffixes)] {
         let side_char = if is_prefix { 'P' } else { 'S' };
         let rand_side = !is_stop
             && ((is_prefix && target_slot_up == "RAND_P")
@@ -339,6 +335,184 @@ fn build_v3_mod_rows(
     rows
 }
 
+fn build_v3_mod_rows(
+    report: &CraftAdvisorReport,
+    raw_text: &str,
+    poe2db: Option<&Poe2Db>,
+    is_stop: bool,
+) -> Vec<poe2_core::models::HudCraftModRow> {
+    if report.rarity.eq_ignore_ascii_case("normal") || raw_text.trim().is_empty() {
+        return Vec::new();
+    }
+    let empty_db = Poe2Db::empty();
+    let db_ref = poe2db.unwrap_or(&empty_db);
+    let Ok(parsed) = poe2_craft_solver::parse_poe2_item(raw_text, db_ref) else {
+        return Vec::new();
+    };
+    build_v3_mod_rows_from_parsed(
+        &parsed,
+        &report.verdict.target_slot,
+        &report.verdict.target_mod,
+        &report.verdict.move_id,
+        is_stop,
+    )
+}
+
+/// Build an instant (`<1ms`, zero network, zero subprocess) Frame 0 Direct2D skeleton HUD card
+/// immediately when `Ctrl+C` copies a craftable PoE2 item. Displays exact item header, `P/S`,
+/// observed -> projected ES, full tiered mod list (`T1/T2/F/D/C`), `"Est…"` placeholder, and
+/// `[F9] Live Comps` hint while Stage A ML pricing runs in the background.
+pub(crate) fn build_v3_instant_loading_hud_card(
+    raw_text: &str,
+    poe2db: Option<&Poe2Db>,
+    anchor_x: i32,
+    anchor_y: i32,
+    elapsed_ms: u64,
+) -> Option<poe2_core::models::HudUpgradeCard> {
+    if raw_text.trim().is_empty() {
+        return None;
+    }
+    let empty_db = Poe2Db::empty();
+    let db_ref = poe2db.unwrap_or(&empty_db);
+    let parsed = poe2_craft_solver::parse_poe2_item(raw_text, db_ref).ok()?;
+    let (root, meta) = poe2_craft_solver::state_from_parsed(&parsed);
+    let (max_prefixes, max_suffixes) = meta.max_ps();
+    let prefixes = parsed.mods.iter().filter(|m| m.side == "prefix").count() as u8;
+    let suffixes = parsed.mods.iter().filter(|m| m.side == "suffix").count() as u8;
+    let is_atk_weapon = poe2_craft_solver::is_attack_weapon_slot(meta.slot_id);
+    let (proj_a, _, _) = poe2_craft_solver::projected_defences(&root, &meta, false);
+    let observed_es = if !is_atk_weapon { parsed.energy_shield } else { 0 };
+    let projected_es = if !is_atk_weapon {
+        proj_a.max(observed_es)
+    } else {
+        0
+    };
+
+    let item_title = if parsed.name.trim().is_empty() {
+        parsed.base_type.clone()
+    } else {
+        parsed.name.clone()
+    };
+    let lock_reason = if parsed.corrupted {
+        if raw_text.lines().any(|l| l.trim() == "Sanctified") {
+            Some("SANCTIFIED".to_string())
+        } else {
+            Some("CORRUPTED".to_string())
+        }
+    } else if parsed.rarity.eq_ignore_ascii_case("Unique") {
+        Some("UNIQUE".to_string())
+    } else {
+        None
+    };
+
+    let cliff_tip = if !parsed.corrupted && projected_es > observed_es && observed_es > 0 {
+        Some(format!(
+            "Unfinished Q{} {}S: {observed_es} -> {projected_es} ES",
+            parsed.quality, parsed.sockets
+        ))
+    } else {
+        None
+    };
+
+    let mod_rows = build_v3_mod_rows_from_parsed(&parsed, "", "", "loading", true);
+    let rarity = if parsed.rarity.is_empty() {
+        "Rare".to_string()
+    } else {
+        parsed.rarity.clone()
+    };
+
+    let craft_hud = poe2_core::models::HudCraftCard {
+        item_name: item_title.clone(),
+        base_type: parsed.base_type.clone(),
+        slot_key: parsed.slot_key.clone(),
+        p_filled: prefixes,
+        p_max: max_prefixes.max(1),
+        s_filled: suffixes,
+        s_max: max_suffixes.max(1),
+        target_is_prefix: None,
+        target_is_fill: false,
+        target_mod_text: String::new(),
+        comp_confidence: "LOW".to_string(),
+        local_k_comps: 0,
+        omen_icon_name: None,
+        omen_icon_names: Vec::new(),
+        currency_icon_name: None,
+        move_name: "Checking…".to_string(),
+        move_subline: Some("ML estimate… · [F9] Live Comps".to_string()),
+        net_is_div: false,
+        net_positive: true,
+        net_str: String::new(),
+        ev_is_div: false,
+        ev_str: "Est…".to_string(),
+        cost_is_div: false,
+        cost_str: String::new(),
+        list_price: "Est…".to_string(),
+        list_is_div: false,
+        is_stop: true,
+        vendor_for_gold: false,
+        runner_up_name: None,
+        runner_up_icon_name: None,
+        runner_up_net: None,
+        runner_up_is_div: false,
+        runner_up2_name: None,
+        runner_up2_icon_name: None,
+        runner_up2_net: None,
+        mod_rows,
+        warning_short: lock_reason.as_ref().map(|r| format!("{r} · LOCKED")),
+        hit_miss_line: None,
+        is_high_variance: false,
+        cliff_tip,
+        is_jackpot: false,
+        valuation_source: "ML Prior".to_string(),
+        surface_age_secs: None,
+        live_comps_count: 0,
+        live_comps_min_d: None,
+        live_comps_max_d: None,
+        lock_reason,
+        rarity,
+        echo_callout: None,
+        echo_recommended: None,
+        unveil_picks: Vec::new(),
+        unveil_pick_hint: None,
+        listed_ask_div: None,
+        snipe_badge: None,
+        snipe_tier: None,
+        min_net_note: None,
+    };
+
+    Some(poe2_core::models::HudUpgradeCard {
+        anchor_x,
+        anchor_y,
+        verdict: poe2_core::models::UpgradeVerdict::PriceCheck,
+        slot: format!("{} · LOADING · Est…", parsed.slot_key),
+        item_title,
+        build_name: format!("{} · i{} · Checking…", parsed.base_type, parsed.ilvl),
+        dps_pct: 0.0,
+        ehp_pct: 0.0,
+        life_delta: 0.0,
+        es_delta: 0.0,
+        spirit_delta: 0.0,
+        red_flags: Vec::new(),
+        elapsed_ms,
+        price_headline: Some("ESTIMATING… · [F9] Live Comps".to_string()),
+        price_detail: Some(format!(
+            "{} · i{} · {prefixes}P/{suffixes}S · Fetching ML estimate…",
+            parsed.base_type, parsed.ilvl
+        )),
+        craft_hud: Some(craft_hud),
+    })
+}
+
+/// Immediately stamp a visible `Ctrl+C` HUD card with a `"Fetching Live Trade2 Comps…"` badge
+/// when the user presses `F9`, giving instant `<1ms` visual feedback while Trade2 runs.
+pub(crate) fn mark_hud_card_fetching_live_comps(card: &mut poe2_core::models::HudUpgradeCard) {
+    if let Some(ref mut ch) = card.craft_hud {
+        ch.valuation_source = "Fetching Live…".to_string();
+        ch.move_subline = Some("Fetching Live Trade2 Comps…".to_string());
+    }
+    card.price_detail = Some("Fetching Live Trade2 Comps…".to_string());
+}
+
 /// Build the Direct2D `Ctrl+C` Craft/Price HUD card directly from a V3 [`CraftAdvisorReport`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_v3_advisor_hud_card(
@@ -351,13 +525,17 @@ pub(crate) fn build_v3_advisor_hud_card(
     anchor_y: i32,
 ) -> poe2_core::models::HudUpgradeCard {
     let v = &report.verdict;
-    let is_unavailable = report.pricing.source == V3PriceSource::Unavailable
-        || v.badge.eq_ignore_ascii_case("CHECK");
-    let is_stop = v.move_id == "stop"
+    let is_preview = v.move_id == "preview" || v.badge.eq_ignore_ascii_case("PREVIEW");
+    let is_unavailable = !is_preview
+        && (report.pricing.source == V3PriceSource::Unavailable
+            || v.badge.eq_ignore_ascii_case("CHECK"));
+    let is_stop = is_preview
+        || v.move_id == "stop"
         || v.badge.eq_ignore_ascii_case("STOP")
         || v.badge.eq_ignore_ascii_case("VENDOR")
         || is_unavailable;
-    let vendor_for_gold = !is_unavailable
+    let vendor_for_gold = !is_preview
+        && !is_unavailable
         && (report.pricing.source == V3PriceSource::Vendor
             || v.badge.eq_ignore_ascii_case("VENDOR"));
 
@@ -390,6 +568,8 @@ pub(crate) fn build_v3_advisor_hud_card(
     let fast_str = fmt_hud_craft_val(report.pricing.fast_div, cpd);
     let list_price = if is_unavailable {
         "CHECK".to_string()
+    } else if is_preview && report.pricing.fair_div <= 0.0 {
+        "…".to_string()
     } else {
         poe2_merchant::format_listable_price(report.pricing.fair_div, cpd)
     };
@@ -401,8 +581,26 @@ pub(crate) fn build_v3_advisor_hud_card(
         report.item_name.clone()
     };
 
+    let has_live_comps = report
+        .pricing
+        .live_comps
+        .as_ref()
+        .is_some_and(|lc| lc.comp_count > 0)
+        && matches!(
+            report.pricing.source,
+            V3PriceSource::LiveCompsAndMl | V3PriceSource::LiveUnique
+        );
+    let preview_fetches_live =
+        is_preview && v.transparent_summary.to_ascii_lowercase().contains("live trade2");
+
     let slot_hdr = if let Some(ref reason) = lock_reason {
         format!("{} · {reason} · {src_label}", report.slot_key)
+    } else if is_preview {
+        if preview_fetches_live {
+            format!("{} · PREVIEW · Live comps…", report.slot_key)
+        } else {
+            format!("{} · PREVIEW · Craft EV…", report.slot_key)
+        }
     } else if is_unavailable {
         format!("{} · CHECK · {src_label}", report.slot_key)
     } else if vendor_for_gold {
@@ -453,6 +651,23 @@ pub(crate) fn build_v3_advisor_hud_card(
             d_parts.push(comp_parts.join(" · "));
         }
         (h, d_parts.join(" | "))
+    } else if is_preview {
+        let pending_lbl = if preview_fetches_live {
+            "Live comps + craft EV…"
+        } else {
+            "Craft EV… · [F9] Live Comps"
+        };
+        let h = if report.pricing.fair_div > 0.0 {
+            format!("ML PREVIEW · Fair {fair_str} / Fast {fast_str} · {pending_lbl}")
+        } else {
+            format!("PREVIEW · {pending_lbl}")
+        };
+        let d = if comp_parts.is_empty() {
+            pending_lbl.to_string()
+        } else {
+            format!("{} | {pending_lbl}", comp_parts.join(" · "))
+        };
+        (h, d)
     } else if is_unavailable {
         let h = "CHECK MANUALLY · Pricer Unavailable".to_string();
         let d = v.transparent_summary.clone();
@@ -510,14 +725,30 @@ pub(crate) fn build_v3_advisor_hud_card(
     let cost_str = fmt_hud_craft_val(v.cost_div, cpd);
 
     // Subtle fast/comp summary or target subline under move_name
-    let move_subline = if is_unavailable {
-        Some("Pricer unavailable — check live Trade2".to_string())
+    let move_subline = if is_preview {
+        Some(if preview_fetches_live {
+            "Live comps + craft EV…".to_string()
+        } else {
+            "Craft EV… · [F9] Live Comps".to_string()
+        })
+    } else if is_unavailable {
+        Some("Pricer unavailable — [F9] Live Comps".to_string())
     } else if !is_stop && !v.target_mod.is_empty() {
         Some(format!("{} · {}", v.badge, abbreviate_hud_mod_text(&v.target_mod)))
     } else if !is_stop && !v.badge.is_empty() && !v.badge.eq_ignore_ascii_case("CRAFT") {
         Some(v.badge.clone())
-    } else if is_stop && !comp_parts.is_empty() {
-        Some(comp_parts.join(" · "))
+    } else if is_stop {
+        if !has_live_comps {
+            if comp_parts.is_empty() {
+                Some("[F9] Live Comps".to_string())
+            } else {
+                Some(format!("{} · [F9] Live Comps", comp_parts.join(" · ")))
+            }
+        } else if !comp_parts.is_empty() {
+            Some(comp_parts.join(" · "))
+        } else {
+            None
+        }
     } else {
         None
     };
@@ -578,16 +809,30 @@ pub(crate) fn build_v3_advisor_hud_card(
             (None, None, None)
         };
 
-    // Unfinished Q20+Iron finish jump OR ES cliff tip
+    // Unfinished Q20+Iron finish jump OR ES cliff tip OR on-demand `[F9] Live Comps` hint on craft cards
     let cliff_tip = if let Some(ref note) = report.pricing.unfinished_finish_note {
-        Some(note.chars().take(54).collect())
+        let base: String = note.chars().take(54).collect();
+        if !is_stop && !is_preview && !has_live_comps {
+            Some(format!("{} · [F9] Live", base.chars().take(38).collect::<String>()))
+        } else {
+            Some(base)
+        }
     } else if report.pricing.fair_div >= 3.0 || v.ev_div >= 5.0 {
-        poe2_core::models::detect_es_cliff_tip(
+        let es_tip = poe2_core::models::detect_es_cliff_tip(
             report.projected_es,
             report.projected_es,
             report.quality,
             report.is_corrupted,
-        )
+        );
+        if es_tip.is_some() {
+            es_tip
+        } else if !is_stop && !is_preview && !has_live_comps {
+            Some("[F9] Live Comps".to_string())
+        } else {
+            None
+        }
+    } else if !is_stop && !is_preview && !has_live_comps {
+        Some("[F9] Live Comps".to_string())
     } else {
         None
     };
@@ -1624,6 +1869,106 @@ Item Level: 82
         // 11.5d live vs 3.5d ML (>= 2.5x && >= 3d) -> subtle spread note in warning_short (NOT screaming red snipe_badge)
         assert!(ch.warning_short.as_deref().unwrap_or("").contains("Spread: Live"));
         assert!(ch.snipe_badge.is_none());
+    }
+
+    #[test]
+    fn build_v3_advisor_hud_card_renders_stage_a_preview_with_subtle_live_comps_badge() {
+        let raw = "\
+Item Class: Gloves
+Rarity: Rare
+Phoenix Clutches
+Sirenscale Gloves
+--------
+Energy Shield: 170 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
++81 to maximum Energy Shield
+25% increased Energy Shield
++38% to Fire Resistance";
+
+        let preview_mv = AdvisorMove {
+            move_id: "preview".into(),
+            short_name: "ML Estimate".into(),
+            action_label: "Fetching live Trade2 comps + craft EV…".into(),
+            badge: "PREVIEW".into(),
+            ev_div: 8.4,
+            net_div: 0.0,
+            hit_prob: 1.0,
+            transparent_summary: "Fetching live Trade2 comps + craft EV…".into(),
+            ..Default::default()
+        };
+        let rep = CraftAdvisorReport {
+            item_name: "Phoenix Clutches".into(),
+            base_type: "Sirenscale Gloves".into(),
+            slot_key: "Gloves (INT)".into(),
+            rarity: "Rare".into(),
+            ilvl: 82,
+            quality: 0,
+            sockets: 2,
+            prefixes: 2,
+            suffixes: 1,
+            max_prefixes: 3,
+            max_suffixes: 3,
+            observed_es: 170,
+            projected_es: 264,
+            pricing: V3PriceVerdict {
+                fair_div: 8.4,
+                fast_div: 6.55,
+                as_is_ml_div: 1.2,
+                projected_ml_div: Some(8.5),
+                ml_estimate: Some(Poe2PriceEstimate {
+                    price_div: 8.4,
+                    confidence: 72,
+                    ..Default::default()
+                }),
+                source: V3PriceSource::MlPrior,
+                reliability: PriceReliability::Low,
+                ..Default::default()
+            },
+            verdict: preview_mv.clone(),
+            alternatives: vec![preview_mv],
+            warnings: Vec::new(),
+            elapsed_ms: 145,
+            ..Default::default()
+        };
+
+        let card = build_v3_advisor_hud_card(&rep, raw, None, 25.0, 250.0, 500, 500);
+        assert!(card.slot.contains("PREVIEW"));
+        assert!(
+            card.price_headline
+                .as_deref()
+                .unwrap_or("")
+                .contains("Live comps + craft EV…")
+        );
+        let ch = card.craft_hud.expect("craft_hud");
+        assert!(ch.is_stop);
+        assert!(!ch.vendor_for_gold);
+        assert_eq!(ch.move_name, "ML Estimate");
+        assert_eq!(ch.move_subline.as_deref(), Some("Live comps + craft EV…"));
+        assert_eq!(ch.list_price, "8d");
+        assert_eq!(ch.p_filled, 2);
+        assert_eq!(ch.s_filled, 1);
+
+        // Frame 0 instant loading skeleton card (<1ms local parse, zero network)
+        let mut loading = build_v3_instant_loading_hud_card(raw, None, 500, 500, 4)
+            .expect("instant loading card");
+        assert!(loading.slot.contains("LOADING"));
+        let lch = loading.craft_hud.as_ref().expect("loading craft_hud");
+        assert_eq!(lch.move_name, "Checking…");
+        assert_eq!(lch.list_price, "Est…");
+        assert_eq!(lch.p_filled, 2);
+        assert_eq!(lch.s_filled, 1);
+        assert_eq!(lch.mod_rows.len(), 6);
+        assert!(lch.move_subline.as_deref().unwrap_or("").contains("[F9] Live Comps"));
+
+        // Pressing F9 stamps "Fetching Live Trade2 Comps…" immediately
+        mark_hud_card_fetching_live_comps(&mut loading);
+        let fch = loading.craft_hud.as_ref().expect("fetching craft_hud");
+        assert_eq!(fch.valuation_source, "Fetching Live…");
+        assert_eq!(fch.move_subline.as_deref(), Some("Fetching Live Trade2 Comps…"));
     }
 
     #[test]

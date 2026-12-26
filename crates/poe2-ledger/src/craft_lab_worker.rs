@@ -11,7 +11,7 @@ use poe2_core::market::PriceBook;
 use poe2_core::state::league_state_dir;
 use poe2_craft_solver::{Poe2Db, SolverPrices};
 use poe2_merchant::craft_advisor::{
-    CraftAdvisorReport, CraftAdvisorRequest, advise_item_v3,
+    CraftAdvisorReport, CraftAdvisorRequest, advise_item_v3, advise_item_v3_with_preview,
 };
 use poe2_merchant::history::{
     CRAFT_HISTORY_SCHEMA_VERSION, CraftHistoryAlt, CraftHistoryRecord, append_history_record,
@@ -93,6 +93,13 @@ pub enum CraftLabReq {
         item_text: String,
         auto_triggered: bool,
     },
+    /// On-demand Live Trade2 Comps lookup triggered from the in-game overlay (`F9`) for a
+    /// specific HUD request ID and item text (runs Stage B + Stage C in parallel).
+    FetchLiveCompsForHud {
+        req_id: u64,
+        item_text: String,
+        no_cache: bool,
+    },
     FetchLiveComps {
         no_cache: bool,
     },
@@ -101,6 +108,12 @@ pub enum CraftLabReq {
 
 #[derive(Debug, Clone)]
 pub enum CraftLabEvt {
+    QuickPreview {
+        req_id: u64,
+        report: Box<CraftAdvisorReport>,
+        raw_text: String,
+        cpd: f64,
+    },
     Snapshot(Box<CraftLabSnapshot>),
     SolveSkipped { req_id: u64 },
 }
@@ -819,13 +832,17 @@ fn run_craft_lab_worker(
 
                 let league_dir = league_state_dir(&state_dir, &league);
                 let poesessid = read_poe_session_cookie();
+                // Instant Ctrl+C mode (`auto_triggered: true`): ML Estimate + Craft EV ONLY
+                // (0ms cached live comps if already on disk, ZERO Trade2 network wait; user presses
+                // F9 on the overlay for on-demand Live Trade2 Comps!). Manual desktop solves still
+                // run Stage B + Stage C in parallel.
                 let adv_req = CraftAdvisorRequest {
                     item_text: trimmed,
                     league: &league,
                     league_dir: &league_dir,
                     pdb: &db_cache.db,
                     prices: &prices,
-                    allow_live_comps: true,
+                    allow_live_comps: !auto_triggered,
                     no_cache: false,
                     min_craft_net_div,
                     poesessid: poesessid.as_deref(),
@@ -834,7 +851,17 @@ fn run_craft_lab_worker(
 
                 let mut pending_hist_rec = None;
                 let mut skipped_auto_err = false;
-                match advise_item_v3(&adv_req) {
+                let preview_cpd = prices.effective_cpd();
+                let preview_raw = trimmed.to_string();
+                let preview_tx = evt_tx.clone();
+                match advise_item_v3_with_preview(&adv_req, |preview_report| {
+                    let _ = preview_tx.send(CraftLabEvt::QuickPreview {
+                        req_id,
+                        report: Box::new(preview_report),
+                        raw_text: preview_raw.clone(),
+                        cpd: preview_cpd,
+                    });
+                }) {
                     Ok(report) => {
                         last_raw_report = Some(report.clone());
                         record_history_entry_v3(
@@ -898,6 +925,64 @@ fn run_craft_lab_worker(
                         write_history(rec);
                     }
                     push_snapshot(&mut snap, &evt_tx);
+                }
+            }
+            CraftLabReq::FetchLiveCompsForHud {
+                req_id,
+                item_text,
+                no_cache,
+            } => {
+                let trimmed = item_text.trim();
+                if trimmed.is_empty() {
+                    let _ = evt_tx.send(CraftLabEvt::SolveSkipped { req_id });
+                    continue;
+                }
+                if db_cache.reload_if_changed(&state_dir, &data_dir, &league) {
+                    tracing::info!(league = %league, "hot-reloaded poe2db_1_0.json");
+                }
+                sync_meta(&mut snap, db_cache.loaded, &prices);
+
+                let league_dir = league_state_dir(&state_dir, &league);
+                let poesessid = read_poe_session_cookie();
+                let adv_req = CraftAdvisorRequest {
+                    item_text: trimmed,
+                    league: &league,
+                    league_dir: &league_dir,
+                    pdb: &db_cache.db,
+                    prices: &prices,
+                    allow_live_comps: true,
+                    no_cache,
+                    min_craft_net_div,
+                    poesessid: poesessid.as_deref(),
+                    bin_override: None,
+                };
+                match advise_item_v3(&adv_req) {
+                    Ok(report) => {
+                        last_raw_report = Some(report.clone());
+                        record_history_entry_v3(
+                            &mut snap.history,
+                            &mut next_history_id,
+                            &report,
+                            trimmed,
+                            true,
+                        );
+                        snap.last_req_id = req_id;
+                        snap.last_raw_text = Some(trimmed.to_string());
+                        snap.last_error = None;
+                        snap.live_comps = report.pricing.live_comps.clone();
+                        snap.live_comps_error = None;
+                        snap.live_comps_loading = false;
+                        snap.advisor_report = Some(report);
+                        snap.solving = false;
+                        push_snapshot(&mut snap, &evt_tx);
+                    }
+                    Err(err) => {
+                        tracing::warn!(req_id, error = %err, "F9 live comps HUD fetch failed");
+                        snap.live_comps_error =
+                            Some(format!("Live Trade2 Comps refresh failed: {err}"));
+                        snap.solving = false;
+                        let _ = evt_tx.send(CraftLabEvt::SolveSkipped { req_id });
+                    }
                 }
             }
             CraftLabReq::FetchLiveComps { no_cache } => {

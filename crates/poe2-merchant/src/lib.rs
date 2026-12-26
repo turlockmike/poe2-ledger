@@ -39,12 +39,15 @@ pub use brief::{
 };
 
 pub use craft_advisor::{
-    AdvisorMove, BREACH_MAX_QUALITY_MOD_TEXT, CandidateMove, CandidateOutcome,
-    CraftAdvisorReport, CraftAdvisorRequest, HORROR_MOD_TEXT, OutcomeDetail, V3UnveilContext,
-    V3UnveilOption, V3UnveilReport, add_horror_and_project_runes, advise_item_v3,
-    advise_item_v3_with_evaluator, evaluate_candidates, evaluate_candidates_with_evaluator,
-    evaluate_well_unveil_v3, evaluate_well_unveil_v3_with_evaluator, generate_candidate_moves,
-    remove_mod_and_add, replace_ele_res_with_chaos_res, set_catalyst_quality,
+    AdvisorMove, BREACH_MAX_QUALITY_MOD_TEXT, CandidateMove, CandidateOutcome, CollectedOutcomes,
+    CraftAdvisorReport, CraftAdvisorRequest, HORROR_MOD_TEXT, MAX_ADVISOR_UNIQUE_OUTCOMES,
+    OutcomeAlgebra, OutcomeDetail, V3UnveilContext, V3UnveilOption, V3UnveilReport,
+    add_horror_and_project_runes, advise_item_v3, advise_item_v3_with_evaluator,
+    advise_item_v3_with_preview, collect_unique_outcome_texts, evaluate_candidates,
+    evaluate_candidates_with_evaluator, evaluate_well_unveil_v3,
+    evaluate_well_unveil_v3_with_evaluator, generate_candidate_moves, lookup_mod_factor,
+    remove_mod_and_add, replace_ele_res_with_chaos_res, score_candidates_with_batch_prices,
+    set_catalyst_quality,
 };
 
 pub use craft_stash::{
@@ -120,13 +123,13 @@ pub use playbook::{
 };
 pub use poe2price::{
     DEFAULT_POE2PRICE_TIMEOUT_SECS, ENV_POE2PRICE_BIN, MAX_POE2PRICE_BATCH_WORKERS,
-    POE2PRICE_CACHE_TTL_SECS, POE2PRICE_SCHEMA_VERSION, PRICE_DISAGREEMENTS_FILENAME,
-    Poe2PriceCacheFile, Poe2PriceEstimate, Poe2PriceModFactor, PriceDisagreementRecord,
-    append_price_disagreement_jsonl, compact_poe2price_mod_label, fetch_poe2price_batch,
-    fetch_poe2price_estimate, lookup_cached_poe2price, normalize_ctrl_alt_c_for_poe2price,
-    parse_poe2price_tsv, poe2price_cache_key, poe2price_disagreement_banner,
-    project_unfinished_defences_for_poe2price, resolve_poe2price_binary,
-    resolve_poe2price_binary_with, save_cached_poe2price_atomic,
+    MAX_POE2PRICE_PIPE_CHUNK, POE2PRICE_CACHE_TTL_SECS, POE2PRICE_SCHEMA_VERSION,
+    PRICE_DISAGREEMENTS_FILENAME, Poe2PriceCacheFile, Poe2PriceEstimate, Poe2PriceModFactor,
+    PriceDisagreementRecord, append_price_disagreement_jsonl, compact_poe2price_mod_label,
+    fetch_poe2price_batch, fetch_poe2price_estimate, lookup_cached_poe2price,
+    normalize_ctrl_alt_c_for_poe2price, parse_poe2price_multi_tsv, parse_poe2price_tsv,
+    poe2price_cache_key, poe2price_disagreement_banner, project_unfinished_defences_for_poe2price,
+    resolve_poe2price_binary, resolve_poe2price_binary_with, save_cached_poe2price_atomic,
     save_cached_poe2price_batch_atomic,
 };
 pub use sheet::{
@@ -150,8 +153,8 @@ pub use unique_rolls::{
     is_roll_sensitive_unique_name, parse_mod_roll_ranges, roll_percentile,
 };
 pub use v3_pricer::{
-    V3PriceRequest, V3PriceSource, V3PriceVerdict, price_item_v3, reconcile_v3_price,
-    should_auto_fetch_live_comps,
+    StageAPriceResult, V3PriceRequest, V3PriceSource, V3PriceVerdict, finish_stage_b_live_comps,
+    price_item_v3, reconcile_v3_price, should_auto_fetch_live_comps, stage_a_price_item_v3,
 };
 
 #[cfg(test)]

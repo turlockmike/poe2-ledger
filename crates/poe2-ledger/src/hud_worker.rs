@@ -11,9 +11,11 @@
 use crate::AtomicFlagGuard;
 use crate::hud_cards::{
     build_instant_price_card, build_unique_price_hud_card, build_v3_advisor_hud_card,
-    capture_and_build_expedition_card, capture_and_build_unveil_card, compute_unveil_exempt_rects,
-    is_poe2_clipboard_item, load_craft_prices_cached, load_market_comps_cached, load_poe2db_cached,
-    next_pending_reprice_tab, select_f8_unveil_item_text, should_clear_hud_for_focus_loss,
+    build_v3_instant_loading_hud_card, capture_and_build_expedition_card,
+    capture_and_build_unveil_card, compute_unveil_exempt_rects, is_poe2_clipboard_item,
+    load_craft_prices_cached, load_market_comps_cached, load_poe2db_cached,
+    mark_hud_card_fetching_live_comps, next_pending_reprice_tab, select_f8_unveil_item_text,
+    should_clear_hud_for_focus_loss,
 };
 use crate::resolve_live_league;
 use crate::web::{CompanionSnapshot, WebCmd};
@@ -158,6 +160,15 @@ pub(crate) fn run_hud_worker(
     let mut next_craft_req_id: u64 = 0;
     // Pending Craft HUD card draw: (req_id, raw_item_text, cursor_x, cursor_y, ctrl_c_started)
     let mut pending_craft_hud: Option<(u64, String, i32, i32, Instant)> = None;
+    // Currently displayed Ctrl+C HUD item for on-demand F9 Live Trade2 Comps:
+    // (raw_item_text, cursor_x, cursor_y, is_unique, last_drawn_card)
+    let mut active_ctrl_c_hud: Option<(
+        String,
+        i32,
+        i32,
+        bool,
+        poe2_core::models::HudUpgradeCard,
+    )> = None;
     // Live Trade2 roll-filtered Unique price lookup channel (non-blocking background thread)
     let (unique_comp_tx, unique_comp_rx) = mpsc::channel::<(
         u64,
@@ -352,6 +363,7 @@ pub(crate) fn run_hud_worker(
             hud_visible = false;
             engine.last_scene = None;
             pending_craft_hud = None;
+            active_ctrl_c_hud = None;
             pending_ctrl_c = None;
             active_unveil_exempt_rects.clear();
         }
@@ -362,6 +374,119 @@ pub(crate) fn run_hud_worker(
             match act {
                 HotkeyAction::ScanScreen if poe_in_front && enabled => trigger_scan = true,
                 HotkeyAction::UnveilScan if poe_in_front && enabled => trigger_unveil = true,
+                HotkeyAction::FetchLiveComps
+                    if poe_in_front && enabled && hud_visible =>
+                {
+                    if let Some((raw_txt, cx, cy, is_unique, mut card)) = active_ctrl_c_hud.clone()
+                    {
+                        mark_hud_card_fetching_live_comps(&mut card);
+                        if let Some(ref win) = current_win
+                            && win.visible_unobstructed
+                        {
+                            let mut scene = engine.last_scene.clone().unwrap_or_else(|| {
+                                let view = poe2_core::models::GameView::new(
+                                    win.client_box.width,
+                                    win.client_box.height,
+                                );
+                                poe2_core::models::HudScene {
+                                    screen: win.client_box,
+                                    scale: view.scale,
+                                    crop_left: view.crop_left,
+                                    labels: Vec::new(),
+                                    summary_lines: Vec::new(),
+                                    summary_anchor: None,
+                                    cutouts: Vec::new(),
+                                    filter_badges: Vec::new(),
+                                    upgrade_card: None,
+                                    unveil_card: None,
+                                    expedition_card: None,
+                                    theme: engine.settings.theme.clone(),
+                                }
+                            });
+                            scene.upgrade_card = Some(card.clone());
+                            if let Some(h) = &mut hud {
+                                let _ = h.draw(&scene);
+                            }
+                        }
+                        active_ctrl_c_hud =
+                            Some((raw_txt.clone(), cx, cy, is_unique, card));
+
+                        if is_unique {
+                            if let Some(roll) = poe2_merchant::analyze_unique_rolls(&raw_txt) {
+                                let cpd = if engine.price_book.chaos_per_div > 0.0 {
+                                    engine.price_book.chaos_per_div
+                                } else {
+                                    25.0
+                                };
+                                let epd = if engine.price_book.ex_per_div > 0.0 {
+                                    engine.price_book.ex_per_div
+                                } else {
+                                    250.0
+                                };
+                                let ninja_floor_div = engine
+                                    .price_book
+                                    .by_name
+                                    .get(&roll.name)
+                                    .or_else(|| {
+                                        engine
+                                            .price_book
+                                            .by_name
+                                            .iter()
+                                            .find(|(k, _)| k.eq_ignore_ascii_case(&roll.name))
+                                            .map(|(_, v)| v)
+                                    })
+                                    .map(|p| p.divine)
+                                    .filter(|v| v.is_finite() && *v > 0.0);
+                                next_unique_req_id = next_unique_req_id.wrapping_add(1).max(1);
+                                let req_id = next_unique_req_id;
+                                active_unique_req_id = Some(req_id);
+                                let tx = unique_comp_tx.clone();
+                                let raw_bg = raw_txt;
+                                let lg_bg = league.clone();
+                                let ldir_bg = league_state_dir(&state_dir, &league);
+                                let started = Instant::now();
+                                let _ = std::thread::Builder::new()
+                                    .name("poe2-unique-comps-f9".into())
+                                    .spawn(move || {
+                                        let sid = poe2_win::credential::read_poe_session();
+                                        let res = poe2_merchant::fetch_unique_high_roll_comps(
+                                            &raw_bg,
+                                            &lg_bg,
+                                            &ldir_bg,
+                                            cpd,
+                                            epd,
+                                            false,
+                                            sid.as_deref(),
+                                        )
+                                        .ok();
+                                        let _ = tx.send((
+                                            req_id,
+                                            roll,
+                                            ninja_floor_div,
+                                            res,
+                                            cx,
+                                            cy,
+                                            started,
+                                        ));
+                                    });
+                                tracing::info!(req_id, "triggered on-demand F9 Unique Live Trade2 Comps");
+                            }
+                        } else {
+                            next_craft_req_id = next_craft_req_id.wrapping_add(1).max(1);
+                            let req_id = next_craft_req_id;
+                            pending_craft_hud =
+                                Some((req_id, raw_txt.clone(), cx, cy, Instant::now()));
+                            let _ = craft_req_tx.send(
+                                crate::craft_lab_worker::CraftLabReq::FetchLiveCompsForHud {
+                                    req_id,
+                                    item_text: raw_txt,
+                                    no_cache: false,
+                                },
+                            );
+                            tracing::info!(req_id, "triggered on-demand F9 Live Trade2 Comps");
+                        }
+                    }
+                }
                 HotkeyAction::Diagnose if poe_in_front => trigger_diag = true,
                 HotkeyAction::ToggleOverlay if poe_attached => {
                     enabled = !enabled;
@@ -809,6 +934,7 @@ pub(crate) fn run_hud_worker(
             }
             engine.clear_active_stash();
             pending_craft_hud = None;
+            active_ctrl_c_hud = None;
             active_unique_req_id = None;
             pending_ctrl_c = None;
             reprice_tab_name = None;
@@ -950,8 +1076,106 @@ pub(crate) fn run_hud_worker(
                         }
 
                         if !auto_unveil_drawn && !hud_pob2_upgrade_enabled && enabled {
-                            // Default mode: Live Craft Solver Direct2D HUD card (pops when matching req_id returns)
+                            // Default mode: 3-frame progressive Live Craft Solver Direct2D HUD card:
+                            // Frame 0 (<15ms): instant local-parse skeleton card with exact mods/tiers/ES!
+                            // Frame 1 (~150ms): Stage A ML Estimate preview in-place!
+                            // Frame 2 (~250-350ms): full Craft EV + [F9] Live Comps pill in-place!
                             pending_craft_hud = Some((req_id, trimmed_txt.clone(), cx, cy, started));
+                            if let Some(ref win) = current_win
+                                && win.visible_unobstructed
+                            {
+                                let poe2db = load_poe2db_cached(
+                                    &state_dir,
+                                    &data_dir,
+                                    &league,
+                                    &mut poe2db_cache,
+                                );
+                                if let Some(frame0_card) = build_v3_instant_loading_hud_card(
+                                    &trimmed_txt,
+                                    poe2db,
+                                    cx,
+                                    cy,
+                                    started.elapsed().as_millis() as u64,
+                                ) {
+                                    let mut scene = engine.last_scene.clone().unwrap_or_else(|| {
+                                        let view = poe2_core::models::GameView::new(
+                                            win.client_box.width,
+                                            win.client_box.height,
+                                        );
+                                        poe2_core::models::HudScene {
+                                            screen: win.client_box,
+                                            scale: view.scale,
+                                            crop_left: view.crop_left,
+                                            labels: Vec::new(),
+                                            summary_lines: Vec::new(),
+                                            summary_anchor: None,
+                                            cutouts: Vec::new(),
+                                            filter_badges: Vec::new(),
+                                            upgrade_card: None,
+                                            unveil_card: None,
+                                            expedition_card: None,
+                                            theme: engine.settings.theme.clone(),
+                                        }
+                                    });
+                                    scene.upgrade_card = Some(frame0_card.clone());
+                                    if hud.is_none()
+                                        && hud_retry_after
+                                            .is_none_or(|retry_at| Instant::now() >= retry_at)
+                                    {
+                                        match CompositionHud::create(
+                                            win.client_box,
+                                            div_icon_path.as_deref(),
+                                        ) {
+                                            Ok(created) => {
+                                                hud = Some(created);
+                                                hud_retry_after = None;
+                                            }
+                                            Err(e) => {
+                                                tracing::warn!(
+                                                    error = %e,
+                                                    "HUD create failed for Frame 0 loading card"
+                                                );
+                                                hud_retry_after = Some(
+                                                    Instant::now() + Duration::from_millis(500),
+                                                );
+                                            }
+                                        }
+                                    }
+                                    if let Some(h) = &mut hud {
+                                        if let Err(e) = h.draw(&scene) {
+                                            tracing::warn!(
+                                                error = %e,
+                                                "HUD draw failed for Frame 0 loading card"
+                                            );
+                                            hud = None;
+                                            hud_visible = false;
+                                            hud_retry_after = Some(
+                                                Instant::now() + Duration::from_millis(500),
+                                            );
+                                        } else {
+                                            hud_visible = true;
+                                            active_unveil_exempt_rects.clear();
+                                            let f0_ms = started.elapsed().as_millis() as u64;
+                                            last_draw_ms = Some(f0_ms);
+                                            active_ctrl_c_hud = Some((
+                                                trimmed_txt.clone(),
+                                                cx,
+                                                cy,
+                                                false,
+                                                frame0_card,
+                                            ));
+                                            if let Ok(mut snap) = web_snap.lock() {
+                                                snap.hud_visible = true;
+                                            }
+                                            tracing::info!(
+                                                req_id,
+                                                frame0_ms = f0_ms,
+                                                "drew instant Frame 0 Ctrl+C skeleton HUD card"
+                                            );
+                                        }
+                                    }
+                                }
+                            }
                         }
                     } else if !hud_pob2_upgrade_enabled
                         && enabled
@@ -1056,6 +1280,15 @@ pub(crate) fn run_hud_worker(
                                 } else {
                                     hud_visible = true;
                                     active_unveil_exempt_rects.clear();
+                                    if let Some(ref uc) = scene.upgrade_card {
+                                        active_ctrl_c_hud = Some((
+                                            trimmed_txt.clone(),
+                                            cx,
+                                            cy,
+                                            true,
+                                            uc.clone(),
+                                        ));
+                                    }
                                     if let Ok(mut snap) = web_snap.lock() {
                                         snap.hud_visible = true;
                                     }
@@ -1409,9 +1642,124 @@ pub(crate) fn run_hud_worker(
             }
         }
 
-        // Drain V3 Craft Advisor snapshots & skip events into companion state + draw live Ctrl+C Craft HUD card
+        // Drain V3 Craft Advisor progressive previews, snapshots & skip events into companion state
+        // + draw 2-frame Ctrl+C Craft HUD card (Frame 1: fast Stage A ML preview; Frame 2: full Live Trade2 + craft EV)
         while let Ok(evt) = craft_evt_rx.try_recv() {
             let craft_snap = match evt {
+                crate::craft_lab_worker::CraftLabEvt::QuickPreview {
+                    req_id,
+                    report,
+                    raw_text,
+                    cpd,
+                } => {
+                    // Draw Stage A ML preview immediately WITHOUT .take()ing pending_craft_hud so
+                    // the final Snapshot upgrades the same visible HUD card seamlessly in place!
+                    if let Some((cx, cy, ctrl_c_started)) = pending_craft_hud
+                        .as_ref()
+                        .filter(|p| p.0 == req_id)
+                        .map(|p| (p.2, p.3, p.4))
+                        && enabled
+                        && poe_in_front
+                        && let Some(ref win) = current_win
+                        && win.visible_unobstructed
+                    {
+                        let eff_cpd = if cpd > 0.0 {
+                            cpd
+                        } else if engine.price_book.chaos_per_div > 0.0 {
+                            engine.price_book.chaos_per_div
+                        } else {
+                            22.5
+                        };
+                        let eff_epd = if engine.price_book.ex_per_div > 0.0 {
+                            engine.price_book.ex_per_div
+                        } else {
+                            250.0
+                        };
+                        let poe2db = load_poe2db_cached(
+                            &state_dir,
+                            &data_dir,
+                            &league,
+                            &mut poe2db_cache,
+                        );
+                        let preview_card = build_v3_advisor_hud_card(
+                            &report, &raw_text, poe2db, eff_cpd, eff_epd, cx, cy,
+                        );
+                        let mut scene = engine.last_scene.clone().unwrap_or_else(|| {
+                            let view = poe2_core::models::GameView::new(
+                                win.client_box.width,
+                                win.client_box.height,
+                            );
+                            poe2_core::models::HudScene {
+                                screen: win.client_box,
+                                scale: view.scale,
+                                crop_left: view.crop_left,
+                                labels: Vec::new(),
+                                summary_lines: Vec::new(),
+                                summary_anchor: None,
+                                cutouts: Vec::new(),
+                                filter_badges: Vec::new(),
+                                upgrade_card: None,
+                                unveil_card: None,
+                                expedition_card: None,
+                                theme: engine.settings.theme.clone(),
+                            }
+                        });
+                        scene.upgrade_card = Some(preview_card.clone());
+                        if hud.is_none()
+                            && hud_retry_after.is_none_or(|retry_at| Instant::now() >= retry_at)
+                        {
+                            match CompositionHud::create(win.client_box, div_icon_path.as_deref()) {
+                                Ok(created) => {
+                                    hud = Some(created);
+                                    hud_retry_after = None;
+                                }
+                                Err(e) => {
+                                    tracing::warn!(
+                                        error = %e,
+                                        "HUD create failed for V3 preview card"
+                                    );
+                                    hud_retry_after =
+                                        Some(Instant::now() + Duration::from_millis(500));
+                                }
+                            }
+                        }
+                        if let Some(h) = &mut hud {
+                            if let Err(e) = h.draw(&scene) {
+                                tracing::warn!(
+                                    error = %e,
+                                    "HUD draw failed for V3 preview card"
+                                );
+                                hud = None;
+                                hud_visible = false;
+                                hud_retry_after =
+                                    Some(Instant::now() + Duration::from_millis(500));
+                            } else {
+                                hud_visible = true;
+                                active_unveil_exempt_rects.clear();
+                                let preview_e2e_ms = ctrl_c_started.elapsed().as_millis() as u64;
+                                last_draw_ms = Some(preview_e2e_ms);
+                                active_ctrl_c_hud = Some((
+                                    raw_text.clone(),
+                                    cx,
+                                    cy,
+                                    false,
+                                    preview_card.clone(),
+                                ));
+                                if let Ok(mut snap) = web_snap.lock() {
+                                    snap.hud_visible = true;
+                                }
+                                tracing::info!(
+                                    slot = %preview_card.slot,
+                                    headline = ?preview_card.price_headline,
+                                    stage_a_ms = preview_card.elapsed_ms,
+                                    preview_e2e_ms,
+                                    "drew progressive Stage A Ctrl+C V3 preview HUD card"
+                                );
+                            }
+                        }
+                    }
+                    continue;
+                }
                 crate::craft_lab_worker::CraftLabEvt::SolveSkipped { req_id } => {
                     if pending_craft_hud.as_ref().is_some_and(|p| p.0 == req_id) {
                         pending_craft_hud = None;
@@ -1553,6 +1901,13 @@ pub(crate) fn run_hud_worker(
                         active_unveil_exempt_rects.clear();
                         let e2e_ms = ctrl_c_started.elapsed().as_millis() as u64;
                         last_draw_ms = Some(e2e_ms);
+                        active_ctrl_c_hud = Some((
+                            _outcome.raw_item_text.clone(),
+                            craft_card.anchor_x,
+                            craft_card.anchor_y,
+                            false,
+                            craft_card.clone(),
+                        ));
                         if let Ok(mut snap) = web_snap.lock() {
                             snap.hud_visible = true;
                         }
@@ -2081,7 +2436,7 @@ pub(crate) fn run_hud_worker(
         let pending_fast = pending_ctrl_c.is_some()
             || pending_craft_hud
                 .as_ref()
-                .is_some_and(|(_, _, _, _, s)| s.elapsed() < Duration::from_millis(250));
+                .is_some_and(|(_, _, _, _, s)| s.elapsed() < Duration::from_millis(500));
         let sleep_ms = if pending_fast {
             2
         } else if poe_in_front || pending_craft_hud.is_some() {
