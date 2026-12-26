@@ -15,7 +15,7 @@ use crate::craft_advisor::{AdvisorMove, OutcomeDetail};
 use crate::history::hash_item_text;
 use crate::local_model::{
     LOCAL_MODEL_OUTCOME_CONF_THRESHOLD, load_local_factor_model_cached,
-    load_model_overrides_cached, save_local_factor_model_atomic,
+    load_model_overrides_cached, update_local_factor_model_locked,
 };
 use crate::poe2price::{fetch_poe2price_batch, normalize_ctrl_alt_c_for_poe2price};
 use crate::v3_pricer::{V3PriceSource, V3PriceVerdict};
@@ -151,7 +151,7 @@ pub fn price_outcome_texts_with_local_model(
         return Vec::new();
     }
 
-    let mut model = load_local_factor_model_cached(league_dir, league);
+    let model = load_local_factor_model_cached(league_dir, league);
     let overrides = load_model_overrides_cached(league_dir);
     let mut prices: Vec<Option<f64>> = vec![None; texts.len()];
     let mut fallback_items: Vec<(usize, &str, Option<ParsedItem>)> = Vec::new();
@@ -197,23 +197,29 @@ pub fn price_outcome_texts_with_local_model(
     );
 
     let now_s = now_epoch_secs();
-    let mut model_dirty = false;
+    let mut fresh_obs: Vec<(&str, ParsedItem, crate::poe2price::Poe2PriceEstimate)> = Vec::new();
     for ((orig_idx, txt, parsed_opt), est_opt) in fallback_items.into_iter().zip(batch) {
         if let Some(est) = est_opt {
             prices[orig_idx] = Some(est.price_div);
             if !est.from_cache
-                && let Some(ref parsed) = parsed_opt
+                && let Some(parsed) = parsed_opt
                 && !parsed.rarity.eq_ignore_ascii_case("Unique")
             {
-                model.observe_poe2price(&parsed.slot_key, &parsed.base_type, &est, now_s);
-                model.observe_neutral_item_features(&parsed.slot_key, txt, parsed, &est, now_s);
-                model_dirty = true;
+                fresh_obs.push((txt, parsed, est));
             }
         }
     }
 
-    if model_dirty {
-        let _ = save_local_factor_model_atomic(league_dir, &model);
+    if !fresh_obs.is_empty()
+        && let Err(e) = update_local_factor_model_locked(league_dir, league, |locked_model| {
+            for (txt, parsed, est) in &fresh_obs {
+                locked_model.observe_poe2price(&parsed.slot_key, &parsed.base_type, est, now_s);
+                locked_model.observe_neutral_item_features(&parsed.slot_key, txt, parsed, est, now_s);
+            }
+            true
+        })
+    {
+        eprintln!("[poe2-merchant] warning: failed to persist Stage C local model updates: {e}");
     }
 
     prices
@@ -384,7 +390,11 @@ pub fn score_candidates_with_batch_prices(
 
         // Pass 1: resolve direct outcomes (fixed, batch-priced, or RemoveModFactor algebra)
         // storing gross values (pre-extra_cost_div) so Pass 2 can derive RelativeToAnchor siblings.
+        // P0 #1 INVARIANT: If ANY non-algebra synthesized outcome failed to price (`None` from 429 /
+        // timeout / offline), DROP the move completely instead of silently valuing a brick branch at
+        // `root_unified` (which would hide downside and misclassify a miss as a hit!).
         let mut gross_vals: Vec<f64> = Vec::with_capacity(cand.outcomes.len());
+        let mut missing_outcome_price = false;
         for out in &cand.outcomes {
             let gross = if let Some(fixed) = out.fixed_value_div {
                 fixed.max(0.0)
@@ -408,12 +418,18 @@ pub fn score_candidates_with_batch_prices(
                     .filter(|v| v.is_finite() && *v >= 0.0);
                 match ml_opt {
                     Some(ml_v) => (ml_v * scale).max(0.0),
-                    None => root_unified,
+                    None => {
+                        missing_outcome_price = true;
+                        break;
+                    }
                 }
             } else {
                 root_unified
             };
             gross_vals.push(gross);
+        }
+        if missing_outcome_price && !is_stop && !is_unveil {
+            continue;
         }
 
         // Pass 2: derive sibling RelativeToAnchor outcomes in 0.001ms & accumulate EV/downside
@@ -604,6 +620,97 @@ pub fn score_candidates_with_batch_prices(
     }
     ordered.extend(passing);
     ordered.push(stop_mv);
+    ordered.extend(rejected);
+    ordered
+}
+
+/// Canonical single-source-of-truth re-ranker for already-evaluated [`AdvisorMove`]s when the
+/// user adjusts `min_craft_net_div` in the Companion UI (Craft Lab).
+///
+/// Guarantees identical ordering, downside hurdle, `UNVEIL` priority, and `VENDOR` promotion as
+/// [`score_candidates_with_batch_prices`] so UI re-ranking never diverges from core evaluation.
+pub fn rerank_advisor_moves(
+    moves: &[AdvisorMove],
+    root_unified: f64,
+    min_craft_net_div: f64,
+) -> Vec<AdvisorMove> {
+    if moves.is_empty() {
+        return Vec::new();
+    }
+    let base_hurdle = if min_craft_net_div.is_finite() {
+        min_craft_net_div.max(0.05)
+    } else {
+        0.05
+    };
+    let mut unveil_opt: Option<AdvisorMove> = None;
+    let mut passing: Vec<AdvisorMove> = Vec::new();
+    let mut stop_opt: Option<AdvisorMove> = None;
+    let mut rejected: Vec<AdvisorMove> = Vec::new();
+
+    for mv in moves {
+        let is_unveil =
+            mv.move_id == "unveil_required" || mv.badge.eq_ignore_ascii_case("UNVEIL");
+        let is_stop = mv.move_id == "stop"
+            || mv.move_id == "vendor"
+            || mv.badge.eq_ignore_ascii_case("STOP")
+            || mv.badge.eq_ignore_ascii_case("VENDOR")
+            || mv.badge.eq_ignore_ascii_case("CHECK");
+        if is_unveil {
+            unveil_opt = Some(mv.clone());
+        } else if is_stop {
+            stop_opt = Some(mv.clone());
+        } else {
+            let required_net = if mv.expected_downside_div <= 1e-6 {
+                base_hurdle
+            } else {
+                base_hurdle.max(0.10 * mv.expected_downside_div)
+            };
+            if mv.net_div >= required_net - 1e-9 && mv.net_div > 0.0 {
+                passing.push(mv.clone());
+            } else {
+                rejected.push(mv.clone());
+            }
+        }
+    }
+
+    passing.sort_by(|a, b| {
+        b.net_div
+            .total_cmp(&a.net_div)
+            .then_with(|| a.cost_div.total_cmp(&b.cost_div))
+    });
+    rejected.sort_by(|a, b| {
+        b.net_div
+            .total_cmp(&a.net_div)
+            .then_with(|| a.cost_div.total_cmp(&b.cost_div))
+    });
+
+    let has_unveil = unveil_opt.is_some();
+    let has_passing = !passing.is_empty();
+    let mut ordered = Vec::with_capacity(moves.len());
+    if let Some(uv) = unveil_opt {
+        ordered.push(uv);
+    }
+    ordered.extend(passing);
+    if let Some(mut stop_mv) = stop_opt {
+        let is_check = stop_mv.badge.eq_ignore_ascii_case("CHECK");
+        if !is_check {
+            if !has_unveil && !has_passing && root_unified < 0.08 {
+                stop_mv.move_id = "vendor".to_string();
+                stop_mv.short_name = "Vendor for Gold".to_string();
+                stop_mv.action_label = "Vendor for Gold (<0.08d, no +EV craft)".to_string();
+                stop_mv.badge = "VENDOR".to_string();
+                stop_mv.transparent_summary =
+                    format!("Vendor for Gold ({:.2}d < 0.08d, no +EV craft)", root_unified);
+            } else if stop_mv.move_id == "vendor" {
+                stop_mv.move_id = "stop".to_string();
+                stop_mv.short_name = "Sell As-Is".to_string();
+                stop_mv.action_label = "STOP & Sell As-Is".to_string();
+                stop_mv.badge = "STOP".to_string();
+                stop_mv.transparent_summary = format!("Sell As-Is ({:.2}d)", root_unified);
+            }
+        }
+        ordered.push(stop_mv);
+    }
     ordered.extend(rejected);
     ordered
 }

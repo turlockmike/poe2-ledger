@@ -22,7 +22,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::sync::{Mutex, OnceLock, mpsc};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Current schema version for `poe2price_cache.json` and [`Poe2PriceEstimate`].
@@ -605,7 +605,35 @@ fn sanitize_for_multi_pipe(item_text: &str) -> String {
         .join("\n")
 }
 
+type Poe2PriceMemCache = HashMap<PathBuf, (Option<SystemTime>, Poe2PriceCacheFile)>;
+
+static POE2PRICE_MEM_CACHE: OnceLock<Mutex<Poe2PriceMemCache>> = OnceLock::new();
+
+fn poe2price_mem_cache() -> &'static Mutex<Poe2PriceMemCache> {
+    POE2PRICE_MEM_CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn load_poe2price_cache_mtime_cached(cache_path: &Path) -> Option<Poe2PriceCacheFile> {
+    let mtime = fs::metadata(cache_path).ok().and_then(|m| m.modified().ok());
+    if let Ok(guard) = poe2price_mem_cache().lock()
+        && let Some((cached_mtime, cached_file)) = guard.get(cache_path)
+        && *cached_mtime == mtime
+        && mtime.is_some()
+    {
+        return Some(cached_file.clone());
+    }
+    let raw = fs::read_to_string(cache_path).ok()?;
+    let parsed: Poe2PriceCacheFile = serde_json::from_str(&raw).ok()?;
+    if let Ok(mut guard) = poe2price_mem_cache().lock() {
+        guard.insert(cache_path.to_path_buf(), (mtime, parsed.clone()));
+    }
+    Some(parsed)
+}
+
 /// Look up a cached [`Poe2PriceEstimate`] from `poe2price_cache.json` within `ttl_secs`.
+///
+/// Uses an mtime-validated in-memory cache so repeated warm lookups complete in `<0.1ms` without
+/// re-parsing a multi-megabyte JSON cache file from disk.
 pub fn lookup_cached_poe2price(
     cache_path: &Path,
     item_hash: &str,
@@ -614,9 +642,25 @@ pub fn lookup_cached_poe2price(
     ttl_secs: u64,
     ex_per_div: f64,
 ) -> Option<Poe2PriceEstimate> {
-    let raw = fs::read_to_string(cache_path).ok()?;
-    let cache: Poe2PriceCacheFile = serde_json::from_str(&raw).ok()?;
+    let mtime = fs::metadata(cache_path).ok().and_then(|m| m.modified().ok());
     let key = poe2price_cache_key(item_hash, league);
+    if let Ok(guard) = poe2price_mem_cache().lock()
+        && let Some((cached_mtime, cached_file)) = guard.get(cache_path)
+        && *cached_mtime == mtime
+        && mtime.is_some()
+    {
+        let entry = cached_file.entries.get(&key)?;
+        return if now_epoch_s.saturating_sub(entry.fetched_at_epoch_s) <= ttl_secs {
+            let mut hit = entry.clone();
+            hit.from_cache = true;
+            hit.recompute_div(ex_per_div);
+            Some(hit)
+        } else {
+            None
+        };
+    }
+
+    let cache = load_poe2price_cache_mtime_cached(cache_path)?;
     let entry = cache.entries.get(&key)?;
     if now_epoch_s.saturating_sub(entry.fetched_at_epoch_s) <= ttl_secs {
         let mut hit = entry.clone();
@@ -645,9 +689,7 @@ pub fn save_cached_poe2price_batch_atomic(
     if estimates.is_empty() {
         return Ok(());
     }
-    let mut cache: Poe2PriceCacheFile = fs::read_to_string(cache_path)
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
+    let mut cache: Poe2PriceCacheFile = load_poe2price_cache_mtime_cached(cache_path)
         .unwrap_or_else(|| Poe2PriceCacheFile {
             schema_version: POE2PRICE_SCHEMA_VERSION,
             entries: HashMap::new(),
@@ -671,8 +713,13 @@ pub fn save_cached_poe2price_batch_atomic(
         }
     }
 
-    let bytes = serde_json::to_vec_pretty(&cache).context("serialize poe2price_cache.json")?;
-    atomic_write_bytes(cache_path, &bytes)
+    let bytes = serde_json::to_vec(&cache).context("serialize poe2price_cache.json")?;
+    atomic_write_bytes(cache_path, &bytes)?;
+    let new_mtime = fs::metadata(cache_path).ok().and_then(|m| m.modified().ok());
+    if let Ok(mut guard) = poe2price_mem_cache().lock() {
+        guard.insert(cache_path.to_path_buf(), (new_mtime, cache));
+    }
+    Ok(())
 }
 
 /// Outcome of one `poe2price -m` subprocess invocation.
@@ -684,7 +731,12 @@ enum Poe2PriceInvokeResult {
 
 fn is_poe2price_rate_limit_message(text: &str) -> bool {
     let low = text.to_ascii_lowercase();
-    low.contains("429") || low.contains("too many requests")
+    low.contains("too many requests")
+        || low.contains("http 429")
+        || low.contains("status 429")
+        || low.contains("status: 429")
+        || low.contains("429 too many")
+        || low.contains("rate limit")
 }
 
 /// Spawn `poe2price -m [-l <league>]`, pipe `item_text` to stdin, and read stdout/stderr with a
@@ -892,7 +944,9 @@ fn strip_inline_roll_ranges_for_poe2price(line: &str) -> String {
                 continue;
             }
         }
-        let ch = line[i..].chars().next().unwrap();
+        let Some(ch) = line[i..].chars().next() else {
+            break;
+        };
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -938,8 +992,7 @@ pub fn normalize_ctrl_alt_c_for_poe2price(item_text: &str) -> std::borrow::Cow<'
         if hdr.active {
             let no_unscalable = strip_unscalable_value_suffix(line);
             let mut body = if hdr.q_inc > 0 {
-                let mult = 1.0 + (hdr.q_inc as f64) * 0.01;
-                scale_mod_line_for_poe2price(&no_unscalable, mult)
+                scale_mod_line_for_poe2price(&no_unscalable, hdr.q_inc)
             } else {
                 strip_inline_roll_ranges_for_poe2price(&no_unscalable)
             };
@@ -969,11 +1022,13 @@ pub fn normalize_ctrl_alt_c_for_poe2price(item_text: &str) -> std::borrow::Cow<'
     std::borrow::Cow::Owned(out_lines.join("\n"))
 }
 
-fn scale_mod_line_for_poe2price(line: &str, mult: f64) -> String {
+fn scale_mod_line_for_poe2price(line: &str, q_inc: u32) -> String {
     let bytes = line.as_bytes();
     let n = bytes.len();
     let mut out = String::with_capacity(n);
     let mut i = 0usize;
+    let q_scale_i64 = 100i64 + i64::from(q_inc);
+    let q_scale_f64 = q_scale_i64 as f64;
     while i < n {
         if bytes[i].is_ascii_digit() {
             let start = i;
@@ -985,14 +1040,19 @@ fn scale_mod_line_for_poe2price(line: &str, mult: f64) -> String {
                 i += 1;
             }
             let num_str = &line[start..i];
-            if let Ok(v) = num_str.parse::<f64>() {
-                if has_dot {
-                    let sv = ((v * mult) * 10.0).floor() * 0.1;
-                    out.push_str(&format!("{sv:.1}"));
-                } else {
-                    let sv = (v * mult).floor() as i64;
-                    out.push_str(&sv.to_string());
-                }
+            let scaled = if !has_dot
+                && let Ok(vi) = num_str.parse::<i64>()
+            {
+                // Exact integer PoE2 Catalyst math: avoids IEEE-754 100 * 1.15 = 114.99999999999999
+                Some(((vi * q_scale_i64) / 100).to_string())
+            } else if let Ok(v) = num_str.parse::<f64>() {
+                let sv = ((v * q_scale_f64) / 10.0 + 1e-9).floor() * 0.1;
+                Some(format!("{sv:.1}"))
+            } else {
+                None
+            };
+            if let Some(sv_str) = scaled {
+                out.push_str(&sv_str);
                 // Drop any trailing `(lo-hi)` range immediately after the rolled value so
                 // poe2price reads the clean catalyzed value directly.
                 if i < n
@@ -1006,7 +1066,9 @@ fn scale_mod_line_for_poe2price(line: &str, mult: f64) -> String {
                 out.push_str(num_str);
             }
         } else {
-            let ch = line[i..].chars().next().unwrap();
+            let Some(ch) = line[i..].chars().next() else {
+                break;
+            };
             out.push(ch);
             i += ch.len_utf8();
         }
@@ -1065,7 +1127,9 @@ pub fn fetch_poe2price_estimate(
         return Ok(None);
     };
 
-    let _ = save_cached_poe2price_atomic(&cache_path, &est);
+    if let Err(err) = save_cached_poe2price_atomic(&cache_path, &est) {
+        eprintln!("[poe2-merchant] warning: failed to save poe2price cache: {err}");
+    }
     Ok(Some(est))
 }
 
@@ -1413,9 +1477,7 @@ pub fn fetch_poe2price_batch(
     let disk_cache: Option<Poe2PriceCacheFile> = if no_cache {
         None
     } else {
-        fs::read_to_string(&cache_path)
-            .ok()
-            .and_then(|raw| serde_json::from_str(&raw).ok())
+        load_poe2price_cache_mtime_cached(&cache_path)
     };
 
     let mut results: Vec<Option<Poe2PriceEstimate>> = vec![None; items.len()];
@@ -1587,7 +1649,9 @@ pub fn fetch_poe2price_batch(
     if !fresh_estimates.is_empty() {
         let to_save: Vec<Poe2PriceEstimate> =
             fresh_estimates.iter().map(|(_, est)| est.clone()).collect();
-        let _ = save_cached_poe2price_batch_atomic(&cache_path, &to_save);
+        if let Err(err) = save_cached_poe2price_batch_atomic(&cache_path, &to_save) {
+            eprintln!("[poe2-merchant] warning: failed to save poe2price batch cache: {err}");
+        }
 
         for (item_hash, est) in fresh_estimates {
             if let Some(indices) = miss_groups.get(&item_hash) {

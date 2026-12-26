@@ -283,6 +283,14 @@ pub struct OddsReport {
     /// Top closest / highest-weight modifier families on this slot+side when `target_weight == 0`.
     #[serde(default)]
     pub suggestions: Vec<String>,
+    /// Required currency names whose prices were absent from `SolverPrices` during cost estimation.
+    /// When non-empty, `expected_cost_div` and `ci_*_cost_div` are omitted (`None`) rather than
+    /// reporting an artificially free `0.0d` attempt cost.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_price_currencies: Vec<String>,
+    /// Non-fatal diagnostic warnings (e.g. missing currency prices).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// Minimum attempts `n` such that `1 - (1 - prob)^n >= confidence`.
@@ -388,30 +396,68 @@ pub fn resolve_essence_currency_name(
 }
 
 /// Estimate per-attempt cost in Divine Orbs from canonical [`SolverPrices`].
+/// Returns `None` if any required currency price is missing from `prices` (never silent `0.0`).
 pub fn estimate_attempt_cost_div(
     mechanic: &CraftMechanic,
     slot_key: &str,
     side: AffixSide,
     prices: &SolverPrices,
-) -> f64 {
+) -> Option<f64> {
     estimate_attempt_cost_div_with_db(None, mechanic, slot_key, side, prices)
 }
 
 /// Estimate per-attempt cost in Divine Orbs using `db` (`poe2db_1_0.json`) for dynamic
-/// Essence/Alloy currency resolution and strict `SolverPrices` lookups (zero fake fallback multipliers).
+/// Essence/Alloy currency resolution and strict `SolverPrices` lookups.
+/// Returns `None` if any required currency price is missing (never silent `0.0`).
 pub fn estimate_attempt_cost_div_with_db(
     db: Option<&Poe2Db>,
     mechanic: &CraftMechanic,
     slot_key: &str,
     side: AffixSide,
     prices: &SolverPrices,
-) -> f64 {
+) -> Option<f64> {
+    try_estimate_attempt_cost_div_with_db(db, mechanic, slot_key, side, prices).ok()
+}
+
+/// Strict per-attempt cost estimator returning `Ok(cost_div)` when every required currency is
+/// priced in `prices`, or `Err(missing_currencies)` listing every unpriced currency name instead
+/// of silently falling back to `0.0`.
+pub fn try_estimate_attempt_cost_div_with_db(
+    db: Option<&Poe2Db>,
+    mechanic: &CraftMechanic,
+    slot_key: &str,
+    side: AffixSide,
+    prices: &SolverPrices,
+) -> Result<f64, Vec<String>> {
     let cpd = prices.effective_cpd();
     let ex_chaos = cpd / prices.effective_epd();
     let slot_id = slot_key_to_id(slot_key);
     let cat = slot_category(slot_id);
-    let p_or_zero = |name: &str| prices.price_chaos(name).unwrap_or(0.0);
-    let p_any_or_zero = |names: &[&str]| prices.price_chaos_any(names).unwrap_or(0.0);
+    let mut missing: Vec<String> = Vec::new();
+
+    fn require_price(prices: &SolverPrices, missing: &mut Vec<String>, name: &str) -> f64 {
+        match prices.price_chaos(name) {
+            Some(c) if c.is_finite() && c > 0.0 => c,
+            _ => {
+                if !missing.iter().any(|m| m == name) {
+                    missing.push(name.to_string());
+                }
+                0.0
+            }
+        }
+    }
+    fn require_any_price(prices: &SolverPrices, missing: &mut Vec<String>, names: &[&str]) -> f64 {
+        match prices.price_chaos_any(names) {
+            Some(c) if c.is_finite() && c > 0.0 => c,
+            _ => {
+                let label = names.join(" / ");
+                if !missing.iter().any(|m| m == &label) {
+                    missing.push(label);
+                }
+                0.0
+            }
+        }
+    }
 
     let chaos_cost = match mechanic {
         CraftMechanic::Exalt {
@@ -423,20 +469,30 @@ pub fn estimate_attempt_cost_div_with_db(
                 | CurrencyGrade::ForgemarkBase
                 | CurrencyGrade::ForgemarkUpgrade => ex_chaos,
                 CurrencyGrade::Greater | CurrencyGrade::AncientBone => {
-                    p_or_zero("Greater Exalted Orb")
+                    require_price(prices, &mut missing, "Greater Exalted Orb")
                 }
-                CurrencyGrade::Perfect => p_or_zero("Perfect Exalted Orb"),
-                CurrencyGrade::Custom(lvl) if *lvl >= 50 => p_or_zero("Perfect Exalted Orb"),
-                CurrencyGrade::Custom(lvl) if *lvl >= 35 => p_or_zero("Greater Exalted Orb"),
+                CurrencyGrade::Perfect => {
+                    require_price(prices, &mut missing, "Perfect Exalted Orb")
+                }
+                CurrencyGrade::Custom(lvl) if *lvl >= 50 => {
+                    require_price(prices, &mut missing, "Perfect Exalted Orb")
+                }
+                CurrencyGrade::Custom(lvl) if *lvl >= 35 => {
+                    require_price(prices, &mut missing, "Greater Exalted Orb")
+                }
                 CurrencyGrade::Custom(_) => ex_chaos,
             };
             let side_omen = match side {
-                AffixSide::Prefix => p_or_zero("Omen of Sinistral Exaltation"),
-                AffixSide::Suffix => p_or_zero("Omen of Dextral Exaltation"),
+                AffixSide::Prefix => {
+                    require_price(prices, &mut missing, "Omen of Sinistral Exaltation")
+                }
+                AffixSide::Suffix => {
+                    require_price(prices, &mut missing, "Omen of Dextral Exaltation")
+                }
                 AffixSide::Both => 0.0,
             };
             let greater_omen = if *greater_exalt_omen {
-                p_or_zero("Omen of Greater Exaltation")
+                require_price(prices, &mut missing, "Omen of Greater Exaltation")
             } else {
                 0.0
             };
@@ -448,7 +504,7 @@ pub fn estimate_attempt_cost_div_with_db(
             ..
         } => {
             let bone = if cat == CAT_JEWEL {
-                p_or_zero("Preserved Cranium")
+                require_price(prices, &mut missing, "Preserved Cranium")
             } else {
                 let (pres_nm, anc_nm) = match cat {
                     CAT_ARMOUR => ("Preserved Rib", "Ancient Rib"),
@@ -456,53 +512,62 @@ pub fn estimate_attempt_cost_div_with_db(
                     _ => ("Preserved Jawbone", "Ancient Jawbone"),
                 };
                 if *ancient_bone {
-                    p_or_zero(anc_nm)
+                    require_price(prices, &mut missing, anc_nm)
                 } else {
-                    p_or_zero(pres_nm)
+                    require_price(prices, &mut missing, pres_nm)
                 }
             };
             let side_omen = match side {
-                AffixSide::Prefix => p_or_zero("Omen of Sinistral Necromancy"),
-                AffixSide::Suffix => p_or_zero("Omen of Dextral Necromancy"),
+                AffixSide::Prefix => {
+                    require_price(prices, &mut missing, "Omen of Sinistral Necromancy")
+                }
+                AffixSide::Suffix => {
+                    require_price(prices, &mut missing, "Omen of Dextral Necromancy")
+                }
                 AffixSide::Both => 0.0,
             };
-            bone + side_omen + (*echoes as f64) * p_or_zero("Omen of Abyssal Echoes")
+            let echoes_cost = if *echoes > 0 {
+                (*echoes as f64) * require_price(prices, &mut missing, "Omen of Abyssal Echoes")
+            } else {
+                0.0
+            };
+            bone + side_omen + echoes_cost
         }
         CraftMechanic::Forgemark { grade } => {
             if cat == CAT_JEWEL {
-                p_or_zero("Raw Bloodstone")
+                require_price(prices, &mut missing, "Raw Bloodstone")
             } else if *grade == CurrencyGrade::ForgemarkUpgrade {
                 if slot_id == SLOT_BELT || cat == CAT_ARMOUR {
-                    p_any_or_zero(&["Sanguar Thread", "Crimson Leather"])
+                    require_any_price(prices, &mut missing, &["Sanguar Thread", "Crimson Leather"])
                 } else if cat == CAT_JEWELLERY {
-                    p_any_or_zero(&["Sanguar Oil", "Crimson Silver"])
+                    require_any_price(prices, &mut missing, &["Sanguar Oil", "Crimson Silver"])
                 } else {
-                    p_any_or_zero(&["Sanguar Resin", "Crimson Copper"])
+                    require_any_price(prices, &mut missing, &["Sanguar Resin", "Crimson Copper"])
                 }
             } else {
                 let min_lvl = grade.min_ilvl();
                 if slot_id == SLOT_BELT || cat == CAT_ARMOUR {
                     if min_lvl >= 50 {
-                        p_or_zero("Undying Hide")
+                        require_price(prices, &mut missing, "Undying Hide")
                     } else if min_lvl >= 35 {
-                        p_or_zero("Incurable Hide")
+                        require_price(prices, &mut missing, "Incurable Hide")
                     } else {
-                        p_or_zero("Scarlet Hide")
+                        require_price(prices, &mut missing, "Scarlet Hide")
                     }
                 } else if cat == CAT_JEWELLERY {
                     if min_lvl >= 50 {
-                        p_or_zero("Eternal Gold")
+                        require_price(prices, &mut missing, "Eternal Gold")
                     } else if min_lvl >= 35 {
-                        p_or_zero("Auric Gold")
+                        require_price(prices, &mut missing, "Auric Gold")
                     } else {
-                        p_or_zero("Vermilion Gold")
+                        require_price(prices, &mut missing, "Vermilion Gold")
                     }
                 } else if min_lvl >= 50 {
-                    p_or_zero("Sovereign Iron")
+                    require_price(prices, &mut missing, "Sovereign Iron")
                 } else if min_lvl >= 35 {
-                    p_or_zero("Sanguine Iron")
+                    require_price(prices, &mut missing, "Sanguine Iron")
                 } else {
-                    p_or_zero("Crimson Iron")
+                    require_price(prices, &mut missing, "Crimson Iron")
                 }
             }
         }
@@ -524,10 +589,13 @@ pub fn estimate_attempt_cost_div_with_db(
                 }
                 if let Some(p) = priced_exact {
                     p
-                } else if let Some(resolved_nm) = resolve_essence_currency_name(db, slot_key, q)
-                    && let Some(p) = prices.price_chaos(&resolved_nm)
-                {
-                    p
+                } else if let Some(resolved_nm) = resolve_essence_currency_name(db, slot_key, q) {
+                    if let Some(p) = prices.price_chaos(&resolved_nm) {
+                        p
+                    } else {
+                        missing.push(resolved_nm);
+                        0.0
+                    }
                 } else {
                     let mut best_alias: Option<f64> = None;
                     for e in slot_db.perfect_essence.iter().chain(slot_db.essence.iter()) {
@@ -537,26 +605,47 @@ pub fn estimate_attempt_cost_div_with_db(
                             best_alias = Some(best_alias.map_or(p, |cur| cur.min(p)));
                         }
                     }
-                    best_alias.unwrap_or(0.0)
+                    if let Some(p) = best_alias {
+                        p
+                    } else {
+                        let label = if q.is_empty() {
+                            "Essence".to_string()
+                        } else {
+                            q.to_string()
+                        };
+                        missing.push(label);
+                        0.0
+                    }
                 }
             } else {
+                let q = guaranteed_family.trim();
+                let label = if q.is_empty() {
+                    "Essence".to_string()
+                } else {
+                    q.to_string()
+                };
+                missing.push(label);
                 0.0
             }
         }
         CraftMechanic::Bloodvial { sevira, .. } => {
             if *sevira || slot_id == SLOT_BELT {
-                p_or_zero("Bloodvial of Sevira")
+                require_price(prices, &mut missing, "Bloodvial of Sevira")
             } else {
                 match cat {
-                    CAT_ARMOUR => p_or_zero("Bloodvial of Eldra"),
-                    CAT_JEWELLERY => p_or_zero("Bloodvial of Rithva"),
-                    _ => p_or_zero("Bloodvial of Komaki"),
+                    CAT_ARMOUR => require_price(prices, &mut missing, "Bloodvial of Eldra"),
+                    CAT_JEWELLERY => require_price(prices, &mut missing, "Bloodvial of Rithva"),
+                    _ => require_price(prices, &mut missing, "Bloodvial of Komaki"),
                 }
             }
         }
     };
 
-    (chaos_cost / cpd).max(0.0)
+    if !missing.is_empty() {
+        return Err(missing);
+    }
+
+    Ok((chaos_cost / cpd).max(0.0))
 }
 
 /// Canonical `poe2db_1_0.json` slot keys across all 55 equipable PoE2 1.0.1 item slots.
@@ -2020,7 +2109,7 @@ fn evaluate_mechanic(
 
 /// Compute exact single-step crafting odds using `req.attempt_cost_div.unwrap_or(0.0)`.
 pub fn compute_odds(db: &Poe2Db, req: &OddsRequest) -> OddsReport {
-    compute_odds_inner(db, req, req.attempt_cost_div.unwrap_or(0.0).max(0.0))
+    compute_odds_inner(db, req, Some(req.attempt_cost_div.unwrap_or(0.0).max(0.0)), Vec::new())
 }
 
 /// Validate `req` against `db` and compute exact single-step crafting odds.
@@ -2036,39 +2125,68 @@ pub fn try_compute_odds(db: &Poe2Db, req: &OddsRequest) -> Result<OddsReport, St
 }
 
 /// Compute exact single-step crafting odds, deriving attempt cost in Divines from `prices`
-/// whenever `req.attempt_cost_div` is `None`.
+/// whenever `req.attempt_cost_div` is `None`. When any required currency price is missing,
+/// `expected_cost_div` and `ci_*_cost_div` are omitted (`None`) and `missing_price_currencies` /
+/// `warnings` record the missing names instead of silently reporting `0.0d`.
 pub fn compute_odds_with_prices(
     db: &Poe2Db,
     req: &OddsRequest,
     prices: &SolverPrices,
 ) -> OddsReport {
-    let cost_div = req
-        .attempt_cost_div
-        .unwrap_or_else(|| {
-            estimate_attempt_cost_div_with_db(Some(db), &req.mechanic, &req.slot_key, req.side, prices)
-        })
-        .max(0.0);
-    compute_odds_inner(db, req, cost_div)
+    match req.attempt_cost_div {
+        Some(explicit) => compute_odds_inner(db, req, Some(explicit.max(0.0)), Vec::new()),
+        None => match try_estimate_attempt_cost_div_with_db(
+            Some(db),
+            &req.mechanic,
+            &req.slot_key,
+            req.side,
+            prices,
+        ) {
+            Ok(cost_div) => compute_odds_inner(db, req, Some(cost_div.max(0.0)), Vec::new()),
+            Err(missing) => compute_odds_inner(db, req, None, missing),
+        },
+    }
 }
 
 /// Validate `req` against `db` and compute exact single-step crafting odds using `prices`
-/// whenever `req.attempt_cost_div` is `None`.
+/// whenever `req.attempt_cost_div` is `None`. Fails with a clear error when required currency
+/// prices are missing from `prices` instead of silently treating attempts as free (`0.0d`).
 pub fn try_compute_odds_with_prices(
     db: &Poe2Db,
     req: &OddsRequest,
     prices: &SolverPrices,
 ) -> Result<OddsReport, String> {
     let canonical_slot = validate_odds_request(db, req)?;
-    if canonical_slot == req.slot_key {
-        Ok(compute_odds_with_prices(db, req, prices))
+    let resolved = if canonical_slot == req.slot_key {
+        req.clone()
     } else {
-        let mut resolved = req.clone();
-        resolved.slot_key = canonical_slot;
-        Ok(compute_odds_with_prices(db, &resolved, prices))
+        let mut r = req.clone();
+        r.slot_key = canonical_slot;
+        r
+    };
+    if resolved.attempt_cost_div.is_none()
+        && let Err(missing) = try_estimate_attempt_cost_div_with_db(
+            Some(db),
+            &resolved.mechanic,
+            &resolved.slot_key,
+            resolved.side,
+            prices,
+        )
+    {
+        return Err(format!(
+            "Missing currency price(s) in SolverPrices: {} — pass --cost-div or refresh poe.ninja prices",
+            missing.join(", ")
+        ));
     }
+    Ok(compute_odds_with_prices(db, &resolved, prices))
 }
 
-fn compute_odds_inner(db: &Poe2Db, req: &OddsRequest, attempt_cost_div: f64) -> OddsReport {
+fn compute_odds_inner(
+    db: &Poe2Db,
+    req: &OddsRequest,
+    attempt_cost_div: Option<f64>,
+    missing_price_currencies: Vec<String>,
+) -> OddsReport {
     let matcher = TargetMatcher::for_slot(
         db,
         &req.slot_key,
@@ -2127,10 +2245,14 @@ fn compute_odds_inner(db: &Poe2Db, req: &OddsRequest, attempt_cost_div: f64) -> 
     };
 
     let ci = confidence_tries(eval.hit_prob);
-    let cost = if attempt_cost_div.is_finite() && attempt_cost_div >= 0.0 {
-        attempt_cost_div
+    let known_cost = attempt_cost_div.filter(|c| c.is_finite() && *c >= 0.0);
+    let warnings = if !missing_price_currencies.is_empty() {
+        vec![format!(
+            "Missing currency price(s) in SolverPrices: {} — attempt cost unavailable (not zero)",
+            missing_price_currencies.join(", ")
+        )]
     } else {
-        0.0
+        Vec::new()
     };
 
     OddsReport {
@@ -2145,17 +2267,19 @@ fn compute_odds_inner(db: &Poe2Db, req: &OddsRequest, attempt_cost_div: f64) -> 
         ci_63: ci.ci_63,
         ci_80: ci.ci_80,
         ci_90: ci.ci_90,
-        attempt_cost_div: cost,
-        expected_cost_div: ci.expected_attempts.map(|n| n * cost),
-        ci_63_cost_div: ci.ci_63.map(|n| (n as f64) * cost),
-        ci_80_cost_div: ci.ci_80.map(|n| (n as f64) * cost),
-        ci_90_cost_div: ci.ci_90.map(|n| (n as f64) * cost),
+        attempt_cost_div: known_cost.unwrap_or(0.0),
+        expected_cost_div: known_cost.and_then(|cost| ci.expected_attempts.map(|n| n * cost)),
+        ci_63_cost_div: known_cost.and_then(|cost| ci.ci_63.map(|n| (n as f64) * cost)),
+        ci_80_cost_div: known_cost.and_then(|cost| ci.ci_80.map(|n| (n as f64) * cost)),
+        ci_90_cost_div: known_cost.and_then(|cost| ci.ci_90.map(|n| (n as f64) * cost)),
         target_weight: eval.target_weight,
         total_weight: eval.total_weight,
         unknown_weights: eval.unknown_weights,
         matched_mods: eval.matched_mods,
         block_impact,
         suggestions,
+        missing_price_currencies,
+        warnings,
     }
 }
 
@@ -2470,6 +2594,7 @@ mod tests {
         };
         assert!(
             (estimate_attempt_cost_div(&base_fm, "Boots (INT)", AffixSide::Prefix, &prices)
+                .expect("Scarlet Hide priced")
                 - 4.0 / 20.0)
                 .abs()
                 < 1e-9,
@@ -2477,6 +2602,7 @@ mod tests {
         );
         assert!(
             (estimate_attempt_cost_div(&base_fm, "Amulet", AffixSide::Suffix, &prices)
+                .expect("Vermilion Gold priced")
                 - 8.0 / 20.0)
                 .abs()
                 < 1e-9,
@@ -2484,6 +2610,7 @@ mod tests {
         );
         assert!(
             (estimate_attempt_cost_div(&base_fm, "Two-Hand Sword", AffixSide::Prefix, &prices)
+                .expect("Crimson Iron priced")
                 - 6.0 / 20.0)
                 .abs()
                 < 1e-9,
@@ -2496,17 +2623,21 @@ mod tests {
         };
         assert!(
             (estimate_attempt_cost_div(&upg_fm, "Boots (INT)", AffixSide::Prefix, &prices)
+                .expect("Sanguar Thread priced")
                 - 40.0 / 20.0)
                 .abs()
                 < 1e-9
         );
         assert!(
-            (estimate_attempt_cost_div(&upg_fm, "Ring", AffixSide::Suffix, &prices) - 60.0 / 20.0)
+            (estimate_attempt_cost_div(&upg_fm, "Ring", AffixSide::Suffix, &prices)
+                .expect("Sanguar Oil priced")
+                - 60.0 / 20.0)
                 .abs()
                 < 1e-9
         );
         assert!(
             (estimate_attempt_cost_div(&upg_fm, "Crossbow", AffixSide::Prefix, &prices)
+                .expect("Sanguar Resin priced")
                 - 50.0 / 20.0)
                 .abs()
                 < 1e-9
@@ -2638,7 +2769,7 @@ mod tests {
             rep_desec.total_weight
         );
 
-        // 2. Ancient Bone returns 0.0 cleanly when absent from SolverPrices (NO fake * 4.0 fallback!)
+        // 2. Ancient Bone returns None cleanly when absent from SolverPrices (NO fake * 4.0 or silent 0.0!)
         let pr_only_pres = SolverPrices::from_iter(20.0, 200.0, [("Preserved Rib", 5.0)]);
         let anc_mech = CraftMechanic::Desecrate {
             ancient_bone: true,
@@ -2653,8 +2784,8 @@ mod tests {
                 AffixSide::Both,
                 &pr_only_pres
             ),
-            0.0,
-            "missing Ancient Rib price must return 0.0 (never fake 4x Preserved Rib!)"
+            None,
+            "missing Ancient Rib price must return None (never fake 4x Preserved Rib or silent 0.0!)"
         );
 
         // 3. Bloodvial slot legality derives from db.slot_db(slot).bloodmark + conquerors_vampire_mod,
@@ -2697,7 +2828,8 @@ mod tests {
             "Boots (INT)",
             AffixSide::Suffix,
             &pr_ess,
-        );
+        )
+        .expect("Opulence priced");
         assert!((opul_cost - 12.0 / 20.0).abs() < 1e-9);
         let elec_cost = estimate_attempt_cost_div_with_db(
             Some(&db),
@@ -2707,7 +2839,8 @@ mod tests {
             "Boots (INT)",
             AffixSide::Suffix,
             &pr_ess,
-        );
+        )
+        .expect("Electricity priced");
         assert!((elec_cost - 34.0 / 20.0).abs() < 1e-9);
         let unknown_cost = estimate_attempt_cost_div_with_db(
             Some(&db),
@@ -2719,8 +2852,8 @@ mod tests {
             &pr_ess,
         );
         assert_eq!(
-            unknown_cost, 0.0,
-            "unknown Essence family must return 0.0, NEVER silently price as Greater Essence of Haste!"
+            unknown_cost, None,
+            "unknown Essence family must return None, NEVER silently price as 0.0 or Greater Essence of Haste!"
         );
 
         // 5. All-54-slot property test when real poe2db_1_0.json is present via POE2DB_PATH or local data/
@@ -2789,5 +2922,83 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn missing_currency_prices_return_none_and_omit_cost_instead_of_zero() {
+        let db = alias_test_db();
+        let empty_prices = SolverPrices::empty(25.0, 250.0);
+
+        // 1. Missing Greater Exalted Orb + Sinistral Exaltation returns Err with exact names (never 0.0!)
+        let mech_exalt = CraftMechanic::Exalt {
+            grade: CurrencyGrade::Greater,
+            greater_exalt_omen: true,
+        };
+        assert_eq!(
+            estimate_attempt_cost_div(&mech_exalt, "Boots (INT)", AffixSide::Prefix, &empty_prices),
+            None
+        );
+        let missing = try_estimate_attempt_cost_div_with_db(
+            Some(&db),
+            &mech_exalt,
+            "Boots (INT)",
+            AffixSide::Prefix,
+            &empty_prices,
+        )
+        .expect_err("missing currency prices must fail");
+        assert!(missing.iter().any(|m| m == "Greater Exalted Orb"));
+        assert!(missing.iter().any(|m| m == "Omen of Sinistral Exaltation"));
+        assert!(missing.iter().any(|m| m == "Omen of Greater Exaltation"));
+
+        // 2. Partial pricing (orb present, side omen missing) STILL returns None (never treats omen as free!)
+        let partial_prices = SolverPrices::from_iter(25.0, 250.0, [("Greater Exalted Orb", 5.0)]);
+        assert_eq!(
+            estimate_attempt_cost_div(&mech_exalt, "Boots (INT)", AffixSide::Prefix, &partial_prices),
+            None
+        );
+        // Same orb with AffixSide::Both and greater_exalt_omen=false needs only Greater Exalted Orb -> Ok!
+        let simple_exalt = CraftMechanic::Exalt {
+            grade: CurrencyGrade::Greater,
+            greater_exalt_omen: false,
+        };
+        assert!(
+            (estimate_attempt_cost_div(&simple_exalt, "Boots (INT)", AffixSide::Both, &partial_prices)
+                .expect("orb priced")
+                - 5.0 / 25.0)
+                .abs()
+                < 1e-9
+        );
+
+        // 3. compute_odds_with_prices omits expected_cost_div & ci_*_cost_div and populates warnings
+        let mut req = OddsRequest::exalt("Boots (INT)", 82, AffixSide::Prefix, vec!["ms".into()]);
+        req.mechanic = mech_exalt;
+        let rep = compute_odds_with_prices(&db, &req, &empty_prices);
+        assert!(rep.hit_prob > 0.0);
+        assert!(rep.expected_attempts.is_some());
+        assert_eq!(rep.expected_cost_div, None);
+        assert_eq!(rep.ci_63_cost_div, None);
+        assert_eq!(rep.ci_80_cost_div, None);
+        assert_eq!(rep.ci_90_cost_div, None);
+        assert!(!rep.missing_price_currencies.is_empty());
+        assert!(
+            rep.warnings
+                .iter()
+                .any(|w| w.contains("Missing currency price") && w.contains("not zero")),
+            "expected missing price warning, got {:?}",
+            rep.warnings
+        );
+
+        // 4. try_compute_odds_with_prices rejects missing currency prices cleanly
+        let err = try_compute_odds_with_prices(&db, &req, &empty_prices)
+            .expect_err("try_compute_odds_with_prices must reject missing currency prices");
+        assert!(err.contains("Greater Exalted Orb"), "unexpected err: {err}");
+
+        // 5. Explicit req.attempt_cost_div bypasses price lookup cleanly
+        req.attempt_cost_div = Some(1.25);
+        let rep_explicit = try_compute_odds_with_prices(&db, &req, &empty_prices)
+            .expect("explicit cost_div succeeds even with empty prices");
+        assert!((rep_explicit.attempt_cost_div - 1.25).abs() < 1e-9);
+        assert!(rep_explicit.expected_cost_div.is_some());
+        assert!(rep_explicit.missing_price_currencies.is_empty());
     }
 }

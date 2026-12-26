@@ -1797,3 +1797,430 @@ Item Level: 82
     assert!((ex_sum - 1.0).abs() < 1e-6);
     assert!(!ev_ex.top_mod_odds.is_empty());
 }
+
+// =========================================================================
+// 6. Claude Critic P0/P1 & Performance Regression Tests
+// =========================================================================
+
+#[test]
+fn p0_1_missing_outcome_price_drops_move_never_values_at_root() {
+    let pricing = make_verdict(10.0, 10.0, None, None, V3PriceSource::MlPrior);
+    let candidates = vec![
+        CandidateMove {
+            move_id: "stop".into(),
+            short_name: "Sell As-Is".into(),
+            action_label: "STOP & Sell As-Is".into(),
+            badge: "STOP".into(),
+            target_slot: String::new(),
+            target_mod: String::new(),
+            cost_div: 0.0,
+            is_zero_risk: true,
+            outcomes: vec![CandidateOutcome {
+                label: "Sell".into(),
+                prob: 1.0,
+                is_hit: true,
+                synthesized_text: None,
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            }],
+            plan_steps: Vec::new(),
+            top_mod_odds: Vec::new(),
+        },
+        CandidateMove {
+            move_id: "risky_craft".into(),
+            short_name: "Risky Craft".into(),
+            action_label: "Apply Risky Craft".into(),
+            badge: "CRAFT".into(),
+            target_slot: "Prefix".into(),
+            target_mod: "T1".into(),
+            cost_div: 1.0,
+            is_zero_risk: false,
+            outcomes: vec![
+                CandidateOutcome {
+                    label: "Hit".into(),
+                    prob: 0.5,
+                    is_hit: true,
+                    synthesized_text: Some("HIT_ITEM".into()),
+                    extra_cost_div: 0.0,
+                    fixed_value_div: None,
+                    algebra: None,
+                },
+                CandidateOutcome {
+                    label: "Brick".into(),
+                    prob: 0.5,
+                    is_hit: false,
+                    synthesized_text: Some("BRICK_ITEM".into()),
+                    extra_cost_div: 0.0,
+                    fixed_value_div: None,
+                    algebra: None,
+                },
+            ],
+            plan_steps: Vec::new(),
+            top_mod_odds: Vec::new(),
+        },
+    ];
+
+    // Pricer returns 25d for HIT_ITEM, but None (failure) for BRICK_ITEM.
+    // P0 #1: Risky Craft MUST be dropped rather than silently valuing BRICK_ITEM at root (10d)!
+    let evaluated = evaluate_candidates_with_evaluator(
+        &candidates,
+        &pricing,
+        0.25,
+        |texts| {
+            texts
+                .iter()
+                .map(|t| if *t == "HIT_ITEM" { Some(25.0) } else { None })
+                .collect()
+        },
+    );
+    assert!(
+        evaluated.iter().all(|m| m.move_id != "risky_craft"),
+        "move with unpriced outcome must be dropped, got: {:?}",
+        evaluated.iter().map(|m| &m.move_id).collect::<Vec<_>>()
+    );
+    assert_eq!(evaluated[0].move_id, "stop");
+}
+
+#[test]
+fn p0_2_and_3_unveil_2_choices_all_unpriced_err_and_partial_check() {
+    let pdb = Poe2Db::empty();
+    let prices = SolverPrices::test_fixture();
+    let dir = PathBuf::from(".");
+    let veiled_ring = "\
+Item Class: Rings
+Rarity: Rare
+Ghoul Knuckle
+Unset Ring
+--------
+Item Level: 82
+--------
+Grants 1 additional Skill Slot (implicit)
+--------
++76 to maximum Life
+Desecrated Prefix
++39% to Cold Resistance";
+    let ctx = V3UnveilContext {
+        league: "Conquerors of Wraeclast",
+        league_dir: &dir,
+        pdb: &pdb,
+        prices: &prices,
+        no_cache: true,
+        bin_override: None,
+    };
+
+    // 1. 2-choice unveil (no empty 3rd-option padding)
+    let two_choices = vec![
+        "Minions deal 22% increased Damage".to_string(),
+        "+65 to maximum Life".to_string(),
+    ];
+    let rep2 = evaluate_well_unveil_options_v3_with_evaluator(
+        veiled_ring,
+        &two_choices,
+        &ctx,
+        |texts| {
+            texts
+                .iter()
+                .map(|t| {
+                    if t.contains("Minions deal 22%") {
+                        Some(12.0)
+                    } else if t.contains("+65 to maximum Life") {
+                        Some(6.0)
+                    } else {
+                        Some(4.0)
+                    }
+                })
+                .collect()
+        },
+    )
+    .expect("2-choice unveil");
+    assert_eq!(rep2.options.len(), 2, "must not invent a 3rd blank option");
+    assert_eq!(rep2.best_index, 0);
+
+    // 2. All options fail to price -> Err (never fabricate PICK #1 = 0c)
+    let err_all = evaluate_well_unveil_options_v3_with_evaluator(
+        veiled_ring,
+        &two_choices,
+        &ctx,
+        |texts| vec![None; texts.len()],
+    );
+    assert!(
+        err_all.is_err(),
+        "all-unpriced unveil options must return Err"
+    );
+
+    // 3. Partial pricing failure -> CHECK banner warning
+    let rep_partial = evaluate_well_unveil_options_v3_with_evaluator(
+        veiled_ring,
+        &two_choices,
+        &ctx,
+        |texts| {
+            texts
+                .iter()
+                .map(|t| {
+                    if t.contains("+65 to maximum Life") {
+                        Some(6.0)
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        },
+    )
+    .expect("partial unveil");
+    assert!(
+        rep_partial.verdict_banner.contains("CHECK")
+            || rep_partial.verdict_banner.contains("partial"),
+        "expected CHECK partial pricing warning, got: {}",
+        rep_partial.verdict_banner
+    );
+}
+
+#[test]
+fn p0_11_rerank_advisor_moves_preserves_unveil_priority() {
+    let moves = vec![
+        AdvisorMove {
+            move_id: "stop".into(),
+            short_name: "Sell As-Is".into(),
+            action_label: "STOP".into(),
+            badge: "STOP".into(),
+            target_slot: String::new(),
+            target_mod: String::new(),
+            cost_div: 0.0,
+            ev_div: 5.0,
+            net_div: 0.0,
+            expected_downside_div: 0.0,
+            hit_prob: 1.0,
+            plan_steps: Vec::new(),
+            outcomes: Vec::new(),
+            top_mod_odds: Vec::new(),
+            transparent_summary: String::new(),
+        },
+        AdvisorMove {
+            move_id: "unveil_required".into(),
+            short_name: "Unveil".into(),
+            action_label: "Unveil at Well".into(),
+            badge: "UNVEIL".into(),
+            target_slot: "Prefix".into(),
+            target_mod: "Desecrated".into(),
+            cost_div: 0.0,
+            ev_div: 5.05,
+            net_div: 0.05,
+            expected_downside_div: 0.0,
+            hit_prob: 1.0,
+            plan_steps: Vec::new(),
+            outcomes: Vec::new(),
+            top_mod_odds: Vec::new(),
+            transparent_summary: String::new(),
+        },
+    ];
+    let ranked = rerank_advisor_moves(&moves, 5.0, 2.0);
+    assert_eq!(
+        ranked[0].badge, "UNVEIL",
+        "UNVEIL must stay #1 even when min_craft_net_div exceeds net_div"
+    );
+}
+
+#[test]
+fn p0_12_13_14_15_strict_overrides_quarantine_locked_updates_and_atomic_write() {
+    use crate::local_model::{
+        load_local_factor_model, load_model_overrides_strict, update_local_factor_model_locked,
+    };
+    use crate::paths::{local_factor_model_path, model_overrides_path};
+    use crate::sheet::atomic_write_bytes;
+
+    let tmp = std::env::temp_dir().join(format!(
+        "poe2-p0-storage-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+
+    // P0 #15: atomic_write_bytes writes cleanly with no lingering .tmp files
+    let fpath = tmp.join("test_atomic.json");
+    atomic_write_bytes(&fpath, b"{\"ok\":true}").expect("atomic write");
+    assert_eq!(std::fs::read_to_string(&fpath).unwrap(), "{\"ok\":true}");
+
+    // P0 #12: corrupt model_overrides.json MUST return Err in strict mode (never wipe)
+    let ov_path = model_overrides_path(&tmp);
+    std::fs::write(&ov_path, "{ invalid json !!!").unwrap();
+    assert!(
+        load_model_overrides_strict(&tmp).is_err(),
+        "corrupt model_overrides.json must return Err in strict loader"
+    );
+
+    // P0 #13: corrupt local_factor_model.json is quarantined to .corrupt-*.json
+    let lm_path = local_factor_model_path(&tmp);
+    std::fs::write(&lm_path, "{ broken local model").unwrap();
+    let _loaded = load_local_factor_model(&tmp, "TestLeague");
+    let quarantined = std::fs::read_dir(&tmp)
+        .unwrap()
+        .filter_map(|e| e.ok())
+        .any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .contains("local_factor_model.corrupt-")
+        });
+    assert!(
+        quarantined,
+        "corrupt local_factor_model.json must be quarantined"
+    );
+
+    // P0 #14: concurrent update_local_factor_model_locked preserves all thread updates
+    std::thread::scope(|s| {
+        for i in 0..4u32 {
+            let dir_ref = &tmp;
+            s.spawn(move || {
+                update_local_factor_model_locked(dir_ref, "TestLeague", |m| {
+                    m.total_poe2price_obs += 1;
+                    m.slots
+                        .entry(format!("Slot{i}"))
+                        .or_default()
+                        .eval_count += 1;
+                    true
+                })
+                .expect("locked update");
+            });
+        }
+    });
+    let final_m = load_local_factor_model(&tmp, "TestLeague");
+    assert_eq!(
+        final_m.total_poe2price_obs, 4,
+        "locked concurrent updates must never clobber each other"
+    );
+    assert_eq!(final_m.slots.len(), 4);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn p1_catalyst_exact_integer_math_avoids_ieee754_truncation() {
+    use crate::poe2price::normalize_ctrl_alt_c_for_poe2price;
+
+    // 100 * 1.15 in IEEE-754 f64 is 114.99999999999999 -> floor() used to yield 114!
+    let ctrl_alt_c = "\
+Item Class: Rings
+Rarity: Rare
+Test Ring
+Ruby Ring
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Vigorous\" (Tier: 1) — Life — 15% Increased }
++100(90-100) to maximum Life";
+    let norm = normalize_ctrl_alt_c_for_poe2price(ctrl_alt_c);
+    assert!(
+        norm.contains("+115 to maximum Life"),
+        "expected exact integer +115 (not +114), got:\n{norm}"
+    );
+}
+
+#[test]
+fn perf_local_model_moves_and_warm_cache_within_budgets() {
+    use crate::local_model::{LocalFactorModel, ModelOverridesFile};
+    use crate::paths::poe2price_cache_path;
+    use crate::poe2price::{
+        POE2PRICE_CACHE_TTL_SECS, POE2PRICE_SCHEMA_VERSION, Poe2PriceEstimate,
+        lookup_cached_poe2price, save_cached_poe2price_atomic,
+    };
+    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture();
+    let parsed = parse_poe2_item(GHOUL_KNUCKLE_712, &pdb).expect("parse ring");
+    let model = LocalFactorModel::new("Conquerors of Wraeclast");
+    let ov = ModelOverridesFile::default();
+
+    // 1. Local model prediction (< 1ms average over 200 iterations)
+    let t0 = Instant::now();
+    for _ in 0..200 {
+        let _ = model.predict_item_local(
+            &ov,
+            &parsed.slot_key,
+            &parsed.base_type,
+            GHOUL_KNUCKLE_712,
+            &parsed,
+            250.0,
+        );
+    }
+    let avg_pred_us = t0.elapsed().as_micros() as f64 / 200.0;
+    assert!(
+        avg_pred_us < 1_000.0,
+        "predict_item_local avg {avg_pred_us:.1}us exceeded 1000us (1ms) budget"
+    );
+
+    // 2. Candidate move generation (< 15ms in release, generous 80ms in debug)
+    let pricing = make_verdict(5.0, 5.0, None, None, V3PriceSource::MlPrior);
+    let t1 = Instant::now();
+    let _moves = generate_candidate_moves(&parsed, GHOUL_KNUCKLE_712, &pdb, &prices, &pricing);
+    let moves_ms = t1.elapsed().as_millis();
+    let moves_limit_ms: u128 = if cfg!(debug_assertions) { 80 } else { 15 };
+    assert!(
+        moves_ms <= moves_limit_ms,
+        "generate_candidate_moves took {moves_ms}ms > {moves_limit_ms}ms budget"
+    );
+
+    // 3. Warm poe2price disk cache lookup (< 1ms average via mtime-validated RAM cache)
+    let tmp = std::env::temp_dir().join(format!(
+        "poe2-perf-cache-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let cpath = poe2price_cache_path(&tmp);
+    let now_s = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    save_cached_poe2price_atomic(
+        &cpath,
+        &Poe2PriceEstimate {
+            schema_version: POE2PRICE_SCHEMA_VERSION,
+            league: "Conquerors of Wraeclast".into(),
+            item_hash: "perf_hash_1".into(),
+            item_name: "Perf Ring".into(),
+            price_ex: 500.0,
+            low_ex: 400.0,
+            high_ex: 600.0,
+            price_div: 2.0,
+            low_div: 1.6,
+            high_div: 2.4,
+            confidence: 80,
+            mod_factors: Vec::new(),
+            fetched_at_utc: "2026-12-26T00:00:00Z".into(),
+            fetched_at_epoch_s: now_s,
+            from_cache: false,
+        },
+    )
+    .unwrap();
+    // Warm once
+    assert!(
+        lookup_cached_poe2price(
+            &cpath,
+            "perf_hash_1",
+            "Conquerors of Wraeclast",
+            now_s,
+            POE2PRICE_CACHE_TTL_SECS,
+            250.0,
+        )
+        .is_some()
+    );
+    let t2 = Instant::now();
+    for _ in 0..200 {
+        let _ = lookup_cached_poe2price(
+            &cpath,
+            "perf_hash_1",
+            "Conquerors of Wraeclast",
+            now_s,
+            POE2PRICE_CACHE_TTL_SECS,
+            250.0,
+        );
+    }
+    let avg_cache_us = t2.elapsed().as_micros() as f64 / 200.0;
+    assert!(
+        avg_cache_us < 1_000.0,
+        "warm lookup_cached_poe2price avg {avg_cache_us:.1}us exceeded 1000us (1ms) budget"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

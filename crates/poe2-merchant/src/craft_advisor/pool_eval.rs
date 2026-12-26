@@ -99,9 +99,12 @@ pub fn render_poe2db_midroll_text(raw: &str) -> String {
                 continue;
             }
         }
-        let ch = raw[i..].chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
+        if let Some(ch) = raw[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
     }
     out.replace('\n', " + ").trim().to_string()
 }
@@ -402,53 +405,93 @@ pub fn compute_k_draw_pick_best_probs(entries: &[ScoredPoolMod], k: usize) -> Ve
     if k == 1 || n == 1 {
         return entries.iter().map(|e| e.weight.max(0.0) / total_w).collect();
     }
-    if k >= n {
-        // Drawing all `n` distinct entries -> best entry (`idx 0`) is 100% guaranteed!
+    let distinct_fams: HashSet<&str> = entries
+        .iter()
+        .enumerate()
+        .map(|(i, e)| {
+            if e.family.is_empty() {
+                entries[i].text.as_str()
+            } else {
+                e.family.as_str()
+            }
+        })
+        .collect();
+    if k >= distinct_fams.len() {
+        // Drawing all distinct families guarantees the highest-value family's best tier appears!
         let mut p = vec![0.0; n];
         p[0] = 1.0;
         return p;
     }
 
-    // Exact without-replacement enumeration for small pools (`n <= 12`):
-    // Because `entries` is sorted descending by value, the smallest index `a` in any drawn
-    // subset `{a, b, ...}` ALWAYS has the highest value!
+    // Exact sequential without-replacement draw probabilities for small pools (`n <= 12`):
+    // Sums `P(first = i) * P(second = j | fam != fam_i) * P(third = m | fam != fam_i, fam_j)`
+    // over all valid ordered draws, crediting `min(i, j, m)` (the highest-value drawn mod!).
+    // Unlike naive `wa*wb*wc`, this is 100% mathematically exact for BOTH uniform AND unequal weights!
     if n <= 12 {
-        let mut win_w = vec![0.0_f64; n];
-        let mut sum_w = 0.0_f64;
+        let mut win_p = vec![0.0_f64; n];
+        let same_fam = |x: usize, y: usize| -> bool {
+            x == y || (!entries[x].family.is_empty() && entries[x].family == entries[y].family)
+        };
         if k == 2 {
             for a in 0..n {
-                for b in (a + 1)..n {
-                    if !entries[a].family.is_empty() && entries[a].family == entries[b].family {
+                let pa = entries[a].weight / total_w;
+                let rem_b: f64 = (0..n)
+                    .filter(|&b| !same_fam(a, b))
+                    .map(|b| entries[b].weight)
+                    .sum();
+                if rem_b <= 0.0 {
+                    win_p[a] += pa;
+                    continue;
+                }
+                for b in 0..n {
+                    if same_fam(a, b) {
                         continue;
                     }
-                    let tw = entries[a].weight * entries[b].weight;
-                    win_w[a] += tw;
-                    sum_w += tw;
+                    let pb = entries[b].weight / rem_b;
+                    win_p[a.min(b)] += pa * pb;
                 }
             }
         } else {
             // k == 3
             for a in 0..n {
-                for b in (a + 1)..n {
-                    if !entries[a].family.is_empty() && entries[a].family == entries[b].family {
+                let pa = entries[a].weight / total_w;
+                let rem_b: f64 = (0..n)
+                    .filter(|&b| !same_fam(a, b))
+                    .map(|b| entries[b].weight)
+                    .sum();
+                if rem_b <= 0.0 {
+                    win_p[a] += pa;
+                    continue;
+                }
+                for b in 0..n {
+                    if same_fam(a, b) {
                         continue;
                     }
-                    for c in (b + 1)..n {
-                        if !entries[c].family.is_empty()
-                            && (entries[a].family == entries[c].family
-                                || entries[b].family == entries[c].family)
-                        {
+                    let pb = entries[b].weight / rem_b;
+                    let rem_c: f64 = (0..n)
+                        .filter(|&c| !same_fam(a, c) && !same_fam(b, c))
+                        .map(|c| entries[c].weight)
+                        .sum();
+                    if rem_c <= 0.0 {
+                        win_p[a.min(b)] += pa * pb;
+                        continue;
+                    }
+                    for c in 0..n {
+                        if same_fam(a, c) || same_fam(b, c) {
                             continue;
                         }
-                        let tw = entries[a].weight * entries[b].weight * entries[c].weight;
-                        win_w[a] += tw;
-                        sum_w += tw;
+                        let pc = entries[c].weight / rem_c;
+                        win_p[a.min(b).min(c)] += pa * pb * pc;
                     }
                 }
             }
         }
-        if sum_w > 0.0 {
-            return win_w.into_iter().map(|w| w / sum_w).collect();
+        let sum_p: f64 = win_p.iter().sum();
+        if sum_p > 1e-12 {
+            for p in &mut win_p {
+                *p /= sum_p;
+            }
+            return win_p;
         }
     }
 
@@ -1017,4 +1060,65 @@ fn summarize_top_mod_odds(dist: &[(ScoredPoolMod, f64)], limit: usize) -> Vec<Mo
     }
     list.truncate(limit);
     list
+}
+
+#[cfg(test)]
+mod pool_eval_unit_tests {
+    use super::*;
+
+    #[test]
+    fn exact_sequential_without_replacement_matches_independent_enumeration_on_uneven_weights() {
+        // 5 distinct families with highly uneven weights [100, 300, 600, 1000, 2000] sorted best-first
+        let weights = [100.0_f64, 300.0, 600.0, 1000.0, 2000.0];
+        let entries: Vec<ScoredPoolMod> = weights
+            .iter()
+            .enumerate()
+            .map(|(i, &w)| ScoredPoolMod {
+                family: format!("Fam{i}"),
+                text: format!("Mod {i}"),
+                tier: 1,
+                weight: w,
+                est_value_div: (10 - i) as f64,
+                is_lord: false,
+                is_desecrated: false,
+            })
+            .collect();
+
+        let got = compute_k_draw_pick_best_probs(&entries, 3);
+        let sum: f64 = got.iter().sum();
+        assert!((sum - 1.0).abs() < 1e-12, "probabilities must sum to 1, got {sum}");
+
+        // Independent brute-force sequential draw enumeration across all 5*4*3 = 60 ordered triples
+        let total: f64 = weights.iter().sum();
+        let mut expected = [0.0_f64; 5];
+        for a in 0..5 {
+            let pa = weights[a] / total;
+            let rem_b = total - weights[a];
+            for b in 0..5 {
+                if b == a {
+                    continue;
+                }
+                let pb = weights[b] / rem_b;
+                let rem_c = rem_b - weights[b];
+                for c in 0..5 {
+                    if c == a || c == b {
+                        continue;
+                    }
+                    let pc = weights[c] / rem_c;
+                    expected[a.min(b).min(c)] += pa * pb * pc;
+                }
+            }
+        }
+        for i in 0..5 {
+            assert!(
+                (got[i] - expected[i]).abs() < 1e-12,
+                "idx {i}: got {}, expected {}",
+                got[i],
+                expected[i]
+            );
+        }
+        // Notice: with uneven weights, naive wa*wb*wc (Plackett-Luce without sequential denominator)
+        // would NOT equal exact sequential draw probability for index 0!
+        assert!(got[0] > 0.08 && got[0] < 0.15);
+    }
 }

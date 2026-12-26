@@ -57,8 +57,10 @@ fn main() {
     {
         let mut res = winresource::WindowsResource::new();
         let ico = std::path::Path::new("../../assets/poe2-ledger.ico");
-        if ico.exists() {
-            res.set_icon(ico.to_str().unwrap());
+        if ico.exists()
+            && let Some(ico_str) = ico.to_str()
+        {
+            res.set_icon(ico_str);
         }
         let packed_ver: u64 = ((major as u64) << 48)
             | ((minor as u64) << 32)

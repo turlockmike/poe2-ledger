@@ -125,9 +125,10 @@ pub use local_model::{
     LOCAL_MODEL_SCHEMA_VERSION, LocalFactorModel, LocalModelPrediction, LocalModelSeedSummary,
     ModFactorCurve, ModRollKnot, ModelObservationRecord, ModelOverridesFile, SlotFactorModel,
     SynergyOverride, append_model_observation, extract_model_features, load_local_factor_model,
-    load_local_factor_model_cached, load_model_overrides, load_model_overrides_cached,
-    normalize_mod_key_and_roll, quantize_roll, read_model_observations,
-    save_local_factor_model_atomic, save_model_overrides_atomic, seed_local_model_from_caches,
+    load_local_factor_model_cached, load_local_factor_model_strict, load_model_overrides,
+    load_model_overrides_cached, load_model_overrides_strict, normalize_mod_key_and_roll,
+    quantize_roll, read_model_observations, save_local_factor_model_atomic,
+    save_model_overrides_atomic, seed_local_model_from_caches, update_local_factor_model_locked,
 };
 pub use playbook::{
     CraftPlaybook, DEFAULT_PLAYBOOK_POLL_COOLDOWN, PlaybookCache, PlaybookCounts, PlaybookFilter,

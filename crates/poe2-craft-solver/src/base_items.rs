@@ -78,7 +78,7 @@ pub const TOP_TIER_BASE_RATIO: f64 = 0.92;
 
 /// Indexed PoE2 1.0 base-item database supporting O(1) case-insensitive lookup, longest
 /// word-bounded canonical base extraction, and class-relative base-tier percentiles.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct BaseItemsDb {
     /// All canonical base specs sorted by descending name byte length (tie-broken alphabetically).
     specs: Vec<BaseItemSpec>,
@@ -476,8 +476,7 @@ pub fn base_items_db() -> &'static BaseItemsDb {
                 return db;
             }
         }
-        BaseItemsDb::from_json_str(EMBEDDED_BASE_ITEMS_JSON)
-            .expect("embedded data/base_items_1_0.json must be valid JSON")
+        BaseItemsDb::from_json_str(EMBEDDED_BASE_ITEMS_JSON).unwrap_or_default()
     })
 }
 

@@ -11,8 +11,8 @@
 pub use crate::craft_stash::format_empty_tab_diagnostic;
 use crate::craft_stash::{
     collect_poe2price_warm_texts, discover_cached_tabs_and_tags, format_compact_val,
-    load_poe2db_optional, map_advisor_move_to_kind, resolve_solver_artifact,
-    solver_prices_from_book,
+    load_craft_stash_config_checked, load_done_state_checked, load_poe2db_checked,
+    map_advisor_move_to_kind, resolve_solver_artifact, solver_prices_from_book,
 };
 use crate::market::{
     NinjaClient, TradeClient, TradeMerchantEntry, atomic_write_bytes, filter_merchant_entries,
@@ -23,7 +23,7 @@ use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use poe2_craft_solver::{Poe2Db, SolverPrices};
 use poe2_merchant::{
-    CraftAdvisorReport, CraftAdvisorRequest, CraftStashConfig, DEFAULT_GRID_DIM, DoneState,
+    CraftAdvisorReport, CraftAdvisorRequest, DEFAULT_GRID_DIM, DoneState,
     INFLATION_BLEED_ALERT_PCT, QUAD_GRID_DIM, RateHistory, RepriceAction,
     SUPPORTED_SHEET_SCHEMA_VERSION, V3PriceSource, advise_item_v3, craft_stash_config_path,
     fetch_poe2price_batch, normalize_grid_dim, rate_history_path, reprice_done_path,
@@ -60,16 +60,15 @@ pub enum PriceDirection {
 }
 
 /// Compute listing age in hours from an RFC-3339 `indexed_utc` timestamp vs `now`, rounded to 0.1h.
-pub fn compute_age_hours(indexed_utc: &str, now: DateTime<Utc>) -> f64 {
+/// Returns `None` when `indexed_utc` is empty or unparseable (never silently `0.0`).
+pub fn compute_age_hours(indexed_utc: &str, now: DateTime<Utc>) -> Option<f64> {
     let trimmed = indexed_utc.trim();
     if trimmed.is_empty() {
-        return 0.0;
+        return None;
     }
-    let Ok(indexed) = DateTime::parse_from_rfc3339(trimmed) else {
-        return 0.0;
-    };
+    let indexed = DateTime::parse_from_rfc3339(trimmed).ok()?;
     let secs = (now - indexed.with_timezone(&Utc)).num_seconds().max(0) as f64;
-    ((secs / 3600.0) * 10.0).round() / 10.0
+    Some(((secs / 3600.0) * 10.0).round() / 10.0)
 }
 
 /// Convert a Trade2 listing buyout `(amount, currency)` into Divines using live `cpd` & `epd`.
@@ -261,14 +260,9 @@ pub fn velocity_decay_target_div(
             ask_div * 0.82
         };
         capped.max(floor_div)
-    } else if age_hours >= 72.0 {
-        (ask_div * 0.65).max(floor_div)
-    } else if age_hours >= 48.0 {
-        (ask_div * 0.75).max(floor_div)
-    } else if age_hours >= 24.0 {
-        (ask_div * 0.80).max(floor_div)
     } else {
-        (ask_div * 0.82).max(floor_div)
+        // Never apply blind 20-35% age cuts when price evidence (`fair_div`) is missing.
+        ask_div.max(floor_div)
     }
 }
 
@@ -315,60 +309,74 @@ pub fn classify_merchant_item_with_rates(
         22.5
     };
     let floor_div = 1.0 / eff_cpd;
-    let age_hours = compute_age_hours(&entry.indexed_utc, now);
+    let age_hours_opt = compute_age_hours(&entry.indexed_utc, now);
+    let age_hours = age_hours_opt.unwrap_or(0.0);
     let ask_div = ask_to_div(entry.price_amount, &entry.price_currency, eff_cpd, epd);
     let current_price =
         format_listing_price(entry.price_amount, &entry.price_currency, &entry.price_tag);
 
-    let (fair_div, fast_anchor_div, opt_ev_d, craft_net_d, top_kind, craft_tip, is_live) =
-        match report {
-            Some(rep) => {
-                let fair = rep.pricing.fair_div.max(0.0);
-                let base_fast = if rep.pricing.fast_div.is_finite() && rep.pricing.fast_div > 0.0 {
-                    rep.pricing.fast_div
+    let (
+        fair_div,
+        fast_anchor_div,
+        opt_ev_d,
+        craft_net_d,
+        top_kind,
+        craft_tip,
+        is_live,
+        has_price_evidence,
+    ) = match report {
+        Some(rep) => {
+            let unavailable = rep.pricing.source == V3PriceSource::Unavailable;
+            let fair = if !unavailable && rep.pricing.fair_div.is_finite() && rep.pricing.fair_div > 0.0 {
+                rep.pricing.fair_div
+            } else {
+                0.0
+            };
+            let base_fast = if rep.pricing.fast_div.is_finite() && rep.pricing.fast_div > 0.0 {
+                rep.pricing.fast_div
+            } else {
+                fair * 0.80
+            };
+            let live_q25 = rep
+                .pricing
+                .live_comps
+                .as_ref()
+                .and_then(|lc| lc.q25_div)
+                .filter(|v| v.is_finite() && *v > 0.0);
+            let fast_anchor = match live_q25 {
+                Some(q25) if base_fast > 0.0 => base_fast.min(q25),
+                Some(q25) => q25,
+                None => base_fast,
+            };
+            let kind = map_advisor_move_to_kind(&rep.verdict);
+            let is_stop_or_vendor = kind == "STOP" || kind == "VENDOR";
+            let opt = rep.verdict.ev_div.max(0.0);
+            let net = if is_stop_or_vendor {
+                0.0
+            } else {
+                rep.verdict.net_div.max(0.0)
+            };
+            let tip = if !is_stop_or_vendor {
+                let step = if !rep.verdict.target_mod.trim().is_empty() {
+                    format!("{} -> {}", rep.verdict.short_name, rep.verdict.target_mod)
                 } else {
-                    fair * 0.80
+                    rep.verdict.short_name.clone()
                 };
-                let live_q25 = rep
-                    .pricing
-                    .live_comps
-                    .as_ref()
-                    .and_then(|lc| lc.q25_div)
-                    .filter(|v| v.is_finite() && *v > 0.0);
-                let fast_anchor = match live_q25 {
-                    Some(q25) if base_fast > 0.0 => base_fast.min(q25),
-                    Some(q25) => q25,
-                    None => base_fast,
-                };
-                let kind = map_advisor_move_to_kind(&rep.verdict);
-                let is_stop_or_vendor = kind == "STOP" || kind == "VENDOR";
-                let opt = rep.verdict.ev_div.max(0.0);
-                let net = if is_stop_or_vendor {
-                    0.0
-                } else {
-                    rep.verdict.net_div.max(0.0)
-                };
-                let tip = if !is_stop_or_vendor {
-                    let step = if !rep.verdict.target_mod.trim().is_empty() {
-                        format!("{} -> {}", rep.verdict.short_name, rep.verdict.target_mod)
-                    } else {
-                        rep.verdict.short_name.clone()
-                    };
-                    format!(
-                        "Craft: {step} (+{net:.1}d EV -> {})",
-                        format_compact_val(opt, eff_cpd)
-                    )
-                } else {
-                    String::new()
-                };
-                let live = matches!(
-                    rep.pricing.source,
-                    V3PriceSource::LiveCompsAndMl | V3PriceSource::LiveUnique
-                );
-                (fair, fast_anchor, opt, net, kind, tip, live)
-            }
-            None => (0.0, 0.0, 0.0, 0.0, "STOP", String::new(), false),
-        };
+                format!(
+                    "Craft: {step} (+{net:.1}d EV -> {})",
+                    format_compact_val(opt, eff_cpd)
+                )
+            } else {
+                String::new()
+            };
+            let live = matches!(
+                rep.pricing.source,
+                V3PriceSource::LiveCompsAndMl | V3PriceSource::LiveUnique
+            );
+            (fair, fast_anchor, opt, net, kind, tip, live, fair > 0.0)
+        }
+        None => (0.0, 0.0, 0.0, 0.0, "STOP", String::new(), false, false),
+    };
 
     let src_tag = if is_live { "live" } else { "V3" };
     let high_roll_unique =
@@ -394,6 +402,47 @@ pub fn classify_merchant_item_with_rates(
             )
         };
         (RepriceAction::Hold, current_price.clone(), why)
+    } else if age_hours_opt.is_none() {
+        (
+            RepriceAction::Hold,
+            current_price.clone(),
+            "Unknown listing age — verify manually".to_string(),
+        )
+    } else if !has_price_evidence {
+        // Pricer failed / Unavailable / fair_div <= 0.0: NEVER apply a blind 20-35% age cut!
+        (
+            RepriceAction::Hold,
+            current_price.clone(),
+            "No price evidence — verify manually".to_string(),
+        )
+    } else if age_hours >= 12.0 && fair_div >= ask_div * 1.50 {
+        // Severely underpriced stale listing (e.g. 5d ask on a 50d item): NEVER recommend CUT!
+        let target_div = (ask_div * 0.35 + fair_div * 0.65)
+            .min(fair_div)
+            .min(ask_div * 2.5);
+        if let Some((np, _)) =
+            round_merchant_price(target_div, eff_cpd, PriceDirection::Raise, ask_div)
+        {
+            (
+                RepriceAction::Raise,
+                np,
+                format!(
+                    "CHECK: stale {:.1}h but {src_tag} {} >= 1.5x ask — verify/raise instead of cutting",
+                    age_hours,
+                    format_compact_val(fair_div, eff_cpd)
+                ),
+            )
+        } else {
+            (
+                RepriceAction::Hold,
+                current_price.clone(),
+                format!(
+                    "CHECK: stale {:.1}h but {src_tag} {} >= 1.5x ask — verify manually",
+                    age_hours,
+                    format_compact_val(fair_div, eff_cpd)
+                ),
+            )
+        }
     } else if age_hours >= 24.0 {
         // Pass 3: Listing-Age Velocity Decay toward `fast_div` / live `q25` floor (24h / 48h / 72h).
         let target_div =
@@ -408,16 +457,12 @@ pub fn classify_merchant_item_with_rates(
             } else {
                 "24h+ decay"
             };
-            let why = if fair_div > 0.0 {
-                format!(
-                    "Stale {:.1}h ({decay_pct}; {src_tag} {}, fast {})",
-                    age_hours,
-                    format_compact_val(fair_div, eff_cpd),
-                    format_compact_val(fast_anchor_div, eff_cpd),
-                )
-            } else {
-                format!("Stale {:.1}h ({decay_pct})", age_hours)
-            };
+            let why = format!(
+                "Stale {:.1}h ({decay_pct}; {src_tag} {}, fast {})",
+                age_hours,
+                format_compact_val(fair_div, eff_cpd),
+                format_compact_val(fast_anchor_div, eff_cpd),
+            );
             (RepriceAction::Cut, np, why)
         } else {
             (
@@ -426,7 +471,7 @@ pub fn classify_merchant_item_with_rates(
                 format!("Stale {:.1}h at 1c floor", age_hours),
             )
         }
-    } else if age_hours >= 4.0 && fair_div > 0.0 && ask_div > fair_div * 1.15 {
+    } else if age_hours >= 4.0 && ask_div > fair_div * 1.15 {
         // Overpriced vs V3 fair & sitting >= 4h -> CUT (~15-20% toward fair_div, floor 1c)
         let target_div = (ask_div * 0.82)
             .max(fair_div)
@@ -452,8 +497,8 @@ pub fn classify_merchant_item_with_rates(
             )
         }
     } else if age_hours >= 12.0 {
-        // Cycle #21 rule: NEVER stay stuck in UNDERPRICED_HOLD once age >= 12h;
-        // always Dutch-auction cut ~15-20% even if fair_div > ask_div.
+        // Cycle #21 rule: once age >= 12h (and fair_div < ask_div * 1.50), apply Dutch-auction cut
+        // ~15-20% so listings don't stagnate under mild model optimism.
         let target_div = (ask_div * 0.82).max(floor_div);
         if let Some((np, _)) =
             round_merchant_price(target_div, eff_cpd, PriceDirection::Cut, ask_div)
@@ -464,14 +509,12 @@ pub fn classify_merchant_item_with_rates(
                     age_hours,
                     format_compact_val(fair_div, eff_cpd)
                 )
-            } else if fair_div > 0.0 {
+            } else {
                 format!(
                     "Stale {:.1}h ({src_tag} {})",
                     age_hours,
                     format_compact_val(fair_div, eff_cpd)
                 )
-            } else {
-                format!("Stale {:.1}h — Dutch auction cut", age_hours)
             };
             (RepriceAction::Cut, np, why)
         } else {
@@ -522,20 +565,18 @@ pub fn classify_merchant_item_with_rates(
     {
         (RepriceAction::Craft, current_price.clone(), craft_tip)
     } else {
-        let why = if fair_div > 0.0 && age_hours < 4.0 {
+        let why = if age_hours < 4.0 {
             format!(
                 "Fresh {:.1}h ({src_tag} {})",
                 age_hours,
                 format_compact_val(fair_div, eff_cpd)
             )
-        } else if fair_div > 0.0 {
+        } else {
             format!(
                 "Fair vs {src_tag} {} ({:.1}h)",
                 format_compact_val(fair_div, eff_cpd),
                 age_hours
             )
-        } else {
-            format!("Holding ({:.1}h)", age_hours)
         };
         (RepriceAction::Hold, current_price.clone(), why)
     };
@@ -627,7 +668,7 @@ pub fn evaluate_merchant_entries_v3(
     let mut groups: Vec<ListingGroup<'_>> = Vec::new();
     let mut text_to_group: HashMap<&str, usize> = HashMap::new();
     for (idx, entry) in entries.iter().enumerate() {
-        let age_h = compute_age_hours(&entry.indexed_utc, now);
+        let age_h = compute_age_hours(&entry.indexed_utc, now).unwrap_or(0.0);
         if let Some(&g_idx) = text_to_group.get(entry.item_text.as_str()) {
             groups[g_idx].max_age_hours = groups[g_idx].max_age_hours.max(age_h);
             groups[g_idx].indices.push(idx);
@@ -829,7 +870,7 @@ pub fn run_merchant_reprice_scan(
     trade: Option<&TradeClient>,
 ) -> Result<RepriceSheet> {
     let cfg_path = craft_stash_config_path(&opts.state_dir, &opts.league);
-    let mut cfg = CraftStashConfig::load(&cfg_path).unwrap_or_default();
+    let mut cfg = load_craft_stash_config_checked(&cfg_path)?;
 
     if let Some(acct) = poe2_merchant::resolve_merchant_account(
         &opts.state_dir,
@@ -907,8 +948,23 @@ pub fn run_merchant_reprice_scan(
             schema_version: MERCHANT_ITEM_CACHE_SCHEMA_VERSION,
             entries: item_cache,
         };
-        if let Ok(bytes) = serde_json::to_vec(&cache_file) {
-            let _ = atomic_write_bytes(&item_cache_path, &bytes);
+        match serde_json::to_vec(&cache_file) {
+            Ok(bytes) => {
+                if let Err(e) = atomic_write_bytes(&item_cache_path, &bytes) {
+                    tracing::warn!(
+                        path = %item_cache_path.display(),
+                        error = %e,
+                        "failed to persist merchant_item_cache.json"
+                    );
+                }
+            }
+            Err(e) => {
+                tracing::warn!(
+                    path = %item_cache_path.display(),
+                    error = %e,
+                    "failed to serialize merchant_item_cache.json"
+                );
+            }
         }
         fetched
     };
@@ -940,7 +996,7 @@ pub fn run_merchant_reprice_scan(
         &opts.league,
         "poe2db_1_0.json",
     );
-    let pdb = load_poe2db_optional(poe2db_path.as_deref());
+    let pdb = load_poe2db_checked(poe2db_path.as_deref())?;
 
     let ninja = NinjaClient::new(opts.state_dir.join("ninja"));
     let book = ninja.load_cached_book(&opts.league);
@@ -978,9 +1034,8 @@ pub fn run_merchant_reprice_scan(
 
     // Preserve existing reprice_done.json sidecar state and merge it into the returned sheet.
     let done_path = reprice_done_path(&opts.state_dir, &opts.league);
-    if let Ok(done) = DoneState::load(&done_path) {
-        sheet.merge_done_state(&done);
-    }
+    let done = load_done_state_checked(&done_path)?;
+    sheet.merge_done_state(&done);
 
     Ok(sheet)
 }
@@ -988,8 +1043,15 @@ pub fn run_merchant_reprice_scan(
 pub fn load_reprice_sheet(state_dir: &Path, league: &str) -> Option<RepriceSheet> {
     let mut sheet = RepriceSheet::load_for_league(state_dir, league)?;
     let done_path = reprice_done_path(state_dir, league);
-    if let Ok(done) = DoneState::load(&done_path) {
-        sheet.merge_done_state(&done);
+    match DoneState::load(&done_path) {
+        Ok(done) => sheet.merge_done_state(&done),
+        Err(err) => {
+            tracing::warn!(
+                path = %done_path.display(),
+                error = %err,
+                "corrupt reprice_done.json; returning sheet without done overlay"
+            );
+        }
     }
     Some(sheet)
 }
@@ -1160,7 +1222,9 @@ pub fn build_reprice_scene(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use poe2_merchant::{AdvisorMove, LiveCompsResult, PriceReliability, V3PriceVerdict};
+    use poe2_merchant::{
+        AdvisorMove, CraftStashConfig, LiveCompsResult, PriceReliability, V3PriceVerdict,
+    };
     use std::collections::HashMap;
 
     fn sample_sheet() -> RepriceSheet {
@@ -1468,9 +1532,9 @@ mod tests {
         let now = DateTime::parse_from_rfc3339("2026-12-18T18:00:00Z")
             .unwrap()
             .with_timezone(&Utc);
-        // 13h old, listed at 5d while V3 thinks it's worth 9d (would be RAISE/HOLD if < 12h)
+        // 13h old, listed at 5d while V3 thinks it's mildly worth 6.5d (< 1.5x ask -> Cycle #21 cut)
         let entry = make_merchant_entry("stale-under", "Boots", 0, 0, 5.0, "divine", "2026-12-18T05:00:00Z");
-        let rep = make_advisor_report(9.0, 7.5, "stop", "STOP", "Sell As-Is", 9.0, V3PriceSource::LiveCompsAndMl);
+        let rep = make_advisor_report(6.5, 5.5, "stop", "STOP", "Sell As-Is", 6.5, V3PriceSource::LiveCompsAndMl);
         let item = classify_merchant_item(&entry, Some(&rep), now, 25.0, 200.0);
 
         assert_eq!(item.parsed_action(), RepriceAction::Cut);
@@ -1675,7 +1739,15 @@ mod tests {
 
         assert_eq!(sheet.items.len(), 2);
         assert!(sheet.items.iter().all(|i| i.id != "m-wisdom"));
-        assert!(sheet.items.iter().all(|i| i.is_cut()));
+        // With empty offline data and no price evidence, stale listings MUST HOLD (never blind CUT).
+        assert!(
+            sheet
+                .items
+                .iter()
+                .all(|i| i.is_hold() && i.reason.contains("No price evidence")),
+            "offline unpriced items must HOLD without price evidence: {:?}",
+            sheet.items
+        );
         assert_eq!(sheet.grid_dim_for_tab("Boots"), 12);
         assert_eq!(sheet.grid_dim_for_tab("QuadDump"), 24);
         assert!(sheet.done_set().contains("m-quad"));
@@ -1897,5 +1969,185 @@ Item Level: 70
         assert!(diag.contains("0 Merchant items"));
         assert!(diag.contains("Wisdom1"));
         assert!(diag.contains("999 wisdom"));
+    }
+
+    #[test]
+    fn no_price_evidence_never_applies_stale_age_cut() {
+        let now = DateTime::parse_from_rfc3339("2026-12-26T18:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let rep_unavail = make_advisor_report(
+            0.0,
+            0.0,
+            "stop",
+            "CHECK",
+            "Check Manually",
+            0.0,
+            V3PriceSource::Unavailable,
+        );
+        let rep_zero = make_advisor_report(
+            0.0,
+            0.0,
+            "stop",
+            "STOP",
+            "Sell As-Is",
+            0.0,
+            V3PriceSource::MlPrior,
+        );
+
+        for (id, indexed) in [
+            ("stale-13h", "2026-12-26T05:00:00Z"),
+            ("stale-24h", "2026-12-25T18:00:00Z"),
+            ("stale-48h", "2026-12-24T18:00:00Z"),
+            ("stale-96h", "2026-12-22T18:00:00Z"),
+        ] {
+            let entry = make_merchant_entry(id, "Boots", 0, 0, 10.0, "divine", indexed);
+            for rep in [None, Some(&rep_unavail), Some(&rep_zero)] {
+                let item = classify_merchant_item(&entry, rep, now, 25.0, 200.0);
+                assert_eq!(
+                    item.parsed_action(),
+                    RepriceAction::Hold,
+                    "{id} with no price evidence MUST HOLD, never CUT: {:?}",
+                    item
+                );
+                assert_eq!(item.new_price, "10d");
+                assert_eq!(item.reason, "No price evidence — verify manually");
+            }
+        }
+
+        // Direct velocity_decay_target_div guard: never slash 20-35% when fair_div <= 0.0
+        assert!((velocity_decay_target_div(96.0, 10.0, 0.0, 0.0, 0.04) - 10.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn stale_severely_underpriced_listing_never_recommends_cut() {
+        let now = DateTime::parse_from_rfc3339("2026-12-26T18:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let rep_50d = make_advisor_report(
+            50.0,
+            40.0,
+            "stop",
+            "STOP",
+            "Sell As-Is",
+            50.0,
+            V3PriceSource::LiveCompsAndMl,
+        );
+
+        // 5d ask on a 50d item across 13h, 36h, and 96h stale listings MUST NEVER CUT!
+        for indexed in [
+            "2026-12-26T05:00:00Z",
+            "2026-12-25T06:00:00Z",
+            "2026-12-22T18:00:00Z",
+        ] {
+            let entry = make_merchant_entry("under-50d", "Boots", 0, 0, 5.0, "divine", indexed);
+            let item = classify_merchant_item(&entry, Some(&rep_50d), now, 25.0, 200.0);
+            assert_ne!(
+                item.parsed_action(),
+                RepriceAction::Cut,
+                "5d ask on 50d item at {indexed} MUST NOT recommend CUT: {:?}",
+                item
+            );
+            assert_eq!(item.parsed_action(), RepriceAction::Raise);
+            assert!(
+                item.reason.contains("CHECK") && item.reason.contains("1.5x ask"),
+                "expected CHECK/raise reason, got: {}",
+                item.reason
+            );
+            assert_ne!(item.new_price, "4d");
+        }
+    }
+
+    #[test]
+    fn unparseable_or_empty_timestamp_returns_none_and_holds() {
+        let now = DateTime::parse_from_rfc3339("2026-12-26T18:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        assert_eq!(compute_age_hours("", now), None);
+        assert_eq!(compute_age_hours("   ", now), None);
+        assert_eq!(compute_age_hours("not-a-timestamp", now), None);
+        assert_eq!(compute_age_hours("2026-99-99T00:00:00Z", now), None);
+        assert_eq!(compute_age_hours("2026-12-26T16:30:00Z", now), Some(1.5));
+
+        // Even with a huge fair_div (would normally trigger fresh <12h RAISE if age defaulted to 0h!),
+        // an unparseable timestamp MUST return HOLD.
+        let entry = make_merchant_entry("bad-ts", "Boots", 0, 0, 2.0, "divine", "corrupt-date");
+        let rep = make_advisor_report(
+            10.0,
+            8.0,
+            "stop",
+            "STOP",
+            "Sell As-Is",
+            10.0,
+            V3PriceSource::LiveCompsAndMl,
+        );
+        let item = classify_merchant_item(&entry, Some(&rep), now, 25.0, 200.0);
+        assert_eq!(item.parsed_action(), RepriceAction::Hold);
+        assert_eq!(item.new_price, "2d");
+        assert!(
+            item.reason.contains("Unknown listing age"),
+            "unexpected reason: {}",
+            item.reason
+        );
+    }
+
+    #[test]
+    fn merchant_scan_propagates_corrupt_config_and_done_errors() {
+        let dir = std::env::temp_dir().join(format!(
+            "poe2-merchant-corrupt-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let league = "CorruptMerchant";
+        let lg_dir = league_state_dir(&dir, league);
+        std::fs::create_dir_all(&lg_dir).unwrap();
+
+        // Corrupt craft_stash_config.json MUST error instead of pretending "not configured"
+        let cfg_path = craft_stash_config_path(&dir, league);
+        std::fs::write(&cfg_path, "{ broken json").unwrap();
+        let opts = MerchantScanOptions {
+            league: league.into(),
+            state_dir: dir.clone(),
+            data_dir: dir.join("empty_data"),
+            account_override: None,
+            from_cache_only: true,
+            force_rescan: false,
+            min_craft_net_div: 0.0,
+        };
+        let err = run_merchant_reprice_scan(&opts, None)
+            .expect_err("corrupt config must fail merchant scan");
+        let msg = format!("{err:#}");
+        assert!(
+            msg.contains("corrupt config") && !msg.contains("not configured"),
+            "unexpected merchant config error: {msg}"
+        );
+
+        // Fix config, populate cached merchant item, corrupt reprice_done.json -> MUST fail cleanly
+        CraftStashConfig {
+            account: "TestExile#1234".into(),
+            ..Default::default()
+        }
+        .save_atomic(&cfg_path)
+        .unwrap();
+        let mut cache: HashMap<String, TradeMerchantEntry> = HashMap::new();
+        cache.insert(
+            "m-1".into(),
+            make_merchant_entry("m-1", "Boots", 0, 0, 5.0, "divine", "2026-12-20T00:00:00Z"),
+        );
+        std::fs::write(
+            lg_dir.join("merchant_item_cache.json"),
+            serde_json::to_string(&cache).unwrap(),
+        )
+        .unwrap();
+        std::fs::write(reprice_done_path(&dir, league), "{ not valid done json").unwrap();
+
+        let done_err = run_merchant_reprice_scan(&opts, None)
+            .expect_err("corrupt reprice_done.json must fail merchant scan");
+        assert!(
+            format!("{done_err:#}").contains("corrupt done-state"),
+            "unexpected merchant done error: {done_err:#}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use chrono::{Duration as ChronoDuration, Utc};
 use poe2_core::client_log::{AreaEvent, ClientLogTailer, LogEvent, parse_client_line};
 use poe2_core::market::{Price, PriceBook, RateBucket};
@@ -1544,12 +1546,11 @@ fn map_run_tracker_is_robust_to_double_clicks_stash_scans_and_multi_portal_runs(
 
     // Verify EXACTLY ONE row in session_runs, runs.jsonl, and farming_runs.csv!
     assert_eq!(tracker.session_runs.len(), 1);
-    let jsonl_lines: Vec<String> = std::fs::read_to_string(&runs_path)
+    let jsonl_count = std::fs::read_to_string(&runs_path)
         .unwrap()
         .lines()
-        .map(|s| s.to_string())
-        .collect();
-    assert_eq!(jsonl_lines.len(), 1, "runs.jsonl must have exactly 1 upserted row");
+        .count();
+    assert_eq!(jsonl_count, 1, "runs.jsonl must have exactly 1 upserted row");
     let csv_lines: Vec<String> = std::fs::read_to_string(&csv_path)
         .unwrap()
         .lines()

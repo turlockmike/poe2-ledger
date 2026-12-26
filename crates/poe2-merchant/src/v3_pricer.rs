@@ -17,7 +17,7 @@ use crate::live_comps::{
 use crate::local_model::{
     LOCAL_MODEL_FAST_CAP_DIV, LOCAL_MODEL_HIGH_CONF_THRESHOLD, ModelObservationRecord,
     append_model_observation, extract_model_features, load_local_factor_model_cached,
-    load_model_overrides_cached, save_local_factor_model_atomic,
+    load_model_overrides_cached, update_local_factor_model_locked,
 };
 use crate::paths::live_comps_cache_path;
 use crate::poe2price::{
@@ -279,7 +279,12 @@ pub fn reconcile_v3_price(
             V3PriceSource::LiveCompsAndMl
         };
 
-        if lc.comp_count >= 4 && lc.reliability != PriceReliability::Low && median > 0.0 {
+        let eff_rel = if lc.stale {
+            PriceReliability::Low
+        } else {
+            lc.reliability
+        };
+        if !lc.stale && lc.comp_count >= 4 && eff_rel != PriceReliability::Low && median > 0.0 {
             let fair_raw = if q25 > 0.0 && median >= q25 {
                 0.60 * q25 + 0.40 * median
             } else {
@@ -295,10 +300,10 @@ pub fn reconcile_v3_price(
             } else {
                 fair_raw * 0.85
             };
-            return (round_4dp(fair_raw), round_4dp(fast_raw), src, lc.reliability);
+            return (round_4dp(fair_raw), round_4dp(fast_raw), src, eff_rel);
         }
 
-        // Sparse (1..=3 comps) or Low reliability: log-blend live anchor with ML (clamped to sane bounds)
+        // Sparse (1..=3 comps), stale 429 fallback, or Low reliability: log-blend live anchor with ML (clamped to sane bounds)
         let live_anchor = if median > 0.0 {
             median
         } else if q25 > 0.0 {
@@ -324,7 +329,7 @@ pub fn reconcile_v3_price(
             } else {
                 fair_raw * 0.80
             };
-            return (round_4dp(fair_raw), round_4dp(fast_raw), src, lc.reliability);
+            return (round_4dp(fair_raw), round_4dp(fast_raw), src, eff_rel);
         }
     }
 
@@ -466,7 +471,7 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
 
     // Stage A: Local Factor Model (<0.2ms fast path for confident <5d items) with poe2price -m backup
     let proj_text_opt = project_unfinished_defences_for_poe2price(&req.item_text, &parsed);
-    let mut local_model = load_local_factor_model_cached(&req.league_dir, &req.league);
+    let local_model = load_local_factor_model_cached(&req.league_dir, &req.league);
     let overrides = load_model_overrides_cached(&req.league_dir);
 
     let local_as_is = local_model.predict_item_local(
@@ -571,29 +576,45 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
             (as_is, None)
         };
 
-        // Online teacher update: learn immediately from fresh poe2price -m estimates
+        // Online teacher update: learn immediately from fresh (non-cached) poe2price -m estimates
+        // using cross-process locked read-modify-write so concurrent Stage B/C updates never clobber.
         let now_s = now_epoch_secs();
-        let mut model_dirty = false;
-        if let Some(ref est) = as_is
-            && (!est.from_cache
-                || local_as_is.confidence < LOCAL_MODEL_HIGH_CONF_THRESHOLD
-                    && !local_as_is.unseen_mods.is_empty())
-        {
-            local_model.observe_poe2price(&parsed.slot_key, &parsed.base_type, est, now_s);
-            local_model.observe_neutral_item_features(
-                &parsed.slot_key,
-                &req.item_text,
-                &parsed,
-                est,
-                now_s,
-            );
-            model_dirty = true;
-            if !est.from_cache {
+        let fresh_as_is = as_is.as_ref().filter(|est| !est.from_cache);
+        let fresh_proj = match (&proj, proj_text_opt.as_deref(), proj_parsed_opt.as_ref()) {
+            (Some(pest), Some(pt), Some(pp)) if !pest.from_cache => Some((pest, pt, pp)),
+            _ => None,
+        };
+        if fresh_as_is.is_some() || fresh_proj.is_some() {
+            if let Err(err) =
+                update_local_factor_model_locked(&req.league_dir, &req.league, |model| {
+                    let mut changed = false;
+                    if let Some(est) = fresh_as_is {
+                        model.observe_poe2price(&parsed.slot_key, &parsed.base_type, est, now_s);
+                        model.observe_neutral_item_features(
+                            &parsed.slot_key,
+                            &req.item_text,
+                            &parsed,
+                            est,
+                            now_s,
+                        );
+                        changed = true;
+                    }
+                    if let Some((pest, pt, pp)) = fresh_proj {
+                        model.observe_poe2price(&pp.slot_key, &pp.base_type, pest, now_s);
+                        model.observe_neutral_item_features(&pp.slot_key, pt, pp, pest, now_s);
+                        changed = true;
+                    }
+                    changed
+                })
+            {
+                eprintln!("[poe2-merchant] warning: failed to save Stage A local model update: {err}");
+            }
+            if let Some(est) = fresh_as_is {
                 let mod_keys: Vec<String> = extract_model_features(&req.item_text, &parsed)
                     .into_iter()
                     .map(|(k, _)| k)
                     .collect();
-                let _ = append_model_observation(
+                if let Err(err) = append_model_observation(
                     &req.league_dir,
                     &ModelObservationRecord {
                         timestamp_utc: Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
@@ -608,19 +629,10 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
                         live_comps_count: 0,
                         mod_keys,
                     },
-                );
+                ) {
+                    eprintln!("[poe2-merchant] warning: failed to append Stage A model observation: {err}");
+                }
             }
-        }
-        if let (Some(pest), Some(pt), Some(pp)) =
-            (&proj, proj_text_opt.as_deref(), proj_parsed_opt.as_ref())
-            && !pest.from_cache
-        {
-            local_model.observe_poe2price(&pp.slot_key, &pp.base_type, pest, now_s);
-            local_model.observe_neutral_item_features(&pp.slot_key, pt, pp, pest, now_s);
-            model_dirty = true;
-        }
-        if model_dirty {
-            let _ = save_local_factor_model_atomic(&req.league_dir, &local_model);
         }
 
         (as_is, proj, false)
@@ -631,6 +643,11 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
     let finish_cost_div = req
         .finishing_cost_div
         .unwrap_or_else(|| estimate_simple_finish_cost_div(&parsed, &meta, req.chaos_per_div));
+    let eff_epd = if req.ex_per_div.is_finite() && req.ex_per_div > 0.0 {
+        req.ex_per_div
+    } else {
+        250.0
+    };
 
     let mut unfinished_finish_note: Option<String> = None;
     let chosen_ml: Option<Poe2PriceEstimate> = match (as_is_est, proj_est) {
@@ -649,6 +666,9 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
                 proj.price_div = net_proj;
                 proj.low_div = round_4dp((proj.low_div - finish_cost_div).max(0.0));
                 proj.high_div = round_4dp((proj.high_div - finish_cost_div).max(0.0));
+                proj.price_ex = round_4dp(proj.price_div * eff_epd);
+                proj.low_ex = round_4dp(proj.low_div * eff_epd);
+                proj.high_ex = round_4dp(proj.high_div * eff_epd);
                 Some(proj)
             } else {
                 Some(as_is)
@@ -667,6 +687,9 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
             proj.price_div = net_proj;
             proj.low_div = round_4dp((proj.low_div - finish_cost_div).max(0.0));
             proj.high_div = round_4dp((proj.high_div - finish_cost_div).max(0.0));
+            proj.price_ex = round_4dp(proj.price_div * eff_epd);
+            proj.low_ex = round_4dp(proj.low_div * eff_epd);
+            proj.high_ex = round_4dp(proj.high_div * eff_epd);
             Some(proj)
         }
         (as_is, None) => {
@@ -877,6 +900,7 @@ pub fn finish_stage_b_live_comps(
     // Online teacher update from fresh high/moderate-reliability live Trade2 comps
     if let Some(ref lc) = live_comps
         && !lc.from_cache
+        && !lc.stale
         && lc.comp_count >= 4
         && lc.reliability != PriceReliability::Low
         && fair_div.is_finite()
@@ -889,28 +913,39 @@ pub fn finish_stage_b_live_comps(
         };
         let live_fair_ex = fair_div * epd;
         let now_s = now_epoch_secs();
-        let mut model = load_local_factor_model_cached(&req.league_dir, &req.league);
         let overrides = load_model_overrides_cached(&req.league_dir);
-        let prior = model.predict_item_local(
-            &overrides,
-            &parsed.slot_key,
-            &parsed.base_type,
-            &req.item_text,
-            &parsed,
-            epd,
-        );
-        if model.observe_live_comps(
-            &overrides,
-            &parsed.slot_key,
-            &parsed.base_type,
-            &req.item_text,
-            &parsed,
-            live_fair_ex,
-            lc.reliability,
-            lc.comp_count,
-            now_s,
-        ) {
-            let _ = save_local_factor_model_atomic(&req.league_dir, &model);
+        let mut prior_pred_ex = 0.0f64;
+        let mut prior_conf = 0u32;
+        let mut observed_live = false;
+        if let Err(err) =
+            update_local_factor_model_locked(&req.league_dir, &req.league, |model| {
+                let prior = model.predict_item_local(
+                    &overrides,
+                    &parsed.slot_key,
+                    &parsed.base_type,
+                    &req.item_text,
+                    &parsed,
+                    epd,
+                );
+                prior_pred_ex = prior.price_ex;
+                prior_conf = prior.confidence;
+                observed_live = model.observe_live_comps(
+                    &overrides,
+                    &parsed.slot_key,
+                    &parsed.base_type,
+                    &req.item_text,
+                    &parsed,
+                    live_fair_ex,
+                    lc.reliability,
+                    lc.comp_count,
+                    now_s,
+                );
+                observed_live
+            })
+        {
+            eprintln!("[poe2-merchant] warning: failed to save Stage B live comps model update: {err}");
+        }
+        if observed_live {
             let norm_hash = hash_item_text(&normalize_ctrl_alt_c_for_poe2price(&req.item_text));
             let item_title = if parsed.name.trim().is_empty() {
                 parsed.base_type.clone()
@@ -921,7 +956,7 @@ pub fn finish_stage_b_live_comps(
                 .into_iter()
                 .map(|(k, _)| k)
                 .collect();
-            let _ = append_model_observation(
+            if let Err(err) = append_model_observation(
                 &req.league_dir,
                 &ModelObservationRecord {
                     timestamp_utc: Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
@@ -929,8 +964,8 @@ pub fn finish_stage_b_live_comps(
                     slot_key: parsed.slot_key.clone(),
                     base_type: parsed.base_type.clone(),
                     item_name: item_title,
-                    local_pred_ex: (prior.price_ex > 0.0).then_some(prior.price_ex),
-                    local_conf: prior.confidence,
+                    local_pred_ex: (prior_pred_ex > 0.0).then_some(prior_pred_ex),
+                    local_conf: prior_conf,
                     poe2price_ex: (!was_local_model)
                         .then(|| preliminary_verdict.ml_estimate.as_ref().map(|e| e.price_ex))
                         .flatten(),
@@ -938,7 +973,9 @@ pub fn finish_stage_b_live_comps(
                     live_comps_count: lc.comp_count,
                     mod_keys,
                 },
-            );
+            ) {
+                eprintln!("[poe2-merchant] warning: failed to append Stage B model observation: {err}");
+            }
         }
     }
 
@@ -971,6 +1008,7 @@ pub fn price_item_v3(req: &V3PriceRequest) -> Result<V3PriceVerdict> {
 mod tests {
     use super::*;
     use crate::history::hash_item_text;
+    use crate::local_model::save_local_factor_model_atomic;
     use crate::live_comps::{
         LIVE_COMPS_SCHEMA_VERSION, save_cached_live_comps_atomic, unique_high_roll_query_hash,
     };

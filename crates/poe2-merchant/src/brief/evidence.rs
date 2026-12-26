@@ -361,7 +361,9 @@ fn scale_mod_numbers_for_quality(line: &str, quality_inc_pct: u8) -> String {
                 out.push_str(num_str);
             }
         } else {
-            let ch = line[i..].chars().next().unwrap();
+            let Some(ch) = line[i..].chars().next() else {
+                break;
+            };
             out.push(ch);
             i += ch.len_utf8();
         }

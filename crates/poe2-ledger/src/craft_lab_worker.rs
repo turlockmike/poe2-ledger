@@ -12,6 +12,7 @@ use poe2_core::state::league_state_dir;
 use poe2_craft_solver::{Poe2Db, SolverPrices};
 use poe2_merchant::craft_advisor::{
     CraftAdvisorReport, CraftAdvisorRequest, advise_item_v3, advise_item_v3_with_preview,
+    rerank_advisor_moves,
 };
 use poe2_merchant::history::{
     CRAFT_HISTORY_SCHEMA_VERSION, CraftHistoryAlt, CraftHistoryRecord, append_history_record,
@@ -116,6 +117,7 @@ pub enum CraftLabEvt {
     },
     Snapshot(Box<CraftLabSnapshot>),
     SolveSkipped { req_id: u64 },
+    LiveCompsFailed { req_id: u64, reason: String },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -286,40 +288,15 @@ fn push_snapshot(snap: &mut CraftLabSnapshot, evt_tx: &mpsc::Sender<CraftLabEvt>
 
 /// Re-apply `min_craft_net_div` hurdle in-memory on an already-evaluated [`CraftAdvisorReport`]
 /// (`0ms`, zero subprocess/network calls) so toggling the Min Profit preset pills re-ranks instantly.
+///
+/// Delegates to [`poe2_merchant::craft_advisor::rerank_advisor_moves`] so GPUI/HUD re-ranking
+/// never diverges from the advisor's canonical `UNVEIL` priority and hurdle math.
 pub fn apply_min_craft_net_to_advisor_report(
     report: &mut CraftAdvisorReport,
     min_craft_net_div: f64,
 ) {
-    if report.alternatives.is_empty() {
-        return;
-    }
-    let base_hurdle = if min_craft_net_div.is_finite() {
-        min_craft_net_div.max(0.05)
-    } else {
-        0.05
-    };
-    let passes = |m: &poe2_merchant::craft_advisor::AdvisorMove| -> bool {
-        let is_stop = m.move_id == "stop"
-            || m.badge.eq_ignore_ascii_case("STOP")
-            || m.badge.eq_ignore_ascii_case("VENDOR");
-        if is_stop {
-            return true;
-        }
-        let req = if m.expected_downside_div <= 1e-6 {
-            base_hurdle
-        } else {
-            base_hurdle.max(0.10 * m.expected_downside_div)
-        };
-        m.net_div >= req - 1e-9
-    };
-
-    report.alternatives.sort_by(|a, b| {
-        let pa = passes(a);
-        let pb = passes(b);
-        pb.cmp(&pa)
-            .then_with(|| b.ev_div.total_cmp(&a.ev_div))
-            .then_with(|| b.net_div.total_cmp(&a.net_div))
-    });
+    report.alternatives =
+        rerank_advisor_moves(&report.alternatives, report.pricing.fair_div, min_craft_net_div);
     if let Some(first) = report.alternatives.first() {
         report.verdict = first.clone();
     }
@@ -978,10 +955,11 @@ fn run_craft_lab_worker(
                     }
                     Err(err) => {
                         tracing::warn!(req_id, error = %err, "F9 live comps HUD fetch failed");
-                        snap.live_comps_error =
-                            Some(format!("Live Trade2 Comps refresh failed: {err}"));
+                        let reason = format!("Live Trade2 Comps refresh failed: {err}");
+                        snap.live_comps_error = Some(reason.clone());
+                        snap.live_comps_loading = false;
                         snap.solving = false;
-                        let _ = evt_tx.send(CraftLabEvt::SolveSkipped { req_id });
+                        let _ = evt_tx.send(CraftLabEvt::LiveCompsFailed { req_id, reason });
                     }
                 }
             }

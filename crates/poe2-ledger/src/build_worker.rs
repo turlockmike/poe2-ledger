@@ -622,7 +622,9 @@ fn ensure_client<'a>(
     if need_spawn {
         *client = Some(Pob2Client::spawn(&exe)?);
     }
-    Ok(client.as_mut().expect("just spawned"))
+    client
+        .as_mut()
+        .ok_or_else(|| anyhow::anyhow!("pob2.exe client unavailable after spawn"))
 }
 
 fn ensure_valid_token(

@@ -1,4 +1,5 @@
 //! Wave 2A Perfection Test Suite: Parser, Stage Coverage & PoE2 1.0 Mechanics/Legality.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 //!
 //! 100% self-contained deterministic unit/integration tests covering every P0 & P1 fix in Wave 2A.
 

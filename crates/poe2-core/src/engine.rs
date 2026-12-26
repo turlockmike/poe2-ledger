@@ -354,7 +354,13 @@ impl OverlayEngine {
         self.price_book = book;
         self.stash_id.clear_slot_cache();
         if self.state.reprice(&self.price_book) {
-            let _ = self.state.save_atomic(&self.state_path);
+            if let Err(e) = self.state.save_atomic(&self.state_path) {
+                tracing::warn!(
+                    path = %self.state_path.display(),
+                    error = %e,
+                    "failed to save state.json after repricing"
+                );
+            }
             let should_record = match self.stash_history.last() {
                 None => self.state.stash_total_div > 0.0,
                 Some(last) => (self.state.stash_total_div - last.total_div).abs() >= 0.5,
@@ -481,7 +487,13 @@ impl OverlayEngine {
             timestamp: chrono::Utc::now(),
             total_div: self.state.stash_total_div,
         };
-        let _ = append_stash_history(&self.history_path, &pt);
+        if let Err(e) = append_stash_history(&self.history_path, &pt) {
+            tracing::warn!(
+                path = %self.history_path.display(),
+                error = %e,
+                "failed to append stash history"
+            );
+        }
         self.stash_history.push(pt);
         if self.stash_history.len() > MAX_STASH_HISTORY_POINTS {
             let drain_to = self.stash_history.len() - MAX_STASH_HISTORY_POINTS;
@@ -597,7 +609,13 @@ impl OverlayEngine {
     pub fn set_filter_config(&mut self, mut cfg: ItemFilterConfig) {
         cfg.normalize();
         self.filter_config = cfg;
-        let _ = self.filter_config.save_atomic(&self.filter_config_path);
+        if let Err(e) = self.filter_config.save_atomic(&self.filter_config_path) {
+            tracing::warn!(
+                path = %self.filter_config_path.display(),
+                error = %e,
+                "failed to save item filter config"
+            );
+        }
         self.pinned_filter_badges.clear();
         self.last_scene = None;
     }
@@ -891,7 +909,13 @@ impl OverlayEngine {
                     if has_prices {
                         self.state
                             .update_stash_tab(&win.kind, &slots, &self.price_book);
-                        let _ = self.state.save_atomic(&self.state_path);
+                        if let Err(e) = self.state.save_atomic(&self.state_path) {
+                            tracing::warn!(
+                                path = %self.state_path.display(),
+                                error = %e,
+                                "failed to save state.json after stash scan"
+                            );
+                        }
                         let should_record_hist = match self.stash_history.last() {
                             None => self.state.stash_total_div > 0.0,
                             Some(last) => {

@@ -118,13 +118,13 @@ fn synthesize_unveil_candidate(
     with_cat
 }
 
-/// Evaluate 3 Well of Souls unveil options in parallel via `fetch_poe2price_batch` (`~120ms`).
-pub fn evaluate_well_unveil_v3(
+/// Evaluate 2 or 3 real Well of Souls unveil options in parallel via `fetch_poe2price_batch`.
+pub fn evaluate_well_unveil_options_v3(
     base_item_text: &str,
-    options: &[String; 3],
+    options: &[String],
     ctx: &V3UnveilContext<'_>,
 ) -> Result<V3UnveilReport> {
-    evaluate_well_unveil_v3_with_evaluator(base_item_text, options, ctx, |texts| {
+    evaluate_well_unveil_options_v3_with_evaluator(base_item_text, options, ctx, |texts| {
         fetch_poe2price_batch(
             texts,
             ctx.league,
@@ -140,11 +140,24 @@ pub fn evaluate_well_unveil_v3(
     })
 }
 
-/// Deterministic testable version of [`evaluate_well_unveil_v3`] accepting an offline batch
-/// evaluator closure.
-pub fn evaluate_well_unveil_v3_with_evaluator<F>(
+/// Evaluate 3 Well of Souls unveil options in parallel via `fetch_poe2price_batch` (`~120ms`).
+pub fn evaluate_well_unveil_v3(
     base_item_text: &str,
     options: &[String; 3],
+    ctx: &V3UnveilContext<'_>,
+) -> Result<V3UnveilReport> {
+    evaluate_well_unveil_options_v3(base_item_text, &options[..], ctx)
+}
+
+/// Deterministic testable version of [`evaluate_well_unveil_v3`] accepting an arbitrary slice of
+/// real non-empty unveil options (`2` or `3` options; empty padded entries are ignored) and an
+/// offline batch evaluator closure.
+///
+/// Returns `Err` if ALL options fail to price (`None` from rate-limiting/offline), and marks the
+/// verdict banner `"CHECK"` if any option could not be priced so we never print fake `"PICK #1 (0.00d)"`.
+pub fn evaluate_well_unveil_options_v3_with_evaluator<F>(
+    base_item_text: &str,
+    options: &[String],
     ctx: &V3UnveilContext<'_>,
     mut batch_eval: F,
 ) -> Result<V3UnveilReport>
@@ -157,50 +170,88 @@ where
         .map_err(|e| anyhow!("Failed to parse unveil base item: {e}"))?;
     let cat_kind = detect_catalyst_kind_from_text(&stripped);
 
-    let synth_opts: [String; 3] = [
-        synthesize_unveil_candidate(&stripped, &parsed_base, &options[0], ctx.pdb, cat_kind.as_deref()),
-        synthesize_unveil_candidate(&stripped, &parsed_base, &options[1], ctx.pdb, cat_kind.as_deref()),
-        synthesize_unveil_candidate(&stripped, &parsed_base, &options[2], ctx.pdb, cat_kind.as_deref()),
-    ];
+    let real_opts: Vec<(usize, String)> = options
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, s)| {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| (idx, trimmed.to_string()))
+        })
+        .collect();
+    if real_opts.is_empty() {
+        return Err(anyhow!("No non-empty unveil options provided"));
+    }
+
+    let synth_opts: Vec<String> = real_opts
+        .iter()
+        .map(|(_, txt)| {
+            synthesize_unveil_candidate(&stripped, &parsed_base, txt, ctx.pdb, cat_kind.as_deref())
+        })
+        .collect();
     let base_proj = project_unfinished_defences_for_poe2price(&stripped, &parsed_base)
         .unwrap_or_else(|| stripped.clone());
 
-    let batch_inputs: [&str; 4] = [
-        synth_opts[0].as_str(),
-        synth_opts[1].as_str(),
-        synth_opts[2].as_str(),
-        base_proj.as_str(),
-    ];
+    let mut batch_inputs: Vec<&str> = Vec::with_capacity(synth_opts.len() + 1);
+    for s in &synth_opts {
+        batch_inputs.push(s.as_str());
+    }
+    batch_inputs.push(base_proj.as_str());
     let vals = batch_eval(&batch_inputs);
 
-    let opt_vals: [f64; 3] = [
-        round_4dp(vals.first().copied().flatten().unwrap_or(0.0)),
-        round_4dp(vals.get(1).copied().flatten().unwrap_or(0.0)),
-        round_4dp(vals.get(2).copied().flatten().unwrap_or(0.0)),
-    ];
-    let base_value_div = round_4dp(vals.get(3).copied().flatten().unwrap_or(0.0));
+    let opt_raw: Vec<Option<f64>> = (0..real_opts.len())
+        .map(|i| {
+            vals.get(i)
+                .copied()
+                .flatten()
+                .filter(|v| v.is_finite() && *v >= 0.0)
+        })
+        .collect();
+    let priced_count = opt_raw.iter().filter(|v| v.is_some()).count();
+    if priced_count == 0 {
+        return Err(anyhow!(
+            "Unveil pricing unavailable (all {} options unpriced / rate-limited)",
+            real_opts.len()
+        ));
+    }
+    let any_missing = priced_count < real_opts.len();
+    let base_value_div = round_4dp(
+        vals.get(real_opts.len())
+            .copied()
+            .flatten()
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .unwrap_or(0.0),
+    );
 
-    let mut ranked: Vec<V3UnveilOption> = (0..3)
-        .map(|i| V3UnveilOption {
-            index: i,
-            rank: 0,
-            option_text: options[i].trim().to_string(),
-            value_div: opt_vals[i],
-            delta_vs_second_div: 0.0,
-            synthesized_text: synth_opts[i].clone(),
+    let mut ranked: Vec<(V3UnveilOption, bool)> = real_opts
+        .iter()
+        .enumerate()
+        .map(|(pos, (orig_idx, txt))| {
+            let val_opt = opt_raw[pos];
+            (
+                V3UnveilOption {
+                    index: *orig_idx,
+                    rank: 0,
+                    option_text: txt.clone(),
+                    value_div: round_4dp(val_opt.unwrap_or(0.0)),
+                    delta_vs_second_div: 0.0,
+                    synthesized_text: synth_opts[pos].clone(),
+                },
+                val_opt.is_some(),
+            )
         })
         .collect();
     ranked.sort_by(|a, b| {
-        b.value_div
-            .total_cmp(&a.value_div)
-            .then_with(|| a.index.cmp(&b.index))
+        b.1.cmp(&a.1)
+            .then_with(|| b.0.value_div.total_cmp(&a.0.value_div))
+            .then_with(|| a.0.index.cmp(&b.0.index))
     });
 
-    let best_val = ranked[0].value_div;
-    let second_val = ranked[1].value_div;
+    let mut ranked_opts: Vec<V3UnveilOption> = ranked.into_iter().map(|(o, _)| o).collect();
+    let best_val = ranked_opts[0].value_div;
+    let second_val = ranked_opts.get(1).map(|o| o.value_div).unwrap_or(0.0);
     let margin = round_4dp((best_val - second_val).max(0.0));
 
-    for (pos, opt) in ranked.iter_mut().enumerate() {
+    for (pos, opt) in ranked_opts.iter_mut().enumerate() {
         opt.rank = pos + 1;
         opt.delta_vs_second_div = if pos == 0 {
             margin
@@ -214,23 +265,25 @@ where
             .price_div("Omen of Abyssal Echoes")
             .unwrap_or(0.0),
     );
-    // Recommend Omen of Abyssal Echoes reroll when all 3 unveil options are weak (adding less
-    // than 25% of the Echoes cost over the unfinished base value) on a high-value base worth
-    // at least 1.5x the Echoes cost.
     let best_lift = (best_val - base_value_div).max(0.0);
-    let recommend_echoes_reroll = echoes_cost_div > 0.0
+    let recommend_echoes_reroll = !any_missing
+        && echoes_cost_div > 0.0
         && base_value_div >= echoes_cost_div * 1.5
         && best_lift < echoes_cost_div * 0.25;
 
-    let best_pick_num = ranked[0].index + 1;
-    let verdict_banner = if recommend_echoes_reroll {
+    let best_pick_num = ranked_opts[0].index + 1;
+    let verdict_banner = if any_missing {
         format!(
-            "REROLL w/ Abyssal Echoes ({echoes_cost_div:.2}d) — all 3 options weak (best #{best_pick_num}: {best_val:.2}d vs {base_value_div:.2}d base)"
+            "CHECK — partial unveil pricing ({priced_count}/{} priced; best priced #{best_pick_num}: {best_val:.2}d)",
+            real_opts.len()
+        )
+    } else if recommend_echoes_reroll {
+        format!(
+            "REROLL w/ Abyssal Echoes ({echoes_cost_div:.2}d) — all {} options weak (best #{best_pick_num}: {best_val:.2}d vs {base_value_div:.2}d base)",
+            real_opts.len()
         )
     } else {
-        format!(
-            "PICK #{best_pick_num} ({best_val:.2}d, +{margin:.2}d over #2)"
-        )
+        format!("PICK #{best_pick_num} ({best_val:.2}d, +{margin:.2}d over #2)")
     };
 
     Ok(V3UnveilReport {
@@ -241,14 +294,27 @@ where
         },
         base_type: parsed_base.base_type,
         slot_key: parsed_base.slot_key,
-        best_index: ranked[0].index,
+        best_index: ranked_opts[0].index,
         best_value_div: best_val,
         margin_over_second_div: margin,
         base_value_div,
         echoes_cost_div,
         recommend_echoes_reroll,
         verdict_banner,
-        options: ranked,
+        options: ranked_opts,
         elapsed_ms: t0.elapsed().as_millis() as u64,
     })
+}
+
+/// Deterministic testable version of [`evaluate_well_unveil_v3`] accepting a 3-element option array.
+pub fn evaluate_well_unveil_v3_with_evaluator<F>(
+    base_item_text: &str,
+    options: &[String; 3],
+    ctx: &V3UnveilContext<'_>,
+    batch_eval: F,
+) -> Result<V3UnveilReport>
+where
+    F: FnMut(&[&str]) -> Vec<Option<f64>>,
+{
+    evaluate_well_unveil_options_v3_with_evaluator(base_item_text, &options[..], ctx, batch_eval)
 }

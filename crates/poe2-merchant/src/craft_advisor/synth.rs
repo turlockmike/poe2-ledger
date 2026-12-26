@@ -41,9 +41,12 @@ pub fn strip_inline_roll_ranges(line: &str) -> String {
                 continue;
             }
         }
-        let ch = line[i..].chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
+        if let Some(ch) = line[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
     }
     out
 }
@@ -68,10 +71,19 @@ pub fn scale_mod_numbers_floor(line: &str, mult: f64) -> String {
             let num_str = &line[start..i];
             if let Ok(v) = num_str.parse::<f64>() {
                 if has_dot {
-                    let sv = ((v * mult) * 10.0).floor() * 0.1;
+                    let sv = ((v * mult) * 10.0 + 1e-9).floor() * 0.1;
                     out.push_str(&format!("{sv:.1}"));
                 } else {
-                    let sv = (v * mult).floor() as i64;
+                    // Use exact integer arithmetic for integer % quality scaling so IEEE-754
+                    // `100.0 * 1.15 = 114.99999999999999` never loses 1 point!
+                    let q_pct = ((mult - 1.0) * 100.0).round() as i64;
+                    let sv = if let Ok(vi) = num_str.parse::<i64>()
+                        && (mult - (1.0 + (q_pct as f64) * 0.01)).abs() < 1e-9
+                    {
+                        (vi * (100 + q_pct)) / 100
+                    } else {
+                        (v * mult + 1e-9).floor() as i64
+                    };
                     out.push_str(&sv.to_string());
                 }
                 if i < n
@@ -90,10 +102,11 @@ pub fn scale_mod_numbers_floor(line: &str, mult: f64) -> String {
             } else {
                 out.push_str(num_str);
             }
-        } else {
-            let ch = line[i..].chars().next().unwrap();
+        } else if let Some(ch) = line[i..].chars().next() {
             out.push(ch);
             i += ch.len_utf8();
+        } else {
+            break;
         }
     }
     out

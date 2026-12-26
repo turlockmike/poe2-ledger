@@ -1,4 +1,5 @@
 //! Objective 16: Comprehensive 19-Slot Invariant & Property Fuzz Suite + Wave G2 Core Regressions.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 //!
 //! Covers all 19 supported PoE2 1.0 slots across Normal, Magic, Rare, Fractured, Desecrated,
 //! Corrupted, Lament Amulet, Breach Ring, 2S/3S, Astrid's Creativity, and i64 vs i82 states.

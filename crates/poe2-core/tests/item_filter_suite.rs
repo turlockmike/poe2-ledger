@@ -1,6 +1,7 @@
 //! Regression tests for the customizable PoE2 Item Filter Overlay engine,
 //! verifying base-item defense profiles, Magic/Rare/Alt-inspect tier resolution,
 //! hybrid defensive mod recognition, and rule evaluation.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use poe2_core::item_filter::{
     AffixSideFilter, DefenseFilter, FilterDb, FilterIcon, FilterOverlayStyle, ItemFilterConfig,

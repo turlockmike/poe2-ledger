@@ -786,9 +786,11 @@ mod tests {
         let parsed: MerchantReport = serde_json::from_str(&out).expect("parse MerchantReport");
         assert_eq!(parsed.tabs.len(), 1);
         assert_eq!(parsed.tabs[0].summary.name, "2+d");
-        assert_eq!(parsed.tabs[0].summary.cut, 1);
-        assert_eq!(parsed.actionable_items.len(), 1);
-        assert_eq!(parsed.actionable_items[0].id, "m1");
+        assert_eq!(parsed.tabs[0].summary.total, 1);
+        // P0 #8: Offline item with zero price evidence MUST HOLD (never blind age-cut)
+        assert_eq!(parsed.tabs[0].summary.cut, 0);
+        assert_eq!(parsed.tabs[0].summary.hold, 1);
+        assert!(parsed.actionable_items.is_empty());
         assert!(lg_dir.join(REPRICE_SHEET_FILENAME).is_file());
 
         let _ = std::fs::remove_dir_all(&dir);

@@ -391,47 +391,52 @@ pub fn run_desktop_app(
         let sdir_for_view = state_dir_owned.clone();
         let cmd_for_view = cmd_tx.clone();
 
-        let win_handle = cx
-            .open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(bounds)),
-                    titlebar: Some(TitlebarOptions {
-                        title: Some(SharedString::from(WINDOW_TITLE)),
-                        ..Default::default()
-                    }),
-                    focus: !start_minimized,
-                    show: !start_minimized,
+        let win_handle = match cx.open_window(
+            WindowOptions {
+                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(TitlebarOptions {
+                    title: Some(SharedString::from(WINDOW_TITLE)),
                     ..Default::default()
-                },
-                move |window, cx| {
-                    // Intercept close (X) -> hide to System Tray instead of quitting the HUD
-                    let close_app_tx = app_tx_for_close.clone();
-                    window.on_window_should_close(cx, move |_w, _cx| {
-                        vis_for_close.store(false, Ordering::Release);
-                        if let Some(hwnd) = find_companion_hwnd() {
-                            unsafe {
-                                let _ = ShowWindow(hwnd, SW_HIDE);
-                            }
+                }),
+                focus: !start_minimized,
+                show: !start_minimized,
+                ..Default::default()
+            },
+            move |window, cx| {
+                // Intercept close (X) -> hide to System Tray instead of quitting the HUD
+                let close_app_tx = app_tx_for_close.clone();
+                window.on_window_should_close(cx, move |_w, _cx| {
+                    vis_for_close.store(false, Ordering::Release);
+                    if let Some(hwnd) = find_companion_hwnd() {
+                        unsafe {
+                            let _ = ShowWindow(hwnd, SW_HIDE);
                         }
-                        let _ = close_app_tx.unbounded_send(AppEvent::HiddenToTray);
-                        schedule_hidden_vram_trim(Arc::clone(&vis_for_close));
-                        false
-                    });
+                    }
+                    let _ = close_app_tx.unbounded_send(AppEvent::HiddenToTray);
+                    schedule_hidden_vram_trim(Arc::clone(&vis_for_close));
+                    false
+                });
 
-                    cx.new(|cx| {
-                        LedgerApp::new(
-                            snap_for_view,
-                            icons_for_view,
-                            db_for_view,
-                            sdir_for_view,
-                            cmd_for_view,
-                            vis_for_view,
-                            cx,
-                        )
-                    })
-                },
-            )
-            .expect("open GPUI companion window");
+                cx.new(|cx| {
+                    LedgerApp::new(
+                        snap_for_view,
+                        icons_for_view,
+                        db_for_view,
+                        sdir_for_view,
+                        cmd_for_view,
+                        vis_for_view,
+                        cx,
+                    )
+                })
+            },
+        ) {
+            Ok(h) => h,
+            Err(err) => {
+                tracing::error!(error = %err, "failed to open GPUI companion window");
+                cx.quit();
+                return;
+            }
+        };
 
         if let Some(hwnd) = find_companion_hwnd() {
             apply_dark_titlebar(hwnd);

@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use poe2_core::stack_digits::StackDigitReader;
 use poe2_cv::{ImageBgr, Rect, imread_bgr};
 use std::path::{Path, PathBuf};

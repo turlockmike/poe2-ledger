@@ -1,0 +1,7 @@
+# Strict production lint policy (Claude adversarial critic gate):
+# Production code is banned from .unwrap() / .expect() / panic! via [workspace.lints.clippy],
+# while #[cfg(test)] unit/integration tests may assert cleanly.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+allow-indexing-slicing-in-tests = true

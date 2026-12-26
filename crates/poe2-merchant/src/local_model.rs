@@ -142,11 +142,14 @@ impl DecayedStat {
         self.last_seen_epoch_s = now_s.max(self.last_seen_epoch_s);
     }
 
-    /// Apply a bounded multiplicative log-space shift (`value *= exp(delta_log)`).
+    /// Apply a bounded multiplicative log-space shift (`value *= exp(delta_log)`), decaying old
+    /// weight by the 48h half-life first so live-comp updates never defeat exponential time decay.
     pub fn apply_log_step(&mut self, delta_log: f64, now_s: u64) {
         if !delta_log.is_finite() || !self.value.is_finite() || self.value <= 0.0 {
             return;
         }
+        let decay = decay_factor(self.last_seen_epoch_s, now_s);
+        self.weight = round_4dp((self.weight * decay).clamp(0.5, MAX_STAT_WEIGHT));
         let shifted = (self.value.ln() + delta_log)
             .exp()
             .clamp(MIN_BASE_EX, MAX_BASE_EX);
@@ -310,6 +313,8 @@ impl ModFactorCurve {
         }
         let step = delta_log.clamp(-0.30, 0.30);
         let knot = &mut self.knots[best_idx];
+        let decay = decay_factor(knot.last_seen_epoch_s, now_s);
+        knot.weight = round_4dp((knot.weight * decay).clamp(0.5, MAX_STAT_WEIGHT));
         knot.log_mult = round_4dp((knot.log_mult + step).clamp(MIN_LOG_MULT, MAX_LOG_MULT));
         knot.samples = knot.samples.saturating_add(1);
         knot.last_seen_epoch_s = now_s.max(knot.last_seen_epoch_s);
@@ -568,9 +573,12 @@ fn strip_inline_roll_ranges(s: &str) -> String {
                 continue;
             }
         }
-        let ch = s[i..].chars().next().unwrap();
-        out.push(ch);
-        i += ch.len_utf8();
+        if let Some(ch) = s[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
     }
     out
 }
@@ -624,8 +632,7 @@ pub fn normalize_mod_key_and_roll(raw: &str) -> (String, f64) {
             }
             key.push('#');
             last_was_space = false;
-        } else {
-            let ch = cleaned[i..].chars().next().unwrap();
+        } else if let Some(ch) = cleaned[i..].chars().next() {
             i += ch.len_utf8();
             if ch.is_whitespace() {
                 if !last_was_space && !key.is_empty() {
@@ -636,6 +643,8 @@ pub fn normalize_mod_key_and_roll(raw: &str) -> (String, f64) {
                 key.push(ch);
                 last_was_space = false;
             }
+        } else {
+            break;
         }
     }
 
@@ -1436,25 +1445,68 @@ static MODEL_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedFile<LocalFactorModel>
     OnceLock::new();
 static OVERRIDES_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedFile<ModelOverridesFile>>>> =
     OnceLock::new();
+static MODEL_UPDATE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 fn file_sig(path: &Path) -> Option<(Option<SystemTime>, u64)> {
     let meta = fs::metadata(path).ok()?;
     Some((meta.modified().ok(), meta.len()))
 }
 
-/// Load `local_factor_model.json` directly from disk (returns empty model if missing/corrupt).
+fn quarantine_corrupt_file(path: &Path, reason: &str) {
+    let ts = now_epoch_secs();
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "file".to_string());
+    let ext = path
+        .extension()
+        .map(|s| format!(".{}", s.to_string_lossy()))
+        .unwrap_or_default();
+    let backup = path.with_file_name(format!("{stem}.corrupt-{ts}{ext}"));
+    let _ = fs::rename(path, &backup);
+    eprintln!(
+        "[poe2-merchant] warning: quarantined corrupt model file {} -> {} ({reason})",
+        path.display(),
+        backup.display()
+    );
+}
+
+/// Strictly load `local_factor_model.json` from disk: returns `Ok(empty)` ONLY on `NotFound`;
+/// returns `Err` on parse or I/O failure so callers never silently overwrite a valid file on
+/// transient read errors.
+pub fn load_local_factor_model_strict(league_dir: &Path, league: &str) -> Result<LocalFactorModel> {
+    let path = local_factor_model_path(league_dir);
+    let raw = match fs::read_to_string(&path) {
+        Ok(r) => r,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(LocalFactorModel::new(league));
+        }
+        Err(e) => {
+            return Err(anyhow::Error::new(e))
+                .with_context(|| format!("read {}", path.display()));
+        }
+    };
+    let mut m: LocalFactorModel = serde_json::from_str(&raw)
+        .with_context(|| format!("parse {}", path.display()))?;
+    if m.league.trim().is_empty() {
+        m.league = league.trim().to_string();
+    }
+    Ok(m)
+}
+
+/// Load `local_factor_model.json` directly from disk; quarantines corrupt JSON rather than
+/// silently destroying it.
 pub fn load_local_factor_model(league_dir: &Path, league: &str) -> LocalFactorModel {
     let path = local_factor_model_path(league_dir);
-    fs::read_to_string(&path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<LocalFactorModel>(&raw).ok())
-        .map(|mut m| {
-            if m.league.trim().is_empty() {
-                m.league = league.trim().to_string();
+    match load_local_factor_model_strict(league_dir, league) {
+        Ok(m) => m,
+        Err(e) => {
+            if path.is_file() {
+                quarantine_corrupt_file(&path, &format!("{e:#}"));
             }
-            m
-        })
-        .unwrap_or_else(|| LocalFactorModel::new(league))
+            LocalFactorModel::new(league)
+        }
+    }
 }
 
 /// Load `local_factor_model.json` via an mtime/size-validated in-memory cache (`< 0.05ms` hit,
@@ -1489,6 +1541,71 @@ pub fn load_local_factor_model_cached(league_dir: &Path, league: &str) -> LocalF
     model
 }
 
+/// Serialized read-modify-write update of `local_factor_model.json` under an in-process mutex +
+/// cross-process `.lock` file so parallel Stage B/C threads and GUI/CLI processes never clobber
+/// each other's learned updates.
+pub fn update_local_factor_model_locked<F>(
+    league_dir: &Path,
+    league: &str,
+    mut update: F,
+) -> Result<bool>
+where
+    F: FnMut(&mut LocalFactorModel) -> bool,
+{
+    let _in_proc = MODEL_UPDATE_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+
+    let lock_path = local_factor_model_path(league_dir).with_extension("lock");
+    if let Some(parent) = lock_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let mut lock_acquired = false;
+    for attempt in 0..8u64 {
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock_path)
+        {
+            Ok(_) => {
+                lock_acquired = true;
+                break;
+            }
+            Err(_) => {
+                // Reclaim stale lock older than 10s
+                if let Ok(meta) = fs::metadata(&lock_path)
+                    && let Ok(mod_t) = meta.modified()
+                    && mod_t.elapsed().is_ok_and(|d| d.as_secs() >= 10)
+                {
+                    let _ = fs::remove_file(&lock_path);
+                    continue;
+                }
+                if attempt < 7 {
+                    std::thread::sleep(std::time::Duration::from_millis(8 + attempt * 5));
+                }
+            }
+        }
+    }
+
+    struct LockGuard<'a>(&'a Path, bool);
+    impl Drop for LockGuard<'_> {
+        fn drop(&mut self) {
+            if self.1 {
+                let _ = fs::remove_file(self.0);
+            }
+        }
+    }
+    let _file_guard = LockGuard(&lock_path, lock_acquired);
+
+    let mut model = load_local_factor_model(league_dir, league);
+    let dirty = update(&mut model);
+    if dirty {
+        save_local_factor_model_atomic(league_dir, &model)?;
+    }
+    Ok(dirty)
+}
+
 /// Atomically persist `local_factor_model.json` and refresh the in-memory cache.
 /// NEVER touches `model_overrides.json`.
 pub fn save_local_factor_model_atomic(
@@ -1515,13 +1632,37 @@ pub fn save_local_factor_model_atomic(
     Ok(())
 }
 
-/// Load `model_overrides.json` directly from disk (returns empty overrides if missing/corrupt).
-pub fn load_model_overrides(league_dir: &Path) -> ModelOverridesFile {
+/// Strictly load `model_overrides.json`: returns `Ok(default)` ONLY when the file does not exist;
+/// returns `Err` on parse/syntax errors so CLI edits (`pcb model override`) NEVER silently wipe a
+/// user's hand-tuned overrides after a JSON typo!
+pub fn load_model_overrides_strict(league_dir: &Path) -> Result<ModelOverridesFile> {
     let path = model_overrides_path(league_dir);
-    fs::read_to_string(&path)
-        .ok()
-        .and_then(|raw| serde_json::from_str::<ModelOverridesFile>(&raw).ok())
-        .unwrap_or_default()
+    let raw = match fs::read_to_string(&path) {
+        Ok(r) => r,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ModelOverridesFile::default());
+        }
+        Err(e) => {
+            return Err(anyhow::Error::new(e))
+                .with_context(|| format!("read {}", path.display()));
+        }
+    };
+    serde_json::from_str::<ModelOverridesFile>(&raw)
+        .with_context(|| format!("invalid JSON in {} — fix syntax before saving", path.display()))
+}
+
+/// Load `model_overrides.json` for read-only inference (logs warning on syntax error without
+/// touching the file on disk).
+pub fn load_model_overrides(league_dir: &Path) -> ModelOverridesFile {
+    match load_model_overrides_strict(league_dir) {
+        Ok(ov) => ov,
+        Err(e) => {
+            eprintln!(
+                "[poe2-merchant] warning: failed to load model_overrides.json ({e}); using empty overrides for read-only inference"
+            );
+            ModelOverridesFile::default()
+        }
+    }
 }
 
 /// Load `model_overrides.json` via an mtime/size-validated in-memory cache (`< 0.05ms` hit,
@@ -1838,13 +1979,13 @@ pub fn seed_local_model_from_caches(
         {
             continue;
         }
-        let live_div = rec
+        // NEVER fall back to our own `sell_div` (that would train the model on its own prior output!)
+        let Some(live_div) = rec
             .live_comps_median_div
             .filter(|v| v.is_finite() && *v > 0.0)
-            .unwrap_or(rec.sell_div);
-        if !live_div.is_finite() || live_div <= 0.0 {
+        else {
             continue;
-        }
+        };
         if !rec.hash.is_empty() && !seen_hist_hashes.insert(rec.hash.clone()) {
             continue;
         }

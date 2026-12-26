@@ -12,7 +12,7 @@ use poe2_core::rare::{
 use poe2_core::state::league_state_dir;
 use poe2_craft_solver::Poe2Db;
 use poe2_merchant::craft_advisor::{
-    CraftAdvisorReport, V3UnveilContext, V3UnveilReport, evaluate_well_unveil_v3,
+    CraftAdvisorReport, V3UnveilContext, V3UnveilReport, evaluate_well_unveil_options_v3,
 };
 use poe2_merchant::live_comps::PriceReliability;
 use poe2_merchant::v3_pricer::V3PriceSource;
@@ -52,8 +52,8 @@ pub(crate) fn format_trade2_sync_status_error(
     format!("{op_label}: {full}")
 }
 
-/// Select the next Merchant tab with pending `CUT`/`RAISE` price changes by tab name
-/// (skipping finished/HOLD-only tabs so F6 never wastes presses or skips tabs after edits).
+/// Select the next Merchant tab with pending `CUT`/`RAISE`/`CRAFT` actions by tab name
+/// (skipping finished/HOLD-only tabs so F6 never wastes presses or skips CRAFT-only tabs).
 #[cfg(any(windows, test))]
 pub(crate) fn next_pending_reprice_tab(
     sheet: &poe2_core::reprice::RepriceSheet,
@@ -62,10 +62,7 @@ pub(crate) fn next_pending_reprice_tab(
     let all_tabs = poe2_core::reprice::ordered_tabs(sheet);
     let pending_tabs: Vec<String> = all_tabs
         .iter()
-        .filter(|t| {
-            let s = sheet.tab_summary(t);
-            s.pending_cut + s.pending_raise > 0
-        })
+        .filter(|t| sheet.tab_summary(t).pending_actionable > 0)
         .cloned()
         .collect();
     if pending_tabs.is_empty() {
@@ -512,6 +509,18 @@ pub(crate) fn mark_hud_card_fetching_live_comps(card: &mut poe2_core::models::Hu
         ch.move_subline = Some("Fetching Live Trade2 Comps…".to_string());
     }
     card.price_detail = Some("Fetching Live Trade2 Comps…".to_string());
+}
+
+pub(crate) fn mark_hud_card_live_comps_failed(
+    card: &mut poe2_core::models::HudUpgradeCard,
+    reason: &str,
+) {
+    let short: String = reason.chars().take(72).collect();
+    if let Some(ref mut ch) = card.craft_hud {
+        ch.valuation_source = "Live Comps Failed".to_string();
+        ch.move_subline = Some(short.clone());
+    }
+    card.price_detail = Some(short);
 }
 
 /// Build the Direct2D `Ctrl+C` Craft/Price HUD card directly from a V3 [`CraftAdvisorReport`].
@@ -1300,11 +1309,9 @@ pub(crate) fn hud_unveil_card_from_v3(
         })
         .collect();
 
-    let reroll_ev_div = if urep.recommend_echoes_reroll {
-        (urep.base_value_div + urep.echoes_cost_div * 0.25).max(urep.best_value_div + 0.1)
-    } else {
-        0.0
-    };
+    // Never fabricate a fake reroll EV formula (`base + 0.25*cost`); keep 0.0 when only
+    // heuristic Echoes advice is available without a full pool_eval reroll expectation.
+    let reroll_ev_div = 0.0;
 
     poe2_core::models::HudUnveilCard {
         modal_title,
@@ -1434,11 +1441,6 @@ pub(crate) fn scan_frame_and_build_unveil_card(
     let cpd = sprices.effective_cpd();
     let league_dir = league_state_dir(state_dir, league);
 
-    let opt_arr: [String; 3] = [
-        choices.first().cloned().unwrap_or_default(),
-        choices.get(1).cloned().unwrap_or_default(),
-        choices.get(2).cloned().unwrap_or_default(),
-    ];
     let ctx = V3UnveilContext {
         league,
         league_dir: &league_dir,
@@ -1447,7 +1449,7 @@ pub(crate) fn scan_frame_and_build_unveil_card(
         no_cache: false,
         bin_override: None,
     };
-    let urep = match evaluate_well_unveil_v3(item_text, &opt_arr, &ctx) {
+    let urep = match evaluate_well_unveil_options_v3(item_text, &choices, &ctx) {
         Ok(r) => r,
         Err(e) => {
             tracing::warn!(error = %e, choices = ?choices, "V3 unveil choice ranking failed");
@@ -1507,7 +1509,17 @@ pub(crate) fn load_poe2db_cached<'a>(
         None => true,
     };
     if needs_reload {
-        let db = Poe2Db::load_from_file(&path).ok()?;
+        let db = match Poe2Db::load_from_file(&path) {
+            Ok(db) => db,
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    path = %path.display(),
+                    "failed to load local PoE2 1.0 poe2db_1_0.json"
+                );
+                return None;
+            }
+        };
         tracing::info!(
             slots = db.slot_count(),
             path = %path.display(),

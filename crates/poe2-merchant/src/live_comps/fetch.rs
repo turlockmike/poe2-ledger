@@ -65,7 +65,7 @@ where
         resp_opt = Some(resp);
         break;
     }
-    let mut resp = resp_opt.expect("trade2 response set");
+    let mut resp = resp_opt.ok_or_else(|| anyhow::anyhow!("Trade2 {label} returned no response"))?;
     let status = resp.status().as_u16();
     if status >= 400 {
         let body = resp.body_mut().read_to_string().unwrap_or_default();
@@ -253,10 +253,12 @@ fn execute_trade2_comp_query(
                 if !amount.is_finite() || amount <= 0.0 {
                     continue;
                 }
-                let price_div = (convert_price_to_div(amount, currency, chaos_per_div, ex_per_div)
-                    * 10_000.0)
-                    .round()
-                    * 0.0001;
+                let Some(raw_div) =
+                    convert_price_to_div(amount, currency, chaos_per_div, ex_per_div)
+                else {
+                    continue;
+                };
+                let price_div = (raw_div * 10_000.0).round() * 0.0001;
                 let name = item
                     .get("name")
                     .and_then(|v| v.as_str())

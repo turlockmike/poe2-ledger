@@ -14,7 +14,8 @@ use crate::hud_cards::{
     build_v3_instant_loading_hud_card, capture_and_build_expedition_card,
     capture_and_build_unveil_card, compute_unveil_exempt_rects, is_poe2_clipboard_item,
     load_craft_prices_cached, load_market_comps_cached, load_poe2db_cached,
-    mark_hud_card_fetching_live_comps, next_pending_reprice_tab, select_f8_unveil_item_text,
+    mark_hud_card_fetching_live_comps, mark_hud_card_live_comps_failed, next_pending_reprice_tab,
+    select_f8_unveil_item_text,
     should_clear_hud_for_focus_loss,
 };
 use crate::resolve_live_league;
@@ -1757,6 +1758,45 @@ pub(crate) fn run_hud_worker(
                                 );
                             }
                         }
+                    }
+                    continue;
+                }
+                crate::craft_lab_worker::CraftLabEvt::LiveCompsFailed { req_id, reason } => {
+                    if pending_craft_hud.as_ref().is_some_and(|p| p.0 == req_id) {
+                        pending_craft_hud = None;
+                    }
+                    if let Some((raw_txt, cx, cy, is_unique, mut card)) = active_ctrl_c_hud.clone()
+                    {
+                        mark_hud_card_live_comps_failed(&mut card, &reason);
+                        if let Some(ref win) = current_win
+                            && win.visible_unobstructed
+                        {
+                            let mut scene = engine.last_scene.clone().unwrap_or_else(|| {
+                                let view = poe2_core::models::GameView::new(
+                                    win.client_box.width,
+                                    win.client_box.height,
+                                );
+                                poe2_core::models::HudScene {
+                                    screen: win.client_box,
+                                    scale: view.scale,
+                                    crop_left: view.crop_left,
+                                    labels: Vec::new(),
+                                    summary_lines: Vec::new(),
+                                    summary_anchor: None,
+                                    cutouts: Vec::new(),
+                                    filter_badges: Vec::new(),
+                                    upgrade_card: None,
+                                    unveil_card: None,
+                                    expedition_card: None,
+                                    theme: engine.settings.theme.clone(),
+                                }
+                            });
+                            scene.upgrade_card = Some(card.clone());
+                            if let Some(h) = &mut hud {
+                                let _ = h.draw(&scene);
+                            }
+                        }
+                        active_ctrl_c_hud = Some((raw_txt, cx, cy, is_unique, card));
                     }
                     continue;
                 }

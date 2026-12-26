@@ -137,14 +137,15 @@ impl StackDigitReader {
                 break;
             }
             let mut run = vec![first];
+            let mut prev = first;
             for b in &boxes[start_idx + 1..] {
-                let prev = *run.last().unwrap();
                 if b.x <= prev.x + prev.width + max_gap {
                     let same_top = b.y.abs_diff(first.y) <= max_top_diff;
                     let same_bottom =
                         (b.y + b.height).abs_diff(first.y + first.height) <= max_bot_diff;
                     if same_top && same_bottom {
                         run.push(b);
+                        prev = b;
                     }
                 } else {
                     break;

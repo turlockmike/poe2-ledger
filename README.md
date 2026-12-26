@@ -86,10 +86,10 @@ pcb mcp                      # Exposes pcb://crafting-laws, pcb://poe1-crafting-
 | `poe2-core` | Stash/panel vision, stack-digit OCR, tooltip occluder detection, pricing, repricing, craft-stash auditing, and state/map-run ledger |
 | `poe2-win` | Win32/WinRT integration: DirectComposition/Direct2D HUD, `CreateDIBSection` capture, WinRT OCR, hotkeys, Windows Credential Manager, and isolated PoE sign-in |
 | `poe2-craft-sim` | Headless PoE2 1.0 crafting probability & simulation math (single-step odds/CI, `ilvl` sweetspots, absorbing Markov chains, Monte Carlo funnels) |
-| `poe2-craft-solver` | Headless PoE2 1.0 crafting solver: item parser, feature extractor, monotonic Histogram GBDT (`POE2TR02`) trainer/inference, Expectimax, and MDP policy iteration |
-| `poe2-merchant` | `#![forbid(unsafe_code)]` filesystem data models, atomic sidecars, Ange sales/history, and the 7-submodule `live_surface/` Live Trade2 Slot Surface engine across 19 slots |
+| `poe2-craft-solver` | `#![forbid(unsafe_code)]` PoE2 1.0 item parser, `poe2db_1_0.json` / `base_items_1_0.json` loaders, orb legality gates, `SolverPrices`, and Well of Souls OCR parser |
+| `poe2-merchant` | `#![forbid(unsafe_code)]` V3 Unified Live Pricer, Self-Learning Local Factor Model, data-driven Concrete-Outcome Craft Advisor (`craft_advisor/`), 10-slot Recipe Scanner, live Trade2 comps, and atomic sidecars |
 | `poe2-ledger` | Standalone desktop app (`poe2-crafting-bench.exe`): native GPUI Companion UI (`gpui_playbook.rs`, `gpui_primitives.rs`, Craft Lab, Craft Stash, Merchant), System Tray, loopback HTTP API, HUD worker |
-| `poe2-ledger-cli` | Scriptable CLI (`pcb.exe`) for offline crafting advice, legal-move inspection, live surface warming, stash/HUD simulation, and ledger inspection |
+| `poe2-ledger-cli` | Scriptable CLI (`pcb.exe`) for V3 crafting advice, local model tuning, live comps, recipe scanning, legal-move inspection, stash/HUD simulation, and ledger inspection |
 
 ## Build, Test & Package (Windows x64)
 

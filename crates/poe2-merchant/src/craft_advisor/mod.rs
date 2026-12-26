@@ -33,7 +33,7 @@ use std::time::Instant;
 pub use eval::{
     CollectedOutcomes, MAX_ADVISOR_UNIQUE_OUTCOMES, collect_unique_outcome_texts,
     evaluate_candidates, evaluate_candidates_with_evaluator, price_outcome_texts_with_local_model,
-    score_candidates_with_batch_prices,
+    rerank_advisor_moves, score_candidates_with_batch_prices,
 };
 pub use moves::{
     CandidateMove, CandidateOutcome, OutcomeAlgebra, generate_candidate_moves,
@@ -49,7 +49,8 @@ pub use synth::{
     remove_mod_and_add, replace_ele_res_with_chaos_res, set_catalyst_quality,
 };
 pub use unveil::{
-    V3UnveilContext, V3UnveilOption, V3UnveilReport, evaluate_well_unveil_v3,
+    V3UnveilContext, V3UnveilOption, V3UnveilReport, evaluate_well_unveil_options_v3,
+    evaluate_well_unveil_options_v3_with_evaluator, evaluate_well_unveil_v3,
     evaluate_well_unveil_v3_with_evaluator,
 };
 

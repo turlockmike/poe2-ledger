@@ -699,13 +699,14 @@ fn smart_stat_selection_handles_uncovered_slots_spirit_exact_min_rarity_implicit
         q_hyb.query_body["query"]["filters"]["equipment_filters"]["filters"]["ar"]["min"],
         76
     );
-    let hyb_ids: Vec<&str> = q_hyb.query_body["query"]["stats"][0]["filters"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|f| f["id"].as_str())
-        .collect();
-    assert!(hyb_ids.contains(&STAT_ARMOUR_TO_ELE_EXP));
+    assert!(
+        q_hyb.query_body["query"]["stats"][0]["filters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|f| f["id"].as_str())
+            .any(|id| id == STAT_ARMOUR_TO_ELE_EXP)
+    );
 
     // 3. T1 single-attribute on Ring emits pseudo single-attr instead of only generic Attrs
     let ring = LiveCompQueryInput {

@@ -889,12 +889,6 @@ fn render_sim_controls(app: &LedgerApp, cx: &mut Context<LedgerApp>) -> Div {
     );
 
     // Optional Mod Blocking pills (top 10 non-target families)
-    let blockable: Vec<&FamilyOption> = ui
-        .cached_families
-        .iter()
-        .filter(|o| o.family != ui.target_family)
-        .take(10)
-        .collect();
     let block_row = div()
         .flex()
         .flex_wrap()
@@ -906,7 +900,13 @@ fn render_sim_controls(app: &LedgerApp, cx: &mut Context<LedgerApp>) -> Div {
                 .text_color(rgb(MUTED))
                 .child("Block existing mods:"),
         )
-        .children(blockable.into_iter().enumerate().map(|(i, opt)| {
+        .children(
+            ui.cached_families
+                .iter()
+                .filter(|o| o.family != ui.target_family)
+                .take(10)
+                .enumerate()
+                .map(|(i, opt)| {
             let is_blk = ui.blocked_groups.iter().any(|b| b == &opt.family);
             let fam_owned = opt.family.clone();
             tier_filter_pill(("sim-blk", i), &opt.family, AMBER, is_blk).on_click(cx.listener(

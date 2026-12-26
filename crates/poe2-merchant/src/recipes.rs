@@ -785,7 +785,8 @@ where
         resp_opt = Some(resp);
         break;
     }
-    let mut resp = resp_opt.expect("trade2 response set");
+    let mut resp = resp_opt
+        .ok_or_else(|| anyhow::anyhow!("Trade2 {label} did not return a response"))?;
     let status = resp.status().as_u16();
     if status >= 400 {
         let body = resp.body_mut().read_to_string().unwrap_or_default();

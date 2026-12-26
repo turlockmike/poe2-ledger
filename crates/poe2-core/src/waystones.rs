@@ -1518,8 +1518,9 @@ impl NfaBuilder {
             return Some(branches[0]);
         }
         let join = self.push(NfaState::Split(usize::MAX, usize::MAX));
-        let mut cur_start = branches.last().unwrap().0;
-        self.patch(branches.last().unwrap().1, join);
+        let &(last_start, last_end) = branches.last()?;
+        let mut cur_start = last_start;
+        self.patch(last_end, join);
         for &(s, e) in branches[..branches.len() - 1].iter().rev() {
             self.patch(e, join);
             cur_start = self.push(NfaState::Split(s, cur_start));
@@ -1539,7 +1540,9 @@ impl NfaBuilder {
         for i in 0..items.len() - 1 {
             self.patch(items[i].1, items[i + 1].0);
         }
-        Some((items[0].0, items.last().unwrap().1))
+        let &(first_start, _) = items.first()?;
+        let &(_, last_end) = items.last()?;
+        Some((first_start, last_end))
     }
 
     fn parse_quantified(&mut self, bytes: &[u8], pos: &mut usize) -> Option<(usize, usize)> {

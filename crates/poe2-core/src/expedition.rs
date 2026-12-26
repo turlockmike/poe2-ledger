@@ -421,6 +421,11 @@ fn strip_row_chrome(raw: &str) -> &str {
         .trim()
 }
 
+fn is_single_mult_token(tok: &str) -> bool {
+    let mut chars = tok.chars();
+    matches!((chars.next(), chars.next()), (Some(ch), None) if is_mult_char(ch))
+}
+
 fn parse_quantity_and_candidate(raw: &str) -> ParsedRewardLine {
     let cleaned = strip_row_chrome(raw);
     let tokens: Vec<&str> = cleaned.split_whitespace().collect();
@@ -436,7 +441,7 @@ fn parse_quantity_and_candidate(raw: &str) -> ParsedRewardLine {
     if tokens.len() >= 3 {
         let t0 = tokens[0];
         let t1 = tokens[1];
-        if t1.chars().count() == 1 && is_mult_char(t1.chars().next().unwrap()) {
+        if is_single_mult_token(t1) {
             if let Some(q) = parse_qty_token(t0) {
                 return ParsedRewardLine {
                     quantity: Some(q),
@@ -452,7 +457,7 @@ fn parse_quantity_and_candidate(raw: &str) -> ParsedRewardLine {
                 };
             }
         }
-        if t0.chars().count() == 1 && is_mult_char(t0.chars().next().unwrap()) {
+        if is_single_mult_token(t0) {
             if let Some(q) = parse_qty_token(t1) {
                 return ParsedRewardLine {
                     quantity: Some(q),
@@ -495,7 +500,7 @@ fn parse_quantity_and_candidate(raw: &str) -> ParsedRewardLine {
         let n = tokens.len();
         let prev = tokens[n - 2];
         let last = tokens[n - 1];
-        if prev.chars().count() == 1 && is_mult_char(prev.chars().next().unwrap()) {
+        if is_single_mult_token(prev) {
             if let Some(q) = parse_qty_token(last) {
                 return ParsedRewardLine {
                     quantity: Some(q),

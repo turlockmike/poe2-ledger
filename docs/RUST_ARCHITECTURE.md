@@ -30,34 +30,32 @@ For verified PoE2 1.0 (*Conquerors of Wraeclast*) crafting laws, currency `min_i
 | Crate | Path | `unsafe` Policy | Responsibility |
 |---|---|---|---|
 | `poe2-cv` | `crates/poe2-cv` | Safe Rust (`opt-level = 3`) | 2D image ops, connected components, resize/filtering, and `rustfft` 2D FFT normalized cross-correlation. |
-| `poe2-craft-solver` | `crates/poe2-craft-solver` | `#![forbid(unsafe_code)]` (`opt-level = 3`) | Zero-UI, zero-OS PoE2 1.0 crafting engine: verbatim clipboard parser, `Actual`/`Projected` feature extraction, orb legality & simulation, monotonic Histogram GBDT (`POE2TR02`) inference + trainer, Well of Souls / Reforging unveil ranker, Expectimax lookahead, and infinite-horizon MDP policy iteration. |
+| `poe2-craft-solver` | `crates/poe2-craft-solver` | `#![forbid(unsafe_code)]` (`opt-level = 3`) | Zero-UI, zero-OS PoE2 1.0 crafting parser & rules engine: verbatim clipboard parser, `poe2db_1_0.json` & `base_items_1_0.json` loaders, orb/omen legality gates, `SolverPrices`, and Well of Souls / Reforging Bench OCR parser. |
 | `poe2-craft-sim` | `crates/poe2-craft-sim` | Safe Rust (`opt-level = 3`) | Headless PoE2 1.0 crafting probability & simulation math: single-step odds/confidence intervals, `ilvl` sweetspot dilution sweeps, absorbing Markov chains `(I - Q)`, and Monte Carlo batch profit funnels. |
-| `poe2-merchant` | `crates/poe2-merchant` | `#![forbid(unsafe_code)]` | Shared filesystem data models & atomic sidecars (`RepriceSheet`, `CraftStashSheet`, `CraftPlaybook`, `CraftHistoryRecord`, Ange sales/history, trade logs, outcomes) plus the modular `live_surface/` Trade2 Slot Surface valuator covering **19** canonical PoE2 1.0 slots. |
+| `poe2-merchant` | `crates/poe2-merchant` | `#![forbid(unsafe_code)]` (`opt-level = 3`) | V3 Unified Live Pricer (`v3_pricer.rs`), Self-Learning Local Factor Model (`local_model.rs`), Concrete-Outcome Craft Advisor (`craft_advisor/`), 10-slot Declarative Recipe Scanner (`recipes.rs`), live Trade2 comps (`live_comps/`), `poe2price` bridge, and atomic sidecars (`RepriceSheet`, `CraftStashSheet`, `CraftPlaybook`, `CraftHistoryRecord`, Ange sales/history, trade logs). |
 | `poe2-core` | `crates/poe2-core` | Safe Rust (`opt-level = 3`) | Platform-independent vision, stash + stack-digit OCR, Expedition Remnants & Rune Chain, Island Rumours, Waystones & Tablets, `poe.ninja` + Trade2 (`securable`) clients, `Client.txt` tailer, `state.json` / `runs.jsonl` ledger, `reprice.rs`, `craft_stash.rs`, `pob2_bridge.rs`, and rare clipboard parser. |
 | `poe2-win` | `crates/poe2-win` | Windows FFI (`windows 0.62`) | Native Win32/WinRT OS layer: game window discovery, GDI (`CreateDIBSection`) capture, DirectComposition + Direct2D/DirectWrite click-through HUD (`WDA_EXCLUDEFROMCAPTURE`), WinRT `Windows.Media.Ocr`, non-invasive key polling, Windows Credential Manager, and isolated PoE sign-in. |
 | `poe2-ledger` | `crates/poe2-ledger` | Windows desktop binary | Standalone `poe2-crafting-bench.exe`: GGG-policy-compliant manual-trigger (`~`) click-through overlay, native GPUI (`gpui 0.2.2`) Companion UI, Win32 System Tray thread, loopback HTTP API (`127.0.0.1:47821`), and dedicated background workers. |
-| `poe2-ledger-cli` | `crates/poe2-ledger-cli` | CLI binary | Scriptable `pcb.exe` over the exact same headless crates & on-disk files: `advise`, `legal-moves`, `warm-surface`, `craft-solve`, `craft-stash`, `merchant`, `sales`, `login`, `odds`, `sweetspot`, `markov`, `funnel`, `featurize`, `train`, `scan-stash`, `simulate-hud`, `prices`, `state`, `runs`, `price-item`. |
+| `poe2-ledger-cli` | `crates/poe2-ledger-cli` | CLI binary | Scriptable `pcb.exe` over the exact same headless crates & on-disk files: `advise`, `price-item`, `unveil`, `brief`, `legal-moves`, `live-comps`, `model`, `recipes`, `craft-stash`, `merchant`, `sales`, `login`, `odds`, `sweetspot`, `markov`, `funnel`, `history`, `last`, `session`, `trades`, `market`, `regex`, `filter`, `mcp`, `skill`, `scan-stash`, `simulate-hud`, `prices`, `state`, `runs`. |
 
 ---
 
 ## 2. Submodule Maps (Modular Architecture)
 
-### 2.1 `crates/poe2-craft-solver/src/` — Headless Crafting Engine
+### 2.1 `crates/poe2-craft-solver/src/` — Headless Parser & Crafting Rules Engine
 
 ```text
 poe2-craft-solver/src/
-├── lib.rs                 Public API facade, SolveReport orchestration, unified solve entrypoints
-├── state.rs               Compact CraftState, ItemMeta, slot constants, FeaturizeMode (Actual/Projected),
-│                          finishing costs, LeafValuator trait, and feature vector builders
+├── lib.rs                 Public API facade & legal-moves report orchestration
+├── state.rs               Compact CraftState, ItemMeta, slot constants, projected defences,
+│                          and finishing cost helpers
 ├── poe2db.rs              PoE2 1.0 mod database loader (poe2db_1_0.json): families, tiers, weights,
-│                          Essence / Desecrated / Bloodmark / Breach mod tables
+│                          Essence / Desecrated / Lord / Bloodmark / Breach mod tables
 ├── base_items.rs          Canonical PoE2 base item metadata, armour/weapon base tiers, top-tier ratios
-├── gbdt.rs                Strictly-monotonic Histogram GBDT (POE2TR02) inference & local kNN comp density
-├── train.rs               Pure-Rust quantile GBDT trainer (q30 / q50 / q70) from Trade2 comp snapshots
-├── unveil.rs              Well of Souls & Reforging Bench OCR line parser, choice ranker, and Echoes reroll EV
+├── unveil.rs              Well of Souls & Reforging Bench positioned WinRT OCR line parser
 ├── parser/
-│   ├── mod.rs             Verbatim PoE2 Ctrl+C clipboard parser -> ParsedItem + state_from_parsed
-│   ├── classify.rs        Slot resolution (resolve_slot_key), buyout parsing, mod/minion/flask scoring
+│   ├── mod.rs             Verbatim PoE2 Ctrl+C / Ctrl+Alt+C clipboard parser -> ParsedItem + state_from_parsed
+│   ├── classify.rs        Slot resolution (resolve_slot_key), buyout parsing, mod classification
 │   ├── highlight.rs       VisualModSlot plan builder, target-slot highlighting, item crafting warnings
 │   └── tests.rs           Parser, slot classification, and highlight regression tests
 ├── orbs/
@@ -68,57 +66,42 @@ poe2-craft-solver/src/
 │   │                      Desecration, Forgemarks/Bloodvials, Void Flux, Breach, Fracturing Orb)
 │   └── tests.rs           Orb legality & state-transition unit tests
 └── solver/
-    ├── mod.rs             Solver facade, Action / ActionOutcome / ModPools types, public re-exports
+    ├── mod.rs             Solver facade & public re-exports
     ├── capabilities.rs    Per-slot crafting capabilities (SlotCapabilities), catalyst specs & tag weights
     ├── prices.rs          SolverPrices currency table, poe.ninja key normalization, finishing cost pricing
-    ├── expectimax.rs      Depth-bounded Expectimax lookahead, alpha-beta/beam pruning, and MDP policy iteration
-    ├── report.rs          RankedMove formatting, short action names, Pareto/risk rollout summaries
-    └── tests.rs           Expectimax, MDP, capability, and regression test suite
+    └── legal_moves.rs     Deterministic legal-moves enumeration & blocked-move explanation engine
 ```
 
-### 2.2 `crates/poe2-merchant/src/` — Merchant Models & Live Trade2 Slot Surfaces
+### 2.2 `crates/poe2-merchant/src/` — V3 Pricer, Local Factor Model, Craft Advisor & Merchant Sidecars
 
 ```text
 poe2-merchant/src/
 ├── lib.rs                 Public facade & re-exports
 ├── paths.rs               Per-league %LOCALAPPDATA%\poe2-ledger\leagues\<slug>\ path resolvers
-├── sheet.rs               RepriceSheet, atomic tmp->rename persistence, and reprice_done.json sidecars
+├── rate_limit.rs          Cross-process lockfile (trade2_rate_limit.lock + .json) pacing & X-Rate-Limit parser
+├── v3_pricer.rs           Stage A/B Unified Live Pricer (Local Factor Model -> poe2price -m -> gated live comps)
+├── local_model.rs         Self-learning per-slot Local Factor Model + hand-tunable model_overrides.json
+├── poe2price.rs           Normalized Ctrl+Alt+C + Q20/Iron projection + mtime-cached poe2price -m batch runner
+├── unique_rolls.rs        Unique explicit roll-percentile analyzer & high-roll Trade2 comp gating
+├── recipes.rs             10-slot Declarative Recipe Scanner (craft_recipes.json) & PoE2 1.0 legality validator
+├── craft_advisor/
+│   ├── mod.rs             V3 Concrete-Outcome Craft Advisor facade (advise_item_v3 & progressive preview)
+│   ├── pool_eval.rs       Pure data-driven 1-draw, k-draw, and Abyssal Lord N-mod pool probability engine
+│   ├── moves.rs           Data-driven candidate move generator (zero hardcoded mod tables or fallback prices)
+│   ├── eval.rs            Deduplicated Stage C outcome pricer, ratio anchoring, downside hurdle, & rerank_advisor_moves
+│   ├── synth.rs           Canonical PoE2 Ctrl+C item text synthesizer (exact integer Catalyst & Q20/Iron projection)
+│   ├── unveil.rs          2–3 choice Well of Souls unveil ranker & Echoes reroll guidance
+│   └── tests.rs           Advisor, pool math, P0/P1, and offline latency regression suite
+├── live_comps/            2-step auto-relaxing live Trade2 comparable fetcher, disk cache & JSONL ingest
+├── sheet.rs               RepriceSheet, atomic fsync+rename persistence, and reprice_done.json sidecars
 ├── craft_stash.rs         CraftStashSheet models, batch completion sidecars, and stash audit helpers
 ├── playbook.rs            CraftPlaybook strategy persistence & schema validation
 ├── history.rs             Durable append-only craft_history.jsonl ledger
 ├── ange.rs                Ange merchant sales history fetcher, caching, and P&L summarization
 ├── trades.rs              Client.txt trade history parser and trades.jsonl journal
 ├── outcomes.rs            Outcome branch builder (HIT/MISS variance & distribution cards)
-├── brief/                 Structured crafting & merchant brief formatters (shared by CLI + GPUI)
-├── live_comps/            Targeted live Trade2 comparable fetcher & cache
-├── poe2price.rs           Legacy comp/price bridge utilities
-└── live_surface/          < 5 us outlier-resistant Trade2 Slot Surface valuator (19 PoE2 1.0 slots)
-    ├── mod.rs             Surface persistence, 4h freshness/completeness checks, resumable 65s warming
-    ├── queries.rs         Verified PoE2 1.0 Trade2 stat IDs, declarative query specs (<= 4 unauth filters),
-    │                      active spec tag enumeration, and obsolete tag pruning
-    ├── parse.rs           Trade2 listing parser normalizing listings to Q20 + sockets x Greater Iron Rune
-    ├── rate_limit.rs      Cross-process lockfile (trade2_rate_limit.lock + .json) pacing & X-Rate-Limit parser
-    ├── types.rs           Schema-versioned surface structs, listing age decay, and slot aliases
-    ├── slot_eval/
-    │   ├── mod.rs         LiveSurfaceValuator core, robust weighted quantiles, LeafValuator impl
-    │   ├── spec.rs        Exhaustive SurfaceSlot enum (21 profiles) & central SurfaceSlotSpec table (zero _ => fallbacks)
-    │   ├── empirical.rs   Zero-alloc 16D empirical multi-feature Ridge/kNN model & LOOCV benchmark harness
-    │   ├── build.rs       Stratum index & empirical model construction from parsed Trade2 SurfaceListings
-    │   ├── extract.rs     Fast CraftState -> ExtractedStateStats projection for < 5 us leaf lookups (no skill_cap clamp)
-    │   ├── armour.rs      Armour & offhand evaluators (Boots, Gloves INT/STR/Hybrids, Helmet, Body, Focus)
-    │   ├── jewellery.rs   Jewellery & jewel evaluators (Amulet, Ring, Belt, Sapphire/Ruby/Emerald Jewels)
-    │   ├── weapons.rs     Weapon & quiver evaluators (Two-Hand Sword, Crossbow, Sceptre, Wand, Qstaff, Bow, Quiver)
-    │   └── debug.rs       Diagnostic breakdown & stratum inspection helpers
-    └── tests/
-        ├── mod.rs         Shared test fixtures and synthetic surface builders
-        ├── armour.rs      Armour & Focus valuation regression tests
-        ├── jewellery.rs   Amulet, Ring, Belt & Jewel valuation regression tests
-        ├── weapons.rs     Weapon, Sceptre & Quiver valuation regression tests
-        └── surface_and_perf.rs  Parsing, pacing, tag pruning, and < 5 us latency benchmarks
+└── brief/                 Structured crafting & merchant brief formatters (shared by CLI + GPUI)
 ```
-
-**19 Canonical Live Surface Slots (`SUPPORTED_SURFACE_SLOTS`):**
-`Boots (INT)`, `Gloves (INT)`, `Gloves (STR)`, `Gloves (STR/INT)`, `Gloves (DEX/INT)`, `Helmet (INT)`, `Focus`, `Body Armour (INT)`, `Amulet`, `Two-Hand Sword`, `Crossbow`, `Sceptre`, `Ring`, `Belt`, `Wand`, `Quarterstaff`, `Bow`, `Quiver`, `Sapphire Jewel`.
 
 ### 2.3 `crates/poe2-ledger/src/` — Desktop App, Passive HUD Worker & Native GPUI UI
 
@@ -142,7 +125,7 @@ poe2-ledger/src/
 │                          Win32 error dialog, and GPUI desktop loop lifecycle
 ├── web.rs                 Built-in loopback HTTP server (127.0.0.1:47821), CompanionSnapshot, WebCmd,
 │                          and /api/* routes (data, settings, theme, toggle, screenshot, diag-files)
-├── craft_lab_worker.rs    Dedicated Craft Lab solver worker thread (Expectimax/MDP + live surface cache)
+├── craft_lab_worker.rs    Dedicated V3 Craft Lab advisor worker thread (progressive Stage A preview + Stage B/C)
 ├── build_worker.rs        Dedicated warm pob2.exe build & Ctrl+C item-upgrade comparison worker
 ├── theme_presets.rs       Built-in PoE2 dark-gold and high-contrast HUD/UI theme presets
 └── gpui_*.rs              100% native GPUI (gpui 0.2.2) Companion UI views (zero WebView2):
@@ -163,7 +146,7 @@ poe2-ledger/src/
    - **GGG Developer Policy Invariant (enforced by unit test `ggg_policy_manual_capture_only_invariant`):** Strictly **3** screen-capture call sites exist in the entire runtime (`~` manual scan, `Alt+Shift+F` diagnostic capture, and manual `Ctrl+C`/`F8` unveil modal center-crop `<= 960x960`). Zero background polling or watchdog captures.
    - **Zero In-Map Captures:** While `engine.is_in_map()` is true, only `Client.txt` is tailed every 500ms.
    - **Single-Flight Trade2 Gate:** `AsyncSyncTasks.trade2_sync_in_flight` plus cross-process `trade2_rate_limit.lock` serializes all Trade2 requests across Merchant Repricer, Craft Stash scans, and Live Surface warming so concurrent clicks never trigger HTTP 429 storms.
-5. **Dedicated Solver Workers (`craft_lab_worker.rs`, `build_worker.rs`):** Isolate heavy Expectimax/MDP solves and opt-in `pob2.exe` item diffs off the HUD loop so the DirectComposition overlay remains responsive (with a 15s `PENDING_CRAFT_HUD_TIMEOUT_MS` budget for deep 2-open-affix Ring/Amulet solves).
+5. **Dedicated Advisor Workers (`craft_lab_worker.rs`, `build_worker.rs`):** Isolate V3 pricing/outcome evaluation and opt-in `pob2.exe` item diffs off the HUD loop so the DirectComposition overlay renders progressive Stage A previews immediately and stays responsive.
 
 ---
 
@@ -174,11 +157,10 @@ poe2-ledger/src/
 | Change a currency price key or finishing cost (e.g. `Greater Iron Rune`, `Omen of Light`, `Catalyst`) | `crates/poe2-craft-solver/src/solver/prices.rs` & `crates/poe2-craft-solver/src/state.rs` | `SolverPrices`, `normalize_price_key`, `compute_finishing_cost`, `iron_rune_pct_per_socket` |
 | Add or tweak a PoE2 orb, Essence, Forgemark, or Bloodvial legality rule | `crates/poe2-craft-solver/src/orbs/legal.rs` & `crates/poe2-craft-solver/src/orbs/apply.rs` | Legality checks (`min_ilvl`, `max_ilvl`, slot gates, crafted/fractured caps) + state transition kernels |
 | Adjust slot crafting capabilities or catalyst tag weights | `crates/poe2-craft-solver/src/solver/capabilities.rs` | `SlotCapabilities`, `CATALYST_SPECS`, `CAT_TAG_*` |
-| Tune Expectimax search depth, beam width, or MDP policy iteration | `crates/poe2-craft-solver/src/solver/expectimax.rs` | `run_expectimax_with_valuator`, `run_mdp`, `recommended_search_depth` |
+| Tune V3 candidate move generation, pool math, or outcome EV hurdles | `crates/poe2-merchant/src/craft_advisor/{pool_eval.rs, moves.rs, eval.rs}` | `evaluate_normal_pool_move`, `evaluate_lord_pool_move`, `generate_candidate_moves`, `rerank_advisor_moves` |
 | Fix clipboard item parsing, slot mapping, or visual target-slot highlights | `crates/poe2-craft-solver/src/parser/{mod.rs, classify.rs, highlight.rs}` | `parse_poe2_item`, `resolve_slot_key`, `build_visual_plan`, `build_item_warnings` |
-| Add a new Trade2 Live Surface stratum or stat ID | `crates/poe2-merchant/src/live_surface/queries.rs` & `parse.rs` | `SUPPORTED_SURFACE_SLOTS`, `STAT_*`, query builders (`<= 4` unauth stat filters), `SurfaceListing` |
-| Change how a slot prices items on the Live Surface | `crates/poe2-merchant/src/live_surface/slot_eval/{armour.rs, jewellery.rs, weapons.rs}` | `LiveSurfaceValuator`, `build.rs`, `extract.rs`, `robust_weighted_quantiles_cfg` |
-| Debug Trade2 rate limiting / 429 cooldown notices | `crates/poe2-merchant/src/live_surface/rate_limit.rs` & `crates/poe2-ledger/src/hud_cards.rs` | Cross-process lockfile pacing + `format_trade2_sync_status_error` |
+| Tune V3 Unified Live Pricer, Local Factor Model, or Trade2 live comp queries | `crates/poe2-merchant/src/{v3_pricer.rs, local_model.rs, live_comps/}` | `price_item_v3`, `LocalFactorModel`, `fetch_live_comps_auto`, `build_live_comp_search_query` |
+| Debug Trade2 rate limiting / 429 cooldown notices | `crates/poe2-merchant/src/rate_limit.rs` & `crates/poe2-ledger/src/hud_cards.rs` | Cross-process lockfile pacing + `format_trade2_sync_status_error` |
 | Debug a `Ctrl+C` Direct2D HUD card (move text, HIT/MISS odds, runner-ups, icon stack) | `crates/poe2-ledger/src/hud_cards.rs` & `crates/poe2-win/src/overlay.rs` | `build_craft_solver_hud_card_with_meta`, `abbreviate_hud_mod_text`, `build_hit_miss_line_and_variance` |
 | Debug `Ctrl+C` clipboard timing, `~` manual scan, `F6`/`F7`/`F8` hotkeys, or `Client.txt` zone tracking | `crates/poe2-ledger/src/hud_worker.rs` & `crates/poe2-win/src/input.rs` | `run_hud_worker`, `PENDING_CRAFT_HUD_TIMEOUT_MS`, `KeyEdgeTracker` |
 | Debug Well of Souls / Reforging Bench unveil OCR & Echoes reroll EV | `crates/poe2-craft-solver/src/unveil.rs` & `crates/poe2-ledger/src/hud_cards.rs` | `parse_well_of_souls_ocr_positioned`, `rank_unveil_choices_with_valuator`, `capture_and_build_unveil_card` |
@@ -203,24 +185,19 @@ Use this exact 5-step vertical slice whenever PoE2 introduces a new crafting mec
 2. Implement or update the state transition in `orbs/apply.rs` and enable the move in `solver/capabilities.rs` (plus currency pricing in `solver/prices.rs` if a new currency/essence was added).
 3. Add deterministic unit tests in `orbs/tests.rs` and `solver/tests.rs` verifying both legal execution and every illegal trap case.
 
-### Step 3 — Live Trade2 Slot Surface (`crates/poe2-merchant/src/live_surface/`)
-1. Add verified Trade2 stat IDs and declarative query strata (`<= 4` unauthenticated stat filters per query!) in `queries.rs`, keeping `active_spec_tags` synchronized so obsolete strata auto-prune.
-2. Parse any newly surfaced mod/quality fields in `parse.rs` (`SurfaceListing`) and project them in `slot_eval/extract.rs`.
-3. Update stratum construction (`slot_eval/build.rs`) and slot scoring (`slot_eval/{armour.rs, jewellery.rs, weapons.rs}` — e.g. `Focus` Eldra suffix bonus in `armour.rs`, or `+4` Breach Amulet stratum in `jewellery.rs`), then add offline regression tests in `live_surface/tests/{armour.rs, jewellery.rs, weapons.rs}`.
+### Step 3 — V3 Pricer, Data-Driven Pool & Live Comps (`crates/poe2-merchant/src/`)
+1. Verify `poe2-merchant/src/craft_advisor/pool_eval.rs` and `moves.rs` derive the new mechanic's mod pool, exclusions, and exact draw probabilities purely from `poe2db_1_0.json` + live `SolverPrices` (zero hardcoded mod tables or fallback prices).
+2. Add any new Trade2 stat IDs or query filters (`<= 4` unauthenticated stat filters) in `live_comps/query.rs` and add unit tests in `craft_advisor/tests.rs` & `live_comps/tests.rs`.
 
 ### Step 4 — HUD Card, Worker & CLI Wiring (`crates/poe2-ledger/` & `crates/poe2-ledger-cli/`)
-1. Check `crates/poe2-ledger/src/hud_cards.rs` (`build_craft_solver_hud_card_with_meta`, `abbreviate_hud_mod_text`) and `crates/poe2-core/src/icons.rs` (`resolve_move_icon_stack`) so the new move renders with accurate icon badges, sublines, and non-ambiguous 28-char mod abbreviations on the Direct2D HUD.
-2. Verify `pcb.exe advise` / `pcb.exe legal-moves` / `pcb.exe warm-surface` in `crates/poe2-ledger-cli/` surface the new move and slot cleanly (usually automatic via shared `poe2-craft-solver` and `poe2-merchant` types).
+1. Check `crates/poe2-ledger/src/hud_cards.rs` (`build_v3_advisor_hud_card`, `abbreviate_hud_mod_text`) and `crates/poe2-core/src/icons.rs` (`resolve_move_icon_stack`) so the new move renders with accurate icon badges and sublines on the Direct2D HUD.
+2. Verify `pcb.exe advise` / `pcb.exe legal-moves` / `pcb.exe live-comps` in `crates/poe2-ledger-cli/` surface the new move and slot cleanly (usually automatic via shared `poe2-craft-solver` and `poe2-merchant` types).
 
 ### Step 5 — Full Verification Gate
-Run the workspace lint, release test suite, and `--selftest` inside Visual Studio Build Tools (`vcvars64.bat`):
+Run the strict quality gate (clippy `-D warnings` + zero production unwraps, full release test suite, zero-hardcoding guard, hygiene guard, doc-drift guard, release builds, and `--selftest`):
 ```powershell
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace --release
-cargo build --release -p poe2-ledger
-cargo build --release -p poe2-ledger-cli
+powershell -ExecutionPolicy Bypass -File tools/quality-gate.ps1 -WithBuild
 ```
-Verify `poe2-crafting-bench.exe --selftest` passes and that `ggg_policy_manual_capture_only_invariant` still reports strictly 3 manual capture sites.
 
 ---
 
@@ -233,4 +210,4 @@ Durable user/event data and ephemeral derived caches live in separate files unde
 - `craft_history.jsonl` / `trades.jsonl` — Durable append-only crafting and trade journals.
 - `reprice_done.json` / `craft_stash_done.json` — Durable user completion sidecars decoupled from ephemeral `reprice_sheet.json` / `craft_stash_sheet.json` derived views.
 - `trade2_rate_limit.lock` / `trade2_rate_limit.json` — Cross-process GGG Trade2 rate-limit pacing state.
-- `live_surface_<slot>.json` / `eval_trees_1_0.bin` / `market_comps.json` — Local per-league valuator artifacts (excluded from git; never committed to `data/`).
+- `local_factor_model.json` / `model_overrides.json` / `model_observations.jsonl` / `poe2price_cache.json` / `live_comps_cache.json` — Local per-league V3 pricing & self-learning model files (excluded from git; never committed to `data/`).

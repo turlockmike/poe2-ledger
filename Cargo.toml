@@ -18,10 +18,30 @@ license = "MIT"
 repository = "https://github.com/turlockmike/poe2-ledger"
 authors = ["turlockmike"]
 
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
 [workspace.lints.clippy]
 # Solver, pricing and chart code walks fixed arrays by index on purpose (often storing the
 # index), so the iterator chains this style lint suggests read worse.
 needless_range_loop = "allow"
+# Production panic/crash & debugging bans (tests allowed via clippy.toml)
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
+# Performance, correctness & safety gates
+perf = { level = "deny", priority = -1 }
+suspicious = { level = "deny", priority = -1 }
+cloned_instead_of_copied = "warn"
+inefficient_to_string = "warn"
+needless_collect = "warn"
+large_futures = "warn"
+mutex_atomic = "warn"
+lossy_float_literal = "warn"
 
 [workspace.dependencies]
 poe2-cv = { path = "crates/poe2-cv" }

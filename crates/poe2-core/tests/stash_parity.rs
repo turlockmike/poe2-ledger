@@ -1,3 +1,5 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
 use poe2_core::models::Catalog;
 use poe2_core::occluder::{InventoryPanel, NumberGlyphs, OccluderDetector};
 use poe2_core::stash::StashTabReader;

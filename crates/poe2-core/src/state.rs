@@ -501,10 +501,11 @@ impl MapRunTracker {
                 }
                 let prev_qty: u32 = prev.current_portal_bag.items.values().sum();
                 let new_qty: u32 = bag.items.values().sum();
-                if new_qty > prev_qty {
+                if new_qty > prev_qty
+                    && let Some(mut st) = self.last_finalized.take()
+                {
                     // Re-scan of the SAME hideout visit found more items (e.g. tooltip dismissed):
                     // re-hydrate and upsert the exact same run_id in place!
-                    let mut st = self.last_finalized.take().unwrap();
                     self.active_area = Some(st.area);
                     self.emitted_run_id = Some(st.run_id);
                     self.afk_accum_s = st.afk_accum_s;
@@ -596,11 +597,12 @@ impl MapRunTracker {
                         }
                         self.pending_post_bag_finalize = false;
                         None
-                    } else if same_finalized {
+                    } else if same_finalized
+                        && let Some(st) = self.last_finalized.take()
+                    {
                         // Multi-portal return to the SAME map after scanning Portal #1 in hideout:
                         // re-open the run, fold Portal #1's loot into `committed_portal_loot`, and
                         // upsert the exact same `run_id` when Portal #2 finishes!
-                        let st = self.last_finalized.take().unwrap();
                         let mut committed = st.committed_loot;
                         for (name, qty) in st.current_portal_bag.items {
                             *committed.entry(name).or_insert(0) += qty;
@@ -752,7 +754,13 @@ impl MapRunTracker {
             div_per_hr,
         };
 
-        let _ = upsert_run_jsonl(&self.runs_path, &rec);
+        if let Err(e) = upsert_run_jsonl(&self.runs_path, &rec) {
+            tracing::warn!(
+                path = %self.runs_path.display(),
+                error = %e,
+                "failed to persist map run to runs.jsonl"
+            );
+        }
         let ex_per_div = book
             .find("Exalted Orb")
             .filter(|p| p.divine > 1e-9)
@@ -761,10 +769,23 @@ impl MapRunTracker {
         // Mirror every run with loot or captured map mods into farming_runs.csv (upserted by run_id)
         if !rec.loot_delta.is_empty() || rec.map_overlay.is_some() {
             if let Some(dir) = self.runs_path.parent() {
-                let _ = upsert_run_csv(&dir.join("farming_runs.csv"), &rec, ex_per_div);
+                let csv_path = dir.join("farming_runs.csv");
+                if let Err(e) = upsert_run_csv(&csv_path, &rec, ex_per_div) {
+                    tracing::warn!(
+                        path = %csv_path.display(),
+                        error = %e,
+                        "failed to persist map run to farming_runs.csv"
+                    );
+                }
             }
-            if let Some(ref extra_csv) = self.csv_export_path {
-                let _ = upsert_run_csv(extra_csv, &rec, ex_per_div);
+            if let Some(ref extra_csv) = self.csv_export_path
+                && let Err(e) = upsert_run_csv(extra_csv, &rec, ex_per_div)
+            {
+                tracing::warn!(
+                    path = %extra_csv.display(),
+                    error = %e,
+                    "failed to persist map run to custom farming CSV"
+                );
             }
         }
         if let Some(existing) = self

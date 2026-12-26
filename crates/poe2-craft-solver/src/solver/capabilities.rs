@@ -1126,15 +1126,16 @@ impl ModPools {
             for &(gkey, w, raw_canon) in &raw_entries {
                 let (qv, tie) = score_cached(raw_canon);
                 let canon = collapse_if_zero_val(raw_canon, qv, tie);
-                let grp = if let Some(g) = groups.iter_mut().find(|g| g.key == gkey) {
-                    g
+                let grp = if let Some(pos) = groups.iter().position(|g| g.key == gkey) {
+                    &mut groups[pos]
                 } else {
+                    let idx = groups.len();
                     groups.push(UnveilGroup {
                         key: gkey,
                         total_w: 0.0,
                         tiers: Vec::with_capacity(4),
                     });
-                    groups.last_mut().unwrap()
+                    &mut groups[idx]
                 };
                 grp.total_w += w;
                 if let Some(existing) = grp.tiers.iter_mut().find(|x| x.1 == canon) {

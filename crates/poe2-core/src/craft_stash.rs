@@ -4,11 +4,11 @@
 //!
 //! Callable from BOTH the `pcb craft-stash` CLI and the native GPUI **"Scan Wisdom Tabs"** button.
 
-use crate::market::{NinjaClient, PriceBook, TradeClient, TradeStashEntry};
+use crate::market::{NinjaClient, PriceBook, TradeClient, TradeStashEntry, atomic_write_bytes};
 use crate::models::{GameView, HudLabel, HudScene, PixelBox, PriceTier};
 use crate::state::{HudTheme, league_state_dir};
 use anyhow::{Context, Result, bail};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use poe2_craft_solver::{Poe2Db, SolverPrices, parse_poe2_item};
 use poe2_merchant::{
     AdvisorMove, CRAFT_STASH_SCHEMA_VERSION, CraftAdvisorReport, CraftAdvisorRequest,
@@ -18,9 +18,10 @@ use poe2_merchant::{
     format_listable_price, is_corrupted_item_text, normalize_grid_dim,
     project_unfinished_defences_for_poe2price, short_tag_for_move,
 };
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Minimum net EV gain (in Divines) over stopping required to recommend crafting (`~1c`).
 pub const MIN_CRAFT_NET_GAIN_D: f64 = 0.05;
@@ -28,6 +29,28 @@ pub const MIN_CRAFT_NET_GAIN_D: f64 = 0.05;
 /// Maximum number of top craft/sell hits per scan promoted to Pass 2 live Trade2 comp confirmation
 /// so bulk Wisdom-tab scans stay polite on GGG Trade2 rate limits.
 pub const MAX_CRAFT_STASH_LIVE_COMP_CONFIRMATIONS: usize = 12;
+
+/// Maximum age (6 hours) before a reused Craft Stash verdict expires and must be re-priced.
+pub const CRAFT_STASH_VERDICT_TTL_SECS: i64 = 21_600;
+
+/// Sidecar filename storing per-item `priced_at_epoch_s` and `price_source` alongside
+/// `craft_stash_sheet.json` so incremental scans preserve true pricing timestamps instead of
+/// extending TTL forever via fresh sheet `at_utc`.
+pub const CRAFT_STASH_VERDICT_META_FILENAME: &str = "craft_stash_verdict_meta.json";
+
+/// Per-item pricing provenance persisted in `craft_stash_verdict_meta.json`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CraftStashVerdictMeta {
+    #[serde(default)]
+    pub priced_at_epoch_s: i64,
+    #[serde(default)]
+    pub price_source: String,
+}
+
+/// Path to the per-league verdict freshness/provenance sidecar (`craft_stash_verdict_meta.json`).
+pub fn craft_stash_verdict_meta_path(league_dir: &Path) -> PathBuf {
+    league_dir.join(CRAFT_STASH_VERDICT_META_FILENAME)
+}
 
 /// Parameters for running a live Craft Stash (Wisdom Tabs) Trade2 scan + V3 advisor evaluation.
 #[derive(Debug, Clone)]
@@ -63,10 +86,188 @@ pub fn resolve_solver_artifact(
     None
 }
 
-/// Load `poe2db_1_0.json` from an optional resolved path, falling back cleanly to `Poe2Db::empty()`.
+/// Load `poe2db_1_0.json` from an optional resolved path, logging and propagating any parse/I/O
+/// error when the file exists on disk instead of silently pretending it is empty.
+pub(crate) fn load_poe2db_checked(path: Option<&Path>) -> Result<Poe2Db> {
+    let Some(p) = path else {
+        return Ok(Poe2Db::empty());
+    };
+    Poe2Db::load_from_file(p).map_err(|err| {
+        tracing::error!(
+            path = %p.display(),
+            error = %err,
+            "corrupt or unreadable poe2db_1_0.json"
+        );
+        anyhow::anyhow!(
+            "failed to load poe2db_1_0.json at {} — file appears corrupt or unreadable: {err}",
+            p.display()
+        )
+    })
+}
+
+/// Load `poe2db_1_0.json` from an optional resolved path, logging on failure before falling back
+/// to `Poe2Db::empty()`.
+#[allow(dead_code)]
 pub(crate) fn load_poe2db_optional(path: Option<&Path>) -> Poe2Db {
-    path.and_then(|p| Poe2Db::load_from_file(p).ok())
-        .unwrap_or_else(Poe2Db::empty)
+    match load_poe2db_checked(path) {
+        Ok(db) => db,
+        Err(err) => {
+            tracing::warn!(error = %err, "falling back to empty Poe2Db after load failure");
+            Poe2Db::empty()
+        }
+    }
+}
+
+/// Load `craft_stash_config.json`, returning `Default` ONLY when the file does not exist.
+/// Corrupt JSON or unreadable files log a warning and propagate an error instead of silently
+/// pretending "account is not configured".
+pub(crate) fn load_craft_stash_config_checked(cfg_path: &Path) -> Result<CraftStashConfig> {
+    match std::fs::read_to_string(cfg_path) {
+        Ok(raw) => CraftStashConfig::parse_json(&raw).map_err(|err| {
+            tracing::warn!(
+                path = %cfg_path.display(),
+                error = %err,
+                "corrupt craft_stash_config.json"
+            );
+            err.context(format!(
+                "corrupt config at {} — fix the JSON syntax before scanning",
+                cfg_path.display()
+            ))
+        }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(CraftStashConfig::default()),
+        Err(e) => {
+            tracing::warn!(
+                path = %cfg_path.display(),
+                error = %e,
+                "failed to read craft_stash_config.json"
+            );
+            Err(anyhow::Error::new(e)
+                .context(format!("failed to read config at {}", cfg_path.display())))
+        }
+    }
+}
+
+/// Load a `DoneState` sidecar (`craft_stash_done.json` or `reprice_done.json`), propagating and
+/// logging corrupt JSON or I/O errors instead of silently treating them as an empty done set.
+pub(crate) fn load_done_state_checked(done_path: &Path) -> Result<DoneState> {
+    DoneState::load(done_path).map_err(|err| {
+        tracing::warn!(
+            path = %done_path.display(),
+            error = %err,
+            "corrupt or unreadable done-state file"
+        );
+        err.context(format!(
+            "corrupt done-state file at {} — fix or remove the broken JSON",
+            done_path.display()
+        ))
+    })
+}
+
+fn v3_price_source_label(source: V3PriceSource) -> &'static str {
+    match source {
+        V3PriceSource::LiveCompsAndMl => "LiveCompsAndMl",
+        V3PriceSource::LiveUnique => "LiveUnique",
+        V3PriceSource::LocalModel => "LocalModel",
+        V3PriceSource::MlPrior => "MlPrior",
+        V3PriceSource::Vendor => "Vendor",
+        V3PriceSource::Unavailable => "Unavailable",
+    }
+}
+
+/// Returns `true` when a cached verdict represents a failed / unavailable / manual-check outcome
+/// (e.g. HTTP 429 rate-limit, missing ML pricer, skipped advisor) and MUST NEVER be reused.
+pub(crate) fn is_unavailable_or_check_verdict(
+    item: &CraftStashItem,
+    meta: Option<&CraftStashVerdictMeta>,
+) -> bool {
+    if item.short_tag.eq_ignore_ascii_case("CHECK") || item.short_tag.eq_ignore_ascii_case("CHK") {
+        return true;
+    }
+    if item.best_move.eq_ignore_ascii_case("Check Manually")
+        || item.best_move.eq_ignore_ascii_case("Inspect manually")
+    {
+        return true;
+    }
+    let summary_low = item.summary_line.to_ascii_lowercase();
+    if summary_low.contains("unavailable")
+        || summary_low.contains("rate-limited")
+        || summary_low.contains("advisor skipped")
+    {
+        return true;
+    }
+    meta.is_some_and(|m| {
+        let src = m.price_source.trim();
+        src.eq_ignore_ascii_case("Unavailable")
+            || src.eq_ignore_ascii_case("Skipped")
+            || src.eq_ignore_ascii_case("Check")
+    })
+}
+
+/// Returns `true` if `priced_at_epoch_s` is invalid (`<= 0`) or has reached/exceeded the 6h TTL.
+pub(crate) fn is_verdict_expired(priced_at_epoch_s: i64, now_epoch_s: i64) -> bool {
+    priced_at_epoch_s <= 0
+        || now_epoch_s.saturating_sub(priced_at_epoch_s) >= CRAFT_STASH_VERDICT_TTL_SECS
+}
+
+fn load_verdict_meta(path: &Path) -> HashMap<String, CraftStashVerdictMeta> {
+    match std::fs::read_to_string(path) {
+        Ok(raw) => match serde_json::from_str::<HashMap<String, CraftStashVerdictMeta>>(&raw) {
+            Ok(map) => map,
+            Err(err) => {
+                tracing::warn!(
+                    path = %path.display(),
+                    error = %err,
+                    "corrupt craft_stash_verdict_meta.json; forcing fresh re-pricing"
+                );
+                HashMap::new()
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
+        Err(err) => {
+            tracing::warn!(
+                path = %path.display(),
+                error = %err,
+                "failed to read craft_stash_verdict_meta.json; forcing fresh re-pricing"
+            );
+            HashMap::new()
+        }
+    }
+}
+
+fn save_verdict_meta(path: &Path, meta: &HashMap<String, CraftStashVerdictMeta>) {
+    match serde_json::to_vec_pretty(meta) {
+        Ok(bytes) => {
+            if let Err(err) = atomic_write_bytes(path, &bytes) {
+                tracing::warn!(
+                    path = %path.display(),
+                    error = %err,
+                    "failed to persist craft_stash_verdict_meta.json"
+                );
+            }
+        }
+        Err(err) => {
+            tracing::warn!(
+                path = %path.display(),
+                error = %err,
+                "failed to serialize craft_stash_verdict_meta.json"
+            );
+        }
+    }
+}
+
+fn legacy_sheet_epoch_s(league_dir: &Path) -> Option<i64> {
+    let sheet_path = league_dir.join("craft_stash_sheet.json");
+    if !sheet_path.is_file() {
+        return None;
+    }
+    if let Ok(sheet) = CraftStashSheet::load(&sheet_path)
+        && let Ok(dt) = DateTime::parse_from_rfc3339(sheet.at_utc.trim())
+    {
+        return Some(dt.timestamp());
+    }
+    path_mtime(&sheet_path)
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
 }
 
 /// Collect normalized/projected item texts for a single parallel Pass 1 `fetch_poe2price_batch`
@@ -842,10 +1043,48 @@ pub fn evaluate_trade_stash_entries_v3(
     allow_live_comps: bool,
     poesessid: Option<&str>,
 ) -> CraftStashSheet {
+    evaluate_trade_stash_entries_v3_at(
+        entries,
+        league,
+        league_dir,
+        account,
+        grid_override,
+        pdb,
+        prices,
+        existing_items,
+        min_craft_net_div,
+        allow_live_comps,
+        poesessid,
+        Utc::now(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn evaluate_trade_stash_entries_v3_at(
+    entries: Vec<TradeStashEntry>,
+    league: &str,
+    league_dir: &Path,
+    account: &str,
+    grid_override: &HashMap<String, u32>,
+    pdb: &Poe2Db,
+    prices: &SolverPrices,
+    existing_items: Option<&HashMap<String, CraftStashItem>>,
+    min_craft_net_div: f64,
+    allow_live_comps: bool,
+    poesessid: Option<&str>,
+    now: DateTime<Utc>,
+) -> CraftStashSheet {
     struct UnsolvedGroup<'a> {
         text: &'a str,
         indices: Vec<usize>,
     }
+
+    let now_epoch_s = now.timestamp();
+    let meta_path = craft_stash_verdict_meta_path(league_dir);
+    let meta_file_exists = meta_path.is_file();
+    let prev_meta = load_verdict_meta(&meta_path);
+    let legacy_sheet_ts = legacy_sheet_epoch_s(league_dir);
+    let mut next_meta: HashMap<String, CraftStashVerdictMeta> = HashMap::with_capacity(entries.len());
 
     let cpd = prices.effective_cpd();
     let epd = prices.effective_epd();
@@ -862,17 +1101,53 @@ pub fn evaluate_trade_stash_entries_v3(
     };
 
     for (idx, entry) in entries.iter().enumerate() {
+        let item_meta = prev_meta.get(&entry.id);
         let can_reuse = existing_items
             .and_then(|prev_map| prev_map.get(&entry.id))
-            .filter(|prev| {
-                prev.item_text == entry.item_text
-                    && !(prev.verdict == CraftVerdict::Craft
-                        && prev.net_gain_d < eff_min_net - 1e-9)
-                    && !(prev.verdict == CraftVerdict::Sell
+            .and_then(|prev| {
+                if prev.item_text != entry.item_text
+                    || (prev.verdict == CraftVerdict::Craft && prev.net_gain_d < eff_min_net - 1e-9)
+                    || (prev.verdict == CraftVerdict::Sell
                         && !prev.top_kind.eq_ignore_ascii_case("STOP")
                         && prev.net_gain_d >= eff_min_net - 1e-9)
+                {
+                    return None;
+                }
+                if is_unavailable_or_check_verdict(prev, item_meta) {
+                    return None;
+                }
+                // Enforce the 6h price TTL against the item's true original pricing timestamp
+                // (never re-stamped on reuse).
+                let resolved_meta = if let Some(m) = item_meta {
+                    if is_verdict_expired(m.priced_at_epoch_s, now_epoch_s) {
+                        return None;
+                    }
+                    m.clone()
+                } else if let Some(sheet_ts) = legacy_sheet_ts {
+                    if is_verdict_expired(sheet_ts, now_epoch_s) {
+                        return None;
+                    }
+                    CraftStashVerdictMeta {
+                        priced_at_epoch_s: sheet_ts,
+                        price_source: if prev.summary_line.contains("[Live]") {
+                            "LiveCompsAndMl".to_string()
+                        } else {
+                            "LegacyCached".to_string()
+                        },
+                    }
+                } else if meta_file_exists {
+                    // Sidecar exists on disk but lacks provenance for this item -> force re-price.
+                    return None;
+                } else {
+                    // In-memory synthetic reuse without disk sidecar or prior sheet.
+                    CraftStashVerdictMeta {
+                        priced_at_epoch_s: now_epoch_s,
+                        price_source: "Cached".to_string(),
+                    }
+                };
+                Some((prev, resolved_meta))
             });
-        if let Some(prev) = can_reuse {
+        if let Some((prev, orig_meta)) = can_reuse {
             let mut reused = prev.clone();
             // Refresh live stash placement & price tag in case the item moved tabs/slots.
             reused.tab = entry.tab.clone();
@@ -881,6 +1156,9 @@ pub fn evaluate_trade_stash_entries_v3(
             reused.w = entry.w.max(1);
             reused.h = entry.h.max(1);
             reused.price_tag = entry.price_tag.clone();
+            // Preserve the item's original `priced_at_epoch_s` & `price_source` so TTL expires 6h
+            // from original pricing, never extended by re-stamping fresh `at_utc`.
+            next_meta.insert(entry.id.clone(), orig_meta);
             results[idx] = Some(reused);
             reused_count += 1;
         } else if let Some(&g_idx) = text_to_group.get(entry.item_text.as_str()) {
@@ -999,22 +1277,43 @@ pub fn evaluate_trade_stash_entries_v3(
         for (group, rep) in unsolved_groups.into_iter().zip(reports) {
             match rep {
                 Ok(report) => {
+                    let src_label = v3_price_source_label(report.pricing.source).to_string();
                     for orig_idx in group.indices {
-                        results[orig_idx] = Some(classify_v3_advisor_item_with_min_net(
+                        let classified = classify_v3_advisor_item_with_min_net(
                             &entries[orig_idx],
                             &report,
                             Some(prices),
                             min_craft_net_div,
-                        ));
+                        );
+                        next_meta.insert(
+                            classified.id.clone(),
+                            CraftStashVerdictMeta {
+                                priced_at_epoch_s: now_epoch_s,
+                                price_source: src_label.clone(),
+                            },
+                        );
+                        results[orig_idx] = Some(classified);
                     }
                 }
                 Err(err) => {
                     for orig_idx in group.indices {
-                        results[orig_idx] = Some(make_skipped_item(&entries[orig_idx], &err));
+                        let skipped = make_skipped_item(&entries[orig_idx], &err);
+                        next_meta.insert(
+                            skipped.id.clone(),
+                            CraftStashVerdictMeta {
+                                priced_at_epoch_s: now_epoch_s,
+                                price_source: "Skipped".to_string(),
+                            },
+                        );
+                        results[orig_idx] = Some(skipped);
                     }
                 }
             }
         }
+    }
+
+    if !next_meta.is_empty() || meta_file_exists {
+        save_verdict_meta(&meta_path, &next_meta);
     }
 
     let items: Vec<CraftStashItem> = results.into_iter().flatten().collect();
@@ -1057,7 +1356,7 @@ pub fn evaluate_trade_stash_entries_v3(
 
     CraftStashSheet {
         schema_version: CRAFT_STASH_SCHEMA_VERSION,
-        at_utc: Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        at_utc: now.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
         league: league.to_string(),
         account: account.to_string(),
         chaos_per_div: cpd,
@@ -1088,10 +1387,28 @@ fn load_craft_stash_item_cache(
         );
         return HashMap::new();
     }
-    let mut item_cache: HashMap<String, TradeStashEntry> = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|raw| serde_json::from_str(&raw).ok())
-        .unwrap_or_default();
+    let mut item_cache: HashMap<String, TradeStashEntry> = match std::fs::read_to_string(path) {
+        Ok(raw) => match serde_json::from_str(&raw) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                tracing::warn!(
+                    path = %path.display(),
+                    error = %err,
+                    "corrupt craft_stash_item_cache.json; ignoring cached entries"
+                );
+                HashMap::new()
+            }
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => HashMap::new(),
+        Err(err) => {
+            tracing::warn!(
+                path = %path.display(),
+                error = %err,
+                "failed to read craft_stash_item_cache.json; ignoring cached entries"
+            );
+            HashMap::new()
+        }
+    };
     let purged = purge_corrupted_item_cache(&mut item_cache);
     if purged > 0 {
         eprintln!(
@@ -1113,7 +1430,7 @@ pub fn run_craft_stash_scan(
     trade: Option<&TradeClient>,
 ) -> Result<CraftStashSheet> {
     let cfg_path = craft_stash_config_path(&opts.state_dir, &opts.league);
-    let mut cfg = CraftStashConfig::load(&cfg_path).unwrap_or_default();
+    let mut cfg = load_craft_stash_config_checked(&cfg_path)?;
 
     if let Some(ref acct) = opts.account_override
         && !acct.trim().is_empty()
@@ -1179,13 +1496,22 @@ pub fn run_craft_stash_scan(
         // Keep only current live IDs + persist cache atomically so unchanged items skip /fetch on rescan.
         let active_ids: HashSet<&str> = fetched.iter().map(|e| e.id.as_str()).collect();
         item_cache.retain(|k, _| active_ids.contains(k.as_str()));
-        if let Ok(bytes) = serde_json::to_vec(&item_cache) {
-            if let Some(parent) = item_cache_path.parent() {
-                let _ = std::fs::create_dir_all(parent);
+        match serde_json::to_vec(&item_cache) {
+            Ok(bytes) => {
+                if let Err(e) = atomic_write_bytes(&item_cache_path, &bytes) {
+                    tracing::warn!(
+                        path = %item_cache_path.display(),
+                        error = %e,
+                        "failed to persist craft_stash_item_cache.json"
+                    );
+                }
             }
-            let tmp = item_cache_path.with_extension("json.tmp");
-            if std::fs::write(&tmp, &bytes).is_ok() {
-                let _ = std::fs::rename(&tmp, &item_cache_path);
+            Err(e) => {
+                tracing::warn!(
+                    path = %item_cache_path.display(),
+                    error = %e,
+                    "failed to serialize craft_stash_item_cache.json"
+                );
             }
         }
         fetched
@@ -1214,7 +1540,7 @@ pub fn run_craft_stash_scan(
         &opts.league,
         "poe2db_1_0.json",
     );
-    let pdb = load_poe2db_optional(poe2db_path.as_deref());
+    let pdb = load_poe2db_checked(poe2db_path.as_deref())?;
 
     let ninja = NinjaClient::new(opts.state_dir.join("ninja"));
     let book = ninja.load_cached_book(&opts.league);
@@ -1247,9 +1573,8 @@ pub fn run_craft_stash_scan(
         .with_context(|| format!("failed to save {}", sheet_path.display()))?;
 
     let done_path = craft_stash_done_path(&opts.state_dir, &opts.league);
-    if let Ok(done) = DoneState::load(&done_path) {
-        sheet.merge_done_state(&done);
-    }
+    let done = load_done_state_checked(&done_path)?;
+    sheet.merge_done_state(&done);
 
     Ok(sheet)
 }
@@ -1304,7 +1629,17 @@ fn load_reusable_existing_items(
     {
         return None;
     }
-    let sheet = CraftStashSheet::load(sheet_path).ok()?;
+    let sheet = match CraftStashSheet::load(sheet_path) {
+        Ok(s) => s,
+        Err(err) => {
+            tracing::warn!(
+                path = %sheet_path.display(),
+                error = %err,
+                "corrupt craft_stash_sheet.json; bypassing incremental verdict cache"
+            );
+            return None;
+        }
+    };
     let map: HashMap<String, CraftStashItem> = sheet
         .items
         .into_iter()
@@ -1317,8 +1652,15 @@ fn load_reusable_existing_items(
 pub fn load_craft_stash_sheet(state_dir: &Path, league: &str) -> Option<CraftStashSheet> {
     let mut sheet = CraftStashSheet::load_for_league(state_dir, league)?;
     let done_path = craft_stash_done_path(state_dir, league);
-    if let Ok(done) = DoneState::load(&done_path) {
-        sheet.merge_done_state(&done);
+    match DoneState::load(&done_path) {
+        Ok(done) => sheet.merge_done_state(&done),
+        Err(err) => {
+            tracing::warn!(
+                path = %done_path.display(),
+                error = %err,
+                "corrupt craft_stash_done.json; returning sheet without done overlay"
+            );
+        }
     }
     Some(sheet)
 }
@@ -2161,5 +2503,239 @@ Item Level: 75
         );
         assert!(no_tabs_rl.contains("rate-limit cooldown (42s remaining)"));
         assert!(no_tabs_rl.contains("No public tabs or buyout price tags were discovered"));
+    }
+
+    #[test]
+    fn cached_check_or_unavailable_verdicts_are_never_reused() {
+        let dir = std::env::temp_dir().join(format!(
+            "poe2_craft_stash_no_reuse_check_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut e0 = sample_entry("item-check", "Wisdom1", 0, 0);
+        e0.item_text = "Item Class: Boots\nRarity: Rare\nStorm Stride\nSekhema Sandals\n--------\nItem Level: 82\n--------\n+30 to maximum Energy Shield".into();
+
+        // Simulate a cached verdict produced during an HTTP 429 / Unavailable failure.
+        let mut check_item = classify_v3_advisor_item(
+            &e0,
+            &make_v3_report(
+                0.0,
+                "stop",
+                "CHECK",
+                "Check Manually",
+                0.0,
+                0.0,
+                V3PriceSource::Unavailable,
+            ),
+            Some(&SolverPrices::empty(25.0, 250.0)),
+        );
+        check_item.summary_line = "STALE_CHECK_SENTINEL".into();
+        assert!(is_unavailable_or_check_verdict(&check_item, None));
+
+        let mut cached_map = HashMap::new();
+        cached_map.insert(check_item.id.clone(), check_item);
+
+        // Even with a fresh sidecar timestamp, `CHECK` / `Unavailable` MUST NOT be reused.
+        let t0 = DateTime::parse_from_rfc3339("2026-12-26T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let mut meta = HashMap::new();
+        meta.insert(
+            "item-check".to_string(),
+            CraftStashVerdictMeta {
+                priced_at_epoch_s: t0.timestamp(),
+                price_source: "Unavailable".to_string(),
+            },
+        );
+        save_verdict_meta(&craft_stash_verdict_meta_path(&dir), &meta);
+
+        let pdb = Poe2Db::empty();
+        let prices = SolverPrices::empty(25.0, 250.0);
+        let sheet = evaluate_trade_stash_entries_v3_at(
+            vec![e0],
+            "Conquerors of Wraeclast",
+            &dir,
+            "TestExile#1234",
+            &HashMap::new(),
+            &pdb,
+            &prices,
+            Some(&cached_map),
+            0.0,
+            false,
+            None,
+            t0 + chrono::Duration::minutes(5),
+        );
+
+        assert_eq!(sheet.items.len(), 1);
+        assert_ne!(
+            sheet.items[0].summary_line, "STALE_CHECK_SENTINEL",
+            "CHECK / Unavailable cached verdicts MUST be re-evaluated, never reused"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cached_verdicts_expire_after_6h_ttl_without_restamping_priced_at() {
+        let dir = std::env::temp_dir().join(format!(
+            "poe2_craft_stash_ttl_6h_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mut e0 = sample_entry("item-ttl", "Wisdom1", 0, 0);
+        e0.item_text = "Item Class: Boots\nRarity: Rare\nStorm Stride\nSekhema Sandals\n--------\nItem Level: 82\n--------\n+30 to maximum Energy Shield".into();
+
+        let mut cached_item = classify_v3_advisor_item(
+            &e0,
+            &make_v3_report(
+                2.5,
+                "stop",
+                "STOP",
+                "Sell As-Is",
+                2.5,
+                0.0,
+                V3PriceSource::LiveCompsAndMl,
+            ),
+            Some(&SolverPrices::empty(25.0, 250.0)),
+        );
+        cached_item.summary_line = "CACHED_TTL_SENTINEL".into();
+        let mut cached_map = HashMap::new();
+        cached_map.insert(cached_item.id.clone(), cached_item);
+
+        let t0 = DateTime::parse_from_rfc3339("2026-12-26T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let meta_path = craft_stash_verdict_meta_path(&dir);
+        let mut initial_meta = HashMap::new();
+        initial_meta.insert(
+            "item-ttl".to_string(),
+            CraftStashVerdictMeta {
+                priced_at_epoch_s: t0.timestamp(),
+                price_source: "LiveCompsAndMl".to_string(),
+            },
+        );
+        save_verdict_meta(&meta_path, &initial_meta);
+
+        let pdb = Poe2Db::empty();
+        let prices = SolverPrices::empty(25.0, 250.0);
+
+        // At T0 + 4h (< 6h TTL): reused, AND sidecar MUST retain original `priced_at_epoch_s == T0`
+        let t_4h = t0 + chrono::Duration::hours(4);
+        let sheet_4h = evaluate_trade_stash_entries_v3_at(
+            vec![e0.clone()],
+            "Conquerors of Wraeclast",
+            &dir,
+            "TestExile#1234",
+            &HashMap::new(),
+            &pdb,
+            &prices,
+            Some(&cached_map),
+            0.0,
+            false,
+            None,
+            t_4h,
+        );
+        assert_eq!(sheet_4h.items[0].summary_line, "CACHED_TTL_SENTINEL");
+        let meta_after_4h = load_verdict_meta(&meta_path);
+        assert_eq!(
+            meta_after_4h.get("item-ttl").map(|m| m.priced_at_epoch_s),
+            Some(t0.timestamp()),
+            "reusing a cached verdict MUST preserve original priced_at_epoch_s, not re-stamp T+4h"
+        );
+
+        // At T0 + 6h + 1s (>= 21_600s TTL from original T0, even though only 2h since T+4h scan!):
+        // MUST expire and re-evaluate instead of reusing forever.
+        let t_expired = t0 + chrono::Duration::seconds(CRAFT_STASH_VERDICT_TTL_SECS + 1);
+        let sheet_expired = evaluate_trade_stash_entries_v3_at(
+            vec![e0],
+            "Conquerors of Wraeclast",
+            &dir,
+            "TestExile#1234",
+            &HashMap::new(),
+            &pdb,
+            &prices,
+            Some(&cached_map),
+            0.0,
+            false,
+            None,
+            t_expired,
+        );
+        assert_ne!(
+            sheet_expired.items[0].summary_line, "CACHED_TTL_SENTINEL",
+            "verdict older than 6h (21_600s) MUST expire and re-price"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_config_poe2db_and_done_files_propagate_errors() {
+        let dir = std::env::temp_dir().join(format!(
+            "poe2_craft_stash_corrupt_files_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let league = "CorruptTest";
+        let lg_dir = league_state_dir(&dir, league);
+        std::fs::create_dir_all(&lg_dir).unwrap();
+
+        // 1. Corrupt craft_stash_config.json MUST NOT pretend "account is not configured"
+        let cfg_path = craft_stash_config_path(&dir, league);
+        std::fs::write(&cfg_path, "{ not valid json !!!").unwrap();
+        let cfg_err = load_craft_stash_config_checked(&cfg_path)
+            .expect_err("corrupt config must error");
+        assert!(
+            format!("{cfg_err:#}").contains("corrupt config"),
+            "unexpected cfg err: {cfg_err:#}"
+        );
+
+        let opts_corrupt_cfg = CraftStashScanOptions {
+            league: league.into(),
+            state_dir: dir.clone(),
+            data_dir: dir.join("data"),
+            account_override: None,
+            currency_override: None,
+            prices_override: None,
+            from_cache_only: true,
+            force_rescan: false,
+            min_craft_net_div: 0.0,
+        };
+        let scan_cfg_err = run_craft_stash_scan(&opts_corrupt_cfg, None)
+            .expect_err("run_craft_stash_scan must fail on corrupt config");
+        let scan_cfg_msg = format!("{scan_cfg_err:#}");
+        assert!(
+            scan_cfg_msg.contains("corrupt config") && !scan_cfg_msg.contains("not configured"),
+            "must report corrupt config rather than 'not configured': {scan_cfg_msg}"
+        );
+
+        // 2. Corrupt poe2db_1_0.json MUST propagate error instead of silent empty Poe2Db
+        let bad_pdb_path = lg_dir.join("poe2db_1_0.json");
+        std::fs::write(&bad_pdb_path, "{ broken poe2db").unwrap();
+        let pdb_err = load_poe2db_checked(Some(&bad_pdb_path))
+            .expect_err("corrupt poe2db must error");
+        assert!(
+            format!("{pdb_err:#}").contains("poe2db_1_0.json"),
+            "unexpected pdb err: {pdb_err:#}"
+        );
+
+        // 3. Corrupt craft_stash_done.json MUST propagate error instead of silent empty set
+        let bad_done_path = craft_stash_done_path(&dir, league);
+        std::fs::write(&bad_done_path, "[unclosed json").unwrap();
+        let done_err = load_done_state_checked(&bad_done_path)
+            .expect_err("corrupt done file must error");
+        assert!(
+            format!("{done_err:#}").contains("corrupt done-state"),
+            "unexpected done err: {done_err:#}"
+        );
+
+        // Missing done file still returns empty DoneState cleanly
+        let missing_done = lg_dir.join("missing_done.json");
+        assert!(load_done_state_checked(&missing_done).unwrap().done_ids.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

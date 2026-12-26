@@ -8,9 +8,9 @@ use poe2_core::state::league_state_dir;
 use poe2_craft_solver::Poe2Db;
 use poe2_merchant::{
     DEFAULT_BASE_TYPE_KEY, LocalFactorModel, ModelOverridesFile, SynergyOverride,
-    load_local_factor_model, load_model_overrides, local_factor_model_path,
-    model_observations_path, model_overrides_path, read_model_observations,
-    save_model_overrides_atomic, seed_local_model_from_caches,
+    load_local_factor_model, load_model_overrides, load_model_overrides_strict,
+    local_factor_model_path, model_observations_path, model_overrides_path,
+    read_model_observations, save_model_overrides_atomic, seed_local_model_from_caches,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
@@ -422,9 +422,13 @@ fn run_override(
     clear_base: bool,
     json: bool,
 ) -> Result<String> {
-    let mut ov = load_model_overrides(league_dir);
-
     let is_mutation = clear_mod || clear_base || synergy || mult.is_some();
+    let mut ov = if is_mutation {
+        // P0 safety: refuse to overwrite a syntactically corrupt model_overrides.json
+        load_model_overrides_strict(league_dir)?
+    } else {
+        load_model_overrides(league_dir)
+    };
     if list || !is_mutation {
         if json {
             return Ok(serde_json::to_string_pretty(&ov)?);

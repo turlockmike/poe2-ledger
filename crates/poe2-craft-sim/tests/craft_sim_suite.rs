@@ -1,4 +1,5 @@
 //! Comprehensive unit & integration test suite for `poe2-craft-sim`.
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::path::Path;
 

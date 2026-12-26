@@ -83,17 +83,19 @@ fn normalize_mod_for_factor_match(raw: &str) -> String {
                 i += 1;
             }
             out.push('#');
-        } else {
-            let ch = low[i..].chars().next().unwrap();
+        } else if let Some(ch) = low[i..].chars().next() {
             out.push(ch);
             i += ch.len_utf8();
+        } else {
+            break;
         }
     }
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Look up the multiplicative price factor for `mod_text` from Stage A `poe2price -m`
-/// `mod_factors` (clamped to `[0.5, 25.0]`). Returns `None` if no match exists.
+/// `mod_factors` (clamped to `[0.5, 25.0]`). Handles semicolon-duplicated factor lines emitted by
+/// `poe2price -m` (e.g. `"+44 to Spirit; +44 to Spirit"`). Returns `None` if no match exists.
 pub fn lookup_mod_factor(mod_text: &str, factors: &[Poe2PriceModFactor]) -> Option<f64> {
     if factors.is_empty() || mod_text.trim().is_empty() {
         return None;
@@ -112,8 +114,13 @@ pub fn lookup_mod_factor(mod_text: &str, factors: &[Poe2PriceModFactor]) -> Opti
         if f.text.trim().starts_with("pseudo_") {
             continue;
         }
-        let f_tmpl = normalize_mod_for_factor_match(&f.text);
-        if f_tmpl == target_tmpl {
+        let matches = f
+            .text
+            .split(';')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .any(|seg| normalize_mod_for_factor_match(seg) == target_tmpl);
+        if matches {
             concrete_prod *= f.factor;
             concrete_hits += 1;
         }
@@ -235,9 +242,69 @@ fn round_4dp(v: f64) -> f64 {
     }
 }
 
-fn price_div_or(prices: &SolverPrices, name: &str, fallback_chaos: f64) -> f64 {
-    let c = prices.price_chaos(name).unwrap_or(fallback_chaos);
-    round_4dp(c / prices.effective_cpd())
+/// Look up a required currency's live Divine price from `prices` with ZERO hardcoded fallbacks.
+/// If missing or non-positive, records a deduplicated warning and returns `None` so callers skip
+/// the move instead of inventing fake currency costs.
+fn require_price_div(
+    prices: &SolverPrices,
+    name: &str,
+    warnings: &mut Vec<String>,
+) -> Option<f64> {
+    let cpd = prices.effective_cpd();
+    if !cpd.is_finite() || cpd <= 0.0 {
+        return None;
+    }
+    if let Some(c) = prices.price_chaos(name)
+        && c.is_finite()
+        && c > 0.0
+    {
+        return Some(round_4dp(c / cpd));
+    }
+    let msg = format!("Live price missing for {name} — dependent move skipped");
+    if !warnings.iter().any(|w| w == &msg) {
+        warnings.push(msg);
+    }
+    None
+}
+
+/// Find the cheapest available Perfect Essence for the 2-Fractured Side Cycle from live `prices`
+/// (zero hardcoded currency name/cost!).
+fn cheapest_perfect_essence_div(
+    prices: &SolverPrices,
+    warnings: &mut Vec<String>,
+) -> Option<(&'static str, f64)> {
+    const CANDIDATES: &[&str] = &[
+        "Perfect Essence of Sorcery",
+        "Perfect Essence of Enhancement",
+        "Perfect Essence of Electricity",
+        "Perfect Essence of Flames",
+        "Perfect Essence of Ice",
+        "Perfect Essence of Alacrity",
+        "Perfect Essence of Abrasion",
+        "Perfect Essence of Ruin",
+        "Perfect Essence of Battle",
+        "Perfect Essence of Haste",
+    ];
+    let cpd = prices.effective_cpd();
+    if !cpd.is_finite() || cpd <= 0.0 {
+        return None;
+    }
+    let best = CANDIDATES
+        .iter()
+        .filter_map(|&nm| {
+            prices
+                .price_chaos(nm)
+                .filter(|c| c.is_finite() && *c > 0.0)
+                .map(|c| (nm, round_4dp(c / cpd)))
+        })
+        .min_by(|a, b| a.1.total_cmp(&b.1));
+    if best.is_none() {
+        let msg = "Live price missing for Perfect Essences — 2-Frac Cycle skipped".to_string();
+        if !warnings.iter().any(|w| w == &msg) {
+            warnings.push(msg);
+        }
+    }
+    best
 }
 
 fn first_number(text: &str) -> f64 {
@@ -680,54 +747,48 @@ pub fn generate_candidate_moves_with_model(
     // -----------------------------------------------------------------------
     if let Some(proj_text) = project_unfinished_defences_for_poe2price(item_text, parsed) {
         let fin = compute_finishing_cost(&meta, prices);
-        let cost_div = if fin.total_div > 0.0 {
-            round_4dp(fin.total_div)
-        } else {
-            let missing_q = 20u8.saturating_sub(parsed.quality) as f64;
-            let missing_r = meta
-                .sockets
-                .saturating_sub(parsed.filled_rune_sockets) as f64;
-            round_4dp((missing_q * 0.15 + missing_r * 0.81) / prices.effective_cpd())
-        };
-        let should_emit = pricing
-            .projected_ml_div
-            .is_none_or(|proj_ml| proj_ml > pricing.as_is_ml_div + cost_div)
-            || pricing.as_is_ml_div <= 0.0;
-        if should_emit {
-            let obs = parsed.energy_shield.max(parsed.evasion).max(parsed.armour);
-            let proj_es = pricing.projected_es.unwrap_or(obs);
-            let label = if proj_es > parsed.energy_shield && parsed.energy_shield > 0 {
-                format!(
-                    "Q20 + Greater Iron Runes ({} -> {} ES)",
-                    parsed.energy_shield, proj_es
-                )
-            } else {
-                "Q20 + Greater Iron Runes".to_string()
-            };
-            moves.push(CandidateMove {
-                move_id: "finish_q20_iron".to_string(),
-                short_name: "Q20 + Iron Runes".to_string(),
-                action_label: format!("Finish: {label}"),
-                badge: "FINISH".to_string(),
-                target_slot: "Header".to_string(),
-                target_mod: label.clone(),
-                cost_div,
-                is_zero_risk: true,
-                outcomes: vec![CandidateOutcome {
-                    label,
-                    prob: 1.0,
-                    is_hit: true,
-                    synthesized_text: Some(proj_text),
-                    extra_cost_div: 0.0,
-                    fixed_value_div: None,
-                    algebra: None,
-                }],
-                plan_steps: vec![
-                    "Apply Armourer's Scraps / Whetstones to Q20%".to_string(),
-                    "Socket Greater Iron Runes into empty sockets and list".to_string(),
-                ],
-                top_mod_odds: Vec::new(),
-            });
+        if fin.total_div.is_finite() && fin.total_div > 0.0 {
+            let cost_div = round_4dp(fin.total_div);
+            let should_emit = pricing
+                .projected_ml_div
+                .is_none_or(|proj_ml| proj_ml > pricing.as_is_ml_div + cost_div)
+                || pricing.as_is_ml_div <= 0.0;
+            if should_emit {
+                let obs = parsed.energy_shield.max(parsed.evasion).max(parsed.armour);
+                let proj_es = pricing.projected_es.unwrap_or(obs);
+                let label = if proj_es > parsed.energy_shield && parsed.energy_shield > 0 {
+                    format!(
+                        "Q20 + Greater Iron Runes ({} -> {} ES)",
+                        parsed.energy_shield, proj_es
+                    )
+                } else {
+                    "Q20 + Greater Iron Runes".to_string()
+                };
+                moves.push(CandidateMove {
+                    move_id: "finish_q20_iron".to_string(),
+                    short_name: "Q20 + Iron Runes".to_string(),
+                    action_label: format!("Finish: {label}"),
+                    badge: "FINISH".to_string(),
+                    target_slot: "Header".to_string(),
+                    target_mod: label.clone(),
+                    cost_div,
+                    is_zero_risk: true,
+                    outcomes: vec![CandidateOutcome {
+                        label,
+                        prob: 1.0,
+                        is_hit: true,
+                        synthesized_text: Some(proj_text),
+                        extra_cost_div: 0.0,
+                        fixed_value_div: None,
+                        algebra: None,
+                    }],
+                    plan_steps: vec![
+                        "Apply Armourer's Scraps / Whetstones to Q20%".to_string(),
+                        "Socket Greater Iron Runes into empty sockets and list".to_string(),
+                    ],
+                    top_mod_odds: Vec::new(),
+                });
+            }
         }
     }
 
@@ -739,9 +800,9 @@ pub fn generate_candidate_moves_with_model(
         && let Some((cat_name, cat_kind, target_q, label)) =
             detect_jewellery_catalyst_plan(parsed, slot_id, has_max_quality_mod(parsed))
         && parsed.quality < target_q
+        && let Some(unit_div) = require_price_div(prices, cat_name, &mut warnings)
     {
         let missing_q = target_q.saturating_sub(parsed.quality) as f64;
-        let unit_div = price_div_or(prices, cat_name, 0.77);
         let cost_div = round_4dp(missing_q * unit_div);
         let synth_txt = set_catalyst_quality(item_text, parsed, target_q, cat_kind);
         moves.push(CandidateMove {
@@ -785,8 +846,9 @@ pub fn generate_candidate_moves_with_model(
             .filter(|(_, m)| is_single_ele_res_suffix(m))
             .map(|(i, _)| i)
             .collect();
-        if !ele_res_indices.is_empty() {
-            let flux_div = price_div_or(prices, "Void Flux", 3.15);
+        if !ele_res_indices.is_empty()
+            && let Some(flux_div) = require_price_div(prices, "Void Flux", &mut warnings)
+        {
             let k = ele_res_indices.len() as f64;
             let mut outcomes = Vec::with_capacity(ele_res_indices.len());
             for &ri in &ele_res_indices {
@@ -816,7 +878,8 @@ pub fn generate_candidate_moves_with_model(
                 target_slot: first_slot,
                 target_mod: first_txt,
                 cost_div: flux_div,
-                is_zero_risk: true,
+                // Void Flux can lower value if Ele Res was more valuable than Chaos Res -> let EV/downside decide!
+                is_zero_risk: false,
                 outcomes,
                 plan_steps: vec![
                     "Apply Void Flux to convert an explicit Elemental Resistance to same-tier Chaos Resistance".to_string(),
@@ -839,135 +902,139 @@ pub fn generate_candidate_moves_with_model(
             detect_jewellery_catalyst_plan(parsed, slot_id, true)
     {
         let need_sin_cryst = p_cnt < max_p && !unfrac_s.is_empty();
-        let breach_div = price_div_or(prices, "Essence of the Breach", 32.0);
-        let omen_div = if need_sin_cryst {
-            price_div_or(prices, "Omen of Sinistral Crystallisation", 5.20)
+        let breach_div_opt = require_price_div(prices, "Essence of the Breach", &mut warnings);
+        let omen_div_opt = if need_sin_cryst {
+            require_price_div(prices, "Omen of Sinistral Crystallisation", &mut warnings)
         } else {
-            0.0
+            Some(0.0)
         };
-        let cat_unit_div = price_div_or(prices, cat_name, 0.77);
-        let missing_q = target_q.saturating_sub(parsed.quality) as f64;
-        let cat_cost_div = round_4dp(missing_q * cat_unit_div);
-        let k = unfrac_p.len() as f64;
+        let cat_unit_div_opt = require_price_div(prices, cat_name, &mut warnings);
+        if let (Some(breach_div), Some(omen_div), Some(cat_unit_div)) =
+            (breach_div_opt, omen_div_opt, cat_unit_div_opt)
+        {
+            let missing_q = target_q.saturating_sub(parsed.quality) as f64;
+            let cat_cost_div = round_4dp(missing_q * cat_unit_div);
+            let k = unfrac_p.len() as f64;
 
-        let p_factors: Vec<f64> = unfrac_p
-            .iter()
-            .map(|&pi| {
-                mod_value_multiplier(
-                    &parsed.mods[pi],
-                    &parsed.slot_key,
-                    mod_factors,
-                    local_model,
-                    overrides,
-                )
-            })
-            .collect();
-        let use_anchor_algebra = !mod_factors.is_empty() && unfrac_p.len() >= 2;
-        let anchor_pos = p_factors
-            .iter()
-            .enumerate()
-            .min_by(|a, b| a.1.total_cmp(b.1))
-            .map(|(idx, _)| idx)
-            .unwrap_or(0);
-        let anchor_factor = p_factors.get(anchor_pos).copied().unwrap_or(1.0);
-
-        let mut outcomes = Vec::with_capacity(unfrac_p.len());
-        for (pos, &pi) in unfrac_p.iter().enumerate() {
-            let removed = &parsed.mods[pi];
-            let step1 = remove_mod_and_add(
-                item_text,
-                parsed,
-                Some(pi),
-                Some(BREACH_MAX_QUALITY_MOD_TEXT),
-                true,
-                true,
-                false,
-            );
-            let finished_text = match poe2_craft_solver::parse_poe2_item(&step1, pdb) {
-                Ok(p1) => set_catalyst_quality(&step1, &p1, target_q, cat_kind),
-                Err(_) => step1,
-            };
-            let kept_desc: Vec<String> = p_indices
+            let p_factors: Vec<f64> = unfrac_p
                 .iter()
-                .copied()
-                .filter(|&j| j != pi)
-                .map(|j| short_mod_snippet(&parsed.mods[j].text))
-                .collect();
-            let is_hit = p_factors[pos] <= 1.25;
-            let label = if kept_desc.is_empty() {
-                format!(
-                    "Breach deletes {} -> {tgt_lbl}",
-                    short_mod_snippet(&removed.text)
-                )
-            } else {
-                format!(
-                    "Breach deletes {} (keeps {} -> Q{target_q})",
-                    short_mod_snippet(&removed.text),
-                    kept_desc.join(" + ")
-                )
-            };
-            let algebra = if use_anchor_algebra && pos != anchor_pos {
-                Some(OutcomeAlgebra::RelativeToAnchor {
-                    anchor_outcome_idx: anchor_pos,
-                    anchor_removed_factor: anchor_factor,
-                    this_removed_factor: p_factors[pos],
+                .map(|&pi| {
+                    mod_value_multiplier(
+                        &parsed.mods[pi],
+                        &parsed.slot_key,
+                        mod_factors,
+                        local_model,
+                        overrides,
+                    )
                 })
+                .collect();
+            let use_anchor_algebra = !mod_factors.is_empty() && unfrac_p.len() >= 2;
+            let anchor_pos = p_factors
+                .iter()
+                .enumerate()
+                .min_by(|a, b| a.1.total_cmp(b.1))
+                .map(|(idx, _)| idx)
+                .unwrap_or(0);
+            let anchor_factor = p_factors.get(anchor_pos).copied().unwrap_or(1.0);
+
+            let mut outcomes = Vec::with_capacity(unfrac_p.len());
+            for (pos, &pi) in unfrac_p.iter().enumerate() {
+                let removed = &parsed.mods[pi];
+                let step1 = remove_mod_and_add(
+                    item_text,
+                    parsed,
+                    Some(pi),
+                    Some(BREACH_MAX_QUALITY_MOD_TEXT),
+                    true,
+                    true,
+                    false,
+                );
+                let finished_text = match poe2_craft_solver::parse_poe2_item(&step1, pdb) {
+                    Ok(p1) => set_catalyst_quality(&step1, &p1, target_q, cat_kind),
+                    Err(_) => step1,
+                };
+                let kept_desc: Vec<String> = p_indices
+                    .iter()
+                    .copied()
+                    .filter(|&j| j != pi)
+                    .map(|j| short_mod_snippet(&parsed.mods[j].text))
+                    .collect();
+                let is_hit = p_factors[pos] <= 1.25;
+                let label = if kept_desc.is_empty() {
+                    format!(
+                        "Breach deletes {} -> {tgt_lbl}",
+                        short_mod_snippet(&removed.text)
+                    )
+                } else {
+                    format!(
+                        "Breach deletes {} (keeps {} -> Q{target_q})",
+                        short_mod_snippet(&removed.text),
+                        kept_desc.join(" + ")
+                    )
+                };
+                let algebra = if use_anchor_algebra && pos != anchor_pos {
+                    Some(OutcomeAlgebra::RelativeToAnchor {
+                        anchor_outcome_idx: anchor_pos,
+                        anchor_removed_factor: anchor_factor,
+                        this_removed_factor: p_factors[pos],
+                    })
+                } else {
+                    None
+                };
+                outcomes.push(CandidateOutcome {
+                    label,
+                    prob: 1.0 / k,
+                    is_hit,
+                    synthesized_text: Some(finished_text),
+                    extra_cost_div: cat_cost_div,
+                    fixed_value_div: None,
+                    algebra,
+                });
+            }
+
+            let (short_name, action_label, step1_txt) = if need_sin_cryst {
+                (
+                    "Sinistral Cryst + Breach".to_string(),
+                    "Omen of Sinistral Crystallisation + Essence of the Breach".to_string(),
+                    "Activate Omen of Sinistral Crystallisation so Breach removes a Prefix (protects Suffixes)".to_string(),
+                )
             } else {
-                None
+                (
+                    "Essence of the Breach".to_string(),
+                    "Essence of the Breach (0 Omen — 3/3 Prefixes full)".to_string(),
+                    "Apply Essence of the Breach directly (3/3 Prefixes full -> 0 Omen needed)"
+                        .to_string(),
+                )
             };
-            outcomes.push(CandidateOutcome {
-                label,
-                prob: 1.0 / k,
-                is_hit,
-                synthesized_text: Some(finished_text),
-                extra_cost_div: cat_cost_div,
-                fixed_value_div: None,
-                algebra,
+
+            moves.push(CandidateMove {
+                move_id: "essence_breach".to_string(),
+                short_name,
+                action_label,
+                badge: "BREACH".to_string(),
+                target_slot: if unfrac_p.len() == 1 {
+                    slot_num_label(parsed, unfrac_p[0])
+                } else {
+                    "RAND_P".to_string()
+                },
+                target_mod: format!(
+                    "Removes 1 of {} unfractured Prefix{} -> +20% Max Quality",
+                    unfrac_p.len(),
+                    if unfrac_p.len() == 1 { "" } else { "es" }
+                ),
+                cost_div: round_4dp(breach_div + omen_div),
+                is_zero_risk: unfrac_p.len() == 1 && p_factors[0] <= 1.15,
+                outcomes,
+                plan_steps: vec![
+                    step1_txt,
+                    format!(
+                        "Apply ~{}x {cat_name} to reach Q{target_q}% ({tgt_lbl})",
+                        missing_q as u32
+                    ),
+                ],
+                top_mod_odds: Vec::new(),
             });
         }
-
-        let (short_name, action_label, step1_txt) = if need_sin_cryst {
-            (
-                "Sinistral Cryst + Breach".to_string(),
-                "Omen of Sinistral Crystallisation + Essence of the Breach".to_string(),
-                "Activate Omen of Sinistral Crystallisation so Breach removes a Prefix (protects Suffixes)".to_string(),
-            )
-        } else {
-            (
-                "Essence of the Breach".to_string(),
-                "Essence of the Breach (0 Omen — 3/3 Prefixes full)".to_string(),
-                "Apply Essence of the Breach directly (3/3 Prefixes full -> 0 Omen needed)"
-                    .to_string(),
-            )
-        };
-
-        moves.push(CandidateMove {
-            move_id: "essence_breach".to_string(),
-            short_name,
-            action_label,
-            badge: "BREACH".to_string(),
-            target_slot: if unfrac_p.len() == 1 {
-                slot_num_label(parsed, unfrac_p[0])
-            } else {
-                "RAND_P".to_string()
-            },
-            target_mod: format!(
-                "Removes 1 of {} unfractured Prefix{} -> +20% Max Quality",
-                unfrac_p.len(),
-                if unfrac_p.len() == 1 { "" } else { "es" }
-            ),
-            cost_div: round_4dp(breach_div + omen_div),
-            is_zero_risk: unfrac_p.len() == 1 && p_factors[0] <= 1.15,
-            outcomes,
-            plan_steps: vec![
-                step1_txt,
-                format!(
-                    "Apply ~{}x {cat_name} to reach Q{target_q}% ({tgt_lbl})",
-                    missing_q as u32
-                ),
-            ],
-            top_mod_odds: Vec::new(),
-        });
     }
 
     // -----------------------------------------------------------------------
@@ -980,118 +1047,121 @@ pub fn generate_candidate_moves_with_model(
         && !unfrac_s.is_empty()
     {
         let need_dex_cryst = s_cnt < max_s && !unfrac_p.is_empty();
-        let horror_div = price_div_or(prices, "Essence of Horror", 5.50);
-        let omen_div = if need_dex_cryst {
-            price_div_or(prices, "Omen of Dextral Crystallisation", 8.90)
+        let horror_div_opt = require_price_div(prices, "Essence of Horror", &mut warnings);
+        let omen_div_opt = if need_dex_cryst {
+            require_price_div(prices, "Omen of Dextral Crystallisation", &mut warnings)
         } else {
-            0.0
+            Some(0.0)
         };
-        let fin = compute_finishing_cost(&meta, prices);
-        let rune_finish_div = round_4dp(fin.total_div);
-        let k = unfrac_s.len() as f64;
+        if let (Some(horror_div), Some(omen_div)) = (horror_div_opt, omen_div_opt) {
+            let fin = compute_finishing_cost(&meta, prices);
+            let rune_finish_div = round_4dp(fin.total_div);
+            let k = unfrac_s.len() as f64;
 
-        let s_factors: Vec<f64> = unfrac_s
-            .iter()
-            .map(|&si| {
-                mod_value_multiplier(
-                    &parsed.mods[si],
-                    &parsed.slot_key,
-                    mod_factors,
-                    local_model,
-                    overrides,
-                )
-            })
-            .collect();
-        let use_anchor_algebra = !mod_factors.is_empty() && unfrac_s.len() >= 2;
-        let anchor_pos = s_factors
-            .iter()
-            .enumerate()
-            .min_by(|a, b| a.1.total_cmp(b.1))
-            .map(|(idx, _)| idx)
-            .unwrap_or(0);
-        let anchor_factor = s_factors.get(anchor_pos).copied().unwrap_or(1.0);
-
-        let mut outcomes = Vec::with_capacity(unfrac_s.len());
-        for (pos, &si) in unfrac_s.iter().enumerate() {
-            let removed = &parsed.mods[si];
-            let synth_txt = add_horror_and_project_runes(item_text, parsed, Some(si));
-            let is_hit = s_factors[pos] <= 1.25;
-            let kept_s: Vec<String> = s_indices
+            let s_factors: Vec<f64> = unfrac_s
                 .iter()
-                .copied()
-                .filter(|&j| j != si)
-                .map(|j| short_mod_snippet(&parsed.mods[j].text))
-                .collect();
-            let label = if kept_s.is_empty() {
-                format!(
-                    "Horror deletes {} (Q20 + 2x Iron)",
-                    short_mod_snippet(&removed.text)
-                )
-            } else {
-                format!(
-                    "Horror deletes {} (keeps {})",
-                    short_mod_snippet(&removed.text),
-                    kept_s.join(" + ")
-                )
-            };
-            let algebra = if use_anchor_algebra && pos != anchor_pos {
-                Some(OutcomeAlgebra::RelativeToAnchor {
-                    anchor_outcome_idx: anchor_pos,
-                    anchor_removed_factor: anchor_factor,
-                    this_removed_factor: s_factors[pos],
+                .map(|&si| {
+                    mod_value_multiplier(
+                        &parsed.mods[si],
+                        &parsed.slot_key,
+                        mod_factors,
+                        local_model,
+                        overrides,
+                    )
                 })
+                .collect();
+            let use_anchor_algebra = !mod_factors.is_empty() && unfrac_s.len() >= 2;
+            let anchor_pos = s_factors
+                .iter()
+                .enumerate()
+                .min_by(|a, b| a.1.total_cmp(b.1))
+                .map(|(idx, _)| idx)
+                .unwrap_or(0);
+            let anchor_factor = s_factors.get(anchor_pos).copied().unwrap_or(1.0);
+
+            let mut outcomes = Vec::with_capacity(unfrac_s.len());
+            for (pos, &si) in unfrac_s.iter().enumerate() {
+                let removed = &parsed.mods[si];
+                let synth_txt = add_horror_and_project_runes(item_text, parsed, Some(si));
+                let is_hit = s_factors[pos] <= 1.25;
+                let kept_s: Vec<String> = s_indices
+                    .iter()
+                    .copied()
+                    .filter(|&j| j != si)
+                    .map(|j| short_mod_snippet(&parsed.mods[j].text))
+                    .collect();
+                let label = if kept_s.is_empty() {
+                    format!(
+                        "Horror deletes {} (Q20 + 2x Iron)",
+                        short_mod_snippet(&removed.text)
+                    )
+                } else {
+                    format!(
+                        "Horror deletes {} (keeps {})",
+                        short_mod_snippet(&removed.text),
+                        kept_s.join(" + ")
+                    )
+                };
+                let algebra = if use_anchor_algebra && pos != anchor_pos {
+                    Some(OutcomeAlgebra::RelativeToAnchor {
+                        anchor_outcome_idx: anchor_pos,
+                        anchor_removed_factor: anchor_factor,
+                        this_removed_factor: s_factors[pos],
+                    })
+                } else {
+                    None
+                };
+                outcomes.push(CandidateOutcome {
+                    label,
+                    prob: 1.0 / k,
+                    is_hit,
+                    synthesized_text: Some(synth_txt),
+                    extra_cost_div: rune_finish_div,
+                    fixed_value_div: None,
+                    algebra,
+                });
+            }
+
+            let (short_name, action_label, step1_txt) = if need_dex_cryst {
+                (
+                    "Dextral Cryst + Horror".to_string(),
+                    "Omen of Dextral Crystallisation + Essence of Horror".to_string(),
+                    "Activate Omen of Dextral Crystallisation so Horror removes a Suffix (protects Prefixes)".to_string(),
+                )
             } else {
-                None
+                (
+                    "Essence of Horror".to_string(),
+                    "Essence of Horror (0 Omen — 3/3 Suffixes full)".to_string(),
+                    "Apply Essence of Horror directly (3/3 Suffixes full -> 0 Omen needed)"
+                        .to_string(),
+                )
             };
-            outcomes.push(CandidateOutcome {
-                label,
-                prob: 1.0 / k,
-                is_hit,
-                synthesized_text: Some(synth_txt),
-                extra_cost_div: rune_finish_div,
-                fixed_value_div: None,
-                algebra,
+
+            moves.push(CandidateMove {
+                move_id: "essence_horror".to_string(),
+                short_name,
+                action_label,
+                badge: "HORROR".to_string(),
+                target_slot: if unfrac_s.len() == 1 {
+                    slot_num_label(parsed, unfrac_s[0])
+                } else {
+                    "RAND_S".to_string()
+                },
+                target_mod: format!(
+                    "Removes 1 of {} unfractured Suffix{} -> 60% Augment Effect",
+                    unfrac_s.len(),
+                    if unfrac_s.len() == 1 { "" } else { "es" }
+                ),
+                cost_div: round_4dp(horror_div + omen_div),
+                is_zero_risk: unfrac_s.len() == 1 && s_factors[0] <= 1.15,
+                outcomes,
+                plan_steps: vec![
+                    step1_txt,
+                    "Quality to Q20% and socket 2x Greater Iron Runes (58% ES/AR/EV)".to_string(),
+                ],
+                top_mod_odds: Vec::new(),
             });
         }
-
-        let (short_name, action_label, step1_txt) = if need_dex_cryst {
-            (
-                "Dextral Cryst + Horror".to_string(),
-                "Omen of Dextral Crystallisation + Essence of Horror".to_string(),
-                "Activate Omen of Dextral Crystallisation so Horror removes a Suffix (protects Prefixes)".to_string(),
-            )
-        } else {
-            (
-                "Essence of Horror".to_string(),
-                "Essence of Horror (0 Omen — 3/3 Suffixes full)".to_string(),
-                "Apply Essence of Horror directly (3/3 Suffixes full -> 0 Omen needed)".to_string(),
-            )
-        };
-
-        moves.push(CandidateMove {
-            move_id: "essence_horror".to_string(),
-            short_name,
-            action_label,
-            badge: "HORROR".to_string(),
-            target_slot: if unfrac_s.len() == 1 {
-                slot_num_label(parsed, unfrac_s[0])
-            } else {
-                "RAND_S".to_string()
-            },
-            target_mod: format!(
-                "Removes 1 of {} unfractured Suffix{} -> 60% Augment Effect",
-                unfrac_s.len(),
-                if unfrac_s.len() == 1 { "" } else { "es" }
-            ),
-            cost_div: round_4dp(horror_div + omen_div),
-            is_zero_risk: unfrac_s.len() == 1 && s_factors[0] <= 1.15,
-            outcomes,
-            plan_steps: vec![
-                step1_txt,
-                "Quality to Q20% and socket 2x Greater Iron Runes (58% ES/AR/EV)".to_string(),
-            ],
-            top_mod_odds: Vec::new(),
-        });
     }
 
     // -----------------------------------------------------------------------
@@ -1110,216 +1180,210 @@ pub fn generate_candidate_moves_with_model(
     // -----------------------------------------------------------------------
     if !is_desecrated && (open_p > 0 || open_s > 0) {
         let bone_name = slot_bone_name(cat);
-        let bone_div = price_div_or(prices, bone_name, 1.5);
-        // PoE2 1.0 game rule: Lord Omens apply strictly to Weapons, Quivers & Jewellery (NEVER Armour/Focus/Shield/Buckler).
-        let allows_lord_omens = matches!(cat, CAT_JEWELLERY | CAT_WEAPON | CAT_QUIVER);
+        if let Some(bone_div) = require_price_div(prices, bone_name, &mut warnings) {
+            // PoE2 1.0 game rule: Lord Omens apply strictly to Weapons, Quivers & Jewellery (NEVER Armour/Focus/Shield/Buckler).
+            let allows_lord_omens = matches!(cat, CAT_JEWELLERY | CAT_WEAPON | CAT_QUIVER);
 
-        for &(side, open_same, open_other, necro_name, necro_fb, side_tag, side_title, cur_cnt) in &[
-            (
-                "prefix",
-                open_p,
-                open_s,
-                "Omen of Sinistral Necromancy",
-                8.5,
-                "p",
-                "Prefix",
-                p_cnt,
-            ),
-            (
-                "suffix",
-                open_s,
-                open_p,
-                "Omen of Dextral Necromancy",
-                2.14,
-                "s",
-                "Suffix",
-                s_cnt,
-            ),
-        ] {
-            if open_same == 0 {
-                continue;
-            }
-            let need_necro = open_other > 0;
-            let necro_div = if need_necro {
-                price_div_or(prices, necro_name, necro_fb)
-            } else {
-                0.0
-            };
-            let slot_lbl = format!(
-                "{}{}",
-                if side == "prefix" { "P" } else { "S" },
-                cur_cnt + 1
-            );
+            for &(side, open_same, open_other, necro_name, side_tag, side_title, cur_cnt) in &[
+                (
+                    "prefix",
+                    open_p,
+                    open_s,
+                    "Omen of Sinistral Necromancy",
+                    "p",
+                    "Prefix",
+                    p_cnt,
+                ),
+                (
+                    "suffix",
+                    open_s,
+                    open_p,
+                    "Omen of Dextral Necromancy",
+                    "s",
+                    "Suffix",
+                    s_cnt,
+                ),
+            ] {
+                if open_same == 0 {
+                    continue;
+                }
+                let need_necro = open_other > 0;
+                let Some(necro_div) = (if need_necro {
+                    require_price_div(prices, necro_name, &mut warnings)
+                } else {
+                    Some(0.0)
+                }) else {
+                    continue;
+                };
+                let slot_lbl = format!(
+                    "{}{}",
+                    if side == "prefix" { "P" } else { "S" },
+                    cur_cnt + 1
+                );
 
-            // 6a. Evaluate ALL 3 Abyssal Lords purely from `poe2db_1_0.json` + `LocalFactorModel`
-            //     (zero hardcoded slot/mod preferences!) and emit the highest-EV Lord Omen.
-            if allows_lord_omens {
-                let mut best_lord_mv: Option<(f64, CandidateMove)> = None;
-                for &(lord_key, omen_name, omen_fb, lord_display, short_lord) in &[
-                    ("amanamu", "Omen of the Liege", 0.08, "Amanamu", "Liege"),
-                    (
-                        "kurgal",
-                        "Omen of the Blackblooded",
-                        0.25,
-                        "Kurgal",
-                        "Blackblooded",
-                    ),
-                    (
-                        "ulaman",
-                        "Omen of the Sovereign",
-                        0.25,
-                        "Ulaman",
-                        "Sovereign",
-                    ),
-                ] {
-                    let omen_div = price_div_or(prices, omen_name, omen_fb);
-                    let total_cost = round_4dp(omen_div + bone_div + necro_div);
-                    if let Some(ev) = evaluate_lord_pool_move(
-                        parsed,
-                        item_text,
-                        side,
-                        lord_key,
-                        lord_display,
-                        None,
-                        1.0,
-                        pdb,
-                        local_model,
-                        overrides,
-                        root_div,
-                    ) {
-                        let local_net = ev.local_ev_div - total_cost;
-                        let omen_prefix = if need_necro {
-                            format!("{necro_name} + {omen_name} + ")
-                        } else {
-                            format!("{omen_name} + ")
+                // 6a. Evaluate ALL 3 Abyssal Lords purely from `poe2db_1_0.json` + `LocalFactorModel`
+                //     (zero hardcoded slot/mod preferences!) and emit the highest-EV Lord Omen.
+                if allows_lord_omens {
+                    let mut best_lord_mv: Option<(f64, CandidateMove)> = None;
+                    for &(lord_key, omen_name, lord_display, short_lord) in &[
+                        ("amanamu", "Omen of the Liege", "Amanamu", "Liege"),
+                        ("kurgal", "Omen of the Blackblooded", "Kurgal", "Blackblooded"),
+                        ("ulaman", "Omen of the Sovereign", "Ulaman", "Sovereign"),
+                    ] {
+                        let Some(omen_div) = require_price_div(prices, omen_name, &mut warnings)
+                        else {
+                            continue;
                         };
-                        let pool_list = ev
-                            .lord_option_texts
-                            .iter()
-                            .map(|t| short_mod_snippet(t))
-                            .collect::<Vec<_>>()
-                            .join(" | ");
-                        let step2 = if ev.lord_pool_size <= 3 && ev.normal_fill_slots == 0 {
-                            format!(
-                                "100% guaranteed ({}/{} {lord_display} options — all shown at Well): {pool_list}",
-                                ev.lord_pool_size, ev.lord_pool_size
-                            )
-                        } else if ev.normal_fill_slots > 0 {
-                            format!(
-                                "All {} {lord_display} option(s) guaranteed + {} normal pool option(s) at Well: {pool_list}",
-                                ev.lord_pool_size, ev.normal_fill_slots
-                            )
-                        } else {
-                            let top_p = ev
+                        let total_cost = round_4dp(omen_div + bone_div + necro_div);
+                        if let Some(ev) = evaluate_lord_pool_move(
+                            parsed,
+                            item_text,
+                            side,
+                            lord_key,
+                            lord_display,
+                            None,
+                            1.0,
+                            pdb,
+                            local_model,
+                            overrides,
+                            root_div,
+                        ) {
+                            let local_net = ev.local_ev_div - total_cost;
+                            let omen_prefix = if need_necro {
+                                format!("{necro_name} + {omen_name} + ")
+                            } else {
+                                format!("{omen_name} + ")
+                            };
+                            let pool_list = ev
+                                .lord_option_texts
+                                .iter()
+                                .map(|t| short_mod_snippet(t))
+                                .collect::<Vec<_>>()
+                                .join(" | ");
+                            let step2 = if ev.lord_pool_size <= 3 && ev.normal_fill_slots == 0 {
+                                format!(
+                                    "100% guaranteed ({}/{} {lord_display} options — all shown at Well): {pool_list}",
+                                    ev.lord_pool_size, ev.lord_pool_size
+                                )
+                            } else if ev.normal_fill_slots > 0 {
+                                format!(
+                                    "All {} {lord_display} option(s) guaranteed + {} normal pool option(s) at Well: {pool_list}",
+                                    ev.lord_pool_size, ev.normal_fill_slots
+                                )
+                            } else {
+                                let top_p = ev
+                                    .top_mod_odds
+                                    .first()
+                                    .map(|o| o.prob * 100.0)
+                                    .unwrap_or(0.0);
+                                format!(
+                                    "Well draws 3 of {} {lord_display} options (top pick {top_p:.0}%): {pool_list}",
+                                    ev.lord_pool_size
+                                )
+                            };
+                            let mut plan_steps = vec![
+                                format!(
+                                    "Activate {omen_prefix}apply {bone_name} into open {slot_lbl}"
+                                ),
+                                step2,
+                            ];
+                            if let Some(odds_line) =
+                                format_top_odds_line(ev.pool_size, &ev.top_mod_odds)
+                            {
+                                plan_steps.push(odds_line);
+                            }
+                            let top_txt = ev
                                 .top_mod_odds
                                 .first()
-                                .map(|o| o.prob * 100.0)
-                                .unwrap_or(0.0);
-                            format!(
-                                "Well draws 3 of {} {lord_display} options (top pick {top_p:.0}%): {pool_list}",
-                                ev.lord_pool_size
-                            )
-                        };
-                        let mut plan_steps = vec![
-                            format!(
-                                "Activate {omen_prefix}apply {bone_name} into open {slot_lbl}"
-                            ),
-                            step2,
-                        ];
-                        if let Some(odds_line) =
-                            format_top_odds_line(ev.pool_size, &ev.top_mod_odds)
-                        {
-                            plan_steps.push(odds_line);
-                        }
-                        let top_txt = ev
-                            .top_mod_odds
-                            .first()
-                            .map(|o| {
-                                format!(
-                                    "{:.0}% ({} {lord_display}): {}",
-                                    o.prob * 100.0,
-                                    ev.lord_pool_size,
-                                    short_mod_snippet(&o.mod_text)
-                                )
-                            })
-                            .unwrap_or_else(|| format!("Open {side_title} ({lord_display})"));
-                        let mv = CandidateMove {
-                            move_id: format!("desecrate_{lord_key}_open_{side_tag}"),
-                            short_name: format!(
-                                "{short_lord} + {bone_name}{}",
-                                if side == "suffix" { " (S)" } else { "" }
-                            ),
-                            action_label: format!("{omen_prefix}{bone_name} (Open {side_title})"),
-                            badge: "DESECRATE".to_string(),
-                            target_slot: slot_lbl.clone(),
-                            target_mod: top_txt,
-                            cost_div: total_cost,
-                            is_zero_risk: true,
-                            outcomes: ev.outcomes,
-                            plan_steps,
-                            top_mod_odds: ev.top_mod_odds,
-                        };
-                        if best_lord_mv
-                            .as_ref()
-                            .is_none_or(|(best_net, _)| local_net > *best_net)
-                        {
-                            best_lord_mv = Some((local_net, mv));
+                                .map(|o| {
+                                    format!(
+                                        "{:.0}% ({} {lord_display}): {}",
+                                        o.prob * 100.0,
+                                        ev.lord_pool_size,
+                                        short_mod_snippet(&o.mod_text)
+                                    )
+                                })
+                                .unwrap_or_else(|| format!("Open {side_title} ({lord_display})"));
+                            let mv = CandidateMove {
+                                move_id: format!("desecrate_{lord_key}_open_{side_tag}"),
+                                short_name: format!(
+                                    "{short_lord} + {bone_name}{}",
+                                    if side == "suffix" { " (S)" } else { "" }
+                                ),
+                                action_label: format!(
+                                    "{omen_prefix}{bone_name} (Open {side_title})"
+                                ),
+                                badge: "DESECRATE".to_string(),
+                                target_slot: slot_lbl.clone(),
+                                target_mod: top_txt,
+                                cost_div: total_cost,
+                                is_zero_risk: true,
+                                outcomes: ev.outcomes,
+                                plan_steps,
+                                top_mod_odds: ev.top_mod_odds,
+                            };
+                            if best_lord_mv
+                                .as_ref()
+                                .is_none_or(|(best_net, _)| local_net > *best_net)
+                            {
+                                best_lord_mv = Some((local_net, mv));
+                            }
                         }
                     }
+                    if let Some((_, mv)) = best_lord_mv {
+                        moves.push(mv);
+                    }
                 }
-                if let Some((_, mv)) = best_lord_mv {
-                    moves.push(mv);
-                }
-            }
 
-            // 6b. Plain Open-Slot Desecration (exact 3-choice pick-best over full core + desecrated pool)
-            if let Some(ev) = evaluate_normal_pool_move(
-                parsed,
-                item_text,
-                side,
-                0,
-                3,
-                true,
-                None,
-                1.0,
-                false,
-                true,
-                "Unveil",
-                pdb,
-                local_model,
-                overrides,
-                root_div,
-            ) {
-                let total_cost = round_4dp(bone_div + necro_div);
-                let action_lbl = if need_necro {
-                    format!("{necro_name} + {bone_name} (Open {side_title})")
-                } else {
-                    format!("{bone_name} (0 Omen — Open {side_title})")
-                };
-                let mut plan_steps = vec![
-                    format!("Apply {bone_name} into open {slot_lbl} (0% risk to existing mods)"),
-                    "Unveil best of 3 options at Well of Souls".to_string(),
-                ];
-                if let Some(odds_line) = format_top_odds_line(ev.pool_size, &ev.top_mod_odds) {
-                    plan_steps.push(odds_line);
-                }
-                moves.push(CandidateMove {
-                    move_id: format!("desecrate_open_{side_tag}"),
-                    short_name: if side == "suffix" {
-                        format!("{bone_name} (S)")
+                // 6b. Plain Open-Slot Desecration (exact 3-choice pick-best over full core + desecrated pool)
+                if let Some(ev) = evaluate_normal_pool_move(
+                    parsed,
+                    item_text,
+                    side,
+                    0,
+                    3,
+                    true,
+                    None,
+                    1.0,
+                    false,
+                    true,
+                    "Unveil",
+                    pdb,
+                    local_model,
+                    overrides,
+                    root_div,
+                ) {
+                    let total_cost = round_4dp(bone_div + necro_div);
+                    let action_lbl = if need_necro {
+                        format!("{necro_name} + {bone_name} (Open {side_title})")
                     } else {
-                        bone_name.to_string()
-                    },
-                    action_label: action_lbl,
-                    badge: "DESECRATE".to_string(),
-                    target_slot: slot_lbl,
-                    target_mod: format!("Open {side_title} ({} mods)", ev.pool_size),
-                    cost_div: total_cost,
-                    is_zero_risk: true,
-                    outcomes: ev.outcomes,
-                    plan_steps,
-                    top_mod_odds: ev.top_mod_odds,
-                });
+                        format!("{bone_name} (0 Omen — Open {side_title})")
+                    };
+                    let mut plan_steps = vec![
+                        format!("Apply {bone_name} into open {slot_lbl} (0% risk to existing mods)"),
+                        "Unveil best of 3 options at Well of Souls".to_string(),
+                    ];
+                    if let Some(odds_line) = format_top_odds_line(ev.pool_size, &ev.top_mod_odds) {
+                        plan_steps.push(odds_line);
+                    }
+                    moves.push(CandidateMove {
+                        move_id: format!("desecrate_open_{side_tag}"),
+                        short_name: if side == "suffix" {
+                            format!("{bone_name} (S)")
+                        } else {
+                            bone_name.to_string()
+                        },
+                        action_label: action_lbl,
+                        badge: "DESECRATE".to_string(),
+                        target_slot: slot_lbl,
+                        target_mod: format!("Open {side_title} ({} mods)", ev.pool_size),
+                        cost_div: total_cost,
+                        is_zero_risk: true,
+                        outcomes: ev.outcomes,
+                        plan_steps,
+                        top_mod_odds: ev.top_mod_odds,
+                    });
+                }
             }
         }
     }
@@ -1327,15 +1391,16 @@ pub fn generate_candidate_moves_with_model(
     // -----------------------------------------------------------------------
     // 7. Zero-risk Open-Slot Greater Exalt (exact 1-draw over `min_ilvl = 35` pool)
     // -----------------------------------------------------------------------
-    if parsed.ilvl >= 35 && (open_p > 0 || open_s > 0) {
-        let g_ex_div = price_div_or(prices, "Greater Exalted Orb", 1.70);
-        for &(side, open_same, open_other, omen_name, omen_fb, id_tag, slot_prefix, cur_cnt) in &[
+    if parsed.ilvl >= 35
+        && (open_p > 0 || open_s > 0)
+        && let Some(g_ex_div) = require_price_div(prices, "Greater Exalted Orb", &mut warnings)
+    {
+        for &(side, open_same, open_other, omen_name, id_tag, slot_prefix, cur_cnt) in &[
             (
                 "prefix",
                 open_p,
                 open_s,
                 "Omen of Sinistral Exaltation",
-                0.90,
                 "exalt_open_p",
                 "P",
                 p_cnt,
@@ -1345,7 +1410,6 @@ pub fn generate_candidate_moves_with_model(
                 open_s,
                 open_p,
                 "Omen of Dextral Exaltation",
-                1.70,
                 "exalt_open_s",
                 "S",
                 s_cnt,
@@ -1354,6 +1418,13 @@ pub fn generate_candidate_moves_with_model(
             if open_same == 0 {
                 continue;
             }
+            let Some(omen_div) = (if open_other > 0 {
+                require_price_div(prices, omen_name, &mut warnings)
+            } else {
+                Some(0.0)
+            }) else {
+                continue;
+            };
             let Some(ev) = evaluate_normal_pool_move(
                 parsed,
                 item_text,
@@ -1372,11 +1443,6 @@ pub fn generate_candidate_moves_with_model(
                 root_div,
             ) else {
                 continue;
-            };
-            let omen_div = if open_other > 0 {
-                price_div_or(prices, omen_name, omen_fb)
-            } else {
-                0.0
             };
             let total_cost = round_4dp(g_ex_div + omen_div);
             let action_lbl = if open_other > 0 {
@@ -1420,14 +1486,13 @@ pub fn generate_candidate_moves_with_model(
     // -----------------------------------------------------------------------
     // 8. 2-Fractured Side Essence + Necromancy Cycle ("Free Omen of Light" Loop)
     // -----------------------------------------------------------------------
-    for &(side, side_indices, unfrac_side, max_side, necro_omen, necro_fb, id_tag) in &[
+    for &(side, side_indices, unfrac_side, max_side, necro_omen, id_tag) in &[
         (
             "prefix",
             &p_indices,
             &unfrac_p,
             max_p,
             "Omen of Sinistral Necromancy",
-            8.59,
             "cycle_2frac_p",
         ),
         (
@@ -1436,7 +1501,6 @@ pub fn generate_candidate_moves_with_model(
             &unfrac_s,
             max_s,
             "Omen of Dextral Necromancy",
-            2.14,
             "cycle_2frac_s",
         ),
     ] {
@@ -1464,7 +1528,6 @@ pub fn generate_candidate_moves_with_model(
             local_model,
             overrides,
         );
-        // Skip cycling if the lone unfractured mod is already a strong T1 contributor
         if lone_mod.tier == 1 && lone_factor >= 1.5 {
             continue;
         }
@@ -1488,23 +1551,33 @@ pub fn generate_candidate_moves_with_model(
         ) else {
             continue;
         };
-        let Some(top_hit) = ev.outcomes.first() else {
+        // P0 #5: strictly select an actual hit outcome (never promote a miss slice!) and never
+        // clamp away genuinely tiny hit odds (`< 0.5%` -> skip move rather than faking 3%).
+        let Some(top_hit) = ev.outcomes.iter().find(|o| o.is_hit && o.prob >= 0.005) else {
             continue;
         };
-        let p_hit_cycle = top_hit.prob.clamp(0.03, 0.65);
+        let p_hit_cycle = top_hit.prob.min(1.0);
         let exp_cycles = 1.0 / p_hit_cycle;
 
         let bone_name = slot_bone_name(cat);
-        let bone_div = price_div_or(prices, bone_name, 1.50);
-        let necro_div = price_div_or(prices, necro_omen, necro_fb);
-        let cheap_ess_div = price_div_or(prices, "Perfect Essence of Sorcery", 1.10);
+        let Some(bone_div) = require_price_div(prices, bone_name, &mut warnings) else {
+            continue;
+        };
+        let Some(necro_div) = require_price_div(prices, necro_omen, &mut warnings) else {
+            continue;
+        };
+        let Some((cheap_ess_name, cheap_ess_div)) =
+            cheapest_perfect_essence_div(prices, &mut warnings)
+        else {
+            continue;
+        };
         let step_cost_div = round_4dp(cheap_ess_div + necro_div + bone_div);
         let expected_total_cost = round_4dp(step_cost_div * exp_cycles);
 
         let target_slot = slot_num_label(parsed, lone_idx);
         let mut plan_steps = vec![
             format!(
-                "Apply cheapest same-side Perfect Essence/Alloy to clear {target_slot} (2 Fractured mods 100% locked)"
+                "Apply {cheap_ess_name} to clear {target_slot} (2 Fractured mods 100% locked)"
             ),
             format!(
                 "Apply {necro_omen} + {bone_name} -> unveil 3 choices ({:.1}% hit/cycle, ~{exp_cycles:.1} avg cycles)",
@@ -1519,7 +1592,7 @@ pub fn generate_candidate_moves_with_model(
             move_id: id_tag.to_string(),
             short_name: format!("2-Frac {target_slot} Cycle"),
             action_label: format!(
-                "2-Fractured Side Cycle on {target_slot} (Essence -> {necro_omen} + {bone_name})"
+                "2-Fractured Side Cycle on {target_slot} ({cheap_ess_name} -> {necro_omen} + {bone_name})"
             ),
             badge: "CYCLE".to_string(),
             target_slot,
@@ -1565,7 +1638,6 @@ pub fn generate_candidate_moves_with_model(
             })
             .collect();
 
-        // Weakest mod first: lowest learned value multiplier, tie-broken by worse tier / lower ilvl
         ranked_unfrac.sort_by(|a, b| {
             a.1.total_cmp(&b.1)
                 .then_with(|| b.2.cmp(&a.2))
@@ -1577,14 +1649,14 @@ pub fn generate_candidate_moves_with_model(
             .filter(|&&(_, f, tier, _)| f <= 1.25 && (tier == 0 || tier >= 2 || f <= 1.05))
             .map(|&(i, f, _, _)| (i, f))
             .collect();
-        let has_keeper = ranked_unfrac.len() > weak_mods.len()
-            || parsed.mods.iter().any(|m| m.crafted);
+        let has_keeper =
+            ranked_unfrac.len() > weak_mods.len() || parsed.mods.iter().any(|m| m.crafted);
 
+        let fm_name = slot_forgemark_name(slot_id, prices);
         if let Some(&(w0, w0_factor)) = weak_mods.first()
             && has_keeper
+            && let Some(fm_div) = require_price_div(prices, fm_name, &mut warnings)
         {
-            let fm_name = slot_forgemark_name(slot_id, prices);
-            let fm_div = price_div_or(prices, fm_name, 7.90);
             let m0 = &parsed.mods[w0];
             let slot0 = slot_num_label(parsed, w0);
 
@@ -1615,6 +1687,9 @@ pub fn generate_candidate_moves_with_model(
                 if let Some(odds_line) = format_top_odds_line(ev0.pool_size, &ev0.top_mod_odds) {
                     plan_steps.push(odds_line);
                 }
+                // Keep ev0's outcomes & odds available to reuse in 2x Forgemark (zero duplicate eval!)
+                let ev0_outcomes = ev0.outcomes.clone();
+                let ev0_odds = ev0.top_mod_odds.clone();
                 moves.push(CandidateMove {
                     move_id: "forgemark_1x".to_string(),
                     short_name: format!("1x {fm_name}"),
@@ -1629,91 +1704,67 @@ pub fn generate_candidate_moves_with_model(
                     top_mod_odds: ev0.top_mod_odds,
                 });
 
-                // 2x Stacked Forgemark before Single Reveal when >= 2 weak unfractured mods exist
+                // 2x Stacked Forgemark before Single Reveal: symmetric joint distribution over
+                // (good0, miss0) x (good1, miss1) excluding same-family duplicates on same-side targets.
                 if let Some(&(w1, w1_factor)) = weak_mods.get(1) {
                     let m1 = &parsed.mods[w1];
                     let slot1 = slot_num_label(parsed, w1);
-                    if let (Some(ev_a), Some(ev_b)) = (
-                        evaluate_normal_pool_move(
-                            parsed,
-                            item_text,
-                            &m0.side,
-                            35,
-                            3,
-                            false,
-                            Some(w0),
-                            w0_factor,
-                            true,
-                            false,
-                            "Reveal",
-                            pdb,
-                            local_model,
-                            overrides,
-                            root_div,
-                        ),
-                        evaluate_normal_pool_move(
-                            parsed,
-                            item_text,
-                            &m1.side,
-                            35,
-                            3,
-                            false,
-                            Some(w1),
-                            w1_factor,
-                            true,
-                            false,
-                            "Reveal",
-                            pdb,
-                            local_model,
-                            overrides,
-                            root_div,
-                        ),
+                    if let Some(ev_b) = evaluate_normal_pool_move(
+                        parsed,
+                        item_text,
+                        &m1.side,
+                        35,
+                        3,
+                        false,
+                        Some(w1),
+                        w1_factor,
+                        true,
+                        false,
+                        "Reveal",
+                        pdb,
+                        local_model,
+                        overrides,
+                        root_div,
                     ) {
-                        let p0_hit = ev_a
-                            .outcomes
-                            .first()
-                            .filter(|o| o.is_hit)
-                            .map(|o| o.prob)
-                            .unwrap_or(0.0);
-                        let p1_hit = ev_b
-                            .outcomes
-                            .first()
-                            .filter(|o| o.is_hit)
-                            .map(|o| o.prob)
-                            .unwrap_or(0.0);
-                        let p0_good: f64 = ev_a
-                            .outcomes
+                        let p0_good: f64 = ev0_outcomes
                             .iter()
                             .filter(|o| o.is_hit)
                             .map(|o| o.prob)
-                            .sum();
+                            .sum::<f64>()
+                            .clamp(0.0, 1.0);
                         let p1_good: f64 = ev_b
                             .outcomes
                             .iter()
                             .filter(|o| o.is_hit)
                             .map(|o| o.prob)
-                            .sum();
+                            .sum::<f64>()
+                            .clamp(0.0, 1.0);
+                        let p0_miss = (1.0 - p0_good).max(0.0);
+                        let p1_miss = (1.0 - p1_good).max(0.0);
 
-                        let line0_top = ev_a
-                            .top_mod_odds
+                        let line0_top = ev0_odds
                             .first()
                             .map(|o| o.mod_text.as_str())
                             .unwrap_or("");
+                        // For same-side targets, never synthesize the same mod twice!
+                        let same_side = m0.side.eq_ignore_ascii_case(&m1.side);
                         let line1_top = ev_b
                             .top_mod_odds
-                            .first()
+                            .iter()
+                            .find(|o| !same_side || !o.mod_text.eq_ignore_ascii_case(line0_top))
                             .map(|o| o.mod_text.as_str())
                             .unwrap_or("");
-                        let line0_mid = ev_a
-                            .top_mod_odds
-                            .get(1)
-                            .map(|o| o.mod_text.as_str())
-                            .unwrap_or(line0_top);
-                        let line1_mid = ev_b
-                            .top_mod_odds
-                            .get(1)
-                            .map(|o| o.mod_text.as_str())
-                            .unwrap_or(line1_top);
+                        let line0_miss = ev0_outcomes
+                            .iter()
+                            .find(|o| !o.is_hit)
+                            .and_then(|o| o.label.strip_prefix("Miss "))
+                            .unwrap_or("");
+                        let line1_miss = ev_b
+                            .outcomes
+                            .iter()
+                            .find(|o| !o.is_hit)
+                            .and_then(|o| o.label.strip_prefix("Miss "))
+                            .unwrap_or("");
 
                         if !line0_top.is_empty() && !line1_top.is_empty() {
                             let synth_both = |l0: &str, l1: &str| -> String {
@@ -1721,7 +1772,7 @@ pub fn generate_candidate_moves_with_model(
                                     item_text,
                                     parsed,
                                     Some(w0),
-                                    Some(l0),
+                                    (!l0.is_empty()).then_some(l0),
                                     false,
                                     true,
                                     false,
@@ -1731,80 +1782,117 @@ pub fn generate_candidate_moves_with_model(
                                         .mods
                                         .iter()
                                         .position(|pm| pm.text == m1.text && !pm.fractured);
-                                    remove_mod_and_add(&s1, &p1, rem1, Some(l1), false, true, false)
+                                    remove_mod_and_add(
+                                        &s1,
+                                        &p1,
+                                        rem1,
+                                        (!l1.is_empty()).then_some(l1),
+                                        false,
+                                        true,
+                                        false,
+                                    )
                                 } else {
                                     s1
                                 }
                             };
 
-                            let p_double_hit = (p0_hit * p1_good).clamp(0.01, 0.55);
-                            let p_partial =
-                                ((p0_good + p1_hit - p0_good * p1_hit) - p_double_hit).max(0.02);
-                            let p_double_miss = (1.0 - p_double_hit - p_partial).max(0.0);
+                            // Exact symmetric joint probabilities (zero arbitrary clamps!)
+                            let p_both_hit = p0_good * p1_good;
+                            let p_only_0 = p0_good * p1_miss;
+                            let p_only_1 = p0_miss * p1_good;
+                            let p_both_miss = (p0_miss * p1_miss).max(0.0);
                             let both_removed_factor = (w0_factor * w1_factor).clamp(0.5, 25.0);
 
-                            moves.push(CandidateMove {
-                                move_id: "forgemark_2x".to_string(),
-                                short_name: format!("2x {fm_name}"),
-                                action_label: format!(
-                                    "2x Stacked {fm_name} on {slot0} + {slot1} before Single Reveal"
-                                ),
-                                badge: "HIDE".to_string(),
-                                target_slot: format!("{slot0}+{slot1}"),
-                                target_mod: format!(
-                                    "{} + {}",
-                                    short_mod_snippet(&m0.text),
-                                    short_mod_snippet(&m1.text)
-                                ),
-                                cost_div: round_4dp(2.0 * fm_div),
-                                is_zero_risk: false,
-                                outcomes: vec![
-                                    CandidateOutcome {
-                                        label: format!(
-                                            "Double hit ({} + {})",
-                                            short_mod_snippet(line0_top),
+                            let mut joint_outcomes: Vec<CandidateOutcome> = Vec::with_capacity(4);
+                            if p_both_hit > 1e-4 {
+                                joint_outcomes.push(CandidateOutcome {
+                                    label: format!(
+                                        "Both hit ({} + {})",
+                                        short_mod_snippet(line0_top),
+                                        short_mod_snippet(line1_top)
+                                    ),
+                                    prob: p_both_hit,
+                                    is_hit: true,
+                                    synthesized_text: Some(synth_both(line0_top, line1_top)),
+                                    extra_cost_div: 0.0,
+                                    fixed_value_div: None,
+                                    algebra: None,
+                                });
+                            }
+                            // Partial hit: 1 slot hits + 1 slot misses (combine into 1 priced branch using higher-prob side)
+                            let p_one_hit = p_only_0 + p_only_1;
+                            if p_one_hit > 1e-4 {
+                                let (partial_lbl, partial_txt) = if p_only_0 >= p_only_1 {
+                                    (
+                                        format!(
+                                            "1 of 2 hit ({} + miss {slot1})",
+                                            short_mod_snippet(line0_top)
+                                        ),
+                                        synth_both(line0_top, line1_miss),
+                                    )
+                                } else {
+                                    (
+                                        format!(
+                                            "1 of 2 hit (miss {slot0} + {})",
                                             short_mod_snippet(line1_top)
                                         ),
-                                        prob: p_double_hit,
-                                        is_hit: true,
-                                        synthesized_text: Some(synth_both(line0_top, line1_top)),
-                                        extra_cost_div: 0.0,
-                                        fixed_value_div: None,
-                                        algebra: None,
-                                    },
-                                    CandidateOutcome {
-                                        label: format!(
-                                            "Partial hit ({} + {})",
-                                            short_mod_snippet(line0_mid),
-                                            short_mod_snippet(line1_mid)
+                                        synth_both(line0_miss, line1_top),
+                                    )
+                                };
+                                joint_outcomes.push(CandidateOutcome {
+                                    label: partial_lbl,
+                                    prob: p_one_hit,
+                                    is_hit: true,
+                                    synthesized_text: Some(partial_txt),
+                                    extra_cost_div: 0.0,
+                                    fixed_value_div: None,
+                                    algebra: None,
+                                });
+                            }
+                            if p_both_miss > 1e-4 {
+                                joint_outcomes.push(CandidateOutcome {
+                                    label: "Miss both reveals".to_string(),
+                                    prob: p_both_miss,
+                                    is_hit: false,
+                                    synthesized_text: None,
+                                    extra_cost_div: 0.0,
+                                    fixed_value_div: None,
+                                    algebra: Some(OutcomeAlgebra::RemoveModFactor {
+                                        removed_factor: both_removed_factor,
+                                    }),
+                                });
+                            }
+
+                            if !joint_outcomes.is_empty() {
+                                moves.push(CandidateMove {
+                                    move_id: "forgemark_2x".to_string(),
+                                    short_name: format!("2x {fm_name}"),
+                                    action_label: format!(
+                                        "2x Stacked {fm_name} on {slot0} + {slot1} before Single Reveal"
+                                    ),
+                                    badge: "HIDE".to_string(),
+                                    target_slot: format!("{slot0}+{slot1}"),
+                                    target_mod: format!(
+                                        "{} + {}",
+                                        short_mod_snippet(&m0.text),
+                                        short_mod_snippet(&m1.text)
+                                    ),
+                                    cost_div: round_4dp(2.0 * fm_div),
+                                    is_zero_risk: false,
+                                    outcomes: joint_outcomes,
+                                    plan_steps: vec![
+                                        format!(
+                                            "Apply 1st {fm_name} onto {slot0} (DO NOT reveal yet!)"
                                         ),
-                                        prob: p_partial,
-                                        is_hit: true,
-                                        synthesized_text: Some(synth_both(line0_mid, line1_mid)),
-                                        extra_cost_div: 0.0,
-                                        fixed_value_div: None,
-                                        algebra: None,
-                                    },
-                                    CandidateOutcome {
-                                        label: "Miss both reveals".to_string(),
-                                        prob: p_double_miss,
-                                        is_hit: false,
-                                        synthesized_text: None,
-                                        extra_cost_div: 0.0,
-                                        fixed_value_div: None,
-                                        algebra: Some(OutcomeAlgebra::RemoveModFactor {
-                                            removed_factor: both_removed_factor,
-                                        }),
-                                    },
-                                ],
-                                plan_steps: vec![
-                                    format!("Apply 1st {fm_name} onto {slot0} (DO NOT reveal yet!)"),
-                                    format!("Apply 2nd {fm_name} onto {slot1} before clicking Reveal"),
-                                    "Click Reveal once to unveil & fracture both simultaneously"
-                                        .to_string(),
-                                ],
-                                top_mod_odds: ev_a.top_mod_odds,
-                            });
+                                        format!(
+                                            "Apply 2nd {fm_name} onto {slot1} before clicking Reveal"
+                                        ),
+                                        "Click Reveal once to unveil & fracture both simultaneously"
+                                            .to_string(),
+                                    ],
+                                    top_mod_odds: ev0_odds,
+                                });
+                            }
                         }
                     }
                 }
@@ -1814,17 +1902,21 @@ pub fn generate_candidate_moves_with_model(
 
     // -----------------------------------------------------------------------
     // 10. Omen of Whittling + Greater Chaos (strictly lowest-ilvl unfractured mod, min_ilvl = 35)
-    //     Pure game rule: targets strictly lowest `ilvl`; data-driven EV rejects valuable targets.
+    //     Pure game rule: requires EVERY unfractured mod to have known ilvl > 0 so we never pick
+    //     the wrong lowest-ilvl target when a mod's ilvl could not be resolved!
     // -----------------------------------------------------------------------
     if pricing.fair_div >= 2.0 {
-        let unfrac_mods: Vec<(usize, &ParsedMod)> = parsed
+        let all_unfrac: Vec<(usize, &ParsedMod)> = parsed
             .mods
             .iter()
             .enumerate()
-            .filter(|(_, m)| !m.fractured && m.ilvl > 0)
+            .filter(|(_, m)| !m.fractured)
             .collect();
-        if let Some(min_ilvl) = unfrac_mods.iter().map(|(_, m)| m.ilvl).min() {
-            let lowest: Vec<(usize, &ParsedMod)> = unfrac_mods
+        let all_ilvl_known = !all_unfrac.is_empty() && all_unfrac.iter().all(|(_, m)| m.ilvl > 0);
+        if all_ilvl_known
+            && let Some(min_ilvl) = all_unfrac.iter().map(|(_, m)| m.ilvl).min()
+        {
+            let lowest: Vec<(usize, &ParsedMod)> = all_unfrac
                 .into_iter()
                 .filter(|(_, m)| m.ilvl == min_ilvl)
                 .collect();
@@ -1839,7 +1931,12 @@ pub fn generate_candidate_moves_with_model(
                             overrides,
                         ) <= 1.25
                 });
-            if all_lowest_weak {
+            if all_lowest_weak
+                && let (Some(whittle_div), Some(g_chaos_div)) = (
+                    require_price_div(prices, "Omen of Whittling", &mut warnings),
+                    require_price_div(prices, "Greater Chaos Orb", &mut warnings),
+                )
+            {
                 let (wi, wm) = lowest[0];
                 let wm_factor = mod_value_multiplier(
                     wm,
@@ -1865,8 +1962,6 @@ pub fn generate_candidate_moves_with_model(
                     overrides,
                     root_div,
                 ) {
-                    let whittle_div = price_div_or(prices, "Omen of Whittling", 61.0);
-                    let g_chaos_div = price_div_or(prices, "Greater Chaos Orb", 2.65);
                     let w_slot = slot_num_label(parsed, wi);
                     let mut plan_steps = vec![
                         format!(

@@ -1,4 +1,5 @@
 //! Permanent Red/Blue Adversarial Regression Test Suite for `poe2-craft-solver` (PoE2 1.0).
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 //!
 //! 100% self-contained (zero skips even without `%LOCALAPPDATA%` files) via deterministic
 //! synthetic `Poe2Db` fixtures, plus optional live `poe2db_1_0.json` checks when present on disk.

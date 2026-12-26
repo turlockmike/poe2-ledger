@@ -538,12 +538,23 @@ impl LedgerApp {
             .as_ref()
             .and_then(|b| b.tree.clone())
         {
-            let keystones: Vec<String> = tree
+            let keystone_chips: Vec<_> = tree
                 .nodes
                 .iter()
                 .filter(|n| n.allocated && n.kind == 2 && !n.name.is_empty())
-                .map(|n| n.name.clone())
                 .take(8)
+                .map(|n| {
+                    div()
+                        .px(px(7.0))
+                        .py(px(2.0))
+                        .rounded(px(3.0))
+                        .bg(rgb(0x1f1910))
+                        .border_1()
+                        .border_color(rgb(0x735b2c))
+                        .text_size(px(10.5))
+                        .text_color(rgb(GOLD_HI))
+                        .child(n.name.clone())
+                })
                 .collect();
             let notables_cnt = tree
                 .nodes
@@ -574,18 +585,7 @@ impl LedgerApp {
                                 .text_color(rgb(MUTED))
                                 .child(format!("{notables_cnt} Notables")),
                         )
-                        .children(keystones.into_iter().map(|ks| {
-                            div()
-                                .px(px(7.0))
-                                .py(px(2.0))
-                                .rounded(px(3.0))
-                                .bg(rgb(0x1f1910))
-                                .border_1()
-                                .border_color(rgb(0x735b2c))
-                                .text_size(px(10.5))
-                                .text_color(rgb(GOLD_HI))
-                                .child(ks)
-                        })),
+                        .children(keystone_chips),
                 );
         } else {
             tree_card = tree_card.child(

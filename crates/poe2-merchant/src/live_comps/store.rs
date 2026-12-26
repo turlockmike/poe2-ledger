@@ -1,6 +1,10 @@
 //! The on-disk cache, the saved listings and price labels.
 
 use super::*;
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+
+static INGESTED_ID_CACHE: OnceLock<Mutex<HashMap<PathBuf, HashSet<String>>>> = OnceLock::new();
 
 fn lookup_cached_entry(
     cache_path: &Path,
@@ -89,7 +93,8 @@ pub fn save_cached_live_comps_atomic(
 }
 
 /// Append raw GGG Trade2 comp records to `live_comps_ingested.jsonl`, skipping any listing `id`
-/// already present in the file. Returns the number of newly appended records.
+/// already seen. Uses an in-memory ID set initialized once per path so bulk fetches never re-parse
+/// an unbounded JSONL file on every call.
 pub fn append_ingested_live_comps(
     jsonl_path: &Path,
     records: &[IngestedLiveCompRecord],
@@ -97,21 +102,28 @@ pub fn append_ingested_live_comps(
     if records.is_empty() {
         return Ok(0);
     }
-    let mut seen_ids: HashSet<String> = HashSet::new();
-    if let Ok(file) = fs::File::open(jsonl_path) {
-        let reader = BufReader::new(file);
-        for line in reader.lines().map_while(Result::ok) {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed)
-                && let Some(id) = v.get("id").and_then(|x| x.as_str())
-            {
-                seen_ids.insert(id.to_string());
+    let cache = INGESTED_ID_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let seen_ids = guard.entry(jsonl_path.to_path_buf()).or_insert_with(|| {
+        let mut set = HashSet::new();
+        if let Ok(file) = fs::File::open(jsonl_path) {
+            let reader = BufReader::new(file);
+            for line in reader.lines().map_while(Result::ok) {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed)
+                    && let Some(id) = v.get("id").and_then(|x| x.as_str())
+                {
+                    set.insert(id.to_string());
+                }
             }
         }
-    }
+        set
+    });
 
     let mut to_write: Vec<String> = Vec::new();
     for rec in records {
@@ -121,6 +133,8 @@ pub fn append_ingested_live_comps(
         let line = serde_json::to_string(rec).context("serialize IngestedLiveCompRecord")?;
         to_write.push(line);
     }
+    drop(guard);
+
     if to_write.is_empty() {
         return Ok(0);
     }
@@ -143,16 +157,18 @@ pub fn append_ingested_live_comps(
     Ok(to_write.len())
 }
 
-pub(crate) fn convert_price_to_div(amount: f64, currency: &str, cpd: f64, epd: f64) -> f64 {
-    let eff_cpd = if cpd.is_finite() && cpd > 0.0 { cpd } else { 22.5 };
-    let eff_epd = if epd.is_finite() && epd > 0.0 { epd } else { 250.0 };
+/// Convert a Trade2 listing price to Divine Orbs using live `(cpd, epd)` rates.
+/// Returns `None` for unknown/unsupported currencies so bogus guesses never pollute comp floors,
+/// medians, or local model training.
+pub(crate) fn convert_price_to_div(amount: f64, currency: &str, cpd: f64, epd: f64) -> Option<f64> {
+    if !amount.is_finite() || amount <= 0.0 {
+        return None;
+    }
     match currency.trim().to_ascii_lowercase().as_str() {
-        "divine" | "div" | "d" => amount,
-        "chaos" | "c" => amount / eff_cpd,
-        "exalted" | "ex" | "exalt" => amount / eff_epd,
-        "mirror" => amount * 1000.0,
-        "alch" | "alchemy" | "vaal" | "regal" | "augment" | "transmute" => amount / (eff_epd * 4.0),
-        _ => amount / eff_epd,
+        "divine" | "div" | "d" => Some(amount),
+        "chaos" | "c" => (cpd.is_finite() && cpd > 0.0).then_some(amount / cpd),
+        "exalted" | "ex" | "exalt" => (epd.is_finite() && epd > 0.0).then_some(amount / epd),
+        _ => None,
     }
 }
 

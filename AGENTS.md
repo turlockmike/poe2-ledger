@@ -10,27 +10,23 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md), [docs/RUST_ARCHITECTURE.md](docs/RUST_A
 - `crates/poe2-core` — Stash/inventory vision, stack-digit OCR, tooltip cutout detection, poe.ninja + Trade2 pricing, `Client.txt` tailer, `craft_stash.rs`, `reprice.rs`, `rare.rs`, per-league `state.json` / `history.jsonl` / `runs.jsonl` (`opt-level = 3`).
 - `crates/poe2-win` — Win32/WinRT integration (`windows 0.62`): DirectComposition/Direct2D HUD (`WDA_EXCLUDEFROMCAPTURE`), `CreateDIBSection` capture, WinRT OCR, non-invasive key polling, Windows Credential Manager, and isolated PoE sign-in.
 - `crates/poe2-craft-sim` — Headless PoE2 1.0 crafting probability & simulation math (`opt-level = 3`): single-step odds/CI, `ilvl` sweetspot dilution sweeps, absorbing Markov chains `(I - Q)`, and Monte Carlo batch profit funnels.
-- `crates/poe2-craft-solver` — Headless PoE2 1.0 crafting engine (`opt-level = 3`): item parser, feature extractor (`Actual`/`Projected`), strictly-monotonic Histogram GBDT (`POE2TR02`) inference & pure-Rust trainer, Expectimax, and infinite-horizon MDP policy iteration.
-- `crates/poe2-merchant` — `#![forbid(unsafe_code)]` shared filesystem data models & atomic sidecars (`RepriceSheet`, `CraftStashSheet`, `CraftPlaybook`, `CraftHistoryRecord`, Ange sales/history) plus the 7-submodule `live_surface/` Live Trade2 Slot Surface engine (`mod.rs`, `parse.rs`, `queries.rs`, `rate_limit.rs`, `slot_eval.rs`, `types.rs`, `tests.rs`) covering 19 high-value PoE2 1.0 slots.
+- `crates/poe2-craft-solver` — `#![forbid(unsafe_code)]` PoE2 1.0 crafting parser & rules engine (`opt-level = 3`): verbatim clipboard parser, `base_items_1_0.json` & `poe2db_1_0.json` loaders, orb/omen legality gates, `SolverPrices`, and Well of Souls / Reforging Bench OCR parser.
+- `crates/poe2-merchant` — `#![forbid(unsafe_code)]` V3 Unified Live Pricer (`v3_pricer.rs`), Self-Learning Local Factor Model (`local_model.rs`), Concrete-Outcome Craft Advisor (`craft_advisor/`: data-driven `pool_eval.rs`, `moves.rs`, `eval.rs`, `synth.rs`, `unveil.rs`), 10-slot Declarative Recipe Scanner (`recipes.rs`), `poe2price` bridge, live Trade2 comps (`live_comps/`), and atomic sidecars (`RepriceSheet`, `CraftStashSheet`, `CraftPlaybook`, `CraftHistoryRecord`, Ange sales/history).
 - `crates/poe2-ledger` — Standalone Windows desktop app (`poe2-crafting-bench.exe`): native GPUI (`gpui 0.2.2`) Companion UI (`gpui_app.rs`, `gpui_craft_lab.rs`, `gpui_merchant.rs`, `gpui_craft_stash.rs`, `gpui_playbook.rs`, `gpui_primitives.rs`, `gpui_market.rs`, `gpui_sim.rs`, `gpui_ange.rs`, `gpui_trades.rs`, `gpui_charts.rs`, `theme_presets.rs`), dedicated Win32 System Tray thread, loopback HTTP API (`127.0.0.1:47821`), and passive HUD worker (`main.rs`).
-- `crates/poe2-ledger-cli` — Scriptable CLI (`pcb.exe`): `advise`, `legal-moves`, `warm-surface`, `craft-solve`, `craft-stash`, `merchant`, `sales`, `login`, `odds`, `sweetspot`, `markov`, `funnel`, `featurize`, `train`, `scan-stash`, `simulate-hud`, `prices`, `state`, `runs`, `price-item`.
+- `crates/poe2-ledger-cli` — Scriptable CLI (`pcb.exe`): `advise`, `price-item`, `unveil`, `brief`, `legal-moves`, `live-comps`, `model`, `recipes`, `craft-stash`, `merchant`, `sales`, `login`, `odds`, `sweetspot`, `markov`, `funnel`, `history`, `last`, `session`, `trades`, `market`, `regex`, `filter`, `mcp`, `skill`, `scan-stash`, `simulate-hud`, `prices`, `state`, `runs`.
 
 ## Build, Lint, Test & Package (Windows MSVC)
 
 Run sequentially inside a Visual Studio 2022 Build Tools environment (`vcvars64.bat` for `link.exe`):
 
 ```powershell
-# 1. Lint (must be zero warnings)
-cmd.exe /c '"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul && cargo clippy --workspace --all-targets -- -D warnings'
+# 1. Full quality gate (strict clippy, release tests, zero-hardcoding, hygiene, docs)
+powershell -ExecutionPolicy Bypass -File tools/quality-gate.ps1
 
-# 2. Full release test suite
-cmd.exe /c '"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul && cargo test --workspace --release'
+# 2. Build GUI and CLI separately + run --selftest
+powershell -ExecutionPolicy Bypass -File tools/quality-gate.ps1 -WithBuild -SkipTests
 
-# 3. Build GUI and CLI separately (avoids Cargo unifying GUI image features into the CLI)
-cmd.exe /c '"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul && cargo build --release -p poe2-ledger'
-cmd.exe /c '"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul && cargo build --release -p poe2-ledger-cli'
-
-# 4. Package portable folder + zip + SHA256SUMS.txt + run --selftest
+# 3. Package portable folder + zip + SHA256SUMS.txt + run --selftest
 powershell -ExecutionPolicy Bypass -File tools/package-release.ps1 -SkipBuild
 ```
 

@@ -473,7 +473,9 @@ pub fn parse_ange_history_json(
                 .trim()
                 .to_string();
             let price_div = if amount.is_finite() && amount > 0.0 && !currency.is_empty() {
-                round4(convert_price_to_div(amount, &currency, eff_cpd, eff_epd))
+                convert_price_to_div(amount, &currency, eff_cpd, eff_epd)
+                    .map(round4)
+                    .unwrap_or(0.0)
             } else {
                 0.0
             };

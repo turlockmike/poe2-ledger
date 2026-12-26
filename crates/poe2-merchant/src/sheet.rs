@@ -917,34 +917,40 @@ pub(crate) fn atomic_write_bytes(path: &Path, bytes: &[u8]) -> Result<()> {
         .unwrap_or_else(|| "file".to_string());
     let tmp_path = path.with_file_name(format!("{file_name}.tmp.{pid}.{seq}"));
 
-    std::fs::write(&tmp_path, bytes)
-        .with_context(|| format!("failed to write temp file {}", tmp_path.display()))?;
+    {
+        use std::io::Write;
+        let mut f = std::fs::File::create(&tmp_path)
+            .with_context(|| format!("failed to create temp file {}", tmp_path.display()))?;
+        f.write_all(bytes)
+            .with_context(|| format!("failed to write temp file {}", tmp_path.display()))?;
+        f.sync_all()
+            .with_context(|| format!("failed to sync temp file {}", tmp_path.display()))?;
+    }
 
     // Retry atomic rename up to 5x with small deterministic jittered backoff to survive transient
-    // Windows AV scanners or concurrent reader handles without falling back to non-atomic writes.
-    let mut renamed = false;
+    // Windows AV scanners or concurrent reader handles. NEVER fall back to non-atomic fs::write!
+    let mut last_err: Option<std::io::Error> = None;
     for attempt in 0..5u64 {
         match std::fs::rename(&tmp_path, path) {
-            Ok(()) => {
-                renamed = true;
-                break;
+            Ok(()) => return Ok(()),
+            Err(e) => {
+                last_err = Some(e);
+                if attempt < 4 {
+                    let jitter =
+                        ((pid as u64).wrapping_mul(31) ^ seq.wrapping_mul(17) ^ attempt) % 13;
+                    let backoff_ms = (10u64 << attempt).min(60) + jitter;
+                    std::thread::sleep(Duration::from_millis(backoff_ms));
+                }
             }
-            Err(_) if attempt < 4 => {
-                let jitter = ((pid as u64).wrapping_mul(31) ^ seq.wrapping_mul(17) ^ attempt) % 13;
-                let backoff_ms = (10u64 << attempt).min(60) + jitter;
-                std::thread::sleep(Duration::from_millis(backoff_ms));
-            }
-            Err(_) => break,
         }
     }
 
-    if !renamed {
-        let write_res = std::fs::write(path, bytes)
-            .with_context(|| format!("failed to write target file {}", path.display()));
-        let _ = std::fs::remove_file(&tmp_path);
-        write_res?;
+    let _ = std::fs::remove_file(&tmp_path);
+    match last_err {
+        Some(e) => Err(anyhow::Error::new(e))
+            .with_context(|| format!("atomic rename failed for {}", path.display())),
+        None => anyhow::bail!("atomic rename failed for {}", path.display()),
     }
-    Ok(())
 }
 
 /// Persistent sidecar (`reprice_done.json`) tracking completed item IDs independently
