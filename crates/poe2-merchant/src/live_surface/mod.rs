@@ -1222,4 +1222,107 @@ mod warm_unit_tests {
             "Q60 Breach Ring with 3 Minion mods should price near 30-45d, got fast={q_fast:.2}d fair={q_fair:.2}d"
         );
     }
+
+    #[test]
+    fn gloves_int_2s_horror_es_monotonicity_prevents_326es_dip_below_290es() {
+        use poe2_craft_solver::LeafValuator;
+        use poe2_craft_solver::state::{
+            CraftState, FAM_FLAT_ES, FAM_GOOD_INT, FAM_HORROR, FAM_HYB_LIFE, FAM_PCT_ES,
+            FLG_CRAFTED, FLG_FRAC, ItemMeta, SLOT_GLOVES, pack_mod,
+        };
+
+        let mut listings = Vec::new();
+        // 270..305 ES comps priced at 24..35d (real market median ~28d)
+        for (i, (es, price)) in [
+            (275.0, 24.0),
+            (282.0, 26.0),
+            (288.0, 28.0),
+            (294.0, 30.0),
+            (300.0, 32.0),
+            (305.0, 35.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            listings.push(SurfaceListing {
+                id: format!("mid_{i}"),
+                base_type: "Vaal Gloves".into(),
+                ilvl: 80,
+                sockets: 2,
+                has_horror: true,
+                crafted: true,
+                listed_es: es,
+                proj_es: es,
+                int_attr: 30.0,
+                eff_res_score: 24.0,
+                price_div: price,
+                source_query: "g2_horror_es240".into(),
+                ..Default::default()
+            });
+        }
+        // Two cheap dead-suffix 15d snipes clustered right at 325-331 ES + higher real 30-40d comps
+        for (i, (es, price)) in [
+            (325.0, 15.0),
+            (331.0, 15.0),
+            (328.0, 35.0),
+            (338.0, 38.0),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            listings.push(SurfaceListing {
+                id: format!("hi_{i}"),
+                base_type: "Adorned Gloves".into(),
+                ilvl: 80,
+                sockets: 2,
+                has_horror: true,
+                crafted: true,
+                listed_es: es,
+                proj_es: es,
+                int_attr: 25.0,
+                eff_res_score: 20.0,
+                price_div: price,
+                source_query: "g2_horror_es300".into(),
+                ..Default::default()
+            });
+        }
+
+        let surf = LiveSlotSurface {
+            slot_key: "Gloves (INT)".into(),
+            slot_id: SLOT_GLOVES,
+            listings,
+            ..Default::default()
+        };
+        let val = LiveSurfaceValuator::from_surface(surf);
+        let meta = ItemMeta {
+            slot_id: SLOT_GLOVES,
+            ilvl: 80,
+            sockets: 2,
+            actual_sockets: 2,
+            quality: 20,
+            actual_quality: 20,
+            base_es: 55,
+            ..Default::default()
+        };
+        // 326 ES (3 prefixes: T1 Flat + T2 %ES + T1 Hybrid %ES) vs ~290 ES (2 prefixes: T1 Flat + T2 %ES)
+        let st_326 = CraftState::from_slice(&[
+            pack_mod(0, FAM_FLAT_ES, 1, 75, 52, 0),
+            pack_mod(0, FAM_PCT_ES, 2, 65, 91, 0),
+            pack_mod(0, FAM_HYB_LIFE, 1, 75, 39, 0),
+            pack_mod(1, FAM_GOOD_INT, 1, 75, 32, FLG_FRAC),
+            pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+        ]);
+        let st_290 = CraftState::from_slice(&[
+            pack_mod(0, FAM_FLAT_ES, 1, 75, 52, 0),
+            pack_mod(0, FAM_PCT_ES, 2, 65, 91, 0),
+            pack_mod(1, FAM_GOOD_INT, 1, 75, 32, FLG_FRAC),
+            pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
+        ]);
+        let (_, v_326) = val.eval_state_checked(&st_326, &meta).expect("326 ES eval");
+        let (_, v_290) = val.eval_state_checked(&st_290, &meta).expect("290 ES eval");
+        assert!(
+            v_326 >= v_290,
+            "326 ES 2S Horror Gloves ({v_326:.2}d) must NEVER price below 290 ES ({v_290:.2}d)!"
+        );
+    }
 }

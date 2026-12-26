@@ -1544,10 +1544,16 @@ pub(crate) fn run_hud_worker(
                 && let Some(ref mut ch) = card.craft_hud
             {
                 if ch.snipe_badge.is_none() {
-                    ch.snipe_badge = Some(alert.clone());
+                    ch.snipe_badge = Some(alert);
                     ch.snipe_tier = Some(-1);
+                } else {
+                    ch.warning_short = Some(
+                        alert
+                            .trim_start_matches('⚠')
+                            .trim()
+                            .to_string(),
+                    );
                 }
-                ch.warning_short = Some(alert);
                 if let Some(ref win) = current_win
                     && (win.visible_unobstructed
                         || engine.settings.keep_overlay_visible_when_unfocused)

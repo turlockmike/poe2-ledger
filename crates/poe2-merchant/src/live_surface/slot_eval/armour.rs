@@ -747,7 +747,24 @@ impl LiveSurfaceValuator {
             .get(&direct_key)
             .is_some_and(|v| v.len() >= min_direct_pts)
         {
-            eval_k(direct_key).unwrap_or((0.0, 0.0))
+            let (mut f, mut m) = eval_k(direct_key).unwrap_or((0.0, 0.0));
+            // ES monotonicity guard on 2S Horror INT Gloves: a 326 ES glove with identical
+            // suffixes must NEVER dip below a 280-295 ES glove due to 1-2 cheap dead-suffix
+            // listings clustered near 325-331 ES (which otherwise made annulling T1 Hybrid ES
+            // appear +EV!).
+            if slot == SurfaceSlot::GlovesInt && s.has_horror && socks >= 2 && s.proj_es >= 260.0 {
+                let mut q_mf_lo = q_mf;
+                let lower_es = (s.proj_es - 35.0).max(240.0);
+                q_mf_lo[0] = lower_es as f32;
+                if let Some((f_lo, m_lo)) =
+                    self.eval_in_stratum_mf(direct_key, lower_es, s.eff_res, Some(&q_mf_lo))
+                    && m_lo > m
+                {
+                    m = m_lo;
+                    f = f.max(f_lo);
+                }
+            }
+            (f, m)
         } else if !s.has_horror {
             if self.strata.get(&k2_h).is_some_and(|v| v.len() >= min_direct_pts) {
                 let (hf, hm) = eval_k(k2_h).unwrap_or((0.0, 0.0));

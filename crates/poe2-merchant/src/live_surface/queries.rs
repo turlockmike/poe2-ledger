@@ -498,6 +498,10 @@ pub(crate) fn gloves_int_query_specs() -> Vec<SurfaceQuerySpec> {
             .horror(Some(true))
             .build("g2_horror_es240", 30),
         g().sockets(2, None)
+            .min_es(300)
+            .horror(Some(true))
+            .build("g2_horror_es300", 30),
+        g().sockets(2, None)
             .min_es(160)
             .horror(Some(false))
             .build("g2_nohorror_es160", 20),
