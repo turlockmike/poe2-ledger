@@ -11,8 +11,7 @@
 use crate::AtomicFlagGuard;
 use crate::hud_cards::{
     build_instant_price_card, build_unique_price_hud_card, build_v3_advisor_hud_card,
-    build_v3_instant_loading_hud_card, capture_and_build_expedition_card,
-    capture_and_build_unveil_card, compute_unveil_exempt_rects, is_poe2_clipboard_item,
+    capture_and_build_expedition_card, capture_and_build_unveil_card, compute_unveil_exempt_rects,
     load_craft_prices_cached, load_market_comps_cached, load_poe2db_cached,
     mark_hud_card_live_comps_failed, select_f8_unveil_item_text,
 };
@@ -20,8 +19,7 @@ use crate::web::{CompanionSnapshot, WebCmd};
 use anyhow::Result;
 use poe2_core::engine::{FrameOutcome, OverlayEngine};
 use poe2_core::rare::{CraftPriceRule, evaluate_rare_price_unified, parse_clipboard_item};
-use poe2_core::state::league_state_dir;
-use poe2_win::input::{clipboard_sequence_number, read_clipboard_text};
+use poe2_win::input::read_clipboard_text;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -29,16 +27,14 @@ use std::time::{Duration, Instant};
 
 mod decide;
 mod hotkeys;
+mod item_copy;
 mod overlays;
 mod state;
 mod sync;
 pub(crate) mod surface;
 
-use decide::{
-    base_scene, clipboard_ready, empty_scene, next_req_id, ninja_floor_div, positive_or,
-    stash_diag_slug, tick_sleep,
-};
-use state::{HudWorker, PendingCopy, PendingCraftCard, ShownItem, UniqueCompsDone, WorkerConfig};
+use decide::{base_scene, empty_scene, positive_or, stash_diag_slug, tick_sleep};
+use state::{HudWorker, PendingCraftCard, ShownItem, UniqueCompsDone, WorkerConfig};
 use surface::{Ensured, Shown};
 
 /// `last_snap_sync` value that makes the current tick publish a fresh companion snapshot.
@@ -116,281 +112,7 @@ pub(crate) fn run_hud_worker(
         w.poll_client_log(&mut tick);
         w.apply_clear(&tick);
 
-        // Fire single clipboard read as soon as PoE2 updates the OS clipboard sequence counter
-        // (typically 4–10ms, falling back after 48ms; strictly 1 clipboard read per manual Ctrl+C).
-        if let Some(PendingCopy { started, seq_before, x: cx, y: cy }) = w.copy.pending_copy {
-            let cur_seq = clipboard_sequence_number();
-            if clipboard_ready(seq_before, cur_seq, started.elapsed()) {
-                w.copy.pending_copy = None;
-                if tick.poe_in_front
-                    && let Some(txt) = read_clipboard_text()
-                    && is_poe2_clipboard_item(&txt)
-                {
-                    let trimmed_txt = txt.trim().to_string();
-                    let is_craftable = poe2_merchant::is_craftable_clipboard_item(&trimmed_txt);
-                    // 0) Pre-filter non-craftable clipboard items (currency, gems, maps, tablets, omens)
-                    //    BEFORE queuing SolveText or pending_craft_hud (prevents 500 Hz spin & ghost cards!).
-                    if is_craftable {
-                        let is_veiled_item = poe2_craft_solver::has_unrevealed_veil(&trimmed_txt);
-                        w.copy.next_craft_req_id = next_req_id(w.copy.next_craft_req_id);
-                        let req_id = w.copy.next_craft_req_id;
-                        let _ = w.craft_req_tx.send(crate::craft_lab_worker::CraftLabReq::SolveText {
-                            req_id,
-                            item_text: trimmed_txt.clone(),
-                            auto_triggered: true,
-                        });
-
-                        // Auto-detect open Well of Souls / Reforging Bench modal on veiled or
-                        // pending Forgemark/Bloodmark items (zero capture on non-veiled items and
-                        // strictly zero capture in-map!). Falls back silently to normal Craft HUD
-                        // card if the modal is not currently open on screen.
-                        let mut auto_unveil_drawn = false;
-                        if is_veiled_item
-                            && w.enabled
-                            && !w.engine.is_in_map()
-                            && let Some(ref win) = tick.win
-                            && win.visible_unobstructed
-                        {
-                            let t0 = Instant::now();
-                            if let Some(ucard) = capture_and_build_unveil_card(
-                                win.client_box,
-                                &trimmed_txt,
-                                &mut w.capturer,
-                                &w.ocr,
-                                w.hud.on_screen(),
-                                &w.state_dir,
-                                &w.data_dir,
-                                &w.league,
-                                &w.engine.price_book,
-                                &mut w.caches.poe2db,
-                                t0,
-                            ) {
-                                let uscene = poe2_core::models::HudScene {
-                                    unveil_card: Some(ucard.clone()),
-                                    ..empty_scene(win.client_box, &w.engine.settings.theme)
-                                };
-                                match w.hud.show(win.client_box, &uscene, "auto-unveil card") {
-                                    Shown::Drawn => {
-                                        auto_unveil_drawn = true;
-                                        w.panels.reprice_panel_rect = None;
-                                        w.panels.craft_stash_panel_rect = None;
-                                        w.panels.unveil_exempt_rects =
-                                            compute_unveil_exempt_rects(win.client_box, &ucard)
-                                                .to_vec();
-                                        let _ = w.craft_req_tx.send(
-                                            crate::craft_lab_worker::CraftLabReq::SetUnveilCard(
-                                                Some(ucard.clone()),
-                                            ),
-                                        );
-                                        if let Ok(mut snap) = w.web_snap.lock() {
-                                            snap.hud_visible = true;
-                                            if let Some(ref mut cl) = snap.craft_lab {
-                                                cl.last_unveil_card = Some(ucard);
-                                            }
-                                        }
-                                        tracing::info!(
-                                            ms = t0.elapsed().as_millis() as u64,
-                                            "auto-drew Well of Souls / Reforging unveil advisor HUD on Ctrl+C"
-                                        );
-                                    }
-                                    Shown::DrawFailed => {
-                                        w.panels.unveil_exempt_rects.clear();
-                                        if let Ok(mut snap) = w.web_snap.lock() {
-                                            snap.hud_visible = false;
-                                        }
-                                    }
-                                    Shown::NoSurface => {}
-                                }
-                            }
-                        }
-
-                        if !auto_unveil_drawn && !w.hud_pob2_upgrade_enabled && w.enabled {
-                            // Default mode: 3-frame progressive Live Craft Solver Direct2D HUD card:
-                            // Frame 0 (<15ms): instant local-parse skeleton card with exact mods/tiers/ES!
-                            // Frame 1 (~150ms): Stage A ML Estimate preview in-place!
-                            // Frame 2 (~250-350ms): full Craft EV + [F9] Live Comps pill in-place!
-                            w.copy.pending_craft = Some(PendingCraftCard {
-                                req_id,
-                                raw_text: trimmed_txt.clone(),
-                                x: cx,
-                                y: cy,
-                                started,
-                            });
-                            if let Some(ref win) = tick.win
-                                && win.visible_unobstructed
-                            {
-                                let poe2db = load_poe2db_cached(
-                                    &w.state_dir,
-                                    &w.data_dir,
-                                    &w.league,
-                                    &mut w.caches.poe2db,
-                                );
-                                if let Some(frame0_card) = build_v3_instant_loading_hud_card(
-                                    &trimmed_txt,
-                                    poe2db,
-                                    cx,
-                                    cy,
-                                    started.elapsed().as_millis() as u64,
-                                ) {
-                                    let mut scene = base_scene(w.engine.last_scene.as_ref(), win.client_box, &w.engine.settings.theme);
-                                    scene.upgrade_card = Some(frame0_card.clone());
-                                    if w.hud.show(win.client_box, &scene, "Frame 0 loading card") == Shown::Drawn {
-                                        w.panels.unveil_exempt_rects.clear();
-                                        let f0_ms = started.elapsed().as_millis() as u64;
-                                        w.last_draw_ms = Some(f0_ms);
-                                        w.copy.shown = Some(ShownItem { raw_text: trimmed_txt.clone(), x: cx, y: cy, is_unique: false, card: frame0_card });
-                                        if let Ok(mut snap) = w.web_snap.lock() {
-                                            snap.hud_visible = true;
-                                        }
-                                        tracing::info!(
-                                            req_id,
-                                            frame0_ms = f0_ms,
-                                            "drew instant Frame 0 Ctrl+C skeleton HUD card"
-                                        );
-                                    }
-                                }
-                            }
-                        }
-                    } else if !w.hud_pob2_upgrade_enabled
-                        && w.enabled
-                        && let Some(roll) = poe2_merchant::analyze_unique_rolls(&trimmed_txt)
-                    {
-                        // Instant (<5ms) Unique price HUD with roll percentile + cached/live roll-filtered Trade2 comps!
-                        let cpd = positive_or(w.engine.price_book.chaos_per_div, 25.0);
-                        let epd = positive_or(w.engine.price_book.ex_per_div, 250.0);
-                        let ninja_floor_div = ninja_floor_div(&w.engine.price_book, &roll.name);
-                        let league_dir = league_state_dir(&w.state_dir, &w.league);
-                        let cached_lc = poe2_merchant::lookup_cached_unique_high_roll_comps(
-                            &trimmed_txt,
-                            &w.league,
-                            &league_dir,
-                        );
-                        let should_fetch_live = cached_lc.is_none()
-                            && (roll.is_high_roll || ninja_floor_div.is_none());
-                        let unique_card = build_unique_price_hud_card(
-                            &roll,
-                            ninja_floor_div,
-                            cached_lc.as_ref(),
-                            should_fetch_live,
-                            cpd,
-                            cx,
-                            cy,
-                            started.elapsed().as_millis() as u64,
-                        );
-                        if let Some(ref win) = tick.win
-                            && win.visible_unobstructed
-                        {
-                            let mut scene = base_scene(w.engine.last_scene.as_ref(), win.client_box, &w.engine.settings.theme);
-                            scene.upgrade_card = Some(unique_card);
-                            match w.hud.show(win.client_box, &scene, "Unique price card") {
-                                Shown::Drawn => {
-                                    w.panels.unveil_exempt_rects.clear();
-                                    if let Some(ref uc) = scene.upgrade_card {
-                                        w.copy.shown = Some(ShownItem { raw_text: trimmed_txt.clone(), x: cx, y: cy, is_unique: true, card: uc.clone() });
-                                    }
-                                    if let Ok(mut snap) = w.web_snap.lock() {
-                                        snap.hud_visible = true;
-                                    }
-                                }
-                                Shown::DrawFailed => {
-                                    if let Ok(mut snap) = w.web_snap.lock() {
-                                        snap.hud_visible = false;
-                                    }
-                                }
-                                Shown::NoSurface => {}
-                            }
-                        }
-                        if should_fetch_live {
-                            w.copy.next_unique_req_id = next_req_id(w.copy.next_unique_req_id);
-                            let req_id = w.copy.next_unique_req_id;
-                            w.copy.active_unique_req_id = Some(req_id);
-                            let tx = w.copy.unique_tx.clone();
-                            let raw_bg = trimmed_txt.clone();
-                            let lg_bg = w.league.clone();
-                            let ldir_bg = league_dir;
-                            let _ = std::thread::Builder::new()
-                                .name("poe2-unique-comps".into())
-                                .spawn(move || {
-                                    let sid = poe2_win::credential::read_poe_session();
-                                    let res = poe2_merchant::fetch_unique_high_roll_comps(
-                                        &raw_bg,
-                                        &lg_bg,
-                                        &ldir_bg,
-                                        cpd,
-                                        epd,
-                                        false,
-                                        sid.as_deref(),
-                                    )
-                                    .ok();
-                                    let _ = tx.send(UniqueCompsDone { req_id, roll, ninja_floor_div, comps: res, x: cx, y: cy, started });
-                                });
-                        } else {
-                            w.copy.active_unique_req_id = None;
-                        }
-                    }
-
-                    if w.hud_pob2_upgrade_enabled {
-                    // Explicit opt-in PoB2 DPS/EHP HUD mode: instant unified price card + PoB2 comparison
-                    if let Some(item) = parse_clipboard_item(&trimmed_txt) {
-                        if w.enabled
-                            && (w.engine.settings.enable_ctrl_c_sim || w.engine.settings.enable_rare_check)
-                        {
-                            let craft_book = load_craft_prices_cached(
-                                &w.state_dir,
-                                &w.league,
-                                &mut w.caches.craft_prices,
-                            );
-                            let comp_book = load_market_comps_cached(
-                                &w.state_dir,
-                                &w.data_dir,
-                                &w.league,
-                                &mut w.caches.market_comps,
-                            );
-                            if let Some(price_card) = build_instant_price_card(
-                                &item,
-                                craft_book,
-                                comp_book,
-                                cx,
-                                cy,
-                            ) && let Some(ref win) = tick.win
-                                && win.visible_unobstructed
-                            {
-                                let price_outcome = poe2_core::pob2_bridge::ItemSimOutcome {
-                                    card: price_card.clone(),
-                                    raw_item_text: trimmed_txt.clone(),
-                                    item_class: item.item_class.clone(),
-                                    rarity: item.rarity.clone(),
-                                };
-                                if let Ok(mut snap) = w.web_snap.lock() {
-                                    snap.last_item_sim = Some(price_outcome);
-                                }
-                                let mut scene = base_scene(w.engine.last_scene.as_ref(), win.client_box, &w.engine.settings.theme);
-                                scene.upgrade_card = Some(price_card.clone());
-                                if w.hud.show(win.client_box, &scene, "price card") == Shown::Drawn {
-                                    w.panels.unveil_exempt_rects.clear();
-                                    if let Ok(mut snap) = w.web_snap.lock() {
-                                        snap.hud_visible = true;
-                                    }
-                                    tracing::info!(
-                                        slot = %price_card.slot,
-                                        headline = ?price_card.price_headline,
-                                        "drew instant Ctrl+C unified price card"
-                                    );
-                                }
-                            }
-                        }
-                        if w.enabled && w.engine.settings.enable_ctrl_c_sim {
-                            let _ = w.build_req_tx.send(crate::build_worker::BuildReq::CompareClipboard {
-                                item_text: trimmed_txt,
-                                cursor_x: cx,
-                                cursor_y: cy,
-                            });
-                        }
-                    }
-                }
-            }
-            }
-        }
+        w.read_copied_item(&tick);
 
         // Drain build/sim/OAuth events from the warm pob2 worker
         while let Ok(ev) = w.build_evt_rx.try_recv() {
