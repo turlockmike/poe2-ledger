@@ -116,7 +116,7 @@ Produces `dist/poe2-ledger/`, `dist/poe2-ledger-<version>-win-x64.zip`, `dist/SH
 
 ## Trust, Policy Compliance & Privacy
 
-- **GGG Developer Policy compliant:** Strictly 1 screen or clipboard read per manual key press (`~` for screen scan, `Alt+Shift+F` for diagnostic snapshot, `Alt+C` for clipboard rare check) — zero background screen scraping, zero continuous OCR, and zero clipboard polling.
+- **GGG Developer Policy compliant:** At most 1 screen capture and 1 clipboard read per manual key press (`~` for screen scan, `F8` for the Well of Souls or Expedition window, `Alt+Shift+F` for diagnostic snapshot, `Ctrl+C`, `Ctrl+V` and `Alt+C` for the copied item) — zero background screen scraping, zero continuous OCR, and zero clipboard polling.
 - **Zero input / zero injection:** Never sends keys or mouse clicks, never touches game memory.
 - **Loopback-only local API:** Companion server binds `127.0.0.1` only with `Host` and `X-Poe2-Ledger: 1` CSRF checks on all `POST` endpoints.
 - **Local storage:** All settings, per-league state, logs, and diagnostics stay under `%LOCALAPPDATA%\poe2-ledger\`.

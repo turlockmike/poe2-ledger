@@ -1,6 +1,6 @@
 # poe2-ledger Architecture & Developer Onboarding Guide
 
-Native Rust **8-crate** workspace powering the Path of Exile 2 crafting advisor (`poe2-crafting-bench.exe` / `pcb.exe`), Live Trade2 Slot Surface valuator, merchant workbench, stash wealth ledger, map profit tracker, and 100% passive DirectComposition/Direct2D HUD.
+Native Rust **8-crate** workspace powering the Path of Exile 2 crafting advisor (`poe2-crafting-bench.exe` / `pcb.exe`), live pricer, merchant workbench, stash wealth ledger, map profit tracker, and 100% passive DirectComposition/Direct2D HUD.
 
 For verified PoE2 1.0 (*Conquerors of Wraeclast*) crafting laws, currency `min_ilvl`/`max_ilvl` gates, Forgemark/Bloodvial rules, and the mandatory 10-point theorycraft verification rubric, see [POE2_1_0_CRAFTING_MECHANICS.md](POE2_1_0_CRAFTING_MECHANICS.md).
 
@@ -140,7 +140,7 @@ poe2-ledger/src/
 │   └── tests.rs           Phase tests on a fake overlay (no clipboard, screen, game window or network)
 ├── worker_commands.rs     Companion UI / HTTP API / System Tray WebCmd dispatcher (drain_web_commands)
 │   │                      and AsyncSyncTasks coordinator (poe.ninja price fetch and the single-flight
-│   │                      trade2_sync_in_flight serialization across Merchant/Craft Stash/Surface Warm)
+│   │                      trade2_sync_in_flight serialization across Merchant sheet/live tabs/Craft Stash)
 │   ├── ange.rs            Ange sign-in, sign-out and sales sync
 │   ├── trade_jobs.rs      Trade2 jobs: recipes, merchant sheet, live tabs, craft stash scan
 │   └── trades_scan.rs     Client.txt trade scan
@@ -201,7 +201,7 @@ poe2-win/src/
 4. **Passive HUD Worker Thread (`hud_worker.rs` + `hud_worker/` + `worker_commands.rs`):**
    - **GGG Developer Policy Invariant (enforced by unit test `ggg_policy_manual_capture_only_invariant`):** Strictly **3** screen-capture call sites exist in the entire runtime (`~` manual scan, `Alt+Shift+F` diagnostic capture, and manual `Ctrl+C`/`F8` unveil modal center-crop `<= 960x960`). Zero background polling or watchdog captures.
    - **Zero In-Map Captures:** While `engine.is_in_map()` is true, only `Client.txt` is tailed every 500ms.
-   - **Single-Flight Trade2 Gate:** `AsyncSyncTasks.trade2_sync_in_flight` plus cross-process `trade2_rate_limit.lock` serializes all Trade2 requests across Merchant Repricer, Craft Stash scans, and Live Surface warming so concurrent clicks never trigger HTTP 429 storms.
+   - **Single-Flight Trade2 Gate:** `AsyncSyncTasks.trade2_sync_in_flight` plus cross-process `trade2_rate_limit.lock` serializes all Trade2 requests across the merchant sheet, live tabs and Craft Stash scans, and between processes, so concurrent clicks never trigger HTTP 429 storms.
 5. **Dedicated Advisor Workers (`craft_lab_worker.rs`, `build_worker.rs`):** Isolate V3 pricing/outcome evaluation and opt-in `pob2.exe` item diffs off the HUD loop so the DirectComposition overlay renders progressive Stage A previews immediately and stays responsive.
 
 ---
