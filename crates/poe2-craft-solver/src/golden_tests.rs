@@ -235,6 +235,26 @@ fn golden_items_read_back_exactly() {
     }
 }
 
+#[test]
+fn golden_illegal_actions_are_not_offered_and_do_nothing() {
+    let golden = Golden::load();
+    let mut wrong = Vec::new();
+    for case in golden.cases.iter().filter(|c| c.expect.legal == Some(false)) {
+        let s = setup(&golden, case);
+        let act = case_action(case).expect("illegal cases have an action");
+        let mut offered = Vec::new();
+        legal_actions_with_pools(&s.st, &s.meta, &SolverPrices::test_fixture(), Some(&s.pools), &mut offered);
+        if offered.iter().any(|a| a.kind == act.kind) {
+            wrong.push(format!("{}: offered", case.id));
+        }
+        let out = run(&s, &act);
+        if !out.is_empty() {
+            wrong.push(format!("{}: {} outcomes", case.id, out.len()));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Checks the pools and group rules. Plain Exalted Orbs have no action, and a Chaos Orb's outcomes are
 /// cut to the 28 likeliest, so this looks at the pools rather than at [`transitions`].
 #[test]

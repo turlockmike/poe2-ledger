@@ -121,7 +121,10 @@ fn roll_one_mod_raw_into(
             out.push((p, ns));
         }
     }
+    let (open_p, open_s) = base.open_ps_for(meta);
     match side {
+        SideFilter::Prefix if open_p == 0 => {}
+        SideFilter::Suffix if open_s == 0 => {}
         SideFilter::Prefix => {
             let blk = base.prefix_blocked_mask_for(meta.slot_id);
             let (bg, bgn) = pools.blocked_group_ids(base, meta, 0);
@@ -147,9 +150,8 @@ fn roll_one_mod_raw_into(
             }
         }
         SideFilter::Any => {
-            let (op, os) = base.open_ps_for(meta);
-            let p_open = op > 0;
-            let s_open = os > 0;
+            let p_open = open_p > 0;
+            let s_open = open_s > 0;
             let blk = base.prefix_blocked_mask_for(meta.slot_id);
             let sblk = base.suffix_blocked_mask();
             let (pbg, pbgn) = pools.blocked_group_ids(base, meta, 0);
@@ -258,6 +260,10 @@ pub fn apply_orb_op(
     let cat = slot_category(meta.slot_id);
     let caps = resolve_caps(meta, Some(pools));
     let op = decode_orb_op(act, meta);
+    let locked = meta.corrupted || st.is_unique() || meta.is_unique_item;
+    if locked && !matches!(op, OrbOp::Stop) {
+        return;
+    }
 
     match op {
         OrbOp::Stop => out.push((1.0, *st)),
@@ -557,7 +563,9 @@ pub fn apply_orb_op(
             side,
             lord_idx,
         } => {
-            if bone == BoneGrade::Gnawed && meta.ilvl > 64 {
+            if (bone == BoneGrade::Gnawed && meta.ilvl > 64)
+                || (bone == BoneGrade::Ancient && meta.ilvl < 40)
+            {
                 return;
             }
             let vfam = match lord_idx {
