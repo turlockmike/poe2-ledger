@@ -709,6 +709,7 @@ mod tests {
             include_str!("hud_worker/overlays.rs"),
             include_str!("hud_worker/item_copy.rs"),
             include_str!("hud_worker/worker_events.rs"),
+            include_str!("hud_worker/scans.rs"),
             include_str!("worker_commands.rs"),
             include_str!("hud_cards.rs"),
         ];
