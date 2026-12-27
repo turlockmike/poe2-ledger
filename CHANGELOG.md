@@ -6,6 +6,7 @@ All notable changes to **poe2-ledger** are documented here.
 
 - **Ange sales no longer trip the trade site's one-hour lockout:** background refresh runs every 30 minutes instead of 15, and signing in uses one sales-history call instead of two.
 - **No more sign-in windows over the game:** the browser never opens while the sales history is rate limited, and automatic sign-in waits an hour between attempts. The app and `pcb` say how long is left instead.
+- **Switching league keeps the sales cooldown:** the trade site counts sales-history calls per account, so a cooldown met in one league now holds in all of them.
 - **Ancient bones need item level 40:** the craft simulator now refuses them on lower items instead of giving odds.
 
 ## 2.0.0-alpha.2 — 2026-12-24

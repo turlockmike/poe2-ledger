@@ -73,7 +73,8 @@ pub const RATE_HISTORY_FILENAME: &str = "rate_history.json";
 
 /// Canonical filename for per-league cross-process Ange `/api/trade2/history` rate-limit pacing
 /// state (`ange_history_rate_limit.json`), isolated from `trade-search`/`trade-fetch` because GGG
-/// enforces a separate `trade-history` policy (`15:10800:3600`).
+/// enforces a separate `trade-history` policy (`15:10800:3600`). That policy is per account, so
+/// readers take the longest cooldown over every league's file.
 pub const ANGE_HISTORY_RATE_LIMIT_FILENAME: &str = "ange_history_rate_limit.json";
 
 /// Canonical filename for per-league slot-scoped craft lessons (`craft_lessons.json`).
@@ -91,6 +92,9 @@ pub const MODEL_OVERRIDES_FILENAME: &str = "model_overrides.json";
 
 /// Canonical filename for append-only local model vs. teacher observation telemetry (`model_observations.jsonl`).
 pub const MODEL_OBSERVATIONS_FILENAME: &str = "model_observations.jsonl";
+
+/// Directory under the application data root that holds one directory per league.
+pub const LEAGUES_DIR_NAME: &str = "leagues";
 
 /// Convert an arbitrary league name into a safe lowercase directory slug
 /// (fallback `"standard"`).
@@ -125,7 +129,7 @@ pub fn league_slug(league: &str) -> String {
 /// Per-league directory under an explicit application data root:
 /// `<root>/leagues/<league_slug(league)>`.
 pub fn league_dir_under(root: &Path, league: &str) -> PathBuf {
-    root.join("leagues").join(league_slug(league))
+    root.join(LEAGUES_DIR_NAME).join(league_slug(league))
 }
 
 /// Path to `reprice_sheet.json` under an explicit application data root.

@@ -13,7 +13,8 @@ use crate::live_comps::{
 };
 use crate::rate_limit::record_response_headers;
 use crate::paths::{
-    ANGE_HISTORY_RATE_LIMIT_FILENAME, ange_history_rate_limit_path, ange_sales_path_under,
+    ANGE_HISTORY_RATE_LIMIT_FILENAME, LEAGUES_DIR_NAME, ange_history_rate_limit_path,
+    ange_sales_path_under,
 };
 use crate::sheet::atomic_write_bytes;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -589,35 +590,49 @@ fn history_rate_limit_path(cache_path: &Path) -> PathBuf {
 /// Waits up to this long are slept through; anything longer is reported as a cooldown.
 const HISTORY_MAX_PACING_SLEEP_MS: u64 = 5_000;
 
+/// The latest time any league's `ange_history_rate_limit.json` allows the next history call.
+///
+/// GGG counts these calls per account, not per league, so a cooldown met in one league also holds
+/// for the others. Every league keeps writing its own file, and this reads all of them. A file that
+/// is missing or unreadable says nothing about the others, so it is skipped.
+fn history_allowed_at_ms(cache_path: &Path) -> u64 {
+    let own = history_rate_limit_path(cache_path);
+    let leagues_dir = cache_path
+        .parent()
+        .and_then(Path::parent)
+        .filter(|dir| dir.file_name().is_some_and(|name| name == LEAGUES_DIR_NAME));
+    let siblings = leagues_dir
+        .and_then(|dir| fs::read_dir(dir).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| ange_history_rate_limit_path(&entry.path()));
+    std::iter::once(own)
+        .chain(siblings)
+        .map(|path| {
+            let rl = load_trade2_rate_limit(&path);
+            rl.retry_after_epoch_ms.max(rl.next_allowed_epoch_ms)
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 /// Seconds until `/api/trade2/history` may be called again, or `None` when a call can go ahead.
+/// Covers cooldowns met in any league.
 ///
 /// Check this before opening the sign-in browser: verifying a session needs that endpoint, so
 /// the window could not succeed during a cooldown. Performs no network I/O.
 pub fn ange_history_cooldown_remaining_secs(cache_path: &Path) -> Option<u64> {
-    let rl = load_trade2_rate_limit(&history_rate_limit_path(cache_path));
-    let rem_ms = rl
-        .retry_after_epoch_ms
-        .max(rl.next_allowed_epoch_ms)
-        .saturating_sub(now_epoch_millis());
+    let rem_ms = history_allowed_at_ms(cache_path).saturating_sub(now_epoch_millis());
     (rem_ms > HISTORY_MAX_PACING_SLEEP_MS).then(|| rem_ms.div_ceil(1000))
 }
 
-fn check_rate_limit_before_history(rl_path: &Path) -> Result<(), AngeError> {
-    let rl = load_trade2_rate_limit(rl_path);
-    let now_ms = now_epoch_millis();
-    if rl.retry_after_epoch_ms > now_ms {
-        let rem_ms = rl.retry_after_epoch_ms - now_ms;
-        if rem_ms > HISTORY_MAX_PACING_SLEEP_MS {
-            return Err(AngeError::RateLimited(rem_ms.div_ceil(1000)));
-        }
-        std::thread::sleep(Duration::from_millis(rem_ms));
-    } else if rl.next_allowed_epoch_ms > now_ms {
-        let rem_ms = rl.next_allowed_epoch_ms - now_ms;
-        if rem_ms > HISTORY_MAX_PACING_SLEEP_MS {
-            return Err(AngeError::RateLimited(rem_ms.div_ceil(1000)));
-        }
-        std::thread::sleep(Duration::from_millis(rem_ms));
+fn check_rate_limit_before_history(cache_path: &Path) -> Result<(), AngeError> {
+    let rem_ms = history_allowed_at_ms(cache_path).saturating_sub(now_epoch_millis());
+    if rem_ms > HISTORY_MAX_PACING_SLEEP_MS {
+        return Err(AngeError::RateLimited(rem_ms.div_ceil(1000)));
     }
+    std::thread::sleep(Duration::from_millis(rem_ms));
     Ok(())
 }
 
@@ -660,8 +675,8 @@ pub fn fetch_ange_sales_with_options(
 
     // Isolate GGG's `trade-history` policy (`15:10800:3600`) in its own rate-limit file so a
     // history cooldown NEVER blocks unrelated `trade-search` / `trade-fetch` calls!
+    check_rate_limit_before_history(cache_path)?;
     let rl_path = history_rate_limit_path(cache_path);
-    check_rate_limit_before_history(&rl_path)?;
 
     let league_enc = url_encode_segment(eff_league);
     let url = format!("https://www.pathofexile.com/api/trade2/history/{league_enc}");
@@ -729,7 +744,7 @@ fn require_result_array(raw: &serde_json::Value) -> Result<(), AngeError> {
 /// it returns to `cache_path`.
 ///
 /// GGG allows 15 of these calls per 3 hours and locks the account out for an hour after that.
-/// This honors and records `ange_history_rate_limit.json`, and makes no call during a cooldown.
+/// This records `ange_history_rate_limit.json`, and makes no call during a cooldown met in any league.
 /// Afterwards read the sales with `force = false`, so signing in costs one call instead of two.
 pub fn verify_and_cache_ange_session(
     league: &str,
@@ -1005,7 +1020,7 @@ mod tests {
                 ..Default::default()
             },
         );
-        let err = check_rate_limit_before_history(&hist_rl)
+        let err = check_rate_limit_before_history(&dir.join("ange_sales.json"))
             .expect_err("long next_allowed_epoch_ms must immediately return RateLimited");
         assert!(
             matches!(err, AngeError::RateLimited(s) if s >= 115),
@@ -1073,6 +1088,60 @@ mod tests {
         assert_eq!(remaining(), None);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_cooldown_met_in_one_league_holds_in_every_league() {
+        use crate::live_comps::{Trade2RateLimitState, save_trade2_rate_limit};
+
+        let root =
+            std::env::temp_dir().join(format!("poe2-ange-leagues-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let cache = |league: &str| ange_sales_path_under(&root, league);
+        let rl = |league: &str| history_rate_limit_path(&cache(league));
+        for league in ["Standard", "Hardcore", "Broken", "Old", "Empty"] {
+            fs::create_dir_all(cache(league).parent().unwrap()).unwrap();
+        }
+        let remaining = |league: &str| ange_history_cooldown_remaining_secs(&cache(league));
+        let save = |league: &str, retry_after_epoch_ms: u64, next_allowed_epoch_ms: u64| {
+            let state = Trade2RateLimitState {
+                retry_after_epoch_ms,
+                next_allowed_epoch_ms,
+                ..Default::default()
+            };
+            save_trade2_rate_limit(&rl(league), &state);
+        };
+
+        // Unreadable, expired and missing files are no cooldown, and neither is a stray file.
+        fs::write(rl("Broken"), b"{ not json").unwrap();
+        fs::write(root.join("leagues").join("stray.txt"), b"x").unwrap();
+        let now_ms = now_epoch_millis();
+        save("Old", now_ms - 60_000, now_ms - 60_000);
+        assert_eq!(remaining("Standard"), None);
+
+        // Both kinds of wait count, in a league that has a file and in one that does not.
+        for (retry_after, next_allowed) in [(now_ms + 3_600_000, 0), (0, now_ms + 3_600_000)] {
+            save("Hardcore", retry_after, next_allowed);
+            for league in ["Hardcore", "Standard", "Old", "Broken", "Never Opened"] {
+                let secs = remaining(league);
+                assert!(secs.is_some_and(|s| (3_590..=3_600).contains(&s)), "{league}: {secs:?}");
+            }
+        }
+
+        // A refused call sends nothing. Every request writes the league's own rate-limit file.
+        let started = Instant::now();
+        assert!(!verify_and_cache_ange_session(
+            "Standard",
+            "not_a_real_session",
+            375.0,
+            25.0,
+            &cache("Standard"),
+        ));
+        assert!(started.elapsed() < Duration::from_secs(2), "must not wait out the cooldown");
+        assert!(!rl("Standard").exists() && !cache("Standard").exists());
+        assert_eq!(fs::read(rl("Broken")).unwrap(), b"{ not json", "other leagues' files are only read");
+
+        let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
