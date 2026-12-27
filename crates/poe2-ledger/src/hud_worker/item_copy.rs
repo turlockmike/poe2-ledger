@@ -191,8 +191,9 @@ impl HudWorker<'_> {
             &self.league,
             &league_dir,
         );
-        let should_fetch_live =
-            cached_lc.is_none() && (roll.is_high_roll || ninja_floor_div.is_none());
+        // Never run an automatic Trade2 network search on Ctrl+C; show instant poe.ninja floor +
+        // roll percentile (plus any previously cached F9 lookup) and let F9 fetch live comps on demand.
+        let should_fetch_live = false;
         let unique_card = build_unique_price_hud_card(
             &roll,
             ninja_floor_div,
@@ -227,11 +228,7 @@ impl HudWorker<'_> {
                 Shown::NoSurface => {}
             }
         }
-        if should_fetch_live {
-            self.spawn_unique_lookup("poe2-unique-comps", trimmed_txt, roll, (cx, cy), started);
-        } else {
-            self.copy.active_unique_req_id = None;
-        }
+        self.copy.active_unique_req_id = None;
     }
 
     fn compare_copied_item(&mut self, tick: &Tick, copy: PendingCopy, trimmed_txt: &str) {
