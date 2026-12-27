@@ -1019,8 +1019,7 @@ impl ModPools {
 
         let dead_tok = pack_mod(side, dead_fam, 4, meta.ilvl.min(65), 0, FLG_DESEC);
 
-        // Pass 1: collect raw `(group_key, weight, canon_tok)` into ONE flat buffer (zero per-group
-        // heap allocations on the common `m > 10` path!) while counting distinct `group_key`s.
+        // Pass 1: collect raw `(group_key, weight, canon_tok)` while counting distinct `group_key`s.
         let mut raw_entries: Vec<(u16, f64, u64)> = Vec::with_capacity(reg_src.len() + desec_src.len());
         let mut distinct_gkeys: Vec<u16> = Vec::with_capacity(24);
         let mut push_raw = |group_key: u16, w: f64, tok: u64| {
@@ -1117,11 +1116,9 @@ impl ModPools {
             (qv, tie)
         };
 
-        // Always compute the single-roll 3-distinct-family Well of Souls distribution `D_3` FIRST:
-        // - Exact without-replacement 3-distinct-family when `M <= 10`,
-        // - Fast zero-group-allocation top-of-3 order-statistic when `M > 10`.
+        // Compute the exact single-roll `D_3` first: 3 distinct families, drawn without replacement.
         // When `is_echo == true`, transform `D_3` via exact 2-draw order statistic
-        // `(1 - c_prev)^2 - (1 - c_curr)^2` (eliminating the `M <= 10` exact vs `K=6` i.i.d. inversion bug!).
+        // `(1 - c_prev)^2 - (1 - c_curr)^2`.
         let (dead_qv, _) = score_cached(dead_tok);
         let collapse_if_zero_val = |tok: u64, qv: i64, tie: u32| -> u64 {
             if tie == 0 && qv <= dead_qv {
@@ -1132,157 +1129,110 @@ impl ModPools {
         };
         let m = distinct_gkeys.len();
         let mut d3: Vec<(f64, u64)> = Vec::with_capacity(24);
-        if m <= 10 {
-            struct UnveilGroup {
-                key: u16,
-                total_w: f64,
-                tiers: Vec<(f64, u64, i64, u32)>,
-            }
-            let mut groups: Vec<UnveilGroup> = Vec::with_capacity(m);
-            for &(gkey, w, raw_canon) in &raw_entries {
-                let (qv, tie) = score_cached(raw_canon);
-                let canon = collapse_if_zero_val(raw_canon, qv, tie);
-                let grp = if let Some(pos) = groups.iter().position(|g| g.key == gkey) {
-                    &mut groups[pos]
-                } else {
-                    let idx = groups.len();
-                    groups.push(UnveilGroup {
-                        key: gkey,
-                        total_w: 0.0,
-                        tiers: Vec::with_capacity(4),
-                    });
-                    &mut groups[idx]
-                };
-                grp.total_w += w;
-                if let Some(existing) = grp.tiers.iter_mut().find(|x| x.1 == canon) {
-                    existing.0 += w;
-                } else {
-                    grp.tiers.push((w, canon, qv, tie));
-                }
-            }
-            for g in &mut groups {
-                let inv = if g.total_w > 0.0 { 1.0 / g.total_w } else { 0.0 };
-                for t in &mut g.tiers {
-                    t.0 *= inv;
-                }
-            }
-
-            let mut add_tok = |p: f64, tok: u64| {
-                if p <= 1e-12 {
-                    return;
-                }
-                if let Some(ex) = d3.iter_mut().find(|x| x.1 == tok) {
-                    ex.0 += p;
-                } else {
-                    d3.push((p, tok));
-                }
-            };
-            let pick_best2 = |a: (u64, i64, u32), b: (u64, i64, u32)| -> (u64, i64, u32) {
-                let b_better = b.1 > a.1
-                    || (b.1 == a.1 && (b.2 > a.2 || (b.2 == a.2 && b.0 < a.0)));
-                if b_better { b } else { a }
-            };
-
-            if m == 1 {
-                for &(pt, tok, _, _) in &groups[0].tiers {
-                    add_tok(pt, tok);
-                }
-            } else if m == 2 {
-                for &(p0, t0, q0, u0) in &groups[0].tiers {
-                    for &(p1, t1, q1, u1) in &groups[1].tiers {
-                        let best = pick_best2((t0, q0, u0), (t1, q1, u1));
-                        add_tok(p0 * p1, best.0);
-                    }
-                }
-            } else if m == 3 {
-                for &(p0, t0, q0, u0) in &groups[0].tiers {
-                    for &(p1, t1, q1, u1) in &groups[1].tiers {
-                        let b01 = pick_best2((t0, q0, u0), (t1, q1, u1));
-                        for &(p2, t2, q2, u2) in &groups[2].tiers {
-                            let best = pick_best2(b01, (t2, q2, u2));
-                            add_tok(p0 * p1 * p2, best.0);
-                        }
-                    }
-                }
+        struct UnveilGroup {
+            key: u16,
+            total_w: f64,
+            tiers: Vec<(f64, u64, i64, u32)>,
+        }
+        let mut groups: Vec<UnveilGroup> = Vec::with_capacity(m);
+        for &(gkey, w, raw_canon) in &raw_entries {
+            let (qv, tie) = score_cached(raw_canon);
+            let canon = collapse_if_zero_val(raw_canon, qv, tie);
+            let grp = if let Some(pos) = groups.iter().position(|g| g.key == gkey) {
+                &mut groups[pos]
             } else {
-                let w_tot: f64 = groups.iter().map(|g| g.total_w).sum();
-                if w_tot > 0.0 {
-                    for i in 0..m {
-                        let wi = groups[i].total_w;
-                        for j in (i + 1)..m {
-                            let wj = groups[j].total_w;
-                            for k in (j + 1)..m {
-                                let wk = groups[k].total_w;
-                                // Sum exact sequential without-replacement probability over all 6 orderings
-                                let p_ijk = (wi / w_tot)
-                                    * ((wj / (w_tot - wi)) * (wk / (w_tot - wi - wj))
-                                        + (wk / (w_tot - wi)) * (wj / (w_tot - wi - wk)))
-                                    + (wj / w_tot)
-                                        * ((wi / (w_tot - wj)) * (wk / (w_tot - wj - wi))
-                                            + (wk / (w_tot - wj)) * (wi / (w_tot - wj - wk)))
-                                    + (wk / w_tot)
-                                        * ((wi / (w_tot - wk)) * (wj / (w_tot - wk - wi))
-                                            + (wj / (w_tot - wk)) * (wi / (w_tot - wk - wj)));
-                                if p_ijk <= 1e-12 {
-                                    continue;
-                                }
-                                for &(pi, ti, qi, ui) in &groups[i].tiers {
-                                    for &(pj, tj, qj, uj) in &groups[j].tiers {
-                                        let bij = pick_best2((ti, qi, ui), (tj, qj, uj));
-                                        let pij = p_ijk * pi * pj;
-                                        for &(pk, tk, qk, uk) in &groups[k].tiers {
-                                            let best = pick_best2(bij, (tk, qk, uk));
-                                            add_tok(pij * pk, best.0);
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                let idx = groups.len();
+                groups.push(UnveilGroup {
+                    key: gkey,
+                    total_w: 0.0,
+                    tiers: Vec::with_capacity(4),
+                });
+                &mut groups[idx]
+            };
+            grp.total_w += w;
+            if let Some(existing) = grp.tiers.iter_mut().find(|x| x.1 == canon) {
+                existing.0 += w;
+            } else {
+                grp.tiers.push((w, canon, qv, tie));
+            }
+        }
+        for g in &mut groups {
+            let inv = if g.total_w > 0.0 { 1.0 / g.total_w } else { 0.0 };
+            for t in &mut g.tiers {
+                t.0 *= inv;
+            }
+        }
+
+        let mut add_tok = |p: f64, tok: u64| {
+            if p <= 1e-12 {
+                return;
+            }
+            if let Some(ex) = d3.iter_mut().find(|x| x.1 == tok) {
+                ex.0 += p;
+            } else {
+                d3.push((p, tok));
+            }
+        };
+        let pick_best2 = |a: (u64, i64, u32), b: (u64, i64, u32)| -> (u64, i64, u32) {
+            let b_better = b.1 > a.1
+                || (b.1 == a.1 && (b.2 > a.2 || (b.2 == a.2 && b.0 < a.0)));
+            if b_better { b } else { a }
+        };
+
+        if m == 1 {
+            for &(pt, tok, _, _) in &groups[0].tiers {
+                add_tok(pt, tok);
+            }
+        } else if m == 2 {
+            for &(p0, t0, q0, u0) in &groups[0].tiers {
+                for &(p1, t1, q1, u1) in &groups[1].tiers {
+                    let best = pick_best2((t0, q0, u0), (t1, q1, u1));
+                    add_tok(p0 * p1, best.0);
+                }
+            }
+        } else if m == 3 {
+            for &(p0, t0, q0, u0) in &groups[0].tiers {
+                for &(p1, t1, q1, u1) in &groups[1].tiers {
+                    let b01 = pick_best2((t0, q0, u0), (t1, q1, u1));
+                    for &(p2, t2, q2, u2) in &groups[2].tiers {
+                        let best = pick_best2(b01, (t2, q2, u2));
+                        add_tok(p0 * p1 * p2, best.0);
                     }
                 }
             }
         } else {
-            let mut merged: Vec<(f64, u64, i64, u32)> = Vec::with_capacity(24);
-            let mut total_w = 0.0f64;
-            for &(_, w, raw_canon) in &raw_entries {
-                total_w += w;
-                let (qv, tie) = score_cached(raw_canon);
-                let canon = collapse_if_zero_val(raw_canon, qv, tie);
-                if let Some(existing) = merged.iter_mut().find(|x| x.1 == canon) {
-                    existing.0 += w;
-                } else {
-                    merged.push((w, canon, qv, tie));
-                }
-            }
-            if total_w > 0.0 {
-                merged.sort_by(|a, b| {
-                    b.2.cmp(&a.2)
-                        .then_with(|| b.3.cmp(&a.3))
-                        .then_with(|| a.1.cmp(&b.1))
-                });
-                let inv = 1.0 / total_w;
-                let mut c_prev = 0.0f64;
-                let mut tail_dead_p = 0.0f64;
-                for (rank, &(w, tok, _, _)) in merged.iter().enumerate() {
-                    let p_single = w * inv;
-                    let c_curr = (c_prev + p_single).min(1.0);
-                    let p_pick = (1.0 - c_prev).powi(3) - (1.0 - c_curr).powi(3);
-                    if p_pick > 1e-9 {
-                        // Keep all top-12 outcomes and any outcome >= 0.1% exact; fold ultra-rare
-                        // low-rank tail (<0.1% probability) into `dead_tok` preserving sum(p) = 1.0.
-                        if rank >= 12 && p_pick < 1e-3 {
-                            tail_dead_p += p_pick;
-                        } else {
-                            d3.push((p_pick, tok));
+            let w_tot: f64 = groups.iter().map(|g| g.total_w).sum();
+            if w_tot > 0.0 {
+                for i in 0..m {
+                    let wi = groups[i].total_w;
+                    for j in (i + 1)..m {
+                        let wj = groups[j].total_w;
+                        for k in (j + 1)..m {
+                            let wk = groups[k].total_w;
+                            // Sum exact sequential without-replacement probability over all 6 orderings
+                            let p_ijk = (wi / w_tot)
+                                * ((wj / (w_tot - wi)) * (wk / (w_tot - wi - wj))
+                                    + (wk / (w_tot - wi)) * (wj / (w_tot - wi - wk)))
+                                + (wj / w_tot)
+                                    * ((wi / (w_tot - wj)) * (wk / (w_tot - wj - wi))
+                                        + (wk / (w_tot - wj)) * (wi / (w_tot - wj - wk)))
+                                + (wk / w_tot)
+                                    * ((wi / (w_tot - wk)) * (wj / (w_tot - wk - wi))
+                                        + (wj / (w_tot - wk)) * (wi / (w_tot - wk - wj)));
+                            if p_ijk <= 1e-12 {
+                                continue;
+                            }
+                            for &(pi, ti, qi, ui) in &groups[i].tiers {
+                                for &(pj, tj, qj, uj) in &groups[j].tiers {
+                                    let bij = pick_best2((ti, qi, ui), (tj, qj, uj));
+                                    let pij = p_ijk * pi * pj;
+                                    for &(pk, tk, qk, uk) in &groups[k].tiers {
+                                        let best = pick_best2(bij, (tk, qk, uk));
+                                        add_tok(pij * pk, best.0);
+                                    }
+                                }
+                            }
                         }
-                    }
-                    c_prev = c_curr;
-                }
-                if tail_dead_p > 1e-9 {
-                    if let Some(ex) = d3.iter_mut().find(|x| x.1 == dead_tok) {
-                        ex.0 += tail_dead_p;
-                    } else {
-                        d3.push((tail_dead_p, dead_tok));
                     }
                 }
             }

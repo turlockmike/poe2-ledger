@@ -319,6 +319,59 @@ fn golden_removals_match() {
     }
 }
 
+#[test]
+fn golden_well_offers_match() {
+    let golden = Golden::load();
+    let mut wrong = Vec::new();
+    let mut skipped = Vec::new();
+    for case in golden.cases.iter().filter(|c| c.event.as_deref() == Some("offers")) {
+        let s = setup(&golden, case);
+        let query = case.query.as_ref().expect("case has a query");
+        let side = u8::from(case.omen_side() == Some("suffix"));
+        let lord = case.lord().map(|l| ["Ulaman", "Amanamu", "Kurgal"].iter().position(|x| *x == l).expect("known"));
+        let hits: Vec<u64> = match lord {
+            None => {
+                let gid = group_id(&s.pools, side, &query.groups[0]).expect("group is in the pool");
+                slice(&s, side, case.action.min_modifier_level)
+                    .iter()
+                    .filter(|e| e.group_id == gid)
+                    .map(|e| e.mod_u64 | u64::from(FLG_DESEC))
+                    .collect()
+            }
+            Some(l) => {
+                let lords = if side == 0 { &s.pools.desec_p_lords } else { &s.pools.desec_s_lords };
+                let [only] = lords[l].as_slice() else {
+                    skipped.push(case);
+                    continue;
+                };
+                vec![only.mod_u64]
+            }
+        };
+        let (held, n) = s.pools.blocked_group_ids(&s.st, &s.meta, side);
+        let mut out = Vec::new();
+        // Taking the queried mod whenever it is offered makes its chance the chance of the offer.
+        s.pools.unveil_outcomes_with_scorer(
+            side,
+            blocked_mask(&s, &s.st, side),
+            &held[..n],
+            &s.meta,
+            case.has_omen("Echoes"),
+            case.action.min_modifier_level,
+            lord,
+            |tok| f64::from(u8::from(hits.contains(&tok))),
+            &mut out,
+        );
+        let got: f64 = out.iter().filter(|(_, tok)| hits.contains(tok)).map(|(p, _)| p).sum();
+        if (got - wanted(case)).abs() > 1e-12 {
+            wrong.push(format!("{}: got {got}, want {}", case.id, wanted(case)));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    let mut listed = CANNOT_EXPRESS[3].1.to_vec();
+    listed.sort_unstable();
+    assert_eq!(ids(skipped), listed);
+}
+
 /// After one elemental resistance, the other two are the only ones a second draw can add. Fire, Cold and
 /// Lightning share tokens, so the coarse family mask cannot say so: the exact groups must.
 #[test]
