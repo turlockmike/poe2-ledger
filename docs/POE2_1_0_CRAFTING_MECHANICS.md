@@ -147,7 +147,7 @@ Before recommending any PoE2 1.0 craft, recipe, or crafting step — or shipping
    - (b) Forgemark / Bloodvial veil-reset if the item is unfractured, and
    - (c) Double-Fracture Essence-Desecrate Cycle if `max_side - 1` mods are fractured on that side.
 8. **PoE2 1.0.1 Legality Trap Check:** Reject `Omen of Homogenising`, `Recombinator`, `Greater Essence` on Rares, Abyssal Lord Omens on Armour/Focus/Shield/Buckler, Bloodvials on ineligible slots (`Eldra` != Belt/Jewellery/Weapon/Quiver — `Focus`/`Shield`/`Buckler` unlocked in `1.0.1`; `Komaki` != Quiver/Axe/Claw/Flail — `Sceptre`/`Crossbow`/`Quarterstaff`/`Spear`/`Talisman`/`Trap` ALL have legal `Domain=30` pools), Catalysts on `+3 Projectile/Trap Skills` Amulets (`implicit_tags = []`), and `Fracturing Orb` with `< 4` non-desecrated explicit mods.
-9. **Empirical Solver Cross-Check (`pcb.exe advise` & `legal-moves`):** Run offline `pcb.exe advise --no-warm --no-log` and inspect `#1` plus `#2–#4` alternatives and `warnings`; flag any `Unmodeled T1/T2` or stale live surface before trusting raw EV.
+9. **Empirical Solver Cross-Check (`pcb.exe advise` & `legal-moves`):** Run offline `pcb.exe advise --no-live --no-log` and inspect `#1` plus `#2–#4` alternatives and `warnings`; flag any `Unmodeled T1/T2` or stale live surface before trusting raw EV.
 10. **Finish & Net-Cost Audit:** Account for `Q20`, `Masterwork Rune` arbitrage, `Astrid's Creativity` socket tradeoff, `Void Flux` (Ele -> Chaos Res), and Divine Orb roll EV before quoting final net profit.
 
 ---

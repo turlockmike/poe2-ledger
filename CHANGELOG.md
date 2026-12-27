@@ -10,6 +10,7 @@ All notable changes to **poe2-ledger** are documented here.
 - **No more sign-in windows over the game:** the browser never opens while the sales history is rate limited, and automatic sign-in waits an hour between attempts. The app and `pcb` say how long is left instead.
 - **Switching league keeps the sales cooldown:** the trade site counts sales-history calls per account, so a cooldown met in one league now holds in all of them.
 - **Crafting odds count a mod's groups on both sides:** a held or added mod such as "+Strength and Dexterity" now blocks both of its groups everywhere, in `pcb odds`, `pcb sweetspot`, the simulator tab and the craft advisor.
+- **Missing crafting data is an error:** `pcb legal-moves`, `brief` and `unveil` now stop and say which file is missing, as `advise` already did. Before, they gave a short, wrong answer.
 - **Well of Souls odds match what players counted:** from item level 65 one choice is always a Desecrated-only mod and each other choice is one 8% of the time. The simulator and the advisor now use the same rule; before, they disagreed.
 - **Estimates are labelled:** odds that rest on something the game data does not say, such as hidden weights, now say so.
 - **Forgemarks give one mod:** the advisor counted the best of three; it now counts one random mod, as player guides describe, and labels that as an estimate.

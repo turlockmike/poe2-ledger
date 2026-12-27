@@ -39,7 +39,7 @@ Iterate offline on clean (no-overlay) 1440p screenshots before touching live des
 ```powershell
 target\release\pcb.exe --data-dir data scan-stash path\to\stash.png
 target\release\pcb.exe --data-dir data simulate-hud --league "Standard" --out-dir sim_out frame1.png frame2.png
-target\release\pcb.exe --data-dir data advise --file path\to\item.txt --no-warm --no-log
+target\release\pcb.exe --data-dir data advise --file path\to\item.txt --no-live --no-log
 ```
 
 ## Non-Negotiable Rules & Invariants

@@ -101,8 +101,9 @@ pub fn resolve_data_artifact(
     None
 }
 
-/// Load `poe2db_1_0.json` if available, falling back to [`Poe2Db::empty`].
-pub fn load_poe2db_optional(state_dir: &Path, data_dir: &Path, league: &str) -> Poe2Db {
+/// Load `poe2db_1_0.json` if available, falling back to [`Poe2Db::empty`]. For looking up prices only: advice made
+/// without the data is wrong, so it uses [`load_poe2db_required`].
+fn load_poe2db_optional(state_dir: &Path, data_dir: &Path, league: &str) -> Poe2Db {
     resolve_data_artifact(state_dir, data_dir, league, POE2DB_FILENAME)
         .and_then(|p| Poe2Db::load_from_file(&p).ok())
         .unwrap_or_else(Poe2Db::empty)
@@ -630,7 +631,7 @@ pub fn run_legal_moves(args: &LegalMovesArgs) -> Result<String> {
         bail!("{reason}");
     }
 
-    let pdb = load_poe2db_optional(&args.state_dir, &args.data_dir, &args.league);
+    let pdb = load_poe2db_required(&args.state_dir, &args.data_dir, &args.league)?;
     let ninja = NinjaClient::new(args.state_dir.join("ninja"));
     let book = ninja.load_cached_book(&args.league);
     let prices = solver_prices_from_book(&book);
@@ -764,7 +765,7 @@ mod tests {
     }
 
     #[test]
-    fn legal_moves_runs_deterministically_without_legacy_engine() {
+    fn legal_moves_need_the_crafting_data() {
         let tmp = std::env::temp_dir().join(format!("pcb-legal-moves-v3-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
@@ -790,9 +791,9 @@ Item Level: 82
             data_dir: PathBuf::from("data"),
             json: false,
         };
-        let out = run_legal_moves(&args).expect("run legal moves");
-        assert!(out.contains("Grim Tread"), "out={out}");
-        assert!(out.contains("Legal Moves"), "out={out}");
+        // Without the data it listed 2 moves for this item instead of 26 and said nothing.
+        let err = run_legal_moves(&args).expect_err("no crafting data").to_string();
+        assert!(err.contains("poe2db_1_0.json is missing"), "err={err}");
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

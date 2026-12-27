@@ -2,7 +2,7 @@
 //! `poe2price -m` estimate, and slot memory) without any legacy solver engine dependency.
 
 use crate::item_cmd::{
-    ItemInputSource, load_poe2db_optional, read_item_text, solver_prices_from_book,
+    ItemInputSource, load_poe2db_required, read_item_text, solver_prices_from_book,
 };
 use anyhow::{Context, Result};
 use chrono::Utc;
@@ -66,7 +66,7 @@ pub fn run_brief(args: &BriefArgs, league: &str, state_dir: &Path, data_dir: &Pa
     let source = input_source_from_flags(args.file.clone(), args.stdin, args.clipboard);
     let item_text = read_item_text(&source)?;
 
-    let pdb = load_poe2db_optional(state_dir, data_dir, league);
+    let pdb = load_poe2db_required(state_dir, data_dir, league)?;
     let ninja = NinjaClient::new(state_dir.join("ninja"));
     let book = if args.offline {
         ninja.load_cached_book(league)

@@ -3,7 +3,7 @@
 //! `Omen of Abyssal Echoes` reroll advice) and optional WinRT positioned OCR (`--ocr-image`).
 
 use crate::item_cmd::{
-    ItemInputSource, fmt_val, load_poe2db_optional, read_item_text, solver_prices_from_book,
+    ItemInputSource, fmt_val, load_poe2db_required, read_item_text, solver_prices_from_book,
 };
 use anyhow::{Context, Result, bail};
 use clap::Args;
@@ -100,7 +100,7 @@ pub fn run_unveil(
     let input = resolve_unveil_input(args);
     let item_text = read_item_text(&input)?;
 
-    let pdb = load_poe2db_optional(state_dir, data_dir, league);
+    let pdb = load_poe2db_required(state_dir, data_dir, league)?;
     let ninja = NinjaClient::new(state_dir.join("ninja"));
     let book = ninja.load_or_refresh_exchange(league, 1800);
     let prices = solver_prices_from_book(&book);
