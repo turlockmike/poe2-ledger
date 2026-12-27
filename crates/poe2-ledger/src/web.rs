@@ -631,17 +631,14 @@ fn handle_client(
                 if let Some(hide) = payload.hide_muted_stash {
                     guard.settings.hide_muted_stash = hide;
                 }
-                if let Some(min_gain) = payload.craft_stash_min_gain_div
-                    && min_gain.is_finite()
-                    && min_gain >= 0.0
-                {
-                    guard.settings.craft_stash_min_gain_div = min_gain;
-                }
-                if let Some(min_net) = payload.min_craft_net_div
+                if let Some(min_net) = payload
+                    .min_craft_net_div
+                    .or(payload.craft_stash_min_gain_div)
                     && min_net.is_finite()
                     && min_net >= 0.0
                 {
                     guard.settings.min_craft_net_div = min_net;
+                    guard.settings.craft_stash_min_gain_div = min_net;
                 }
                 if league_changed {
                     guard.league = payload.league.clone();

@@ -597,7 +597,9 @@ fn render_top_bar(
                 .text_color(rgb(fg))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let mut p = this.current_settings_payload();
-                    p.min_craft_net_div = Some(opt.to_div());
+                    let min_d = opt.to_div();
+                    p.min_craft_net_div = Some(min_d);
+                    p.craft_stash_min_gain_div = Some(min_d);
                     let msg = if opt == MinProfitPreset::Off {
                         "Min craft profit: Off".to_string()
                     } else {

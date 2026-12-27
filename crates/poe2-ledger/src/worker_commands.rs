@@ -455,18 +455,15 @@ impl WebCmdCtx<'_> {
         if let Some(hide) = payload.hide_muted_stash {
             self.engine.settings.hide_muted_stash = hide;
         }
-        if let Some(min_gain) = payload.craft_stash_min_gain_div
-            && min_gain.is_finite()
-            && min_gain >= 0.0
-        {
-            self.engine.settings.craft_stash_min_gain_div = min_gain;
-        }
-        if let Some(min_net) = payload.min_craft_net_div
+        if let Some(min_net) = payload
+            .min_craft_net_div
+            .or(payload.craft_stash_min_gain_div)
             && min_net.is_finite()
             && min_net >= 0.0
         {
             let changed = (self.engine.settings.min_craft_net_div - min_net).abs() > 1e-9;
             self.engine.settings.min_craft_net_div = min_net;
+            self.engine.settings.craft_stash_min_gain_div = min_net;
             if changed {
                 let _ =
                     self.craft_req_tx
@@ -882,7 +879,8 @@ pub(crate) mod tests {
             WebCmd::UpdateSettings(p.clone()),
             WebCmd::UpdateSettings(p),
         ]);
-        assert_eq!(r.engine.settings.craft_stash_min_gain_div, 0.75);
+        assert_eq!(r.engine.settings.craft_stash_min_gain_div, before + 1.5);
+        assert_eq!(r.engine.settings.min_craft_net_div, before + 1.5);
         assert_eq!(
             r.craft_reqs(),
             [format!("SetMinCraftNet({:?})", before + 1.5)]

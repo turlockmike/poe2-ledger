@@ -206,17 +206,15 @@ pub(crate) fn apply_settings_payload(settings: &mut Settings, payload: &Settings
     if let Some(hide) = payload.hide_muted_stash {
         settings.hide_muted_stash = hide;
     }
-    if let Some(min_gain) = payload.craft_stash_min_gain_div
-        && min_gain.is_finite()
-        && min_gain >= 0.0
-    {
-        settings.craft_stash_min_gain_div = min_gain;
-    }
-    if let Some(min_net) = payload.min_craft_net_div
+    // Single unified minimum craft profit cutoff for Craft Stash, Craft Lab, and live Ctrl+C HUD.
+    if let Some(min_net) = payload
+        .min_craft_net_div
+        .or(payload.craft_stash_min_gain_div)
         && min_net.is_finite()
         && min_net >= 0.0
     {
         settings.min_craft_net_div = min_net;
+        settings.craft_stash_min_gain_div = min_net;
     }
 }
 
@@ -4465,7 +4463,7 @@ mod tests {
         assert_eq!(settings.scan_key, "F2");
         assert!(!settings.enable_hideout_key);
 
-        // Explicit updates apply cleanly
+        // Explicit updates apply cleanly (single unified craft profit setting)
         let mut payload2 = payload;
         payload2.hide_muted_stash = Some(true);
         payload2.craft_stash_min_gain_div = Some(0.25);
@@ -4474,7 +4472,7 @@ mod tests {
         apply_settings_payload(&mut settings, &payload2);
         assert!(settings.hide_muted_stash);
         assert!(settings.keep_overlay_visible_when_unfocused);
-        assert!((settings.craft_stash_min_gain_div - 0.25).abs() < 1e-9);
+        assert!((settings.craft_stash_min_gain_div - 1.5).abs() < 1e-9);
         assert!((settings.min_craft_net_div - 1.5).abs() < 1e-9);
         assert_eq!(settings.extra_tabs, vec!["runs", "theme"]);
     }

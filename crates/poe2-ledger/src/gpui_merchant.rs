@@ -511,7 +511,7 @@ pub(crate) fn render_merchant_tab(
         .ensure_loaded(&state_dir, &league, scan_seq, false);
     app.merchant_ui
         .craft_stash
-        .sync_cutoff_from_settings(app.snap.settings.craft_stash_min_gain_div);
+        .sync_cutoff_from_settings(app.snap.settings.min_craft_net_div);
 
     let sub_tab = app.merchant_ui.sub_tab;
     let reprice_count = app
@@ -769,10 +769,12 @@ pub(crate) fn render_merchant_tab(
                                     this.merchant_ui.craft_stash.min_craft_cutoff = opt;
                                     this.merchant_ui.overflow_open = false;
                                     let mut p = this.current_settings_payload();
-                                    p.craft_stash_min_gain_div = Some(opt.to_setting_div());
+                                    let cutoff_d = opt.to_setting_div();
+                                    p.min_craft_net_div = Some(cutoff_d);
+                                    p.craft_stash_min_gain_div = Some(cutoff_d);
                                     this.push_settings(
                                         p,
-                                        Some(&format!("Min craft cutoff set to {}", opt.short_label())),
+                                        Some(&format!("Min craft profit set to {}", opt.short_label())),
                                         cx,
                                     );
                                 }))
