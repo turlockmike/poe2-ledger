@@ -140,3 +140,6 @@ pub(crate) fn run_hud_worker(
         ));
     }
 }
+
+#[cfg(test)]
+mod tests;

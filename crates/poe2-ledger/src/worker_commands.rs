@@ -1238,7 +1238,7 @@ pub(crate) fn drain_web_commands(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     //! Characterization tests for [`drain_web_commands`].
     //!
     //! Every single-flight flag that guards a network job is pre-armed, and the Trade2 client
@@ -1255,6 +1255,34 @@ mod tests {
     use std::rc::Rc;
 
     const LEAGUE: &str = "Standard";
+
+    /// Background jobs that can never start: every single-flight flag is already taken.
+    pub(crate) fn offline_tasks(
+        dir: &Path,
+        data_dir: &Path,
+        snap: &Arc<Mutex<CompanionSnapshot>>,
+        price_tx: mpsc::Sender<PriceBook>,
+    ) -> AsyncSyncTasks {
+        let armed = || Arc::new(AtomicBool::new(true));
+        AsyncSyncTasks {
+            ninja: Arc::new(NinjaClient::new(dir.join("ninja"))),
+            trade: Arc::new(TradeClient::with_state_dir(dir)),
+            state_dir: dir.to_path_buf(),
+            data_dir: data_dir.to_path_buf(),
+            web_snap: Arc::clone(snap),
+            price_tx,
+            price_fetch_in_flight: armed(),
+            pending_price_fetch: None,
+            craft_stash_scan_in_flight: armed(),
+            merchant_refresh_in_flight: armed(),
+            ange_login_in_flight: armed(),
+            ange_refresh_in_flight: armed(),
+            ange_manually_signed_out: armed(),
+            ange_last_auto_refresh: Arc::new(Mutex::new(Some(Instant::now()))),
+            trades_scan_in_flight: armed(),
+            trade2_sync_in_flight: armed(),
+        }
+    }
 
     struct Rig {
         dir: PathBuf,
@@ -1300,25 +1328,7 @@ mod tests {
             let (price_tx, price_rx) = mpsc::channel();
             let (build_tx, build_rx) = mpsc::channel();
             let (craft_tx, craft_rx) = mpsc::channel();
-            let armed = || Arc::new(AtomicBool::new(true));
-            let tasks = AsyncSyncTasks {
-                ninja: Arc::new(NinjaClient::new(dir.join("ninja"))),
-                trade: Arc::new(TradeClient::with_state_dir(&dir)),
-                state_dir: dir.clone(),
-                data_dir,
-                web_snap: Arc::clone(&snap),
-                price_tx,
-                price_fetch_in_flight: armed(),
-                pending_price_fetch: None,
-                craft_stash_scan_in_flight: armed(),
-                merchant_refresh_in_flight: armed(),
-                ange_login_in_flight: armed(),
-                ange_refresh_in_flight: armed(),
-                ange_manually_signed_out: armed(),
-                ange_last_auto_refresh: Arc::new(Mutex::new(Some(Instant::now()))),
-                trades_scan_in_flight: armed(),
-                trade2_sync_in_flight: armed(),
-            };
+            let tasks = offline_tasks(&dir, &data_dir, &snap, price_tx);
             let (mut hud, overlay) = fake_slot();
             let screen = poe2_core::models::PixelBox::new(0, 0, 2560, 1440);
             assert!(matches!(hud.ensure(screen), Ensured::Ready));
