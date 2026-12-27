@@ -89,5 +89,19 @@ opt-level = 3
 [profile.release.package.poe2-merchant]
 opt-level = 3
 
+# For clippy and tests, never for shipped programs. Same semantics as release, but rebuilds only
+# what changed and skips link-time optimization. tools/quality-gate.ps1 and CI both use it.
+[profile.fast]
+inherits = "release"
+opt-level = 1
+lto = "off"
+codegen-units = 256
+incremental = true
+strip = "none"
+
+[profile.fast.package."*"]
+opt-level = 2
+codegen-units = 16
+
 [profile.dev.package."*"]
 opt-level = 2

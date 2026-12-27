@@ -1,9 +1,21 @@
 name: Rust CI
 
+# One Windows job: the app only runs on Windows. Uses the `fast` profile (Cargo.toml), so it rebuilds
+# only the workspace crates and skips link-time optimization. release.yml builds what ships.
 on:
   push:
     branches: [main]
+    paths-ignore: ['**.md', 'docs/**']
   pull_request:
+    paths-ignore: ['**.md', 'docs/**']
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: rust-lld
 
 jobs:
   test-windows:
@@ -14,9 +26,11 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - name: Clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --locked --profile fast -- -D warnings
       - name: Test workspace
-        run: cargo test --workspace --release
+        run: cargo test --workspace --locked --profile fast --no-fail-fast
       - name: Self-test poe2-ledger
-        run: cargo run --release -p poe2-ledger -- --selftest --data-dir data
+        run: cargo run --locked --profile fast -p poe2-ledger -- --selftest --data-dir data
