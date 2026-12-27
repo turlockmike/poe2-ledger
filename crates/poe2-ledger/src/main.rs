@@ -705,6 +705,8 @@ mod tests {
             include_str!("hud_worker/surface.rs"),
             include_str!("hud_worker/state.rs"),
             include_str!("hud_worker/sync.rs"),
+            include_str!("hud_worker/hotkeys.rs"),
+            include_str!("hud_worker/overlays.rs"),
             include_str!("worker_commands.rs"),
             include_str!("hud_cards.rs"),
         ];
