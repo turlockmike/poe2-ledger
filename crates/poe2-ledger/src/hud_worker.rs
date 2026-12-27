@@ -29,14 +29,25 @@ use poe2_core::rare::{
 };
 use poe2_core::state::league_state_dir;
 use poe2_craft_solver::Poe2Db;
-use poe2_win::input::{
-    HotkeyAction, ScanKey, clipboard_sequence_number, read_clipboard_text,
-};
+use poe2_win::input::{ScanKey, clipboard_sequence_number, read_clipboard_text};
 use poe2_win::ocr::WinRtOcr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
+
+mod decide;
+
+use decide::{
+    HotkeyGate, HotkeyStep, base_scene, clipboard_ready, empty_scene, is_cooldown_notice,
+    next_overlay_tab, next_req_id, ninja_floor_div, positive_or, route_hotkey, stash_diag_slug,
+    tick_sleep,
+};
+
+/// `last_snap_sync` value that makes the current tick publish a fresh companion snapshot.
+fn resync_now() -> Instant {
+    Instant::now() - Duration::from_secs(5)
+}
 
 #[cfg(windows)]
 #[allow(clippy::too_many_arguments)]
@@ -214,7 +225,7 @@ pub(crate) fn run_hud_worker(
         "PoE2 Crafting Bench worker running (manual scan on hotkey, zero background screen captures)"
     );
 
-    let mut last_snap_sync = Instant::now() - Duration::from_secs(5);
+    let mut last_snap_sync = resync_now();
 
     loop {
         if shutdown_flag.load(Ordering::Acquire) {
@@ -260,7 +271,7 @@ pub(crate) fn run_hud_worker(
             if !available_leagues.iter().any(|l| l == &league) {
                 available_leagues.push(league.clone());
             }
-            last_snap_sync = Instant::now() - Duration::from_secs(5);
+            last_snap_sync = resync_now();
         }
 
         // Apply fresh price book with automatic repricing of saved stash + inventory
@@ -275,7 +286,7 @@ pub(crate) fn run_hud_worker(
                     stash_total_div = engine.state.stash_total_div,
                     "applied price book and repriced saved stash"
                 );
-                last_snap_sync = Instant::now() - Duration::from_secs(5);
+                last_snap_sync = resync_now();
             }
         }
 
@@ -372,38 +383,33 @@ pub(crate) fn run_hud_worker(
         // Focus-gated hotkeys & zero-capture movement/dismiss observers
         let mut clear_reason: Option<&'static str> = None;
         for act in keys.poll() {
-            match act {
-                HotkeyAction::ScanScreen if poe_in_front && enabled => trigger_scan = true,
-                HotkeyAction::UnveilScan if poe_in_front && enabled => trigger_unveil = true,
-                HotkeyAction::FetchLiveComps
-                    if poe_in_front && enabled && hud_visible =>
-                {
+            // Read per key: an earlier key in the same poll can change `enabled` or the HUD.
+            let gate = HotkeyGate {
+                poe_attached,
+                poe_in_front,
+                enabled,
+                hud_visible,
+                scene_active: engine.has_active_scene(),
+                copy_pending: pending_craft_hud.is_some() || pending_ctrl_c.is_some(),
+                ctrl_c_sim: engine.settings.enable_ctrl_c_sim,
+            };
+            let step = route_hotkey(act, gate, |x, y| {
+                engine.point_in_active_panels(x, y)
+                    || reprice_panel_rect.is_some_and(|r| r.holds(x, y))
+                    || craft_stash_panel_rect.is_some_and(|r| r.holds(x, y))
+                    || active_unveil_exempt_rects.iter().any(|r| r.holds(x, y))
+            });
+            match step {
+                HotkeyStep::ScanScreen => trigger_scan = true,
+                HotkeyStep::UnveilScan => trigger_unveil = true,
+                HotkeyStep::FetchLiveComps => {
                     if let Some((raw_txt, cx, cy, is_unique, mut card)) = active_ctrl_c_hud.clone()
                     {
                         mark_hud_card_fetching_live_comps(&mut card);
                         if let Some(ref win) = current_win
                             && win.visible_unobstructed
                         {
-                            let mut scene = engine.last_scene.clone().unwrap_or_else(|| {
-                                let view = poe2_core::models::GameView::new(
-                                    win.client_box.width,
-                                    win.client_box.height,
-                                );
-                                poe2_core::models::HudScene {
-                                    screen: win.client_box,
-                                    scale: view.scale,
-                                    crop_left: view.crop_left,
-                                    labels: Vec::new(),
-                                    summary_lines: Vec::new(),
-                                    summary_anchor: None,
-                                    cutouts: Vec::new(),
-                                    filter_badges: Vec::new(),
-                                    upgrade_card: None,
-                                    unveil_card: None,
-                                    expedition_card: None,
-                                    theme: engine.settings.theme.clone(),
-                                }
-                            });
+                            let mut scene = base_scene(engine.last_scene.as_ref(), win.client_box, &engine.settings.theme);
                             scene.upgrade_card = Some(card.clone());
                             if let Some(h) = &mut hud {
                                 let _ = h.draw(&scene);
@@ -414,31 +420,10 @@ pub(crate) fn run_hud_worker(
 
                         if is_unique {
                             if let Some(roll) = poe2_merchant::analyze_unique_rolls(&raw_txt) {
-                                let cpd = if engine.price_book.chaos_per_div > 0.0 {
-                                    engine.price_book.chaos_per_div
-                                } else {
-                                    25.0
-                                };
-                                let epd = if engine.price_book.ex_per_div > 0.0 {
-                                    engine.price_book.ex_per_div
-                                } else {
-                                    250.0
-                                };
-                                let ninja_floor_div = engine
-                                    .price_book
-                                    .by_name
-                                    .get(&roll.name)
-                                    .or_else(|| {
-                                        engine
-                                            .price_book
-                                            .by_name
-                                            .iter()
-                                            .find(|(k, _)| k.eq_ignore_ascii_case(&roll.name))
-                                            .map(|(_, v)| v)
-                                    })
-                                    .map(|p| p.divine)
-                                    .filter(|v| v.is_finite() && *v > 0.0);
-                                next_unique_req_id = next_unique_req_id.wrapping_add(1).max(1);
+                                let cpd = positive_or(engine.price_book.chaos_per_div, 25.0);
+                                let epd = positive_or(engine.price_book.ex_per_div, 250.0);
+                                let ninja_floor_div = ninja_floor_div(&engine.price_book, &roll.name);
+                                next_unique_req_id = next_req_id(next_unique_req_id);
                                 let req_id = next_unique_req_id;
                                 active_unique_req_id = Some(req_id);
                                 let tx = unique_comp_tx.clone();
@@ -473,7 +458,7 @@ pub(crate) fn run_hud_worker(
                                 tracing::info!(req_id, "triggered on-demand F9 Unique Live Trade2 Comps");
                             }
                         } else {
-                            next_craft_req_id = next_craft_req_id.wrapping_add(1).max(1);
+                            next_craft_req_id = next_req_id(next_craft_req_id);
                             let req_id = next_craft_req_id;
                             pending_craft_hud =
                                 Some((req_id, raw_txt.clone(), cx, cy, Instant::now()));
@@ -488,21 +473,21 @@ pub(crate) fn run_hud_worker(
                         }
                     }
                 }
-                HotkeyAction::Diagnose if poe_in_front => trigger_diag = true,
-                HotkeyAction::ToggleOverlay if poe_attached => {
+                HotkeyStep::Diagnose => trigger_diag = true,
+                HotkeyStep::ToggleOverlay => {
                     enabled = !enabled;
                     tracing::info!(enabled, "overlay toggled via hotkey");
                     if !enabled {
                         clear_reason = Some("toggle_off");
                     }
-                    last_snap_sync = Instant::now() - Duration::from_secs(5);
+                    last_snap_sync = resync_now();
                 }
-                HotkeyAction::CheckRareClipboard if poe_in_front => {
+                HotkeyStep::CheckRareClipboard => {
                     if let Some(txt) = read_clipboard_text()
                         && is_poe2_clipboard_item(&txt)
                     {
                         if poe2_merchant::is_craftable_clipboard_item(&txt) {
-                            next_craft_req_id = next_craft_req_id.wrapping_add(1).max(1);
+                            next_craft_req_id = next_req_id(next_craft_req_id);
                             let _ = craft_req_tx.send(crate::craft_lab_worker::CraftLabReq::SolveText {
                                 req_id: next_craft_req_id,
                                 item_text: txt.clone(),
@@ -580,9 +565,7 @@ pub(crate) fn run_hud_worker(
                         }
                     }
                 }
-                HotkeyAction::CycleRepriceOverlay
-                    if poe_in_front && enabled =>
-                {
+                HotkeyStep::CycleRepriceOverlay => {
                     craft_stash_tab_idx = None;
                     craft_stash_panel_rect = None;
                     active_unveil_exempt_rects.clear();
@@ -597,25 +580,10 @@ pub(crate) fn run_hud_worker(
                             if reprice_empty_banner {
                                 clear_reason = Some("reprice_empty_off");
                             } else {
-                                let view = poe2_core::models::GameView::new(
-                                    win.client_box.width,
-                                    win.client_box.height,
-                                );
                                 let banner_scene = poe2_core::models::HudScene {
-                                    screen: win.client_box,
-                                    scale: view.scale,
-                                    crop_left: view.crop_left,
-                                    labels: Vec::new(),
                                     summary_lines: vec!["F6 Reprice: Nothing left to reprice".to_string()],
-                                    summary_anchor: Some(poe2_core::models::PixelBox::new(
-                                        28, 88, 320, 40,
-                                    )),
-                                    cutouts: Vec::new(),
-                                    filter_badges: Vec::new(),
-                                    upgrade_card: None,
-                                    unveil_card: None,
-                                    expedition_card: None,
-                                    theme: engine.settings.theme.clone(),
+                                    summary_anchor: Some(poe2_core::models::PixelBox::new(28, 88, 320, 40)),
+                                    ..empty_scene(win.client_box, &engine.settings.theme)
                                 };
                                 if hud.is_none()
                                     && hud_retry_after
@@ -720,9 +688,7 @@ pub(crate) fn run_hud_worker(
                         }
                     }
                 }
-                HotkeyAction::CycleCraftStashOverlay
-                    if poe_in_front && enabled =>
-                {
+                HotkeyStep::CycleCraftStashOverlay => {
                     reprice_tab_name = None;
                     reprice_empty_banner = false;
                     reprice_panel_rect = None;
@@ -755,11 +721,7 @@ pub(crate) fn run_hud_worker(
                         );
                         clear_reason = Some("craft_stash_empty");
                     } else {
-                        let next_idx = match craft_stash_tab_idx {
-                            None => Some(0),
-                            Some(i) if i + 1 < tabs.len() => Some(i + 1),
-                            Some(_) => None,
-                        };
+                        let next_idx = next_overlay_tab(craft_stash_tab_idx, tabs.len());
                         if let Some(idx) = next_idx {
                             let tab_name = &tabs[idx];
                             let (scene, panel_rect) =
@@ -823,14 +785,12 @@ pub(crate) fn run_hud_worker(
                         }
                     }
                 }
-                HotkeyAction::CopyItemObserved { x, y } if poe_in_front => {
+                HotkeyStep::CopyItem { x, y } => {
                     // Snapshot OS clipboard sequence counter (0 lock contention); poll it every 2ms
                     // so we read the clipboard strictly ONCE the instant PoE2 finishes writing (~4–10ms).
                     pending_ctrl_c = Some((Instant::now(), clipboard_sequence_number(), x, y));
                 }
-                HotkeyAction::EquipClipboardItem { x, y }
-                    if poe_in_front && enabled && engine.settings.enable_ctrl_c_sim =>
-                {
+                HotkeyStep::EquipClipboardItem { x, y } => {
                     // Strictly 1 clipboard read on manual Ctrl+V: only triggers when clipboard
                     // holds a valid PoE2 gear item (never interferes with pasting whispers/regexes).
                     if let Some(txt) = read_clipboard_text()
@@ -853,35 +813,8 @@ pub(crate) fn run_hud_worker(
                         }
                     }
                 }
-                HotkeyAction::EscapeObserved
-                    if poe_in_front
-                        && (hud_visible
-                            || engine.has_active_scene()
-                            || pending_craft_hud.is_some()
-                            || pending_ctrl_c.is_some()) =>
-                {
-                    clear_reason = Some("escape");
-                }
-                HotkeyAction::MovementObserved
-                    if poe_in_front
-                        && (hud_visible
-                            || engine.has_active_scene()
-                            || pending_craft_hud.is_some()
-                            || pending_ctrl_c.is_some()) =>
-                {
-                    clear_reason = Some("movement");
-                }
-                HotkeyAction::LeftClickObserved { x, y }
-                    if poe_in_front
-                        && (hud_visible || engine.has_active_scene())
-                        && !engine.point_in_active_panels(x, y)
-                        && !reprice_panel_rect.is_some_and(|r| r.holds(x, y))
-                        && !craft_stash_panel_rect.is_some_and(|r| r.holds(x, y))
-                        && !active_unveil_exempt_rects.iter().any(|r| r.holds(x, y)) =>
-                {
-                    clear_reason = Some("click_outside");
-                }
-                _ => {}
+                HotkeyStep::Clear(reason) => clear_reason = Some(reason),
+                HotkeyStep::Ignore => {}
             }
         }
 
@@ -949,12 +882,8 @@ pub(crate) fn run_hud_worker(
         // Fire single clipboard read as soon as PoE2 updates the OS clipboard sequence counter
         // (typically 4–10ms, falling back after 48ms; strictly 1 clipboard read per manual Ctrl+C).
         if let Some((started, seq_before, cx, cy)) = pending_ctrl_c {
-            let seq_changed = {
-                let cur_seq = clipboard_sequence_number();
-                cur_seq != 0 && cur_seq != seq_before
-            };
-            let fallback_due = started.elapsed() >= Duration::from_millis(48);
-            if seq_changed || fallback_due {
+            let cur_seq = clipboard_sequence_number();
+            if clipboard_ready(seq_before, cur_seq, started.elapsed()) {
                 pending_ctrl_c = None;
                 if poe_in_front
                     && let Some(txt) = read_clipboard_text()
@@ -966,7 +895,7 @@ pub(crate) fn run_hud_worker(
                     //    BEFORE queuing SolveText or pending_craft_hud (prevents 500 Hz spin & ghost cards!).
                     if is_craftable {
                         let is_veiled_item = poe2_craft_solver::has_unrevealed_veil(&trimmed_txt);
-                        next_craft_req_id = next_craft_req_id.wrapping_add(1).max(1);
+                        next_craft_req_id = next_req_id(next_craft_req_id);
                         let req_id = next_craft_req_id;
                         let _ = craft_req_tx.send(crate::craft_lab_worker::CraftLabReq::SolveText {
                             req_id,
@@ -1000,23 +929,9 @@ pub(crate) fn run_hud_worker(
                                 &mut poe2db_cache,
                                 t0,
                             ) {
-                                let view = poe2_core::models::GameView::new(
-                                    win.client_box.width,
-                                    win.client_box.height,
-                                );
                                 let uscene = poe2_core::models::HudScene {
-                                    screen: win.client_box,
-                                    scale: view.scale,
-                                    crop_left: view.crop_left,
-                                    labels: Vec::new(),
-                                    summary_lines: Vec::new(),
-                                    summary_anchor: None,
-                                    cutouts: Vec::new(),
-                                    filter_badges: Vec::new(),
-                                    upgrade_card: None,
                                     unveil_card: Some(ucard.clone()),
-                                    expedition_card: None,
-                                    theme: engine.settings.theme.clone(),
+                                    ..empty_scene(win.client_box, &engine.settings.theme)
                                 };
                                 if hud.is_none()
                                     && hud_retry_after
@@ -1098,26 +1013,7 @@ pub(crate) fn run_hud_worker(
                                     cy,
                                     started.elapsed().as_millis() as u64,
                                 ) {
-                                    let mut scene = engine.last_scene.clone().unwrap_or_else(|| {
-                                        let view = poe2_core::models::GameView::new(
-                                            win.client_box.width,
-                                            win.client_box.height,
-                                        );
-                                        poe2_core::models::HudScene {
-                                            screen: win.client_box,
-                                            scale: view.scale,
-                                            crop_left: view.crop_left,
-                                            labels: Vec::new(),
-                                            summary_lines: Vec::new(),
-                                            summary_anchor: None,
-                                            cutouts: Vec::new(),
-                                            filter_badges: Vec::new(),
-                                            upgrade_card: None,
-                                            unveil_card: None,
-                                            expedition_card: None,
-                                            theme: engine.settings.theme.clone(),
-                                        }
-                                    });
+                                    let mut scene = base_scene(engine.last_scene.as_ref(), win.client_box, &engine.settings.theme);
                                     scene.upgrade_card = Some(frame0_card.clone());
                                     if hud.is_none()
                                         && hud_retry_after
@@ -1183,30 +1079,9 @@ pub(crate) fn run_hud_worker(
                         && let Some(roll) = poe2_merchant::analyze_unique_rolls(&trimmed_txt)
                     {
                         // Instant (<5ms) Unique price HUD with roll percentile + cached/live roll-filtered Trade2 comps!
-                        let cpd = if engine.price_book.chaos_per_div > 0.0 {
-                            engine.price_book.chaos_per_div
-                        } else {
-                            25.0
-                        };
-                        let epd = if engine.price_book.ex_per_div > 0.0 {
-                            engine.price_book.ex_per_div
-                        } else {
-                            250.0
-                        };
-                        let ninja_floor_div = engine
-                            .price_book
-                            .by_name
-                            .get(&roll.name)
-                            .or_else(|| {
-                                engine
-                                    .price_book
-                                    .by_name
-                                    .iter()
-                                    .find(|(k, _)| k.eq_ignore_ascii_case(&roll.name))
-                                    .map(|(_, v)| v)
-                            })
-                            .map(|p| p.divine)
-                            .filter(|v| v.is_finite() && *v > 0.0);
+                        let cpd = positive_or(engine.price_book.chaos_per_div, 25.0);
+                        let epd = positive_or(engine.price_book.ex_per_div, 250.0);
+                        let ninja_floor_div = ninja_floor_div(&engine.price_book, &roll.name);
                         let league_dir = league_state_dir(&state_dir, &league);
                         let cached_lc = poe2_merchant::lookup_cached_unique_high_roll_comps(
                             &trimmed_txt,
@@ -1228,26 +1103,7 @@ pub(crate) fn run_hud_worker(
                         if let Some(ref win) = current_win
                             && win.visible_unobstructed
                         {
-                            let view = poe2_core::models::GameView::new(
-                                win.client_box.width,
-                                win.client_box.height,
-                            );
-                            let mut scene = engine.last_scene.clone().unwrap_or_else(|| {
-                                poe2_core::models::HudScene {
-                                    screen: win.client_box,
-                                    scale: view.scale,
-                                    crop_left: view.crop_left,
-                                    labels: Vec::new(),
-                                    summary_lines: Vec::new(),
-                                    summary_anchor: None,
-                                    cutouts: Vec::new(),
-                                    filter_badges: Vec::new(),
-                                    upgrade_card: None,
-                                    unveil_card: None,
-                                    expedition_card: None,
-                                    theme: engine.settings.theme.clone(),
-                                }
-                            });
+                            let mut scene = base_scene(engine.last_scene.as_ref(), win.client_box, &engine.settings.theme);
                             scene.upgrade_card = Some(unique_card);
                             if hud.is_none()
                                 && hud_retry_after
@@ -1297,7 +1153,7 @@ pub(crate) fn run_hud_worker(
                             }
                         }
                         if should_fetch_live {
-                            next_unique_req_id = next_unique_req_id.wrapping_add(1).max(1);
+                            next_unique_req_id = next_req_id(next_unique_req_id);
                             let req_id = next_unique_req_id;
                             active_unique_req_id = Some(req_id);
                             let tx = unique_comp_tx.clone();
@@ -1368,26 +1224,7 @@ pub(crate) fn run_hud_worker(
                                 if let Ok(mut snap) = web_snap.lock() {
                                     snap.last_item_sim = Some(price_outcome);
                                 }
-                                let mut scene = engine.last_scene.clone().unwrap_or_else(|| {
-                                    let view = poe2_core::models::GameView::new(
-                                        win.client_box.width,
-                                        win.client_box.height,
-                                    );
-                                    poe2_core::models::HudScene {
-                                        screen: win.client_box,
-                                        scale: view.scale,
-                                        crop_left: view.crop_left,
-                                        labels: Vec::new(),
-                                        summary_lines: Vec::new(),
-                                        summary_anchor: None,
-                                        cutouts: Vec::new(),
-                                        filter_badges: Vec::new(),
-                                        upgrade_card: None,
-                                        unveil_card: None,
-                                        expedition_card: None,
-                                        theme: engine.settings.theme.clone(),
-                                    }
-                                });
+                                let mut scene = base_scene(engine.last_scene.as_ref(), win.client_box, &engine.settings.theme);
                                 scene.upgrade_card = Some(price_card.clone());
                                 if hud.is_none()
                                     && hud_retry_after
@@ -1510,26 +1347,7 @@ pub(crate) fn run_hud_worker(
                         && let Some(ref win) = current_win
                         && win.visible_unobstructed
                     {
-                        let mut scene = engine.last_scene.clone().unwrap_or_else(|| {
-                            let view = poe2_core::models::GameView::new(
-                                win.client_box.width,
-                                win.client_box.height,
-                            );
-                            poe2_core::models::HudScene {
-                                screen: win.client_box,
-                                scale: view.scale,
-                                crop_left: view.crop_left,
-                                labels: Vec::new(),
-                                summary_lines: Vec::new(),
-                                summary_anchor: None,
-                                cutouts: Vec::new(),
-                                filter_badges: Vec::new(),
-                                upgrade_card: None,
-                                unveil_card: None,
-                                expedition_card: None,
-                                theme: engine.settings.theme.clone(),
-                            }
-                        });
+                        let mut scene = base_scene(engine.last_scene.as_ref(), win.client_box, &engine.settings.theme);
                         scene.upgrade_card = Some(outcome.card.clone());
                         if hud.is_none() {
                             let ready_to_create = hud_retry_after
@@ -1601,11 +1419,7 @@ pub(crate) fn run_hud_worker(
             if let Some(ref win) = current_win
                 && (win.visible_unobstructed || engine.settings.keep_overlay_visible_when_unfocused)
             {
-                let cpd = if engine.price_book.chaos_per_div > 0.0 {
-                    engine.price_book.chaos_per_div
-                } else {
-                    25.0
-                };
+                let cpd = positive_or(engine.price_book.chaos_per_div, 25.0);
                 let card = build_unique_price_hud_card(
                     &roll,
                     ninja_floor_div,
@@ -1616,26 +1430,7 @@ pub(crate) fn run_hud_worker(
                     cy,
                     started.elapsed().as_millis() as u64,
                 );
-                let view = poe2_core::models::GameView::new(
-                    win.client_box.width,
-                    win.client_box.height,
-                );
-                let mut scene = engine.last_scene.clone().unwrap_or_else(|| {
-                    poe2_core::models::HudScene {
-                        screen: win.client_box,
-                        scale: view.scale,
-                        crop_left: view.crop_left,
-                        labels: Vec::new(),
-                        summary_lines: Vec::new(),
-                        summary_anchor: None,
-                        cutouts: Vec::new(),
-                        filter_badges: Vec::new(),
-                        upgrade_card: None,
-                        unveil_card: None,
-                        expedition_card: None,
-                        theme: engine.settings.theme.clone(),
-                    }
-                });
+                let mut scene = base_scene(engine.last_scene.as_ref(), win.client_box, &engine.settings.theme);
                 scene.upgrade_card = Some(card);
                 if let Some(h) = &mut hud {
                     let _ = h.draw(&scene);
@@ -1664,18 +1459,8 @@ pub(crate) fn run_hud_worker(
                         && let Some(ref win) = current_win
                         && win.visible_unobstructed
                     {
-                        let eff_cpd = if cpd > 0.0 {
-                            cpd
-                        } else if engine.price_book.chaos_per_div > 0.0 {
-                            engine.price_book.chaos_per_div
-                        } else {
-                            22.5
-                        };
-                        let eff_epd = if engine.price_book.ex_per_div > 0.0 {
-                            engine.price_book.ex_per_div
-                        } else {
-                            250.0
-                        };
+                        let eff_cpd = positive_or(cpd, positive_or(engine.price_book.chaos_per_div, 22.5));
+                        let eff_epd = positive_or(engine.price_book.ex_per_div, 250.0);
                         let poe2db = load_poe2db_cached(
                             &state_dir,
                             &data_dir,
@@ -1685,26 +1470,7 @@ pub(crate) fn run_hud_worker(
                         let preview_card = build_v3_advisor_hud_card(
                             &report, &raw_text, poe2db, eff_cpd, eff_epd, cx, cy,
                         );
-                        let mut scene = engine.last_scene.clone().unwrap_or_else(|| {
-                            let view = poe2_core::models::GameView::new(
-                                win.client_box.width,
-                                win.client_box.height,
-                            );
-                            poe2_core::models::HudScene {
-                                screen: win.client_box,
-                                scale: view.scale,
-                                crop_left: view.crop_left,
-                                labels: Vec::new(),
-                                summary_lines: Vec::new(),
-                                summary_anchor: None,
-                                cutouts: Vec::new(),
-                                filter_badges: Vec::new(),
-                                upgrade_card: None,
-                                unveil_card: None,
-                                expedition_card: None,
-                                theme: engine.settings.theme.clone(),
-                            }
-                        });
+                        let mut scene = base_scene(engine.last_scene.as_ref(), win.client_box, &engine.settings.theme);
                         scene.upgrade_card = Some(preview_card.clone());
                         if hud.is_none()
                             && hud_retry_after.is_none_or(|retry_at| Instant::now() >= retry_at)
@@ -1771,26 +1537,7 @@ pub(crate) fn run_hud_worker(
                         if let Some(ref win) = current_win
                             && win.visible_unobstructed
                         {
-                            let mut scene = engine.last_scene.clone().unwrap_or_else(|| {
-                                let view = poe2_core::models::GameView::new(
-                                    win.client_box.width,
-                                    win.client_box.height,
-                                );
-                                poe2_core::models::HudScene {
-                                    screen: win.client_box,
-                                    scale: view.scale,
-                                    crop_left: view.crop_left,
-                                    labels: Vec::new(),
-                                    summary_lines: Vec::new(),
-                                    summary_anchor: None,
-                                    cutouts: Vec::new(),
-                                    filter_badges: Vec::new(),
-                                    upgrade_card: None,
-                                    unveil_card: None,
-                                    expedition_card: None,
-                                    theme: engine.settings.theme.clone(),
-                                }
-                            });
+                            let mut scene = base_scene(engine.last_scene.as_ref(), win.client_box, &engine.settings.theme);
                             scene.upgrade_card = Some(card.clone());
                             if let Some(h) = &mut hud {
                                 let _ = h.draw(&scene);
@@ -1815,20 +1562,8 @@ pub(crate) fn run_hud_worker(
             let craft_card_to_draw = if matches_pending
                 && let Some((_req_id, raw_txt, cx, cy, ctrl_c_started)) = pending_craft_hud.take()
             {
-                let cpd = if craft_snap.chaos_per_div > 0.0 {
-                    craft_snap.chaos_per_div
-                } else if engine.price_book.chaos_per_div > 0.0 {
-                    engine.price_book.chaos_per_div
-                } else {
-                    22.5
-                };
-                let epd = if craft_snap.ex_per_div > 0.0 {
-                    craft_snap.ex_per_div
-                } else if engine.price_book.ex_per_div > 0.0 {
-                    engine.price_book.ex_per_div
-                } else {
-                    250.0
-                };
+                let cpd = positive_or(craft_snap.chaos_per_div, positive_or(engine.price_book.chaos_per_div, 22.5));
+                let epd = positive_or(craft_snap.ex_per_div, positive_or(engine.price_book.ex_per_div, 250.0));
                 let poe2db = load_poe2db_cached(&state_dir, &data_dir, &league, &mut poe2db_cache);
                 if craft_snap.last_raw_text.as_deref() == Some(raw_txt.as_str())
                     && let Some(ref report) = craft_snap.advisor_report
@@ -1894,26 +1629,7 @@ pub(crate) fn run_hud_worker(
                 && let Some(ref win) = current_win
                 && win.visible_unobstructed
             {
-                let mut scene = engine.last_scene.clone().unwrap_or_else(|| {
-                    let view = poe2_core::models::GameView::new(
-                        win.client_box.width,
-                        win.client_box.height,
-                    );
-                    poe2_core::models::HudScene {
-                        screen: win.client_box,
-                        scale: view.scale,
-                        crop_left: view.crop_left,
-                        labels: Vec::new(),
-                        summary_lines: Vec::new(),
-                        summary_anchor: None,
-                        cutouts: Vec::new(),
-                        filter_badges: Vec::new(),
-                        upgrade_card: None,
-                        unveil_card: None,
-                        expedition_card: None,
-                        theme: engine.settings.theme.clone(),
-                    }
-                });
+                let mut scene = base_scene(engine.last_scene.as_ref(), win.client_box, &engine.settings.theme);
                 scene.upgrade_card = Some(craft_card.clone());
                 if hud.is_none()
                     && hud_retry_after.is_none_or(|retry_at| Instant::now() >= retry_at)
@@ -2014,7 +1730,7 @@ pub(crate) fn run_hud_worker(
                         let _ = std::fs::write(&json_path, s);
                     }
                     diag_seq += 1;
-                    last_snap_sync = Instant::now() - Duration::from_secs(5);
+                    last_snap_sync = resync_now();
                     tracing::info!(
                         png = ?png_path,
                         stash = ?report.stash_detected.as_ref().map(|w| &w.kind),
@@ -2089,23 +1805,9 @@ pub(crate) fn run_hud_worker(
                         t0,
                     )
                 {
-                    let view = poe2_core::models::GameView::new(
-                        win.client_box.width,
-                        win.client_box.height,
-                    );
                     let uscene = poe2_core::models::HudScene {
-                        screen: win.client_box,
-                        scale: view.scale,
-                        crop_left: view.crop_left,
-                        labels: Vec::new(),
-                        summary_lines: Vec::new(),
-                        summary_anchor: None,
-                        cutouts: Vec::new(),
-                        filter_badges: Vec::new(),
-                        upgrade_card: None,
                         unveil_card: Some(ucard.clone()),
-                        expedition_card: None,
-                        theme: engine.settings.theme.clone(),
+                        ..empty_scene(win.client_box, &engine.settings.theme)
                     };
                     if hud.is_none()
                         && hud_retry_after
@@ -2174,23 +1876,9 @@ pub(crate) fn run_hud_worker(
                     t0,
                 )
             {
-                let view = poe2_core::models::GameView::new(
-                    win.client_box.width,
-                    win.client_box.height,
-                );
                 let escene = poe2_core::models::HudScene {
-                    screen: win.client_box,
-                    scale: view.scale,
-                    crop_left: view.crop_left,
-                    labels: Vec::new(),
-                    summary_lines: Vec::new(),
-                    summary_anchor: None,
-                    cutouts: Vec::new(),
-                    filter_badges: Vec::new(),
-                    upgrade_card: None,
-                    unveil_card: None,
                     expedition_card: Some(ecard.clone()),
-                    theme: engine.settings.theme.clone(),
+                    ..empty_scene(win.client_box, &engine.settings.theme)
                 };
                 if hud.is_none()
                     && hud_retry_after
@@ -2278,17 +1966,7 @@ pub(crate) fn run_hud_worker(
                     // so missed slots or new league layouts can always be audited from exact pixels.
                     if let Some(diag) = engine.last_manual_stash_diag.clone() {
                         let scan_dir = state_dir.join("diag").join("stash_scans");
-                        let slug: String = diag
-                            .kind
-                            .chars()
-                            .map(|c| {
-                                if c.is_ascii_alphanumeric() {
-                                    c.to_ascii_lowercase()
-                                } else {
-                                    '_'
-                                }
-                            })
-                            .collect();
+                        let slug = stash_diag_slug(&diag.kind);
                         let frame_clone = frame.clone();
                         let _ = std::thread::Builder::new()
                             .name("poe2-stash-diag-save".into())
@@ -2345,7 +2023,7 @@ pub(crate) fn run_hud_worker(
                                     if let Ok(mut snap) = web_snap.lock() {
                                         snap.hud_visible = true;
                                     }
-                                    last_snap_sync = Instant::now() - Duration::from_secs(5);
+                                    last_snap_sync = resync_now();
                                     tracing::info!(
                                         ms = elapsed,
                                         labels = scene.labels.len(),
@@ -2402,10 +2080,10 @@ pub(crate) fn run_hud_worker(
                             }
                         }
                         engine.clear_active_stash();
-                        last_snap_sync = Instant::now() - Duration::from_secs(5);
+                        last_snap_sync = resync_now();
                     }
                     FrameOutcome::Unchanged => {
-                        last_snap_sync = Instant::now() - Duration::from_secs(5);
+                        last_snap_sync = resync_now();
                     }
                     }
                     }
@@ -2447,17 +2125,11 @@ pub(crate) fn run_hud_worker(
                 snap.history = engine.stash_history.clone();
                 snap.trade2_cooldown_secs = cd_secs;
                 if cd_secs == 0 {
-                    if snap
-                        .merchant_status
-                        .as_deref()
-                        .is_some_and(|s| s.to_ascii_lowercase().contains("cooling down"))
+                    if is_cooldown_notice(snap.merchant_status.as_deref())
                     {
                         snap.merchant_status = None;
                     }
-                    if snap
-                        .craft_stash_status
-                        .as_deref()
-                        .is_some_and(|s| s.to_ascii_lowercase().contains("cooling down"))
+                    if is_cooldown_notice(snap.craft_stash_status.as_deref())
                     {
                         snap.craft_stash_status = None;
                     }
@@ -2473,17 +2145,10 @@ pub(crate) fn run_hud_worker(
             }
         }
 
-        let pending_fast = pending_ctrl_c.is_some()
-            || pending_craft_hud
-                .as_ref()
-                .is_some_and(|(_, _, _, _, s)| s.elapsed() < Duration::from_millis(500));
-        let sleep_ms = if pending_fast {
-            2
-        } else if poe_in_front || pending_craft_hud.is_some() {
-            8
-        } else {
-            50
-        };
-        std::thread::sleep(Duration::from_millis(sleep_ms));
+        std::thread::sleep(tick_sleep(
+            poe_in_front,
+            pending_ctrl_c.is_some(),
+            pending_craft_hud.as_ref().map(|(_, _, _, _, s)| s.elapsed()),
+        ));
     }
 }
