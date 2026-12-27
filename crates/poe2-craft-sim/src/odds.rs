@@ -922,6 +922,15 @@ pub fn validate_odds_request_with_slots(
         CraftMechanic::Desecrate { choices: 0, .. } => {
             return Err("Invalid --choices value (0): must be >= 1 for Desecrate.".to_string());
         }
+        CraftMechanic::Desecrate { ancient_bone: true, .. }
+            if req.ilvl < CurrencyGrade::AncientBone.min_ilvl() =>
+        {
+            return Err(format!(
+                "Invalid ilvl ({}): Ancient bones need ilvl >= {}.",
+                req.ilvl,
+                CurrencyGrade::AncientBone.min_ilvl()
+            ));
+        }
         CraftMechanic::Forgemark { grade } => {
             if slot_id == SLOT_JEWEL && *grade == CurrencyGrade::ForgemarkUpgrade {
                 return Err(
@@ -1401,6 +1410,21 @@ pub(crate) struct EvaluatedPool {
     pub total_weight: f64,
     pub unknown_weights: usize,
     pub matched_mods: Vec<MatchedMod>,
+}
+
+impl EvaluatedPool {
+    /// The result of an action the game does not allow.
+    const fn illegal() -> Self {
+        Self {
+            hit_prob: 0.0,
+            draw1_prob: 0.0,
+            draw2_conditional_prob: None,
+            target_weight: 0.0,
+            total_weight: 0.0,
+            unknown_weights: 0,
+            matched_mods: Vec::new(),
+        }
+    }
 }
 
 /// Evaluate exact single-draw or 2-draw (`Omen of Greater Exaltation`) Exalt odds on a [`SidePool`].
@@ -1980,6 +2004,9 @@ fn evaluate_mechanic(
             } else {
                 0
             };
+            if req.ilvl < min_ilvl {
+                return EvaluatedPool::illegal();
+            }
             let mut pool = fetch_side_pools(
                 db,
                 &req.slot_key,
@@ -2010,15 +2037,7 @@ fn evaluate_mechanic(
                         .forgemark_max_ilvl()
                         .is_some_and(|max_ilvl| req.ilvl > max_ilvl))
             {
-                return EvaluatedPool {
-                    hit_prob: 0.0,
-                    draw1_prob: 0.0,
-                    draw2_conditional_prob: None,
-                    target_weight: 0.0,
-                    total_weight: 0.0,
-                    unknown_weights: 0,
-                    matched_mods: Vec::new(),
-                };
+                return EvaluatedPool::illegal();
             }
             // PoE2 1.0 Forgemark replaces one non-fractured mod on the target side and
             // rolls a Fractured replacement with `grade.min_ilvl()`.

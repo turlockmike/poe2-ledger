@@ -9,5 +9,8 @@ description = "Standalone PoE2 1.0 item parser, poe2db modifier rules, legal-mov
 serde.workspace = true
 serde_json.workspace = true
 
+[dev-dependencies]
+sha2 = "0.10.9"
+
 [lints]
 workspace = true
