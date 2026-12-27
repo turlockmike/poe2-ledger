@@ -893,9 +893,67 @@ fn run_craft_lab_worker(
                 };
                 if auto_triggered {
                     // Push live HUD snapshot BEFORE disk history append so JSONL I/O never delays overlay!
+                    let needs_auto_live_comps = snap.advisor_report.as_ref().is_some_and(|rep| {
+                        rep.pricing.live_comps.is_none()
+                            && !rep.rarity.eq_ignore_ascii_case("Normal")
+                            && (rep.pricing.source == poe2_merchant::V3PriceSource::Unavailable
+                                || (rep.pricing.source == poe2_merchant::V3PriceSource::LocalModel
+                                    && (rep.pricing.reliability
+                                        == poe2_merchant::PriceReliability::Low
+                                        || rep.pricing.fair_div >= 8.0)))
+                    });
+                    if needs_auto_live_comps {
+                        snap.live_comps_loading = true;
+                    }
                     push_snapshot(&mut snap, &evt_tx);
                     if let Some(rec) = pending_hist_rec {
                         write_history(rec);
+                    }
+                    // Auto-escalate to Stage B Live Trade2 Comps when our native local model
+                    // has low confidence, high-value stakes (>=8d), or no slot coverage yet —
+                    // updating the HUD in place and teaching `local_factor_model.json` automatically!
+                    if needs_auto_live_comps {
+                        let live_req = CraftAdvisorRequest {
+                            item_text: trimmed,
+                            league: &league,
+                            league_dir: &league_dir,
+                            pdb: &db_cache.db,
+                            prices: &prices,
+                            allow_live_comps: true,
+                            no_cache: false,
+                            min_craft_net_div,
+                            poesessid: poesessid.as_deref(),
+                            bin_override: None,
+                        };
+                        match advise_item_v3(&live_req) {
+                            Ok(live_report) => {
+                                last_raw_report = Some(live_report.clone());
+                                record_history_entry_v3(
+                                    &mut snap.history,
+                                    &mut next_history_id,
+                                    &live_report,
+                                    trimmed,
+                                    true,
+                                );
+                                snap.last_req_id = req_id;
+                                snap.last_raw_text = Some(trimmed.to_string());
+                                snap.last_error = None;
+                                snap.live_comps = live_report.pricing.live_comps.clone();
+                                snap.live_comps_error = None;
+                                snap.live_comps_loading = false;
+                                snap.advisor_report = Some(live_report);
+                                push_snapshot(&mut snap, &evt_tx);
+                            }
+                            Err(err) => {
+                                tracing::debug!(
+                                    req_id,
+                                    error = %err,
+                                    "auto Stage B live-comp escalation failed"
+                                );
+                                snap.live_comps_loading = false;
+                                push_snapshot(&mut snap, &evt_tx);
+                            }
+                        }
                     }
                 } else {
                     if let Some(rec) = pending_hist_rec {

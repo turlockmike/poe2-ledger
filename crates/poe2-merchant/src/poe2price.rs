@@ -728,11 +728,44 @@ pub fn save_cached_poe2price_batch_atomic(
     Ok(())
 }
 
+/// In-process circuit-breaker timestamp (epoch seconds) when `poe2price` reports `403 Blocked` or `429`.
+static POE2PRICE_BLOCKED_UNTIL_EPOCH_S: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+/// Returns `true` when the `poe2price` server circuit-breaker is currently open
+/// (after an HTTP `403 forbidden: Blocked` or `429 Too Many Requests`).
+pub fn is_poe2price_circuit_open() -> bool {
+    let until = POE2PRICE_BLOCKED_UNTIL_EPOCH_S.load(std::sync::atomic::Ordering::Relaxed);
+    until > 0 && now_epoch_secs() < until
+}
+
+fn trip_poe2price_circuit(cooldown_secs: u64) {
+    let until = now_epoch_secs().saturating_add(cooldown_secs);
+    POE2PRICE_BLOCKED_UNTIL_EPOCH_S.fetch_max(until, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Reset the in-process `poe2price` circuit-breaker (for unit tests).
+#[cfg(test)]
+pub fn reset_poe2price_circuit_for_tests() {
+    POE2PRICE_BLOCKED_UNTIL_EPOCH_S.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Outcome of one `poe2price -m` subprocess invocation.
 enum Poe2PriceInvokeResult {
     Ok(String),
+    Blocked,
     RateLimited,
     Failed,
+}
+
+fn is_poe2price_blocked_message(text: &str) -> bool {
+    let low = text.to_ascii_lowercase();
+    low.contains("forbidden")
+        || low.contains("http 403")
+        || low.contains("status 403")
+        || low.contains("status: 403")
+        || low.contains("error code: 1010")
+        || low.contains(": blocked")
 }
 
 fn is_poe2price_rate_limit_message(text: &str) -> bool {
@@ -820,12 +853,21 @@ fn invoke_poe2price_process(
                 .ok()
                 .and_then(|r| r.ok())
                 .unwrap_or_default();
+            if is_poe2price_blocked_message(&err_text) {
+                trip_poe2price_circuit(600);
+                return Poe2PriceInvokeResult::Blocked;
+            }
             if is_poe2price_rate_limit_message(&err_text) {
+                trip_poe2price_circuit(60);
                 return Poe2PriceInvokeResult::RateLimited;
             }
             if status.success() && !out.trim().is_empty() {
                 Poe2PriceInvokeResult::Ok(out)
+            } else if is_poe2price_blocked_message(&out) {
+                trip_poe2price_circuit(600);
+                Poe2PriceInvokeResult::Blocked
             } else if is_poe2price_rate_limit_message(&out) {
+                trip_poe2price_circuit(60);
                 Poe2PriceInvokeResult::RateLimited
             } else {
                 Poe2PriceInvokeResult::Failed
@@ -834,10 +876,15 @@ fn invoke_poe2price_process(
         _ => {
             let _ = child.kill();
             let _ = child.wait();
-            if let Ok(Ok(err_text)) = rx_err.recv_timeout(Duration::from_millis(100))
-                && is_poe2price_rate_limit_message(&err_text)
-            {
-                return Poe2PriceInvokeResult::RateLimited;
+            if let Ok(Ok(err_text)) = rx_err.recv_timeout(Duration::from_millis(100)) {
+                if is_poe2price_blocked_message(&err_text) {
+                    trip_poe2price_circuit(600);
+                    return Poe2PriceInvokeResult::Blocked;
+                }
+                if is_poe2price_rate_limit_message(&err_text) {
+                    trip_poe2price_circuit(60);
+                    return Poe2PriceInvokeResult::RateLimited;
+                }
             }
             Poe2PriceInvokeResult::Failed
         }
@@ -1116,6 +1163,10 @@ pub fn fetch_poe2price_estimate(
     }
 
     if offline {
+        return Ok(None);
+    }
+
+    if is_poe2price_circuit_open() {
         return Ok(None);
     }
 
@@ -1515,7 +1566,7 @@ pub fn fetch_poe2price_batch(
         group.push(idx);
     }
 
-    if offline || unique_misses.is_empty() {
+    if offline || unique_misses.is_empty() || is_poe2price_circuit_open() {
         return results;
     }
 
@@ -1577,7 +1628,7 @@ pub fn fetch_poe2price_batch(
                                     local_out.push((item_hash.clone(), est));
                                 }
                             }
-                            Poe2PriceInvokeResult::RateLimited => {
+                            Poe2PriceInvokeResult::Blocked | Poe2PriceInvokeResult::RateLimited => {
                                 rl_ref.store(true, std::sync::atomic::Ordering::Relaxed);
                                 break;
                             }
@@ -1626,7 +1677,8 @@ pub fn fetch_poe2price_batch(
                                                 local_out.push((item_hash.clone(), est));
                                             }
                                         }
-                                        Poe2PriceInvokeResult::RateLimited => {
+                                        Poe2PriceInvokeResult::Blocked
+                                        | Poe2PriceInvokeResult::RateLimited => {
                                             rl_ref.store(true, std::sync::atomic::Ordering::Relaxed);
                                             break;
                                         }
@@ -1635,7 +1687,7 @@ pub fn fetch_poe2price_batch(
                                 }
                             }
                         }
-                        Poe2PriceInvokeResult::RateLimited => {
+                        Poe2PriceInvokeResult::Blocked | Poe2PriceInvokeResult::RateLimited => {
                             rl_ref.store(true, std::sync::atomic::Ordering::Relaxed);
                             break;
                         }
@@ -2289,5 +2341,18 @@ Item Level: 82
         assert!(batch[0].as_ref().is_some_and(|e| e.from_cache && e.confidence == 16));
         assert!(batch[1].is_none());
         assert!(batch[2].as_ref().is_some_and(|e| e.from_cache && e.confidence == 16));
+    }
+
+    #[test]
+    fn blocked_and_rate_limit_messages_trip_circuit_breaker_detectors() {
+        assert!(is_poe2price_blocked_message(
+            "poe2price: price server: forbidden: Blocked"
+        ));
+        assert!(is_poe2price_blocked_message("HTTP 403 Forbidden"));
+        assert!(is_poe2price_blocked_message("error code: 1010"));
+        assert!(!is_poe2price_blocked_message("120\t80\t160\t72\tVile Robe"));
+
+        assert!(is_poe2price_rate_limit_message("HTTP 429 Too Many Requests"));
+        assert!(!is_poe2price_rate_limit_message("forbidden: Blocked"));
     }
 }

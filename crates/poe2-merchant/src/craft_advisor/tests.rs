@@ -156,6 +156,41 @@ fn test_poe2db() -> Poe2Db {
         "desecrated_prefix": [],
         "desecrated_suffix": []
       },
+      "Body Armour (INT)": {
+        "prefix": [
+          {"family":"LocalEnergyShield","tags":["defences"],"tiers":[
+            {"ilvl":78,"weight":500,"str":"+(91—96) to maximum Energy Shield","name":"Resplendent"}
+          ]},
+          {"family":"LocalIncreasedEnergyShieldPercent","tags":["defences"],"tiers":[
+            {"ilvl":75,"weight":500,"str":"(92—100)% increased Energy Shield","name":"Unassailable"}
+          ]},
+          {"family":"Spirit","tags":["spirit"],"tiers":[
+            {"ilvl":78,"weight":300,"str":"+(57—61) to Spirit","name":"Queen's"}
+          ]}
+        ],
+        "suffix": [
+          {"family":"ChaosResistance","tags":["chaos","resistance"],"tiers":[
+            {"ilvl":78,"weight":350,"str":"+(24—27)% to Chaos Resistance","name":"of Bameth"}
+          ]},
+          {"family":"FireResistance","tags":["fire","resistance"],"tiers":[
+            {"ilvl":72,"weight":1000,"str":"+(41—45)% to Fire Resistance","name":"of the Volcano"}
+          ]},
+          {"family":"ColdResistance","tags":["cold","resistance"],"tiers":[
+            {"ilvl":72,"weight":1000,"str":"+(41—45)% to Cold Resistance","name":"of the Polar Bear"}
+          ]},
+          {"family":"LightningResistance","tags":["lightning","resistance"],"tiers":[
+            {"ilvl":72,"weight":1000,"str":"+(41—45)% to Lightning Resistance","name":"of the Tempest"}
+          ]},
+          {"family":"Intelligence","tags":["attribute"],"tiers":[
+            {"ilvl":70,"weight":900,"str":"+(25—27) to Intelligence","name":"of the Sage"}
+          ]},
+          {"family":"StunThreshold","tags":[],"tiers":[
+            {"ilvl":70,"weight":1400,"str":"+(254—304) to Stun Threshold","name":"of Obsidian Skin"}
+          ]}
+        ],
+        "desecrated_prefix": [],
+        "desecrated_suffix": []
+      },
       "Quiver": {
         "prefix": [
           {"family":"AddedPhysicalDamage","tags":["attack"],"tiers":[
@@ -505,6 +540,76 @@ fn moves_glyph_hold_blocks_annul_and_incurable_hide() {
         warnings.iter().any(|w| w.contains("Combined Hybrid %ES")),
         "expected Combined Hybrid %ES warning, got {warnings:?}"
     );
+}
+
+#[test]
+fn moves_unfractured_combined_hybrid_es_chest_allows_suffix_hide_but_protects_merged_es() {
+    const UNFRAC_CHEST: &str = r#"Item Class: Body Armours
+Rarity: Rare
+Rage Shell
+Vile Robe
+--------
+Energy Shield: 694 (augmented)
+--------
+Requires: Level 65, 116 (augmented) Int
+--------
+Sockets: S S S
+--------
+Item Level: 81
+--------
+{ Prefix Modifier "Divine" (Tier: 1) — Energy Shield }
++28(26-30) to maximum Energy Shield
+39(39-42)% increased Energy Shield
+{ Prefix Modifier "Unassailable" (Tier: 2) — Energy Shield }
+97(92-100)% increased Energy Shield
+{ Desecrated Prefix Modifier "Resplendent" (Tier: 1) — Energy Shield }
++95(91-96) to maximum Energy Shield
+{ Suffix Modifier "of Obsidian Skin" (Tier: 1) }
++276(254-304) to Stun Threshold
+{ Suffix Modifier "of Bameth" (Tier: 1) — Chaos, Resistance }
++26(24-27)% to Chaos Resistance
+{ Suffix Modifier "of the Sage" (Tier: 3) — Attribute }
++27(25-27) to Intelligence"#;
+
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture();
+    let parsed = parse_poe2_item(UNFRAC_CHEST, &pdb).expect("parse unfractured Rage Shell");
+    let pricing = make_verdict(80.0, 70.0, None, None, V3PriceSource::LocalModel);
+
+    // Teach local model that Flat ES & Chaos Res are keepers on Body Armour (INT)
+    let mut ov = ModelOverridesFile::default();
+    let slot_ov = ov.mod_mult_overrides.entry("Body Armour (INT)".into()).or_default();
+    slot_ov.insert("+# to maximum Energy Shield".into(), 4.0);
+    slot_ov.insert("+#% to Chaos Resistance".into(), 3.0);
+
+    let (cands, warnings) = generate_candidate_moves_with_model(
+        &parsed,
+        UNFRAC_CHEST,
+        &pdb,
+        &prices,
+        &pricing,
+        &LocalFactorModel::default(),
+        &ov,
+    );
+    assert!(
+        warnings.iter().any(|w| w.contains("Combined Hybrid %ES")),
+        "expected Combined Hybrid %ES warning, got {warnings:?}"
+    );
+    let fm_moves: Vec<&CandidateMove> = cands
+        .iter()
+        .filter(|c| c.move_id.starts_with("forgemark"))
+        .collect();
+    assert!(
+        !fm_moves.is_empty(),
+        "unfractured chest with dead Stun Threshold suffix must still emit Incurable Hide on suffix"
+    );
+    for m in &fm_moves {
+        assert!(
+            !m.target_mod.to_ascii_lowercase().contains("energy shield"),
+            "Forgemark must NEVER target merged %ES prefix: {}",
+            m.target_mod
+        );
+    }
 }
 
 #[test]
