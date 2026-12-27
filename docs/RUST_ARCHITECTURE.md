@@ -110,13 +110,24 @@ poe2-ledger/src/
 ├── main.rs                Crisp binary entrypoint (#![windows_subsystem = "windows"]): clap Args,
 │                          --selftest, logging & asset/state dir resolution, startup league migration,
 │                          AtomicFlagGuard, and desktop/server/worker startup wiring
-├── hud_worker.rs          Dedicated passive DirectComposition HUD worker thread (poe2-crafting-bench-worker):
-│                          Win32 window tracking, Client.txt tailing (zero screen capture), focus-gated
-│                          hotkeys (~, F6, F7, F8, Ctrl+C, Alt+Shift+F, zero-capture dismiss),
-│                          build/craft worker event draining, manual screen scans, and 500ms snapshot sync
+├── hud_worker.rs          run_hud_worker: the loop of the passive DirectComposition HUD worker thread
+│   │                      (poe2-crafting-bench-worker); calls one HudWorker method per phase, in order
+│   ├── state.rs           HudWorker state struct, its startup (threads, channels) and shutdown (field) order
+│   ├── decide.rs          Pure decisions: hotkey focus gates (route_hotkey), scenes, clipboard wait, tick sleep
+│   ├── surface.rs         HudSlot: creates, draws and drops the overlay window, with a fake for tests
+│   ├── sync.rs            Leagues, prices, WebCmd drain, window tracking, Client.txt tail, HUD clear, 500ms snapshot
+│   ├── hotkeys.rs         Hotkey actions: F9 live comps, toggle, rare check, Ctrl+V equip
+│   ├── overlays.rs        F6 reprice and F7 craft stash overlays
+│   ├── item_copy.rs       Ctrl+C: loading card, Unique price card, auto-unveil, PoB2 comparison
+│   ├── worker_events.rs   Results from the build, Craft Lab and Unique comps threads
+│   ├── scans.rs           Manual screen reads: ~ scan, F8 unveil/Expedition, diagnostics capture
+│   └── tests.rs           Phase tests on a fake overlay (no clipboard, screen, game window or network)
 ├── worker_commands.rs     Companion UI / HTTP API / System Tray WebCmd dispatcher (drain_web_commands)
-│                          and AsyncSyncTasks coordinator (poe.ninja price fetch, Ange sales sync, and
-│                          single-flight trade2_sync_in_flight serialization across Merchant/Craft Stash/Surface Warm)
+│   │                      and AsyncSyncTasks coordinator (poe.ninja price fetch and the single-flight
+│   │                      trade2_sync_in_flight serialization across Merchant/Craft Stash/Surface Warm)
+│   ├── ange.rs            Ange sign-in, sign-out and sales sync
+│   ├── trade_jobs.rs      Trade2 jobs: recipes, merchant sheet, live tabs, craft stash scan
+│   └── trades_scan.rs     Client.txt trade scan
 ├── hud_cards.rs           Pure Direct2D HUD card builders (build_craft_solver_hud_card_with_meta,
 │                          build_instant_price_card, capture_and_build_unveil_card, abbreviate_hud_mod_text),
 │                          mtime-cached disk loaders (craft_prices, market_comps, eval_trees, poe2db),
@@ -142,7 +153,7 @@ poe2-ledger/src/
 1. **Main UI Thread (`desktop.rs` + `gpui_app.rs`):** Runs the native GPUI window (`gpui 0.2.2`, zero Chromium/WebView2). Reads immutable snapshots from `Arc<Mutex<CompanionSnapshot>>` and sends user actions via `mpsc::Sender<WebCmd>`. Closing the window hides it to the tray at 0% UI CPU/GPU.
 2. **Win32 System Tray Thread (`desktop.rs`):** Dedicated blocking Win32 message loop owning the `tray-icon` menu; dispatches `WebCmd::ToggleHud`, `WebCmd::RefreshPrices`, `WebCmd::Quit`, and window restore events.
 3. **Loopback HTTP Thread (`web.rs`):** Serves `127.0.0.1:47821` (falling back to any free loopback port) using the exact same `CompanionSnapshot` and `WebCmd` channel. Mutating POST routes require the `X-Poe2-Ledger: 1` header.
-4. **Passive HUD Worker Thread (`hud_worker.rs` + `worker_commands.rs`):**
+4. **Passive HUD Worker Thread (`hud_worker.rs` + `hud_worker/` + `worker_commands.rs`):**
    - **GGG Developer Policy Invariant (enforced by unit test `ggg_policy_manual_capture_only_invariant`):** Strictly **3** screen-capture call sites exist in the entire runtime (`~` manual scan, `Alt+Shift+F` diagnostic capture, and manual `Ctrl+C`/`F8` unveil modal center-crop `<= 960x960`). Zero background polling or watchdog captures.
    - **Zero In-Map Captures:** While `engine.is_in_map()` is true, only `Client.txt` is tailed every 500ms.
    - **Single-Flight Trade2 Gate:** `AsyncSyncTasks.trade2_sync_in_flight` plus cross-process `trade2_rate_limit.lock` serializes all Trade2 requests across Merchant Repricer, Craft Stash scans, and Live Surface warming so concurrent clicks never trigger HTTP 429 storms.
@@ -162,9 +173,9 @@ poe2-ledger/src/
 | Tune V3 Unified Live Pricer, Local Factor Model, or Trade2 live comp queries | `crates/poe2-merchant/src/{v3_pricer.rs, local_model.rs, live_comps/}` | `price_item_v3`, `LocalFactorModel`, `fetch_live_comps_auto`, `build_live_comp_search_query` |
 | Debug Trade2 rate limiting / 429 cooldown notices | `crates/poe2-merchant/src/rate_limit.rs` & `crates/poe2-ledger/src/hud_cards.rs` | Cross-process lockfile pacing + `format_trade2_sync_status_error` |
 | Debug a `Ctrl+C` Direct2D HUD card (move text, HIT/MISS odds, runner-ups, icon stack) | `crates/poe2-ledger/src/hud_cards.rs` & `crates/poe2-win/src/overlay.rs` | `build_craft_solver_hud_card_with_meta`, `abbreviate_hud_mod_text`, `build_hit_miss_line_and_variance` |
-| Debug `Ctrl+C` clipboard timing, `~` manual scan, `F6`/`F7`/`F8` hotkeys, or `Client.txt` zone tracking | `crates/poe2-ledger/src/hud_worker.rs` & `crates/poe2-win/src/input.rs` | `run_hud_worker`, `PENDING_CRAFT_HUD_TIMEOUT_MS`, `KeyEdgeTracker` |
+| Debug `Ctrl+C` clipboard timing, `~` manual scan, `F6`/`F7`/`F8` hotkeys, or `Client.txt` zone tracking | `crates/poe2-ledger/src/hud_worker/{decide.rs, hotkeys.rs, item_copy.rs, overlays.rs, scans.rs, sync.rs}` & `crates/poe2-win/src/input.rs` | `route_hotkey`, `HudWorker`, `PENDING_CRAFT_HUD_TIMEOUT_MS` (in `hud_worker.rs`), `KeyEdgeTracker` |
 | Debug Well of Souls / Reforging Bench unveil OCR & Echoes reroll EV | `crates/poe2-craft-solver/src/unveil.rs` & `crates/poe2-ledger/src/hud_cards.rs` | `parse_well_of_souls_ocr_positioned`, `rank_unveil_choices_with_valuator`, `capture_and_build_unveil_card` |
-| Add a new Companion UI button/action (`WebCmd`) or background sync job | `crates/poe2-ledger/src/web.rs` & `crates/poe2-ledger/src/worker_commands.rs` | `WebCmd`, `CompanionSnapshot`, `drain_web_commands`, `AsyncSyncTasks` |
+| Add a new Companion UI button/action (`WebCmd`) or background sync job | `crates/poe2-ledger/src/web.rs` & `crates/poe2-ledger/src/worker_commands.rs` | `WebCmd`, `CompanionSnapshot`, `WebCmdCtx::handle`, `AsyncSyncTasks` |
 | Edit a Companion UI tab (Craft Lab, Merchant, Craft Stash, Market, Sim, Ange, Trades, Maps) | `crates/poe2-ledger/src/gpui_*.rs` | Native GPUI views wired from `gpui_app.rs` |
 | Add or update a `pcb.exe` CLI subcommand | `crates/poe2-ledger-cli/src/main.rs` + subcommand modules | `advise.rs`, `craft_solve.rs`, `craft_stash.rs`, `merchant.rs`, `craft_sim.rs`, etc. |
 | Fix stash icon matching or stack-digit OCR | `crates/poe2-core/src/{stash.rs, stack_digits.rs, occluder.rs}` | `StackDigitReader` (`Connectivity::Eight`), `find_tooltips_fast` (`<= 980x980`) |
