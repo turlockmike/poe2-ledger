@@ -74,6 +74,8 @@ pub struct SettingsUpdatePayload {
     #[serde(default = "default_true")]
     pub enable_ctrl_c_sim: bool,
     #[serde(default = "default_true")]
+    pub enable_hideout_key: bool,
+    #[serde(default = "default_true")]
     pub tooltip_cutout: bool,
     pub trade_in_person: bool,
     pub start_minimized: bool,
@@ -610,6 +612,7 @@ fn handle_client(
                 guard.settings.auto_map_runs = payload.auto_map_runs;
                 guard.settings.enable_rare_check = payload.enable_rare_check;
                 guard.settings.enable_ctrl_c_sim = payload.enable_ctrl_c_sim;
+                guard.settings.enable_hideout_key = payload.enable_hideout_key;
                 guard.settings.tooltip_cutout = payload.tooltip_cutout;
                 guard.settings.trade_in_person = payload.trade_in_person;
                 guard.settings.start_minimized = payload.start_minimized;
@@ -1165,6 +1168,7 @@ mod tests {
             auto_map_runs: true,
             enable_rare_check: true,
             enable_ctrl_c_sim: true,
+            enable_hideout_key: true,
             tooltip_cutout: true,
             trade_in_person: false,
             start_minimized: false,

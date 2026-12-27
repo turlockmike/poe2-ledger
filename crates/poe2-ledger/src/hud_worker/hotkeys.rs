@@ -1,4 +1,4 @@
-//! Hotkeys that act at once: `F9`, `Alt+F`, `Alt+C`, `Ctrl+V`, and dispatch of all others.
+//! Hotkeys that act at once: `F5`, `F9`, `Alt+F`, `Alt+C`, `Ctrl+V`, and dispatch of all others.
 
 use super::decide::{HotkeyStep, next_req_id, route_hotkey};
 use super::resync_now;
@@ -26,6 +26,7 @@ impl HudWorker<'_> {
             HotkeyStep::Diagnose => tick.trigger_diag = true,
             HotkeyStep::ToggleOverlay => self.toggle_overlay(tick),
             HotkeyStep::CheckRareClipboard => self.check_rare_clipboard(),
+            HotkeyStep::GoToHideout => self.go_to_hideout(tick),
             HotkeyStep::CycleRepriceOverlay => self.cycle_reprice_overlay(tick),
             HotkeyStep::CycleCraftStashOverlay => self.cycle_craft_stash_overlay(tick),
             HotkeyStep::CopyItem { x, y } => {
@@ -99,6 +100,15 @@ impl HudWorker<'_> {
                 );
                 tracing::info!(req_id, "triggered on-demand F9 Live Trade2 Comps");
             }
+        }
+    }
+
+    /// Send `/hideout` in chat, once for this key press.
+    fn go_to_hideout(&self, tick: &Tick) {
+        let Some(win) = &tick.win else { return };
+        match (self.send_hideout)(win.hwnd) {
+            Ok(()) => tracing::info!("sent /hideout (F5)"),
+            Err(e) => tracing::warn!(error = %e, "could not send /hideout"),
         }
     }
 

@@ -155,6 +155,7 @@ poe2-ledger/src/
 3. **Loopback HTTP Thread (`web.rs`):** Serves `127.0.0.1:47821` (falling back to any free loopback port) using the exact same `CompanionSnapshot` and `WebCmd` channel. Mutating POST routes require the `X-Poe2-Ledger: 1` header.
 4. **Passive HUD Worker Thread (`hud_worker.rs` + `hud_worker/` + `worker_commands.rs`):**
    - **GGG Developer Policy Invariant (enforced by unit test `ggg_policy_manual_capture_only_invariant`):** Strictly **3** screen-capture call sites exist in the entire runtime (`~` manual scan, `Alt+Shift+F` diagnostic capture, and manual `Ctrl+C`/`F8` unveil modal center-crop `<= 960x960`). Zero background polling or watchdog captures.
+   - **One chat command per key press (`ggg_policy_one_chat_command_per_key_press`):** `F5` types `/hideout` through `poe2-win/src/chat.rs`, the only code that sends keys to the game.
    - **Zero In-Map Captures:** While `engine.is_in_map()` is true, only `Client.txt` is tailed every 500ms.
    - **Single-Flight Trade2 Gate:** `AsyncSyncTasks.trade2_sync_in_flight` plus cross-process `trade2_rate_limit.lock` serializes all Trade2 requests across Merchant Repricer, Craft Stash scans, and Live Surface warming so concurrent clicks never trigger HTTP 429 storms.
 5. **Dedicated Advisor Workers (`craft_lab_worker.rs`, `build_worker.rs`):** Isolate V3 pricing/outcome evaluation and opt-in `pob2.exe` item diffs off the HUD loop so the DirectComposition overlay renders progressive Stage A previews immediately and stays responsive.

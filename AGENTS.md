@@ -44,7 +44,7 @@ target\release\pcb.exe --data-dir data advise --file path\to\item.txt --no-warm 
 
 ## Non-Negotiable Rules & Invariants
 
-1. **100% passive:** Never inject keystrokes, mouse clicks, or game memory reads.
+1. **Passive, with one exception:** Never inject keystrokes or mouse clicks, and never read game memory. The exception is `F5`, which types `/hideout` in chat: one command per physical press, from `crates/poe2-win/src/chat.rs` only (guarded by `ggg_policy_one_chat_command_per_key_press`).
 2. **Fix-on-Sight Bug Rule:** Whenever you discover ANY bug in the solver, valuator, parser, UI, CLI, or live surface — fix it immediately without waiting to be asked, add a regression test, verify zero warnings (`clippy`) and passing release tests, and report the fix.
 3. **Every fix gets a regression test:** Add tests in `crates/poe2-core/tests/` (`domain_suite.rs`, `stash_parity.rs`, `stack_digits_regression.rs`), `crates/poe2-win`, or `crates/poe2-ledger`.
 4. **Zero WebView2:** Keep the Companion UI 100% native GPUI (`gpui` must keep `features = ["windows-manifest"]` on Windows or launch fails with `0xC0000139`).

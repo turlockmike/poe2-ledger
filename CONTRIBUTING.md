@@ -62,6 +62,7 @@ Do not regress these verified constraints:
    - Closing the companion window hides it to the System Tray (`tray-icon` dedicated Win32 thread) rather than quitting; `poe2-ledger` has zero `msedgewebview2.exe` / WebView2 dependencies.
 6. **GGG Developer Policy — Manual Capture Only (`crates/poe2-ledger/src/main.rs`, `crates/poe2-win/src/input.rs`, `crates/poe2-core/src/client_log.rs`):**
    - Screen and clipboard reads may **only** run once per physical manual key press (`ScanKey`, default `~`, for `process_manual_scan`; `Alt+Shift+F` for single-capture diagnostics; `Alt+C` for clipboard rare check). Never add timer loops, hover loops, or background watchdog screen captures — guarded by `ggg_policy_manual_capture_only_invariant` in `main.rs`.
+   - Keys may be sent to the game from **one** place, `crates/poe2-win/src/chat.rs`: `/hideout`, once per physical `F5` press — guarded by `ggg_policy_one_chat_command_per_key_press` in `main.rs`. `F5` has no polling fallback, so another overlay that owns the key never causes a second command.
    - Clearing the HUD uses zero-capture observers: `WASD`/arrow keys/`Space`, left-clicks outside `point_in_active_panels`, `Esc`, `Alt+F`, Alt-Tab (`!visible_unobstructed`), and `Client.txt` area transitions.
    - `ClientLogTailer::INITIAL_TAIL_BYTES` must stay large enough (`>= 2 MB`) to find the last `Generating level` line on mid-map launch, and `OverlayEngine::load` / `attach` must seed `state.current_zone` from `client_log.current_area`.
 7. **Catalog Art & Supported Panels (`data/`, `tools/optimize-assets.py`):**

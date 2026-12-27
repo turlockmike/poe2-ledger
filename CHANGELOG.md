@@ -4,6 +4,7 @@ All notable changes to **poe2-ledger** are documented here.
 
 ## Unreleased
 
+- **`F5` takes you to your hideout:** it types `/hideout` in chat, once per press, while PoE2 is focused. Switch it off under Settings → Active Features. If another overlay already uses `F5`, this one leaves the key alone.
 - **Ange sales no longer trip the trade site's one-hour lockout:** background refresh runs every 30 minutes instead of 15, and signing in uses one sales-history call instead of two.
 - **No more sign-in windows over the game:** the browser never opens while the sales history is rate limited, and automatic sign-in waits an hour between attempts. The app and `pcb` say how long is left instead.
 - **Ancient bones need item level 40:** the craft simulator now refuses them on lower items instead of giving odds.

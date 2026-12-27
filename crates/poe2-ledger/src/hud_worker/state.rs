@@ -152,6 +152,8 @@ pub(super) struct WorkerParts {
     pub(super) craft_req_tx: mpsc::Sender<CraftLabReq>,
     pub(super) craft_evt_rx: mpsc::Receiver<CraftLabEvt>,
     pub(super) keys: KeyEdgeTracker,
+    /// Types `/hideout` into the given game window. Tests replace it so nothing is typed.
+    pub(super) send_hideout: fn(isize) -> Result<()>,
     pub(super) hud: HudSlot,
 }
 
@@ -193,6 +195,8 @@ pub(super) struct HudWorker<'a> {
     pub(super) capturer: GdiCapturer,
     pub(super) win_tracker: WindowTracker,
     pub(super) keys: KeyEdgeTracker,
+    /// Types `/hideout` into the given game window. Tests replace it so nothing is typed.
+    pub(super) send_hideout: fn(isize) -> Result<()>,
     pub(super) ocr: WinRtOcr,
     pub(super) craft_req_tx: mpsc::Sender<CraftLabReq>,
     pub(super) craft_evt_rx: mpsc::Receiver<CraftLabEvt>,
@@ -243,6 +247,7 @@ impl<'a> HudWorker<'a> {
             capturer: GdiCapturer::new(),
             win_tracker: WindowTracker::new(),
             keys: parts.keys,
+            send_hideout: parts.send_hideout,
             ocr,
             craft_req_tx: parts.craft_req_tx,
             craft_evt_rx: parts.craft_evt_rx,
@@ -340,7 +345,7 @@ impl<'a> HudWorker<'a> {
         ));
 
         let mut keys = KeyEdgeTracker::new(ScanKey::parse(&engine.settings.scan_key));
-        keys.enable_global_hotkeys(false);
+        keys.enable_global_hotkeys();
 
         let worker = Self::new(
             engine,
@@ -355,6 +360,7 @@ impl<'a> HudWorker<'a> {
                 craft_req_tx,
                 craft_evt_rx,
                 keys,
+                send_hideout: poe2_win::chat::win::send_hideout_command,
                 hud: HudSlot::new(div_icon_path),
             },
         );
@@ -389,6 +395,7 @@ impl<'a> HudWorker<'a> {
             scene_active: self.engine.has_active_scene(),
             copy_pending: self.copy.is_pending(),
             ctrl_c_sim: self.engine.settings.enable_ctrl_c_sim,
+            hideout_key: self.engine.settings.enable_hideout_key,
         }
     }
 
