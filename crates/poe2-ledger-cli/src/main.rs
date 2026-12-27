@@ -127,7 +127,7 @@ enum Cmd {
         #[arg(long)]
         json: bool,
     },
-    /// Price a PoE2 item via the V3 Unified Live Pricer (`poe2price -m` + gated Trade2 comps).
+    /// Price a PoE2 item via the V3 Unified Live Pricer (native Local Factor ML + gated Trade2 comps).
     PriceItem(PriceItemArgs),
     /// Simulate `OverlayEngine::process_frame` offline across a sequence of clean PNG screenshots,
     /// reporting exact ms, label counts, and tooltip cutouts, and optionally saving debug PNGs.
@@ -236,11 +236,11 @@ enum Cmd {
     Sales(SalesArgs),
     /// Sign in to PoE via an isolated browser popup and save verified `POESESSID` into Windows Credential Manager.
     Login(LoginArgs),
-    /// Rank 2–3 Well of Souls unveil choices via normalized V3 `poe2price` batching + Echoes reroll hint.
+    /// Rank 2–3 Well of Souls unveil choices via native V3 ML evaluation + Echoes reroll hint.
     Unveil(UnveilArgs),
-    /// Build a deterministic PoE2 1.0 Craft Brief (legal moves, cached Trade2 comps, poe2price, slot memory).
+    /// Build a deterministic PoE2 1.0 Craft Brief (legal moves, cached Trade2 comps, native ML, slot memory).
     Brief(BriefArgs),
-    /// V3 Concrete-Outcome Crafting Advisor (Unified Live Trade2 + `poe2price -m` + curated legal moves).
+    /// V3 Concrete-Outcome Crafting Advisor (native Local Factor ML + Live Trade2 comps + curated legal moves).
     Advise(AdviseArgs),
     /// Inspect, validate, or live-scan the 10-slot PoE2 1.0 crafting recipe catalog (`craft_recipes.json`).
     Recipes(RecipesArgs),

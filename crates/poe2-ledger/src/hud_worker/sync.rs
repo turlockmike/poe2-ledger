@@ -127,7 +127,10 @@ impl HudWorker<'_> {
             ..Default::default()
         };
         self.keys
-            .sync_global_hotkeys(tick.poe_in_front && self.enabled);
+            .sync_global_hotkeys(
+                tick.poe_in_front && self.enabled,
+                tick.poe_in_front && self.engine.settings.enable_hideout_key,
+            );
 
         if let Some(ref win) = tick.win {
             if !self.last_seen_win {

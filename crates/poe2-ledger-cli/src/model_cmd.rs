@@ -212,8 +212,13 @@ pub fn run_model(
             let _ = writeln!(out, "Local Factor Model Seeded — {resolved_league}");
             let _ = writeln!(
                 out,
-                "  poe2price obs seeded : {}",
-                summary.poe2price_seeded
+                "  live surface rows    : {}",
+                summary.live_surface_seeded
+            );
+            let _ = writeln!(
+                out,
+                "  ange sales seeded    : {}",
+                summary.ange_sales_seeded
             );
             let _ = writeln!(
                 out,
@@ -354,8 +359,8 @@ fn run_status(league_dir: &Path, league: &str, json: bool) -> Result<String> {
     );
     let _ = writeln!(
         out,
-        "  Teacher obs        : {} poe2price | {} live comps | {} logged obs",
-        status.total_poe2price_obs, status.total_live_comp_obs, status.observations_logged
+        "  Ground-truth obs   : {} live market & Ange obs | {} logged evaluations",
+        status.total_live_comp_obs, status.observations_logged
     );
     let _ = writeln!(out, "  Model file         : {}", status.model_path);
     let _ = writeln!(out, "  Overrides file     : {}", status.overrides_path);
@@ -555,6 +560,7 @@ fn run_override(
             base_type_contains: base_contains.clone(),
             multiplier: mult_val,
             note: note.unwrap_or("").trim().to_string(),
+            ..Default::default()
         };
         if let Some(existing) = ov.synergy_rules.iter_mut().find(|r| {
             r.slot.eq_ignore_ascii_case(slot_key)

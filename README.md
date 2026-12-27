@@ -2,7 +2,7 @@
 
 A fast, standalone **Path of Exile 2** stash wealth ledger, map profit tracker, and passive click-through price HUD for Windows, built in Rust.
 
-> **GGG Developer Policy Compliant & 100% Passive:** `poe2-ledger` performs **strictly 1 screen capture per manual key press** (default `~`, configurable) and **zero background screen or clipboard polling**. It never injects clicks, keystrokes, or game memory reads. Local `Client.txt` log tailing tracks map timing and zone transitions.
+> **GGG Developer Policy Compliant:** `poe2-ledger` performs **strictly 1 screen capture per manual key press** (default `~`, configurable) and **zero background screen or clipboard polling**. It never clicks or reads game memory, and the only keys it ever sends are `/hideout` in chat, once per press of `F5`. Local `Client.txt` log tailing tracks map timing and zone transitions.
 
 ## Highlights
 
@@ -36,6 +36,7 @@ A fast, standalone **Path of Exile 2** stash wealth ledger, map profit tracker, 
 | Hotkey | Action |
 |---|---|
 | `~` *(configurable)* | Manual screen scan — **1 capture** to price open stash tab, scan inventory bag, and update ledger |
+| `F5` | Go to your hideout: types `/hideout` in chat, once per press (switch it off in Settings) |
 | `Ctrl+C` | Instant `pob2-core` gear upgrade sim — **1 clipboard read** → Direct2D DPS/EHP/Red-Flag card near cursor |
 | `Ctrl+V` | Equip copied PoE2 gear item straight into your active build (**1 clipboard read**; ignores chat/regex text) |
 | `WASD` / `Space` / `Esc` / click-to-move | Instantly dismiss the HUD overlay (zero screen reads) |
@@ -104,7 +105,7 @@ pcb mcp                      # Exposes pcb://crafting-laws, pcb://poe1-crafting-
 ### Build & Verify
 ```powershell
 cmd.exe /c '"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul && cargo clippy --workspace --all-targets -- -D warnings'
-cmd.exe /c '"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul && cargo test --workspace --release'
+cmd.exe /c '"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul && cargo test --workspace --profile fast'
 cmd.exe /c '"C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul && cargo build --release -p poe2-ledger && cargo build --release -p poe2-ledger-cli'
 ```
 
@@ -117,7 +118,7 @@ Produces `dist/poe2-ledger/`, `dist/poe2-ledger-<version>-win-x64.zip`, `dist/SH
 ## Trust, Policy Compliance & Privacy
 
 - **GGG Developer Policy compliant:** At most 1 screen capture and 1 clipboard read per manual key press (`~` for screen scan, `F8` for the Well of Souls or Expedition window, `Alt+Shift+F` for diagnostic snapshot, `Ctrl+C`, `Ctrl+V` and `Alt+C` for the copied item) — zero background screen scraping, zero continuous OCR, and zero clipboard polling.
-- **Zero input / zero injection:** Never sends keys or mouse clicks, never touches game memory.
+- **One chat command, nothing else:** `F5` types `/hideout` in chat, once per press; you can switch it off in Settings. No other keys, no mouse clicks, and it never touches game memory.
 - **Loopback-only local API:** Companion server binds `127.0.0.1` only with `Host` and `X-Poe2-Ledger: 1` CSRF checks on all `POST` endpoints.
 - **Local storage:** All settings, per-league state, logs, and diagnostics stay under `%LOCALAPPDATA%\poe2-ledger\`.
 - **Network calls:** HTTPS only to `poe.ninja` (prices & item icons), `web.poecdn.com` (item art), optional `www.pathofexile.com` (Trade2 lookups), and Gnejs / Google Sheets for Expedition rumour ratings.

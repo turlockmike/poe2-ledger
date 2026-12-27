@@ -124,6 +124,7 @@ pub(super) struct HotkeyGate {
     /// A `Ctrl+C` clipboard read or craft card is still pending.
     pub(super) copy_pending: bool,
     pub(super) ctrl_c_sim: bool,
+    pub(super) hideout_key: bool,
 }
 
 /// What the worker does for one observed hotkey.
@@ -135,6 +136,7 @@ pub(super) enum HotkeyStep {
     Diagnose,
     ToggleOverlay,
     CheckRareClipboard,
+    GoToHideout,
     CycleRepriceOverlay,
     CycleCraftStashOverlay,
     CopyItem {
@@ -168,6 +170,8 @@ pub(super) fn route_hotkey(
         HotkeyAction::Diagnose if front => HotkeyStep::Diagnose,
         HotkeyAction::ToggleOverlay if gate.poe_attached => HotkeyStep::ToggleOverlay,
         HotkeyAction::CheckRareClipboard if front => HotkeyStep::CheckRareClipboard,
+        // Works with the overlay switched off: it draws nothing.
+        HotkeyAction::GoToHideout if front && gate.hideout_key => HotkeyStep::GoToHideout,
         HotkeyAction::CycleRepriceOverlay if live => HotkeyStep::CycleRepriceOverlay,
         HotkeyAction::CycleCraftStashOverlay if live => HotkeyStep::CycleCraftStashOverlay,
         HotkeyAction::CopyItemObserved { x, y } if front => HotkeyStep::CopyItem { x, y },
@@ -300,18 +304,20 @@ mod tests {
         scene_active: true,
         copy_pending: true,
         ctrl_c_sim: true,
+        hideout_key: true,
     };
 
     fn route(action: HotkeyAction, gate: HotkeyGate) -> HotkeyStep {
         route_hotkey(action, gate, |_, _| false)
     }
 
-    const ACTIONS: [HotkeyAction; 14] = [
+    const ACTIONS: [HotkeyAction; 15] = [
         HotkeyAction::ScanScreen,
         HotkeyAction::ToggleOverlay,
         HotkeyAction::Diagnose,
         HotkeyAction::ExactPrice,
         HotkeyAction::CheckRareClipboard,
+        HotkeyAction::GoToHideout,
         HotkeyAction::CycleRepriceOverlay,
         HotkeyAction::CycleCraftStashOverlay,
         HotkeyAction::UnveilScan,
@@ -334,6 +340,7 @@ mod tests {
                 Diagnose,
                 Ignore, // Alt+D has no handler in the worker
                 CheckRareClipboard,
+                GoToHideout,
                 CycleRepriceOverlay,
                 CycleCraftStashOverlay,
                 UnveilScan,
@@ -441,6 +448,15 @@ mod tests {
             route_hotkey(click, scene, |x, y| (x, y) == (1, 2)),
             HotkeyStep::Ignore
         );
+    }
+
+    #[test]
+    fn the_hideout_key_needs_its_setting() {
+        let gate = HotkeyGate {
+            hideout_key: false,
+            ..ALL_ON
+        };
+        assert_eq!(route(HotkeyAction::GoToHideout, gate), HotkeyStep::Ignore);
     }
 
     #[test]

@@ -119,6 +119,7 @@ fn with_worker(tag: &str, f: impl FnOnce(&mut HudWorker<'_>, &Ends)) {
         craft_req_tx,
         craft_evt_rx,
         keys: KeyEdgeTracker::default(),
+        send_hideout: |_| panic!("this test must not type into the game"),
         hud,
     };
     let ends = Ends {
@@ -391,6 +392,33 @@ fn keys_in_one_poll_see_the_effect_of_earlier_keys() {
         w.on_hotkey(HotkeyAction::ToggleOverlay, &mut tick);
         assert!(w.enabled);
         assert_eq!(tick.clear_reason, None, "switching on clears nothing");
+    });
+}
+
+#[test]
+fn f5_sends_hideout_once_to_the_game_window_even_with_the_overlay_off() {
+    thread_local!(static SENT: std::cell::RefCell<Vec<isize>> = const { std::cell::RefCell::new(Vec::new()) });
+    let sent = || SENT.with_borrow(Vec::clone);
+    with_worker("hideout", |w, _| {
+        w.send_hideout = |hwnd| {
+            SENT.with_borrow_mut(|s| s.push(hwnd));
+            Ok(())
+        };
+        let mut tick = front_tick();
+        if let Some(win) = &mut tick.win {
+            win.hwnd = 42;
+        }
+        w.enabled = false;
+        w.on_hotkey(HotkeyAction::GoToHideout, &mut tick);
+        assert_eq!(sent(), [42]);
+        assert!(!tick.trigger_scan && tick.clear_reason.is_none());
+
+        w.engine.settings.enable_hideout_key = false;
+        w.on_hotkey(HotkeyAction::GoToHideout, &mut tick);
+        w.engine.settings.enable_hideout_key = true;
+        tick.poe_in_front = false;
+        w.on_hotkey(HotkeyAction::GoToHideout, &mut tick);
+        assert_eq!(sent(), [42], "switched off, then not focused");
     });
 }
 

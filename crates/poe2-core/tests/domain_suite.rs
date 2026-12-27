@@ -747,6 +747,7 @@ fn settings_scan_key_defaults_to_tilde_and_migrates_legacy_json() {
     let legacy_json = r#"{"league":"Dawn","toggleKey":"Alt+F","autoStash":true}"#;
     let parsed: Settings = serde_json::from_str(legacy_json).expect("legacy Settings parse");
     assert_eq!(parsed.scan_key, "~");
+    assert!(parsed.enable_hideout_key);
     assert_eq!(parsed.bag_skip_left_cols, 0);
     assert_eq!(parsed.league.as_deref(), Some("Dawn"));
     assert!(parsed.auto_stash);

@@ -356,7 +356,7 @@ pub fn generate_candidate_moves_with_model(
         warnings.push("Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.".to_string());
     }
     if is_combined_hybrid_es_trap(parsed) {
-        warnings.push("Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.".to_string());
+        warnings.push("Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.".to_string());
     }
     moves.extend(finish::quality_and_iron_runes(&ctx));
     moves.extend(finish::catalyse(&ctx, &mut warnings));

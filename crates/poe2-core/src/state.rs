@@ -1281,6 +1281,8 @@ pub struct Settings {
     pub enable_rare_check: bool,
     /// Run a local `pob2-core` upgrade sim on manual `Ctrl+C` in PoE2 (1 clipboard read per press).
     pub enable_ctrl_c_sim: bool,
+    /// `F5` in PoE2 sends `/hideout` in chat (one command per press).
+    pub enable_hideout_key: bool,
     pub tooltip_cutout: bool,
     pub start_minimized: bool,
     pub price_refresh_minutes: u32,
@@ -1342,6 +1344,7 @@ impl Default for Settings {
             auto_map_runs: true,
             enable_rare_check: true,
             enable_ctrl_c_sim: true,
+            enable_hideout_key: true,
             tooltip_cutout: true,
             start_minimized: false,
             price_refresh_minutes: 5,

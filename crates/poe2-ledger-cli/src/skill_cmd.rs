@@ -105,7 +105,7 @@ fn render_advise() -> String {
    pcb advise --file item.txt --no-log --json
    # Pass --no-live for fast offline ML-only pricing, --min-net 1.5 for minimum Divine profit
    ```
-   Combines Unified Live Trade2 + normalized `poe2price -m` pricing with concrete synthesized post-craft outcomes, `transparent_summary`, hit/miss breakdown, and `#2..#6` alternatives.
+   Combines Unified Live Trade2 + native Local Factor ML pricing with concrete synthesized post-craft outcomes, `transparent_summary`, hit/miss breakdown, and `#2..#6` alternatives.
 
 3. **Unified live item pricing (`pcb price-item` V3):**
    ```bash
@@ -210,8 +210,8 @@ pcb mcp --print-config
 |---|---|
 | `pcb_check_crafting_claim` | Deterministically audit free-text PoE2 crafting advice against 1.0.1 rules (catches PoE1 traps & illegal moves) |
 | `pcb_legal_moves` | Enumerate every legal PoE2 1.0.1 crafting move + blocked move reasons for an item |
-| `pcb_advise` | V3 Concrete-Outcome Craft Advisor (Unified Live Trade2 + `poe2price -m` + curated legal moves) |
-| `pcb_price_item` | V3 Unified Live Pricer (normalized `poe2price -m` + gated 2-step auto-relaxing Trade2 comps) |
+| `pcb_advise` | V3 Concrete-Outcome Craft Advisor (native Local Factor ML + Live Trade2 comps + curated legal moves) |
+| `pcb_price_item` | V3 Unified Live Pricer (native Local Factor ML + gated 2-step auto-relaxing Trade2 comps) |
 | `pcb_recipes` | 10-slot PoE2 1.0 crafting recipe catalog validator, orb-cost calculator, & live Trade2 scanner |
 | `pcb_odds` | Exact single-step odds, CI tries, mod blocking, & currency costs |
 | `pcb_sweetspot` | Sweep base item levels to find optimal ilvl breakpoints & avoid dilution traps |

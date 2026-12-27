@@ -435,6 +435,7 @@ impl WebCmdCtx<'_> {
         self.engine.settings.auto_map_runs = payload.auto_map_runs;
         self.engine.settings.enable_rare_check = payload.enable_rare_check;
         self.engine.settings.enable_ctrl_c_sim = payload.enable_ctrl_c_sim;
+        self.engine.settings.enable_hideout_key = payload.enable_hideout_key;
         self.engine.settings.tooltip_cutout = payload.tooltip_cutout;
         self.engine.settings.trade_in_person = payload.trade_in_person;
         self.engine.settings.start_minimized = payload.start_minimized;

@@ -248,6 +248,25 @@ fn filter_db_is_built_from_the_same_patch_as_the_base_items() {
     }
 }
 
+/// The filter shows mods of these groups without a tier, because the mod database has none for them.
+#[test]
+fn only_known_mod_groups_have_no_tiers() {
+    let db = load_db();
+    let mut without: Vec<&str> = db
+        .bases
+        .iter()
+        .map(|b| b.mod_group.as_str())
+        .filter(|group| !group.is_empty() && !db.mod_groups.contains_key(*group))
+        .collect();
+    without.sort_unstable();
+    without.dedup();
+    let known = [
+        "Boots_str_dex_int", "Diamond", "Gloves_str_dex_int", "Helmets_str_dex_int", "Time-Lost_Diamond",
+        "Time-Lost_Emerald", "Time-Lost_Ruby", "Time-Lost_Sapphire", "Traps",
+    ];
+    assert_eq!(without, known, "list new gaps here and in tools/build-filter-db.py");
+}
+
 #[test]
 fn every_class_in_the_game_text_matches_the_class_a_rule_uses() {
     let db = load_db();

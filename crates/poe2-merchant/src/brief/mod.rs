@@ -21,7 +21,8 @@ use crate::live_comps::{
 };
 use crate::paths::{craft_lessons_path, playbook_path, trades_path_in_league_dir};
 use crate::playbook::{CraftPlaybook, PlaybookStrategy, StrategyVerdict};
-use crate::poe2price::{Poe2PriceEstimate, fetch_poe2price_estimate};
+use crate::local_model::{load_local_factor_model_cached, load_model_overrides_cached};
+use crate::poe2price::{Poe2PriceEstimate, normalize_ctrl_alt_c_for_poe2price};
 use crate::trades::{TradeRecord, TradeSide, read_trades};
 use anyhow::Result;
 use chrono::{DateTime, Utc};
@@ -585,18 +586,30 @@ pub fn build_craft_brief(
             .then_with(|| a.name.cmp(&b.name))
     });
 
-    // PoE Overlay II price model (`poe2price -m`, 20m disk cache; hits cache even in `--offline` mode)
-    let poe2price = fetch_poe2price_estimate(
+    // Native Local Factor Model (<2ms offline, zero external poe2price dependency)
+    let local_model = load_local_factor_model_cached(&opts.league_dir, &opts.league);
+    let overrides = load_model_overrides_cached(&opts.league_dir);
+    let local_pred = local_model.predict_item_local(
+        &overrides,
+        &parsed.slot_key,
+        &parsed.base_type,
         item_text,
-        &opts.league,
-        &opts.league_dir,
+        &parsed,
         epd,
-        !opts.live_comps,
-        opts.no_cache_comps,
-        None,
-    )
-    .ok()
-    .flatten();
+    );
+    let item_title = if parsed.name.trim().is_empty() {
+        parsed.base_type.clone()
+    } else {
+        format!("{}, {}", parsed.name.trim(), parsed.base_type.trim())
+    };
+    let poe2price = (local_pred.price_div.is_finite() && local_pred.price_div > 0.0).then(|| {
+        local_pred.to_poe2price_estimate(
+            &opts.league,
+            &hash_item_text(&normalize_ctrl_alt_c_for_poe2price(item_text)),
+            &item_title,
+            epd,
+        )
+    });
 
     // Live Trade2 Comps (cached 15m TTL) — As-Is + optional top deterministic Whittle / Rare Essence outcome
     let mut as_is_comps: Option<BriefCompSummary> = None;

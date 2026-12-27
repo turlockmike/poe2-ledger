@@ -1,10 +1,10 @@
 <#
 .SYNOPSIS
-    Strict quality gate for poe2-ledger (lint, release tests, zero-hardcoding, hygiene, docs, perf, selftest).
+    Strict quality gate for poe2-ledger (lint, tests, zero-hardcoding, hygiene, docs, perf, selftest).
 .DESCRIPTION
     Run from repo root before any commit or release. Fails fast on any violation:
       1. Strict workspace clippy (`-D warnings` + deny unwrap/expect/panic/todo/dbg/perf/suspicious)
-      2. Full release test suite (including offline performance & exact pool-math regressions)
+      2. Full test suite, built with the quick `fast` profile from Cargo.toml (including offline performance & exact pool-math regressions)
       3. Zero-hardcoding guard (bans hardcoded fallback currency prices / price_div_or in production)
       4. Public-repo hygiene guard (bans personal paths, LAN IPs, cookies, or local cache files)
       5. Documentation drift guard (bans deleted V2 modules/subcommands from top-level docs)
@@ -18,6 +18,8 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+# The linker that ships with Rust; much quicker than link.exe. Same setting as .github/workflows/rust.yml.
+$env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = "rust-lld"
 $RepoRoot = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 Push-Location $RepoRoot
 
@@ -122,21 +124,23 @@ try {
     Write-Host "PASS: Top-level documentation matches V3 architecture." -ForegroundColor Green
 
     # 4. Strict Workspace Clippy
-    Write-Step "4/6 Strict Workspace Clippy (--workspace --all-targets -- -D warnings)"
-    Invoke-VsDevCmd "cargo clippy --workspace --all-targets -- -D warnings"
+    Write-Step "4/6 Strict Workspace Clippy (--profile fast --workspace --all-targets -- -D warnings)"
+    Invoke-VsDevCmd "cargo clippy --profile fast --locked --workspace --all-targets -- -D warnings"
     Write-Host "PASS: Zero clippy warnings across all 8 crates." -ForegroundColor Green
 
-    # 5. Full Release Test Suite (includes perf + exact pool_eval + P0 regressions)
+    # 5. Full Test Suite (includes perf + exact pool_eval + P0 regressions)
     if (-not $SkipTests) {
-        Write-Step "5/6 Full Release Test Suite (cargo test --workspace --release)"
-        Invoke-VsDevCmd "cargo test --workspace --release"
-        Write-Host "PASS: All release unit & integration tests passed." -ForegroundColor Green
+        Write-Step "5/6 Full Test Suite (cargo test --workspace --profile fast)"
+        Invoke-VsDevCmd "cargo test --workspace --locked --profile fast"
+        Write-Host "PASS: All unit & integration tests passed." -ForegroundColor Green
     } else {
-        Write-Step "5/6 Release Test Suite SKIPPED (-SkipTests)"
+        Write-Step "5/6 Test Suite SKIPPED (-SkipTests)"
     }
 
     # 6. Optional Separate Release Builds + Selftest
     if ($WithBuild) {
+        # Shipped programs keep the default linker.
+        Remove-Item Env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER
         Write-Step "6/6 Release Builds (poe2-ledger & poe2-ledger-cli separately) + --selftest"
         Invoke-VsDevCmd "cargo build --release -p poe2-ledger"
         Invoke-VsDevCmd "cargo build --release -p poe2-ledger-cli"

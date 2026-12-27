@@ -14,9 +14,9 @@ use poe2_merchant::{
     AdvisorMove, CRAFT_STASH_SCHEMA_VERSION, CraftAdvisorReport, CraftAdvisorRequest,
     CraftStashConfig, CraftStashItem, CraftStashSheet, CraftStashTabMeta, CraftVerdict,
     DEFAULT_GRID_DIM, DoneState, OrbBucket, QUAD_GRID_DIM, V3PriceSource, advise_item_v3,
-    craft_stash_config_path, craft_stash_done_path, craft_stash_sheet_path, fetch_poe2price_batch,
-    format_listable_price, is_corrupted_item_text, normalize_grid_dim,
-    project_unfinished_defences_for_poe2price, short_tag_for_move,
+    craft_stash_config_path, craft_stash_done_path, craft_stash_sheet_path, format_listable_price,
+    is_corrupted_item_text, normalize_grid_dim, project_unfinished_defences_for_poe2price,
+    short_tag_for_move,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -1164,7 +1164,6 @@ pub(crate) fn evaluate_trade_stash_entries_v3_at(
     let mut next_meta: HashMap<String, CraftStashVerdictMeta> = HashMap::with_capacity(entries.len());
 
     let cpd = prices.effective_cpd();
-    let epd = prices.effective_epd();
     let total_entries = entries.len();
     let mut results: Vec<Option<CraftStashItem>> = vec![None; total_entries];
     let mut unsolved_groups: Vec<UnsolvedGroup<'_>> = Vec::new();
@@ -1263,26 +1262,9 @@ pub(crate) fn evaluate_trade_stash_entries_v3_at(
             );
         }
 
-        // Pass 1a: Warm poe2price cache across all unique items (raw + projected) in ONE parallel batch (`0` Trade2 calls).
-        // When `allow_live_comps` is false (`--cached` / offline evaluation), run strictly offline
-        // (`offline = true`) using only disk cache + local factor model so it finishes in <1s with zero 429 storms.
+        // Pass 1: Run V3 Craft Advisor with `allow_live_comps: false` directly against our
+        // in-memory cached native LocalFactorModel (`<2ms`/item, zero external subprocesses).
         let offline_mode = !allow_live_comps;
-        let unique_texts: Vec<&str> = unsolved_groups.iter().map(|g| g.text).collect();
-        let (warm_texts, _) = collect_poe2price_warm_texts(&unique_texts, pdb);
-        if !warm_texts.is_empty() {
-            let warm_refs: Vec<&str> = warm_texts.iter().map(String::as_str).collect();
-            let _ = fetch_poe2price_batch(
-                &warm_refs,
-                league,
-                league_dir,
-                epd,
-                offline_mode,
-                false,
-                None,
-            );
-        }
-
-        // Pass 1b: Run V3 Craft Advisor with `allow_live_comps: false` using the warm ML cache
         let mut reports: Vec<std::result::Result<CraftAdvisorReport, String>> =
             Vec::with_capacity(total_unique);
         for (idx, group) in unsolved_groups.iter().enumerate() {

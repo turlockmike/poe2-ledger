@@ -11,14 +11,15 @@
 
 #![forbid(unsafe_code)]
 
+use crate::ange::load_ange_sales_cache;
 use crate::history::CraftHistoryRecord;
 use crate::live_comps::{IngestedLiveCompRecord, PriceReliability, strip_poe2_markup};
 use crate::paths::{
-    craft_history_path, league_slug, live_comps_ingested_path, local_factor_model_path,
-    model_observations_path, model_overrides_path, poe2price_cache_path,
+    ange_sales_path, craft_history_path, league_slug, live_comps_ingested_path,
+    local_factor_model_path, model_observations_path, model_overrides_path,
 };
 use crate::poe2price::{
-    POE2PRICE_SCHEMA_VERSION, Poe2PriceCacheFile, Poe2PriceEstimate, Poe2PriceModFactor,
+    POE2PRICE_SCHEMA_VERSION, Poe2PriceEstimate, Poe2PriceModFactor,
     normalize_ctrl_alt_c_for_poe2price,
 };
 use crate::sheet::atomic_write_bytes;
@@ -369,7 +370,7 @@ pub struct LocalFactorModel {
     pub slots: BTreeMap<String, SlotFactorModel>,
 }
 
-/// Explicit multi-mod synergy multiplier rule inside `model_overrides.json`.
+/// Explicit multi-mod / numeric-threshold synergy multiplier rule inside `model_overrides.json`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SynergyOverride {
     pub slot: String,
@@ -377,6 +378,12 @@ pub struct SynergyOverride {
     pub required_mods: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_type_contains: Option<String>,
+    /// Minimum numeric feature roll thresholds (e.g. `{"Energy Shield: #": 1000.0, "+#% to Chaos Resistance": 20.0}`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub min_features: BTreeMap<String, f64>,
+    /// Maximum numeric feature roll thresholds (absent feature counts as `0.0`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub max_features: BTreeMap<String, f64>,
     pub multiplier: f64,
     #[serde(default)]
     pub note: String,
@@ -488,8 +495,23 @@ impl LocalModelPrediction {
 pub struct LocalModelSeedSummary {
     pub poe2price_seeded: usize,
     pub live_comps_seeded: usize,
+    #[serde(default)]
+    pub live_surface_seeded: usize,
+    #[serde(default)]
+    pub ange_sales_seeded: usize,
     pub slots_learned: usize,
     pub mod_curves: usize,
+}
+
+/// One ground-truth market observation (live Trade2 listing or completed Ange sale)
+/// used to fit a slot's native log-linear factor model with zero third-party ML dependency.
+#[derive(Clone, Debug)]
+pub struct SlotTrainingExample {
+    pub base_type: String,
+    pub price_ex: f64,
+    pub features: Vec<(String, f64)>,
+    pub sample_weight: f64,
+    pub timestamp_s: u64,
 }
 
 /// Quantize a numeric roll into clean, compact buckets:
@@ -719,13 +741,49 @@ fn is_high_leverage_mod_key(mod_key: &str) -> bool {
         || low.contains("critical damage bonus")
 }
 
+fn is_specific_spell_skill_level_key(mod_key: &str) -> bool {
+    let low = mod_key.to_ascii_lowercase();
+    low.starts_with("+# to level of all ")
+        && low.ends_with(" spell skills")
+        && low != "+# to level of all spell skills"
+}
+
+fn parse_live_surface_dps_token(token: &str) -> Option<f64> {
+    let t = token.trim();
+    let bytes = t.as_bytes();
+    let mut i = 0usize;
+    let mut has_dot = false;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            i += 1;
+        } else if bytes[i] == b'.' && !has_dot && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit()
+        {
+            has_dot = true;
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    if i == 0 {
+        return None;
+    }
+    let rest = t[i..].trim_start();
+    if rest.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("dps")) {
+        let after = rest.as_bytes().get(3).copied();
+        if after.is_none() || after == Some(b' ') || after == Some(b'(') {
+            return t[..i].parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0);
+        }
+    }
+    None
+}
+
 /// Extract the exact normalized `(mod_key, roll)` feature set for a PoE2 item, combining
-/// defence/quality/socket header features (`Energy Shield: #`, `Armour: #`, `Evasion Rating: #`,
-/// `Quality (...): +#%`, `Rune Sockets: #` if `>= 2`) and every explicit/implicit/desecrated/
-/// crafted/rune modifier line so it matches the feature vocabulary emitted by `poe2price -m`.
+/// defence/weapon-DPS/quality/socket/rarity header features (`Energy Shield: #`, `Armour: #`,
+/// `Evasion Rating: #`, `Weapon DPS: #`, `Quality (...): +#%`, `Rune Sockets: #` if `>= 2`)
+/// and every explicit/implicit/desecrated/crafted/rune modifier line.
 pub fn extract_model_features(item_text: &str, parsed: &ParsedItem) -> Vec<(String, f64)> {
     let norm_text = normalize_ctrl_alt_c_for_poe2price(item_text);
-    let mut out: Vec<(String, f64)> = Vec::with_capacity(parsed.mods.len() + 6);
+    let mut out: Vec<(String, f64)> = Vec::with_capacity(parsed.mods.len() + 8);
     let mut seen_idx: HashMap<String, usize> = HashMap::new();
 
     let mut push_feat = |key: String, roll: f64| {
@@ -742,7 +800,7 @@ pub fn extract_model_features(item_text: &str, parsed: &ParsedItem) -> Vec<(Stri
         }
     };
 
-    // 1. Header features matching `poe2price -m`
+    // 1. Header features (defences, weapon DPS, Sceptre header Spirit, quality, sockets, non-Rare rarity)
     if parsed.energy_shield > 0 {
         push_feat("Energy Shield: #".to_string(), parsed.energy_shield as f64);
     }
@@ -752,7 +810,26 @@ pub fn extract_model_features(item_text: &str, parsed: &ParsedItem) -> Vec<(Stri
     if parsed.evasion > 0 {
         push_feat("Evasion Rating: #".to_string(), parsed.evasion as f64);
     }
-    if parsed.quality > 0 {
+    if parsed.total_dps.is_finite() && parsed.total_dps > 0.0 {
+        push_feat("Weapon DPS: #".to_string(), parsed.total_dps.round());
+    }
+    let mut header_spirit = 0.0_f64;
+    for line in norm_text.lines().take(24) {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("Spirit:") {
+            let (_, sr) = normalize_mod_key_and_roll(rest.trim());
+            if sr.is_finite() && sr > 0.0 {
+                header_spirit = sr;
+                break;
+            }
+        }
+    }
+    if header_spirit > 0.0 {
+        push_feat("+# to Spirit".to_string(), header_spirit);
+    }
+    let has_defence_header =
+        parsed.energy_shield > 0 || parsed.armour > 0 || parsed.evasion > 0;
+    if parsed.quality > 0 && (!has_defence_header || parsed.quality > 20) {
         let mut emitted_q = false;
         for line in norm_text.lines().take(24) {
             let t = line.trim();
@@ -772,19 +849,39 @@ pub fn extract_model_features(item_text: &str, parsed: &ParsedItem) -> Vec<(Stri
     if parsed.sockets >= 2 {
         push_feat("Rune Sockets: #".to_string(), parsed.sockets as f64);
     }
+    if parsed.rarity.eq_ignore_ascii_case("normal") {
+        push_feat("Item Rarity: Normal".to_string(), 1.0);
+    } else if parsed.rarity.eq_ignore_ascii_case("magic") {
+        push_feat("Item Rarity: Magic".to_string(), 1.0);
+    }
 
     // 2. Implicit, rune, and explicit/desecrated/crafted/fractured modifiers
+    let mut max_specific_spell_level = 0.0_f64;
     for imp in &parsed.implicits {
         let trimmed = imp.trim();
         if trimmed.is_empty() {
             continue;
         }
         let (k, r) = normalize_mod_key_and_roll(trimmed);
+        if is_specific_spell_skill_level_key(&k) && r > max_specific_spell_level {
+            max_specific_spell_level = r;
+        }
+        // Sceptre header `Spirit: <N>` already reflects local flat + %Spirit; skip duplicate local
+        // `+# to Spirit` explicit so total Spirit is never double-counted (163 + 63 = 226).
+        if header_spirit > 0.0 && k == "+# to Spirit" {
+            continue;
+        }
         push_feat(k, r);
     }
     for rune in &parsed.runes {
         let trimmed = rune.trim();
-        if trimmed.is_empty() || trimmed.to_ascii_lowercase().starts_with("bonded:") {
+        let low = trimmed.to_ascii_lowercase();
+        if trimmed.is_empty() || low.starts_with("bonded:") {
+            continue;
+        }
+        // Pure local defence Iron Runes are already reflected in header Energy Shield/Armour/Evasion;
+        // skip them on defence items so Q20 + Iron Runes is never double-counted.
+        if has_defence_header && low.contains("increased armour, evasion and energy shield") {
             continue;
         }
         let (k, r) = normalize_mod_key_and_roll(trimmed);
@@ -805,7 +902,29 @@ pub fn extract_model_features(item_text: &str, parsed: &ParsedItem) -> Vec<(Stri
             let mult = 1.0 + (m.quality_inc_pct as f64) * 0.01;
             r = (r * mult).floor();
         }
+        if is_specific_spell_skill_level_key(&k) && r > max_specific_spell_level {
+            max_specific_spell_level = r;
+        }
+        // Sceptre header `Spirit: <N>` already reflects local flat + %Spirit; skip duplicate local
+        // `+# to Spirit` explicit so total Spirit is never double-counted (163 + 63 = 226).
+        if header_spirit > 0.0 && k == "+# to Spirit" {
+            continue;
+        }
         push_feat(k, r);
+    }
+
+    // Unify element/phys/chaos-specific Spell Skill Level mods onto the shared
+    // `+# to Level of all Spell Skills` curve (taking max roll, never summing) so live
+    // clipboard Wands/Staves match `live_surface_wand.json` 1-to-1.
+    if max_specific_spell_level > 0.0 {
+        let unified_key = "+# to Level of all Spell Skills";
+        if let Some(&idx) = seen_idx.get(unified_key) {
+            if max_specific_spell_level > out[idx].1 {
+                out[idx].1 = max_specific_spell_level;
+            }
+        } else {
+            out.push((unified_key.to_string(), max_specific_spell_level));
+        }
     }
 
     out
@@ -851,6 +970,7 @@ fn evaluate_synergy_overrides(
     slot_key: &str,
     base_type: &str,
     item_text: &str,
+    features: &[(String, f64)],
 ) -> f64 {
     let mut mult = 1.0_f64;
     let base_low = base_type.to_ascii_lowercase();
@@ -868,14 +988,43 @@ fn evaluate_synergy_overrides(
                 continue;
             }
         }
-        if rule.required_mods.is_empty() {
+        if rule.required_mods.is_empty()
+            && rule.min_features.is_empty()
+            && rule.max_features.is_empty()
+        {
             continue;
         }
-        let all_match = rule.required_mods.iter().all(|req| {
+        let mods_match = rule.required_mods.iter().all(|req| {
             let needle = req.trim().to_ascii_lowercase();
-            !needle.is_empty() && text_low.contains(&needle)
+            if needle.is_empty() {
+                return false;
+            }
+            text_low.contains(&needle)
+                || features
+                    .iter()
+                    .any(|(fk, _)| fk.to_ascii_lowercase().contains(&needle))
         });
-        if all_match {
+        if !mods_match {
+            continue;
+        }
+        let mins_match = rule.min_features.iter().all(|(fk, &min_v)| {
+            let fk_low = fk.trim().to_ascii_lowercase();
+            features.iter().any(|(k, v)| {
+                k.to_ascii_lowercase() == fk_low && v.is_finite() && *v >= min_v
+            })
+        });
+        if !mins_match {
+            continue;
+        }
+        let maxs_match = rule.max_features.iter().all(|(fk, &max_v)| {
+            let fk_low = fk.trim().to_ascii_lowercase();
+            let val = features
+                .iter()
+                .find(|(k, _)| k.to_ascii_lowercase() == fk_low)
+                .map_or(0.0, |(_, v)| *v);
+            val.is_finite() && val <= max_v
+        });
+        if maxs_match {
             mult *= rule.multiplier;
         }
     }
@@ -1015,12 +1164,25 @@ impl LocalFactorModel {
         let mut seen_count = 0usize;
         let mut freshness_sum = 0.0_f64;
 
+        let has_es_hdr = features.iter().any(|(k, v)| k == "Energy Shield: #" && *v > 0.0);
+        let has_ar_hdr = features.iter().any(|(k, v)| k == "Armour: #" && *v > 0.0);
+        let has_ev_hdr = features.iter().any(|(k, v)| k == "Evasion Rating: #" && *v > 0.0);
+
         for (mod_key, roll) in features {
             let is_header = mod_key.starts_with("Quality")
                 || mod_key.starts_with("Rune Sockets:")
                 || mod_key.starts_with("Energy Shield:")
                 || mod_key.starts_with("Armour:")
-                || mod_key.starts_with("Evasion Rating:");
+                || mod_key.starts_with("Evasion Rating:")
+                || mod_key.starts_with("Weapon DPS:")
+                || mod_key.starts_with("Item Rarity:");
+            let is_redundant_def = is_redundant_local_defence_mod(
+                slot_key,
+                mod_key,
+                has_es_hdr,
+                has_ar_hdr,
+                has_ev_hdr,
+            );
             let feat_weight = if is_high_leverage_mod_key(mod_key) {
                 2.5
             } else if is_header {
@@ -1058,13 +1220,14 @@ impl LocalFactorModel {
                 sample_sum += curve.total_samples as f64;
                 freshness_sum += freshness;
                 seen_count += 1;
-            } else {
+            } else if !is_redundant_def {
                 // Neutral header features (Quality / Rune Sockets) are omitted by poe2price when
                 // ~1.0x, so only penalize core affixes and defence header stats when unseen.
                 if !is_header
                     || mod_key.starts_with("Energy Shield:")
                     || mod_key.starts_with("Armour:")
                     || mod_key.starts_with("Evasion Rating:")
+                    || mod_key.starts_with("Weapon DPS:")
                 {
                     total_weight_den += feat_weight;
                     unseen_mods.push(mod_key.clone());
@@ -1072,7 +1235,8 @@ impl LocalFactorModel {
             }
         }
 
-        let synergy_mult = evaluate_synergy_overrides(overrides, slot_key, base_type, match_text);
+        let synergy_mult =
+            evaluate_synergy_overrides(overrides, slot_key, base_type, match_text, features);
         let raw_price_ex = (base_ex * total_log_mult.clamp(-6.0, 12.0).exp() * synergy_mult)
             .clamp(0.1, 2_000_000.0);
         let epd = effective_epd(ex_per_div);
@@ -1415,6 +1579,311 @@ impl LocalFactorModel {
         self.total_live_comp_obs = self.total_live_comp_obs.saturating_add(1);
         self.updated_at_utc = now_utc_string();
         true
+    }
+
+    /// Fit or refine a slot's `base_ex_by_type` and `ModFactorCurve` roll knots purely from
+    /// ground-truth market observations (Trade2 live-surface listings, ingested Trade2 comps,
+    /// and completed Ange sales) using deterministic L2-regularized log-linear regression.
+    ///
+    /// Zero third-party `poe2price` dependency — works for every PoE2 slot and calibrates
+    /// `rolling_abs_log_err` directly from observed prediction residuals.
+    pub fn fit_slot_from_examples(
+        &mut self,
+        overrides: &ModelOverridesFile,
+        slot_key: &str,
+        examples: &[SlotTrainingExample],
+        now_s: u64,
+    ) -> usize {
+        let slot_trim = slot_key.trim();
+        if slot_trim.is_empty() || examples.len() < 6 {
+            return 0;
+        }
+
+        let valid: Vec<&SlotTrainingExample> = examples
+            .iter()
+            .filter(|ex| {
+                ex.price_ex.is_finite()
+                    && ex.price_ex > 0.0
+                    && ex.sample_weight.is_finite()
+                    && ex.sample_weight > 0.0
+                    && !ex.features.is_empty()
+            })
+            .collect();
+        if valid.len() < 6 {
+            return 0;
+        }
+
+        // 1. Initialize per-base-type log-intercepts around each base's lower-quartile market price
+        //    so joint regression can cleanly separate base value from marginal modifier multipliers
+        //    (preventing neutral/dead filler mods from soaking up missing intercept).
+        let mut all_prices: Vec<f64> = valid.iter().map(|ex| ex.price_ex).collect();
+        all_prices.sort_by(f64::total_cmp);
+        let slot_p25 = all_prices[(all_prices.len() * 25) / 100].clamp(5.0, 15_000.0);
+
+        let mut prices_by_bt: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+        for ex in &valid {
+            let bt = ex.base_type.trim();
+            if !bt.is_empty() {
+                prices_by_bt.entry(bt.to_string()).or_default().push(ex.price_ex);
+            }
+        }
+        let mut log_base_map: BTreeMap<String, (f64, u64)> = BTreeMap::new();
+        log_base_map.insert(
+            DEFAULT_BASE_TYPE_KEY.to_string(),
+            (slot_p25.ln(), valid.len() as u64),
+        );
+        for (bt, mut vals) in prices_by_bt {
+            if vals.len() >= 3 {
+                vals.sort_by(f64::total_cmp);
+                let bt_p25 = vals[(vals.len() * 25) / 100].clamp(5.0, 15_000.0);
+                let n = vals.len() as f64;
+                let eb_w = n / (n + 8.0);
+                let blended = (eb_w * bt_p25 + (1.0 - eb_w) * slot_p25).clamp(5.0, 15_000.0);
+                log_base_map.insert(bt, (blended.ln(), vals.len() as u64));
+            }
+        }
+
+        // 2. Count feature-bucket support deterministically (`BTreeMap` -> bit-exact order).
+        type BucketKey = (String, i64);
+        let mut bucket_support: BTreeMap<BucketKey, (f64, u64, f64, u64)> = BTreeMap::new();
+        let mut ex_buckets: Vec<Vec<BucketKey>> = Vec::with_capacity(valid.len());
+        for ex in &valid {
+            let has_es_hdr = ex.features.iter().any(|(k, v)| k == "Energy Shield: #" && *v > 0.0);
+            let has_ar_hdr = ex.features.iter().any(|(k, v)| k == "Armour: #" && *v > 0.0);
+            let has_ev_hdr = ex.features.iter().any(|(k, v)| k == "Evasion Rating: #" && *v > 0.0);
+            let mut bks: Vec<BucketKey> = Vec::with_capacity(ex.features.len());
+            for (mk, roll) in &ex.features {
+                if mk.trim().is_empty() || !roll.is_finite() {
+                    continue;
+                }
+                if is_redundant_local_defence_mod(slot_trim, mk, has_es_hdr, has_ar_hdr, has_ev_hdr) {
+                    continue;
+                }
+                let q = quantize_roll(*roll);
+                let qi = (q * 10.0).round() as i64;
+                let bk = (mk.clone(), qi);
+                let entry = bucket_support.entry(bk.clone()).or_insert((0.0, 0, q, 0));
+                entry.0 += ex.sample_weight;
+                entry.1 = entry.1.saturating_add(1);
+                entry.3 = entry.3.max(if ex.timestamp_s > 0 { ex.timestamp_s } else { now_s });
+                bks.push(bk);
+            }
+            ex_buckets.push(bks);
+        }
+
+        // Keep buckets observed >= 2 times OR backed by real completed sales (weight >= 2.0).
+        let mut log_w: BTreeMap<BucketKey, f64> = BTreeMap::new();
+        for (bk, &(tot_w, cnt, _, _)) in &bucket_support {
+            if (cnt >= 2 || tot_w >= 2.0)
+                && lookup_mod_override(overrides, slot_trim, &bk.0).is_none()
+            {
+                log_w.insert(bk.clone(), 0.0);
+            }
+        }
+        if log_w.is_empty() {
+            return 0;
+        }
+
+        // Pre-index sorted roll buckets per mod_key for adjacent-knot spline smoothness.
+        let mut knots_by_mod: BTreeMap<String, Vec<BucketKey>> = BTreeMap::new();
+        for bk in log_w.keys() {
+            knots_by_mod.entry(bk.0.clone()).or_default().push(bk.clone());
+        }
+        for v in knots_by_mod.values_mut() {
+            v.sort_by_key(|bk| bk.1);
+        }
+
+        // 3. Deterministic 40-epoch joint L2-regularized fused-ridge spline regression:
+        //    fits `log_base[base_type]` + `log_w[(mod_key, roll_bucket)]` simultaneously
+        //    with Huber residual clipping and adjacent-knot smoothness.
+        const EPOCHS: usize = 40;
+        let min_log_base = 5.0_f64.ln();
+        let max_log_base = 25_000.0_f64.ln();
+        for epoch in 0..EPOCHS {
+            let lr = 0.09 / (1.0 + 0.08 * (epoch as f64));
+            for (ex, bks) in valid.iter().zip(&ex_buckets) {
+                let bt_key = if log_base_map.contains_key(ex.base_type.trim()) {
+                    ex.base_type.trim()
+                } else {
+                    DEFAULT_BASE_TYPE_KEY
+                };
+                let base_log = log_base_map
+                    .get(bt_key)
+                    .map_or(slot_p25.ln(), |x| x.0);
+
+                let mut active: Vec<&BucketKey> = Vec::new();
+                let mut log_pred = base_log;
+                for bk in bks {
+                    if let Some(ov_mult) = lookup_mod_override(overrides, slot_trim, &bk.0) {
+                        log_pred += ov_mult.ln();
+                    } else if let Some(&w) = log_w.get(bk) {
+                        log_pred += w;
+                        active.push(bk);
+                    }
+                }
+                let syn_m = evaluate_synergy_overrides(
+                    overrides,
+                    slot_trim,
+                    ex.base_type.trim(),
+                    "",
+                    &ex.features,
+                );
+                log_pred += syn_m.ln();
+
+                // Huber-clamped log residual (robust to outlier troll listings)
+                let err = (ex.price_ex.ln() - log_pred).clamp(-1.8, 1.8);
+                let w_ex = ex.sample_weight.min(3.0);
+                let denom = (active.len() as f64) + 2.0;
+
+                // Update base intercept jointly (so dead/common mods stay near log(1.0) = 0.0!)
+                if let Some(b_entry) = log_base_map.get_mut(bt_key) {
+                    b_entry.0 = (b_entry.0 + (lr * 0.55 * w_ex * err) / denom)
+                        .clamp(min_log_base, max_log_base);
+                }
+                if bt_key != DEFAULT_BASE_TYPE_KEY
+                    && let Some(def_entry) = log_base_map.get_mut(DEFAULT_BASE_TYPE_KEY)
+                {
+                    def_entry.0 = (def_entry.0 + (lr * 0.15 * w_ex * err) / denom)
+                        .clamp(min_log_base, max_log_base);
+                }
+
+                let step = (lr * w_ex * err) / denom;
+                for bk in active {
+                    if let Some(w) = log_w.get_mut(bk) {
+                        *w = (*w + step).clamp(MIN_LOG_MULT, MAX_LOG_MULT);
+                    }
+                }
+            }
+
+            // L2 shrinkage on mod log-weights toward 0.0 (neutral 1.0x)
+            for w in log_w.values_mut() {
+                *w *= 0.972;
+            }
+
+            // Empirical-Bayes shrinkage on per-base intercepts toward __default__ so small-sample
+            // high-tier query bases never swallow modifier multipliers.
+            let def_log = log_base_map
+                .get(DEFAULT_BASE_TYPE_KEY)
+                .map_or(slot_p25.ln(), |x| x.0);
+            for (bt, (b_log, cnt)) in log_base_map.iter_mut() {
+                if bt == DEFAULT_BASE_TYPE_KEY {
+                    continue;
+                }
+                let shrink = 1.0 - 0.035 / (1.0 + 0.15 * (*cnt as f64));
+                *b_log = (def_log + shrink * (*b_log - def_log)).clamp(min_log_base, max_log_base);
+            }
+
+            // Adjacent-knot fused-ridge smoothness across roll buckets of the same modifier
+            for bks in knots_by_mod.values() {
+                if bks.len() < 2 {
+                    continue;
+                }
+                let cur: Vec<f64> = bks.iter().map(|bk| log_w[bk]).collect();
+                for i in 0..bks.len() {
+                    let target = if i == 0 {
+                        cur[1]
+                    } else if i + 1 == bks.len() {
+                        cur[i - 1]
+                    } else {
+                        0.5 * (cur[i - 1] + cur[i + 1])
+                    };
+                    if let Some(w) = log_w.get_mut(&bks[i]) {
+                        *w = (0.92 * cur[i] + 0.08 * target).clamp(MIN_LOG_MULT, MAX_LOG_MULT);
+                    }
+                }
+            }
+        }
+
+        // 4. Write freshly fitted bases and mod curves (in LOG-SPACE!) into `SlotFactorModel`.
+        //    When we have >= 8 ground-truth market examples, replace any stale prior curves cleanly
+        //    so old third-party estimates cannot pollute real Trade2 / Ange fits.
+        let slot = self.slots.entry(slot_trim.to_string()).or_default();
+        if valid.len() >= 8 {
+            slot.base_ex_by_type.clear();
+            slot.mods.clear();
+            slot.eval_count = 0;
+            slot.rolling_abs_log_err = 0.0;
+        }
+        for (bt, (b_log, cnt)) in &log_base_map {
+            let b_ex = b_log.exp().clamp(MIN_BASE_EX, MAX_BASE_EX);
+            let entry = slot.base_ex_by_type.entry(bt.clone()).or_insert(DecayedStat {
+                value: b_ex,
+                weight: 0.0,
+                samples: 0,
+                last_seen_epoch_s: now_s,
+            });
+            if entry.samples == 0 {
+                entry.value = round_4dp(b_ex);
+                entry.weight = (*cnt as f64).min(25.0);
+                entry.samples = *cnt;
+                entry.last_seen_epoch_s = now_s;
+            } else {
+                entry.value = round_4dp((0.35 * entry.value + 0.65 * b_ex).clamp(MIN_BASE_EX, MAX_BASE_EX));
+                entry.samples = entry.samples.saturating_add(*cnt);
+                entry.last_seen_epoch_s = entry.last_seen_epoch_s.max(now_s);
+            }
+        }
+
+        let mut knots_written = 0usize;
+        for (bk, &lw) in &log_w {
+            let Some(&(tot_w, cnt, q_roll, ts)) = bucket_support.get(bk) else {
+                continue;
+            };
+            // IMPORTANT: `ModFactorCurve::observe` takes `log_mult` in LOG-SPACE (NOT `lw.exp()`!).
+            let curve = slot.mods.entry(bk.0.clone()).or_default();
+            let obs_w = tot_w.clamp(1.0, 18.0);
+            curve.observe(q_roll, lw.clamp(MIN_LOG_MULT, MAX_LOG_MULT), obs_w, ts);
+            if curve.total_samples < cnt {
+                curve.total_samples = cnt;
+            }
+            knots_written += 1;
+        }
+
+        // 5. Measure calibrated residual error across all valid examples using actual fitted curves.
+        let mut abs_err_sum = 0.0_f64;
+        let mut err_n = 0usize;
+        for ex in &valid {
+            let base_ex = slot
+                .base_ex_by_type
+                .get(ex.base_type.trim())
+                .or_else(|| slot.base_ex_by_type.get(DEFAULT_BASE_TYPE_KEY))
+                .map_or(slot_p25, |s| s.value);
+            let mut log_pred = base_ex.ln();
+            for (mk, roll) in &ex.features {
+                if let Some(ov_mult) = lookup_mod_override(overrides, slot_trim, mk) {
+                    log_pred += ov_mult.ln();
+                } else if let Some(curve) = slot.mods.get(mk)
+                    && curve.total_samples >= 2
+                    && let Some((lm, _)) = curve.eval(*roll)
+                {
+                    log_pred += lm;
+                }
+            }
+            let syn_m = evaluate_synergy_overrides(
+                overrides,
+                slot_trim,
+                ex.base_type.trim(),
+                "",
+                &ex.features,
+            );
+            log_pred += syn_m.ln();
+            abs_err_sum += (ex.price_ex.ln() - log_pred).abs().min(2.0);
+            err_n += 1;
+        }
+        if err_n >= 4 {
+            let mean_err = (abs_err_sum / (err_n as f64)).clamp(0.16, 0.85);
+            if slot.eval_count < 3 {
+                slot.rolling_abs_log_err = round_4dp(mean_err);
+                slot.eval_count = err_n as u64;
+            } else {
+                slot.rolling_abs_log_err = round_4dp(0.35 * slot.rolling_abs_log_err + 0.65 * mean_err);
+                slot.eval_count = slot.eval_count.saturating_add(err_n.min(50) as u64);
+            }
+        }
+
+        self.total_live_comp_obs = self.total_live_comp_obs.saturating_add(valid.len() as u64);
+        self.updated_at_utc = now_utc_string();
+        knots_written
     }
 }
 
@@ -1760,27 +2229,6 @@ pub fn read_model_observations(league_dir: &Path) -> Vec<ModelObservationRecord>
 // Zero-API Seeding from Existing League Caches & JSONL Logs
 // ---------------------------------------------------------------------------
 
-fn infer_slot_and_base_from_item_name(item_name: &str) -> Option<(String, String)> {
-    let trimmed = item_name.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let candidate = trimmed
-        .rsplit_once(',')
-        .map(|(_, rhs)| rhs.trim())
-        .unwrap_or(trimmed);
-    let canonical = extract_canonical_base(candidate).or_else(|| extract_canonical_base(trimmed))?;
-    let spec = lookup_base(canonical)?;
-    let slot_key = resolve_slot_key(
-        &spec.item_class,
-        &spec.name,
-        spec.ar.round() as i32,
-        spec.ev.round() as i32,
-        spec.es.round() as i32,
-    );
-    Some((slot_key, spec.name.clone()))
-}
-
 fn parse_utc_to_epoch(ts: &str, fallback: u64) -> u64 {
     DateTime::parse_from_rfc3339(ts.trim())
         .ok()
@@ -1811,15 +2259,32 @@ fn parsed_item_from_trade2_json(item: &serde_json::Value, slot_key: &str) -> Opt
         .filter(|s| !s.is_empty())?;
     let canonical = extract_canonical_base(base_type).unwrap_or(base_type);
 
-    // Skip Uniques (frameType == 3)
-    if item.get("frameType").and_then(|v| v.as_u64()) == Some(3) {
-        return None;
-    }
+    // Skip Uniques (frameType == 3) and map rarity accurately (0=Normal, 1=Magic, 2/13=Rare)
+    let rarity = match item.get("frameType").and_then(|v| v.as_u64()) {
+        Some(3) => return None,
+        Some(0) => "Normal",
+        Some(1) => "Magic",
+        _ => "Rare",
+    };
+
+    // Resolve the item's true slot from its canonical base instead of trusting query metadata
+    // (mixed weapon queries can store Quarterstaves/Crossbows/Traps under another slot_key).
+    let resolved_slot = if let Some(b) = lookup_base(canonical) {
+        resolve_slot_key(
+            &b.item_class,
+            canonical,
+            b.ar.round() as i32,
+            b.ev.round() as i32,
+            b.es.round() as i32,
+        )
+    } else {
+        slot_key.to_string()
+    };
 
     let mut parsed = ParsedItem {
-        slot_key: slot_key.to_string(),
+        slot_key: resolved_slot,
         base_type: canonical.to_string(),
-        rarity: "Rare".to_string(),
+        rarity: rarity.to_string(),
         ilvl: item.get("ilvl").and_then(|v| v.as_u64()).unwrap_or(82) as u8,
         corrupted: item
             .get("corrupted")
@@ -1837,6 +2302,9 @@ fn parsed_item_from_trade2_json(item: &serde_json::Value, slot_key: &str) -> Opt
         }
         if let Some(ar) = ext.get("ar").and_then(|v| v.as_f64()) {
             parsed.armour = ar.round() as i32;
+        }
+        if let Some(dps) = ext.get("dps").and_then(|v| v.as_f64()) {
+            parsed.total_dps = dps;
         }
     }
 
@@ -1895,9 +2363,382 @@ fn parsed_item_from_trade2_json(item: &serde_json::Value, slot_key: &str) -> Opt
     Some((lines.join("\n"), parsed))
 }
 
-/// Seed `local_factor_model.json` cleanly with **zero API/network calls** from existing
-/// per-league caches and logs (`poe2price_cache.json`, `craft_history.jsonl`, and
-/// `live_comps_ingested.jsonl`). Never touches `model_overrides.json`.
+fn is_defence_header_slot(slot_key: &str) -> bool {
+    let low = slot_key.to_ascii_lowercase();
+    low.starts_with("body armour")
+        || low.starts_with("helmet")
+        || low.starts_with("gloves")
+        || low.starts_with("boots")
+        || low == "focus"
+        || low.contains("shield")
+        || low.contains("buckler")
+}
+
+fn is_redundant_local_defence_mod(
+    slot_key: &str,
+    mod_key: &str,
+    has_es: bool,
+    has_ar: bool,
+    has_ev: bool,
+) -> bool {
+    if !is_defence_header_slot(slot_key) {
+        return false;
+    }
+    let low = mod_key.to_ascii_lowercase();
+    if low.contains("minions") || low.contains("recharge") || low.contains("delay") {
+        return false;
+    }
+    if has_es
+        && (low == "+# to maximum energy shield"
+            || low == "#% increased energy shield"
+            || low.contains("increased armour, evasion and energy shield")
+            || low.contains("increased armour and energy shield")
+            || low.contains("increased evasion and energy shield"))
+    {
+        return true;
+    }
+    if has_ar
+        && (low == "+# to armour"
+            || low == "#% increased armour"
+            || low.contains("increased armour and evasion"))
+    {
+        return true;
+    }
+    if has_ev && (low == "+# to evasion rating" || low == "#% increased evasion rating") {
+        return true;
+    }
+    false
+}
+
+/// Project finished Q20 + Greater Iron Rune defence totals for a completed Ange sale
+/// purely from `base_items_1_0.json` + its modifier lines so Ange sales live in the exact same
+/// feature space (`Energy Shield: #`, `Armour: #`, `Evasion Rating: #`) as live Trade2 listings.
+fn project_ange_sale_defences(base_type: &str, mods: &[String]) -> (i32, i32, i32, u8) {
+    let Some(b) = lookup_base(base_type) else {
+        return (0, 0, 0, 0);
+    };
+    let mut flat_es = 0.0_f64;
+    let mut pct_es = 0.0_f64;
+    let mut flat_ar = 0.0_f64;
+    let mut pct_ar = 0.0_f64;
+    let mut flat_ev = 0.0_f64;
+    let mut pct_ev = 0.0_f64;
+    let mut has_horror = false;
+    for m in mods {
+        let low = m.to_ascii_lowercase();
+        let (_, roll) = normalize_mod_key_and_roll(m);
+        if !roll.is_finite() || roll <= 0.0 {
+            continue;
+        }
+        if low.contains("effect of socketed augment") || low.contains("effect of socketed items") {
+            has_horror = true;
+        } else if low.contains("to maximum energy shield") && !low.contains("minions") {
+            flat_es += roll;
+        } else if low.contains("% increased energy shield") && !low.contains("recharge") {
+            pct_es += roll;
+        } else if low.contains("to armour") && !low.contains("minions") {
+            flat_ar += roll;
+        } else if low.contains("% increased armour") && !low.contains("energy shield") {
+            pct_ar += roll;
+        } else if low.contains("to evasion rating") && !low.contains("minions") {
+            flat_ev += roll;
+        } else if low.contains("% increased evasion") {
+            pct_ev += roll;
+        } else if low.contains("% increased armour, evasion and energy shield") {
+            pct_ar += roll;
+            pct_ev += roll;
+            pct_es += roll;
+        }
+    }
+    let cls = b.item_class.to_ascii_lowercase();
+    let default_sockets: u8 = if cls.contains("body armour")
+        || (has_horror
+            && (cls.contains("gloves") || cls.contains("boots") || cls.contains("helmet")))
+    {
+        2
+    } else {
+        1
+    };
+    let iron_pct = if has_horror {
+        (default_sockets as f64) * 18.0 * 1.6
+    } else {
+        (default_sockets as f64) * 18.0
+    };
+    let calc = |base: f64, flat: f64, pct: f64| -> i32 {
+        if base <= 0.0 {
+            0
+        } else {
+            ((base + flat) * (1.0 + (pct + iron_pct) * 0.01) * 1.20).round() as i32
+        }
+    };
+    (
+        calc(b.es, flat_es, pct_es),
+        calc(b.ar, flat_ar, pct_ar),
+        calc(b.ev, flat_ev, pct_ev),
+        default_sockets,
+    )
+}
+
+fn is_es_defence_slot(slot_key: &str) -> bool {
+    is_defence_header_slot(slot_key) && (slot_key == "Focus" || slot_key.contains("INT"))
+}
+
+fn is_attack_weapon_slot(slot_key: &str) -> bool {
+    matches!(
+        slot_key,
+        "Crossbow"
+            | "Quarterstaff"
+            | "Two-Hand Sword"
+            | "Bow"
+            | "Staff"
+            | "One-Hand Sword"
+            | "Spear"
+            | "One-Hand Mace"
+            | "Two-Hand Mace"
+            | "One-Hand Axe"
+            | "Two-Hand Axe"
+            | "Dagger"
+            | "Claw"
+            | "Flail"
+            | "Talisman"
+    )
+}
+
+fn parse_live_surface_def_token(token: &str) -> Option<(&'static str, f64)> {
+    let t = token.trim();
+    let (num_str, tag) = t.split_once(' ')?;
+    let val = num_str.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0)?;
+    match tag.trim() {
+        "AR" => Some(("Armour: #", val)),
+        "EV" => Some(("Evasion Rating: #", val)),
+        "ES" => Some(("Energy Shield: #", val)),
+        _ => None,
+    }
+}
+
+fn extract_features_from_live_surface_row(
+    row: &serde_json::Value,
+    slot_key: &str,
+) -> Vec<(String, f64)> {
+    let mut feats: Vec<(String, f64)> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let is_def_slot = is_defence_header_slot(slot_key);
+    let is_es_slot = is_es_defence_slot(slot_key);
+    let is_atk_weapon = is_attack_weapon_slot(slot_key);
+    let base_type = row
+        .get("base_type")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .trim();
+
+    let mut push = |k: &str, v: f64| {
+        if !k.is_empty() && v.is_finite() && v > 0.0 && seen.insert(k.to_string()) {
+            feats.push((k.to_string(), v));
+        }
+    };
+
+    // Only emit `Energy Shield: #` on ES / hybrid-ES defence slots; `live_surface_*.json`
+    // reuses `proj_es`/`listed_es` for Armour, DPS, Spirit, or synthetic ranking scores elsewhere.
+    let proj_es = row.get("proj_es").and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+    let listed_es = row.get("listed_es").and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+    if is_es_slot {
+        let es = if proj_es > 0.0 { proj_es } else { listed_es };
+        push("Energy Shield: #", es);
+    }
+
+    if is_def_slot {
+        push("Armour: #", row.get("listed_ar").and_then(serde_json::Value::as_f64).unwrap_or(0.0));
+        push(
+            "Evasion Rating: #",
+            row.get("listed_ev").and_then(serde_json::Value::as_f64).unwrap_or(0.0),
+        );
+    }
+
+    if is_atk_weapon {
+        let listed_dps = row
+            .get("listed_dps")
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(0.0);
+        let dps = if listed_dps > 0.0 {
+            listed_dps
+        } else if listed_es > 0.0 {
+            listed_es
+        } else {
+            proj_es
+        };
+        if dps > 0.0 {
+            push("Weapon DPS: #", dps.round());
+        }
+    }
+
+    let sockets = row.get("sockets").and_then(serde_json::Value::as_u64).unwrap_or(0);
+    if sockets >= 2 {
+        push("Rune Sockets: #", sockets as f64);
+    }
+
+    let q = row.get("quality").and_then(serde_json::Value::as_u64).unwrap_or(0);
+    if q > 0 && (!is_def_slot || q > 20) {
+        push("Quality: +#%", q as f64);
+    }
+
+    if row.get("has_horror").and_then(serde_json::Value::as_bool).unwrap_or(false) {
+        push("#% increased effect of Socketed Augment Items", 60.0);
+    }
+    if row.get("has_cb_imm").and_then(serde_json::Value::as_bool).unwrap_or(false) {
+        push("Corrupted Blood cannot be inflicted on you", 1.0);
+    }
+    if row.get("has_life_as_es").and_then(serde_json::Value::as_bool).unwrap_or(false) {
+        push("Gain #% of maximum Life as Extra maximum Energy Shield", 7.0);
+    }
+    let has_mq20 = row
+        .get("has_max_quality_20")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let is_breach_ring = base_type.eq_ignore_ascii_case("Breach Ring");
+    if has_mq20 && is_breach_ring {
+        push("+#% to Maximum Quality", 40.0);
+    } else if has_mq20 || is_breach_ring {
+        push("+#% to Maximum Quality", 20.0);
+    }
+    if row.get("has_cbf").and_then(serde_json::Value::as_bool).unwrap_or(false) {
+        push("Cannot be Frozen", 1.0);
+    }
+    if row.get("has_chill_imm").and_then(serde_json::Value::as_bool).unwrap_or(false) {
+        push("Cannot be Chilled", 1.0);
+    }
+    if row.get("has_grenade").and_then(serde_json::Value::as_bool).unwrap_or(false) {
+        push("Grenade Skills have +# Cooldown Use", 1.0);
+    }
+
+    // Note: `int_attr` in `live_surface_*.json` stores max(INT, STR, DEX) rather than INT alone;
+    // leave INT to exact `key_stats` lines so Dex/Str rolls never pollute the Intelligence curve.
+    for (field, mk) in [
+        ("spirit", "+# to Spirit"),
+        ("chaos_res", "+#% to Chaos Resistance"),
+        ("str_attr", "+# to Strength"),
+        ("dex_attr", "+# to Dexterity"),
+        ("max_life", "+# to maximum Life"),
+        ("max_mana", "+# to maximum Mana"),
+        ("ms", "#% increased Movement Speed"),
+        ("es_recharge", "#% increased Energy Shield Recharge Rate"),
+        ("rarity", "#% increased Rarity of Items found"),
+        ("minion_skills", "+# to Level of all Minion Skills"),
+        ("melee_skills", "+# to Level of all Melee Skills"),
+        ("spell_skills", "+# to Level of all Spell Skills"),
+        ("proj_skills", "+# to Level of all Projectile Skills"),
+        ("atk_speed", "#% increased Attack Speed"),
+        ("cast_speed", "#% increased Cast Speed"),
+        ("minion_crit_chance", "Minions have #% increased Critical Hit Chance"),
+        ("minion_crit_damage", "Minions have #% increased Critical Damage Bonus"),
+        ("minion_dmg", "Minions deal #% increased Damage"),
+        ("minion_speed", "Minions have #% increased Attack and Cast Speed"),
+        ("minion_life", "Minions have #% increased maximum Life"),
+        ("pct_max_es", "#% increased maximum Energy Shield"),
+        ("spell_dmg_inc", "#% increased Spell Damage"),
+        ("spell_crit_chance", "#% increased Critical Hit Chance for Spells"),
+        ("spell_crit_damage", "#% increased Critical Spell Damage Bonus"),
+        ("ally_dmg", "Allies in your Presence deal #% increased Damage"),
+        ("ally_speed", "Allies in your Presence have #% increased Attack and Cast Speed"),
+        ("ally_crit", "Allies in your Presence have #% increased Critical Hit Chance"),
+        ("armour_to_ele", "+#% of Armour also applies to Elemental Damage"),
+        ("shield_pdr", "#% additional Physical Damage Reduction"),
+        ("shield_block", "#% increased Block chance"),
+        ("proj_speed", "#% increased Projectile Speed"),
+        ("bow_dmg", "#% increased Damage with Bow Skills"),
+        ("rithva_reseff", "#% increased Reservation Efficiency of Skills"),
+    ] {
+        push(mk, row.get(field).and_then(serde_json::Value::as_f64).unwrap_or(0.0));
+    }
+    if slot_key == "Focus" || slot_key == "Wand" {
+        push(
+            "#% more Spell Damage",
+            row.get("more_spell_dmg")
+                .and_then(serde_json::Value::as_f64)
+                .unwrap_or(0.0),
+        );
+    }
+
+    // Emit elemental resistance feature from total `ele_res` (splitting realistically into
+    // single-res buckets when total > 45% so curves match individual explicit res lines).
+    let ele_res = row.get("ele_res").and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+    if ele_res >= 15.0 {
+        let single_res = if ele_res > 45.0 {
+            (ele_res * 0.5).min(45.0)
+        } else {
+            ele_res
+        };
+        push("+#% to Fire Resistance", single_res);
+        if ele_res >= 55.0 {
+            push("+#% to Cold Resistance", (ele_res - single_res).min(45.0));
+        }
+    }
+
+    // Parse verbatim `key_stats` whether stored as a `" · "`-separated string OR an array.
+    // Skip truncated lines ending in `...`/`…` so broken keys never enter the model.
+    let mut parse_key_stat = |s: &str| {
+        let t = s.trim();
+        if t.is_empty() || t.contains("...") || t.contains('…') {
+            return;
+        }
+        if let Some(dps) = parse_live_surface_dps_token(t) {
+            if seen.insert("Weapon DPS: #".to_string()) {
+                feats.push(("Weapon DPS: #".to_string(), dps.round()));
+            }
+            return;
+        }
+        if let Some((def_k, def_v)) = parse_live_surface_def_token(t)
+            && is_def_slot
+            && (def_k != "Energy Shield: #" || is_es_slot)
+        {
+            if seen.insert(def_k.to_string()) {
+                feats.push((def_k.to_string(), def_v));
+            }
+            return;
+        }
+        if (t.starts_with('i') && t[1..].chars().all(|c| c.is_ascii_digit()))
+            || (t.ends_with('S') && t[..t.len() - 1].chars().all(|c| c.is_ascii_digit()))
+            || t.starts_with("Q+")
+            || t.starts_with("ES ")
+            || t.starts_with("AR ")
+            || t.starts_with("EV ")
+            || t.len() < 8
+        {
+            return;
+        }
+        let (mk, roll) = normalize_mod_key_and_roll(t);
+        if !mk.is_empty() && roll.is_finite() && roll > 0.0 && seen.insert(mk.clone()) {
+            if is_specific_spell_skill_level_key(&mk)
+                && seen.insert("+# to Level of all Spell Skills".to_string())
+            {
+                feats.push(("+# to Level of all Spell Skills".to_string(), roll));
+            }
+            feats.push((mk, roll));
+        }
+    };
+    if let Some(ks_arr) = row.get("key_stats").and_then(serde_json::Value::as_array) {
+        for item in ks_arr {
+            if let Some(s) = item.as_str() {
+                parse_key_stat(s);
+            }
+        }
+    } else if let Some(ks_str) = row.get("key_stats").and_then(serde_json::Value::as_str) {
+        for part in ks_str.split('·') {
+            parse_key_stat(part);
+        }
+    }
+
+    feats
+}
+
+/// Seed `local_factor_model.json` cleanly with **zero API/network calls** from all local
+/// ground-truth market sources:
+/// 1. `live_surface_*.json` (all 21+ PoE2 slots' live Trade2 market listings)
+/// 2. `ange_sales.json` (real completed sales at `2.5×` sample weight)
+/// 3. `live_comps_ingested.jsonl` (individual Trade2 comparables + grouped query medians)
+/// 4. `craft_history.jsonl` (records backed by `>= 4` live Trade2 comps)
+/// 5. `poe2price_cache.json` (optional supplement if present — never required!)
+///
+/// Never touches `model_overrides.json`.
 pub fn seed_local_model_from_caches(
     league_dir: &Path,
     league: &str,
@@ -1909,6 +2750,7 @@ pub fn seed_local_model_from_caches(
     let target_slug = league_slug(league);
     let overrides = load_model_overrides(league_dir);
     let mut model = LocalFactorModel::new(league);
+    let mut examples_by_slot: BTreeMap<String, Vec<SlotTrainingExample>> = BTreeMap::new();
 
     // Pre-scan craft_history.jsonl to build exact hash -> (slot_key, base_type, is_unique) map
     let mut history_records: Vec<CraftHistoryRecord> = Vec::new();
@@ -1929,49 +2771,246 @@ pub fn seed_local_model_from_caches(
         }
     }
 
-    // 1. Seed from poe2price_cache.json (sorted chronologically so EWMA & rolling error match reality)
-    let mut poe2price_seeded = 0usize;
-    let cache_path = poe2price_cache_path(league_dir);
-    if let Ok(raw) = fs::read_to_string(&cache_path)
-        && let Ok(cache) = serde_json::from_str::<Poe2PriceCacheFile>(&raw)
-    {
-        let mut entries: Vec<Poe2PriceEstimate> = cache
-            .entries
-            .into_values()
-            .filter(|e| {
-                e.price_ex.is_finite()
-                    && e.price_ex > 0.0
-                    && !e.mod_factors.is_empty()
-                    && (e.league.trim().is_empty() || league_slug(&e.league) == target_slug)
+    // 1. Collect real Trade2 market listings from all `live_surface_*.json` files in `league_dir`
+    let poe2price_seeded = 0usize;
+    let mut live_surface_seeded = 0usize;
+    if let Ok(entries) = fs::read_dir(league_dir) {
+        let mut surface_paths: Vec<PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("live_surface_") && n.ends_with(".json"))
             })
             .collect();
-        entries.sort_by_key(|e| e.fetched_at_epoch_s);
+        surface_paths.sort();
 
-        for est in &entries {
-            let (slot_key, base_type) = if let Some((sk, bt, is_u)) = hash_meta.get(&est.item_hash)
-            {
-                if *is_u {
-                    continue;
-                }
-                (sk.clone(), bt.clone())
-            } else if let Some((sk, bt)) = infer_slot_and_base_from_item_name(&est.item_name) {
-                (sk, bt)
-            } else {
+        for sp in surface_paths {
+            let Ok(raw) = fs::read_to_string(&sp) else {
                 continue;
             };
-            let ts = if est.fetched_at_epoch_s > 0 {
-                est.fetched_at_epoch_s
-            } else {
-                now_s
+            let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                continue;
             };
-            model.observe_poe2price(&slot_key, &base_type, est, ts);
-            poe2price_seeded += 1;
+            let surface_league = val.get("league").and_then(serde_json::Value::as_str).unwrap_or("");
+            if !surface_league.trim().is_empty() && league_slug(surface_league) != target_slug {
+                continue;
+            }
+            let slot_key = val
+                .get("slot_key")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if slot_key.is_empty() {
+                continue;
+            }
+            let file_ts = val
+                .get("fetched_at_epoch_s")
+                .and_then(serde_json::Value::as_u64)
+                .filter(|&t| t > 0)
+                .unwrap_or(now_s);
+            let Some(listings) = val.get("listings").and_then(serde_json::Value::as_array) else {
+                continue;
+            };
+            for row in listings {
+                if row.get("corrupted").and_then(serde_json::Value::as_bool).unwrap_or(false) {
+                    continue;
+                }
+                let price_div = row
+                    .get("price_div")
+                    .and_then(serde_json::Value::as_f64)
+                    .unwrap_or(0.0);
+                if !price_div.is_finite() || price_div <= 0.0 || price_div > 1_000.0 {
+                    continue;
+                }
+                let base_type = row
+                    .get("base_type")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let features = extract_features_from_live_surface_row(row, &slot_key);
+                if features.is_empty() {
+                    continue;
+                }
+                let ts = row
+                    .get("indexed_utc_secs")
+                    .and_then(serde_json::Value::as_u64)
+                    .filter(|&t| t > 0)
+                    .unwrap_or(file_ts);
+                examples_by_slot.entry(slot_key.clone()).or_default().push(SlotTrainingExample {
+                    base_type,
+                    price_ex: price_div * epd,
+                    features,
+                    sample_weight: 1.0,
+                    timestamp_s: ts,
+                });
+                live_surface_seeded += 1;
+            }
         }
     }
 
-    // 2. Seed from craft_history.jsonl records backed by >= 4 live Trade2 comps
+    // 3. Collect real completed sales from `ange_sales.json` (weighted 2.5x — cleared ground truth!)
+    let mut ange_sales_seeded = 0usize;
+    let sales_path = ange_sales_path(league_dir);
+    if let Some(snap) = load_ange_sales_cache(&sales_path)
+        && (snap.league.trim().is_empty() || league_slug(&snap.league) == target_slug)
+    {
+        for sale in &snap.sales {
+            if !sale.price_div.is_finite()
+                || sale.price_div <= 0.02
+                || sale.price_div > 1_000.0
+                || sale.mods.is_empty()
+                || sale.rarity.eq_ignore_ascii_case("Unique")
+                || sale.rarity.eq_ignore_ascii_case("Magic")
+                || sale.rarity.eq_ignore_ascii_case("Normal")
+            {
+                continue;
+            }
+            let base_type = sale.base_type.trim();
+            let slot_key = if let Some(b) = lookup_base(base_type) {
+                resolve_slot_key(
+                    &b.item_class,
+                    base_type,
+                    b.ar.round() as i32,
+                    b.ev.round() as i32,
+                    b.es.round() as i32,
+                )
+            } else if !sale.slot_label.trim().is_empty() && sale.slot_label != "Other" {
+                sale.slot_label.trim().to_string()
+            } else {
+                continue;
+            };
+            let mut features: Vec<(String, f64)> = Vec::with_capacity(sale.mods.len() + 4);
+            let mut feat_idx: HashMap<String, usize> = HashMap::new();
+            let mut push_sale_feat = |k: String, r: f64| {
+                if k.is_empty() || !r.is_finite() {
+                    return;
+                }
+                if let Some(&idx) = feat_idx.get(&k) {
+                    features[idx].1 += r;
+                } else {
+                    feat_idx.insert(k.clone(), features.len());
+                    features.push((k, r));
+                }
+            };
+            let (proj_es, proj_ar, proj_ev, est_socks) =
+                project_ange_sale_defences(base_type, &sale.mods);
+            if is_defence_header_slot(&slot_key) {
+                if is_es_defence_slot(&slot_key) && proj_es > 0 {
+                    push_sale_feat("Energy Shield: #".to_string(), proj_es as f64);
+                }
+                if proj_ar > 0 {
+                    push_sale_feat("Armour: #".to_string(), proj_ar as f64);
+                }
+                if proj_ev > 0 {
+                    push_sale_feat("Evasion Rating: #".to_string(), proj_ev as f64);
+                }
+                if est_socks >= 2 {
+                    push_sale_feat("Rune Sockets: #".to_string(), est_socks as f64);
+                }
+            }
+            let is_sceptre = slot_key == "Sceptre";
+            if is_sceptre {
+                let mut pct_spirit = 0.0_f64;
+                for m in &sale.mods {
+                    if m.to_ascii_lowercase().contains("% increased spirit") {
+                        pct_spirit += normalize_mod_key_and_roll(m).1;
+                    }
+                }
+                push_sale_feat("+# to Spirit".to_string(), (100.0 * (1.0 + pct_spirit * 0.01)).round());
+            }
+            let mut max_spec_spell = 0.0_f64;
+            for m in &sale.mods {
+                if m.trim().to_ascii_lowercase().starts_with("desecrated ") {
+                    continue;
+                }
+                let (mk, roll) = normalize_mod_key_and_roll(m);
+                if mk.is_empty() || !roll.is_finite() {
+                    continue;
+                }
+                if is_sceptre && mk == "+# to Spirit" {
+                    continue;
+                }
+                if is_specific_spell_skill_level_key(&mk) && roll > max_spec_spell {
+                    max_spec_spell = roll;
+                }
+                push_sale_feat(mk, roll);
+            }
+            if max_spec_spell > 0.0 {
+                let uk = "+# to Level of all Spell Skills";
+                if let Some(&idx) = feat_idx.get(uk) {
+                    if max_spec_spell > features[idx].1 {
+                        features[idx].1 = max_spec_spell;
+                    }
+                } else {
+                    features.push((uk.to_string(), max_spec_spell));
+                }
+            }
+            if features.is_empty() {
+                continue;
+            }
+            let ts = parse_utc_to_epoch(&sale.time_utc, now_s);
+            examples_by_slot.entry(slot_key).or_default().push(SlotTrainingExample {
+                base_type: base_type.to_string(),
+                price_ex: sale.price_div * epd,
+                features,
+                sample_weight: 2.5,
+                timestamp_s: ts,
+            });
+            ange_sales_seeded += 1;
+        }
+    }
+
+    // 4. Collect individual listings + grouped medians from `live_comps_ingested.jsonl`
     let mut live_comps_seeded = 0usize;
+    let mut grouped_ingested: BTreeMap<String, Vec<(f64, u64, IngestedLiveCompRecord)>> =
+        BTreeMap::new();
+    let ingested_path = live_comps_ingested_path(league_dir);
+    if let Ok(raw) = fs::read_to_string(&ingested_path) {
+        for line in raw.lines().filter(|l| !l.trim().is_empty()) {
+            let Ok(rec) = serde_json::from_str::<IngestedLiveCompRecord>(line) else {
+                continue;
+            };
+            if !rec.league.trim().is_empty() && league_slug(&rec.league) != target_slug {
+                continue;
+            }
+            let Some(price_ex) = currency_to_ex(rec.price_amount, &rec.price_currency, epd) else {
+                continue;
+            };
+            let ts = parse_utc_to_epoch(&rec.ingested_at_utc, now_s);
+            if let Some((synth_text, parsed)) =
+                parsed_item_from_trade2_json(&rec.item, &rec.slot_key)
+                && !parsed.rarity.eq_ignore_ascii_case("Unique")
+            {
+                let features = extract_model_features(&synth_text, &parsed);
+                if !features.is_empty() {
+                    examples_by_slot
+                        .entry(parsed.slot_key.clone())
+                        .or_default()
+                        .push(SlotTrainingExample {
+                            base_type: parsed.base_type.clone(),
+                            price_ex,
+                            features,
+                            sample_weight: 1.25,
+                            timestamp_s: ts,
+                        });
+                }
+            }
+            grouped_ingested
+                .entry(rec.query_hash.clone())
+                .or_default()
+                .push((price_ex, ts, rec));
+        }
+    }
+
+    // 4b. Collect craft_history.jsonl records backed by >= 4 live Trade2 comps directly into
+    //     examples_by_slot so batch regression sees every ground-truth observation jointly.
     let mut seen_hist_hashes: HashSet<String> = HashSet::new();
+    let mut sparse_hist_items: Vec<(String, String, String, ParsedItem, f64, usize, u64)> =
+        Vec::new();
     for rec in &history_records {
         if rec.rarity.eq_ignore_ascii_case("Unique")
             || rec.live_comps_count < 4
@@ -1995,70 +3034,92 @@ pub fn seed_local_model_from_caches(
             }
             let ts = parse_utc_to_epoch(&rec.timestamp_utc, now_s);
             let fair_ex = live_div * epd;
-            if model.observe_live_comps(
-                &overrides,
-                &parsed.slot_key,
-                &parsed.base_type,
-                &rec.raw_text,
-                &parsed,
-                fair_ex,
-                PriceReliability::Moderate,
-                rec.live_comps_count,
-                ts,
-            ) {
+            let features = extract_model_features(&rec.raw_text, &parsed);
+            if !features.is_empty() {
+                examples_by_slot
+                    .entry(parsed.slot_key.clone())
+                    .or_default()
+                    .push(SlotTrainingExample {
+                        base_type: parsed.base_type.clone(),
+                        price_ex: fair_ex,
+                        features,
+                        sample_weight: 1.5,
+                        timestamp_s: ts,
+                    });
                 live_comps_seeded += 1;
             }
+            sparse_hist_items.push((
+                parsed.slot_key.clone(),
+                parsed.base_type.clone(),
+                rec.raw_text.clone(),
+                parsed,
+                fair_ex,
+                rec.live_comps_count,
+                ts,
+            ));
         }
     }
 
-    // 3. Seed from live_comps_ingested.jsonl grouped by query_hash (>= 4 valid listings)
-    let ingested_path = live_comps_ingested_path(league_dir);
-    if let Ok(raw) = fs::read_to_string(&ingested_path) {
-        let mut by_query: BTreeMap<String, Vec<(f64, u64, IngestedLiveCompRecord)>> =
-            BTreeMap::new();
-        for line in raw.lines().filter(|l| !l.trim().is_empty()) {
-            let Ok(rec) = serde_json::from_str::<IngestedLiveCompRecord>(line) else {
-                continue;
-            };
-            if !rec.league.trim().is_empty() && league_slug(&rec.league) != target_slug {
-                continue;
-            }
-            let Some(price_ex) = currency_to_ex(rec.price_amount, &rec.price_currency, epd) else {
-                continue;
-            };
-            let ts = parse_utc_to_epoch(&rec.ingested_at_utc, now_s);
-            by_query
-                .entry(rec.query_hash.clone())
-                .or_default()
-                .push((price_ex, ts, rec));
+    // 5. Fit every slot with >= 6 ground-truth market examples via native joint regularized spline
+    //    regression against neutral empty overrides so `local_factor_model.json` stays a clean,
+    //    orthogonal base model and `model_overrides.json` composes predictably on top at inference.
+    let neutral_overrides = ModelOverridesFile::default();
+    let mut natively_fitted_slots: HashSet<String> = HashSet::new();
+    for (slot_key, examples) in &examples_by_slot {
+        if model.fit_slot_from_examples(&neutral_overrides, slot_key, examples, now_s) > 0
+            && examples.len() >= 8
+        {
+            natively_fitted_slots.insert(slot_key.clone());
         }
+    }
 
-        for (_qh, mut group) in by_query {
-            if group.len() < 4 {
-                continue;
-            }
-            group.sort_by(|a, b| a.0.total_cmp(&b.0));
-            let n = group.len();
-            let q25 = group[n / 4].0;
-            let med = group[n / 2].0;
-            let fair_ex = 0.60 * q25 + 0.40 * med;
-            let ( _, ts, ref rep) = group[n / 2];
-            if let Some((synth_text, parsed)) =
-                parsed_item_from_trade2_json(&rep.item, &rep.slot_key)
-                && model.observe_live_comps(
-                    &overrides,
-                    &parsed.slot_key,
-                    &parsed.base_type,
-                    &synth_text,
-                    &parsed,
-                    fair_ex,
-                    PriceReliability::Moderate,
-                    n,
-                    ts,
-                )
-            {
-                live_comps_seeded += 1;
-            }
+    // 6. For sparse slots (< 8 ground-truth examples), refine prior curves with craft_history &
+    //    grouped live-comp medians so low-volume slots still benefit from live comps.
+    for (sk, bt, raw_text, parsed, fair_ex, comps_n, ts) in sparse_hist_items {
+        if natively_fitted_slots.contains(&sk) {
+            continue;
+        }
+        let _ = model.observe_live_comps(
+            &overrides,
+            &sk,
+            &bt,
+            &raw_text,
+            &parsed,
+            fair_ex,
+            PriceReliability::Moderate,
+            comps_n,
+            ts,
+        );
+    }
+
+    // 7. Refine sparse slots with grouped live_comps_ingested query medians (>= 4 valid listings)
+    for (_qh, mut group) in grouped_ingested {
+        if group.len() < 4 {
+            continue;
+        }
+        group.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let n = group.len();
+        let q25 = group[n / 4].0;
+        let med = group[n / 2].0;
+        let fair_ex = 0.60 * q25 + 0.40 * med;
+        let (_, ts, ref rep) = group[n / 2];
+        if natively_fitted_slots.contains(&rep.slot_key) {
+            continue;
+        }
+        if let Some((synth_text, parsed)) = parsed_item_from_trade2_json(&rep.item, &rep.slot_key)
+            && model.observe_live_comps(
+                &overrides,
+                &parsed.slot_key,
+                &parsed.base_type,
+                &synth_text,
+                &parsed,
+                fair_ex,
+                PriceReliability::Moderate,
+                n,
+                ts,
+            )
+        {
+            live_comps_seeded += 1;
         }
     }
 
@@ -2067,6 +3128,8 @@ pub fn seed_local_model_from_caches(
     Ok(LocalModelSeedSummary {
         poe2price_seeded,
         live_comps_seeded,
+        live_surface_seeded,
+        ange_sales_seeded,
         slots_learned: model.slots.len(),
         mod_curves: model.total_mod_curves(),
     })
@@ -2440,6 +3503,7 @@ Item Level: 82
             base_type_contains: Some("Sacred".into()),
             multiplier: 1.5,
             note: "Sacred Minion+Chaos synergy".into(),
+            ..Default::default()
         });
 
         let overridden = model.predict_item_local(
@@ -2478,45 +3542,28 @@ Item Level: 82
     }
 
     #[test]
-    fn seed_local_model_from_caches_ingests_poe2price_and_history_zero_api() {
+    fn seed_local_model_from_caches_ingests_history_and_surface_zero_poe2price() {
         let dir = TestDir::new("seed-caches");
         let league = "Conquerors of Wraeclast";
 
-        // Populate poe2price_cache.json with 4 Focus entries
-        let mut cache = Poe2PriceCacheFile {
-            schema_version: POE2PRICE_SCHEMA_VERSION,
-            entries: HashMap::new(),
-        };
-        for idx in 0..4u64 {
-            let h = format!("deadbeef0000000{idx}");
-            cache.entries.insert(
-                format!("{h}:conquerors_of_wraeclast"),
-                Poe2PriceEstimate {
-                    schema_version: POE2PRICE_SCHEMA_VERSION,
-                    league: league.into(),
-                    item_hash: h,
-                    item_name: "Rapture Emblem, Sacred Focus".into(),
-                    price_ex: 500.0 + (idx as f64) * 10.0,
-                    price_div: 2.0,
-                    confidence: 82,
-                    mod_factors: vec![
-                        Poe2PriceModFactor {
-                            factor: 6.5,
-                            text: "+1 to Level of all Minion Skills".into(),
-                        },
-                        Poe2PriceModFactor {
-                            factor: 2.1,
-                            text: "+27% to Chaos Resistance".into(),
-                        },
-                    ],
-                    fetched_at_epoch_s: 1_750_000_000 + idx * 60,
-                    ..Default::default()
-                },
-            );
-        }
+        // Populate live_surface_focus.json with 6 Focus entries + 1 craft_history.jsonl live-comp entry
+        let surface = serde_json::json!({
+            "schema_version": 1,
+            "league": league,
+            "slot_key": "Focus",
+            "fetched_at_epoch_s": now_epoch_secs(),
+            "listings": [
+                { "base_type": "Sacred Focus", "proj_es": 260.0, "price_div": 0.5, "corrupted": false },
+                { "base_type": "Sacred Focus", "proj_es": 280.0, "price_div": 0.6, "corrupted": false },
+                { "base_type": "Sacred Focus", "proj_es": 320.0, "minion_skills": 1, "price_div": 3.0, "corrupted": false },
+                { "base_type": "Sacred Focus", "proj_es": 350.0, "minion_skills": 1, "chaos_res": 25.0, "price_div": 6.0, "corrupted": false },
+                { "base_type": "Sacred Focus", "proj_es": 380.0, "minion_skills": 1, "chaos_res": 26.0, "price_div": 8.0, "corrupted": false },
+                { "base_type": "Sacred Focus", "proj_es": 410.0, "minion_skills": 1, "chaos_res": 27.0, "price_div": 10.0, "corrupted": false }
+            ]
+        });
         fs::write(
-            poe2price_cache_path(&dir.0),
-            serde_json::to_vec_pretty(&cache).unwrap(),
+            dir.0.join("live_surface_focus.json"),
+            serde_json::to_vec_pretty(&surface).unwrap(),
         )
         .unwrap();
 
@@ -2544,7 +3591,8 @@ Item Level: 82
 
         let pdb = Poe2Db::default();
         let summary = seed_local_model_from_caches(&dir.0, league, 250.0, &pdb).unwrap();
-        assert_eq!(summary.poe2price_seeded, 4);
+        assert_eq!(summary.poe2price_seeded, 0);
+        assert_eq!(summary.live_surface_seeded, 6);
         assert_eq!(summary.live_comps_seeded, 1);
         assert_eq!(summary.slots_learned, 1);
         assert!(summary.mod_curves >= 2);
@@ -2639,5 +3687,504 @@ Item Level: 82
             t0 + 500
         ));
         assert!(!model.slots.contains_key("Body Armour (INT)"));
+    }
+
+    #[test]
+    fn fit_slot_from_examples_trains_body_armour_and_predicts_without_poe2price() {
+        let now_s = now_epoch_secs();
+        let mut model = LocalFactorModel::new("Conquerors of Wraeclast");
+        let ov = ModelOverridesFile::default();
+
+        // Synthetic ground-truth Trade2 + Ange observations for Body Armour (INT)
+        let mut examples = Vec::new();
+        for es in [450.0, 500.0, 520.0, 550.0] {
+            examples.push(SlotTrainingExample {
+                base_type: "Vile Robe".into(),
+                price_ex: 600.0, // ~2d
+                features: vec![
+                    ("Energy Shield: #".into(), es),
+                    ("Rune Sockets: #".into(), 2.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+        for es in [900.0, 920.0, 950.0] {
+            examples.push(SlotTrainingExample {
+                base_type: "Vile Robe".into(),
+                price_ex: 1_500.0, // ~5d
+                features: vec![
+                    ("Energy Shield: #".into(), es),
+                    ("Rune Sockets: #".into(), 2.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+        for (es, chaos, price_div) in [
+            (1050.0, 25.0, 55.0),
+            (1065.0, 26.0, 75.0),
+            (1090.0, 23.0, 68.0),
+            (1100.0, 25.0, 95.0),
+        ] {
+            examples.push(SlotTrainingExample {
+                base_type: "Vile Robe".into(),
+                price_ex: price_div * 300.0,
+                features: vec![
+                    ("Energy Shield: #".into(), es),
+                    ("Rune Sockets: #".into(), 3.0),
+                    ("+#% to Chaos Resistance".into(), chaos),
+                    ("+# to Intelligence".into(), 28.0),
+                ],
+                sample_weight: 2.5,
+                timestamp_s: now_s,
+            });
+        }
+
+        let knots = model.fit_slot_from_examples(&ov, "Body Armour (INT)", &examples, now_s);
+        assert!(knots >= 4, "expected learned curves, got {knots}");
+        assert!(model.slots.contains_key("Body Armour (INT)"));
+
+        let low_pred = model.predict_from_features(
+            &ov,
+            "Body Armour (INT)",
+            "Vile Robe",
+            "",
+            &[
+                ("Energy Shield: #".into(), 500.0),
+                ("Rune Sockets: #".into(), 2.0),
+            ],
+            300.0,
+        );
+        let high_pred = model.predict_from_features(
+            &ov,
+            "Body Armour (INT)",
+            "Vile Robe",
+            "",
+            &[
+                ("Energy Shield: #".into(), 1050.0),
+                ("Rune Sockets: #".into(), 3.0),
+                ("+#% to Chaos Resistance".into(), 26.0),
+                ("+# to Intelligence".into(), 27.0),
+            ],
+            300.0,
+        );
+        assert!(
+            high_pred.price_div > low_pred.price_div * 5.0,
+            "1050 ES 3S Chaos+Int Vile Robe ({:.2}d) must price far above 500 ES junk ({:.2}d)",
+            high_pred.price_div,
+            low_pred.price_div
+        );
+        assert!(
+            high_pred.confidence >= 40,
+            "bootstrapped Body Armour confidence should be calibrated >= 40, got {}",
+            high_pred.confidence
+        );
+    }
+
+    #[test]
+    fn seed_local_model_from_caches_ingests_live_surface_and_ange_sales_without_poe2price() {
+        let dir = std::env::temp_dir().join(format!(
+            "poe2-local-seed-native-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let surface_json = serde_json::json!({
+            "schema_version": 1,
+            "league": "Conquerors of Wraeclast",
+            "slot_key": "Body Armour (INT)",
+            "fetched_at_epoch_s": now_epoch_secs(),
+            "listings": [
+                { "base_type": "Vile Robe", "sockets": 2, "proj_es": 550.0, "price_div": 1.0, "corrupted": false },
+                { "base_type": "Vile Robe", "sockets": 2, "proj_es": 600.0, "price_div": 1.5, "corrupted": false },
+                { "base_type": "Vile Robe", "sockets": 2, "proj_es": 900.0, "price_div": 3.0, "corrupted": false },
+                { "base_type": "Vile Robe", "sockets": 3, "proj_es": 1050.0, "price_div": 32.0, "chaos_res": 24.0, "corrupted": false },
+                { "base_type": "Vile Robe", "sockets": 3, "proj_es": 1080.0, "price_div": 45.0, "chaos_res": 25.0, "int_attr": 28.0, "corrupted": false },
+                { "base_type": "Vile Robe", "sockets": 3, "proj_es": 1100.0, "price_div": 60.0, "chaos_res": 26.0, "int_attr": 30.0, "corrupted": false }
+            ]
+        });
+        fs::write(
+            dir.join("live_surface_body_armour_int.json"),
+            serde_json::to_string(&surface_json).unwrap(),
+        )
+        .unwrap();
+
+        let ange_json = serde_json::json!({
+            "schema_version": 1,
+            "fetched_at_utc": "2026-12-27T00:00:00Z",
+            "fetched_at_epoch_s": now_epoch_secs(),
+            "league": "Conquerors of Wraeclast",
+            "chaos_per_div": 25.0,
+            "ex_per_div": 300.0,
+            "sales": [
+                {
+                    "id": "s1",
+                    "time_utc": "2026-12-26T12:00:00Z",
+                    "item_name": "Dire Wrap",
+                    "base_type": "Vile Robe",
+                    "slot_label": "Body Armour",
+                    "ilvl": 81,
+                    "price_amount": 130.0,
+                    "price_currency": "divine",
+                    "price_label": "130d",
+                    "price_div": 130.0,
+                    "mods": ["+59 to Spirit", "+25% to Chaos Resistance", "+30 to Intelligence"]
+                }
+            ]
+        });
+        fs::write(
+            dir.join("ange_sales.json"),
+            serde_json::to_string(&ange_json).unwrap(),
+        )
+        .unwrap();
+
+        let pdb = Poe2Db::default();
+        let summary = seed_local_model_from_caches(&dir, "Conquerors of Wraeclast", 300.0, &pdb)
+            .expect("seed from live_surface + ange_sales");
+        assert_eq!(summary.poe2price_seeded, 0);
+        assert_eq!(summary.live_surface_seeded, 6);
+        assert_eq!(summary.ange_sales_seeded, 1);
+        assert!(summary.slots_learned >= 1);
+        assert!(summary.mod_curves >= 3);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fit_slot_prevents_double_exp_on_dead_mods_and_evaluates_numeric_synergy_thresholds() {
+        let now_s = now_epoch_secs();
+        let mut model = LocalFactorModel::new("Conquerors of Wraeclast");
+        let ov = ModelOverridesFile::default();
+
+        // 10 items at ~5d with a neutral dead mod ("+# to Stun Threshold") vs 6 items at ~50d with Spirit
+        let mut examples = Vec::new();
+        for i in 0..10 {
+            let mut feats = vec![("Energy Shield: #".into(), 600.0)];
+            if i % 2 == 0 {
+                feats.push(("+# to Stun Threshold".into(), 250.0));
+            }
+            examples.push(SlotTrainingExample {
+                base_type: "Vile Robe".into(),
+                price_ex: 1_500.0,
+                features: feats,
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+        for _ in 0..6 {
+            examples.push(SlotTrainingExample {
+                base_type: "Vile Robe".into(),
+                price_ex: 15_000.0,
+                features: vec![
+                    ("Energy Shield: #".into(), 900.0),
+                    ("+# to Spirit".into(), 58.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+        model.fit_slot_from_examples(&ov, "Body Armour (INT)", &examples, now_s);
+
+        // Regression guard against exp(exp(lw)): dead Stun Threshold must stay ~1.0x (NOT ~2.72x!)
+        let stun_mult = model
+            .lookup_learned_mod_mult(&ov, "Body Armour (INT)", "+# to Stun Threshold", 250.0)
+            .unwrap_or(1.0);
+        assert!(
+            (0.70..=1.35).contains(&stun_mult),
+            "dead filler mod must stay near 1.0x (never exp(1)=2.72x!), got {stun_mult:.3}"
+        );
+
+        // Numeric min_features synergy threshold test
+        let mut ov_syn = ModelOverridesFile::default();
+        let mut mins = BTreeMap::new();
+        mins.insert("Energy Shield: #".to_string(), 850.0);
+        mins.insert("+# to Spirit".to_string(), 50.0);
+        ov_syn.synergy_rules.push(SynergyOverride {
+            slot: "Body Armour (INT)".into(),
+            min_features: mins,
+            multiplier: 2.0,
+            note: "High ES + High Spirit cliff".into(),
+            ..Default::default()
+        });
+
+        let below = model.predict_from_features(
+            &ov_syn,
+            "Body Armour (INT)",
+            "Vile Robe",
+            "",
+            &[
+                ("Energy Shield: #".into(), 600.0),
+                ("+# to Spirit".into(), 58.0),
+            ],
+            300.0,
+        );
+        let base_below = model.predict_from_features(
+            &ov,
+            "Body Armour (INT)",
+            "Vile Robe",
+            "",
+            &[
+                ("Energy Shield: #".into(), 600.0),
+                ("+# to Spirit".into(), 58.0),
+            ],
+            300.0,
+        );
+        assert!(
+            (below.price_div - base_below.price_div).abs() < 0.05,
+            "synergy must NOT trigger below min_features threshold"
+        );
+
+        let above = model.predict_from_features(
+            &ov_syn,
+            "Body Armour (INT)",
+            "Vile Robe",
+            "",
+            &[
+                ("Energy Shield: #".into(), 900.0),
+                ("+# to Spirit".into(), 58.0),
+            ],
+            300.0,
+        );
+        let base_above = model.predict_from_features(
+            &ov,
+            "Body Armour (INT)",
+            "Vile Robe",
+            "",
+            &[
+                ("Energy Shield: #".into(), 900.0),
+                ("+# to Spirit".into(), 58.0),
+            ],
+            300.0,
+        );
+        assert!(
+            ((above.price_div / base_above.price_div) - 2.0).abs() < 0.05,
+            "synergy must apply 2.0x when all min_features meet threshold"
+        );
+    }
+
+    #[test]
+    fn extract_model_features_emits_weapon_dps_unified_spell_skills_and_rarity() {
+        let pdb = Poe2Db::default();
+        let wand_text = "\
+Item Class: Wands
+Rarity: Rare
+Blight Spire
+Attuned Wand
+--------
+Item Level: 82
+--------
++5 to Level of all Physical Spell Skills
+26% increased Cast Speed
+17% more Spell Damage";
+        let wand_parsed = parse_poe2_item(wand_text, &pdb).expect("parse wand");
+        let wand_feats = extract_model_features(wand_text, &wand_parsed);
+        assert!(
+            wand_feats
+                .iter()
+                .any(|(k, v)| k == "+# to Level of all Spell Skills" && (*v - 5.0).abs() < 1e-6),
+            "Wand specific spell skill mod must also emit unified Spell Skills feature: {wand_feats:?}"
+        );
+
+        let xbow_text = "\
+Item Class: Crossbows
+Rarity: Rare
+Doom Repeater
+Siege Crossbow
+--------
+Physical Damage: 200-400 (augmented)
+Elemental Damage: 50-150 (augmented)
+Attacks per Second: 2.00 (augmented)
+--------
+Item Level: 82
+--------
++5 to Level of all Projectile Skills";
+        let xbow_parsed = parse_poe2_item(xbow_text, &pdb).expect("parse crossbow");
+        let xbow_feats = extract_model_features(xbow_text, &xbow_parsed);
+        assert!(
+            xbow_feats
+                .iter()
+                .any(|(k, v)| k == "Weapon DPS: #" && (*v - 800.0).abs() < 1.0),
+            "Weapon clipboard must emit Weapon DPS: # header feature: {xbow_feats:?}"
+        );
+
+        let magic_text = "\
+Item Class: Rings
+Rarity: Magic
+Amethyst Ring of the Bear
+--------
+Item Level: 82
+--------
++11% to Chaos Resistance (implicit)
+--------
++15 to Strength";
+        let magic_parsed = parse_poe2_item(magic_text, &pdb).expect("parse magic ring");
+        let magic_feats = extract_model_features(magic_text, &magic_parsed);
+        assert!(
+            magic_feats
+                .iter()
+                .any(|(k, v)| k == "Item Rarity: Magic" && (*v - 1.0).abs() < 1e-6),
+            "Magic item must emit Item Rarity: Magic feature: {magic_feats:?}"
+        );
+
+        // Live surface DPS token parser parity
+        assert_eq!(parse_live_surface_dps_token("454 DPS (326 pDPS)"), Some(454.0));
+        assert_eq!(parse_live_surface_dps_token("610 DPS"), Some(610.0));
+        assert_eq!(parse_live_surface_dps_token("i82"), None);
+        // Non-English text straight after the number must not split a character (used to panic).
+        assert_eq!(parse_live_surface_dps_token("12 aéé text"), None);
+        assert_eq!(parse_live_surface_dps_token("12–€"), None);
+        assert_eq!(parse_live_surface_dps_token("5 d€"), None);
+
+        // Sceptre header Spirit: <N> parity (never double-counted with explicit +Spirit)
+        let sceptre_text = "\
+Item Class: Sceptres
+Rarity: Rare
+Blight Rod
+Rattling Sceptre
+--------
+Spirit: 163 (augmented)
+--------
+Item Level: 82
+--------
++4 to Level of all Minion Skills
+63% increased Spirit";
+        let sceptre_parsed = parse_poe2_item(sceptre_text, &pdb).expect("parse sceptre");
+        let sceptre_feats = extract_model_features(sceptre_text, &sceptre_parsed);
+        assert!(
+            sceptre_feats
+                .iter()
+                .any(|(k, v)| k == "+# to Spirit" && (*v - 163.0).abs() < 1e-6),
+            "Sceptre header Spirit: 163 must emit +163 to Spirit feature: {sceptre_feats:?}"
+        );
+    }
+
+    #[test]
+    fn surface_feature_isolation_trade2_slot_resolution_ange_unique_skip_and_base_eb() {
+        // 1. Non-ES slots must NEVER emit fake ES; attack weapons emit Weapon DPS; truncated keys dropped;
+        //    Breach Ring keeps 40% Max Quality parity; Gloves (STR/INT) recovers AR token.
+        let ring_row = serde_json::json!({
+            "base_type": "Breach Ring",
+            "proj_es": 188.0,
+            "has_max_quality_20": true,
+            "int_attr": 16.0,
+            "more_spell_dmg": 209.0,
+            "key_stats": "i80 · Minions deal 26% increased Damage · Minions have 10% increased Attack and Cas..."
+        });
+        let rf = extract_features_from_live_surface_row(&ring_row, "Ring");
+        assert!(!rf.iter().any(|(k, _)| k.contains("Energy Shield")), "Ring leaked ES: {rf:?}");
+        assert!(!rf.iter().any(|(k, _)| k.contains("more Spell Damage")), "Ring leaked minion_score: {rf:?}");
+        assert!(!rf.iter().any(|(k, _)| k.contains("Intelligence")), "Ring leaked max-attr as INT: {rf:?}");
+        assert!(!rf.iter().any(|(k, _)| k.contains("...")), "Truncated key leaked: {rf:?}");
+        assert!(rf.iter().any(|(k, v)| k == "+#% to Maximum Quality" && (*v - 40.0).abs() < 1e-6), "Breach Ring Q60 parity: {rf:?}");
+
+        let shield_row = serde_json::json!({
+            "base_type": "Vaal Tower Shield",
+            "proj_es": 941.0,
+            "listed_es": 862.0,
+            "listed_ar": 862.0,
+            "armour_to_ele": 43.0
+        });
+        let sf = extract_features_from_live_surface_row(&shield_row, "Tower Shield");
+        assert!(!sf.iter().any(|(k, _)| k.contains("Energy Shield")), "Tower Shield leaked ES: {sf:?}");
+        assert!(sf.iter().any(|(k, v)| k == "Armour: #" && (*v - 862.0).abs() < 1e-6));
+        assert!(sf.iter().any(|(k, v)| k == "+#% of Armour also applies to Elemental Damage" && (*v - 43.0).abs() < 1e-6));
+
+        let qs_row = serde_json::json!({
+            "base_type": "Dreaming Quarterstaff",
+            "proj_es": 648.0,
+            "listed_es": 648.0
+        });
+        let qf = extract_features_from_live_surface_row(&qs_row, "Quarterstaff");
+        assert!(!qf.iter().any(|(k, _)| k.contains("Energy Shield")), "Quarterstaff leaked ES: {qf:?}");
+        assert!(qf.iter().any(|(k, v)| k == "Weapon DPS: #" && (*v - 648.0).abs() < 1e-6));
+
+        let si_gloves_row = serde_json::json!({
+            "base_type": "Adherent Cuffs",
+            "proj_es": 120.0,
+            "listed_es": 90.0,
+            "key_stats": "90 ES · 306 AR · i81 · +30% to Fire Resistance"
+        });
+        let sif = extract_features_from_live_surface_row(&si_gloves_row, "Gloves (STR/INT)");
+        assert!(sif.iter().any(|(k, v)| k == "Energy Shield: #" && (*v - 120.0).abs() < 1e-6));
+        assert!(sif.iter().any(|(k, v)| k == "Armour: #" && (*v - 306.0).abs() < 1e-6));
+
+        // 2. Trade2 JSON resolves true slot key instead of trusting polluted query slot metadata.
+        let mis_item = serde_json::json!({
+            "baseType": "Dreaming Quarterstaff",
+            "frameType": 2,
+            "ilvl": 82,
+            "explicitMods": ["+3 to Level of all Attack Skills"]
+        });
+        let (_, parsed_qs) = parsed_item_from_trade2_json(&mis_item, "Two-Hand Sword").expect("parse");
+        assert_eq!(parsed_qs.slot_key, "Quarterstaff");
+
+        let magic_ring = serde_json::json!({
+            "baseType": "Amethyst Ring",
+            "frameType": 1,
+            "ilvl": 80,
+            "explicitMods": ["+20 to Strength"]
+        });
+        let (_, parsed_m) = parsed_item_from_trade2_json(&magic_ring, "Ring").expect("parse");
+        assert_eq!(parsed_m.rarity, "Magic");
+
+        // 3. Unique Ange sales must be skipped during offline seeding.
+        let dir = TestDir::new("ange-unique-skip");
+        let ange = serde_json::json!({
+            "schema_version": 1,
+            "fetched_at_utc": "2026-12-27T00:00:00Z",
+            "fetched_at_epoch_s": now_epoch_secs(),
+            "league": "Conquerors of Wraeclast",
+            "chaos_per_div": 25.0,
+            "ex_per_div": 350.0,
+            "sales": [
+                {
+                    "id": "u1", "time_utc": "2026-12-27T00:00:00Z",
+                    "item_name": "Ventor's Gamble", "base_type": "Gold Ring",
+                    "slot_label": "Ring", "ilvl": 80, "rarity": "Unique",
+                    "price_amount": 1.0, "price_currency": "chaos", "price_label": "1c", "price_div": 0.04,
+                    "mods": ["+9 to Spirit", "25% increased Rarity of Items found"]
+                },
+                {
+                    "id": "r1", "time_utc": "2026-12-27T00:00:00Z",
+                    "item_name": "Pain Grasp", "base_type": "Amethyst Ring",
+                    "slot_label": "Ring", "ilvl": 81, "rarity": "Rare",
+                    "price_amount": 40.0, "price_currency": "divine", "price_label": "40d", "price_div": 40.0,
+                    "mods": ["Minions deal 33% increased Damage"]
+                }
+            ]
+        });
+        fs::write(dir.0.join("ange_sales.json"), serde_json::to_string(&ange).unwrap()).unwrap();
+        let summary = seed_local_model_from_caches(&dir.0, "Conquerors of Wraeclast", 350.0, &Poe2Db::default()).unwrap();
+        assert_eq!(summary.ange_sales_seeded, 1, "Unique Ange sale must be excluded");
+
+        // 4. Small-sample high-price base type (e.g. 3 chase Wands) must shrink toward __default__
+        //    so modifier curves absorb the +5 Spell Skills premium instead of base_ex.
+        let now_s = now_epoch_secs();
+        let mut model = LocalFactorModel::new("Conquerors of Wraeclast");
+        let mut exs = Vec::new();
+        for _ in 0..12 {
+            exs.push(SlotTrainingExample {
+                base_type: "Attuned Wand".into(),
+                price_ex: 10.0,
+                features: vec![("+# to Level of all Spell Skills".into(), 4.0)],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+        for _ in 0..3 {
+            exs.push(SlotTrainingExample {
+                base_type: "Frigid Wand".into(),
+                price_ex: 10_000.0,
+                features: vec![("+# to Level of all Spell Skills".into(), 5.0)],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+        model.fit_slot_from_examples(&ModelOverridesFile::default(), "Wand", &exs, now_s);
+        let wand_slot = &model.slots["Wand"];
+        let frigid = wand_slot.base_ex_by_type["Frigid Wand"].value;
+        assert!(frigid < 500.0, "Small-sample chase base intercept must stay shrunk, got {frigid}");
     }
 }

@@ -22,12 +22,12 @@ use crate::state::{HudTheme, league_state_dir};
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use poe2_craft_solver::{Poe2Db, SolverPrices};
+use poe2_merchant::craft_advisor::eval::price_outcome_texts_with_local_model;
 use poe2_merchant::{
     CraftAdvisorReport, CraftAdvisorRequest, DEFAULT_GRID_DIM, DoneState,
     INFLATION_BLEED_ALERT_PCT, QUAD_GRID_DIM, RateHistory, RepriceAction,
     SUPPORTED_SHEET_SCHEMA_VERSION, V3PriceSource, advise_item_v3, craft_stash_config_path,
-    fetch_poe2price_batch, normalize_grid_dim, rate_history_path, reprice_done_path,
-    tile_rect_in_grid,
+    normalize_grid_dim, rate_history_path, reprice_done_path, tile_rect_in_grid,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -689,17 +689,15 @@ pub fn evaluate_merchant_entries_v3(
         let total_unique = groups.len();
         if total_unique >= 4 {
             eprintln!(
-                "[merchant] V3 Pass 1 pricing {total_entries} listings ({total_unique} unique) via poe2price batch{}...",
-                if offline_mode { " (offline cache)" } else { "" }
+                "[merchant] V3 Pass 1 pricing {total_entries} listings ({total_unique} unique) via native local ML model..."
             );
         }
 
-        // Pass 1: Parallel ML prior (`0` Trade2 calls) across raw + projected texts.
-        // When `offline_mode` is true (`--cached`), use disk cache + local factor model ONLY.
+        // Pass 1: Native LocalFactorModel prior (`0` Trade2 calls, `<5ms` across all unique items).
         let unique_texts: Vec<&str> = groups.iter().map(|g| g.text).collect();
         let (warm_texts, per_group_indices) = collect_poe2price_warm_texts(&unique_texts, pdb);
         let warm_refs: Vec<&str> = warm_texts.iter().map(String::as_str).collect();
-        let batch_est = fetch_poe2price_batch(
+        let batch_divs = price_outcome_texts_with_local_model(
             &warm_refs,
             league,
             league_dir,
@@ -707,19 +705,16 @@ pub fn evaluate_merchant_entries_v3(
             offline_mode,
             false,
             None,
+            pdb,
         );
 
         let group_ml_divs: Vec<f64> = per_group_indices
             .iter()
             .map(|&(raw_idx, proj_idx)| {
-                let raw_d = batch_est
-                    .get(raw_idx)
-                    .and_then(|o| o.as_ref())
-                    .map_or(0.0, |e| e.price_div);
+                let raw_d = batch_divs.get(raw_idx).copied().flatten().unwrap_or(0.0);
                 let proj_d = proj_idx
-                    .and_then(|pi| batch_est.get(pi))
-                    .and_then(|o| o.as_ref())
-                    .map_or(0.0, |e| e.price_div);
+                    .and_then(|pi| batch_divs.get(pi).copied().flatten())
+                    .unwrap_or(0.0);
                 raw_d.max(proj_d)
             })
             .collect();

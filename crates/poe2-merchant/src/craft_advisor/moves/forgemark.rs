@@ -47,7 +47,7 @@ impl Mark {
 pub(super) fn one_or_two(ctx: &MoveContext, warnings: &mut Vec<String>) -> Vec<CandidateMove> {
     let parsed = ctx.parsed;
     let is_fractured = parsed.fractured_item || parsed.mods.iter().any(|m| m.fractured);
-    if is_fractured || is_combined_hybrid_es_trap(parsed) || parsed.ilvl < 65 {
+    if is_fractured || parsed.ilvl < 65 {
         return Vec::new();
     }
     let (weak, has_keeper) = weak_mods(ctx);
@@ -69,10 +69,15 @@ pub(super) fn one_or_two(ctx: &MoveContext, warnings: &mut Vec<String>) -> Vec<C
 }
 
 /// The mods worth replacing with their value factors, weakest first, and whether any mod is worth keeping.
+/// A merged energy shield line can hold two mods, so marking it could lose both; it is never a target.
 fn weak_mods(ctx: &MoveContext) -> (Vec<(usize, f64)>, bool) {
     let mods = &ctx.parsed.mods;
+    let merged_es = is_combined_hybrid_es_trap(ctx.parsed);
+    let may_be_two_mods = |i: usize| {
+        merged_es && mods[i].side == "prefix" && mods[i].text.to_ascii_lowercase().contains("increased energy shield")
+    };
     let mut ranked: Vec<(usize, f64)> = (0..mods.len())
-        .filter(|&i| !mods[i].fractured && !mods[i].crafted)
+        .filter(|&i| !mods[i].fractured && !mods[i].crafted && !may_be_two_mods(i))
         .map(|i| (i, ctx.mod_factor(i)))
         .collect();
     ranked.sort_by(|&(a, fa), &(b, fb)| {

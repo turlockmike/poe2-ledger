@@ -105,6 +105,8 @@ pub struct AngeSale {
     pub base_type: String,
     pub slot_label: String,
     pub ilvl: u8,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub rarity: String,
     pub price_amount: f64,
     pub price_currency: String,
     pub price_label: String,
@@ -509,6 +511,14 @@ pub fn parse_ange_history_json(
                 .map(String::from)
                 .unwrap_or_else(|| format!("{time_utc}:{item_name}:{base_type}:{idx}"));
             let ilvl = item.get("ilvl").and_then(|v| v.as_u64()).unwrap_or(0) as u8;
+            let rarity = match item.get("frameType").and_then(|v| v.as_u64()) {
+                Some(0) => "Normal",
+                Some(1) => "Magic",
+                Some(2) | Some(13) => "Rare",
+                Some(3) => "Unique",
+                _ => "",
+            }
+            .to_string();
             let slot_label = infer_slot_label(item);
             let mods = extract_item_mods(item);
 
@@ -519,6 +529,7 @@ pub fn parse_ange_history_json(
                 base_type,
                 slot_label,
                 ilvl,
+                rarity,
                 price_amount: amount,
                 price_currency: currency,
                 price_label,
@@ -890,6 +901,7 @@ mod tests {
                 "price": { "amount": 5, "currency": "divine" },
                 "item": {
                     "id": "it-4",
+                    "frameType": 3,
                     "name": "Dread Loop",
                     "baseType": "Amethyst Ring",
                     "ilvl": 80,
@@ -932,9 +944,10 @@ mod tests {
         assert!((snap.sales[2].price_div - 2.5).abs() < 1e-6);
         assert_eq!(snap.sales[2].price_label, "250ex");
 
-        // Numeric unix epoch timestamp parsed cleanly
+        // Numeric unix epoch timestamp parsed cleanly + frameType -> rarity
         assert_eq!(snap.sales[3].id, "sale-4");
         assert_eq!(snap.sales[3].slot_label, "Ring");
+        assert_eq!(snap.sales[3].rarity, "Unique");
         assert!(!snap.sales[3].time_utc.is_empty());
 
         let summary = snap.summarize(now);

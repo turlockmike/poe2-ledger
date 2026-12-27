@@ -437,62 +437,86 @@ impl E2eEnv {
             "items": items_json,
             "lines": lines_json
         });
-        let cached = serde_json::json!({
-            "fetched_at": chrono::Utc::now().to_rfc3339(),
-            "etag": null,
-            "body": body_val.to_string()
-        });
-        fs::write(
-            ninja_dir.join("Currency.json"),
-            serde_json::to_string_pretty(&cached).unwrap(),
-        )
-        .expect("write ninja Currency.json");
+        let seed = |path: PathBuf, body: &serde_json::Value| {
+            let cached = serde_json::json!({
+                "fetched_at": chrono::Utc::now().to_rfc3339(),
+                "etag": null,
+                "body": body.to_string()
+            });
+            fs::write(path, cached.to_string()).expect("write ninja cache file");
+        };
+        // `pcb prices` downloads every category without a fresh file, so give each one an empty one.
+        let empty = serde_json::json!({ "core": body_val["core"], "items": [], "lines": [] });
+        for cat in poe2_core::market::EXCHANGE_TYPES
+            .iter()
+            .chain(poe2_core::market::UNIQUE_TYPES)
+        {
+            seed(ninja_dir.join(format!("{cat}.json")), &empty);
+        }
+        seed(ninja_dir.join("Currency.json"), &body_val);
+        seed(
+            self.state_dir.join("ninja").join("leagues.json"),
+            &serde_json::json!([{ "name": "Conquerors of Wraeclast" }]),
+        );
     }
 
     fn seed_poe2price_entries(&self, items: &[(&str, f64)]) {
-        use poe2_merchant::history::hash_item_text;
-        use poe2_merchant::paths::poe2price_cache_path;
-        use poe2_merchant::poe2price::{
-            POE2PRICE_SCHEMA_VERSION, Poe2PriceEstimate, normalize_ctrl_alt_c_for_poe2price,
-            save_cached_poe2price_batch_atomic,
+        use poe2_craft_solver::{Poe2Db, parse_poe2_item};
+        use poe2_merchant::local_model::{
+            LocalFactorModel, extract_model_features, load_local_factor_model,
+            save_local_factor_model_atomic,
         };
+        use poe2_merchant::poe2price::{Poe2PriceEstimate, Poe2PriceModFactor};
 
         let now_s = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        let mut entries = Vec::with_capacity(items.len());
+        let league = "Conquerors of Wraeclast";
+        let pdb = Poe2Db::default();
+        let mut model: LocalFactorModel = load_local_factor_model(&self.league_dir, league);
         for &(txt, div) in items {
-            let norm = normalize_ctrl_alt_c_for_poe2price(txt);
-            entries.push(Poe2PriceEstimate {
-                schema_version: POE2PRICE_SCHEMA_VERSION,
-                league: "Conquerors of Wraeclast".to_string(),
-                item_hash: hash_item_text(&norm),
-                item_name: "Seeded Item".to_string(),
+            let Ok(parsed) = parse_poe2_item(txt, &pdb) else {
+                continue;
+            };
+            if parsed.rarity.eq_ignore_ascii_case("Unique") {
+                continue;
+            }
+            let feats = extract_model_features(txt, &parsed);
+            let mod_factors: Vec<Poe2PriceModFactor> = feats
+                .iter()
+                .map(|(k, r)| {
+                    let f = if k.contains("Energy Shield") || k.contains("Minion") || k.contains("Spirit") {
+                        2.0
+                    } else if k.contains("Intelligence") || k.contains("Stun") {
+                        0.9
+                    } else {
+                        1.15
+                    };
+                    Poe2PriceModFactor {
+                        factor: f,
+                        text: k.replacen('#', &format!("{r}"), 1),
+                    }
+                })
+                .collect();
+            let est = Poe2PriceEstimate {
                 price_ex: div * 250.0,
-                low_ex: div * 200.0,
-                high_ex: div * 300.0,
                 price_div: div,
-                low_div: div * 0.8,
-                high_div: div * 1.2,
                 confidence: 80,
-                mod_factors: vec![
-                    poe2_merchant::poe2price::Poe2PriceModFactor {
-                        factor: 2.4,
-                        text: "+76 to maximum Energy Shield".into(),
-                    },
-                    poe2_merchant::poe2price::Poe2PriceModFactor {
-                        factor: 0.85,
-                        text: "+23 to Intelligence".into(),
-                    },
-                ],
-                fetched_at_utc: "2026-12-26T22:00:00Z".to_string(),
-                fetched_at_epoch_s: now_s,
-                from_cache: false,
-            });
+                mod_factors,
+                ..Default::default()
+            };
+            for i in 0..4u64 {
+                model.observe_poe2price(
+                    &parsed.slot_key,
+                    &parsed.base_type,
+                    &est,
+                    now_s.saturating_sub(120) + i * 10,
+                );
+            }
         }
-        save_cached_poe2price_batch_atomic(&poe2price_cache_path(&self.league_dir), &entries)
-            .expect("seed poe2price cache");
+        save_local_factor_model_atomic(&self.league_dir, &model)
+            .expect("seed native local factor model");
     }
 
     fn write_item(&self, name: &str, text: &str) -> PathBuf {
@@ -507,9 +531,8 @@ impl E2eEnv {
             .arg(&self.data_dir)
             .arg("--state-dir")
             .arg(&self.state_dir)
-            // Disable live `poe2price.exe` subprocesses so black-box E2E tests are 100% offline,
-            // deterministic, and never hit PoE Overlay II's live server or trip HTTP 429!
-            .env("POE2PRICE_BIN", "none");
+            // A proxy nobody listens on: a command that still tries the internet cannot reach it.
+            .env("ALL_PROXY", "http://127.0.0.1:9");
         c
     }
 
@@ -716,13 +739,15 @@ fn e2e_advise_determinism_veiled_unique_magic_normal_and_stdin() {
     }
     assert_eq!(jsons[0]["verdict"]["move_id"], jsons[1]["verdict"]["move_id"]);
     assert_eq!(jsons[1]["verdict"]["move_id"], jsons[2]["verdict"]["move_id"]);
-    // Offline poe2price miss on craft outcomes MUST warn rather than silently dropping moves!
-    let warnings = jsons[0]["warnings"].as_array().expect("warnings array");
+    // Native LocalFactorModel scores both Stage A and Stage C deterministically offline
     assert!(
-        warnings
-            .iter()
-            .any(|w| w.as_str().unwrap_or("").contains("Skipped")),
-        "expected skipped-craft warning when Stage C pricer unavailable, got: {warnings:?}"
+        jsons[0]["pricing"]["fair_div"].as_f64().unwrap_or(0.0) > 0.0,
+        "expected positive native Stage A valuation on trained Focus slot"
+    );
+    assert_eq!(
+        jsons[0]["alternatives"].as_array().map(|a| a.len()),
+        jsons[1]["alternatives"].as_array().map(|a| a.len()),
+        "Stage C native move evaluation must be deterministic across processes"
     );
 
     // 2. Stdin piping matches --file identically
@@ -1127,7 +1152,14 @@ fn e2e_regex_recipes_model_unveil_mcp_and_daily_cockpit() {
     let out_state_txt = env.run(&["state"]);
     assert!(!String::from_utf8_lossy(&out_state_txt.stdout).contains("-0.00"));
     assert!(env.run(&["runs", "--limit", "5", "--json"]).status.success());
-    assert!(env.run(&["prices", "--search", "Divine", "--json"]).status.success());
+    let t0 = Instant::now();
+    let out_prices = env.run(&["prices", "--search", "Divine", "--json"]);
+    assert!(out_prices.status.success());
+    assert!(String::from_utf8_lossy(&out_prices.stdout).contains("Divine Orb"));
+    assert!(
+        t0.elapsed().as_secs() < 5,
+        "prices must come from the seeded cache, not poe.ninja (one request per second)"
+    );
     assert!(env.run(&["last", "--json"]).status.success());
     assert!(env.run(&["session", "--json"]).status.success());
     assert!(env.run(&["test-filter"]).status.success());

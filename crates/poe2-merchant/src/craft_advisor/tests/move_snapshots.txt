@@ -566,7 +566,34 @@
     step Exact poe2db pool (2 mods): +27 to maximum Mana (76.2%) · 87% increased Energy Shield (23.8%)
     odds 0.761900 +27 to maximum Mana worth 15.0075
     odds 0.238100 87% increased Energy Shield worth 15.0075
-  warning Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
+  forgemark_1x | HIDE | 1x Incurable Hide | Incurable Hide on S2 (+42% to Fire Resistance) | S2 | +42% to Fire Resistance | 0.3511d | risky
+    hit  0.272727 Reveal 14% reduced Ignite Duration on you | -[+42% to Fire Resistance] +[14% reduced Ignite Duration on you (fractured)] +[--------] +[Fractured Item]
+    hit  0.303030 Mid +38% to Cold Resistance | -[+42% to Fire Resistance] +[+38% to Cold Resistance (fractured)] +[--------] +[Fractured Item]
+    miss 0.424242 Miss +38% to Lightning Resistance | removes x1.0000 | -[+42% to Fire Resistance] +[+38% to Lightning Resistance (fractured)] +[--------] +[Fractured Item]
+    step Apply Incurable Hide targeting S2 (+42% to Fire Resistance) — 0% risk to kept mods
+    step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
+    step Estimated odds from the poe2db pool (6 mods; assumes one mod per Forgemark): 14% reduced Ignite Duration on you (27.3%) · +38% to Fire Resistance (15.2%) · +38% to Lightning Resistance (15.2%) · +38% to Cold Resistance (15.2%)
+    odds 0.272700 14% reduced Ignite Duration on you worth 15.0075
+    odds 0.151500 +38% to Fire Resistance worth 15.0075
+    odds 0.151500 +38% to Lightning Resistance worth 15.0075
+    odds 0.151500 +38% to Cold Resistance worth 15.0075
+    odds 0.136400 +27 to Dexterity worth 15.0075
+    odds 0.136400 +27 to Intelligence worth 15.0075
+  forgemark_2x | HIDE | 2x Incurable Hide | 2x Stacked Incurable Hide on S2 + S3 before Single Reveal | S2+S3 | +42% to Fire Resistance + +24% to Chaos Resistance | 0.7022d | risky
+    hit  0.268687 Both hit (14% reduced Ignite Duration on you + +38% to Lightning Resistance) | -[+42% to Fire Resistance] -[+24% to Chaos Resistance] +[14% reduced Ignite Duration on you (fractured)] +[+38% to Lightning Resistance (fractured)] +[--------] +[Fractured Item]
+    hit  0.505051 1 of 2 hit (14% reduced Ignite Duration on you + miss S3) | -[+42% to Fire Resistance] -[+24% to Chaos Resistance] +[14% reduced Ignite Duration on you (fractured)] +[+38% to Lightning Resistance (fractured)] +[--------] +[Fractured Item]
+    miss 0.226263 Miss both reveals | removes x1.0000 | item unchanged
+    step Apply 1st Incurable Hide onto S2 (DO NOT reveal yet!)
+    step Apply 2nd Incurable Hide onto S3 before clicking Reveal
+    step Click Reveal once to unveil & fracture both simultaneously
+    step Estimated odds: assumes one mod per Forgemark, and counts the two reveals as independent
+    odds 0.272700 14% reduced Ignite Duration on you worth 15.0075
+    odds 0.151500 +38% to Fire Resistance worth 15.0075
+    odds 0.151500 +38% to Lightning Resistance worth 15.0075
+    odds 0.151500 +38% to Cold Resistance worth 15.0075
+    odds 0.136400 +27 to Dexterity worth 15.0075
+    odds 0.136400 +27 to Intelligence worth 15.0075
+  warning Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
 == glyph_hold, learned
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
@@ -584,7 +611,20 @@
     step Exact poe2db pool (2 mods): +27 to maximum Mana (76.2%) · 87% increased Energy Shield (23.8%)
     odds 0.761900 +27 to maximum Mana worth 15.0075
     odds 0.238100 87% increased Energy Shield worth 15.0075
-  warning Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
+  forgemark_1x | HIDE | 1x Incurable Hide | Incurable Hide on S2 (+42% to Fire Resistance) | S2 | +42% to Fire Resistance | 0.3511d | risky
+    hit  0.272727 Reveal 14% reduced Ignite Duration on you | -[+42% to Fire Resistance] +[14% reduced Ignite Duration on you (fractured)] +[--------] +[Fractured Item]
+    hit  0.303030 Mid +38% to Cold Resistance | -[+42% to Fire Resistance] +[+38% to Cold Resistance (fractured)] +[--------] +[Fractured Item]
+    miss 0.424242 Miss +38% to Lightning Resistance | removes x1.0000 | -[+42% to Fire Resistance] +[+38% to Lightning Resistance (fractured)] +[--------] +[Fractured Item]
+    step Apply Incurable Hide targeting S2 (+42% to Fire Resistance) — 0% risk to kept mods
+    step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
+    step Estimated odds from the poe2db pool (6 mods; assumes one mod per Forgemark): 14% reduced Ignite Duration on you (27.3%) · +38% to Fire Resistance (15.2%) · +38% to Lightning Resistance (15.2%) · +38% to Cold Resistance (15.2%)
+    odds 0.272700 14% reduced Ignite Duration on you worth 15.0075
+    odds 0.151500 +38% to Fire Resistance worth 15.0075
+    odds 0.151500 +38% to Lightning Resistance worth 15.0075
+    odds 0.151500 +38% to Cold Resistance worth 15.0075
+    odds 0.136400 +27 to Dexterity worth 15.0075
+    odds 0.136400 +27 to Intelligence worth 15.0075
+  warning Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
 == glyph_hold, cheap
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
@@ -602,135 +642,163 @@
     step Exact poe2db pool (2 mods): +27 to maximum Mana (76.2%) · 87% increased Energy Shield (23.8%)
     odds 0.761900 +27 to maximum Mana worth 1.0005
     odds 0.238100 87% increased Energy Shield worth 1.0005
-  warning Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
+  forgemark_1x | HIDE | 1x Incurable Hide | Incurable Hide on S2 (+42% to Fire Resistance) | S2 | +42% to Fire Resistance | 0.3511d | risky
+    hit  0.272727 Reveal 14% reduced Ignite Duration on you | -[+42% to Fire Resistance] +[14% reduced Ignite Duration on you (fractured)] +[--------] +[Fractured Item]
+    hit  0.303030 Mid +38% to Cold Resistance | -[+42% to Fire Resistance] +[+38% to Cold Resistance (fractured)] +[--------] +[Fractured Item]
+    miss 0.424242 Miss +38% to Lightning Resistance | removes x1.0000 | -[+42% to Fire Resistance] +[+38% to Lightning Resistance (fractured)] +[--------] +[Fractured Item]
+    step Apply Incurable Hide targeting S2 (+42% to Fire Resistance) — 0% risk to kept mods
+    step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
+    step Estimated odds from the poe2db pool (6 mods; assumes one mod per Forgemark): 14% reduced Ignite Duration on you (27.3%) · +38% to Fire Resistance (15.2%) · +38% to Lightning Resistance (15.2%) · +38% to Cold Resistance (15.2%)
+    odds 0.272700 14% reduced Ignite Duration on you worth 1.0005
+    odds 0.151500 +38% to Fire Resistance worth 1.0005
+    odds 0.151500 +38% to Lightning Resistance worth 1.0005
+    odds 0.151500 +38% to Cold Resistance worth 1.0005
+    odds 0.136400 +27 to Dexterity worth 1.0005
+    odds 0.136400 +27 to Intelligence worth 1.0005
+  forgemark_2x | HIDE | 2x Incurable Hide | 2x Stacked Incurable Hide on S2 + S3 before Single Reveal | S2+S3 | +42% to Fire Resistance + +24% to Chaos Resistance | 0.7022d | risky
+    hit  0.268687 Both hit (14% reduced Ignite Duration on you + +38% to Lightning Resistance) | -[+42% to Fire Resistance] -[+24% to Chaos Resistance] +[14% reduced Ignite Duration on you (fractured)] +[+38% to Lightning Resistance (fractured)] +[--------] +[Fractured Item]
+    hit  0.505051 1 of 2 hit (14% reduced Ignite Duration on you + miss S3) | -[+42% to Fire Resistance] -[+24% to Chaos Resistance] +[14% reduced Ignite Duration on you (fractured)] +[+38% to Lightning Resistance (fractured)] +[--------] +[Fractured Item]
+    miss 0.226263 Miss both reveals | removes x1.0000 | item unchanged
+    step Apply 1st Incurable Hide onto S2 (DO NOT reveal yet!)
+    step Apply 2nd Incurable Hide onto S3 before clicking Reveal
+    step Click Reveal once to unveil & fracture both simultaneously
+    step Estimated odds: assumes one mod per Forgemark, and counts the two reveals as independent
+    odds 0.272700 14% reduced Ignite Duration on you worth 1.0005
+    odds 0.151500 +38% to Fire Resistance worth 1.0005
+    odds 0.151500 +38% to Lightning Resistance worth 1.0005
+    odds 0.151500 +38% to Cold Resistance worth 1.0005
+    odds 0.136400 +27 to Dexterity worth 1.0005
+    odds 0.136400 +27 to Intelligence worth 1.0005
+  warning Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
 == glyph_hold, no prices
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  warning Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
+  warning Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   warning Live price missing for Preserved Rib — dependent move skipped
   warning Live price missing for Greater Exalted Orb — dependent move skipped
+  warning Live price missing for Incurable Hide — dependent move skipped
 == glyph_hold, no pool
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  warning Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
+  warning Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   warning poe2db_1_0.json not loaded — pool-based moves (Desecrate, Lord Omens, Exalt, Forgemark, Whittle) skipped.
 == glyph_hold, one price missing
-  without adaptive alloy: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without adaptive catalyst: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without ancient collarbone: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without ancient jawbone: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without ancient rib: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without arcanist's etcher: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without armourer's scrap: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without artificer's orb: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without astrid's creativity: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without auric gold: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without bat idol: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without blacksmith's whetstone: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without blazing flux: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without bloodbound essence: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without bloodstone of sevira: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without bloodvial of eldra: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without bloodvial of komaki: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without bloodvial of rithva: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without bloodvial of sevira: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without carapace catalyst: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without chayula's catalyst: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without chilling flux: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without crackling flux: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without crimson iron: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without esh's catalyst: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without essence of horror: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without essence of the breach: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without essence of the sanguar: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without eternal gold: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without expansive alloy: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without flesh catalyst: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without fracturing orb: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without gnawed collarbone: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without gnawed jawbone: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without gnawed rib: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without greater chaos orb: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without greater essence of abrasion: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without greater essence of alacrity: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without greater essence of electricity: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without greater essence of flames: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without greater essence of haste: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without greater essence of ice: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without greater essence of opulence: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without greater essence of seeking: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without greater exalted orb: -[exalt_open_p] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES. | Live price missing for Greater Exalted Orb — dependent move skipped
-  without greater iron rune: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without greater orb of augmentation: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without greater orb of transmutation: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without greater regal orb: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without incurable hide: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without masterwork rune: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without necrotic catalyst: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without neural catalyst: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without omen of abyssal echoes: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without omen of catalysing exaltation: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without omen of dextral annulment: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without omen of dextral crystallisation: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without omen of dextral erasure: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without omen of dextral exaltation: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without omen of dextral necromancy: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without omen of greater exaltation: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without omen of light: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without omen of sinistral annulment: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without omen of sinistral crystallisation: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without omen of sinistral erasure: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without omen of sinistral exaltation: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without omen of sinistral necromancy: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without omen of the blackblooded: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without omen of the liege: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without omen of the sovereign: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without omen of whittling: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without orb of alchemy: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without orb of annulment: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without perfect chaos orb: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without perfect essence of abrasion: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without perfect essence of alacrity: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without perfect essence of battle: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without perfect essence of command: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without perfect essence of enhancement: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without perfect essence of haste: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without perfect essence of opulence: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without perfect essence of ruin: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without perfect essence of seeking: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without perfect essence of sorcery: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without perfect essence of the body: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without perfect exalted orb: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without perfect iron rune: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without perfect orb of augmentation: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without perfect orb of transmutation: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without perfect regal orb: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without preserved collarbone: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without preserved cranium: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without preserved jawbone: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without preserved rib: -[desecrate_open_p] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES. | Live price missing for Preserved Rib — dependent move skipped
-  without prismatic alloy: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without protective alloy: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without raw bloodstone: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without reaver catalyst: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without runic alloy: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without sanguar oil: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without sanguar resin: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without sanguar thread: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without sanguine iron: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without scarlet hide: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without sibilant catalyst: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without skittering catalyst: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without sovereign alloy: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without sovereign iron: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without tul's catalyst: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without undying hide: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without uul-netol's catalyst: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without vermilion gold: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without void flux: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
-  without xoph's catalyst: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.
+  without adaptive alloy: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without adaptive catalyst: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without ancient collarbone: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without ancient jawbone: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without ancient rib: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without arcanist's etcher: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without armourer's scrap: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without artificer's orb: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without astrid's creativity: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without auric gold: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without bat idol: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without blacksmith's whetstone: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without blazing flux: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without bloodbound essence: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without bloodstone of sevira: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without bloodvial of eldra: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without bloodvial of komaki: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without bloodvial of rithva: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without bloodvial of sevira: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without carapace catalyst: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without chayula's catalyst: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without chilling flux: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without crackling flux: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without crimson iron: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without esh's catalyst: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without essence of horror: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without essence of the breach: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without essence of the sanguar: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without eternal gold: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without expansive alloy: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without flesh catalyst: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without fracturing orb: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without gnawed collarbone: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without gnawed jawbone: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without gnawed rib: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without greater chaos orb: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without greater essence of abrasion: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without greater essence of alacrity: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without greater essence of electricity: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without greater essence of flames: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without greater essence of haste: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without greater essence of ice: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without greater essence of opulence: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without greater essence of seeking: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without greater exalted orb: -[exalt_open_p] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once. | Live price missing for Greater Exalted Orb — dependent move skipped
+  without greater iron rune: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without greater orb of augmentation: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without greater orb of transmutation: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without greater regal orb: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without incurable hide: -[forgemark_1x forgemark_2x] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once. | Live price missing for Incurable Hide — dependent move skipped
+  without masterwork rune: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without necrotic catalyst: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without neural catalyst: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without omen of abyssal echoes: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without omen of catalysing exaltation: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without omen of dextral annulment: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without omen of dextral crystallisation: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without omen of dextral erasure: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without omen of dextral exaltation: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without omen of dextral necromancy: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without omen of greater exaltation: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without omen of light: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without omen of sinistral annulment: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without omen of sinistral crystallisation: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without omen of sinistral erasure: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without omen of sinistral exaltation: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without omen of sinistral necromancy: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without omen of the blackblooded: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without omen of the liege: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without omen of the sovereign: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without omen of whittling: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without orb of alchemy: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without orb of annulment: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without perfect chaos orb: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without perfect essence of abrasion: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without perfect essence of alacrity: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without perfect essence of battle: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without perfect essence of command: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without perfect essence of enhancement: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without perfect essence of haste: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without perfect essence of opulence: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without perfect essence of ruin: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without perfect essence of seeking: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without perfect essence of sorcery: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without perfect essence of the body: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without perfect exalted orb: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without perfect iron rune: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without perfect orb of augmentation: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without perfect orb of transmutation: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without perfect regal orb: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without preserved collarbone: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without preserved cranium: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without preserved jawbone: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without preserved rib: -[desecrate_open_p] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once. | Live price missing for Preserved Rib — dependent move skipped
+  without prismatic alloy: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without protective alloy: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without raw bloodstone: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without reaver catalyst: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without runic alloy: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without sanguar oil: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without sanguar resin: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without sanguar thread: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without sanguine iron: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without scarlet hide: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without sibilant catalyst: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without skittering catalyst: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without sovereign alloy: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without sovereign iron: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without tul's catalyst: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without undying hide: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without uul-netol's catalyst: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without vermilion gold: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without void flux: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without xoph's catalyst: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
 == rapture_emblem, base
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged

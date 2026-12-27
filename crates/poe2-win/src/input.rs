@@ -94,6 +94,8 @@ pub enum HotkeyAction {
     ExactPrice,
     /// Read clipboard once for rare valuation / PoB2 upgrade check (`Alt+C`).
     CheckRareClipboard,
+    /// Send `/hideout` in chat (`F5`).
+    GoToHideout,
     /// Cycle Merchant Tab Reprice Overlay across tabs with cuts (`F6`).
     CycleRepriceOverlay,
     /// Cycle Craft Stash (Wisdom Tabs) Overlay across scanned tabs (`F7`).
@@ -324,15 +326,15 @@ impl KeyEdgeTracker {
 pub mod win {
     pub use super::{KeyEdgeTracker, KeyPollSnapshot, ScanKey};
     use super::HotkeyAction;
-    use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::{Arc, Mutex, mpsc};
     use std::thread::JoinHandle;
     use windows::Win32::Foundation::{LPARAM, POINT, WPARAM};
     use windows::Win32::System::Threading::GetCurrentThreadId;
     use windows::Win32::UI::Input::KeyboardAndMouse::{
         GetAsyncKeyState, MOD_NOREPEAT, RegisterHotKey, UnregisterHotKey, VK_A, VK_C, VK_CONTROL,
-        VK_D, VK_DOWN, VK_E, VK_ESCAPE, VK_F, VK_F2, VK_F3, VK_F4, VK_F6, VK_F7, VK_F8, VK_F9,
-        VK_LBUTTON, VK_LEFT, VK_MENU, VK_OEM_3, VK_RIGHT, VK_S, VK_SHIFT, VK_SPACE, VK_UP, VK_V,
+        VK_D, VK_DOWN, VK_E, VK_ESCAPE, VK_F, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8,
+        VK_F9, VK_LBUTTON, VK_LEFT, VK_MENU, VK_OEM_3, VK_RIGHT, VK_S, VK_SHIFT, VK_SPACE, VK_UP, VK_V,
         VK_W,
     };
     use windows::Win32::UI::WindowsAndMessaging::{
@@ -340,24 +342,83 @@ pub mod win {
         WM_HOTKEY, WM_QUIT,
     };
 
-    const HOTKEY_ID_F6: i32 = 0x50E2;
-    const HOTKEY_ID_F7: i32 = 0x50E3;
     const WM_SYNC_HOTKEYS: u32 = WM_APP + 1;
 
-    struct HotkeyCounters {
-        f6_hits: AtomicU32,
-        f7_hits: AtomicU32,
-        f6_registered: AtomicBool,
-        f7_registered: AtomicBool,
+    /// A key taken from Windows before PoE2 sees it. The discriminant is its index and mask bit.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Intercepted {
+        F5,
+        F6,
+        F7,
     }
 
-    /// Dedicated Win32 `RegisterHotKey` listener thread for `F6` (Reprice Overlay) and `F7`
-    /// (Craft Stash Overlay). Intercepting these keys at the OS level prevents PoE2 from ever
-    /// receiving them or closing open stash/merchant panels.
+    impl Intercepted {
+        const ALL: [Self; 3] = [Self::F5, Self::F6, Self::F7];
+
+        fn id(self) -> i32 {
+            0x50E1 + self as i32
+        }
+        fn bit(self) -> u32 {
+            1 << self as u32
+        }
+        fn vk(self) -> u32 {
+            u32::from(match self {
+                Self::F5 => VK_F5.0,
+                Self::F6 => VK_F6.0,
+                Self::F7 => VK_F7.0,
+            })
+        }
+    }
+
+    /// Which keys to take from Windows right now.
+    fn wanted_mask(overlay_keys: bool, hideout_key: bool) -> u32 {
+        let overlay = Intercepted::F6.bit() | Intercepted::F7.bit();
+        u32::from(overlay_keys) * overlay + u32::from(hideout_key) * Intercepted::F5.bit()
+    }
+
+    #[derive(Default)]
+    struct HotkeyCounters {
+        hits: [AtomicU32; 3],
+        /// Bits of the keys Windows gave us.
+        registered: AtomicU32,
+    }
+
+    impl HotkeyCounters {
+        /// Register and unregister keys until exactly the `want` bits are held. Must run on the
+        /// listener thread: Windows ties a hotkey to the thread that registered it.
+        fn sync(&self, want: u32) {
+            for key in Intercepted::ALL {
+                let held = self.registered.load(Ordering::Acquire) & key.bit() != 0;
+                let wanted = want & key.bit() != 0;
+                if wanted && !held {
+                    match unsafe { RegisterHotKey(None, key.id(), MOD_NOREPEAT, key.vk()) } {
+                        Ok(()) => {
+                            self.registered.fetch_or(key.bit(), Ordering::AcqRel);
+                        }
+                        Err(e) if key == Intercepted::F5 => tracing::warn!(
+                            error = %e,
+                            "another program already uses F5 (PoE Overlay?); the hideout key stays off so /hideout is not sent twice"
+                        ),
+                        Err(e) => tracing::warn!(
+                            error = %e,
+                            "RegisterHotKey({key:?}) failed; falling back to passive poll"
+                        ),
+                    }
+                } else if held && !wanted {
+                    let _ = unsafe { UnregisterHotKey(None, key.id()) };
+                    self.registered.fetch_and(!key.bit(), Ordering::AcqRel);
+                }
+            }
+        }
+    }
+
+    /// Dedicated Win32 `RegisterHotKey` listener thread for `F5` (hideout), `F6` (Reprice Overlay)
+    /// and `F7` (Craft Stash Overlay). Intercepting these keys at the OS level prevents PoE2 from
+    /// ever receiving them or closing open stash/merchant panels.
     pub struct GlobalHotkeyHandle {
         tid: u32,
         counters: Arc<HotkeyCounters>,
-        last_active: AtomicBool,
+        wanted: AtomicU32,
         join: Mutex<Option<JoinHandle<()>>>,
     }
 
@@ -365,20 +426,15 @@ pub mod win {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             f.debug_struct("GlobalHotkeyHandle")
                 .field("tid", &self.tid)
-                .field("f6_registered", &self.counters.f6_registered.load(Ordering::Relaxed))
-                .field("f7_registered", &self.counters.f7_registered.load(Ordering::Relaxed))
+                .field("registered", &self.counters.registered.load(Ordering::Relaxed))
                 .finish()
         }
     }
 
     impl GlobalHotkeyHandle {
-        pub fn spawn(initial_active: bool) -> Option<Self> {
-            let counters = Arc::new(HotkeyCounters {
-                f6_hits: AtomicU32::new(0),
-                f7_hits: AtomicU32::new(0),
-                f6_registered: AtomicBool::new(false),
-                f7_registered: AtomicBool::new(false),
-            });
+        /// Start the listener with no key registered.
+        pub fn spawn() -> Option<Self> {
+            let counters = Arc::new(HotkeyCounters::default());
             let bg_counters = Arc::clone(&counters);
             let (ready_tx, ready_rx) = mpsc::sync_channel::<u32>(1);
 
@@ -386,93 +442,24 @@ pub mod win {
                 .name("poe2-global-hotkeys".into())
                 .spawn(move || unsafe {
                     // Force Windows to allocate a message queue on this thread before publishing tid.
-                    let mut init_msg = MSG::default();
-                    let _ = PeekMessageW(&mut init_msg, None, 0, 0, PM_NOREMOVE);
-                    let tid = GetCurrentThreadId();
-                    let _ = ready_tx.send(tid);
-
-                    let mut reg_f6 = false;
-                    let mut reg_f7 = false;
-
-                    let sync_registrations = |want: bool, r6: &mut bool, r7: &mut bool| {
-                        if want {
-                            if !*r6 {
-                                match RegisterHotKey(
-                                    None,
-                                    HOTKEY_ID_F6,
-                                    MOD_NOREPEAT,
-                                    VK_F6.0 as u32,
-                                ) {
-                                    Ok(()) => {
-                                        *r6 = true;
-                                        bg_counters.f6_registered.store(true, Ordering::Release);
-                                    }
-                                    Err(e) => {
-                                        tracing::warn!(
-                                            error = %e,
-                                            "RegisterHotKey(F6) failed; falling back to passive poll"
-                                        );
-                                        bg_counters.f6_registered.store(false, Ordering::Release);
-                                    }
-                                }
-                            }
-                            if !*r7 {
-                                match RegisterHotKey(
-                                    None,
-                                    HOTKEY_ID_F7,
-                                    MOD_NOREPEAT,
-                                    VK_F7.0 as u32,
-                                ) {
-                                    Ok(()) => {
-                                        *r7 = true;
-                                        bg_counters.f7_registered.store(true, Ordering::Release);
-                                    }
-                                    Err(e) => {
-                                        tracing::warn!(
-                                            error = %e,
-                                            "RegisterHotKey(F7) failed; falling back to passive poll"
-                                        );
-                                        bg_counters.f7_registered.store(false, Ordering::Release);
-                                    }
-                                }
-                            }
-                        } else {
-                            if *r6 {
-                                let _ = UnregisterHotKey(None, HOTKEY_ID_F6);
-                                *r6 = false;
-                                bg_counters.f6_registered.store(false, Ordering::Release);
-                            }
-                            if *r7 {
-                                let _ = UnregisterHotKey(None, HOTKEY_ID_F7);
-                                *r7 = false;
-                                bg_counters.f7_registered.store(false, Ordering::Release);
-                            }
-                        }
-                    };
-
-                    if initial_active {
-                        sync_registrations(true, &mut reg_f6, &mut reg_f7);
-                    }
-
                     let mut msg = MSG::default();
+                    let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+                    let _ = ready_tx.send(GetCurrentThreadId());
+
                     while GetMessageW(&mut msg, None, 0, 0).as_bool() {
                         match msg.message {
                             WM_HOTKEY => {
-                                let id = msg.wParam.0 as i32;
-                                if id == HOTKEY_ID_F6 {
-                                    bg_counters.f6_hits.fetch_add(1, Ordering::AcqRel);
-                                } else if id == HOTKEY_ID_F7 {
-                                    bg_counters.f7_hits.fetch_add(1, Ordering::AcqRel);
+                                for key in Intercepted::ALL {
+                                    if msg.wParam.0 as i32 == key.id() {
+                                        bg_counters.hits[key as usize].fetch_add(1, Ordering::AcqRel);
+                                    }
                                 }
                             }
-                            WM_SYNC_HOTKEYS => {
-                                sync_registrations(msg.wParam.0 != 0, &mut reg_f6, &mut reg_f7);
-                            }
+                            WM_SYNC_HOTKEYS => bg_counters.sync(msg.wParam.0 as u32),
                             _ => {}
                         }
                     }
-
-                    sync_registrations(false, &mut reg_f6, &mut reg_f7);
+                    bg_counters.sync(0);
                 })
                 .ok()?;
 
@@ -480,39 +467,30 @@ pub mod win {
             Some(Self {
                 tid,
                 counters,
-                last_active: AtomicBool::new(initial_active),
+                wanted: AtomicU32::new(0),
                 join: Mutex::new(Some(join)),
             })
         }
 
-        pub fn set_active(&self, active: bool) {
-            let prev = self.last_active.swap(active, Ordering::AcqRel);
-            if prev != active {
+        fn set_wanted(&self, want: u32) {
+            if self.wanted.swap(want, Ordering::AcqRel) != want {
                 unsafe {
                     let _ = PostThreadMessageW(
                         self.tid,
                         WM_SYNC_HOTKEYS,
-                        WPARAM(usize::from(active)),
+                        WPARAM(want as usize),
                         LPARAM(0),
                     );
                 }
             }
         }
 
-        pub fn f6_registered(&self) -> bool {
-            self.counters.f6_registered.load(Ordering::Acquire)
+        fn is_registered(&self, key: Intercepted) -> bool {
+            self.counters.registered.load(Ordering::Acquire) & key.bit() != 0
         }
 
-        pub fn f7_registered(&self) -> bool {
-            self.counters.f7_registered.load(Ordering::Acquire)
-        }
-
-        pub fn take_f6_hits(&self) -> u32 {
-            self.counters.f6_hits.swap(0, Ordering::AcqRel)
-        }
-
-        pub fn take_f7_hits(&self) -> u32 {
-            self.counters.f7_hits.swap(0, Ordering::AcqRel)
+        fn take_hits(&self, key: Intercepted) -> u32 {
+            self.counters.hits[key as usize].swap(0, Ordering::AcqRel)
         }
     }
 
@@ -557,35 +535,39 @@ pub mod win {
     }
 
     impl KeyEdgeTracker {
-        /// Spawn the dedicated Win32 `RegisterHotKey` listener thread for `F6` and `F7`.
-        /// Call [`Self::sync_global_hotkeys`] with `poe_in_front && enabled` so `F6`/`F7`
-        /// are intercepted while PoE2 is focused (preventing in-game panel dismissal) and
-        /// released cleanly whenever the user switches to another application.
-        pub fn enable_global_hotkeys(&mut self, initial_active: bool) {
+        /// Spawn the dedicated Win32 `RegisterHotKey` listener thread. It holds no key until
+        /// [`Self::sync_global_hotkeys`] asks for some.
+        pub fn enable_global_hotkeys(&mut self) {
             if self.global_hotkeys.is_none() {
-                self.global_hotkeys = GlobalHotkeyHandle::spawn(initial_active).map(Arc::new);
+                self.global_hotkeys = GlobalHotkeyHandle::spawn().map(Arc::new);
             }
         }
 
-        /// Dynamically enable or suspend `RegisterHotKey` interception for `F6` and `F7`.
-        pub fn sync_global_hotkeys(&self, active: bool) {
+        /// Take `F6`/`F7` (`overlay_keys`) and `F5` (`hideout_key`) from Windows, or give them
+        /// back. Pass `false` whenever PoE2 is not focused so other programs get the keys.
+        pub fn sync_global_hotkeys(&self, overlay_keys: bool, hideout_key: bool) {
             if let Some(ref hk) = self.global_hotkeys {
-                hk.set_active(active);
+                hk.set_wanted(wanted_mask(overlay_keys, hideout_key));
             }
         }
 
-        /// Rising-edge key poll combining `RegisterHotKey` interception (`F6`/`F7`) with
-        /// passive `GetAsyncKeyState` polling for movement/dismiss and fallback keys.
+        /// Rising-edge key poll combining `RegisterHotKey` interception (`F5`/`F6`/`F7`) with
+        /// passive `GetAsyncKeyState` polling for movement/dismiss and fallback keys. `F5` has no
+        /// fallback: if another program owns it, that program may be sending `/hideout` itself.
         pub fn poll(&mut self) -> Vec<HotkeyAction> {
             let scan_vk = scan_key_vk(self.scan_key);
             let mut intercepted = Vec::new();
             let (f6_intercepted, f7_intercepted) = if let Some(ref hk) = self.global_hotkeys {
-                let f6_reg = hk.f6_registered();
-                let f7_reg = hk.f7_registered();
-                for _ in 0..hk.take_f6_hits().min(4) {
+                let f6_reg = hk.is_registered(Intercepted::F6);
+                let f7_reg = hk.is_registered(Intercepted::F7);
+                // Presses that piled up while the worker was busy still send one command.
+                if hk.take_hits(Intercepted::F5) > 0 {
+                    intercepted.push(HotkeyAction::GoToHideout);
+                }
+                for _ in 0..hk.take_hits(Intercepted::F6).min(4) {
                     intercepted.push(HotkeyAction::CycleRepriceOverlay);
                 }
-                for _ in 0..hk.take_f7_hits().min(4) {
+                for _ in 0..hk.take_hits(Intercepted::F7).min(4) {
                     intercepted.push(HotkeyAction::CycleCraftStashOverlay);
                 }
                 (f6_reg, f7_reg)
@@ -624,6 +606,21 @@ pub mod win {
             };
             out.extend(intercepted);
             out
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn each_key_has_its_own_id_and_bit() {
+            assert_eq!(Intercepted::ALL.map(Intercepted::id), [0x50E1, 0x50E2, 0x50E3]);
+            assert_eq!(Intercepted::ALL.map(Intercepted::bit), [1, 2, 4]);
+            assert_eq!(wanted_mask(false, false), 0);
+            assert_eq!(wanted_mask(false, true), Intercepted::F5.bit());
+            assert_eq!(wanted_mask(true, false) & Intercepted::F5.bit(), 0);
+            assert_eq!(wanted_mask(true, true), 7);
         }
     }
 }

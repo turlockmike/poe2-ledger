@@ -189,6 +189,7 @@ pub(crate) fn apply_settings_payload(settings: &mut Settings, payload: &Settings
     settings.auto_map_runs = payload.auto_map_runs;
     settings.enable_rare_check = payload.enable_rare_check;
     settings.enable_ctrl_c_sim = payload.enable_ctrl_c_sim;
+    settings.enable_hideout_key = payload.enable_hideout_key;
     settings.tooltip_cutout = payload.tooltip_cutout;
     settings.trade_in_person = payload.trade_in_person;
     settings.start_minimized = payload.start_minimized;
@@ -828,6 +829,7 @@ impl LedgerApp {
             auto_map_runs: s.auto_map_runs,
             enable_rare_check: s.enable_rare_check,
             enable_ctrl_c_sim: s.enable_ctrl_c_sim,
+            enable_hideout_key: s.enable_hideout_key,
             tooltip_cutout: s.tooltip_cutout,
             trade_in_person: s.trade_in_person,
             start_minimized: s.start_minimized,
@@ -3295,6 +3297,7 @@ impl LedgerApp {
             ("Trade In-Person Mode", "Prefer live in-person listings for Trade2", s.trade_in_person),
             ("Start Minimized to Tray", "Launch silently into the Windows System Tray", s.start_minimized),
             ("Keep overlay visible on Alt+Tab (multi-monitor)", "Keep active HUD visible when PoE2 loses focus (still dismisses on Esc, move, zone change, or minimize)", s.keep_overlay_visible_when_unfocused),
+            ("Hideout Key (F5)", "Type /hideout in game chat, once per key press", s.enable_hideout_key),
         ];
         let features_card = poe_card()
             .flex()
@@ -3328,6 +3331,7 @@ impl LedgerApp {
                             5 => p.trade_in_person = !p.trade_in_person,
                             6 => p.start_minimized = !p.start_minimized,
                             7 => p.keep_overlay_visible_when_unfocused = !p.keep_overlay_visible_when_unfocused,
+                            8 => p.enable_hideout_key = !p.enable_hideout_key,
                             _ => {}
                         }
                         this.push_settings(p, None, cx);
@@ -3698,8 +3702,9 @@ impl LedgerApp {
             .child(
                 div()
                     .grid()
-                    .grid_cols(4)
+                    .grid_cols(5)
                     .gap(px(10.0))
+                    .child(hotkey_tile(&["F5"], "Go to Hideout", "Types /hideout in game chat, once per press"))
                     .child(hotkey_tile(active_scan_key.keycap_parts(), "Scan Stash & Bag", "1 manual screen capture -> price overlay & ledger"))
                     .child(hotkey_tile(&["Ctrl", "C"], "Instant Upgrade Sim", "1 clipboard read -> pob2 DPS/EHP/Red-Flag card"))
                     .child(hotkey_tile(&["Ctrl", "V"], "Equip Item to Build", "If clipboard has PoE2 gear, commits it into active build"))
@@ -4578,6 +4583,7 @@ mod tests {
             auto_map_runs: true,
             enable_rare_check: true,
             enable_ctrl_c_sim: true,
+            enable_hideout_key: false,
             tooltip_cutout: true,
             trade_in_person: false,
             start_minimized: false,
@@ -4603,6 +4609,7 @@ mod tests {
         assert_eq!(settings.min_craft_net_div, 0.0);
         assert_eq!(settings.farming_csv_path.as_deref(), Some("runs.csv"));
         assert_eq!(settings.scan_key, "F2");
+        assert!(!settings.enable_hideout_key);
 
         // Explicit updates apply cleanly
         let mut payload2 = payload;

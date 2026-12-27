@@ -732,6 +732,44 @@ mod tests {
     }
 
     #[test]
+    fn ggg_policy_one_chat_command_per_key_press() {
+        // The app may send keys from one place only (poe2-win/src/chat.rs), and only the hotkey
+        // handler may call it. Checked over every source file, so a new one cannot slip in.
+        fn visit(dir: &std::path::Path, found: &mut Vec<(String, &'static str)>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    visit(&path, found);
+                } else if path.extension().is_some_and(|e| e == "rs") {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    for needle in [
+                        concat!("Send", "Input("),
+                        concat!("keybd", "_event("),
+                        concat!("mouse", "_event("),
+                        concat!("(self.send_", "hideout)("),
+                    ] {
+                        for _ in text.matches(needle) {
+                            let name = path.file_name().unwrap().to_string_lossy().into_owned();
+                            found.push((name, needle));
+                        }
+                    }
+                }
+            }
+        }
+        let mut found = Vec::new();
+        visit(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(".."), &mut found);
+        found.sort();
+        assert_eq!(
+            found,
+            [
+                ("chat.rs".to_string(), concat!("Send", "Input(")),
+                ("hotkeys.rs".to_string(), concat!("(self.send_", "hideout)(")),
+            ]
+        );
+        assert_eq!(poe2_win::chat::HIDEOUT_COMMAND, "/hideout");
+    }
+
+    #[test]
     fn pending_craft_hud_timeout_covers_deep_ring_solves() {
         let src = include_str!("hud_worker.rs");
         assert!(

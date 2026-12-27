@@ -6,8 +6,9 @@ Reads the 1.0 mod database (`poe2db_1_0.json`, the file the craft solver uses) a
   - every equippable base: name, item class, mod group and which defences it has
   - every normal prefix and suffix tier per mod group: affix name, tier, tags and roll ranges
 
-Mod groups without tiers in the mod database (traps, diamonds and time-lost jewels) have no entry, so
-their mods are shown without a tier.
+Mod groups without tiers in the mod database have no entry, so their mods are shown without a tier: traps,
+diamonds, time-lost jewels, and the helmets, gloves and boots that need all three attributes (Grand Visage,
+Grand Manchettes, Grand Cuisses). `only_known_mod_groups_have_no_tiers` keeps the list.
 
     python tools/build-filter-db.py --mods <path>/poe2db_1_0.json
 """
