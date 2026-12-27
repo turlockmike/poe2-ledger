@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use poe2_craft_solver::estimates::{
-    self, BLOODMARK_WEIGHTS, BONE_PREFIX_CHANCE, BONE_SIDE, HIDDEN_ORDINARY_WEIGHTS, SIDE_BY_WEIGHT, SIDE_SPLIT,
+    self, BLOODMARK_WEIGHTS, BONE_PREFIX_CHANCE, BONE_SIDE, FORGEMARK_REVEAL, HIDDEN_ORDINARY_WEIGHTS, SIDE_BY_WEIGHT, SIDE_SPLIT,
 };
 use poe2_craft_solver::poe2db::{Poe2Db, PooledTier};
 use poe2_craft_solver::solver::SolverPrices;
@@ -1858,7 +1858,7 @@ fn evaluate_mechanic(
                 open_s.max(1),
                 blocked,
             );
-            eval_exalt_pool(
+            let mut result = eval_exalt_pool(
                 &pool,
                 matcher,
                 req.side,
@@ -1866,7 +1866,9 @@ fn evaluate_mechanic(
                 open_s.max(1),
                 req.side_split,
                 false,
-            )
+            );
+            result.estimates.push(&FORGEMARK_REVEAL);
+            result
         }
         CraftMechanic::Essence { guaranteed_family } => {
             let is_blocked = blocked

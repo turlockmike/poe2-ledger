@@ -10,7 +10,7 @@ All notable changes to **poe2-ledger** are documented here.
 - **Crafting odds count a mod's groups on both sides:** a held or added mod such as "+Strength and Dexterity" now blocks both of its groups everywhere, in `pcb odds`, `pcb sweetspot`, the simulator tab and the craft advisor.
 - **Well of Souls odds match what players counted:** from item level 65 one choice is always a Desecrated-only mod and each other choice is one 8% of the time. The simulator and the advisor now use the same rule; before, they disagreed.
 - **Estimates are labelled:** odds that rest on something the game data does not say, such as hidden weights, now say so.
-- **Forgemarks give one mod:** the advisor counted the best of three; a reveal at the Reforging Bench is one random mod.
+- **Forgemarks give one mod:** the advisor counted the best of three; it now counts one random mod, as player guides describe, and labels that as an estimate.
 - **Whittling odds cover ties:** when several mods share the lowest level, the advisor averages over them, and the new mod can land on either open side.
 - **Bones offer at most 3 choices:** `pcb odds --choices` above 3 is now refused for them.
 - **Ancient bones need item level 40:** the craft simulator now refuses them on lower items instead of giving odds.

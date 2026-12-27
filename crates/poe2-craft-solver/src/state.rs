@@ -850,22 +850,6 @@ impl CraftState {
     }
 
     #[inline]
-    pub fn as_magic(&self) -> Self {
-        let mut ns = *self;
-        ns.rarity = RARITY_MAGIC;
-        ns.is_magic = true;
-        ns
-    }
-
-    #[inline]
-    pub fn as_rare(&self) -> Self {
-        let mut ns = *self;
-        ns.rarity = RARITY_RARE;
-        ns.is_magic = false;
-        ns
-    }
-
-    #[inline]
     pub fn sort_in_place(&mut self) {
         let n = self.len as usize;
         let mut i = 1;
@@ -899,11 +883,6 @@ impl CraftState {
     }
 
     #[inline]
-    pub fn with_added2(&self, t1: u64, t2: u64) -> Self {
-        self.with_added(t1).with_added(t2)
-    }
-
-    #[inline]
     pub fn with_removed(&self, idx: usize) -> Self {
         let mut ns = self.empty_preserving_meta();
         let n = self.len as usize;
@@ -918,28 +897,6 @@ impl CraftState {
         }
         ns.len = w as u8;
         ns
-    }
-
-    #[inline]
-    pub fn with_replaced(&self, idx: usize, tok: u64) -> Self {
-        self.with_removed(idx).with_added(tok)
-    }
-
-    #[inline]
-    pub fn fx_hash(&self) -> u64 {
-        let eff_rarity = if self.is_magic {
-            RARITY_MAGIC
-        } else {
-            self.rarity
-        } as u64;
-        let astrid_bit = (self.astrid_socketed as u64) << 7;
-        let mut h: u64 = ((self.len as u64) | (eff_rarity << 4) | astrid_bit)
-            .wrapping_mul(0x517cc1b727220a95);
-        let n = self.len as usize;
-        for i in 0..n {
-            h = (h.rotate_left(5) ^ self.mods[i]).wrapping_mul(0x517cc1b727220a95);
-        }
-        h ^ (h >> 32)
     }
 
     #[inline]
@@ -1085,106 +1042,6 @@ impl CraftState {
             }
         }
         mask
-    }
-}
-
-/// Fast zero-dependency, 100%-safe open-addressing FxHashMap for Copy keys and values.
-pub struct FastMap<K: Copy + Eq, V: Copy> {
-    keys: Vec<K>,
-    vals: Vec<V>,
-    occ: Vec<u8>,
-    mask: usize,
-    len: usize,
-    empty_key: K,
-    empty_val: V,
-}
-
-impl<K: Copy + Eq, V: Copy> FastMap<K, V> {
-    pub fn with_capacity(cap: usize, empty_key: K, empty_val: V) -> Self {
-        let mut size = 64usize;
-        while size < cap.saturating_mul(2) {
-            size <<= 1;
-        }
-        Self {
-            keys: vec![empty_key; size],
-            vals: vec![empty_val; size],
-            occ: vec![0u8; size],
-            mask: size - 1,
-            len: 0,
-            empty_key,
-            empty_val,
-        }
-    }
-
-    #[inline]
-    pub fn get(&self, key: K, hash: u64) -> Option<&V> {
-        let mut idx = (hash as usize) & self.mask;
-        loop {
-            if self.occ[idx] == 0 {
-                return None;
-            }
-            if self.keys[idx] == key {
-                return Some(&self.vals[idx]);
-            }
-            idx = (idx + 1) & self.mask;
-        }
-    }
-
-    #[inline]
-    pub fn insert(&mut self, key: K, hash: u64, val: V, hash_fn: impl Fn(&K) -> u64) {
-        if (self.len + 1) * 10 >= (self.mask + 1) * 7 {
-            self.grow(hash_fn);
-        }
-        let mut idx = (hash as usize) & self.mask;
-        loop {
-            if self.occ[idx] == 0 {
-                self.keys[idx] = key;
-                self.vals[idx] = val;
-                self.occ[idx] = 1;
-                self.len += 1;
-                return;
-            }
-            if self.keys[idx] == key {
-                self.vals[idx] = val;
-                return;
-            }
-            idx = (idx + 1) & self.mask;
-        }
-    }
-
-    fn grow(&mut self, hash_fn: impl Fn(&K) -> u64) {
-        let new_size = (self.mask + 1) * 2;
-        let new_mask = new_size - 1;
-        let mut new_keys = vec![self.empty_key; new_size];
-        let mut new_vals = vec![self.empty_val; new_size];
-        let mut new_occ = vec![0u8; new_size];
-        for i in 0..=self.mask {
-            if self.occ[i] != 0 {
-                let k = self.keys[i];
-                let v = self.vals[i];
-                let mut idx = (hash_fn(&k) as usize) & new_mask;
-                while new_occ[idx] != 0 {
-                    idx = (idx + 1) & new_mask;
-                }
-                new_keys[idx] = k;
-                new_vals[idx] = v;
-                new_occ[idx] = 1;
-            }
-        }
-        self.keys = new_keys;
-        self.vals = new_vals;
-        self.occ = new_occ;
-        self.mask = new_mask;
-    }
-
-    #[inline]
-    pub fn len(&self) -> usize {
-        self.len
-    }
-
-    #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.len == 0
     }
 }
 

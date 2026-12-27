@@ -89,6 +89,14 @@ pub static BLOODMARK_WEIGHTS: Estimate = Estimate {
     source: "poe2db.tw lists most of them at a placeholder weight of 1.",
 };
 
+pub static FORGEMARK_REVEAL: Estimate = Estimate {
+    name: "one mod per Forgemark",
+    text: "a revealed Forgemark becomes one random mod, with no choice between several",
+    confidence: "likely",
+    source: "Two player guides (conquestcapped.com, u4gm.com) describe a random replacement and none a choice. \
+             No official statement, and no capture of the reveal window; the screen reader still accepts 2-3 choices there.",
+};
+
 /// `estimates` without repeats, as the lines users see.
 pub fn labels(estimates: impl IntoIterator<Item = &'static Estimate>) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();

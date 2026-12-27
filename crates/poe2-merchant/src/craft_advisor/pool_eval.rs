@@ -10,7 +10,7 @@
 use crate::craft_advisor::moves::{CandidateOutcome, OutcomeAlgebra};
 use crate::craft_advisor::synth::remove_mod_and_add;
 use crate::local_model::{LocalFactorModel, ModelOverridesFile, normalize_mod_key_and_roll};
-use poe2_craft_solver::estimates::SIDE_BY_WEIGHT;
+use poe2_craft_solver::estimates::{FORGEMARK_REVEAL, SIDE_BY_WEIGHT};
 use poe2_craft_solver::poe2db::PooledTier;
 use poe2_craft_solver::{Draw, DrawMod, Estimate, ParsedItem, Poe2Db, WELL_CHOICES, state_from_parsed};
 use serde::{Deserialize, Serialize};
@@ -400,12 +400,14 @@ pub fn evaluate_normal_pool_move(
     let pool_size = pool.len();
     let (dist, draw) =
         if include_desecrated { best_offered(pool, false) } else { best_drawn(pool, draws_k) };
+    // Only a revealed Forgemark adds a Fractured mod.
+    let reveal = mark_fractured.then_some(&FORGEMARK_REVEAL);
     summarize_pool_move(
         parsed,
         item_text,
         &dist,
         pool_size,
-        draw.estimates().to_vec(),
+        draw.estimates().iter().copied().chain(reveal).collect(),
         |_| removed_factor,
         mark_fractured,
         mark_desecrated,

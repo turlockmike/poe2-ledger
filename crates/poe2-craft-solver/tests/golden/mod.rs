@@ -87,6 +87,25 @@ pub struct Expect {
     pub legal: Option<bool>,
 }
 
+/// A slot with 4 Desecrated-only suffixes, `D1` to `D4`, and 4 ordinary ones, all in groups of their own.
+/// From item level 65 a bone offers 1 Desecrated-only mod plus 8% of one on each other choice, so `D1` is
+/// offered (1 + 2 x 0.08) / 4 of the time.
+pub const FOUR_DESECRATED_ONLY: (&str, f64) = (
+    r#"{"Belt": {
+        "prefix": [],
+        "suffix": [{"family": "O1", "tiers": [{"ilvl": 1, "weight": 500, "str": "+(5—8) to Strength"}]},
+                   {"family": "O2", "tiers": [{"ilvl": 1, "weight": 500, "str": "+(5—8) to Dexterity"}]},
+                   {"family": "O3", "tiers": [{"ilvl": 1, "weight": 500, "str": "+(5—8) to Intelligence"}]},
+                   {"family": "O4", "tiers": [{"ilvl": 1, "weight": 500, "str": "+(6—10)% to Fire Resistance"}]}],
+        "desecrated_suffix": [
+            {"family": "D1", "lord": "of Ulaman", "ilvl": 65, "weight": 1, "weight_known": false, "str": "(1—2)% increased One"},
+            {"family": "D2", "lord": "of Kurgal", "ilvl": 65, "weight": 1, "weight_known": false, "str": "(1—2)% increased Two"},
+            {"family": "D3", "lord": "of Amanamu", "ilvl": 65, "weight": 1, "weight_known": false, "str": "(1—2)% increased Three"},
+            {"family": "D4", "lord": "of Ulaman", "ilvl": 65, "weight": 1, "weight_known": false, "str": "(1—2)% increased Four"}]
+    }}"#,
+    0.29,
+);
+
 impl Golden {
     /// Every golden file. Each has its own copy of the pools its cases use.
     pub fn load_all() -> Vec<Self> {

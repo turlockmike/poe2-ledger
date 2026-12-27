@@ -145,6 +145,28 @@ fn golden_cases_match_the_odds_engine() {
     assert_eq!(skipped, listed);
 }
 
+/// The advisor's tests ask the same question and want the same number.
+#[test]
+fn a_plain_bone_offers_a_desecrated_only_mod_as_often_as_estimated() {
+    let (json, want) = golden::FOUR_DESECRATED_ONLY;
+    let db = Poe2Db::load_from_str(json).expect("pool loads");
+    let mut req = OddsRequest::exalt("Belt", 65, AffixSide::Suffix, vec!["D1".into()]);
+    req.mechanic = CraftMechanic::Desecrate { ancient_bone: false, echoes: 0, choices: 3 };
+    let got = try_compute_odds(&db, &req).expect("valid request").hit_prob;
+    assert!((got - want).abs() < 1e-12, "got {got}, want {want}");
+}
+
+/// What a Forgemark becomes is not in the game data, so its odds say what they assume.
+#[test]
+fn forgemark_odds_name_their_estimate() {
+    let db = Poe2Db::load_from_str(golden::FOUR_DESECRATED_ONLY.0).expect("pool loads");
+    let mut req = OddsRequest::exalt("Belt", 82, AffixSide::Suffix, vec!["O1".into()]);
+    req.mechanic = CraftMechanic::Forgemark { grade: CurrencyGrade::Greater };
+    let odds = try_compute_odds(&db, &req).expect("valid request");
+    assert!((odds.hit_prob - 0.25).abs() < 1e-12, "{}", odds.hit_prob);
+    assert!(odds.estimates.iter().any(|e| e.contains("one random mod")), "{:?}", odds.estimates);
+}
+
 /// A bone at item level 65+ depends on numbers the game data does not have, and the report says which.
 #[test]
 fn a_plain_bone_averages_its_sides_and_names_its_estimates() {

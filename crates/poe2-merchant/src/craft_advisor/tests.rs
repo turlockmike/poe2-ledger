@@ -4,7 +4,7 @@ use super::*;
 use crate::live_comps::{LiveCompsResult, PriceReliability};
 use crate::local_model::{LocalFactorModel, ModelOverridesFile};
 use crate::v3_pricer::{V3PriceSource, V3PriceVerdict};
-use poe2_craft_solver::{Poe2Db, SolverPrices, parse_poe2_item};
+use poe2_craft_solver::{ParsedMod, Poe2Db, SolverPrices, parse_poe2_item};
 use std::path::PathBuf;
 
 /// Compact self-contained PoE2 1.0 `poe2db` fixture matching the real `poe2db_1_0.json` schema
@@ -452,6 +452,31 @@ fn synth_phoenix_clutches_horror_projects_q20_and_58pct_iron_runes() {
         re_parsed.energy_shield
     );
     assert_eq!(re_parsed.quality, 20);
+}
+
+/// An item copied without mod details has no tiers. Void Flux then goes by the roll, never by the best tier.
+#[test]
+fn void_flux_reads_an_unknown_tier_from_the_roll() {
+    let res = |tier, text: &str| ParsedMod { side: "suffix".into(), text: text.into(), tier, ..Default::default() };
+    let pct = |tier, text| crate::craft_advisor::synth::void_flux_chaos_res_pct(&res(tier, text));
+    assert_eq!(pct(3, "+32% to Fire Resistance"), 17);
+    assert_eq!(pct(0, "+32% to Fire Resistance"), 17);
+    assert_eq!(pct(0, "to Fire Resistance"), 9);
+}
+
+/// Essence of the Breach fractures the mod it adds; a second Essence or a Forgemark is then not possible.
+#[test]
+fn synth_breach_mod_reads_back_crafted_and_fractured() {
+    let pdb = Poe2Db::empty();
+    let parsed = parse_poe2_item(AMETHYST_FLUX_RING, &pdb).expect("parse Amethyst Ring");
+    let prefix = parsed.mods.iter().position(|m| m.side == "prefix").expect("a prefix");
+    let text = remove_mod_and_add(
+        AMETHYST_FLUX_RING, &parsed, Some(prefix), Some(BREACH_MAX_QUALITY_MOD_TEXT), true, true, false,
+    );
+    let after = parse_poe2_item(&text, &pdb).expect("parse result");
+    let added = after.mods.iter().find(|m| m.text.contains("Maximum Quality")).expect("Breach mod");
+    assert!(added.crafted && added.fractured && added.side == "prefix", "{added:?}");
+    assert_eq!(after.mods.len(), parsed.mods.len());
 }
 
 #[test]

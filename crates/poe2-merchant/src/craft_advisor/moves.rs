@@ -21,6 +21,7 @@ use crate::craft_advisor::synth::{
 use crate::local_model::{LocalFactorModel, ModelOverridesFile, normalize_mod_key_and_roll};
 use crate::poe2price::{Poe2PriceModFactor, project_unfinished_defences_for_poe2price};
 use crate::v3_pricer::V3PriceVerdict;
+use poe2_craft_solver::estimates::FORGEMARK_REVEAL;
 use poe2_craft_solver::state::{
     CAT_ARMOUR, CAT_JEWELLERY, CAT_QUIVER, CAT_WEAPON, SLOT_AMULET, SLOT_BELT, SLOT_BODY,
     SLOT_BOOTS, SLOT_FOCUS, SLOT_GLOVES, SLOT_HELMET, SLOT_RING, slot_category, slot_key_to_id,
@@ -1637,7 +1638,7 @@ pub fn generate_candidate_moves_with_model(
 
     // -----------------------------------------------------------------------
     // 9. 1x / 2x Forgemark (Incurable Hide / Auric Gold / Sanguine Iron, min_ilvl = 35)
-    //    The Reforging Bench turns each mark into one random mod of the same side; there is no choice.
+    //    Each mark becomes one random mod of the same side (`FORGEMARK_REVEAL`).
     //    Target selection is 100% data-driven: lowest value-multiplier unfractured mod(s).
     // -----------------------------------------------------------------------
     if !is_fractured && !combined_es_trap && parsed.ilvl >= 65 {
@@ -1898,6 +1899,10 @@ pub fn generate_candidate_moves_with_model(
                                         ),
                                         "Click Reveal once to unveil & fracture both simultaneously"
                                             .to_string(),
+                                        format!(
+                                            "Estimated odds: assumes {}, and counts the two reveals as independent",
+                                            FORGEMARK_REVEAL.name
+                                        ),
                                     ],
                                     top_mod_odds: ev0_odds,
                                 });

@@ -1,6 +1,6 @@
 //! Replays the shared golden crafting cases through the pools and draws the advisor's moves use.
 
-use super::golden::{Case, Golden};
+use super::golden::{self, Case, Golden};
 use super::moves::whittling_targets;
 use super::pool_eval::{
     Desecrated, ScoredPoolMod, best_drawn, best_offered, build_scored_pool, replacement_odds,
@@ -126,6 +126,23 @@ fn a_held_group_blocks_both_sides() {
     };
     assert_eq!(families(None), ["Strength"]);
     assert_eq!(families(Some(0)), ["Strength", "Thorns"]);
+}
+
+/// The simulator's tests ask the same question and want the same number.
+#[test]
+fn a_plain_bone_offers_a_desecrated_only_mod_as_often_as_estimated() {
+    let (json, want) = golden::FOUR_DESECRATED_ONLY;
+    let db = Poe2Db::load_from_str(json).expect("pool loads");
+    let text = "Item Class: Belts\nRarity: Rare\nGolden Case\nHeavy Belt\n--------\nItem Level: 65\n";
+    let parsed = parse_poe2_item(text, &db).expect("item parses");
+    let (model, overrides) = (LocalFactorModel::default(), ModelOverridesFile::default());
+    let mut pool = build_scored_pool(&parsed, "suffix", 0, Desecrated::AnyLord, None, &db, &model, &overrides, 1.0);
+    for m in &mut pool {
+        m.est_value_div = if m.family == "D1" { 2.0 } else { 1.0 };
+    }
+    let (odds, _) = best_offered(pool, false);
+    let got: f64 = odds.iter().filter(|(m, _)| m.family == "D1").map(|(_, p)| p).sum();
+    assert!((got - want).abs() < 1e-12, "got {got}, want {want}");
 }
 
 /// The Desecrated-only share of a plain bone at item level 65+ is the shared estimate, and says so.
