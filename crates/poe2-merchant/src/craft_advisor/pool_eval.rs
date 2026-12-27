@@ -76,6 +76,12 @@ pub struct ExactPoolEval {
     pub lord_option_texts: Vec<String>,
     /// Whether every one of those options is certain to be offered.
     pub all_lord_options_shown: bool,
+    /// Full, untruncated text & probability of the representative `Top` hit modifier.
+    pub top_mod_text: Option<String>,
+    pub top_prob: f64,
+    /// Full, untruncated text & probability of the representative `Mid` modifier.
+    pub mid_mod_text: Option<String>,
+    pub mid_prob: f64,
     /// Full, untruncated text of the representative miss modifier (if a miss branch exists).
     pub miss_mod_text: Option<String>,
     /// What the odds assume because the game data does not say. Empty when nothing is guessed.
@@ -875,9 +881,13 @@ fn summarize_pool_move(
     }
 
     let mut outcomes: Vec<CandidateOutcome> = Vec::with_capacity(3);
+    let mut top_mod_text: Option<String> = None;
+    let mut top_prob = 0.0_f64;
     if !top_slice.is_empty() {
         let p_top: f64 = top_slice.iter().map(|(_, p)| *p).sum();
         if let Some(rep) = representative_bucket_entry(&top_slice) {
+            top_mod_text = Some(rep.text.clone());
+            top_prob = p_top;
             outcomes.push(CandidateOutcome {
                 label: format!("{verb_label} {}", short_snippet(&rep.text)),
                 prob: p_top,
@@ -897,9 +907,13 @@ fn summarize_pool_move(
             });
         }
     }
+    let mut mid_mod_text: Option<String> = None;
+    let mut mid_prob = 0.0_f64;
     if !mid_slice.is_empty() {
         let p_mid: f64 = mid_slice.iter().map(|(_, p)| *p).sum();
         if let Some(rep) = representative_bucket_entry(&mid_slice) {
+            mid_mod_text = Some(rep.text.clone());
+            mid_prob = p_mid;
             outcomes.push(CandidateOutcome {
                 label: format!("Mid {}", short_snippet(&rep.text)),
                 prob: p_mid,
@@ -955,6 +969,10 @@ fn summarize_pool_move(
         outcomes,
         lord_option_texts: Vec::new(),
         all_lord_options_shown: false,
+        top_mod_text,
+        top_prob,
+        mid_mod_text,
+        mid_prob,
         miss_mod_text,
         estimates,
     })
@@ -1172,6 +1190,10 @@ pub fn evaluate_lord_pool_move(
         outcomes,
         lord_option_texts,
         all_lord_options_shown,
+        top_mod_text: None,
+        top_prob: 0.0,
+        mid_mod_text: None,
+        mid_prob: 0.0,
         miss_mod_text: None,
         estimates: draw.estimates().to_vec(),
     })

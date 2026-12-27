@@ -3156,4 +3156,44 @@ Fractured Item
     let echoed = crate::craft_advisor::pool_eval::apply_abyssal_echoes_best_of_two(&dist);
     assert!((echoed[0].1 - 0.36).abs() < 1e-9, "1 - 0.8^2 = 0.36, got {}", echoed[0].1);
     assert!((echoed[1].1 - 0.64).abs() < 1e-9, "0.8^2 = 0.64, got {}", echoed[1].1);
+
+    // 4. 2x Forgemark must preserve exact Top probabilities (never inflate Top exemplar across Mid mass!).
+    let ring_2weak = "\
+Item Class: Rings
+Rarity: Rare
+Test Band
+Gold Ring
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Exploiter's\" (Tier: 1) — Damage, Minion }
+Minions deal 24(22-24)% increased Damage
+{ Prefix Modifier \"Sapphire\" (Tier: 5) — Mana }
++55(50-65) to maximum Mana
+{ Suffix Modifier \"of Radiance\" (Tier: 7) }
+10% increased Light Radius
+";
+    let p_2w = parse_poe2_item(ring_2weak, &pdb).expect("parse 2weak");
+    let mut pr_2w = make_verdict(5.0, 5.0, None, None, V3PriceSource::LocalModel);
+    pr_2w.ml_estimate = Some(crate::poe2price::Poe2PriceEstimate {
+        price_div: 5.0,
+        confidence: 60,
+        mod_factors: vec![
+            crate::poe2price::Poe2PriceModFactor { text: "Minions deal 24% increased Damage".into(), factor: 4.0 },
+            crate::poe2price::Poe2PriceModFactor { text: "+55 to maximum Mana".into(), factor: 1.0 },
+            crate::poe2price::Poe2PriceModFactor { text: "10% increased Light Radius".into(), factor: 1.0 },
+        ],
+        ..Default::default()
+    });
+    let (mvs_2w, _) = generate_candidate_moves(&p_2w, ring_2weak, &pdb, &prices, &pr_2w);
+    let fg1 = mvs_2w.iter().find(|m| m.move_id == "forgemark_1x").expect("fg1");
+    let fg2 = mvs_2w.iter().find(|m| m.move_id == "forgemark_2x").expect("fg2");
+    let p_sum: f64 = fg2.outcomes.iter().map(|o| o.prob).sum();
+    assert!((p_sum - 1.0).abs() < 1e-6, "2x Forgemark outcome probs must sum to 1.0, got {p_sum}");
+    let p_both_top = fg2.outcomes[0].prob;
+    let p_fg1_top = fg1.outcomes[0].prob;
+    assert!(
+        p_both_top <= p_fg1_top + 1e-6,
+        "Both-Top prob ({p_both_top}) must never exceed single-mark Top prob ({p_fg1_top})"
+    );
 }

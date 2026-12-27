@@ -1748,7 +1748,14 @@ impl LocalFactorModel {
         //    true marginal lift instead of soaking up required stats into `base_ex`.
         let mut all_prices: Vec<f64> = valid.iter().map(|ex| ex.price_ex).collect();
         all_prices.sort_by(f64::total_cmp);
-        let slot_p10 = all_prices[(all_prices.len() * 10) / 100].clamp(1.0, 2_500.0);
+        let raw_p10 = all_prices[(all_prices.len() * 10) / 100];
+        // Reject tiny high-price-only samples (e.g. 6 chase Bows at 20-300d with zero floor
+        // listings) so they never write a 6,000+ ex blank base intercept; they cleanly fall back
+        // to their full-surface same-category peer until real floor coverage exists.
+        if valid.len() < 12 && raw_p10 > 1_500.0 {
+            return 0;
+        }
+        let slot_p10 = raw_p10.clamp(1.0, 2_500.0);
 
         let mut prices_by_bt: BTreeMap<String, Vec<f64>> = BTreeMap::new();
         for ex in &valid {
@@ -4613,5 +4620,23 @@ Minions deal 32% increased Damage";
         );
         assert!(bow_pred.price_div > 0.5, "Unseeded Bow should price via peer Crossbow, got {}", bow_pred.price_div);
         assert!(bow_pred.confidence <= 35, "Peer fallback confidence must be capped <= 35, got {}", bow_pred.confidence);
+
+        // 4. Tiny divine-only sample (6 chase Bows at 20-300d, zero floor listings) must be
+        //    rejected by `fit_slot_from_examples` so it never writes a 6,000+ ex blank base!
+        let tiny_divine_bows: Vec<_> = (0..6)
+            .map(|i| SlotTrainingExample {
+                base_type: "Gemini Bow".into(),
+                price_ex: 6_000.0 + f64::from(i) * 2_000.0,
+                features: vec![("Weapon DPS: #".into(), 700.0 + f64::from(i) * 25.0)],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            })
+            .collect();
+        assert_eq!(
+            model.fit_slot_from_examples(&ov, "Bow", &tiny_divine_bows, now_s),
+            0,
+            "6 divine-only high-price Bows must NOT poison Bow default_base"
+        );
+        assert!(!model.slots.contains_key("Bow"));
     }
 }

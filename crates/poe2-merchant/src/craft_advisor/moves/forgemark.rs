@@ -67,9 +67,29 @@ impl Mark {
         })
     }
 
-    fn hit_chance(&self) -> f64 {
-        let hits = self.reveal.outcomes.iter().filter(|o| o.is_hit);
-        hits.map(|o| o.prob).sum::<f64>().clamp(0.0, 1.0)
+    /// Exact `(top_prob, mid_prob, miss_prob)` partition from the single-mark `ExactPoolEval`,
+    /// ensuring stacked 2x reveals NEVER inflate the `Top` jackpot exemplar across `Mid` mass.
+    fn bucket_probs(&self) -> (f64, f64, f64) {
+        let top = self.reveal.top_prob.clamp(0.0, 1.0);
+        let mid = self.reveal.mid_prob.clamp(0.0, (1.0 - top).max(0.0));
+        let miss = (1.0 - top - mid).max(0.0);
+        (top, mid, miss)
+    }
+
+    fn top_mod(&self) -> Option<&str> {
+        self.reveal
+            .top_mod_text
+            .as_deref()
+            .or_else(|| self.reveal.top_mod_odds.first().map(|o| o.mod_text.as_str()))
+            .filter(|t| !t.is_empty())
+    }
+
+    fn mid_mod(&self) -> &str {
+        self.reveal
+            .mid_mod_text
+            .as_deref()
+            .filter(|t| !t.is_empty())
+            .unwrap_or_else(|| self.missed_mod())
     }
 
     /// The full, untruncated text of the representative miss modifier (never a 42-char truncated label).
@@ -251,17 +271,26 @@ fn one_mark(currency: &str, unit_div: f64, mark: Mark) -> CandidateMove {
     }
 }
 
+/// Choose a representative `Top` mod for `b` that never duplicates `top_a` on the same side.
+fn distinct_top_for_b<'a>(same_side: bool, top_a: &str, b: &'a Mark) -> Option<&'a str> {
+    if let Some(tb) = b.top_mod()
+        && (!same_side || !tb.eq_ignore_ascii_case(top_a))
+    {
+        return Some(tb);
+    }
+    b.reveal
+        .top_mod_odds
+        .iter()
+        .map(|o| o.mod_text.as_str())
+        .find(|t| !t.is_empty() && (!same_side || !t.eq_ignore_ascii_case(top_a)))
+}
+
 /// Both marks at once, with the two reveals counted as independent.
 fn two_marks(ctx: &MoveContext, currency: &str, unit_div: f64, a: &Mark, b: &Mark) -> Option<CandidateMove> {
     let mods = &ctx.parsed.mods;
-    let top_a = a.reveal.top_mod_odds.first()?.mod_text.as_str();
-    // Never put the same mod on one side twice.
+    let top_a = a.top_mod()?;
     let same_side = mods[a.idx].side.eq_ignore_ascii_case(&mods[b.idx].side);
-    let mut options_b = b.reveal.top_mod_odds.iter().map(|o| o.mod_text.as_str());
-    let top_b = options_b.find(|t| !same_side || !t.eq_ignore_ascii_case(top_a))?;
-    if top_a.is_empty() || top_b.is_empty() {
-        return None;
-    }
+    let top_b = distinct_top_for_b(same_side, top_a, b)?;
     let outcomes = two_mark_outcomes(ctx, a, b, top_a, top_b);
     if outcomes.is_empty() {
         return None;
@@ -301,13 +330,9 @@ fn mixed_two_marks(
     b: &Mark,
 ) -> Option<CandidateMove> {
     let mods = &ctx.parsed.mods;
-    let top_a = a.reveal.top_mod_odds.first()?.mod_text.as_str();
+    let top_a = a.top_mod()?;
     let same_side = mods[a.idx].side.eq_ignore_ascii_case(&mods[b.idx].side);
-    let mut options_b = b.reveal.top_mod_odds.iter().map(|o| o.mod_text.as_str());
-    let top_b = options_b.find(|t| !same_side || !t.eq_ignore_ascii_case(top_a))?;
-    if top_a.is_empty() || top_b.is_empty() {
-        return None;
-    }
+    let top_b = distinct_top_for_b(same_side, top_a, b)?;
     let outcomes = two_mark_outcomes(ctx, a, b, top_a, top_b);
     if outcomes.is_empty() {
         return None;
@@ -342,14 +367,31 @@ fn mixed_two_marks(
     })
 }
 
-/// Both hit, one hits, both miss. The outcomes with one hit are priced as the likelier of the two.
+/// Exact independent product over `(Top, Mid, Miss) × (Top, Mid, Miss)` collapsed cleanly into
+/// 5 disjoint probability buckets (`Both Top`, `Top A + non-Top B`, `non-Top A + Top B`, `Mid only`,
+/// `Miss both`), preserving each mark's exact `Top` probability instead of inflating `Top` over `Mid`.
 fn two_mark_outcomes(ctx: &MoveContext, a: &Mark, b: &Mark, top_a: &str, top_b: &str) -> Vec<CandidateOutcome> {
-    let (hit_a, hit_b) = (a.hit_chance(), b.hit_chance());
-    let (miss_a, miss_b) = ((1.0 - hit_a).max(0.0), (1.0 - hit_b).max(0.0));
-    let (both, only_a, only_b, neither) =
-        (hit_a * hit_b, hit_a * miss_b, miss_a * hit_b, (miss_a * miss_b).max(0.0));
-    let sum = (both + only_a + only_b + neither).max(1e-9);
-    let (both, only_a, only_b, neither) = (both / sum, only_a / sum, only_b / sum, neither / sum);
+    let (pa_top, pa_mid, pa_miss) = a.bucket_probs();
+    let (pb_top, pb_mid, pb_miss) = b.bucket_probs();
+
+    let p_both_top = pa_top * pb_top;
+    let p_top_a_only = pa_top * (pb_mid + pb_miss);
+    let p_top_b_only = (pa_mid + pa_miss) * pb_top;
+    let p_mid_both = pa_mid * pb_mid;
+    let p_mid_a_only = pa_mid * pb_miss;
+    let p_mid_b_only = pa_miss * pb_mid;
+    let p_mid_any = p_mid_both + p_mid_a_only + p_mid_b_only;
+    let p_neither = (pa_miss * pb_miss).max(0.0);
+
+    let sum = (p_both_top + p_top_a_only + p_top_b_only + p_mid_any + p_neither).max(1e-9);
+    let (p_both_top, p_top_a_only, p_top_b_only, p_mid_any, p_neither) = (
+        p_both_top / sum,
+        p_top_a_only / sum,
+        p_top_b_only / sum,
+        p_mid_any / sum,
+        p_neither / sum,
+    );
+
     let with_mods = |new_a: &str, new_b: &str| {
         Some(remove_two_mods_and_add(
             ctx.item_text,
@@ -362,32 +404,58 @@ fn two_mark_outcomes(ctx: &MoveContext, a: &Mark, b: &Mark, top_a: &str, top_b: 
         ))
     };
 
-    let mut outcomes = Vec::with_capacity(3);
-    if both > 1e-4 {
+    let mut outcomes = Vec::with_capacity(5);
+    if p_both_top > 1e-4 {
         let label = format!("Both hit ({} + {})", short_mod_snippet(top_a), short_mod_snippet(top_b));
         outcomes.push(CandidateOutcome {
-            prob: both,
+            prob: p_both_top,
             ..CandidateOutcome::certain(label, with_mods(top_a, top_b))
         });
     }
-    let one = only_a + only_b;
-    if one > 1e-4 {
-        let (label, text) = if only_a >= only_b {
+    if p_top_a_only > 1e-4 {
+        let b_other = if pb_mid >= pb_miss { b.mid_mod() } else { b.missed_mod() };
+        let label = format!("1 of 2 hit ({} + {})", short_mod_snippet(top_a), short_mod_snippet(b_other));
+        outcomes.push(CandidateOutcome {
+            prob: p_top_a_only,
+            ..CandidateOutcome::certain(label, with_mods(top_a, b_other))
+        });
+    }
+    if p_top_b_only > 1e-4 {
+        let a_other = if pa_mid >= pa_miss { a.mid_mod() } else { a.missed_mod() };
+        let label = format!("1 of 2 hit ({} + {})", short_mod_snippet(a_other), short_mod_snippet(top_b));
+        outcomes.push(CandidateOutcome {
+            prob: p_top_b_only,
+            ..CandidateOutcome::certain(label, with_mods(a_other, top_b))
+        });
+    }
+    if p_mid_any > 1e-4 {
+        let (ma, mb, label) = if p_mid_both >= p_mid_a_only && p_mid_both >= p_mid_b_only {
             (
-                format!("1 of 2 hit ({} + miss {})", short_mod_snippet(top_a), b.slot),
-                with_mods(top_a, b.missed_mod()),
+                a.mid_mod(),
+                b.mid_mod(),
+                format!("Mid ({} + {})", short_mod_snippet(a.mid_mod()), short_mod_snippet(b.mid_mod())),
+            )
+        } else if p_mid_a_only >= p_mid_b_only {
+            (
+                a.mid_mod(),
+                b.missed_mod(),
+                format!("Mid ({} + miss {})", short_mod_snippet(a.mid_mod()), b.slot),
             )
         } else {
             (
-                format!("1 of 2 hit (miss {} + {})", a.slot, short_mod_snippet(top_b)),
-                with_mods(a.missed_mod(), top_b),
+                a.missed_mod(),
+                b.mid_mod(),
+                format!("Mid (miss {} + {})", a.slot, short_mod_snippet(b.mid_mod())),
             )
         };
-        outcomes.push(CandidateOutcome { prob: one, ..CandidateOutcome::certain(label, text) });
-    }
-    if neither > 1e-4 {
         outcomes.push(CandidateOutcome {
-            prob: neither,
+            prob: p_mid_any,
+            ..CandidateOutcome::certain(label, with_mods(ma, mb))
+        });
+    }
+    if p_neither > 1e-4 {
+        outcomes.push(CandidateOutcome {
+            prob: p_neither,
             is_hit: false,
             algebra: Some(OutcomeAlgebra::RemoveModFactor {
                 removed_factor: (a.factor * b.factor).clamp(0.5, 25.0),

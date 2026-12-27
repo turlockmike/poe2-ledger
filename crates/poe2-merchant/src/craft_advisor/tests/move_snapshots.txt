@@ -229,8 +229,10 @@
     odds 0.118400 +15% to all Elemental Resistances worth 15.0075
     odds 0.092100 +24% to Chaos Resistance worth 15.0075
   forgemark_2x | HIDE | 2x Auric Gold | 2x Stacked Auric Gold on S2 + P1 before Single Reveal | S2+P1 | Minions have +20% to Critical Damage Bonus + +72 to maximum Life | 3.1112d | risky
-    hit  0.409919 Both hit (10% increased Light Radius + +84 to maximum Life) | -[+72 to maximum Life] -[Minions have +20% to Critical Damage Bonus] +[10% increased Light Radius (fractured)] +[+84 to maximum Life (fractured)] +[--------] +[Fractured Item]
-    hit  0.488866 1 of 2 hit (10% increased Light Radius + miss P1) | -[+72 to maximum Life] -[Minions have +20% to Critical Damage Bonus] +[10% increased Light Radius (fractured)] +[+84 to maximum Life (fractured)] +[--------] +[Fractured Item]
+    hit  0.151822 Both hit (10% increased Light Radius + +57 to maximum Mana) | -[+72 to maximum Life] -[Minions have +20% to Critical Damage Bonus] +[10% increased Light Radius (fractured)] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
+    hit  0.374494 1 of 2 hit (10% increased Light Radius + +84 to maximum Life) | -[+72 to maximum Life] -[Minions have +20% to Critical Damage Bonus] +[10% increased Light Radius (fractured)] +[+84 to maximum Life (fractured)] +[--------] +[Fractured Item]
+    hit  0.136640 1 of 2 hit (+43% to Cold Resistance + +57 to maximum Mana) | -[+72 to maximum Life] -[Minions have +20% to Critical Damage Bonus] +[+43% to Cold Resistance (fractured)] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
+    hit  0.235830 Mid (+43% to Cold Resistance + miss P1) | -[+72 to maximum Life] -[Minions have +20% to Critical Damage Bonus] +[+43% to Cold Resistance (fractured)] +[+84 to maximum Life (fractured)] +[--------] +[Fractured Item]
     miss 0.101215 Miss both reveals | removes x1.0000 | item unchanged
     step Apply 1st Auric Gold onto S2 (DO NOT reveal yet!)
     step Apply 2nd Auric Gold onto P1 before clicking Reveal
@@ -370,8 +372,10 @@
     odds 0.333300 Adds 22 to 34 Fire damage to Attacks worth 18.7594
     odds 0.111100 Minions deal 23% increased Damage worth 18.7594
   forgemark_2x | HIDE | 2x Auric Gold | 2x Stacked Auric Gold on P2 + S2 before Single Reveal | P2+S2 | +24 to Accuracy Rating + Minions have +20% to Critical Damage Bonus | 3.1112d | risky
-    hit  0.438596 Both hit (+44 to maximum Energy Shield + 10% increased Light Radius) | -[+24 to Accuracy Rating] -[Minions have +20% to Critical Damage Bonus] +[+44 to maximum Energy Shield (fractured)] +[10% increased Light Radius (fractured)] +[--------] +[Fractured Item]
-    hit  0.467836 1 of 2 hit (miss P2 + 10% increased Light Radius) | -[+24 to Accuracy Rating] -[Minions have +20% to Critical Damage Bonus] +[Adds 22 to 34 Fire damage to Attacks (fractured)] +[10% increased Light Radius (fractured)] +[--------] +[Fractured Item]
+    hit  0.073099 Both hit (+44 to maximum Energy Shield + 10% increased Light Radius) | -[+24 to Accuracy Rating] -[Minions have +20% to Critical Damage Bonus] +[+44 to maximum Energy Shield (fractured)] +[10% increased Light Radius (fractured)] +[--------] +[Fractured Item]
+    hit  0.065789 1 of 2 hit (+44 to maximum Energy Shield + +43% to Cold Resistance) | -[+24 to Accuracy Rating] -[Minions have +20% to Critical Damage Bonus] +[+44 to maximum Energy Shield (fractured)] +[+43% to Cold Resistance (fractured)] +[--------] +[Fractured Item]
+    hit  0.453216 1 of 2 hit (Adds 22 to 34 Fire damage to Attacks + 10% increased Light Radius) | -[+24 to Accuracy Rating] -[Minions have +20% to Critical Damage Bonus] +[Adds 22 to 34 Fire damage to Attacks (fractured)] +[10% increased Light Radius (fractured)] +[--------] +[Fractured Item]
+    hit  0.314327 Mid (miss P2 + +43% to Cold Resistance) | -[+24 to Accuracy Rating] -[Minions have +20% to Critical Damage Bonus] +[Adds 22 to 34 Fire damage to Attacks (fractured)] +[+43% to Cold Resistance (fractured)] +[--------] +[Fractured Item]
     miss 0.093567 Miss both reveals | removes x0.8000 | item unchanged
     step Apply 1st Auric Gold onto P2 (DO NOT reveal yet!)
     step Apply 2nd Auric Gold onto S2 before clicking Reveal
@@ -509,8 +513,10 @@
     odds 0.118400 +15% to all Elemental Resistances worth 1.0005
     odds 0.092100 +24% to Chaos Resistance worth 1.0005
   forgemark_2x | HIDE | 2x Auric Gold | 2x Stacked Auric Gold on S2 + P1 before Single Reveal | S2+P1 | Minions have +20% to Critical Damage Bonus + +72 to maximum Life | 3.1112d | risky
-    hit  0.409919 Both hit (10% increased Light Radius + +84 to maximum Life) | -[+72 to maximum Life] -[Minions have +20% to Critical Damage Bonus] +[10% increased Light Radius (fractured)] +[+84 to maximum Life (fractured)] +[--------] +[Fractured Item]
-    hit  0.488866 1 of 2 hit (10% increased Light Radius + miss P1) | -[+72 to maximum Life] -[Minions have +20% to Critical Damage Bonus] +[10% increased Light Radius (fractured)] +[+84 to maximum Life (fractured)] +[--------] +[Fractured Item]
+    hit  0.151822 Both hit (10% increased Light Radius + +57 to maximum Mana) | -[+72 to maximum Life] -[Minions have +20% to Critical Damage Bonus] +[10% increased Light Radius (fractured)] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
+    hit  0.374494 1 of 2 hit (10% increased Light Radius + +84 to maximum Life) | -[+72 to maximum Life] -[Minions have +20% to Critical Damage Bonus] +[10% increased Light Radius (fractured)] +[+84 to maximum Life (fractured)] +[--------] +[Fractured Item]
+    hit  0.136640 1 of 2 hit (+43% to Cold Resistance + +57 to maximum Mana) | -[+72 to maximum Life] -[Minions have +20% to Critical Damage Bonus] +[+43% to Cold Resistance (fractured)] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
+    hit  0.235830 Mid (+43% to Cold Resistance + miss P1) | -[+72 to maximum Life] -[Minions have +20% to Critical Damage Bonus] +[+43% to Cold Resistance (fractured)] +[+84 to maximum Life (fractured)] +[--------] +[Fractured Item]
     miss 0.101215 Miss both reveals | removes x1.0000 | item unchanged
     step Apply 1st Auric Gold onto S2 (DO NOT reveal yet!)
     step Apply 2nd Auric Gold onto P1 before clicking Reveal
@@ -674,8 +680,10 @@
     odds 0.761900 +27 to maximum Mana worth 18.7594
     odds 0.238100 87% increased Energy Shield worth 18.7594
   forgemark_2x | HIDE | 2x Incurable Hide | 2x Stacked Incurable Hide on P2 + S1 before Single Reveal | P2+S1 | 25% increased Energy Shield + +38% to Fire Resistance | 0.7022d | risky
-    hit  0.362812 Both hit (+27 to maximum Mana + +38% to Fire Resistance) | -[Energy Shield: 170 (augmented)] -[25% increased Energy Shield] -[+38% to Fire Resistance] +[Energy Shield: 135 (augmented)] +[+27 to maximum Mana (fractured)] +[+38% to Fire Resistance (fractured)] +[--------] +[Fractured Item]
-    hit  0.512472 1 of 2 hit (+27 to maximum Mana + miss S1) | -[Energy Shield: 170 (augmented)] -[25% increased Energy Shield] -[+38% to Fire Resistance] +[Energy Shield: 135 (augmented)] +[+27 to maximum Mana (fractured)] +[+27 to Dexterity (fractured)] +[--------] +[Fractured Item]
+    hit  0.181406 Both hit (+27 to maximum Mana + +38% to Fire Resistance) | -[Energy Shield: 170 (augmented)] -[25% increased Energy Shield] -[+38% to Fire Resistance] +[Energy Shield: 135 (augmented)] +[+27 to maximum Mana (fractured)] +[+38% to Fire Resistance (fractured)] +[--------] +[Fractured Item]
+    hit  0.580499 1 of 2 hit (+27 to maximum Mana + +27 to Dexterity) | -[Energy Shield: 170 (augmented)] -[25% increased Energy Shield] -[+38% to Fire Resistance] +[Energy Shield: 135 (augmented)] +[+27 to maximum Mana (fractured)] +[+27 to Dexterity (fractured)] +[--------] +[Fractured Item]
+    hit  0.056689 1 of 2 hit (87% increased Energy Shield + +38% to Fire Resistance) | -[Energy Shield: 170 (augmented)] -[25% increased Energy Shield] -[+38% to Fire Resistance] +[Energy Shield: 252 (augmented)] +[87% increased Energy Shield (fractured)] +[+38% to Fire Resistance (fractured)] +[--------] +[Fractured Item]
+    hit  0.056689 Mid (miss P2 + +38% to Lightning Resistance) | -[Energy Shield: 170 (augmented)] -[25% increased Energy Shield] -[+38% to Fire Resistance] +[Energy Shield: 252 (augmented)] +[87% increased Energy Shield (fractured)] +[+38% to Lightning Resistance (fractured)] +[--------] +[Fractured Item]
     miss 0.124717 Miss both reveals | removes x0.8000 | item unchanged
     step Apply 1st Incurable Hide onto P2 (DO NOT reveal yet!)
     step Apply 2nd Incurable Hide onto S1 before clicking Reveal
@@ -693,7 +701,8 @@
     odds 0.238100 87% increased Energy Shield worth 18.7594
   forgemark_plus_bloodvial | HIDE | Incurable Hide + Bloodvial of Eldra | Stack Incurable Hide (P2) + Bloodvial of Eldra (S1) before Single Reveal | P2+S1 | 25% increased Energy Shield + +38% to Fire Resistance | 0.6000d | risky
     hit  0.380952 Both hit (+27 to maximum Mana + Corrupted Blood cannot be inflicted on you) | -[Energy Shield: 170 (augmented)] -[25% increased Energy Shield] -[+38% to Fire Resistance] +[Energy Shield: 135 (augmented)] +[+27 to maximum Mana (fractured)] +[Corrupted Blood cannot be inflicted on you (fractured)] +[--------] +[Fractured Item]
-    hit  0.500000 1 of 2 hit (+27 to maximum Mana + miss S1) | -[Energy Shield: 170 (augmented)] -[25% increased Energy Shield] -[+38% to Fire Resistance] +[Energy Shield: 135 (augmented)] +[+27 to maximum Mana (fractured)] +[Gain 7% of maximum Life as Extra maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    hit  0.380952 1 of 2 hit (+27 to maximum Mana + Gain 7% of maximum Life as Extra maximu...) | -[Energy Shield: 170 (augmented)] -[25% increased Energy Shield] -[+38% to Fire Resistance] +[Energy Shield: 135 (augmented)] +[+27 to maximum Mana (fractured)] +[Gain 7% of maximum Life as Extra maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    hit  0.119048 1 of 2 hit (87% increased Energy Shield + Corrupted Blood cannot be inflicted on you) | -[Energy Shield: 170 (augmented)] -[25% increased Energy Shield] -[+38% to Fire Resistance] +[Energy Shield: 252 (augmented)] +[87% increased Energy Shield (fractured)] +[Corrupted Blood cannot be inflicted on you (fractured)] +[--------] +[Fractured Item]
     miss 0.119048 Miss both reveals | removes x0.8000 | item unchanged
     step Apply Incurable Hide onto P2 (25% increased Energy Shield) — DO NOT reveal yet!
     step Stack Bloodvial of Eldra onto S1 (+38% to Fire Resistance) before clicking Reveal
@@ -987,8 +996,10 @@
     odds 0.761900 +27 to maximum Mana worth 18.7594
     odds 0.238100 87% increased Energy Shield worth 18.7594
   forgemark_2x | HIDE | 2x Incurable Hide | 2x Stacked Incurable Hide on P2 + S1 before Single Reveal | P2+S1 | 78% increased Energy Shield + +40% to Fire Resistance | 0.7022d | risky
-    hit  0.413605 Both hit (+27 to maximum Mana + 14% reduced Ignite Duration on you) | -[Energy Shield: 195 (augmented)] -[78% increased Energy Shield] -[+40% to Fire Resistance] +[Energy Shield: 136 (augmented)] +[+27 to maximum Mana (fractured)] +[14% reduced Ignite Duration on you (fractured)] +[--------] +[Fractured Item]
-    hit  0.477551 1 of 2 hit (+27 to maximum Mana + miss S1) | -[Energy Shield: 195 (augmented)] -[78% increased Energy Shield] -[+40% to Fire Resistance] +[Energy Shield: 136 (augmented)] +[+27 to maximum Mana (fractured)] +[+38% to Lightning Resistance (fractured)] +[--------] +[Fractured Item]
+    hit  0.195918 Both hit (+27 to maximum Mana + 14% reduced Ignite Duration on you) | -[Energy Shield: 195 (augmented)] -[78% increased Energy Shield] -[+40% to Fire Resistance] +[Energy Shield: 136 (augmented)] +[+27 to maximum Mana (fractured)] +[14% reduced Ignite Duration on you (fractured)] +[--------] +[Fractured Item]
+    hit  0.565986 1 of 2 hit (+27 to maximum Mana + +38% to Lightning Resistance) | -[Energy Shield: 195 (augmented)] -[78% increased Energy Shield] -[+40% to Fire Resistance] +[Energy Shield: 136 (augmented)] +[+27 to maximum Mana (fractured)] +[+38% to Lightning Resistance (fractured)] +[--------] +[Fractured Item]
+    hit  0.061224 1 of 2 hit (87% increased Energy Shield + 14% reduced Ignite Duration on you) | -[Energy Shield: 195 (augmented)] -[78% increased Energy Shield] -[+40% to Fire Resistance] +[Energy Shield: 254 (augmented)] +[87% increased Energy Shield (fractured)] +[14% reduced Ignite Duration on you (fractured)] +[--------] +[Fractured Item]
+    hit  0.068027 Mid (miss P2 + +38% to Cold Resistance) | -[Energy Shield: 195 (augmented)] -[78% increased Energy Shield] -[+40% to Fire Resistance] +[Energy Shield: 254 (augmented)] +[87% increased Energy Shield (fractured)] +[+38% to Cold Resistance (fractured)] +[--------] +[Fractured Item]
     miss 0.108844 Miss both reveals | removes x0.8000 | item unchanged
     step Apply 1st Incurable Hide onto P2 (DO NOT reveal yet!)
     step Apply 2nd Incurable Hide onto S1 before clicking Reveal
@@ -1006,7 +1017,8 @@
     odds 0.238100 87% increased Energy Shield worth 18.7594
   forgemark_plus_bloodvial | HIDE | Incurable Hide + Bloodvial of Eldra | Stack Incurable Hide (P2) + Bloodvial of Eldra (S1) before Single Reveal | P2+S1 | 78% increased Energy Shield + +40% to Fire Resistance | 0.6000d | risky
     hit  0.380952 Both hit (+27 to maximum Mana + Corrupted Blood cannot be inflicted on you) | -[Energy Shield: 195 (augmented)] -[78% increased Energy Shield] -[+40% to Fire Resistance] +[Energy Shield: 136 (augmented)] +[+27 to maximum Mana (fractured)] +[Corrupted Blood cannot be inflicted on you (fractured)] +[--------] +[Fractured Item]
-    hit  0.500000 1 of 2 hit (+27 to maximum Mana + miss S1) | -[Energy Shield: 195 (augmented)] -[78% increased Energy Shield] -[+40% to Fire Resistance] +[Energy Shield: 136 (augmented)] +[+27 to maximum Mana (fractured)] +[Gain 7% of maximum Life as Extra maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    hit  0.380952 1 of 2 hit (+27 to maximum Mana + Gain 7% of maximum Life as Extra maximu...) | -[Energy Shield: 195 (augmented)] -[78% increased Energy Shield] -[+40% to Fire Resistance] +[Energy Shield: 136 (augmented)] +[+27 to maximum Mana (fractured)] +[Gain 7% of maximum Life as Extra maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    hit  0.119048 1 of 2 hit (87% increased Energy Shield + Corrupted Blood cannot be inflicted on you) | -[Energy Shield: 195 (augmented)] -[78% increased Energy Shield] -[+40% to Fire Resistance] +[Energy Shield: 254 (augmented)] +[87% increased Energy Shield (fractured)] +[Corrupted Blood cannot be inflicted on you (fractured)] +[--------] +[Fractured Item]
     miss 0.119048 Miss both reveals | removes x0.8000 | item unchanged
     step Apply Incurable Hide onto P2 (78% increased Energy Shield) — DO NOT reveal yet!
     step Stack Bloodvial of Eldra onto S1 (+40% to Fire Resistance) before clicking Reveal
@@ -1635,7 +1647,8 @@
     odds 0.363600 +85 to maximum Life worth 56.2500
     odds 0.636400 +70 to Accuracy Rating worth 18.7594
   forgemark_2x | HIDE | 2x Auric Gold | 2x Stacked Auric Gold on P2 + S1 before Single Reveal | P2+S1 | +74 to Accuracy Rating + +3 to Level of all Minion Skills | 3.1112d | risky
-    hit  1.000000 Both hit (+85 to maximum Life + +3 to Level of all Minion Skills) | -[+74 to Accuracy Rating] -[+3 to Level of all Minion Skills] +[+85 to maximum Life (fractured)] +[+3 to Level of all Minion Skills (fractured)] +[--------] +[Fractured Item]
+    hit  0.363636 Both hit (+85 to maximum Life + +3 to Level of all Minion Skills) | -[+74 to Accuracy Rating] -[+3 to Level of all Minion Skills] +[+85 to maximum Life (fractured)] +[+3 to Level of all Minion Skills (fractured)] +[--------] +[Fractured Item]
+    hit  0.636364 1 of 2 hit (+70 to Accuracy Rating + +3 to Level of all Minion Skills) | -[+74 to Accuracy Rating] -[+3 to Level of all Minion Skills] +[+70 to Accuracy Rating (fractured)] +[+3 to Level of all Minion Skills (fractured)] +[--------] +[Fractured Item]
     step Apply 1st Auric Gold onto P2 (DO NOT reveal yet!)
     step Apply 2nd Auric Gold onto S1 before clicking Reveal
     step Click Reveal once to unveil & fracture both simultaneously
@@ -1819,8 +1832,10 @@
     odds 0.363600 +85 to maximum Life worth 56.2500
     odds 0.636400 +70 to Accuracy Rating worth 18.7594
   forgemark_2x | HIDE | 2x Auric Gold | 2x Stacked Auric Gold on P2 + S1 before Single Reveal | P2+S1 | +66 to maximum Life + +3 to Level of all Minion Skills | 3.1112d | risky
-    hit  0.869565 Both hit (+85 to maximum Life + +38% to Fire Resistance) | -[+66 to maximum Life] -[+3 to Level of all Minion Skills] +[+85 to maximum Life (fractured)] +[+38% to Fire Resistance (fractured)] +[--------] +[Fractured Item]
-    hit  0.130435 1 of 2 hit (+85 to maximum Life + miss S1) | -[+66 to maximum Life] -[+3 to Level of all Minion Skills] +[+85 to maximum Life (fractured)] +[+3 to Level of all Minion Skills (fractured)] +[--------] +[Fractured Item]
+    hit  0.316206 Both hit (+85 to maximum Life + +38% to Fire Resistance) | -[+66 to maximum Life] -[+3 to Level of all Minion Skills] +[+85 to maximum Life (fractured)] +[+38% to Fire Resistance (fractured)] +[--------] +[Fractured Item]
+    hit  0.047431 1 of 2 hit (+85 to maximum Life + +3 to Level of all Minion Skills) | -[+66 to maximum Life] -[+3 to Level of all Minion Skills] +[+85 to maximum Life (fractured)] +[+3 to Level of all Minion Skills (fractured)] +[--------] +[Fractured Item]
+    hit  0.553360 1 of 2 hit (+70 to Accuracy Rating + +38% to Fire Resistance) | -[+66 to maximum Life] -[+3 to Level of all Minion Skills] +[+70 to Accuracy Rating (fractured)] +[+38% to Fire Resistance (fractured)] +[--------] +[Fractured Item]
+    hit  0.083004 Mid (+70 to Accuracy Rating + miss S1) | -[+66 to maximum Life] -[+3 to Level of all Minion Skills] +[+70 to Accuracy Rating (fractured)] +[+3 to Level of all Minion Skills (fractured)] +[--------] +[Fractured Item]
     step Apply 1st Auric Gold onto P2 (DO NOT reveal yet!)
     step Apply 2nd Auric Gold onto S1 before clicking Reveal
     step Click Reveal once to unveil & fracture both simultaneously
@@ -2159,8 +2174,10 @@
     odds 0.333300 Adds 22 to 34 Fire damage to Attacks worth 18.7594
     odds 0.111100 Minions deal 23% increased Damage worth 18.7594
   forgemark_2x | HIDE | 2x Auric Gold | 2x Stacked Auric Gold on P2 + S2 before Single Reveal | P2+S2 | +42 to maximum Energy Shield + Minions have +19% to Critical Damage Bonus | 3.1112d | risky
-    hit  0.486111 Both hit (+44 to maximum Energy Shield + 10% increased Light Radius) | -[+42 to maximum Energy Shield] -[Minions have +19% to Critical Damage Bonus] +[+44 to maximum Energy Shield (fractured)] +[10% increased Light Radius (fractured)] +[--------] +[Fractured Item]
-    hit  0.458333 1 of 2 hit (miss P2 + 10% increased Light Radius) | -[+42 to maximum Energy Shield] -[Minions have +19% to Critical Damage Bonus] +[Adds 22 to 34 Fire damage to Attacks (fractured)] +[10% increased Light Radius (fractured)] +[--------] +[Fractured Item]
+    hit  0.099206 Both hit (+44 to maximum Energy Shield + 10% increased Light Radius) | -[+42 to maximum Energy Shield] -[Minions have +19% to Critical Damage Bonus] +[+44 to maximum Energy Shield (fractured)] +[10% increased Light Radius (fractured)] +[--------] +[Fractured Item]
+    hit  0.039683 1 of 2 hit (+44 to maximum Energy Shield + +15% to all Elemental Resistances) | -[+42 to maximum Energy Shield] -[Minions have +19% to Critical Damage Bonus] +[+44 to maximum Energy Shield (fractured)] +[+15% to all Elemental Resistances (fractured)] +[--------] +[Fractured Item]
+    hit  0.615079 1 of 2 hit (Adds 22 to 34 Fire damage to Attacks + 10% increased Light Radius) | -[+42 to maximum Energy Shield] -[Minions have +19% to Critical Damage Bonus] +[Adds 22 to 34 Fire damage to Attacks (fractured)] +[10% increased Light Radius (fractured)] +[--------] +[Fractured Item]
+    hit  0.190476 Mid (miss P2 + +15% to all Elemental Resistances) | -[+42 to maximum Energy Shield] -[Minions have +19% to Critical Damage Bonus] +[Adds 22 to 34 Fire damage to Attacks (fractured)] +[+15% to all Elemental Resistances (fractured)] +[--------] +[Fractured Item]
     miss 0.055556 Miss both reveals | removes x0.8000 | item unchanged
     step Apply 1st Auric Gold onto P2 (DO NOT reveal yet!)
     step Apply 2nd Auric Gold onto S2 before clicking Reveal
@@ -2540,8 +2557,10 @@
     odds 0.118400 +15% to all Elemental Resistances worth 15.0075
     odds 0.092100 +24% to Chaos Resistance worth 15.0075
   forgemark_2x | HIDE | 2x Auric Gold | 2x Stacked Auric Gold on S1 + S2 before Single Reveal | S1+S2 | +42% to Fire Resistance + +30 to Intelligence | 3.1112d | risky
-    hit  0.623269 Both hit (10% increased Light Radius + +43% to Cold Resistance) | -[+42% to Fire Resistance] -[+30 to Intelligence] +[10% increased Light Radius (fractured)] +[+43% to Cold Resistance (fractured)] +[--------] +[Fractured Item]
-    hit  0.332410 1 of 2 hit (10% increased Light Radius + miss S2) | -[+42% to Fire Resistance] -[+30 to Intelligence] +[10% increased Light Radius (fractured)] +[+15% to all Elemental Resistances (fractured)] +[--------] +[Fractured Item]
+    hit  0.277008 Both hit (10% increased Light Radius + +43% to Cold Resistance) | -[+42% to Fire Resistance] -[+30 to Intelligence] +[10% increased Light Radius (fractured)] +[+43% to Cold Resistance (fractured)] +[--------] +[Fractured Item]
+    hit  0.249307 1 of 2 hit (10% increased Light Radius + +43% to Cold Resistance) | -[+42% to Fire Resistance] -[+30 to Intelligence] +[10% increased Light Radius (fractured)] +[+43% to Cold Resistance (fractured)] +[--------] +[Fractured Item]
+    hit  0.249307 1 of 2 hit (+43% to Cold Resistance + +43% to Cold Resistance) | -[+42% to Fire Resistance] -[+30 to Intelligence] +[+43% to Cold Resistance (fractured)] +[+43% to Cold Resistance (fractured)] +[--------] +[Fractured Item]
+    hit  0.180055 Mid (+43% to Cold Resistance + +43% to Cold Resistance) | -[+42% to Fire Resistance] -[+30 to Intelligence] +[+43% to Cold Resistance (fractured)] +[+43% to Cold Resistance (fractured)] +[--------] +[Fractured Item]
     miss 0.044321 Miss both reveals | removes x1.0000 | item unchanged
     step Apply 1st Auric Gold onto S1 (DO NOT reveal yet!)
     step Apply 2nd Auric Gold onto S2 before clicking Reveal
@@ -2737,8 +2756,10 @@
     odds 0.333300 Adds 22 to 34 Fire damage to Attacks worth 18.7594
     odds 0.111100 Minions deal 23% increased Damage worth 18.7594
   forgemark_2x | HIDE | 2x Auric Gold | 2x Stacked Auric Gold on P2 + S2 before Single Reveal | P2+S2 | +45 to maximum Energy Shield + +30 to Intelligence | 3.1112d | risky
-    hit  0.438596 Both hit (+44 to maximum Energy Shield + 10% increased Light Radius) | -[+45 to maximum Energy Shield] -[+30 to Intelligence] +[+44 to maximum Energy Shield (fractured)] +[10% increased Light Radius (fractured)] +[--------] +[Fractured Item]
-    hit  0.467836 1 of 2 hit (miss P2 + 10% increased Light Radius) | -[+45 to maximum Energy Shield] -[+30 to Intelligence] +[Adds 22 to 34 Fire damage to Attacks (fractured)] +[10% increased Light Radius (fractured)] +[--------] +[Fractured Item]
+    hit  0.073099 Both hit (+44 to maximum Energy Shield + 10% increased Light Radius) | -[+45 to maximum Energy Shield] -[+30 to Intelligence] +[+44 to maximum Energy Shield (fractured)] +[10% increased Light Radius (fractured)] +[--------] +[Fractured Item]
+    hit  0.065789 1 of 2 hit (+44 to maximum Energy Shield + +43% to Cold Resistance) | -[+45 to maximum Energy Shield] -[+30 to Intelligence] +[+44 to maximum Energy Shield (fractured)] +[+43% to Cold Resistance (fractured)] +[--------] +[Fractured Item]
+    hit  0.453216 1 of 2 hit (Adds 22 to 34 Fire damage to Attacks + 10% increased Light Radius) | -[+45 to maximum Energy Shield] -[+30 to Intelligence] +[Adds 22 to 34 Fire damage to Attacks (fractured)] +[10% increased Light Radius (fractured)] +[--------] +[Fractured Item]
+    hit  0.314327 Mid (miss P2 + +43% to Cold Resistance) | -[+45 to maximum Energy Shield] -[+30 to Intelligence] +[Adds 22 to 34 Fire damage to Attacks (fractured)] +[+43% to Cold Resistance (fractured)] +[--------] +[Fractured Item]
     miss 0.093567 Miss both reveals | removes x0.8000 | item unchanged
     step Apply 1st Auric Gold onto P2 (DO NOT reveal yet!)
     step Apply 2nd Auric Gold onto S2 before clicking Reveal
@@ -2934,8 +2955,10 @@
     odds 0.118400 +15% to all Elemental Resistances worth 1.0005
     odds 0.092100 +24% to Chaos Resistance worth 1.0005
   forgemark_2x | HIDE | 2x Auric Gold | 2x Stacked Auric Gold on S1 + S2 before Single Reveal | S1+S2 | +42% to Fire Resistance + +30 to Intelligence | 3.1112d | risky
-    hit  0.623269 Both hit (10% increased Light Radius + +43% to Cold Resistance) | -[+42% to Fire Resistance] -[+30 to Intelligence] +[10% increased Light Radius (fractured)] +[+43% to Cold Resistance (fractured)] +[--------] +[Fractured Item]
-    hit  0.332410 1 of 2 hit (10% increased Light Radius + miss S2) | -[+42% to Fire Resistance] -[+30 to Intelligence] +[10% increased Light Radius (fractured)] +[+15% to all Elemental Resistances (fractured)] +[--------] +[Fractured Item]
+    hit  0.277008 Both hit (10% increased Light Radius + +43% to Cold Resistance) | -[+42% to Fire Resistance] -[+30 to Intelligence] +[10% increased Light Radius (fractured)] +[+43% to Cold Resistance (fractured)] +[--------] +[Fractured Item]
+    hit  0.249307 1 of 2 hit (10% increased Light Radius + +43% to Cold Resistance) | -[+42% to Fire Resistance] -[+30 to Intelligence] +[10% increased Light Radius (fractured)] +[+43% to Cold Resistance (fractured)] +[--------] +[Fractured Item]
+    hit  0.249307 1 of 2 hit (+43% to Cold Resistance + +43% to Cold Resistance) | -[+42% to Fire Resistance] -[+30 to Intelligence] +[+43% to Cold Resistance (fractured)] +[+43% to Cold Resistance (fractured)] +[--------] +[Fractured Item]
+    hit  0.180055 Mid (+43% to Cold Resistance + +43% to Cold Resistance) | -[+42% to Fire Resistance] -[+30 to Intelligence] +[+43% to Cold Resistance (fractured)] +[+43% to Cold Resistance (fractured)] +[--------] +[Fractured Item]
     miss 0.044321 Miss both reveals | removes x1.0000 | item unchanged
     step Apply 1st Auric Gold onto S1 (DO NOT reveal yet!)
     step Apply 2nd Auric Gold onto S2 before clicking Reveal
@@ -3484,8 +3507,10 @@
     odds 0.160700 +15% to all Elemental Resistances worth 18.7594
     odds 0.125000 +24% to Chaos Resistance worth 18.7594
   forgemark_2x | HIDE | 2x Auric Gold | 2x Stacked Auric Gold on S1 + P1 before Single Reveal | S1+P1 | +38% to Fire Resistance + +55 to maximum Mana | 3.1112d | risky
-    hit  0.353365 Both hit (10% increased Light Radius + +44 to maximum Energy Shield) | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+38% to Cold Resistance] +[10% increased Light Radius (fractured)] +[+44 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
-    hit  0.572115 1 of 2 hit (10% increased Light Radius + miss P1) | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+38% to Cold Resistance] +[10% increased Light Radius (fractured)] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
+    hit  0.151099 Both hit (10% increased Light Radius + +84 to maximum Life) | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+38% to Cold Resistance] +[10% increased Light Radius (fractured)] +[+84 to maximum Life (fractured)] +[--------] +[Fractured Item]
+    hit  0.563187 1 of 2 hit (10% increased Light Radius + +57 to maximum Mana) | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+38% to Cold Resistance] +[10% increased Light Radius (fractured)] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
+    hit  0.060440 1 of 2 hit (+15% to all Elemental Resistances + +84 to maximum Life) | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+38% to Cold Resistance] +[+15% to all Elemental Resistances (fractured)] +[+84 to maximum Life (fractured)] +[--------] +[Fractured Item]
+    hit  0.150755 Mid (+15% to all Elemental Resistances + miss P1) | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+38% to Cold Resistance] +[+15% to all Elemental Resistances (fractured)] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
     miss 0.074519 Miss both reveals | removes x0.8800 | item unchanged
     step Apply 1st Auric Gold onto S1 (DO NOT reveal yet!)
     step Apply 2nd Auric Gold onto P1 before clicking Reveal
@@ -3907,8 +3932,10 @@
     odds 0.118400 +15% to all Elemental Resistances worth 18.7594
     odds 0.092100 +24% to Chaos Resistance worth 18.7594
   forgemark_2x | HIDE | 2x Auric Gold | 2x Stacked Auric Gold on S2 + S1 before Single Reveal | S2+S1 | +38% to Cold Resistance + +38% to Fire Resistance | 3.1112d | risky
-    hit  0.690789 Both hit (10% increased Light Radius + +15% to all Elemental Resistances) | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+27 to Intelligence] +[10% increased Light Radius (fractured)] +[+15% to all Elemental Resistances (fractured)] +[--------] +[Fractured Item]
-    hit  0.282895 1 of 2 hit (miss S2 + +15% to all Elemental Resistances) | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+27 to Intelligence] +[+15% to all Elemental Resistances (fractured)] +[+15% to all Elemental Resistances (fractured)] +[--------] +[Fractured Item]
+    hit  0.375940 Both hit (10% increased Light Radius + +15% to all Elemental Resistances) | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+27 to Intelligence] +[10% increased Light Radius (fractured)] +[+15% to all Elemental Resistances (fractured)] +[--------] +[Fractured Item]
+    hit  0.150376 1 of 2 hit (10% increased Light Radius + +15% to all Elemental Resistances) | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+27 to Intelligence] +[10% increased Light Radius (fractured)] +[+15% to all Elemental Resistances (fractured)] +[--------] +[Fractured Item]
+    hit  0.338346 1 of 2 hit (+43% to Cold Resistance + +15% to all Elemental Resistances) | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+27 to Intelligence] +[+43% to Cold Resistance (fractured)] +[+15% to all Elemental Resistances (fractured)] +[--------] +[Fractured Item]
+    hit  0.109023 Mid (+43% to Cold Resistance + +15% to all Elemental Resistances) | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+27 to Intelligence] +[+43% to Cold Resistance (fractured)] +[+15% to all Elemental Resistances (fractured)] +[--------] +[Fractured Item]
     miss 0.026316 Miss both reveals | removes x0.8800 | item unchanged
     step Apply 1st Auric Gold onto S2 (DO NOT reveal yet!)
     step Apply 2nd Auric Gold onto S1 before clicking Reveal
