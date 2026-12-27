@@ -11,8 +11,8 @@ This guide documents the workspace architecture, testing workflow, and key invar
 | `poe2-craft-sim` | `crates/poe2-craft-sim` | Headless crafting math: single-step odds/CI, ilvl sweetspot dilution sweeps, absorbing Markov chains `(I - Q)`, and Monte Carlo batch profit funnels. |
 | `poe2-merchant` | `crates/poe2-merchant` | `#![forbid(unsafe_code)]` V3 Unified Live Pricer (`v3_pricer.rs`), Self-Learning Local Factor Model (`local_model.rs`), Concrete-Outcome Craft Advisor (`craft_advisor/`), 10-slot Declarative Recipe Scanner (`recipes.rs`), live Trade2 comps (`live_comps/`), and atomic sidecars (`RepriceSheet`, `CraftStashSheet`, `CraftPlaybook`, `CraftHistoryRecord`). |
 | `poe2-core` | `crates/poe2-core` | Recognition & headless domain logic: `StashTabReader` (`stash.rs`), `StackDigitReader` (`stack_digits.rs`), `OccluderDetector` (`occluder.rs`), `OverlayEngine` (`engine.rs`), `PriceBook` / `NinjaClient` / `TradeClient` (`market.rs`, `market_browser.rs`), `reprice.rs`, `craft_stash.rs`, `PlayerState` / `HudTheme` / `Settings` / `MapRunTracker` (`state.rs`), `ClientLogTailer` (`client_log.rs`). |
-| `poe2-win` | `crates/poe2-win` | Windows-only OS layer: `CompositionHud` DirectComposition + Direct2D/DirectWrite overlay (`overlay.rs`), `GdiCapturer` (`CreateDIBSection`, `capture.rs`), `WindowTracker` (`window.rs`), `KeyEdgeTracker` & `RegisterHotKey` `F6`/`F7`/`F8`/`F9` (`input.rs`), `WinRtOcr` (`ocr.rs`). |
-| `poe2-ledger` | `crates/poe2-ledger` | Desktop app binary (`poe2-crafting-bench.exe`): thin native GPUI view (`gpui_app.rs`, `gpui_craft_lab.rs`, `gpui_merchant.rs`, `gpui_craft_stash.rs`, `gpui_market.rs`, `gpui_sim.rs`, `gpui_charts.rs`, `theme_presets.rs`), Win32 System Tray (`tray-icon`), single-instance mutex, and background workers (`main.rs`). |
+| `poe2-win` | `crates/poe2-win` | Windows-only OS layer: `CompositionHud` DirectComposition + Direct2D/DirectWrite overlay (`overlay/`), `GdiCapturer` (`CreateDIBSection`) and `WindowTracker` (`capture.rs`), `KeyEdgeTracker` & `RegisterHotKey` `F6`/`F7`/`F8`/`F9` (`input.rs`), `WinRtOcr` (`ocr.rs`). |
+| `poe2-ledger` | `crates/poe2-ledger` | Desktop app binary (`poe2-crafting-bench.exe`): thin native GPUI view (`gpui_app.rs`, `gpui_craft_lab.rs`, `gpui_merchant.rs`, `gpui_craft_stash.rs`, `gpui_playbook.rs`, `gpui_market.rs`, `gpui_sim.rs`, `gpui_ange.rs`, `gpui_trades.rs`, `gpui_build.rs`, `gpui_filter_tab.rs`, `gpui_ledger.rs`, `gpui_maps.rs`, `gpui_charts.rs`, `gpui_primitives.rs`, `theme_presets.rs`), Win32 System Tray (`tray-icon`), single-instance mutex, and background workers (`main.rs`). |
 | `poe2-ledger-cli` | `crates/poe2-ledger-cli` | Scriptable CLI binary (`pcb.exe`) over the exact same headless crates & files: `advise`, `price-item`, `unveil`, `brief`, `legal-moves`, `live-comps`, `model`, `recipes`, `craft-stash`, `merchant`, `sales`, `login`, `market`, `prices`, `odds`, `sweetspot`, `markov`, `funnel`, `history`, `last`, `session`, `trades`, `regex`, `filter`, `mcp`, `skill`, `scan-stash`, `simulate-hud`, `state`, `runs`. |
 
 ## Testing Rule: Every Fix Gets a Regression Test
@@ -20,9 +20,31 @@ This guide documents the workspace architecture, testing workflow, and key invar
 Every bug fix or feature change should add a test proving the behavior sticks:
 - **Stack-count OCR (`poe2-core`):** add cropped real slot PNG fixtures under `crates/poe2-core/tests/fixtures/stack-digits/` and assert exact counts in `crates/poe2-core/tests/stack_digits_regression.rs`.
 - **Domain & state logic (`poe2-core`):** add unit/integration tests in `crates/poe2-core/tests/domain_suite.rs` (repricing, map run tracking, `Client.txt` tailing, rate buckets, `HudTheme` dynamic tiers, legacy JSON migration).
+- **Item filter (`poe2-core`):** `crates/poe2-core/tests/item_filter_suite.rs` checks rules against the shipped 1.0 `data/items/filter-db.json`.
 - **Asset/template loading (`poe2-core`):** `crates/poe2-core/tests/stash_parity.rs` verifies all shipped `data/` assets (including all 7 tooltip headers and 13 stash tabs). Optional full-tab parity runs when `POE2_STASH_SAMPLES_DIR` is set.
-- **Win32 overlay & hotkeys (`poe2-win`):** `overlay.rs` and `input.rs` unit tests verify minimize guards (`SC_MINIMIZE` / `IsIconic`) and hotkey rising edges (`Alt+Shift+F` never fires `Alt+F`).
+- **Win32 overlay & hotkeys (`poe2-win`):** `overlay/win.rs` and `input.rs` unit tests verify minimize guards (`SC_MINIMIZE` / `IsIconic`) and hotkey rising edges (`Alt+Shift+F` never fires `Alt+F`).
 - **Companion API & GPUI UI (`poe2-ledger`):** `web.rs`, `gpui_app.rs`, `gpui_charts.rs`, and `theme_presets.rs` tests verify loopback CSRF protection, `/api/theme` (1–10 tiers + legacy fallback), `/api/settings`, `/api/refresh-prices`, Fritsch-Carlson spline/donut chart geometry, and manifest invariants (`gpui` with zero WebView2 deps).
+
+### Snapshot Tests
+
+Two text files record complete output, so a refactor can prove it changed nothing:
+
+- `crates/poe2-merchant/src/craft_advisor/tests/move_snapshots.txt`: every field of every move the advisor generates for a set of items.
+- `crates/poe2-win/src/overlay/tests/scene_snapshots.txt`: every drawing step of a set of overlay frames, with and without icons.
+
+A refactor must leave both files alone. When a change is meant to alter advice or layout, rewrite them, then read the diff before committing it:
+
+```powershell
+$env:UPDATE_SNAPSHOTS = "1"; cargo test --release -p poe2-merchant -p poe2-win snapshot; Remove-Item Env:UPDATE_SNAPSHOTS
+```
+
+## Rebuilding the Item Filter Data
+
+`data/items/filter-db.json` is generated from the same 1.0 mod database the advisor reads, plus `data/base_items_1_0.json`. Rebuild it after a game patch:
+
+```powershell
+python tools/build-filter-db.py --mods path\to\poe2db_1_0.json
+```
 
 ## Fast Offline Testing Loop (`simulate-hud` & `scan-stash`)
 
@@ -49,10 +71,11 @@ Do not regress these verified constraints:
    - Header template filenames include `-header-` (`tooltip-header-*.png`); `stash_parity.rs` enforces `assert_eq!(occ.header_count(), 7)`.
    - Search boxes passed to `find_tooltips_fast` must stay **`<= 980×980`** so the half-resolution search stays inside a single `512×512` FFT instead of spilling into `1024×1024` (~8–12 ms vs ~330 ms). Always crop `bgr` before `cvt_bgr_to_gray`.
    - `find_tooltip_bottom` relies on PoE2's 2px dark-to-bright bottom border signature with a dark interior band above it (verified `+0 px` error on 1440p tooltips).
-3. **DirectComposition Overlay (`crates/poe2-win/src/overlay.rs`):**
+3. **DirectComposition Overlay (`crates/poe2-win/src/overlay/`):**
+   - Layout modules only write drawing steps to a `Canvas`; `painter.rs` is the only file that calls Direct2D and `win.rs` the only one that owns the window. Keep it that way, so layout stays testable without a screen.
    - Overlay HWND title is **`poe2-ledger-overlay`** (distinct from the companion window title so external window tools never minimize the overlay by mistake).
    - `overlay_wndproc` must ignore `WM_SYSCOMMAND` `SC_MINIMIZE`, and `draw()` must call `ensure_not_minimized` (`ShowWindow(SW_SHOWNOACTIVATE)`) before `SetWindowPos` so `Win+D` / Show Desktop can never leave the HUD stuck iconic.
-   - Dynamic tiers reuse a single `dynamic_brush` and a capped `fmt_cache` (`HashMap<(u32, bool), IDWriteTextFormat>`) — zero per-frame COM allocations.
+   - `painter.rs` recolours one brush and keeps a capped cache of sized fonts, so drawing a frame creates no new brushes or text formats once warm.
 4. **`HudTheme` Backwards Compatibility (`crates/poe2-core/src/state.rs`):**
    - `HudTheme::default()` keeps `tiers: Vec::new()` so deserializing legacy 3-tier `settings.json` files without `"tiers"` preserves the user's `lowColor`/`midColor`/`highColor` via `effective_tiers()`.
    - Whenever `tiers` is updated through `/api/theme`, `sync_legacy_fields()` keeps the 3 legacy fields aligned.
@@ -70,7 +93,7 @@ Do not regress these verified constraints:
 8. **Release & Packaging (`Cargo.toml`, `tools/package-release.ps1`):**
    - Always run `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace --release` before packaging.
    - Build `poe2-ledger` and `poe2-ledger-cli` in **separate** `cargo build --release -p ...` invocations so Cargo does not unify GUI image codecs into the CLI binary.
-   - Workspace release uses `opt-level = "s"`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`, with `[profile.release.package.poe2-cv]` and `[profile.release.package.poe2-core]` pinned to `opt-level = 3` for full SIMD/FFT speed.
+   - Workspace release uses `opt-level = "s"`, `lto = "thin"`, `codegen-units = 16`, `panic = "abort"`, `strip = "symbols"`, with `poe2-cv`, `poe2-core`, `poe2-craft-solver`, `poe2-craft-sim` and `poe2-merchant` pinned to `opt-level = 3` for speed.
    - `tools/package-release.ps1 -SkipBuild` safely rotates a running `dist\poe2-ledger\poe2-crafting-bench.exe`, stages `data/` (excluding `data/guide/`), runs `poe2-crafting-bench.exe --selftest`, and writes `SHA256SUMS.txt`.
    - Never rewrite or force-push an already-pushed release tag; fix forward with a new patch version.
 9. **Data Outlives Software — Filesystem-First Decoupling (All Crates):**

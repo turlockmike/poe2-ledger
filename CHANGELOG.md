@@ -14,6 +14,9 @@ All notable changes to **poe2-ledger** are documented here.
 - **Whittling odds cover ties:** when several mods share the lowest level, the advisor averages over them, and the new mod can land on either open side.
 - **Bones offer at most 3 choices:** `pcb odds --choices` above 3 is now refused for them.
 - **Ancient bones need item level 40:** the craft simulator now refuses them on lower items instead of giving odds.
+- **The item filter uses 1.0 data:** its bases and mod tiers still came from 0.5.5. Tiers and rolls now match the current patch, and the bases 1.0 added are known.
+- **Item filter weapon rules match:** rules for daggers, claws, flails, talismans and traps now find their items.
+- **Advice no longer changes order between runs:** equally good mods are always listed in the same order.
 
 ## 2.0.0-alpha.2 — 2026-12-24
 

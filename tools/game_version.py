@@ -2,7 +2,7 @@
 """Die Version des installierten Spiels lesen, für den Vermerk „gebaut für …“ in CHANGELOG und
 README (OFFEN P5). Quelle: das Spielprotokoll. Bei jedem Start schreibt der Client in
 logs/LatestClient.txt (und fortlaufend in logs/Client.txt) seinen User-Agent
-„PoE poe2_production/tags/0.5.5e Windows x64“; die Marke dahinter ist die Patch-Version, die
+„PoE poe2_production/tags/1.0.1 Windows x64“; die Marke dahinter ist die Patch-Version, die
 der Anmeldebildschirm zeigt. Die Exe trägt keine Versionsressource, nur denselben String.
 
   tools/game_version.py [--spiel <ordner>]

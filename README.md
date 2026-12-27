@@ -6,7 +6,7 @@ A fast, standalone **Path of Exile 2** stash wealth ledger, map profit tracker, 
 
 ## Highlights
 
-- **Zero-flicker DirectComposition / Direct2D HUD (`poe2-crafting-bench.exe`):** Click-through overlay excluded from screen capture (`WDA_EXCLUDEFROMCAPTURE`) so it never interferes with its own vision pass.
+- **Zero-flicker DirectComposition / Direct2D HUD (`poe2-crafting-bench.exe`):** Click-through overlay that hides itself for the moment the app reads the screen, so it never interferes with its own vision pass. Your own screenshots and recordings do show it.
 - **Dual-corner slot pricing:** Draws total Divine value in the bottom-left corner and optional per-unit hints in the top-right corner, staying clear of PoE2's top-left stack counts and bottom-right tier badges.
 - **On-demand single-key scan (`~`):** Press `~` (configurable: `~`, `F2`, `F3`, `F4`, `Alt+S`, `Alt+E`) while your stash or inventory is open to capture **1 frame** (~90–140 ms), draw slot prices + totals, and update your wealth ledger. Zero background screen captures when you aren't pressing the key.
 - **Instant zero-capture auto-dismiss:** Moving your character (`WASD`, arrow keys, `Space`, or click-to-move outside the stash/inventory panels), pressing `Esc` or `Alt+F`, Alt-Tabbing away, or changing zones (`Client.txt`) clears the overlay immediately without touching the screen.
@@ -40,7 +40,10 @@ A fast, standalone **Path of Exile 2** stash wealth ledger, map profit tracker, 
 | `Ctrl+V` | Equip copied PoE2 gear item straight into your active build (**1 clipboard read**; ignores chat/regex text) |
 | `WASD` / `Space` / `Esc` / click-to-move | Instantly dismiss the HUD overlay (zero screen reads) |
 | `Alt+F` | Enable / hide the in-game HUD overlay |
-| `Alt+R` | Cycle Merchant Tab Reprice Overlay across tabs from per-league `reprice_sheet.json` (zero captures) |
+| `F6` | Cycle Merchant Tab Reprice Overlay across tabs from per-league `reprice_sheet.json` (zero captures) |
+| `F7` | Cycle the Craft Stash Overlay across scanned tabs |
+| `F8` | Read the Well of Souls or Expedition window once and show advice (**1 capture**) |
+| `F9` | Fetch live Trade2 comparables for the item on the current card |
 | `Alt+Shift+F` | Save a single-capture diagnostic snapshot (`latest.png`, `latest.json`) |
 | `Alt+C` | Opt-in rare item Trade2 + PoB2 upgrade check (**1 clipboard read** per press) |
 
@@ -48,15 +51,15 @@ A fast, standalone **Path of Exile 2** stash wealth ledger, map profit tracker, 
 
 ```powershell
 # Inspect a 1440p stash screenshot offline (tab detection + all stack counts)
-poe2-ledger-cli --data-dir data scan-stash path\to\stash.png
+pcb --data-dir data scan-stash path\to\stash.png
 
 # Simulate OverlayEngine offline (~45 ms/frame) and write debug renders (labels + cutouts)
-poe2-ledger-cli --data-dir data simulate-hud --league "Standard" --out-dir sim_out frame1.png frame2.png
+pcb --data-dir data simulate-hud --league "Standard" --out-dir sim_out frame1.png frame2.png
 
 # Inspect cached poe.ninja prices, saved stash state, or map run ledger
-poe2-ledger-cli prices --search "Divine"
-poe2-ledger-cli state
-poe2-ledger-cli runs
+pcb prices --search "Divine"
+pcb state
+pcb runs
 ```
 
 ## Zero-Hallucination LLM Grounding (`pcb mcp` + `pcb --skill`)
