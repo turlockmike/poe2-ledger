@@ -7,6 +7,8 @@ use crate::v3_pricer::{V3PriceSource, V3PriceVerdict};
 use poe2_craft_solver::{ParsedMod, Poe2Db, SolverPrices, parse_poe2_item};
 use std::path::PathBuf;
 
+mod move_snapshots;
+
 /// Compact self-contained PoE2 1.0 `poe2db` fixture matching the real `poe2db_1_0.json` schema
 /// for Ring, Amulet, Focus, Gloves (INT), and Quiver so tests verify the REAL data-driven pool
 /// evaluator with zero hardcoded fallbacks.
