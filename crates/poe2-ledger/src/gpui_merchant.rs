@@ -1892,6 +1892,7 @@ mod tests {
                 base_type: "Sekhema Sandals".into(),
                 slot_label: "Boots".into(),
                 ilvl: 82,
+                rarity: "Rare".into(),
                 price_amount: 12.0,
                 price_currency: "divine".into(),
                 price_label: "12d".into(),

@@ -1636,7 +1636,9 @@ impl LocalFactorModel {
             if vals.len() >= 3 {
                 vals.sort_by(f64::total_cmp);
                 let bt_p25 = vals[(vals.len() * 25) / 100].clamp(5.0, 15_000.0);
-                let blended = (0.65 * bt_p25 + 0.35 * slot_p25).clamp(5.0, 15_000.0);
+                let n = vals.len() as f64;
+                let eb_w = n / (n + 8.0);
+                let blended = (eb_w * bt_p25 + (1.0 - eb_w) * slot_p25).clamp(5.0, 15_000.0);
                 log_base_map.insert(bt, (blended.ln(), vals.len() as u64));
             }
         }
@@ -1756,6 +1758,19 @@ impl LocalFactorModel {
             // L2 shrinkage on mod log-weights toward 0.0 (neutral 1.0x)
             for w in log_w.values_mut() {
                 *w *= 0.972;
+            }
+
+            // Empirical-Bayes shrinkage on per-base intercepts toward __default__ so small-sample
+            // high-tier query bases never swallow modifier multipliers.
+            let def_log = log_base_map
+                .get(DEFAULT_BASE_TYPE_KEY)
+                .map_or(slot_p25.ln(), |x| x.0);
+            for (bt, (b_log, cnt)) in log_base_map.iter_mut() {
+                if bt == DEFAULT_BASE_TYPE_KEY {
+                    continue;
+                }
+                let shrink = 1.0 - 0.035 / (1.0 + 0.15 * (*cnt as f64));
+                *b_log = (def_log + shrink * (*b_log - def_log)).clamp(min_log_base, max_log_base);
             }
 
             // Adjacent-knot fused-ridge smoothness across roll buckets of the same modifier
@@ -2244,15 +2259,32 @@ fn parsed_item_from_trade2_json(item: &serde_json::Value, slot_key: &str) -> Opt
         .filter(|s| !s.is_empty())?;
     let canonical = extract_canonical_base(base_type).unwrap_or(base_type);
 
-    // Skip Uniques (frameType == 3)
-    if item.get("frameType").and_then(|v| v.as_u64()) == Some(3) {
-        return None;
-    }
+    // Skip Uniques (frameType == 3) and map rarity accurately (0=Normal, 1=Magic, 2/13=Rare)
+    let rarity = match item.get("frameType").and_then(|v| v.as_u64()) {
+        Some(3) => return None,
+        Some(0) => "Normal",
+        Some(1) => "Magic",
+        _ => "Rare",
+    };
+
+    // Resolve the item's true slot from its canonical base instead of trusting query metadata
+    // (mixed weapon queries can store Quarterstaves/Crossbows/Traps under another slot_key).
+    let resolved_slot = if let Some(b) = lookup_base(canonical) {
+        resolve_slot_key(
+            &b.item_class,
+            canonical,
+            b.ar.round() as i32,
+            b.ev.round() as i32,
+            b.es.round() as i32,
+        )
+    } else {
+        slot_key.to_string()
+    };
 
     let mut parsed = ParsedItem {
-        slot_key: slot_key.to_string(),
+        slot_key: resolved_slot,
         base_type: canonical.to_string(),
-        rarity: "Rare".to_string(),
+        rarity: rarity.to_string(),
         ilvl: item.get("ilvl").and_then(|v| v.as_u64()).unwrap_or(82) as u8,
         corrupted: item
             .get("corrupted")
@@ -2447,35 +2479,96 @@ fn project_ange_sale_defences(base_type: &str, mods: &[String]) -> (i32, i32, i3
     )
 }
 
+fn is_es_defence_slot(slot_key: &str) -> bool {
+    is_defence_header_slot(slot_key) && (slot_key == "Focus" || slot_key.contains("INT"))
+}
+
+fn is_attack_weapon_slot(slot_key: &str) -> bool {
+    matches!(
+        slot_key,
+        "Crossbow"
+            | "Quarterstaff"
+            | "Two-Hand Sword"
+            | "Bow"
+            | "Staff"
+            | "One-Hand Sword"
+            | "Spear"
+            | "One-Hand Mace"
+            | "Two-Hand Mace"
+            | "One-Hand Axe"
+            | "Two-Hand Axe"
+            | "Dagger"
+            | "Claw"
+            | "Flail"
+            | "Talisman"
+    )
+}
+
+fn parse_live_surface_def_token(token: &str) -> Option<(&'static str, f64)> {
+    let t = token.trim();
+    let (num_str, tag) = t.split_once(' ')?;
+    let val = num_str.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0)?;
+    match tag.trim() {
+        "AR" => Some(("Armour: #", val)),
+        "EV" => Some(("Evasion Rating: #", val)),
+        "ES" => Some(("Energy Shield: #", val)),
+        _ => None,
+    }
+}
+
 fn extract_features_from_live_surface_row(
     row: &serde_json::Value,
     slot_key: &str,
 ) -> Vec<(String, f64)> {
     let mut feats: Vec<(String, f64)> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
     let is_def_slot = is_defence_header_slot(slot_key);
+    let is_es_slot = is_es_defence_slot(slot_key);
+    let is_atk_weapon = is_attack_weapon_slot(slot_key);
+    let base_type = row
+        .get("base_type")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+        .trim();
+
     let mut push = |k: &str, v: f64| {
-        if v.is_finite() && v > 0.0 {
+        if !k.is_empty() && v.is_finite() && v > 0.0 && seen.insert(k.to_string()) {
             feats.push((k.to_string(), v));
         }
     };
 
+    // Only emit `Energy Shield: #` on ES / hybrid-ES defence slots; `live_surface_*.json`
+    // reuses `proj_es`/`listed_es` for Armour, DPS, Spirit, or synthetic ranking scores elsewhere.
     let proj_es = row.get("proj_es").and_then(serde_json::Value::as_f64).unwrap_or(0.0);
     let listed_es = row.get("listed_es").and_then(serde_json::Value::as_f64).unwrap_or(0.0);
-    let es = if proj_es > 0.0 { proj_es } else { listed_es };
-    if is_def_slot {
+    if is_es_slot {
+        let es = if proj_es > 0.0 { proj_es } else { listed_es };
         push("Energy Shield: #", es);
-    } else if es > 0.0 {
-        push("+# to maximum Energy Shield", es);
     }
 
-    let ar = row.get("listed_ar").and_then(serde_json::Value::as_f64).unwrap_or(0.0);
     if is_def_slot {
-        push("Armour: #", ar);
+        push("Armour: #", row.get("listed_ar").and_then(serde_json::Value::as_f64).unwrap_or(0.0));
+        push(
+            "Evasion Rating: #",
+            row.get("listed_ev").and_then(serde_json::Value::as_f64).unwrap_or(0.0),
+        );
     }
 
-    let ev = row.get("listed_ev").and_then(serde_json::Value::as_f64).unwrap_or(0.0);
-    if is_def_slot {
-        push("Evasion Rating: #", ev);
+    if is_atk_weapon {
+        let listed_dps = row
+            .get("listed_dps")
+            .and_then(serde_json::Value::as_f64)
+            .unwrap_or(0.0);
+        let dps = if listed_dps > 0.0 {
+            listed_dps
+        } else if listed_es > 0.0 {
+            listed_es
+        } else {
+            proj_es
+        };
+        if dps > 0.0 {
+            push("Weapon DPS: #", dps.round());
+        }
     }
 
     let sockets = row.get("sockets").and_then(serde_json::Value::as_u64).unwrap_or(0);
@@ -2497,71 +2590,73 @@ fn extract_features_from_live_surface_row(
     if row.get("has_life_as_es").and_then(serde_json::Value::as_bool).unwrap_or(false) {
         push("Gain #% of maximum Life as Extra maximum Energy Shield", 7.0);
     }
-    if row.get("has_max_quality_20").and_then(serde_json::Value::as_bool).unwrap_or(false) {
+    let has_mq20 = row
+        .get("has_max_quality_20")
+        .and_then(serde_json::Value::as_bool)
+        .unwrap_or(false);
+    let is_breach_ring = base_type.eq_ignore_ascii_case("Breach Ring");
+    if has_mq20 && is_breach_ring {
+        push("+#% to Maximum Quality", 40.0);
+    } else if has_mq20 || is_breach_ring {
         push("+#% to Maximum Quality", 20.0);
     }
+    if row.get("has_cbf").and_then(serde_json::Value::as_bool).unwrap_or(false) {
+        push("Cannot be Frozen", 1.0);
+    }
+    if row.get("has_chill_imm").and_then(serde_json::Value::as_bool).unwrap_or(false) {
+        push("Cannot be Chilled", 1.0);
+    }
+    if row.get("has_grenade").and_then(serde_json::Value::as_bool).unwrap_or(false) {
+        push("Grenade Skills have +# Cooldown Use", 1.0);
+    }
 
-    push("+# to Spirit", row.get("spirit").and_then(serde_json::Value::as_f64).unwrap_or(0.0));
-    push(
-        "+#% to Chaos Resistance",
-        row.get("chaos_res").and_then(serde_json::Value::as_f64).unwrap_or(0.0),
-    );
-    push("+# to Intelligence", row.get("int_attr").and_then(serde_json::Value::as_f64).unwrap_or(0.0));
-    push("+# to Strength", row.get("str_attr").and_then(serde_json::Value::as_f64).unwrap_or(0.0));
-    push("+# to Dexterity", row.get("dex_attr").and_then(serde_json::Value::as_f64).unwrap_or(0.0));
-    push("+# to maximum Life", row.get("max_life").and_then(serde_json::Value::as_f64).unwrap_or(0.0));
-    push(
-        "#% increased Movement Speed",
-        row.get("ms").and_then(serde_json::Value::as_f64).unwrap_or(0.0),
-    );
-    push(
-        "#% increased Energy Shield Recharge Rate",
-        row.get("es_recharge").and_then(serde_json::Value::as_f64).unwrap_or(0.0),
-    );
-    push(
-        "#% increased Rarity of Items found",
-        row.get("rarity").and_then(serde_json::Value::as_f64).unwrap_or(0.0),
-    );
-    push(
-        "+# to Level of all Minion Skills",
-        row.get("minion_skills").and_then(serde_json::Value::as_f64).unwrap_or(0.0),
-    );
-    push(
-        "+# to Level of all Melee Skills",
-        row.get("melee_skills").and_then(serde_json::Value::as_f64).unwrap_or(0.0),
-    );
-    push(
-        "+# to Level of all Spell Skills",
-        row.get("spell_skills").and_then(serde_json::Value::as_f64).unwrap_or(0.0),
-    );
-    push(
-        "+# to Level of all Projectile Skills",
-        row.get("proj_skills").and_then(serde_json::Value::as_f64).unwrap_or(0.0),
-    );
-    push(
-        "#% increased Attack Speed",
-        row.get("atk_speed").and_then(serde_json::Value::as_f64).unwrap_or(0.0),
-    );
-    push(
-        "#% increased Cast Speed",
-        row.get("cast_speed").and_then(serde_json::Value::as_f64).unwrap_or(0.0),
-    );
-    push(
-        "Minions have #% increased Critical Hit Chance",
-        row.get("minion_crit_chance").and_then(serde_json::Value::as_f64).unwrap_or(0.0),
-    );
-    push(
-        "Minions have #% increased Critical Damage Bonus",
-        row.get("minion_crit_damage").and_then(serde_json::Value::as_f64).unwrap_or(0.0),
-    );
-    push(
-        "Minions deal #% increased Damage",
-        row.get("minion_dmg").and_then(serde_json::Value::as_f64).unwrap_or(0.0),
-    );
-    push(
-        "Minions have #% increased Attack and Cast Speed",
-        row.get("minion_speed").and_then(serde_json::Value::as_f64).unwrap_or(0.0),
-    );
+    // Note: `int_attr` in `live_surface_*.json` stores max(INT, STR, DEX) rather than INT alone;
+    // leave INT to exact `key_stats` lines so Dex/Str rolls never pollute the Intelligence curve.
+    for (field, mk) in [
+        ("spirit", "+# to Spirit"),
+        ("chaos_res", "+#% to Chaos Resistance"),
+        ("str_attr", "+# to Strength"),
+        ("dex_attr", "+# to Dexterity"),
+        ("max_life", "+# to maximum Life"),
+        ("max_mana", "+# to maximum Mana"),
+        ("ms", "#% increased Movement Speed"),
+        ("es_recharge", "#% increased Energy Shield Recharge Rate"),
+        ("rarity", "#% increased Rarity of Items found"),
+        ("minion_skills", "+# to Level of all Minion Skills"),
+        ("melee_skills", "+# to Level of all Melee Skills"),
+        ("spell_skills", "+# to Level of all Spell Skills"),
+        ("proj_skills", "+# to Level of all Projectile Skills"),
+        ("atk_speed", "#% increased Attack Speed"),
+        ("cast_speed", "#% increased Cast Speed"),
+        ("minion_crit_chance", "Minions have #% increased Critical Hit Chance"),
+        ("minion_crit_damage", "Minions have #% increased Critical Damage Bonus"),
+        ("minion_dmg", "Minions deal #% increased Damage"),
+        ("minion_speed", "Minions have #% increased Attack and Cast Speed"),
+        ("minion_life", "Minions have #% increased maximum Life"),
+        ("pct_max_es", "#% increased maximum Energy Shield"),
+        ("spell_dmg_inc", "#% increased Spell Damage"),
+        ("spell_crit_chance", "#% increased Critical Hit Chance for Spells"),
+        ("spell_crit_damage", "#% increased Critical Spell Damage Bonus"),
+        ("ally_dmg", "Allies in your Presence deal #% increased Damage"),
+        ("ally_speed", "Allies in your Presence have #% increased Attack and Cast Speed"),
+        ("ally_crit", "Allies in your Presence have #% increased Critical Hit Chance"),
+        ("armour_to_ele", "+#% of Armour also applies to Elemental Damage"),
+        ("shield_pdr", "#% additional Physical Damage Reduction"),
+        ("shield_block", "#% increased Block chance"),
+        ("proj_speed", "#% increased Projectile Speed"),
+        ("bow_dmg", "#% increased Damage with Bow Skills"),
+        ("rithva_reseff", "#% increased Reservation Efficiency of Skills"),
+    ] {
+        push(mk, row.get(field).and_then(serde_json::Value::as_f64).unwrap_or(0.0));
+    }
+    if slot_key == "Focus" || slot_key == "Wand" {
+        push(
+            "#% more Spell Damage",
+            row.get("more_spell_dmg")
+                .and_then(serde_json::Value::as_f64)
+                .unwrap_or(0.0),
+        );
+    }
 
     // Emit elemental resistance feature from total `ele_res` (splitting realistically into
     // single-res buckets when total > 45% so curves match individual explicit res lines).
@@ -2578,19 +2673,30 @@ fn extract_features_from_live_surface_row(
         }
     }
 
-    // Parse verbatim `key_stats` whether stored as a `" · "`-separated string OR an array
-    let mut seen: HashSet<String> = feats.iter().map(|(k, _)| k.clone()).collect();
+    // Parse verbatim `key_stats` whether stored as a `" · "`-separated string OR an array.
+    // Skip truncated lines ending in `...`/`…` so broken keys never enter the model.
     let mut parse_key_stat = |s: &str| {
         let t = s.trim();
+        if t.is_empty() || t.contains("...") || t.contains('…') {
+            return;
+        }
         if let Some(dps) = parse_live_surface_dps_token(t) {
             if seen.insert("Weapon DPS: #".to_string()) {
                 feats.push(("Weapon DPS: #".to_string(), dps.round()));
             }
             return;
         }
-        if t.is_empty()
-            || t.starts_with('i') && t[1..].chars().all(|c| c.is_ascii_digit())
-            || t.ends_with('S') && t[..t.len() - 1].chars().all(|c| c.is_ascii_digit())
+        if let Some((def_k, def_v)) = parse_live_surface_def_token(t)
+            && is_def_slot
+            && (def_k != "Energy Shield: #" || is_es_slot)
+        {
+            if seen.insert(def_k.to_string()) {
+                feats.push((def_k.to_string(), def_v));
+            }
+            return;
+        }
+        if (t.starts_with('i') && t[1..].chars().all(|c| c.is_ascii_digit()))
+            || (t.ends_with('S') && t[..t.len() - 1].chars().all(|c| c.is_ascii_digit()))
             || t.starts_with("Q+")
             || t.starts_with("ES ")
             || t.starts_with("AR ")
@@ -2757,6 +2863,9 @@ pub fn seed_local_model_from_caches(
                 || sale.price_div <= 0.02
                 || sale.price_div > 1_000.0
                 || sale.mods.is_empty()
+                || sale.rarity.eq_ignore_ascii_case("Unique")
+                || sale.rarity.eq_ignore_ascii_case("Magic")
+                || sale.rarity.eq_ignore_ascii_case("Normal")
             {
                 continue;
             }
@@ -2775,26 +2884,69 @@ pub fn seed_local_model_from_caches(
                 continue;
             };
             let mut features: Vec<(String, f64)> = Vec::with_capacity(sale.mods.len() + 4);
+            let mut feat_idx: HashMap<String, usize> = HashMap::new();
+            let mut push_sale_feat = |k: String, r: f64| {
+                if k.is_empty() || !r.is_finite() {
+                    return;
+                }
+                if let Some(&idx) = feat_idx.get(&k) {
+                    features[idx].1 += r;
+                } else {
+                    feat_idx.insert(k.clone(), features.len());
+                    features.push((k, r));
+                }
+            };
             let (proj_es, proj_ar, proj_ev, est_socks) =
                 project_ange_sale_defences(base_type, &sale.mods);
             if is_defence_header_slot(&slot_key) {
-                if proj_es > 0 {
-                    features.push(("Energy Shield: #".to_string(), proj_es as f64));
+                if is_es_defence_slot(&slot_key) && proj_es > 0 {
+                    push_sale_feat("Energy Shield: #".to_string(), proj_es as f64);
                 }
                 if proj_ar > 0 {
-                    features.push(("Armour: #".to_string(), proj_ar as f64));
+                    push_sale_feat("Armour: #".to_string(), proj_ar as f64);
                 }
                 if proj_ev > 0 {
-                    features.push(("Evasion Rating: #".to_string(), proj_ev as f64));
+                    push_sale_feat("Evasion Rating: #".to_string(), proj_ev as f64);
                 }
                 if est_socks >= 2 {
-                    features.push(("Rune Sockets: #".to_string(), est_socks as f64));
+                    push_sale_feat("Rune Sockets: #".to_string(), est_socks as f64);
                 }
             }
+            let is_sceptre = slot_key == "Sceptre";
+            if is_sceptre {
+                let mut pct_spirit = 0.0_f64;
+                for m in &sale.mods {
+                    if m.to_ascii_lowercase().contains("% increased spirit") {
+                        pct_spirit += normalize_mod_key_and_roll(m).1;
+                    }
+                }
+                push_sale_feat("+# to Spirit".to_string(), (100.0 * (1.0 + pct_spirit * 0.01)).round());
+            }
+            let mut max_spec_spell = 0.0_f64;
             for m in &sale.mods {
+                if m.trim().to_ascii_lowercase().starts_with("desecrated ") {
+                    continue;
+                }
                 let (mk, roll) = normalize_mod_key_and_roll(m);
-                if !mk.is_empty() && roll.is_finite() {
-                    features.push((mk, roll));
+                if mk.is_empty() || !roll.is_finite() {
+                    continue;
+                }
+                if is_sceptre && mk == "+# to Spirit" {
+                    continue;
+                }
+                if is_specific_spell_skill_level_key(&mk) && roll > max_spec_spell {
+                    max_spec_spell = roll;
+                }
+                push_sale_feat(mk, roll);
+            }
+            if max_spec_spell > 0.0 {
+                let uk = "+# to Level of all Spell Skills";
+                if let Some(&idx) = feat_idx.get(uk) {
+                    if max_spec_spell > features[idx].1 {
+                        features[idx].1 = max_spec_spell;
+                    }
+                } else {
+                    features.push((uk.to_string(), max_spec_spell));
                 }
             }
             if features.is_empty() {
@@ -3906,5 +4058,133 @@ Item Level: 82
                 .any(|(k, v)| k == "+# to Spirit" && (*v - 163.0).abs() < 1e-6),
             "Sceptre header Spirit: 163 must emit +163 to Spirit feature: {sceptre_feats:?}"
         );
+    }
+
+    #[test]
+    fn surface_feature_isolation_trade2_slot_resolution_ange_unique_skip_and_base_eb() {
+        // 1. Non-ES slots must NEVER emit fake ES; attack weapons emit Weapon DPS; truncated keys dropped;
+        //    Breach Ring keeps 40% Max Quality parity; Gloves (STR/INT) recovers AR token.
+        let ring_row = serde_json::json!({
+            "base_type": "Breach Ring",
+            "proj_es": 188.0,
+            "has_max_quality_20": true,
+            "int_attr": 16.0,
+            "more_spell_dmg": 209.0,
+            "key_stats": "i80 · Minions deal 26% increased Damage · Minions have 10% increased Attack and Cas..."
+        });
+        let rf = extract_features_from_live_surface_row(&ring_row, "Ring");
+        assert!(!rf.iter().any(|(k, _)| k.contains("Energy Shield")), "Ring leaked ES: {rf:?}");
+        assert!(!rf.iter().any(|(k, _)| k.contains("more Spell Damage")), "Ring leaked minion_score: {rf:?}");
+        assert!(!rf.iter().any(|(k, _)| k.contains("Intelligence")), "Ring leaked max-attr as INT: {rf:?}");
+        assert!(!rf.iter().any(|(k, _)| k.contains("...")), "Truncated key leaked: {rf:?}");
+        assert!(rf.iter().any(|(k, v)| k == "+#% to Maximum Quality" && (*v - 40.0).abs() < 1e-6), "Breach Ring Q60 parity: {rf:?}");
+
+        let shield_row = serde_json::json!({
+            "base_type": "Vaal Tower Shield",
+            "proj_es": 941.0,
+            "listed_es": 862.0,
+            "listed_ar": 862.0,
+            "armour_to_ele": 43.0
+        });
+        let sf = extract_features_from_live_surface_row(&shield_row, "Tower Shield");
+        assert!(!sf.iter().any(|(k, _)| k.contains("Energy Shield")), "Tower Shield leaked ES: {sf:?}");
+        assert!(sf.iter().any(|(k, v)| k == "Armour: #" && (*v - 862.0).abs() < 1e-6));
+        assert!(sf.iter().any(|(k, v)| k == "+#% of Armour also applies to Elemental Damage" && (*v - 43.0).abs() < 1e-6));
+
+        let qs_row = serde_json::json!({
+            "base_type": "Dreaming Quarterstaff",
+            "proj_es": 648.0,
+            "listed_es": 648.0
+        });
+        let qf = extract_features_from_live_surface_row(&qs_row, "Quarterstaff");
+        assert!(!qf.iter().any(|(k, _)| k.contains("Energy Shield")), "Quarterstaff leaked ES: {qf:?}");
+        assert!(qf.iter().any(|(k, v)| k == "Weapon DPS: #" && (*v - 648.0).abs() < 1e-6));
+
+        let si_gloves_row = serde_json::json!({
+            "base_type": "Adherent Cuffs",
+            "proj_es": 120.0,
+            "listed_es": 90.0,
+            "key_stats": "90 ES · 306 AR · i81 · +30% to Fire Resistance"
+        });
+        let sif = extract_features_from_live_surface_row(&si_gloves_row, "Gloves (STR/INT)");
+        assert!(sif.iter().any(|(k, v)| k == "Energy Shield: #" && (*v - 120.0).abs() < 1e-6));
+        assert!(sif.iter().any(|(k, v)| k == "Armour: #" && (*v - 306.0).abs() < 1e-6));
+
+        // 2. Trade2 JSON resolves true slot key instead of trusting polluted query slot metadata.
+        let mis_item = serde_json::json!({
+            "baseType": "Dreaming Quarterstaff",
+            "frameType": 2,
+            "ilvl": 82,
+            "explicitMods": ["+3 to Level of all Attack Skills"]
+        });
+        let (_, parsed_qs) = parsed_item_from_trade2_json(&mis_item, "Two-Hand Sword").expect("parse");
+        assert_eq!(parsed_qs.slot_key, "Quarterstaff");
+
+        let magic_ring = serde_json::json!({
+            "baseType": "Amethyst Ring",
+            "frameType": 1,
+            "ilvl": 80,
+            "explicitMods": ["+20 to Strength"]
+        });
+        let (_, parsed_m) = parsed_item_from_trade2_json(&magic_ring, "Ring").expect("parse");
+        assert_eq!(parsed_m.rarity, "Magic");
+
+        // 3. Unique Ange sales must be skipped during offline seeding.
+        let dir = TestDir::new("ange-unique-skip");
+        let ange = serde_json::json!({
+            "schema_version": 1,
+            "fetched_at_utc": "2026-12-27T00:00:00Z",
+            "fetched_at_epoch_s": now_epoch_secs(),
+            "league": "Conquerors of Wraeclast",
+            "chaos_per_div": 25.0,
+            "ex_per_div": 350.0,
+            "sales": [
+                {
+                    "id": "u1", "time_utc": "2026-12-27T00:00:00Z",
+                    "item_name": "Ventor's Gamble", "base_type": "Gold Ring",
+                    "slot_label": "Ring", "ilvl": 80, "rarity": "Unique",
+                    "price_amount": 1.0, "price_currency": "chaos", "price_label": "1c", "price_div": 0.04,
+                    "mods": ["+9 to Spirit", "25% increased Rarity of Items found"]
+                },
+                {
+                    "id": "r1", "time_utc": "2026-12-27T00:00:00Z",
+                    "item_name": "Pain Grasp", "base_type": "Amethyst Ring",
+                    "slot_label": "Ring", "ilvl": 81, "rarity": "Rare",
+                    "price_amount": 40.0, "price_currency": "divine", "price_label": "40d", "price_div": 40.0,
+                    "mods": ["Minions deal 33% increased Damage"]
+                }
+            ]
+        });
+        fs::write(dir.0.join("ange_sales.json"), serde_json::to_string(&ange).unwrap()).unwrap();
+        let summary = seed_local_model_from_caches(&dir.0, "Conquerors of Wraeclast", 350.0, &Poe2Db::default()).unwrap();
+        assert_eq!(summary.ange_sales_seeded, 1, "Unique Ange sale must be excluded");
+
+        // 4. Small-sample high-price base type (e.g. 3 chase Wands) must shrink toward __default__
+        //    so modifier curves absorb the +5 Spell Skills premium instead of base_ex.
+        let now_s = now_epoch_secs();
+        let mut model = LocalFactorModel::new("Conquerors of Wraeclast");
+        let mut exs = Vec::new();
+        for _ in 0..12 {
+            exs.push(SlotTrainingExample {
+                base_type: "Attuned Wand".into(),
+                price_ex: 10.0,
+                features: vec![("+# to Level of all Spell Skills".into(), 4.0)],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+        for _ in 0..3 {
+            exs.push(SlotTrainingExample {
+                base_type: "Frigid Wand".into(),
+                price_ex: 10_000.0,
+                features: vec![("+# to Level of all Spell Skills".into(), 5.0)],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+        model.fit_slot_from_examples(&ModelOverridesFile::default(), "Wand", &exs, now_s);
+        let wand_slot = &model.slots["Wand"];
+        let frigid = wand_slot.base_ex_by_type["Frigid Wand"].value;
+        assert!(frigid < 500.0, "Small-sample chase base intercept must stay shrunk, got {frigid}");
     }
 }
