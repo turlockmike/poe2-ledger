@@ -7,6 +7,12 @@ All notable changes to **poe2-ledger** are documented here.
 - **Ange sales no longer trip the trade site's one-hour lockout:** background refresh runs every 30 minutes instead of 15, and signing in uses one sales-history call instead of two.
 - **No more sign-in windows over the game:** the browser never opens while the sales history is rate limited, and automatic sign-in waits an hour between attempts. The app and `pcb` say how long is left instead.
 - **Switching league keeps the sales cooldown:** the trade site counts sales-history calls per account, so a cooldown met in one league now holds in all of them.
+- **Crafting odds count a mod's groups on both sides:** a held or added mod such as "+Strength and Dexterity" now blocks both of its groups everywhere, in `pcb odds`, `pcb sweetspot`, the simulator tab and the craft advisor.
+- **Well of Souls odds match what players counted:** from item level 65 one choice is always a Desecrated-only mod and each other choice is one 8% of the time. The simulator and the advisor now use the same rule; before, they disagreed.
+- **Estimates are labelled:** odds that rest on something the game data does not say, such as hidden weights, now say so.
+- **Forgemarks give one mod:** the advisor counted the best of three; a reveal at the Reforging Bench is one random mod.
+- **Whittling odds cover ties:** when several mods share the lowest level, the advisor averages over them, and the new mod can land on either open side.
+- **Bones offer at most 3 choices:** `pcb odds --choices` above 3 is now refused for them.
 - **Ancient bones need item level 40:** the craft simulator now refuses them on lower items instead of giving odds.
 
 ## 2.0.0-alpha.2 — 2026-12-24

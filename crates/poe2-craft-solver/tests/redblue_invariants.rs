@@ -8,12 +8,13 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
+use poe2_craft_solver::orbs::{RemoveSelector, SideFilter, select_remove_indices};
 use poe2_craft_solver::parser::{parsed_mod_to_token, short_action_name};
 use poe2_craft_solver::solver::{
     ACT_ALCHEMY, ACT_ANNUL, ACT_AUGMENT, ACT_CATALYSE_P, ACT_CATALYSE_S, ACT_CHAOS_1C,
     ACT_CHAOS_LOOP, ACT_ELDRA, ACT_ESSENCE_RARE, ACT_FRACTURE, ACT_G_ESSENCE, ACT_LORD_DESEC,
     ACT_OMEN_LIGHT, ACT_REGAL, ACT_RIB_P, ACT_RIB_S, ACT_STOP, ACT_UNVEIL_FM, ACT_UPGRADE_FM,
-    action_label, action_label_with_pools, legal_actions, legal_actions_with_pools, transitions,
+    action_label, action_label_with_pools, legal_actions, legal_actions_with_pools,
 };
 use poe2_craft_solver::state::*;
 use poe2_craft_solver::*;
@@ -611,14 +612,23 @@ fn inv_02_min_ilvl_family_retention_helmet_and_boots_i82() {
 // ============================================================================
 
 
+/// The item after the Essence in `act`: a Magic item becomes Rare and gains the mod, a Rare one swaps a mod
+/// of the same side for it. Either way the mod is Crafted.
+fn after_essence(st: &CraftState, act: &Action, pools: &ModPools) -> CraftState {
+    let e = &pools.caps.essences[act.target_idx as usize];
+    let kept = if st.is_rare() {
+        st.with_removed((0..st.len as usize).find(|&i| mod_side(st.mods[i]) == e.side).expect("a mod to replace"))
+    } else {
+        *st
+    };
+    kept.with_added(pack_mod(e.side, e.fam, e.tier, e.ilvl, e.val, FLG_CRAFTED)).with_rarity(RARITY_RARE)
+}
+
 #[test]
 fn inv_04a_crafted_mod_cap_blocks_subsequent_essences() {
     let pdb = build_redblue_poe2db();
     let pr = SolverPrices::test_fixture();
     let mut acts = Vec::new();
-    let mut pbuf = Vec::new();
-    let mut pbuf2 = Vec::new();
-    let mut trans = Vec::new();
 
     // Case 1: Boots Magic -> Opulence sets FLG_CRAFTED -> Horror MUST be illegal on resulting Rare!
     let (boots_pools, _) = pdb.build_mod_pools("Boots (INT)", 82);
@@ -641,23 +651,7 @@ fn inv_04a_crafted_mod_cap_blocks_subsequent_essences() {
         .find(|a| a.kind == ACT_G_ESSENCE)
         .copied()
         .expect("Opulence legal on Magic Boots");
-    transitions(
-        &boots_magic,
-        &ge_boots,
-        &boots_meta,
-        &boots_pools,
-        &mut pbuf,
-        &mut pbuf2,
-        &mut trans,
-    );
-    let rare_boots = trans[0].1;
-    assert!(rare_boots.is_rare());
-    // PoE2 1.0 verified live: Greater Essences (Magic -> Rare) DO stamp FLG_CRAFTED and consume 1/1 crafted cap!
-    assert_ne!(
-        rare_boots.flags_union() & FLG_CRAFTED,
-        0,
-        "ACT_G_ESSENCE (Magic -> Rare) MUST stamp FLG_CRAFTED (verified live PoE2 1.0)"
-    );
+    let rare_boots = after_essence(&boots_magic, &ge_boots, &boots_pools);
     legal_actions_with_pools(&rare_boots, &boots_meta, &pr, Some(&boots_pools), &mut acts);
     assert!(
         !acts.iter().any(|a| a.kind == ACT_ESSENCE_RARE),
@@ -675,21 +669,7 @@ fn inv_04a_crafted_mod_cap_blocks_subsequent_essences() {
         .find(|a| a.kind == ACT_ESSENCE_RARE)
         .copied()
         .expect("Clean Rare boots must allow Rare Essences/Horror");
-    transitions(
-        &clean_rare_boots,
-        &horror_act,
-        &boots_meta,
-        &boots_pools,
-        &mut pbuf,
-        &mut pbuf2,
-        &mut trans,
-    );
-    let crafted_boots = trans[0].1;
-    assert_ne!(
-        crafted_boots.flags_union() & FLG_CRAFTED,
-        0,
-        "Rare Perfect/Corrupted Essence MUST set FLG_CRAFTED"
-    );
+    let crafted_boots = after_essence(&clean_rare_boots, &horror_act, &boots_pools);
     legal_actions_with_pools(&crafted_boots, &boots_meta, &pr, Some(&boots_pools), &mut acts);
     assert!(
         !acts.iter().any(|a| a.kind == ACT_ESSENCE_RARE),
@@ -716,17 +696,7 @@ fn inv_04a_crafted_mod_cap_blocks_subsequent_essences() {
         .find(|a| a.kind == ACT_G_ESSENCE)
         .copied()
         .expect("Haste legal on Magic Bow");
-    transitions(
-        &bow_magic,
-        &ge_bow,
-        &bow_meta,
-        &bow_pools,
-        &mut pbuf,
-        &mut pbuf2,
-        &mut trans,
-    );
-    let rare_bow = trans[0].1;
-    assert_ne!(rare_bow.flags_union() & FLG_CRAFTED, 0);
+    let rare_bow = after_essence(&bow_magic, &ge_bow, &bow_pools);
     legal_actions_with_pools(&rare_bow, &bow_meta, &pr, Some(&bow_pools), &mut acts);
     assert!(
         !acts.iter().any(|a| a.kind == ACT_ESSENCE_RARE),
@@ -743,17 +713,7 @@ fn inv_04a_crafted_mod_cap_blocks_subsequent_essences() {
         .find(|a| a.kind == ACT_ESSENCE_RARE)
         .copied()
         .expect("Clean Rare Bow must allow PE_Battle / SovAlloy");
-    transitions(
-        &clean_rare_bow,
-        &bow_ess,
-        &bow_meta,
-        &bow_pools,
-        &mut pbuf,
-        &mut pbuf2,
-        &mut trans,
-    );
-    let crafted_bow = trans[0].1;
-    assert_ne!(crafted_bow.flags_union() & FLG_CRAFTED, 0);
+    let crafted_bow = after_essence(&clean_rare_bow, &bow_ess, &bow_pools);
     legal_actions_with_pools(&crafted_bow, &bow_meta, &pr, Some(&bow_pools), &mut acts);
     assert!(
         !acts.iter().any(|a| a.kind == ACT_ESSENCE_RARE),
@@ -775,17 +735,7 @@ fn inv_04a_crafted_mod_cap_blocks_subsequent_essences() {
         .find(|a| a.kind == ACT_G_ESSENCE)
         .copied()
         .expect("Alacrity legal on Magic Wand");
-    transitions(
-        &wand_magic,
-        &ge_wand,
-        &wand_meta,
-        &wand_pools,
-        &mut pbuf,
-        &mut pbuf2,
-        &mut trans,
-    );
-    let rare_wand = trans[0].1;
-    assert_ne!(rare_wand.flags_union() & FLG_CRAFTED, 0);
+    let rare_wand = after_essence(&wand_magic, &ge_wand, &wand_pools);
     legal_actions_with_pools(&rare_wand, &wand_meta, &pr, Some(&wand_pools), &mut acts);
     assert!(
         !acts.iter().any(|a| a.kind == ACT_ESSENCE_RARE),
@@ -1154,9 +1104,6 @@ fn inv_05c_unrevealed_fm_veiled_is_removable_while_unveiled_frac_is_protected() 
     let pdb = build_redblue_poe2db();
     let pr = SolverPrices::test_fixture();
     let mut acts = Vec::new();
-    let mut pbuf = Vec::new();
-    let mut pbuf2 = Vec::new();
-    let mut trans = Vec::new();
 
     // PoE2 1.0 verified rule: unrevealed Bloodmarks/Forgemarks (FLG_FM_VEILED) are NOT fractured yet,
     // so Annul / Horror / Perfect Essences / 6-mod Desecrate CAN delete/overwrite them.
@@ -1178,9 +1125,10 @@ fn inv_05c_unrevealed_fm_veiled_is_removable_while_unveiled_frac_is_protected() 
     assert!(acts.iter().any(|a| a.kind == ACT_ESSENCE_RARE
         && action_label_with_pools(&boots_only_veil, a, &boots_meta, &pr, Some(&boots_pools))
             .contains("Essence of Horror")));
-    let annul = acts.iter().find(|a| a.kind == ACT_ANNUL).copied().expect("Annul legal");
-    transitions(&boots_only_veil, &annul, &boots_meta, &boots_pools, &mut pbuf, &mut pbuf2, &mut trans);
-    assert_eq!(trans.len(), 2, "Annul must risk deleting unrevealed FLG_FM_VEILED (50/50)");
+    assert!(acts.iter().any(|a| a.kind == ACT_ANNUL));
+    let any = RemoveSelector::AnyUnfrac(SideFilter::Any);
+    let (_, n, _) = select_remove_indices(&boots_only_veil, any);
+    assert_eq!(n, 2, "Annul must risk deleting unrevealed FLG_FM_VEILED (50/50)");
 
     // 1b. Boots with ONLY unveiled FLG_FRAC suffix -> Horror MUST be illegal, Annul MUST preserve FLG_FRAC
     let boots_only_frac = CraftState::from_slice(&[pack_mod(0, FAM_MS, 1, 82, 35, 0), frac_s]);
@@ -1188,10 +1136,10 @@ fn inv_05c_unrevealed_fm_veiled_is_removable_while_unveiled_frac_is_protected() 
     assert!(!acts.iter().any(|a| a.kind == ACT_ESSENCE_RARE
         && action_label_with_pools(&boots_only_frac, a, &boots_meta, &pr, Some(&boots_pools))
             .contains("Essence of Horror")));
-    let annul_f = acts.iter().find(|a| a.kind == ACT_ANNUL).copied().expect("Annul legal on unfrac prefix");
-    transitions(&boots_only_frac, &annul_f, &boots_meta, &boots_pools, &mut pbuf, &mut pbuf2, &mut trans);
-    assert_eq!(trans.len(), 1);
-    assert!((0..(trans[0].1.len as usize)).any(|i| trans[0].1.mods[i] == frac_s));
+    assert!(acts.iter().any(|a| a.kind == ACT_ANNUL), "Annul legal on unfrac prefix");
+    let (idx, n, _) = select_remove_indices(&boots_only_frac, any);
+    assert_eq!(n, 1);
+    assert_ne!(boots_only_frac.mods[idx[0]], frac_s);
 
     // 1c. Boots with normal suffix + unveiled FLG_FRAC suffix -> Horror ONLY replaces normal suffix
     let boots_mixed_frac = CraftState::from_slice(&[
@@ -1200,18 +1148,18 @@ fn inv_05c_unrevealed_fm_veiled_is_removable_while_unveiled_frac_is_protected() 
         frac_s,
     ]);
     legal_actions_with_pools(&boots_mixed_frac, &boots_meta, &pr, Some(&boots_pools), &mut acts);
-    let hor = acts
-        .iter()
-        .find(|a| {
+    assert!(
+        acts.iter().any(|a| {
             a.kind == ACT_ESSENCE_RARE
                 && action_label_with_pools(&boots_mixed_frac, a, &boots_meta, &pr, Some(&boots_pools))
                     .contains("Essence of Horror")
-        })
-        .copied()
-        .expect("Horror legal");
-    transitions(&boots_mixed_frac, &hor, &boots_meta, &boots_pools, &mut pbuf, &mut pbuf2, &mut trans);
-    assert_eq!(trans.len(), 1);
-    assert!((0..(trans[0].1.len as usize)).any(|i| trans[0].1.mods[i] == frac_s));
+        }),
+        "Horror legal"
+    );
+    let suffix = RemoveSelector::AnyUnfrac(SideFilter::Suffix);
+    let (idx, n, _) = select_remove_indices(&boots_mixed_frac, suffix);
+    assert_eq!(n, 1);
+    assert_ne!(boots_mixed_frac.mods[idx[0]], frac_s);
 
     // 2. Bow: ONLY suffix is unveiled FLG_FRAC -> suffix Essences/Alloys MUST be illegal
     let (bow_pools, _) = pdb.build_mod_pools("Bow", 82);

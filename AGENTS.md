@@ -54,4 +54,5 @@ target\release\pcb.exe --data-dir data advise --file path\to\item.txt --no-warm 
 8. **Zero Hardcoding — Pure Game Rules & Data-Driven Computation (Non-Negotiable):**
    - **NEVER** hardcode per-slot representative mod lists, preferred mod substrings, stat-threshold keeper lists, slot-specific Lord Omen special cases, or guessed hit-rate heuristics.
    - **ALWAYS** read the exact currency descriptions and authoritative game data (`poe2db_1_0.json`, `base_items_1_0.json`, client `.datc64`) before implementing any mechanic, and compute pools, family mutual exclusion, and exact probabilities directly from data + learned valuation models (e.g., Abyssal Lord Omens force all 3 Well of Souls options from the Lord's `N`-mod pool: `N == 3` -> `100%` all 3 shown; `N > 3` -> exact `C(N, 3)` without-replacement odds; `N < 3` -> all `N` Lord mods guaranteed + `3 - N` options drawn from the normal pool).
-   - The **only** permitted exception is an explicitly documented upstream game or data bug.
+   - A number the game data does not contain goes in `poe2-craft-solver/src/estimates.rs`, once, with its source and confidence, and every result that uses it prints its label.
+   - The **only** other permitted exception is an explicitly documented upstream game or data bug.

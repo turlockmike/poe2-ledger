@@ -30,7 +30,7 @@ For verified PoE2 1.0 (*Conquerors of Wraeclast*) crafting laws, currency `min_i
 | Crate | Path | `unsafe` Policy | Responsibility |
 |---|---|---|---|
 | `poe2-cv` | `crates/poe2-cv` | Safe Rust (`opt-level = 3`) | 2D image ops, connected components, resize/filtering, and `rustfft` 2D FFT normalized cross-correlation. |
-| `poe2-craft-solver` | `crates/poe2-craft-solver` | `#![forbid(unsafe_code)]` (`opt-level = 3`) | Zero-UI, zero-OS PoE2 1.0 crafting parser & rules engine: verbatim clipboard parser, `poe2db_1_0.json` & `base_items_1_0.json` loaders, orb/omen legality gates, `SolverPrices`, and Well of Souls / Reforging Bench OCR parser. |
+| `poe2-craft-solver` | `crates/poe2-craft-solver` | `#![forbid(unsafe_code)]` (`opt-level = 3`) | Zero-UI, zero-OS PoE2 1.0 crafting parser & rules engine: verbatim clipboard parser, `poe2db_1_0.json` & `base_items_1_0.json` loaders, orb/omen legality gates, the exact draw odds every engine shares (`draw.rs`), the one list of estimates (`estimates.rs`), `SolverPrices`, and Well of Souls / Reforging Bench OCR parser. |
 | `poe2-craft-sim` | `crates/poe2-craft-sim` | Safe Rust (`opt-level = 3`) | Headless PoE2 1.0 crafting probability & simulation math: single-step odds/confidence intervals, `ilvl` sweetspot dilution sweeps, absorbing Markov chains `(I - Q)`, and Monte Carlo batch profit funnels. |
 | `poe2-merchant` | `crates/poe2-merchant` | `#![forbid(unsafe_code)]` (`opt-level = 3`) | V3 Unified Live Pricer (`v3_pricer.rs`), Self-Learning Local Factor Model (`local_model.rs`), Concrete-Outcome Craft Advisor (`craft_advisor/`), 10-slot Declarative Recipe Scanner (`recipes.rs`), live Trade2 comps (`live_comps/`), `poe2price` bridge, and atomic sidecars (`RepriceSheet`, `CraftStashSheet`, `CraftPlaybook`, `CraftHistoryRecord`, Ange sales/history, trade logs). |
 | `poe2-core` | `crates/poe2-core` | Safe Rust (`opt-level = 3`) | Platform-independent vision, stash + stack-digit OCR, Expedition Remnants & Rune Chain, Island Rumours, Waystones & Tablets, `poe.ninja` + Trade2 (`securable`) clients, `Client.txt` tailer, `state.json` / `runs.jsonl` ledger, `reprice.rs`, `craft_stash.rs`, `pob2_bridge.rs`, and rare clipboard parser. |
@@ -52,6 +52,9 @@ poe2-craft-solver/src/
 ├── poe2db.rs              PoE2 1.0 mod database loader (poe2db_1_0.json): families, tiers, weights,
 │                          Essence / Desecrated / Lord / Bloodmark / Breach mod tables
 ├── base_items.rs          Canonical PoE2 base item metadata, armour/weapon base tiers, top-tier ratios
+├── draw.rs                Exact draw odds shared by the simulator and the advisor: by weight without
+│                          repeating a group, and the Well of Souls choices
+├── estimates.rs           Every number or rule the game data lacks, with its source and confidence
 ├── unveil.rs              Well of Souls & Reforging Bench positioned WinRT OCR line parser
 ├── parser/
 │   ├── mod.rs             Verbatim PoE2 Ctrl+C / Ctrl+Alt+C clipboard parser -> ParsedItem + state_from_parsed
@@ -59,12 +62,11 @@ poe2-craft-solver/src/
 │   ├── highlight.rs       VisualModSlot plan builder, target-slot highlighting, item crafting warnings
 │   └── tests.rs           Parser, slot classification, and highlight regression tests
 ├── orbs/
-│   ├── mod.rs             Orb & currency module facade and shared transition helpers
+│   ├── mod.rs             Orb & currency module facade, action decoder and move descriptions
 │   ├── legal.rs           PoE2 1.0 legality gates (min_ilvl, max_ilvl, crafted/fractured/desecrated caps,
 │   │                      Forgemark/Bloodvial slot eligibility, Omen cross-side rules)
-│   ├── apply.rs           Exact state transition kernels (Exalt, Annul, Chaos, Essences, Catalysts,
-│   │                      Desecration, Forgemarks/Bloodvials, Void Flux, Breach, Fracturing Orb)
-│   └── tests.rs           Orb legality & state-transition unit tests
+│   ├── removal.rs         Which held mods an orb can remove (Annul, Whittling, Erasure, Omen of Light)
+│   └── tests.rs           Orb legality unit tests
 └── solver/
     ├── mod.rs             Solver facade & public re-exports
     ├── capabilities.rs    Per-slot crafting capabilities (SlotCapabilities), catalyst specs & tag weights
@@ -166,7 +168,8 @@ poe2-ledger/src/
 | If you want to… | Start here | Key symbols / notes |
 |---|---|---|
 | Change a currency price key or finishing cost (e.g. `Greater Iron Rune`, `Omen of Light`, `Catalyst`) | `crates/poe2-craft-solver/src/solver/prices.rs` & `crates/poe2-craft-solver/src/state.rs` | `SolverPrices`, `normalize_price_key`, `compute_finishing_cost`, `iron_rune_pct_per_socket` |
-| Add or tweak a PoE2 orb, Essence, Forgemark, or Bloodvial legality rule | `crates/poe2-craft-solver/src/orbs/legal.rs` & `crates/poe2-craft-solver/src/orbs/apply.rs` | Legality checks (`min_ilvl`, `max_ilvl`, slot gates, crafted/fractured caps) + state transition kernels |
+| Add or tweak a PoE2 orb, Essence, Forgemark, or Bloodvial legality rule | `crates/poe2-craft-solver/src/orbs/legal.rs` | Legality checks (`min_ilvl`, `max_ilvl`, slot gates, crafted/fractured caps) |
+| Change how a mod is drawn, or a number the game data lacks | `crates/poe2-craft-solver/src/draw.rs` & `crates/poe2-craft-solver/src/estimates.rs` | `Draw`, `shares_group`, `Estimate`. `poe2-craft-sim` and `poe2-merchant` replay the golden cases in `crates/poe2-craft-solver/tests/golden/` |
 | Adjust slot crafting capabilities or catalyst tag weights | `crates/poe2-craft-solver/src/solver/capabilities.rs` | `SlotCapabilities`, `CATALYST_SPECS`, `CAT_TAG_*` |
 | Tune V3 candidate move generation, pool math, or outcome EV hurdles | `crates/poe2-merchant/src/craft_advisor/{pool_eval.rs, moves.rs, eval.rs}` | `evaluate_normal_pool_move`, `evaluate_lord_pool_move`, `generate_candidate_moves`, `rerank_advisor_moves` |
 | Fix clipboard item parsing, slot mapping, or visual target-slot highlights | `crates/poe2-craft-solver/src/parser/{mod.rs, classify.rs, highlight.rs}` | `parse_poe2_item`, `resolve_slot_key`, `build_visual_plan`, `build_item_warnings` |
@@ -191,10 +194,10 @@ Use this exact 5-step vertical slice whenever PoE2 introduces a new crafting mec
 2. Update `state.rs` if the mechanic introduces a new projected stat, quality cap, or feature dimension (for example, `Amulet` quality `0% -> 40%` Breach Catalyst breakpoint scaling `+3` skills to `+4` when `Essence of the Breach` stamps `{ Fractured, Crafted } +20% to Maximum Quality`).
 3. Update `parser/classify.rs` and `parser/mod.rs` so verbatim PoE2 `Ctrl+C` item text parses the new mod/tag/quality cleanly into `CraftState` and `ItemMeta`, and add a parser unit test in `parser/tests.rs`.
 
-### Step 2 — Legality Gates & Transition Kernels (`crates/poe2-craft-solver/src/orbs/` & `solver/`)
+### Step 2 — Legality Gates & Odds (`crates/poe2-craft-solver/src/`)
 1. Update `orbs/legal.rs` with the exact PoE2 1.0/1.0.1 eligibility constraints (e.g. enabling `Bloodvial of Eldra` on `SLOT_FOCUS` at `ilvl >= 65` while still rejecting Belts; enforcing that `Essence of the Breach` fractures itself and blocks subsequent Forgemarks/Bloodvials).
-2. Implement or update the state transition in `orbs/apply.rs` and enable the move in `solver/capabilities.rs` (plus currency pricing in `solver/prices.rs` if a new currency/essence was added).
-3. Add deterministic unit tests in `orbs/tests.rs` and `solver/tests.rs` verifying both legal execution and every illegal trap case.
+2. Work out new odds with `draw.rs`, put any number the game data lacks in `estimates.rs`, and enable the move in `solver/capabilities.rs` (plus currency pricing in `solver/prices.rs` if a new currency/essence was added).
+3. Add deterministic unit tests in `orbs/tests.rs` verifying the legal move and every illegal trap case.
 
 ### Step 3 — V3 Pricer, Data-Driven Pool & Live Comps (`crates/poe2-merchant/src/`)
 1. Verify `poe2-merchant/src/craft_advisor/pool_eval.rs` and `moves.rs` derive the new mechanic's mod pool, exclusions, and exact draw probabilities purely from `poe2db_1_0.json` + live `SolverPrices` (zero hardcoded mod tables or fallback prices).

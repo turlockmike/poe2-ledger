@@ -17,8 +17,8 @@ use poe2_craft_solver::parser::{parse_poe2_item, state_from_parsed};
 use poe2_craft_solver::poe2db::Poe2Db;
 use poe2_craft_solver::solver::{
     ACT_ELDRA, ACT_FRACTURE, ACT_G_ESSENCE, ACT_GNAWED_RIB_P, ACT_GNAWED_RIB_S, ACT_HIDE_1,
-    ACT_HIDE_2X_P, ACT_HIDE_S_1, ACT_LORD_DESEC, ACT_UNVEIL_FM, Action, ModPools, SolverPrices,
-    action_label_with_pools, legal_actions_with_pools, transitions,
+    ACT_HIDE_S_1, ACT_LORD_DESEC, Action, ModPools, SolverPrices,
+    action_label_with_pools, legal_actions_with_pools,
 };
 use poe2_craft_solver::state::*;
 
@@ -578,9 +578,6 @@ fn fuzz_all_19_slots_and_special_states_invariants_and_determinism() {
     let pr = default_test_prices();
     let mut pools_cache: HashMap<(String, u8), ModPools> = HashMap::new();
     let mut actions = Vec::with_capacity(64);
-    let mut pbuf = Vec::with_capacity(64);
-    let mut pbuf2 = Vec::with_capacity(64);
-    let mut trans = Vec::with_capacity(64);
 
     // 1. Sweep ALL 19 supported slots across Rare i82, i64, Corrupted, Fractured, Desecrated, Magic, Normal
     type FuzzVariant<'a> = (&'a str, &'a str, u8, Option<&'a str>, Option<&'a str>);
@@ -614,26 +611,6 @@ fn fuzz_all_19_slots_and_special_states_invariants_and_determinism() {
             legal_actions_with_pools(&st, &meta, &pr, Some(pools), &mut actions);
             let tag = format!("{}::{vname}", sample.slot_key);
             assert_legal_actions_invariants(&tag, &st, &meta, &pr, pools, &actions);
-
-            // Verify every legal action's transitions have finite, normalized probabilities in (0, 1]
-            for act in actions.iter().take(16) {
-                transitions(&st, act, &meta, pools, &mut pbuf, &mut pbuf2, &mut trans);
-                if !trans.is_empty() {
-                    let sum: f64 = trans.iter().map(|(p, _)| *p).sum();
-                    assert!(
-                        sum.is_finite() && sum > 0.0 && (sum - 1.0).abs() < 0.02,
-                        "[{tag}] action kind={} has invalid transition prob sum={sum}",
-                        act.kind
-                    );
-                    for &(p, _) in &trans {
-                        assert!(
-                            p.is_finite() && (0.0..=1.0001).contains(&p),
-                            "[{tag}] action kind={} has bad branch prob={p}",
-                            act.kind
-                        );
-                    }
-                }
-            }
         }
     }
 
@@ -688,86 +665,7 @@ Adds 18 to 32 Fire Damage to Attacks
 }
 
 #[test]
-fn wave_g2_fix1_fix4_core_regressions() {
-    let pdb = load_fuzz_poe2db();
-    let pr = default_test_prices();
-    let pools_boots = pdb.build_mod_pools("Boots (INT)", 82).0;
-    let mut pbuf = Vec::new();
-    let mut pbuf2 = Vec::new();
-    let mut out = Vec::new();
-
-    // Fix 1: `astrid_socketed` preserved across Forgemark Reveal and 2x Forgemark
-    let st_astrid = CraftState::from_slice(&[
-        pack_mod(0, FAM_MS, 1, 82, 35, 0),
-        pack_mod(0, FAM_DEAD_P, 4, 20, 0, 0),
-        pack_mod(0, FAM_GOOD_MANA, 5, 18, 25, 0),
-        pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
-    ])
-    .with_astrid_socketed();
-    let meta_boots = ItemMeta {
-        slot_id: SLOT_BOOTS,
-        ilvl: 82,
-        sockets: 2,
-        base_es: 68,
-        ..ItemMeta::default()
-    };
-
-    // 1a. 2x Forgemark (ForgemarkStacked2) preserves astrid_socketed on every outcome
-    let mut legal_boots = Vec::new();
-    legal_actions_with_pools(&st_astrid, &meta_boots, &pr, Some(&pools_boots), &mut legal_boots);
-    let act_2x = legal_boots
-        .iter()
-        .copied()
-        .find(|a| a.kind == ACT_HIDE_2X_P)
-        .unwrap_or(Action {
-            kind: ACT_HIDE_2X_P,
-            grade_perfect: false,
-            target_idx: (1 << 3) | 2,
-            cost_d: 0.8,
-        });
-    transitions(
-        &st_astrid,
-        &act_2x,
-        &meta_boots,
-        &pools_boots,
-        &mut pbuf,
-        &mut pbuf2,
-        &mut out,
-    );
-    assert!(!out.is_empty(), "2x Forgemark should produce transitions");
-    assert!(
-        out.iter().all(|(_, ns)| ns.astrid_socketed),
-        "ForgemarkStacked2 MUST preserve astrid_socketed on every outcome"
-    );
-
-    // 1b. Single Forgemark Reveal preserves astrid_socketed on every outcome
-    let st_veiled_astrid = CraftState::from_slice(&[
-        pack_mod(0, FAM_MS, 1, 82, 35, 0),
-        pack_mod(0, FAM_HIDE35_VEIL, 0, 65, 0, FLG_FM_VEILED),
-        pack_mod(1, FAM_HORROR, 1, 1, 60, FLG_CRAFTED),
-    ])
-    .with_astrid_socketed();
-    let act_rev = Action {
-        kind: ACT_UNVEIL_FM,
-        grade_perfect: false,
-        target_idx: -1,
-        cost_d: 0.0,
-    };
-    transitions(
-        &st_veiled_astrid,
-        &act_rev,
-        &meta_boots,
-        &pools_boots,
-        &mut pbuf,
-        &mut pbuf2,
-        &mut out,
-    );
-    assert!(!out.is_empty(), "RevealForgemarks should produce transitions");
-    assert!(
-        out.iter().all(|(_, ns)| ns.astrid_socketed),
-        "apply_forgemark_reveal MUST preserve astrid_socketed on every outcome"
-    );
-
+fn wave_g2_fix4_core_regressions() {
     // Fix 4: `ACT_SOCKET_ASTRID` on a Q20 2S unsocketed weapon properly projects 2 -> 1 Iron Rune
     // (incurring the lost Iron Rune DPS penalty), while a Q20 weapon already filled with non-Iron
     // runes (`filled_rune_sockets == sockets`, `weapon_rune_phys_inc == 0`) clamps at 0 (no -18% bug!).

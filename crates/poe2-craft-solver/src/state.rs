@@ -1030,8 +1030,7 @@ impl CraftState {
     /// Attack weapons have two distinct `% Phys` prefix families (`LocalPhysicalDamagePercent` &
     /// `LocalIncreasedPhysicalDamagePercentAndAccuracyRating`), and Sceptres have two distinct
     /// Spirit prefix families (`LocalIncreasedSpiritPercent` & `LocalIncreasedSpiritAndMana`):
-    /// exclude those coarse families here so `ModPools::blocked_group_ids` governs exact
-    /// same-family collision without blocking the hybrid twin.
+    /// exclude those coarse families here so holding one does not block its hybrid twin.
     #[inline]
     pub fn prefix_blocked_mask_for(&self, slot_id: u8) -> u64 {
         let mut mask = 0u64;
@@ -1190,8 +1189,7 @@ impl<K: Copy + Eq, V: Copy> FastMap<K, V> {
 }
 
 /// Deterministic 64-bit case-insensitive FNV-1a hash of a `poe2db` modifier family name
-/// (`0` for empty strings). Used to match root item modifiers against `ModPools.fam_hash_to_group`
-/// for exact family-level pool blocking without adding heap allocations to `ItemMeta`.
+/// (`0` for empty strings). Lets the `Copy` `ItemMeta` remember which families an item holds.
 #[inline]
 pub fn fnv1a_lower_hash(s: &str) -> u64 {
     let trimmed = s.trim();
@@ -1312,6 +1310,9 @@ pub struct ItemMeta {
     /// `LifeRegeneration`, `FireResistance`) without enlarging `CraftState` or memo keys.
     #[serde(default)]
     pub root_mod_fam_hashes: [(u64, u64); 6],
+    /// Hash of every mod group the item holds. A mod of family `A|B` holds both `A` and `B`.
+    #[serde(default)]
+    pub held_group_hashes: [u64; 12],
     /// Root explicit modifier `(packed_mod_u64, unscaled_minion_score)` pairs (up to 6) for
     /// Belts/Rings/Amulets (Minion Life, Minion AoE, Offering Duration, Minion Crit Chance/Multi,
     /// Minion All Ele Res, Minion Damage, Melee Splash).
@@ -1341,6 +1342,12 @@ pub struct ItemMeta {
 }
 
 impl ItemMeta {
+    /// Whether a mod the item was read with is in `group`.
+    pub fn holds_group(&self, group: &str) -> bool {
+        let hash = fnv1a_lower_hash(group);
+        hash != 0 && self.held_group_hashes.contains(&hash)
+    }
+
     /// Effective `(max_prefixes, max_suffixes)` for this item, honoring implicit cap modifiers.
     #[inline]
     pub const fn max_ps(&self) -> (u8, u8) {

@@ -1,6 +1,6 @@
 //! Pure-Rust `poe2db_1_0.json` loader, modifier metadata lookup, and exact PoE2 1.0 weighted pool builder.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -1385,50 +1385,33 @@ impl Poe2Db {
         let mut s_fam_ids: HashMap<u64, u16> = HashMap::new();
         let mut next_p_gid = 1u16;
         let mut next_s_gid = 1u16;
-        let (p0, p0_tot, unk_p) =
+        let (p0, unk_p) =
             self.build_prefix_entries(slot_key, 0, ilvl, &mut p_fam_ids, &mut next_p_gid);
-        let (p35, _, _) =
+        let (p35, _) =
             self.build_prefix_entries(slot_key, 35, ilvl, &mut p_fam_ids, &mut next_p_gid);
-        let (p40, _, _) =
+        let (p40, _) =
             self.build_prefix_entries(slot_key, 40, ilvl, &mut p_fam_ids, &mut next_p_gid);
-        let (p44, _, _) =
+        let (p44, _) =
             self.build_prefix_entries(slot_key, 44, ilvl, &mut p_fam_ids, &mut next_p_gid);
-        let (p50, _, _) =
+        let (p50, _) =
             self.build_prefix_entries(slot_key, 50, ilvl, &mut p_fam_ids, &mut next_p_gid);
-        let (p70, _, _) =
+        let (p70, _) =
             self.build_prefix_entries(slot_key, 70, ilvl, &mut p_fam_ids, &mut next_p_gid);
-        let (s0, s0_tot, unk_s) =
+        let (s0, unk_s) =
             self.build_suffix_entries(slot_key, 0, ilvl, &mut s_fam_ids, &mut next_s_gid);
-        let (s35, _, _) =
+        let (s35, _) =
             self.build_suffix_entries(slot_key, 35, ilvl, &mut s_fam_ids, &mut next_s_gid);
-        let (s40, _, _) =
+        let (s40, _) =
             self.build_suffix_entries(slot_key, 40, ilvl, &mut s_fam_ids, &mut next_s_gid);
-        let (s44, _, _) =
+        let (s44, _) =
             self.build_suffix_entries(slot_key, 44, ilvl, &mut s_fam_ids, &mut next_s_gid);
-        let (s50, _, _) =
+        let (s50, _) =
             self.build_suffix_entries(slot_key, 50, ilvl, &mut s_fam_ids, &mut next_s_gid);
-        let (s70, _, _) =
+        let (s70, _) =
             self.build_suffix_entries(slot_key, 70, ilvl, &mut s_fam_ids, &mut next_s_gid);
-        let desec_p = self.build_desecrated_entries(slot_key, 0, ilvl, None);
-        let desec_s = self.build_desecrated_entries(slot_key, 1, ilvl, None);
-        let desec_p_lords = [
-            self.build_desecrated_entries(slot_key, 0, ilvl, Some("ulaman")),
-            self.build_desecrated_entries(slot_key, 0, ilvl, Some("amanamu")),
-            self.build_desecrated_entries(slot_key, 0, ilvl, Some("kurgal")),
-        ];
-        let desec_s_lords = [
-            self.build_desecrated_entries(slot_key, 1, ilvl, Some("ulaman")),
-            self.build_desecrated_entries(slot_key, 1, ilvl, Some("amanamu")),
-            self.build_desecrated_entries(slot_key, 1, ilvl, Some("kurgal")),
-        ];
+        let none = HashSet::new();
         let caps = self.build_slot_capabilities(slot_key);
         let tier_table = self.build_tier_table(slot_key);
-
-        // Build compact sorted `(fam_hash, group_id)` lookup vectors (zero SipHash overhead in hot loops!)
-        let mut p_vec: Vec<(u64, u16)> = p_fam_ids.into_iter().collect();
-        p_vec.sort_unstable_by_key(|&(h, _)| h);
-        let mut s_vec: Vec<(u64, u16)> = s_fam_ids.into_iter().collect();
-        s_vec.sort_unstable_by_key(|&(h, _)| h);
 
         (
             ModPools {
@@ -1444,15 +1427,15 @@ impl Poe2Db {
                 s44,
                 s50,
                 s70,
-                p0_tot_weight: p0_tot,
-                s0_tot_weight: s0_tot,
-                desec_p,
-                desec_s,
-                desec_p_lords,
-                desec_s_lords,
+                ordinary_families: ["prefix", "suffix"].map(|side| {
+                    let (pool, _) = self.build_mod_pool(slot_key, side, 0, ilvl, &none);
+                    let families: BTreeSet<String> = pool.into_iter().map(|t| t.family).collect();
+                    families.into_iter().collect()
+                }),
+                desecrated_only: ["prefix", "suffix"]
+                    .map(|side| self.desecrated_only_pool(slot_key, side, None, ilvl, &none)),
                 caps,
                 tier_table,
-                fam_hash_to_group: [p_vec, s_vec],
             },
             unk_p + unk_s,
         )
@@ -1509,132 +1492,6 @@ impl Poe2Db {
                 .then_with(|| a.name.cmp(&b.name))
                 .then_with(|| a.text.cmp(&b.text))
         });
-        out
-    }
-
-    fn build_desecrated_entries(
-        &self,
-        slot_key: &str,
-        side: u8,
-        max_ilvl: u8,
-        lord_filter: Option<&str>,
-    ) -> Vec<PoolEntry> {
-        let Some(slot) = self.slots.get(slot_key) else {
-            return Vec::new();
-        };
-        let src = if side == 0 {
-            &slot.desecrated_prefix
-        } else {
-            &slot.desecrated_suffix
-        };
-        if src.is_empty() {
-            return Vec::new();
-        }
-        let mut known_weights: Vec<u32> = src
-            .iter()
-            .filter(|m| {
-                lord_filter.is_none_or(|lf| m.lord.to_ascii_lowercase().contains(lf))
-                    && m.weight_known
-                    && m.weight > 0
-            })
-            .map(|m| m.weight)
-            .collect();
-        let unk_prior: u64 = if known_weights.is_empty() {
-            1
-        } else {
-            known_weights.sort_unstable();
-            known_weights[known_weights.len() / 2].max(1) as u64
-        };
-        let mut buckets: HashMap<(u8, u8), (u64, u64, u64)> = HashMap::new();
-        for m in src {
-            if let Some(lf) = lord_filter
-                && !m.lord.to_ascii_lowercase().contains(lf)
-            {
-                continue;
-            }
-            let mi = if m.ilvl > 0 { m.ilvl } else { 65 };
-            if mi > max_ilvl {
-                continue;
-            }
-            let low = m.text.to_ascii_lowercase();
-            let mid_val = extract_midpoint_int(&m.text);
-
-            let (fam_id, tier, val): (u8, u8, u16) = if low.contains("increased maximum mana") {
-                let v = if slot_key_to_id(slot_key) == SLOT_RING {
-                    mid_val
-                } else {
-                    0
-                };
-                (FAM_DESEC_CB, 1, v)
-            } else if low.contains("corrupted blood cannot be inflicted")
-                || low.contains("spirit reservation efficiency")
-                || low.contains("onslaught")
-                || low.contains("unholy might")
-            {
-                (FAM_DESEC_CB, 1, 0)
-            } else {
-                let (cfam, cval) = classify_universal_mod(side, &low, &m.family, 1, mid_val, slot_key);
-                let fid = family_name_to_id(cfam).unwrap_or(if side == 0 {
-                    FAM_DEAD_P
-                } else {
-                    FAM_DEAD_S
-                });
-                let bt = if fid == FAM_DEAD_P || fid == FAM_DEAD_S {
-                    4
-                } else {
-                    1
-                };
-                (fid, bt, cval)
-            };
-
-            // Real `poe2db_1_0.json` marks all Desecrated mods `weight_known: false, weight: 1`.
-            // Leaving them at raw `weight = 1` caused `desec_raw_tot < 100.0` in
-            // `unveil_outcomes_with_scorer`, inflating 7 Focus Desecrated Prefixes to 33% of the
-            // entire Well of Souls pool and giving `+1 Minion Skills` a fake ~15% hit rate per
-            // 0.4c `Preserved Rib`! Assign realistic PoE2 1.0 relative weights when unknown:
-            //   - Chase `+Level of Skills` / `+Additional Totem/Projectile`: 40 (matching core ~1/5 ratio)
-            //   - Common Desecrated mods: 200 (yielding a realistic ~6–12% combined desecrated share)
-            let is_chase_desec = matches!(
-                fam_id,
-                FAM_MINION | FAM_SPELL_LVL | FAM_MELEE_LVL | FAM_PROJ_LVL
-            ) || low.contains("additional totem")
-                || low.contains("additional projectile")
-                || low.contains("additional arrow")
-                || low.contains("spirit reservation efficiency");
-            let w = if m.weight_known && m.weight > 0 {
-                m.weight as u64
-            } else if known_weights.is_empty() {
-                if m.weight > 1 {
-                    m.weight as u64
-                } else if is_chase_desec {
-                    40
-                } else {
-                    200
-                }
-            } else {
-                unk_prior
-            };
-
-            let entry = buckets.entry((fam_id, tier)).or_insert((0, 0, 0));
-            entry.0 += w;
-            entry.1 += w * (val as u64);
-            entry.2 += w * (mi as u64);
-        }
-        let mut out: Vec<PoolEntry> = buckets
-            .into_iter()
-            .filter(|(_, (w, _, _))| *w > 0)
-            .map(|((fam_id, tier), (w, val_sum, ilvl_sum))| {
-                let avg_val = ((val_sum as f64) / (w as f64)).round().clamp(0.0, 1023.0) as u16;
-                let avg_ilvl = ((ilvl_sum as f64) / (w as f64)).round().clamp(0.0, 127.0) as u8;
-                PoolEntry {
-                    weight: w as f64,
-                    mod_u64: pack_mod(side, fam_id, tier.min(15), avg_ilvl, avg_val, FLG_DESEC),
-                    catalyst_mask: 0,
-                    group_id: 1000u16.saturating_add((fam_id as u16) * 16 + (tier as u16)),
-                }
-            })
-            .collect();
-        out.sort_by_key(|e| (e.mod_u64, e.group_id));
         out
     }
 
@@ -1951,11 +1808,11 @@ impl Poe2Db {
         max_ilvl: u8,
         fam_hash_ids: &mut HashMap<u64, u16>,
         next_gid: &mut u16,
-    ) -> (Vec<PoolEntry>, f64, usize) {
+    ) -> (Vec<PoolEntry>, usize) {
         let empty = HashSet::new();
         let (pool, unk) = self.build_mod_pool(slot_key, "prefix", min_ilvl, max_ilvl, &empty);
         if pool.is_empty() {
-            return (Vec::new(), 0.0, unk);
+            return (Vec::new(), unk);
         }
 
         struct Bucket {
@@ -1974,7 +1831,6 @@ impl Poe2Db {
         );
         let is_armour_slot = slot_category(slot_key_to_id(slot_key)) == CAT_ARMOUR;
         let mut buckets: HashMap<(&'static str, u8, u16), Bucket> = HashMap::new();
-        let mut tot: u64 = 0;
 
         for m in &pool {
             let fhash = crate::state::fnv1a_lower_hash(&m.family);
@@ -2047,7 +1903,6 @@ impl Poe2Db {
                     }
                 };
 
-            tot += w;
             let entry = buckets.entry(bkey).or_insert(Bucket {
                 w: 0,
                 val_sum: 0,
@@ -2079,7 +1934,7 @@ impl Poe2Db {
             })
             .collect();
         out.sort_by_key(|e| (e.mod_u64, e.group_id));
-        (out, tot as f64, unk)
+        (out, unk)
     }
 
     fn build_suffix_entries(
@@ -2089,11 +1944,11 @@ impl Poe2Db {
         max_ilvl: u8,
         fam_hash_ids: &mut HashMap<u64, u16>,
         next_gid: &mut u16,
-    ) -> (Vec<PoolEntry>, f64, usize) {
+    ) -> (Vec<PoolEntry>, usize) {
         let empty = HashSet::new();
         let (pool, unk) = self.build_mod_pool(slot_key, "suffix", min_ilvl, max_ilvl, &empty);
         if pool.is_empty() {
-            return (Vec::new(), 0.0, unk);
+            return (Vec::new(), unk);
         }
 
         struct Bucket {
@@ -2107,7 +1962,6 @@ impl Poe2Db {
         }
 
         let mut buckets: HashMap<(&'static str, u8, u16), Bucket> = HashMap::new();
-        let mut tot: u64 = 0;
 
         for m in &pool {
             let fhash = crate::state::fnv1a_lower_hash(&m.family);
@@ -2137,7 +1991,6 @@ impl Poe2Db {
                 (cfam, bt, cval)
             };
 
-            tot += w;
             let entry = buckets.entry((fam, hi_flag, gid)).or_insert(Bucket {
                 w: 0,
                 val_sum: 0,
@@ -2159,9 +2012,7 @@ impl Poe2Db {
             .map(|b| {
                 let avg_val = ((b.val_sum as f64) / (b.w as f64)).round().clamp(0.0, 1023.0) as u16;
                 let fam_id = family_name_to_id(b.fam).unwrap_or(FAM_DEAD_S);
-                // Canonicalize Dead_S ilvl into high (>=50) vs low (<50) so distinct dead suffix
-                // families keep their own `group_id` for exact C(M,3) without-replacement unveil
-                // math while coalescing cleanly in orb transitions (zero state-space blowup).
+                // Dead suffixes only need to be told apart as high (>=50) or low level.
                 let avg_ilvl = if fam_id == FAM_DEAD_S {
                     if ((b.ilvl_sum as f64) / (b.w as f64)).round() >= 50.0 {
                         55
@@ -2180,7 +2031,7 @@ impl Poe2Db {
             })
             .collect();
         out.sort_by_key(|e| (e.mod_u64, e.group_id));
-        (out, tot as f64, unk)
+        (out, unk)
     }
 
     /// Build exact `(side, fam_id, tier, ilvl, val)` tier table directly from `poe2db_1_0.json`

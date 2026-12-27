@@ -2363,6 +2363,7 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
 
     let mut packed: Vec<u64> = toks.iter().map(|t| t.pack()).collect();
     let mut root_mod_fam_hashes = [(0u64, 0u64); 6];
+    let mut held_group_hashes = [0u64; 12];
     let mut root_mod_minion_scores = [(0u64, 0.0f32); 6];
     let mut root_mod_minion_stats = [(MINION_KIND_NONE, 0.0f32); 6];
     let mut has_melee_splash = false;
@@ -2389,6 +2390,9 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
         let h = crate::state::fnv1a_lower_hash(fam_for_hash);
         if h != 0 {
             root_mod_fam_hashes[idx] = (p_tok, h);
+        }
+        for (slot, group) in held_group_hashes[idx * 2..][..2].iter_mut().zip(fam_for_hash.split('|')) {
+            *slot = crate::state::fnv1a_lower_hash(group);
         }
         let mv_raw = extract_stat_f64(&m.text);
         let mv = if m.quality_inc_pct > 0 {
@@ -2588,6 +2592,7 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
             0
         },
         root_mod_fam_hashes,
+        held_group_hashes,
         root_mod_minion_scores,
         root_mod_minion_stats,
         has_melee_splash,

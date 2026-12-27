@@ -12,7 +12,7 @@ use poe2_craft_solver::parser::{
 };
 use poe2_craft_solver::poe2db::{normalize_mod_template, strip_mod_tags, Poe2Db};
 use poe2_craft_solver::solver::{
-    action_label_with_pools, legal_actions_with_pools, transitions, Action, SlotCapabilities,
+    action_label_with_pools, legal_actions_with_pools, SlotCapabilities,
     SolverPrices, ACT_ANNUL, ACT_ANNUL_P, ACT_ANNUL_S, ACT_ELDRA, ACT_EXALT_P, ACT_FRACTURE,
     ACT_LORD_DESEC, ACT_OMEN_LIGHT, ACT_VOID_FLUX, ACT_WHITTLE_ERASURE_P, ACT_WHITTLE_ERASURE_S,
     ACT_WHITTLE_G, ACT_WHITTLE_P,
@@ -698,22 +698,6 @@ fn wave2a_b1_to_b8_mechanics_void_flux_whittling_echo_risk_lord_warnings_and_fal
         !acts.iter().any(|a| a.kind == ACT_VOID_FLUX),
         "Void Flux MUST NOT target +X% to all Elemental Resistances"
     );
-
-    // (c) Preserves FLG_DESEC and never maps tier==0 to T1!
-    let st_desec_ele = CraftState::from_slice(&[pack_mod(1, FAM_GOOD_RES, 0, 50, 32, FLG_DESEC)]);
-    let vf_act = Action {
-        kind: ACT_VOID_FLUX,
-        grade_perfect: false,
-        target_idx: -1,
-        cost_d: 0.1,
-    };
-    let (mut pb1, mut pb2, mut trans) = (Vec::new(), Vec::new(), Vec::new());
-    transitions(&st_desec_ele, &vf_act, &helm_meta, &helm_pools, &mut pb1, &mut pb2, &mut trans);
-    assert_eq!(trans.len(), 1);
-    let converted = trans[0].1.mods[0];
-    assert_eq!(mod_fam(converted), FAM_GOOD_CHAOS_RES);
-    assert_ne!(mod_flags(converted) & FLG_DESEC, 0, "Void Flux must preserve FLG_DESEC");
-    assert_eq!(mod_tier(converted), 4, "Void Flux tier==0 must map to T4, NEVER T1");
 
     // B.2: Plain Whittling blocked by pending FLG_FM_VEILED; exact ilvl tie allows stacked Whittling + Erasure
     let st_fm_veil = CraftState::from_slice(&[

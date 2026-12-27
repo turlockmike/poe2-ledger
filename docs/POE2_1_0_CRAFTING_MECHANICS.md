@@ -69,7 +69,7 @@ In PoE2 1.0, currencies with a `min_ilvl` floor follow **Family Retention**:
 1. **Targeted Choice + Multi-Veil Stacking + Single Reveal:**
    - Forgemarks (`Hide`, `Gold`, `Iron`, `Sanguar` upgrades) and Bloodvials (`Eldra`, `Rithva`, `Sevira`, `Komaki`, `Raw Bloodstone`) let you **choose** the exact non-fractured, revealed modifier to veil (**0% risk** to kept modifiers).
    - You may **stack multiple Forgemarks** (plus up to **`1` Bloodmark**) onto distinct modifiers of the same unfractured item **before** clicking Reveal.
-   - Each item gets **exactly `1` Reveal**, which unveils and locks **all** pending Forgemark and Bloodmark veils as **`Fractured`** simultaneously. Once revealed, the item is `Fractured` and no further Forgemarks or Bloodvials can be applied.
+   - Each item gets **exactly `1` Reveal**, which unveils and locks **all** pending Forgemark and Bloodmark veils as **`Fractured`** simultaneously. Once revealed, the item is `Fractured` and no further Forgemarks or Bloodvials can be applied. Each Forgemark becomes one random mod; player guides describe no choice of three.
    - **Solver Simplification (`Sanguar` Upgrading Forgemarks):** In `poe2-craft-solver`, `Sanguar` Upgrading Forgemarks (`Sanguar Thread` / `Sanguar Oil` / `Sanguar Resin`) are modeled as an atomic **1-step upgrade-and-reveal** action (upgrading the chosen `ilvl <= 35` modifier `+1` tier and immediately fracturing it). In-game, a `Sanguar` veil can also be stacked alongside another Forgemark or Bloodvial before clicking Reveal once; keep this intentional 1-step solver simplification in mind when evaluating multi-veil Sanguar lines.
 2. **Unrevealed Veil Fragility (Never Essence/Chaos Before Reveal):**
    - Unrevealed Forgemark/Bloodmark veils are **NOT fractured yet** until you click Reveal.
@@ -91,7 +91,7 @@ In PoE2 1.0, currencies with a `min_ilvl` floor follow **Family Retention**:
 | **`Bloodvial of Komaki`** | **Weapons ONLY** (incl. `Sceptre` [1.0.1 Reforging fix], `Crossbow`, `Quarterstaff`, `Spear`, `Talisman`, `Trap`, `Bow`, `Wand`, `Staff`, `Sword`, `Mace`, `Dagger`) | **0 `Domain=30` mods** on `Quiver`, `One-Hand/Two-Hand Axe`, `Claw`, `Flail` | 2H Sword / Melee / Spear / Quarterstaff / Talisman: `Strikes deal Splash Damage`, `Sand Disks are Vampiric`, `Lunar Blessing`/`Walking Calamity` all forms; Crossbow: `(15–25)%` double Merging Projectiles; Sceptre (`1.0.1`, exact 2-mod pool = 100% deterministic): `(20–30)% increased Effect of Puppet Master`, `Allies in your Presence Regenerate 3 Rage/s`. |
 | **`Raw Bloodstone` / `Bloodstone of Sevira`** | **Magic / Rare Jewels** (`2P / 2S`) | Not gear | `Raw Bloodstone` = Jewel Forgemark (`min_ilvl 0`); `Bloodstone of Sevira` = Jewel Bloodmark (`conquerors_vampire_jewel_mod`, `min_ilvl 0`). |
 
-> **Important Weighting Caveat (`weight_known: false`):** Verified directly in PoE2 1.0.1 client `Mods.datc64` (18,770 rows): GGG strips numeric spawn weights server-side and ships only binary `{0, 1}` spawnability masks in client bundles. Consequently, **Bloodmark**, **Desecrated**, and ~1,954 newer normal tiers carry `weight_known: false` on `poe2db.tw` (`DropChance = 1` placeholder). Actual server-side weights are **non-uniform**. The solver assigns conservative median-known priors (or uniform priors when all weights in a pool are unknown) and treats flat-uniform odds as approximate upper bounds — always sensitivity-test high-budget Bloodvial/Desecrate EV estimates rather than assuming exact uniform odds.
+> **Important Weighting Caveat (`weight_known: false`):** Verified directly in PoE2 1.0.1 client `Mods.datc64` (18,770 rows): GGG strips numeric spawn weights server-side and ships only binary `{0, 1}` spawnability masks in client bundles. Consequently, **Bloodmark**, **Desecrated**, and ~1,954 newer normal tiers carry `weight_known: false` on `poe2db.tw` (`DropChance = 1` placeholder). Actual server-side weights are **non-uniform**. The simulator and the advisor give a hidden weight the median of the pool's known ones, or count all mods as equally likely when none is known. Every such number is in `poe2-craft-solver/src/estimates.rs` with its source and confidence, and results that depend on one print an "Estimate" line — always sensitivity-test high-budget Bloodvial/Desecrate EV estimates.
 
 ---
 
@@ -100,22 +100,27 @@ In PoE2 1.0, currencies with a `min_ilvl` floor follow **Family Retention**:
 1. **Abyssal Lord Omens — Strictly Weapons, Quivers & Jewellery ONLY:**
    - **`Omen of the Sovereign` (Ulaman)**, **`Omen of the Liege` (Amanamu)**, and **`Omen of the Blackblooded` (Kurgal)** apply **strictly to Weapons (including Swords, Traps, and Daggers — fixed in `1.0.1`), Quivers, and Jewellery**. They are **never legal** on Armour, Focus, Shield, or Buckler.
    - Bone matching: **Armour / Focus** -> `Rib`; **Belts / Jewellery** -> `Collarbone`; **Weapons / Quivers** -> `Jawbone`; **Jewels** -> `Preserved Cranium`.
+   - The Lord's own mods are shown first. With fewer than 3, ordinary mods of that side fill the other choices (**estimate**; Craft of Exile 2 guarantees only one Lord mod).
    - High-impact 1.0 deterministic/narrow snipes:
      - `Quiver Prefix + Omen of the Sovereign (Ulaman)` = **`100%` (`1/1`)** `Projectile Speed also applies to Damage with Bows`.
      - `Amulet Prefix + Omen of the Blackblooded (Kurgal)` = **`100%` (`3/3` — all 3 Kurgal options shown at the Well)** `(35–50)% increased Energy Shield from Equipped Body Armour`.
      - `Ring Prefix + Omen of the Liege (Amanamu)` = **`100%` (`3/3` — all 3 Amanamu options shown at the Well)** `Minions deal (15–25)% increased Damage if you've Hit Recently`.
-2. **`Omen of Sinistral / Dextral Necromancy` on a Full `3/3` Side:**
+2. **What the Well of Souls Offers (No Lord Omen):**
+   - The 3 choices never share a mod group with each other or with a mod the item holds, on **either** side. A mod of family `A|B` is in both groups.
+   - From `ilvl 65`, one choice is always a Desecrated-only mod and each other choice is one `8%` of the time (**estimate**, likely; it fits 563 counted ring reveals: 480 / 78 / 5 with one / two / three). The rest come from the ordinary mods of that side by weight.
+   - A bone without a Necromancy omen picks the side `50/50` while both have room (**estimate**).
+3. **`Omen of Sinistral / Dextral Necromancy` on a Full `3/3` Side:**
    - Works cleanly even when the opposite side has `< 3` modifiers (e.g., `3P/0S` or `3P/2S`): removes `1` random unfractured modifier on the chosen side and adds a veiled Desecrated modifier on that same side.
-3. **Verified Omen Stacking:**
+4. **Verified Omen Stacking:**
    - **`Omen of Whittling` + `Omen of Sinistral/Dextral Erasure`** stack on the same Chaos Orb: snipes the lowest-`ilvl` modifier strictly on the chosen side while protecting lower-`ilvl` modifiers (such as `ilvl 1` Horror or `ilvl 54` Desecrated Spirit) on the opposite side.
    - **`Omen of Greater Exaltation`** (`2` modifiers from `1` Exalt) stacks with `Sinistral`/`Dextral Exaltation` and `Perfect Exalt`.
    - **`Omen of Abyssal Echoes`** rerolls all 3 Well of Souls unveil options once — **MUST be activated BEFORE opening the Well of Souls**, and is **ALWAYS consumed on reveal** once activated (even if you pick from the first 3 options without clicking reroll).
-4. **`Omen of Homogenising` Removed in PoE2 1.0:**
+5. **`Omen of Homogenising` Removed in PoE2 1.0:**
    - `Omen of Homogenising` is disabled from dropping in PoE2 1.0 trade leagues. Never recommend it (pre-1.0 guides still cite it).
-5. **`Fracturing Orb` Gate (`>= 4` Non-Desecrated Explicit Mods):**
+6. **`Fracturing Orb` Gate (`>= 4` Non-Desecrated Explicit Mods):**
    - Requires **`>= 4` fracturable (non-desecrated, non-unrevealed)** explicit modifiers.
    - Desecrated modifiers **cannot** be fractured and do **not** count toward the 4-modifier gate.
-6. **`Void Flux` (Elemental Resistance -> Same-Tier Chaos Resistance):**
+7. **`Void Flux` (Elemental Resistance -> Same-Tier Chaos Resistance):**
    - Rerolls `1` random unfractured, non-crafted explicit single Elemental Resistance (`Fire`, `Cold`, or `Lightning`) into **Chaos Resistance at the exact same tier** (up to T1 `25%`).
    - Requires **`explicit_chaos_res == 0`** (`Amethyst Ring` Chaos Res **implicit** IS eligible).
    - Ignores `(crafted)` and `(rune)` lines; **`All Elemental Resistances`** is **not** eligible.

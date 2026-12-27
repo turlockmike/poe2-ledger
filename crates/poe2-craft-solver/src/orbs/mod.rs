@@ -3,20 +3,22 @@
 //! Module map:
 //! - `mod.rs`: Orthogonal primitives (`SideFilter`, `OrbGrade`, `RemoveSelector`, `OrbOp`),
 //!   action decoder (`decode_orb_op`), slot currency tables, and move descriptor (`describe_orb_move`).
-//! - [`apply`]: State transition engine (`apply_orb_op`, `select_remove_indices`, pool rolls, alchemy, reveal).
+//! - [`removal`]: Which held mods an orb can remove (`select_remove_indices`).
 //! - [`legal`]: Pre-resolved price cache (`ResolvedPrices`), legality gates, and `generate_legal_actions`.
-//! - `tests`: Unit tests for orb mechanics, legality, and transitions.
+//! - `tests`: Unit tests for orb mechanics and legality.
+//!
+//! Odds are not worked out here: `poe2-craft-sim` and `poe2-merchant` do that with [`crate::Draw`].
 
-mod apply;
 mod legal;
+mod removal;
 #[cfg(test)]
 mod tests;
 
-pub use apply::{apply_orb_op, select_remove_indices};
 pub use legal::{
     cheapest_cycle_essence, find_essence_desec_cycle_target, generate_legal_actions,
     is_repeatable_chaos_base,
 };
+pub use removal::select_remove_indices;
 
 use crate::solver::{
     ACT_ALCHEMY, ACT_ANCIENT_RIB_P, ACT_ANCIENT_RIB_S, ACT_ANNUL, ACT_ANNUL_P, ACT_ANNUL_S,
@@ -31,17 +33,15 @@ use crate::solver::{
     ACT_UNVEIL_NO_ECHO, ACT_UPGRADE_FM, ACT_VOID_FLUX, ACT_WHITTLE_ERASURE_P,
     ACT_WHITTLE_ERASURE_S, ACT_WHITTLE_G, ACT_WHITTLE_P, Action, CATALYST_SPECS,
     CycleEssenceEntry, ModPools, SlotCapabilities, SolverPrices, abbreviate_cycle_essence,
-    add_trans, coalesce_trans, describe_mod_token_for_meta, prune_states_top_k, resolve_caps,
+    describe_mod_token_for_meta, resolve_caps,
 };
 use crate::state::{
     CAT_JEWEL, CAT_JEWELLERY, CAT_QUIVER, CAT_WEAPON, CraftState, FAM_DEAD_P, FAM_DEAD_S,
-    FAM_DESEC_RES_T1, FAM_DESEC_S, FAM_DESEC_VEIL, FAM_DESEC_VEIL_ANC_P, FAM_DESEC_VEIL_ANC_S,
-    FAM_DESEC_VEIL_P, FAM_ELDRA_DECOMP, FAM_ELDRA_VEIL, FAM_GOOD_CHAOS_RES, FAM_GOOD_RES,
-    FAM_GOOD_RES_T1, FAM_HIDE1_VEIL, FAM_HIDE35_VEIL, FAM_HIDE50_VEIL, FAM_LORD_AMANAMU_VEIL,
-    FAM_LORD_KURGAL_VEIL, FAM_LORD_ULAMAN_VEIL, FAM_SEVIRA_VEIL, FLG_CRAFTED, FLG_DESEC,
-    FLG_FM_VEILED, FLG_FRAC, FLG_VEILED, ItemMeta, SLOT_AMULET, SLOT_BELT, SLOT_RING,
-    SLOT_SCEPTRE, SLOT_STAFF, SLOT_WAND, is_chase_family, mod_dead_priority, mod_fam,
-    mod_fams_collide, mod_flags, mod_ilvl, mod_side, mod_tier, mod_val, pack_mod, slot_category,
+    FAM_DESEC_RES_T1, FAM_DESEC_S, FAM_ELDRA_VEIL, FAM_GOOD_CHAOS_RES, FAM_GOOD_RES,
+    FAM_GOOD_RES_T1, FAM_SEVIRA_VEIL, FLG_CRAFTED, FLG_DESEC, FLG_FM_VEILED, FLG_FRAC, FLG_VEILED,
+    ItemMeta, SLOT_AMULET, SLOT_BELT, SLOT_RING, SLOT_SCEPTRE, SLOT_STAFF, SLOT_WAND,
+    is_chase_family, mod_dead_priority, mod_fam, mod_fams_collide, mod_flags, mod_ilvl, mod_side,
+    mod_tier, mod_val, slot_category,
 };
 
 pub const ABYSSAL_LORD_OMENS: &[(&str, &str)] = &[
@@ -1148,14 +1148,7 @@ pub fn describe_orb_move(
                 BoneGrade::Ancient => ("i40+ ", ", ilvl>=40 Family Retention"),
                 BoneGrade::Gnawed => ("i<=64 ", ", ilvl<=64"),
             };
-            let (norm_fams, abyss_cnt) = pools.map_or((0, 0), |p| {
-                let blk = if side == 0 {
-                    st.prefix_blocked_mask_for(meta.slot_id)
-                } else {
-                    st.suffix_blocked_mask()
-                };
-                p.unveil_pool_counts(side, blk, meta.ilvl)
-            });
+            let (norm_fams, abyss_cnt) = pools.map_or((0, 0), |p| p.unveil_pool_counts(side, meta));
             OrbMoveDesc::new(
                 omen,
                 format!("{tag}{b_nm} ({tier_lbl}Desecrate {side_word})"),

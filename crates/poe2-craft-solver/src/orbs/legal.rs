@@ -1087,22 +1087,15 @@ fn emit_desecration(
         && matches!(cat, CAT_WEAPON | CAT_QUIVER | CAT_JEWELLERY)
         && let Some(bone_c) = rpr.bone_pres
     {
-        let no_lord_pools = pools.is_none_or(|p| {
-            p.desec_p_lords.iter().all(Vec::is_empty) && p.desec_s_lords.iter().all(Vec::is_empty)
+        let known_lords = pools.filter(|p| {
+            ABYSSAL_LORD_OMENS.iter().any(|(_, lord)| p.has_lord_mod(0, lord) || p.has_lord_mod(1, lord))
         });
         for (li, &lord_opt) in rpr.lord_omens.iter().enumerate() {
             let Some(lord_c) = lord_opt else {
                 continue;
             };
             for s in 0..2usize {
-                let has_lord = no_lord_pools
-                    || pools.is_none_or(|p| {
-                        if s == 0 {
-                            !p.desec_p_lords[li].is_empty()
-                        } else {
-                            !p.desec_s_lords[li].is_empty()
-                        }
-                    });
+                let has_lord = known_lords.is_none_or(|p| p.has_lord_mod(s as u8, ABYSSAL_LORD_OMENS[li].1));
                 if allow[s]
                     && has_lord
                     && let Some(om_c) = side_omen[s]
