@@ -4,6 +4,8 @@ All notable changes to **poe2-ledger** are documented here.
 
 ## Unreleased
 
+- **Ancient bones need item level 40:** the craft simulator now refuses them on lower items instead of giving odds.
+
 ## 2.0.0-alpha.2 — 2026-12-24
 
 - **PoE2 Crafting Bench:** the app is now `poe2-crafting-bench.exe` and the command line tool is `pcb.exe`. The release package and `run-ledger.cmd` use the new names; before, they still picked up an old `poe2-ledger.exe`.
