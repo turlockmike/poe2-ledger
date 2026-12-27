@@ -39,8 +39,6 @@ pub struct BaseItemDef {
     pub energy_shield: bool,
     #[serde(rename = "wd", default)]
     pub ward: bool,
-    #[serde(rename = "dl", default)]
-    pub drop_level: u16,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1068,16 +1066,15 @@ pub fn parse_item_lines(
             item.has_energy_shield = base.energy_shield;
             item.has_ward = base.ward;
         }
-    } else {
-        // Fallback: infer mod_group from item_class + observed defense lines
-        if !item.item_class.is_empty() {
-            item.mod_group = infer_mod_group_from_class(
-                &item.item_class,
-                item.has_armour,
-                item.has_evasion,
-                item.has_energy_shield,
-            );
-        }
+    }
+    // An unknown base, or one of the few the game data gives no defences for: go by the tooltip
+    if item.mod_group.is_empty() {
+        item.mod_group = infer_mod_group_from_class(
+            &item.item_class,
+            item.has_armour,
+            item.has_evasion,
+            item.has_energy_shield,
+        );
     }
 
     // If rarity wasn't provided by header template or `Rarity:` line, infer heuristically
@@ -1603,6 +1600,11 @@ fn normalize_item_class(raw: &str) -> String {
         "two hand swords" | "two hand sword" => "Two Hand Sword".into(),
         "one hand axes" | "one hand axe" => "One Hand Axe".into(),
         "two hand axes" | "two hand axe" => "Two Hand Axe".into(),
+        "daggers" | "dagger" => "Dagger".into(),
+        "claws" | "claw" => "Claw".into(),
+        "flails" | "flail" => "Flail".into(),
+        "talismans" | "talisman" => "Talisman".into(),
+        "traps" | "trap" => "Trap".into(),
         _ => raw.trim().to_string(),
     }
 }
@@ -1638,6 +1640,16 @@ fn infer_mod_group_from_class(class: &str, ar: bool, ev: bool, es: bool) -> Stri
         "Sceptre" => "Sceptres".into(),
         "Spear" => "Spears".into(),
         "Quiver" => "Quivers".into(),
+        "One Hand Mace" => "One_Hand_Maces".into(),
+        "Two Hand Mace" => "Two_Hand_Maces".into(),
+        "One Hand Sword" => "One_Hand_Swords".into(),
+        "Two Hand Sword" => "Two_Hand_Swords".into(),
+        "One Hand Axe" => "One_Hand_Axes".into(),
+        "Two Hand Axe" => "Two_Hand_Axes".into(),
+        "Dagger" => "Daggers".into(),
+        "Claw" => "Claws".into(),
+        "Flail" => "Flails".into(),
+        "Talisman" => "Talismans".into(),
         _ => String::new(),
     }
 }

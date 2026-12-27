@@ -235,3 +235,60 @@ Item Level: 82
     let _ = std::fs::remove_file(&tmp);
     assert_eq!(loaded, cfg);
 }
+
+#[test]
+fn filter_db_is_built_from_the_same_patch_as_the_base_items() {
+    let db = load_db();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/base_items_1_0.json");
+    let raw = std::fs::read_to_string(path).expect("base_items_1_0.json");
+    let bases: serde_json::Value = serde_json::from_str(&raw).expect("base items json");
+    assert_eq!(db.patch, bases["_meta"]["patch"], "run tools/build-filter-db.py");
+    for name in bases["items"].as_object().expect("items").keys() {
+        assert!(db.bases.iter().any(|b| b.name == *name), "missing base {name}");
+    }
+}
+
+#[test]
+fn every_class_in_the_game_text_matches_the_class_a_rule_uses() {
+    let db = load_db();
+    let raw = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/base_items_1_0.json"),
+    )
+    .expect("base_items_1_0.json");
+    let bases: serde_json::Value = serde_json::from_str(&raw).expect("base items json");
+    for (name, base) in bases["items"].as_object().expect("items") {
+        let class = base["item_class"].as_str().expect("class");
+        let text = format!("Item Class: {class}\nRarity: Normal\n{name}\n--------\nItem Level: 80");
+        let parsed = parse_clipboard_for_filter(&text, &db).expect("parse");
+        assert!(db.item_classes.contains(&parsed.item_class), "{name}: {}", parsed.item_class);
+    }
+}
+
+#[test]
+fn mod_tiers_follow_the_current_game_data() {
+    let db = load_db();
+    // 1.0 raised the best life roll on helmets to 160-179; it was 150-174 before.
+    let helm = "Item Class: Helmets\nRarity: Rare\nBramble Crown\nKamasan Tiara\n--------\n\
+                Item Level: 82\n--------\n+158 to maximum Life\n+20% to Fire Resistance";
+    let parsed = parse_clipboard_for_filter(helm, &db).expect("parse helm");
+    assert_eq!(parsed.mods[0].tier, Some(2));
+
+    // Chill, freeze and shock duration are one family but separate mods, each with a tier 1.
+    let boots = db.mods_for_group("Boots_int");
+    let best = boots.iter().filter(|m| m.tier == 1 && m.lines[0].tpl.contains("duration on you"));
+    assert_eq!(best.count(), 3);
+
+    // Both lines of a hybrid mod are kept apart.
+    let hybrid = db.mods_for_group("Helmets_int").iter().find(|m| m.name == "Exarch's");
+    assert_eq!(hybrid.expect("Exarch's").lines.len(), 2);
+}
+
+#[test]
+fn base_without_known_defences_goes_by_the_tooltip() {
+    let db = load_db();
+    let text = "Item Class: Gloves\nRarity: Rare\nStorm Grip\nRunemastered Gauze Wraps\n--------\n\
+                Evasion Rating: 40\nEnergy Shield: 20\n--------\nItem Level: 82\n--------\n\
+                +30 to maximum Life";
+    let parsed = parse_clipboard_for_filter(text, &db).expect("parse gloves");
+    assert_eq!(parsed.mod_group, "Gloves_dex_int");
+}

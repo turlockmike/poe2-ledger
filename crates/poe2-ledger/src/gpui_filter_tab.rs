@@ -253,11 +253,7 @@ impl LedgerApp {
                                         format!(
                                             "{active_count}/{} rules active · PoE2 {} DB ({db_bases} bases, {db_mods} mod tiers)",
                                             cfg.rules.len(),
-                                            if self.filter_db.patch.is_empty() {
-                                                "0.5.5"
-                                            } else {
-                                                &self.filter_db.patch
-                                            }
+                                            self.filter_db.patch
                                         ),
                                     )),
                             ),
