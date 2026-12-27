@@ -336,12 +336,12 @@
     odds 0.238100 87% increased Energy Shield worth 18.7594
   forgemark_plus_bloodvial | HIDE | Incurable Hide + Bloodvial of Eldra | Stack Incurable Hide (P2) + Bloodvial of Eldra (S1) before Single Reveal | P2+S1 | 25% increased Energy Shield + +38% to Fire Resistance | 0.6000d | risky
     hit  0.380952 Both hit (+27 to maximum Mana + Corrupted Blood cannot be inflicted on you) | -[Energy Shield: 170 (augmented)] -[25% increased Energy Shield] -[+38% to Fire Resistance] +[Energy Shield: 135 (augmented)] +[+27 to maximum Mana (fractured)] +[Corrupted Blood cannot be inflicted on you (fractured)] +[--------] +[Fractured Item]
-    hit  0.500000 1 of 2 hit (+27 to maximum Mana + miss S1) | -[Energy Shield: 170 (augmented)] -[25% increased Energy Shield] -[+38% to Fire Resistance] +[Energy Shield: 135 (augmented)] +[+27 to maximum Mana (fractured)] +[Gain 7% of maximum Life as Extra maximu... (fractured)] +[--------] +[Fractured Item]
+    hit  0.500000 1 of 2 hit (+27 to maximum Mana + miss S1) | -[Energy Shield: 170 (augmented)] -[25% increased Energy Shield] -[+38% to Fire Resistance] +[Energy Shield: 135 (augmented)] +[+27 to maximum Mana (fractured)] +[Gain 7% of maximum Life as Extra maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
     miss 0.119048 Miss both reveals | removes x0.8000 | item unchanged
     step Apply Incurable Hide onto P2 (25% increased Energy Shield) — DO NOT reveal yet!
     step Stack Bloodvial of Eldra onto S1 (+38% to Fire Resistance) before clicking Reveal
     step Click Reveal once to unveil & fracture both simultaneously
-    step Estimated odds: assumes one mod per Forgemark, and counts the two reveals as independent
+    step Estimated odds: assumes one mod per Forgemark, equal Bloodmark weights, and counts the two reveals as independent
     odds 0.761900 +27 to maximum Mana worth 18.7594
     odds 0.238100 87% increased Energy Shield worth 18.7594
   bloodvial_1x | BLOOD | 1x Bloodvial of Eldra | Bloodvial of Eldra on S1 (+38% to Fire Resistance) | S1 | +38% to Fire Resistance | 0.2489d | risky
@@ -527,12 +527,12 @@
     odds 0.238100 87% increased Energy Shield worth 18.7594
   forgemark_plus_bloodvial | HIDE | Incurable Hide + Bloodvial of Eldra | Stack Incurable Hide (P2) + Bloodvial of Eldra (S1) before Single Reveal | P2+S1 | 78% increased Energy Shield + +40% to Fire Resistance | 0.6000d | risky
     hit  0.380952 Both hit (+27 to maximum Mana + Corrupted Blood cannot be inflicted on you) | -[Energy Shield: 195 (augmented)] -[78% increased Energy Shield] -[+40% to Fire Resistance] +[Energy Shield: 136 (augmented)] +[+27 to maximum Mana (fractured)] +[Corrupted Blood cannot be inflicted on you (fractured)] +[--------] +[Fractured Item]
-    hit  0.500000 1 of 2 hit (+27 to maximum Mana + miss S1) | -[Energy Shield: 195 (augmented)] -[78% increased Energy Shield] -[+40% to Fire Resistance] +[Energy Shield: 136 (augmented)] +[+27 to maximum Mana (fractured)] +[Gain 7% of maximum Life as Extra maximu... (fractured)] +[--------] +[Fractured Item]
+    hit  0.500000 1 of 2 hit (+27 to maximum Mana + miss S1) | -[Energy Shield: 195 (augmented)] -[78% increased Energy Shield] -[+40% to Fire Resistance] +[Energy Shield: 136 (augmented)] +[+27 to maximum Mana (fractured)] +[Gain 7% of maximum Life as Extra maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
     miss 0.119048 Miss both reveals | removes x0.8000 | item unchanged
     step Apply Incurable Hide onto P2 (78% increased Energy Shield) — DO NOT reveal yet!
     step Stack Bloodvial of Eldra onto S1 (+40% to Fire Resistance) before clicking Reveal
     step Click Reveal once to unveil & fracture both simultaneously
-    step Estimated odds: assumes one mod per Forgemark, and counts the two reveals as independent
+    step Estimated odds: assumes one mod per Forgemark, equal Bloodmark weights, and counts the two reveals as independent
     odds 0.761900 +27 to maximum Mana worth 18.7594
     odds 0.238100 87% increased Energy Shield worth 18.7594
   bloodvial_1x | BLOOD | 1x Bloodvial of Eldra | Bloodvial of Eldra on S1 (+40% to Fire Resistance) | S1 | +40% to Fire Resistance | 0.2489d | risky
@@ -676,7 +676,7 @@
     step Apply Incurable Hide onto S3 (+24% to Chaos Resistance) — DO NOT reveal yet!
     step Stack Bloodvial of Eldra onto S2 (+42% to Fire Resistance) before clicking Reveal
     step Click Reveal once to unveil & fracture both simultaneously
-    step Estimated odds: assumes one mod per Forgemark, and counts the two reveals as independent
+    step Estimated odds: assumes one mod per Forgemark, equal Bloodmark weights, and counts the two reveals as independent
     odds 0.300000 14% reduced Ignite Duration on you worth 15.0075
     odds 0.166700 +38% to Lightning Resistance worth 15.0075
     odds 0.166700 +38% to Cold Resistance worth 15.0075
@@ -808,7 +808,7 @@
     step Apply Incurable Hide onto S3 (+24% to Chaos Resistance) — DO NOT reveal yet!
     step Stack Bloodvial of Eldra onto S2 (+42% to Fire Resistance) before clicking Reveal
     step Click Reveal once to unveil & fracture both simultaneously
-    step Estimated odds: assumes one mod per Forgemark, and counts the two reveals as independent
+    step Estimated odds: assumes one mod per Forgemark, equal Bloodmark weights, and counts the two reveals as independent
     odds 0.300000 14% reduced Ignite Duration on you worth 1.0005
     odds 0.166700 +38% to Lightning Resistance worth 1.0005
     odds 0.166700 +38% to Cold Resistance worth 1.0005
@@ -888,7 +888,7 @@
   without greater orb of augmentation: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without greater orb of transmutation: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without greater regal orb: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
-  without incurable hide: -[forgemark_1x forgemark_2x forgemark_perfect_1x forgemark_plus_bloodvial bloodvial_1x] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once. | Live price missing for Incurable Hide — dependent move skipped
+  without incurable hide: -[forgemark_1x forgemark_2x forgemark_plus_bloodvial] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once. | Live price missing for Incurable Hide — dependent move skipped
   without masterwork rune: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without necrotic catalyst: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without neural catalyst: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.

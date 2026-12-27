@@ -71,6 +71,8 @@ pub struct ExactPoolEval {
     pub lord_option_texts: Vec<String>,
     /// Whether every one of those options is certain to be offered.
     pub all_lord_options_shown: bool,
+    /// Full, untruncated text of the representative miss modifier (if a miss branch exists).
+    pub miss_mod_text: Option<String>,
     /// What the odds assume because the game data does not say. Empty when nothing is guessed.
     pub estimates: Vec<&'static Estimate>,
 }
@@ -700,9 +702,11 @@ fn summarize_pool_move(
             });
         }
     }
+    let mut miss_mod_text: Option<String> = None;
     if !miss_slice.is_empty() {
         let p_miss: f64 = miss_slice.iter().map(|(_, p)| *p).sum();
         if let Some(rep) = representative_bucket_entry(&miss_slice) {
+            miss_mod_text = Some(rep.text.clone());
             outcomes.push(CandidateOutcome {
                 label: format!("Miss {}", short_snippet(&rep.text)),
                 prob: p_miss,
@@ -734,6 +738,7 @@ fn summarize_pool_move(
         outcomes,
         lord_option_texts: Vec::new(),
         all_lord_options_shown: false,
+        miss_mod_text,
         estimates,
     })
 }
@@ -950,6 +955,7 @@ pub fn evaluate_lord_pool_move(
         outcomes,
         lord_option_texts,
         all_lord_options_shown,
+        miss_mod_text: None,
         estimates: draw.estimates().to_vec(),
     })
 }

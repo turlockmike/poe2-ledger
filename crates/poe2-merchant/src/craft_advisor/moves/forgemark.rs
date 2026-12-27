@@ -69,10 +69,9 @@ impl Mark {
         hits.map(|o| o.prob).sum::<f64>().clamp(0.0, 1.0)
     }
 
-    /// The mod a miss is most like, or nothing.
+    /// The full, untruncated text of the representative miss modifier (never a 42-char truncated label).
     fn missed_mod(&self) -> &str {
-        let miss = self.reveal.outcomes.iter().find(|o| !o.is_hit);
-        miss.and_then(|o| o.label.strip_prefix("Miss ")).unwrap_or("")
+        self.reveal.miss_mod_text.as_deref().unwrap_or("")
     }
 }
 
@@ -127,29 +126,31 @@ pub(super) fn one_or_two(ctx: &MoveContext, warnings: &mut Vec<String>) -> Vec<C
         return Vec::new();
     };
     let currency = slot_forgemark_name(ctx.slot_id, ctx.prices);
-    let Some(unit_div) = require_price_div(ctx.prices, currency, warnings) else {
-        return Vec::new();
-    };
-    let Some(first) = Mark::new(ctx, weakest) else {
-        return Vec::new();
-    };
-    let second = weak.get(1).and_then(|&target| Mark::new(ctx, target));
-    let two = second.and_then(|second| two_marks(ctx, currency, unit_div, &first, &second));
+    let unit_div = require_price_div(ctx.prices, currency, warnings);
+    let mut moves: Vec<CandidateMove> = Vec::new();
+
+    if let Some(unit_div) = unit_div
+        && let Some(first) = Mark::new(ctx, weakest)
+    {
+        let second = weak.get(1).and_then(|&target| Mark::new(ctx, target));
+        let two = second.and_then(|second| two_marks(ctx, currency, unit_div, &first, &second));
+        moves.push(one_mark(currency, unit_div, first));
+        moves.extend(two);
+    }
 
     // Also evaluate the Perfect Forgemark (min_ilvl 50: Undying Hide / Eternal Gold / Sovereign Iron)
-    // on the weakest target when priced, so high-equity bases (e.g. double T1/T2 ES 3S chests) can
-    // weigh its tighter tier pool against its higher cost.
-    let perfect = slot_perfect_forgemark_name(ctx.slot_id, ctx.prices).and_then(|perf_name| {
-        let perf_div = ctx.prices.price_div(perf_name)?;
-        let perf_mark = Mark::with_min_ilvl(ctx, weakest, 50)?;
+    // independently of the Greater Forgemark's price availability.
+    if let Some(perf_name) = slot_perfect_forgemark_name(ctx.slot_id, ctx.prices)
+        && let Some(perf_div) = ctx.prices.price_div(perf_name)
+        && let Some(perf_mark) = Mark::with_min_ilvl(ctx, weakest, 50)
+    {
         let mut mv = one_mark(perf_name, perf_div, perf_mark);
         mv.move_id = "forgemark_perfect_1x".to_string();
-        Some(mv)
-    });
+        moves.push(mv);
+    }
 
     // Data-driven Bloodvial candidates (`poe2db_1_0.json` bloodmark table) on the weakest eligible
     // mod, plus stacking `Hide + Bloodvial` on two distinct weak mods before a single Reveal.
-    let mut blood_moves: Vec<CandidateMove> = Vec::new();
     let mut best_blood: Option<(&'static str, f64, Mark)> = None;
     for (bv_name, bv_tag) in slot_bloodvials(ctx) {
         let Some(bv_div) = ctx.prices.price_div(bv_name) else {
@@ -170,24 +171,20 @@ pub(super) fn one_or_two(ctx: &MoveContext, warnings: &mut Vec<String>) -> Vec<C
         }
     }
     if let Some((bv_name, bv_div, bv_mark)) = best_blood {
-        let partner = weak.iter().copied().find(|&(i, _)| i != bv_mark.idx);
-        if let Some(other_target) = partner
+        if let Some(unit_div) = unit_div
+            && let Some(other_target) = weak.iter().copied().find(|&(i, _)| i != bv_mark.idx)
             && let Some(other_mark) = Mark::new(ctx, other_target)
             && let Some(combo) =
                 mixed_two_marks(ctx, currency, unit_div, &other_mark, bv_name, bv_div, &bv_mark)
         {
-            blood_moves.push(combo);
+            moves.push(combo);
         }
         let mut mv = one_mark(bv_name, bv_div, bv_mark);
         mv.move_id = "bloodvial_1x".to_string();
         mv.badge = "BLOOD".to_string();
-        blood_moves.push(mv);
+        moves.push(mv);
     }
 
-    let mut moves = vec![one_mark(currency, unit_div, first)];
-    moves.extend(two);
-    moves.extend(perfect);
-    moves.extend(blood_moves);
     moves
 }
 
@@ -302,6 +299,12 @@ fn mixed_two_marks(
         return None;
     }
     let (slot_a, slot_b) = (&a.slot, &b.slot);
+    let mut est_names: Vec<&'static str> = vec![FORGEMARK_REVEAL.name];
+    for e in a.reveal.estimates.iter().chain(b.reveal.estimates.iter()) {
+        if !est_names.contains(&e.name) {
+            est_names.push(e.name);
+        }
+    }
     Some(CandidateMove {
         move_id: "forgemark_plus_bloodvial".to_string(),
         short_name: format!("{cur_a} + {cur_b}"),
@@ -318,7 +321,7 @@ fn mixed_two_marks(
             "Click Reveal once to unveil & fracture both simultaneously".to_string(),
             format!(
                 "Estimated odds: assumes {}, and counts the two reveals as independent",
-                FORGEMARK_REVEAL.name
+                est_names.join(", ")
             ),
         ],
         top_mod_odds: a.reveal.top_mod_odds.clone(),

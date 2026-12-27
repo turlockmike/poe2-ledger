@@ -2811,8 +2811,44 @@ Item Level: 80
                 mv.move_id,
                 mv.target_mod
             );
+            for out in &mv.outcomes {
+                if let Some(ref synth) = out.synthesized_text {
+                    assert!(
+                        !synth.contains("..."),
+                        "synthesized outcome text must never contain truncated '...' mod line: {} -> {}",
+                        mv.move_id,
+                        synth
+                    );
+                }
+            }
         }
     }
+    let combo = moves
+        .iter()
+        .find(|m| m.move_id == "forgemark_plus_bloodvial")
+        .expect("forgemark_plus_bloodvial present");
+    assert!(
+        combo
+            .plan_steps
+            .iter()
+            .any(|s| s.contains("equal Bloodmark weights")),
+        "forgemark_plus_bloodvial must carry equal Bloodmark weights estimate label: {:?}",
+        combo.plan_steps
+    );
+
+    // Missing Incurable Hide price must NOT drop independent Undying Hide or Bloodvial of Eldra moves
+    let mut no_inc = prices.clone();
+    no_inc.prices_chaos.remove("incurable hide");
+    let (moves_no_inc, _) = generate_candidate_moves(&parsed, rift_cloak, &pdb, &no_inc, &pricing);
+    let ids_no_inc: Vec<&str> = moves_no_inc.iter().map(|m| m.move_id.as_str()).collect();
+    assert!(
+        ids_no_inc.contains(&"forgemark_perfect_1x") && ids_no_inc.contains(&"bloodvial_1x"),
+        "Undying Hide & Bloodvial of Eldra must remain available when Incurable Hide price is missing: {ids_no_inc:?}"
+    );
+    assert!(
+        !ids_no_inc.contains(&"forgemark_1x") && !ids_no_inc.contains(&"forgemark_plus_bloodvial"),
+        "Incurable Hide moves must drop when Incurable Hide price is missing: {ids_no_inc:?}"
+    );
 
     // Also verify clean exceptional 3S Vile Robe pins exact_base_type + min_sockets in LiveCompQueryInput
     let lc = crate::brief::live_comp_input_from_parsed(&parsed, "Conquerors of Wraeclast");

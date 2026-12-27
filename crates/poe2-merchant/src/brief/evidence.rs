@@ -380,3 +380,58 @@ fn scale_mod_numbers_for_quality(line: &str, quality_inc_pct: u8) -> String {
     }
     out
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use poe2_craft_solver::{Poe2Db, parse_poe2_item};
+
+    #[test]
+    fn exceptional_top_tier_armour_pins_exact_base_type_unless_corrupted_or_normal_sockets() {
+        let pdb = Poe2Db::default();
+        let vile_3s = "Item Class: Body Armours\nRarity: Rare\nRift Cloak\nVile Robe\n--------\nEnergy Shield: 484 (augmented)\n--------\nSockets: S S S\n--------\nItem Level: 80\n--------\n+95 to maximum Energy Shield\n";
+        let vile_2s = vile_3s.replace("Sockets: S S S", "Sockets: S S");
+        let vile_3s_corrupted = format!("{vile_3s}--------\nCorrupted\n");
+        let gloves_top_2s = "Item Class: Gloves\nRarity: Rare\nGlyph Hold\nSirenscale Gloves\n--------\nEnergy Shield: 240 (augmented)\n--------\nSockets: S S\n--------\nItem Level: 80\n--------\n+40 to maximum Energy Shield\n";
+        let gloves_top_1s = gloves_top_2s.replace("Sockets: S S", "Sockets: S");
+        let gloves_mid_2s = gloves_top_2s.replace("Sirenscale Gloves", "Adorned Gloves");
+
+        let p_vile_3s = parse_poe2_item(vile_3s, &pdb).expect("parse 3S Vile Robe");
+        let p_vile_2s = parse_poe2_item(&vile_2s, &pdb).expect("parse 2S Vile Robe");
+        let p_vile_corr = parse_poe2_item(&vile_3s_corrupted, &pdb).expect("parse corrupted 3S Vile Robe");
+        let p_gloves_top_2s = parse_poe2_item(gloves_top_2s, &pdb).expect("parse 2S Sirenscale Gloves");
+        let p_gloves_top_1s = parse_poe2_item(&gloves_top_1s, &pdb).expect("parse 1S Sirenscale Gloves");
+        let p_gloves_mid_2s = parse_poe2_item(&gloves_mid_2s, &pdb).expect("parse 2S Adorned Gloves");
+
+        assert_eq!(
+            live_comp_input_from_parsed(&p_vile_3s, "Standard").exact_base_type.as_deref(),
+            Some("Vile Robe"),
+            "clean 3S top-tier Body Armour should pin exact_base_type"
+        );
+        assert_eq!(
+            live_comp_input_from_parsed(&p_vile_2s, "Standard").exact_base_type,
+            None,
+            "normal 2S Body Armour should not pin exact_base_type"
+        );
+        assert_eq!(
+            live_comp_input_from_parsed(&p_vile_corr, "Standard").exact_base_type,
+            None,
+            "corrupted 3S Body Armour should not pin exact_base_type"
+        );
+        assert_eq!(
+            live_comp_input_from_parsed(&p_gloves_top_2s, "Standard").exact_base_type.as_deref(),
+            Some("Sirenscale Gloves"),
+            "clean 2S top-tier Gloves should pin exact_base_type"
+        );
+        assert_eq!(
+            live_comp_input_from_parsed(&p_gloves_top_1s, "Standard").exact_base_type,
+            None,
+            "normal 1S Gloves should not pin exact_base_type"
+        );
+        assert_eq!(
+            live_comp_input_from_parsed(&p_gloves_mid_2s, "Standard").exact_base_type,
+            None,
+            "non-top-tier 2S Gloves should not pin exact_base_type"
+        );
+    }
+}
