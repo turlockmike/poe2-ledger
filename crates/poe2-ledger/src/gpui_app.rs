@@ -44,7 +44,6 @@ pub(crate) const CARD_2: u32 = 0x1b1713;
 pub(crate) const RECESS_BG: u32 = 0x0d0b09;
 pub(crate) const BORDER: u32 = 0x32291e;
 pub(crate) const BORDER_HI: u32 = 0x665236;
-pub(crate) const HERO_BDR: u32 = 0x6b5638;
 pub(crate) const GOLD: u32 = 0xc8aa6e;
 pub(crate) const GOLD_HI: u32 = 0xf0d79e;
 pub(crate) const GOLD_DIM: u32 = 0x7f6a44;
@@ -146,11 +145,12 @@ impl ActiveTab {
 
 /// Build the ordered visible navigation tabs: always the 5 primary tabs
 /// (`Stash`, `Ange`, `Sales`, `Merchant`, `Craft Lab`), plus any extra tabs
-/// configured in `settings.extra_tabs` (deduplicated).
+/// configured in `settings.extra_tabs` (deduplicated). Settings has its own button below them.
 pub(crate) fn visible_tabs(extra_tabs: &[String]) -> Vec<ActiveTab> {
     let mut out: Vec<ActiveTab> = ActiveTab::PRIMARY.to_vec();
     for slug in extra_tabs {
         if let Some(tab) = ActiveTab::from_slug(slug)
+            && tab != ActiveTab::Settings
             && !out.contains(&tab)
         {
             out.push(tab);
@@ -387,7 +387,6 @@ pub struct LedgerApp {
     root_focus_seeded: bool,
     pub(crate) active_tab: ActiveTab,
     pub(crate) craft_lab_unread: bool,
-    pub(crate) settings_popover_open: bool,
     last_seen_craft_solved_key: Option<(u64, String)>,
     pub(crate) craft_lab_ui: crate::gpui_craft_lab::CraftLabUiState,
     pub(crate) sim_ui: crate::gpui_sim::CraftSimUiState,
@@ -583,7 +582,6 @@ impl LedgerApp {
             root_focus_seeded: false,
             active_tab: ActiveTab::Stash,
             craft_lab_unread: false,
-            settings_popover_open: false,
             last_seen_craft_solved_key: initial_craft_solved_key,
             craft_lab_ui: crate::gpui_craft_lab::CraftLabUiState::default(),
             sim_ui: crate::gpui_sim::CraftSimUiState::default(),
@@ -948,11 +946,10 @@ impl LedgerApp {
         orb.map(|name| self.icon_raw(name, size_px))
     }
 
-    // ------------------------------------------------------------------------- Left Side Rail, Slim Top Status Bar & Quick Settings Popover
+    // ------------------------------------------------------------------------- Left Side Rail, Slim Top Status Bar
 
     fn switch_to_tab(&mut self, tab: ActiveTab, cx: &mut Context<Self>) {
         self.active_tab = tab;
-        self.settings_popover_open = false;
         self.merchant_ui.overflow_open = false;
         self.ange_ui.overflow_open = false;
         if tab == ActiveTab::CraftLab {
@@ -1079,25 +1076,16 @@ impl LedgerApp {
             return;
         }
         let key = ks.key.as_str();
-        // When any popover or overflow menu is open, block background tab/action shortcuts
-        // and only permit `escape` (dismiss) or `g` (toggle settings popover).
-        if self.settings_popover_open
-            || self.merchant_ui.overflow_open
-            || self.ange_ui.overflow_open
-        {
+        // When an overflow menu is open, block background tab/action shortcuts
+        // and only permit `escape` (dismiss) or `g` (open Settings).
+        if self.merchant_ui.overflow_open || self.ange_ui.overflow_open {
             match key {
                 "escape" => {
-                    self.settings_popover_open = false;
                     self.merchant_ui.overflow_open = false;
                     self.ange_ui.overflow_open = false;
                     cx.notify();
                 }
-                "g" | "G" => {
-                    self.merchant_ui.overflow_open = false;
-                    self.ange_ui.overflow_open = false;
-                    self.settings_popover_open = !self.settings_popover_open;
-                    cx.notify();
-                }
+                "g" | "G" => self.switch_to_tab(ActiveTab::Settings, cx),
                 _ => {}
             }
             return;
@@ -1109,10 +1097,7 @@ impl LedgerApp {
             "4" => self.switch_to_tab(ActiveTab::Merchant, cx),
             "5" => self.switch_to_tab(ActiveTab::CraftLab, cx),
             "escape" => {
-                if self.settings_popover_open {
-                    self.settings_popover_open = false;
-                    cx.notify();
-                } else if self.merchant_ui.overflow_open || self.ange_ui.overflow_open {
+                if self.merchant_ui.overflow_open || self.ange_ui.overflow_open {
                     self.merchant_ui.overflow_open = false;
                     self.ange_ui.overflow_open = false;
                     cx.notify();
@@ -1265,10 +1250,7 @@ impl LedgerApp {
                 }
                 _ => {}
             },
-            "g" | "G" => {
-                self.settings_popover_open = !self.settings_popover_open;
-                cx.notify();
-            }
+            "g" | "G" => self.switch_to_tab(ActiveTab::Settings, cx),
             "enter"
                 if self.active_tab == ActiveTab::Merchant
                     && self.merchant_ui.sub_tab == crate::gpui_merchant::MerchantSubTab::RepriceMap =>
@@ -1555,12 +1537,12 @@ impl LedgerApp {
                             .rounded(px(5.0))
                             .cursor_pointer()
                             .border_1()
-                            .bg(rgb(if self.settings_popover_open {
+                            .bg(rgb(if self.active_tab == ActiveTab::Settings {
                                 GOLD_DARK
                             } else {
                                 0x15120f
                             }))
-                            .border_color(rgb(if self.settings_popover_open {
+                            .border_color(rgb(if self.active_tab == ActiveTab::Settings {
                                 GOLD
                             } else {
                                 BORDER
@@ -1571,14 +1553,13 @@ impl LedgerApp {
                             .gap(px(7.0))
                             .text_size(px(13.0))
                             .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(if self.settings_popover_open {
+                            .text_color(rgb(if self.active_tab == ActiveTab::Settings {
                                 GOLD_HI
                             } else {
                                 TEXT_SOFT
                             }))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.settings_popover_open = !this.settings_popover_open;
-                                cx.notify();
+                                this.switch_to_tab(ActiveTab::Settings, cx);
                             }))
                             .child(div().text_size(px(14.5)).child("⚙"))
                             .child("Settings"),
@@ -1691,292 +1672,6 @@ impl LedgerApp {
                             .child(rates_chip),
                     ),
             )
-    }
-
-    fn render_settings_popover(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if !self.settings_popover_open {
-            return None;
-        }
-        let s = &self.snap.settings;
-        let hud_on = self.snap.hud_enabled;
-        let poe_live = self.snap.poe_attached;
-        let active_scan_key = ScanKey::parse(&s.scan_key);
-        let ange_connected = self.snap.ange_connected;
-        let ange_logging_in = self.snap.ange_logging_in;
-
-        let hud_status_txt = if !hud_on {
-            "Paused"
-        } else if poe_live {
-            "On · Attached to PoE2"
-        } else {
-            "On · Waiting for PoE2"
-        };
-
-        Some(
-            div()
-                .absolute()
-                .inset_0()
-                .child(
-                    // Click-outside dismiss backdrop
-                    div()
-                        .id("gear-popover-backdrop")
-                        .absolute()
-                        .inset_0()
-                        .occlude()
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(|this, _, _, cx| {
-                                this.settings_popover_open = false;
-                                cx.notify();
-                            }),
-                        ),
-                )
-                .child(
-                    div()
-                        .id("gear-popover-panel")
-                        .absolute()
-                        .bottom(px(16.0))
-                        .left(px(186.0))
-                        .w(px(316.0))
-                        .occlude()
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                            cx.stop_propagation();
-                        })
-                        .p(px(14.0))
-                        .rounded(px(7.0))
-                        .bg(rgb(0x151310))
-                        .border_1()
-                        .border_color(rgb(HERO_BDR))
-                        .shadow(vec![BoxShadow {
-                            color: rgba(0x000000cc).into(),
-                            offset: point(px(0.0), px(12.0)),
-                            blur_radius: px(28.0),
-                            spread_radius: px(0.0),
-                        }])
-                        .flex()
-                        .flex_col()
-                        .gap(px(12.0))
-                        // 1. League selector pills
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(6.0))
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(MUTED))
-                                        .child("League"),
-                                )
-                                .child(div().flex().flex_wrap().gap(px(5.0)).children(
-                                    self.snap.available_leagues.iter().enumerate().map(|(i, lg)| {
-                                        let active = lg == &self.snap.league;
-                                        let lg_owned = lg.clone();
-                                        tier_filter_pill(("pop-lg", i), lg, GOLD_HI, active)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let mut p = this.current_settings_payload();
-                                                p.league = lg_owned.clone();
-                                                this.push_settings(
-                                                    p,
-                                                    Some(&format!("Switched to {lg_owned}")),
-                                                    cx,
-                                                );
-                                            }))
-                                    }),
-                                )),
-                        )
-                        .child(div().h(px(1.0)).w_full().bg(rgb(BORDER)))
-                        // 2. HUD Overlay status + toggle
-                        .child(
-                            div()
-                                .id("pop-hud-row")
-                                .cursor_pointer()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(8.0))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.toggle_hud_enabled(cx);
-                                }))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(2.0))
-                                        .child(
-                                            div()
-                                                .text_size(px(12.5))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(rgb(TEXT))
-                                                .child("HUD Overlay"),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(11.5))
-                                                .text_color(rgb(if hud_on && poe_live {
-                                                    GREEN
-                                                } else {
-                                                    MUTED
-                                                }))
-                                                .child(hud_status_txt),
-                                        ),
-                                )
-                                .child(poe_toggle_switch(hud_on)),
-                        )
-                        .child(div().h(px(1.0)).w_full().bg(rgb(BORDER)))
-                        // 3. Scan Key selector
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(6.0))
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(MUTED))
-                                        .child("Scan Key"),
-                                )
-                                .child(div().flex().flex_wrap().gap(px(4.0)).children(
-                                    ScanKey::ALL.iter().enumerate().map(|(i, &key)| {
-                                        let lbl = key.as_str();
-                                        seg_btn(("pop-skey", i), lbl, active_scan_key == key)
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                let mut p = this.current_settings_payload();
-                                                p.scan_key = lbl.to_string();
-                                                this.push_settings(
-                                                    p,
-                                                    Some(&format!("Scan key set to {lbl}")),
-                                                    cx,
-                                                );
-                                            }))
-                                    }),
-                                )),
-                        )
-                        .child(div().h(px(1.0)).w_full().bg(rgb(BORDER)))
-                        // 4. PoE / Ange Account
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap(px(8.0))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(2.0))
-                                        .child(
-                                            div()
-                                                .text_size(px(12.5))
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(rgb(TEXT))
-                                                .child("PoE / Ange Account"),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(11.5))
-                                                .text_color(rgb(if ange_connected {
-                                                    GREEN
-                                                } else if ange_logging_in {
-                                                    AMBER
-                                                } else {
-                                                    MUTED
-                                                }))
-                                                .child(if ange_connected {
-                                                    "● Connected"
-                                                } else if ange_logging_in {
-                                                    "Waiting for sign-in…"
-                                                } else {
-                                                    "Not signed in"
-                                                }),
-                                        ),
-                                )
-                                .child(if ange_connected {
-                                    poe_btn("pop-ange-signout")
-                                        .child("Sign out")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let _ = this.cmd_tx.send(WebCmd::AngeLogout);
-                                            this.show_toast("Signed out of PoE", MUTED);
-                                            cx.notify();
-                                        }))
-                                        .into_any_element()
-                                } else {
-                                    poe_primary_btn("pop-ange-signin", "Sign in to PoE")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            if !this.snap.ange_logging_in {
-                                                let _ = this.cmd_tx.send(WebCmd::AngeLogin);
-                                                this.settings_popover_open = false;
-                                                this.show_toast("Opening PoE sign-in…", GOLD);
-                                                cx.notify();
-                                            }
-                                        }))
-                                        .into_any_element()
-                                }),
-                        )
-                        .child(div().h(px(1.0)).w_full().bg(rgb(BORDER)))
-                        // 5. Compact Shortcuts Cheat Sheet + Footer
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .gap(px(4.0))
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(MUTED))
-                                        .child("Shortcuts"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .text_color(rgb(TEXT_SOFT))
-                                        .child("1–5 Tabs · / Search · Ctrl+V Solve · [ ] Moves"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .text_color(rgb(TEXT_SOFT))
-                                        .child("Enter Copy & Next · S Skip · U Undo · C Copy Price"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(11.5))
-                                        .text_color(rgb(TEXT_SOFT))
-                                        .child("W Warm Slot · T Trade2 · D Details · R Refresh · G Settings"),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .pt(px(6.0))
-                                .border_t_1()
-                                .border_color(rgb(BORDER))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    poe_btn("pop-data-dir")
-                                        .px(px(9.0))
-                                        .py(px(3.5))
-                                        .child("Data Folder")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let _ = this.cmd_tx.send(WebCmd::OpenDataFolder);
-                                            this.settings_popover_open = false;
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    div()
-                                        .font_family("Consolas")
-                                        .text_size(px(11.0))
-                                        .text_color(rgb(DIM))
-                                        .child(env!("POE2_BUILD_VERSION")),
-                                ),
-                        ),
-                ),
-        )
     }
 
     // ------------------------------------------------------------------------- Tab 2: HUD Colors & Thresholds
@@ -3190,6 +2885,154 @@ impl LedgerApp {
 
     // ------------------------------------------------------------------------- Tab 6: Settings
 
+    /// Settings, first card: overlay on/off, PoE sign-in, the window's own shortcuts and the version.
+    fn render_settings_app_card(&self, cx: &mut Context<Self>) -> Div {
+        let hud_on = self.snap.hud_enabled;
+        let poe_live = self.snap.poe_attached;
+        let ange_connected = self.snap.ange_connected;
+        let ange_logging_in = self.snap.ange_logging_in;
+        let hud_status_txt = if !hud_on {
+            "Paused"
+        } else if poe_live {
+            "On · Attached to PoE2"
+        } else {
+            "On · Waiting for PoE2"
+        };
+        let shortcuts = [
+            "1–5 Tabs · / Search · Ctrl+V Solve · [ ] Moves · G Settings",
+            "Enter Copy & Next · S Skip · U Undo · C Copy Price",
+            "T Trade2 · D Details · R Refresh",
+        ];
+        poe_card()
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(card_heading("Overlay & Account"))
+                    .child(
+                        div()
+                            .font_family("Consolas")
+                            .text_size(px(11.0))
+                            .text_color(rgb(DIM))
+                            .child(env!("POE2_BUILD_VERSION")),
+                    ),
+            )
+            .child(
+                div()
+                    .id("set-hud-row")
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_hud_enabled(cx);
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(TEXT))
+                                    .child("HUD Overlay"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(if hud_on && poe_live { GREEN } else { MUTED }))
+                                    .child(hud_status_txt),
+                            ),
+                    )
+                    .child(poe_toggle_switch(hud_on)),
+            )
+            .child(div().h(px(1.0)).w_full().bg(rgb(BORDER)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(8.0))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .child(
+                                div()
+                                    .text_size(px(12.5))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(TEXT))
+                                    .child("PoE / Ange Account"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgb(if ange_connected {
+                                        GREEN
+                                    } else if ange_logging_in {
+                                        AMBER
+                                    } else {
+                                        MUTED
+                                    }))
+                                    .child(if ange_connected {
+                                        "● Connected"
+                                    } else if ange_logging_in {
+                                        "Waiting for sign-in…"
+                                    } else {
+                                        "Not signed in"
+                                    }),
+                            ),
+                    )
+                    .child(if ange_connected {
+                        poe_btn("set-ange-signout")
+                            .child("Sign out")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let _ = this.cmd_tx.send(WebCmd::AngeLogout);
+                                this.show_toast("Signed out of PoE", MUTED);
+                                cx.notify();
+                            }))
+                            .into_any_element()
+                    } else {
+                        poe_primary_btn("set-ange-signin", "Sign in to PoE")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if !this.snap.ange_logging_in {
+                                    let _ = this.cmd_tx.send(WebCmd::AngeLogin);
+                                    this.show_toast("Opening PoE sign-in…", GOLD);
+                                    cx.notify();
+                                }
+                            }))
+                            .into_any_element()
+                    }),
+            )
+            .child(div().h(px(1.0)).w_full().bg(rgb(BORDER)))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .child(
+                        div()
+                            .text_size(px(11.5))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(MUTED))
+                            .child("Shortcuts in this window"),
+                    )
+                    .children(
+                        shortcuts.map(|line| {
+                            div().text_size(px(11.5)).text_color(rgb(TEXT_SOFT)).child(line)
+                        }),
+                    ),
+            )
+    }
+
     fn render_settings_tab(&self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let s = &self.snap.settings;
         let age = fmt_relative_age(self.snap.prices_updated_at);
@@ -3250,7 +3093,7 @@ impl LedgerApp {
                                     )),
                             )
                             .child(div().text_size(px(11.0)).text_color(rgb(DIM)).child(
-                                "Per-league state saved under %LOCALAPPDATA%\\poe2-crafting-bench\\leagues\\",
+                                "Each league keeps its own stash, runs and price history",
                             )),
                     )
                     .child(poe_btn("set-refresh-now").child("Refresh Now").on_click(
@@ -3715,6 +3558,7 @@ impl LedgerApp {
             .flex()
             .flex_col()
             .gap(px(16.0))
+            .child(self.render_settings_app_card(cx))
             .child(
                 div()
                     .grid()
@@ -3939,9 +3783,6 @@ impl Render for LedgerApp {
                     ),
             );
 
-        if let Some(pop) = self.render_settings_popover(cx) {
-            root = root.child(pop);
-        }
         if let Some(lb) = self.render_lightbox_overlay(cx) {
             root = root.child(lb);
         }
@@ -4522,6 +4363,19 @@ mod tests {
         assert_eq!(resolve_tier_index(tiers, 2.0), 2);
         assert_eq!(resolve_tier_index(tiers, 15.0), 3);
         assert_eq!(resolve_tier_index(tiers, 99.0), 4);
+    }
+
+    /// The page was once reachable only through a hidden setting, so its switches could not be used.
+    #[test]
+    fn the_settings_button_and_g_open_the_settings_page() {
+        let source = include_str!("gpui_app.rs");
+        let button = source.split(".id(\"hdr-gear-btn\")").nth(1).expect("Settings button");
+        let button = button.split("\n    fn ").next().expect("button body");
+        assert!(button.contains("switch_to_tab(ActiveTab::Settings, cx)"));
+        let keys = source.split("fn handle_global_key(").nth(1).expect("key handler");
+        let keys = keys.split("\n    fn ").next().expect("key handler body");
+        assert_eq!(keys.matches(r#""g" | "G" => self.switch_to_tab(ActiveTab::Settings, cx)"#).count(), 2);
+        assert!(!visible_tabs(&["settings".into()]).contains(&ActiveTab::Settings));
     }
 
     #[test]

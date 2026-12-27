@@ -5,7 +5,8 @@ All notable changes to **poe2-ledger** are documented here.
 ## Unreleased
 
 - **Item prices come from the app's own model:** it learns from trade listings and your completed Ange sales on this PC, and now counts weapon DPS, spell skill levels and rarity. The separate `poe2price` program is no longer used. Item types it has not learned yet need live trade listings for a price, and so do uniques.
-- **`F5` takes you to your hideout:** it types `/hideout` in chat, once per press, while PoE2 is focused. Switch it off under Settings → Active Features. If another overlay already uses `F5`, this one leaves the key alone.
+- **`F5` takes you to your hideout:** it types `/hideout` in chat, once per press, while PoE2 is focused. Switch it on or off under Settings → Active Features. If another overlay already uses `F5`, this one leaves the key alone.
+- **Settings is a full page again:** the Settings button and `G` open it instead of a small popup, so every switch can be reached. Sign-in, the overlay switch and the version are at the top.
 - **Ange sales no longer trip the trade site's one-hour lockout:** background refresh runs every 30 minutes instead of 15, and signing in uses one sales-history call instead of two.
 - **No more sign-in windows over the game:** the browser never opens while the sales history is rate limited, and automatic sign-in waits an hour between attempts. The app and `pcb` say how long is left instead.
 - **Switching league keeps the sales cooldown:** the trade site counts sales-history calls per account, so a cooldown met in one league now holds in all of them.
