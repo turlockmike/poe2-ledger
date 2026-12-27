@@ -33,7 +33,7 @@ use crate::craft_advisor::pool_eval::{ExactPoolEval, ModOddsEntry, evaluate_norm
 use crate::local_model::{LocalFactorModel, ModelOverridesFile};
 use crate::poe2price::Poe2PriceModFactor;
 use crate::v3_pricer::V3PriceVerdict;
-use poe2_craft_solver::state::{ItemMeta, slot_category};
+use poe2_craft_solver::state::{CraftState, ItemMeta, slot_category};
 use poe2_craft_solver::{
     ParsedItem, Poe2Db, SolverPrices, WELL_CHOICES, has_unrevealed_veil, state_from_parsed,
 };
@@ -167,6 +167,7 @@ struct MoveContext<'a> {
     overrides: &'a ModelOverridesFile,
     mod_factors: &'a [Poe2PriceModFactor],
     root_div: f64,
+    state: CraftState,
     meta: ItemMeta,
     slot_id: u8,
     /// The slot's category, one of `state::CAT_*`.
@@ -189,10 +190,10 @@ impl<'a> MoveContext<'a> {
         model: &'a LocalFactorModel,
         overrides: &'a ModelOverridesFile,
     ) -> Self {
-        let (root, meta) = state_from_parsed(parsed);
+        let (state, meta) = state_from_parsed(parsed);
         let slot_id = meta.slot_id;
         let (max_p, max_s) = meta.max_ps();
-        let crafted_cap = root.eff_crafted_mod_cap(&meta);
+        let crafted_cap = state.eff_crafted_mod_cap(&meta);
         let crafted = parsed.mods.iter().filter(|m| m.crafted).count() as u8;
         Self {
             parsed,
@@ -206,6 +207,7 @@ impl<'a> MoveContext<'a> {
             root_div: pricing.fair_div.max(0.01),
             category: slot_category(slot_id),
             slot_id,
+            state,
             meta,
             prefixes: Side::new(parsed, true, max_p),
             suffixes: Side::new(parsed, false, max_s),

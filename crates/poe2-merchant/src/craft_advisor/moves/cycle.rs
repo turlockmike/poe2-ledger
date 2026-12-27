@@ -1,9 +1,11 @@
 //! The "free Omen of Light" loop: with a full side and all but one mod on it Fractured, a Perfect Essence
 //! can only replace the last mod, and a bone can only replace the essence's mod, as often as it takes.
 
-use super::prices::{cheapest_perfect_essence_div, require_price_div, round_4dp};
+use super::prices::{require_price_div, round_4dp};
 use super::rules::{slot_bone_name, slot_num_label};
 use super::{CandidateMove, CandidateOutcome, MoveContext, Side, format_top_odds_line, short_mod_snippet};
+use poe2_craft_solver::orbs::cheapest_cycle_essence;
+use poe2_craft_solver::state::{FLG_FRAC, mod_flags, mod_side};
 
 pub(super) fn two_fractured_sides(ctx: &MoveContext, warnings: &mut Vec<String>) -> Vec<CandidateMove> {
     ctx.sides().into_iter().filter_map(|(side, _)| cycle(ctx, side, warnings)).collect()
@@ -21,6 +23,10 @@ fn cycle(ctx: &MoveContext, side: &Side, warnings: &mut Vec<String>) -> Option<C
     if other_mod_crafted && ctx.crafted_cap <= 1 {
         return None;
     }
+    // An item holds one Desecrated mod, so one elsewhere rules out the bone.
+    if parsed.mods.iter().enumerate().any(|(i, m)| i != lone && m.desecrated) {
+        return None;
+    }
     let factor = ctx.mod_factor(lone);
     if parsed.mods[lone].tier == 1 && factor >= 1.5 {
         return None;
@@ -35,7 +41,7 @@ fn cycle(ctx: &MoveContext, side: &Side, warnings: &mut Vec<String>) -> Option<C
     let (bone, omen) = (slot_bone_name(ctx.category), side.necromancy_omen());
     let bone_div = require_price_div(ctx.prices, bone, warnings)?;
     let omen_div = require_price_div(ctx.prices, omen, warnings)?;
-    let (essence, essence_div) = cheapest_perfect_essence_div(ctx.prices, warnings)?;
+    let (essence, essence_div) = scrubber(ctx, side, warnings)?;
     let cycle_div = round_4dp(essence_div + omen_div + bone_div);
 
     let slot = slot_num_label(parsed, lone);
@@ -62,4 +68,31 @@ fn cycle(ctx: &MoveContext, side: &Side, warnings: &mut Vec<String>) -> Option<C
         plan_steps,
         top_mod_odds: ev.top_mod_odds,
     })
+}
+
+/// The cheapest Perfect Essence or Alloy that adds a mod to this side of this item, and its price in Divines.
+///
+/// The side is full, so it must remove the one mod that is not Fractured. One that adds to the other side could
+/// remove a mod there instead, and one whose mod the item already has a version of cannot be used.
+fn scrubber(ctx: &MoveContext, side: &Side, warnings: &mut Vec<String>) -> Option<(String, f64)> {
+    let key = u8::from(!side.is_prefix());
+    let state = &ctx.state;
+    let lone = (0..usize::from(state.len))
+        .find(|&i| mod_side(state.mods[i]) == key && mod_flags(state.mods[i]) & FLG_FRAC == 0)?;
+    let caps = ctx.pdb.build_slot_capabilities(&ctx.parsed.slot_key);
+    // The mod to remove counts as present, because it may be on the item when the essence is used.
+    let Some((essence, chaos)) =
+        cheapest_cycle_essence(state, &ctx.meta, key, lone, true, &caps, ctx.prices)
+    else {
+        let msg = format!(
+            "No priced Perfect Essence or Alloy adds a {} to this item — 2-Frac Cycle skipped",
+            side.title
+        );
+        if !warnings.contains(&msg) {
+            warnings.push(msg);
+        }
+        return None;
+    };
+    let cpd = ctx.prices.effective_cpd();
+    (cpd.is_finite() && cpd > 0.0).then(|| (essence.name.clone(), round_4dp(chaos / cpd)))
 }

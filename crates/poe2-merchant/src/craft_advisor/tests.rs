@@ -118,7 +118,17 @@ fn test_poe2db() -> Poe2Db {
         "desecrated_prefix": [
           {"ilvl":65,"weight":1,"weight_known":false,"lord":"","tags":["minion","gem"],"str":"+1 to Level of all Minion Skills","family":"IncreaseSocketedGemLevel"}
         ],
-        "desecrated_suffix": []
+        "desecrated_suffix": [],
+        "perfect_essence": [
+          {"gen":"suffix","ilvl":66,"name":"Essence of Hysteria","family":"EnergyShieldRegeneration","is_alloy":false,"str":"(20—23)% increased Energy Shield Recharge Rate"},
+          {"gen":"prefix","ilvl":1,"name":"Essence of the Abyss","family":"EssenceAbyss","is_alloy":false,"str":"Mark of the Abyssal Lord"},
+          {"gen":"suffix","ilvl":1,"name":"Essence of the Abyss","family":"EssenceAbyss","is_alloy":false,"str":"Mark of the Abyssal Lord"},
+          {"gen":"suffix","ilvl":72,"name":"Perfect Essence of Alacrity","family":"ManaCostEfficiency","is_alloy":false,"str":"(18—20)% increased Mana Cost Efficiency"},
+          {"gen":"suffix","ilvl":45,"name":"Swift Alloy","family":"SummonTotemCastSpeed","is_alloy":true,"str":"(30—49)% increased Totem Placement speed"},
+          {"gen":"suffix","ilvl":45,"name":"Prismatic Alloy","family":"ExposureEffect","is_alloy":true,"str":"(40—50)% increased Exposure Effect"},
+          {"gen":"prefix","ilvl":25,"name":"Sovereign Alloy","family":"LocalRunicWardPercent","is_alloy":true,"str":"(24—30)% increased Runic Ward"},
+          {"gen":"suffix","ilvl":65,"name":"Transcendent Alloy","family":"IncreasedCastSpeed","is_alloy":true,"str":"Gain (7—11)% of Elemental Damage as Extra Cold Damage(26—31)% increased Cast Speed"}
+        ]
       },
       "Gloves (INT)": {
         "prefix": [
@@ -156,7 +166,22 @@ fn test_poe2db() -> Poe2Db {
           ]}
         ],
         "desecrated_prefix": [],
-        "desecrated_suffix": []
+        "desecrated_suffix": [],
+        "perfect_essence": [
+          {"gen":"suffix","ilvl":45,"name":"Essence of Hysteria","family":"CriticalStrikeMultiplier","is_alloy":false,"str":"(25—29)% increased Critical Damage Bonus"},
+          {"gen":"suffix","ilvl":1,"name":"Essence of Horror","family":"SoulCore","is_alloy":false,"str":"60% increased effect of Socketed Augment Items"},
+          {"gen":"prefix","ilvl":1,"name":"Essence of the Abyss","family":"EssenceAbyss","is_alloy":false,"str":"Mark of the Abyssal Lord"},
+          {"gen":"suffix","ilvl":1,"name":"Essence of the Abyss","family":"EssenceAbyss","is_alloy":false,"str":"Mark of the Abyssal Lord"},
+          {"gen":"suffix","ilvl":72,"name":"Perfect Essence of Grounding","family":"LightningDamageTakenRecoupedAsLife","is_alloy":false,"str":"(26—30)% of Lightning Damage taken Recouped as Life"},
+          {"gen":"suffix","ilvl":72,"name":"Perfect Essence of Opulence","family":"EssenceGoldDropped","is_alloy":false,"str":"(10—15)% increased Quantity of Gold Dropped by Slain Enemies"},
+          {"gen":"suffix","ilvl":25,"name":"Adaptive Alloy","family":"IncreasedAttackSpeed","is_alloy":true,"str":"(10—15)% increased Attack Speed while missing Runic Ward"},
+          {"gen":"suffix","ilvl":25,"name":"Expansive Alloy","family":"RemnantPickupRadius","is_alloy":true,"str":"Remnants can be collected from (35—50)% further away"},
+          {"gen":"suffix","ilvl":45,"name":"Swift Alloy","family":"IncreasedCastSpeed|IncreasedAttackSpeed","is_alloy":true,"str":"(9—12)% increased Cast Speed"},
+          {"gen":"suffix","ilvl":45,"name":"Cyclonic Alloy","family":"DamagingAilmentDuration","is_alloy":true,"str":"(20—25)% increased Duration of Damaging Ailments on Enemies"},
+          {"gen":"prefix","ilvl":45,"name":"Prismatic Alloy","family":"ElementalPenetration","is_alloy":true,"str":"Damage Penetrates (9—15)% Elemental Resistances"},
+          {"gen":"suffix","ilvl":45,"name":"Mystic Alloy","family":"IncreasedAttackAreaOfEffect","is_alloy":true,"str":"(10—15)% increased Area of Effect for Attacks"},
+          {"gen":"prefix","ilvl":25,"name":"Sovereign Alloy","family":"LocalRunicWardPercent","is_alloy":true,"str":"(24—30)% increased Runic Ward"}
+        ]
       },
       "Quiver": {
         "prefix": [
@@ -596,6 +621,37 @@ fn moves_rapture_emblem_705_emits_cycle_and_stop_never_chaos_orb() {
         !ids.iter().any(|id| id.contains("forgemark")),
         "Fractured Rapture Emblem must NEVER emit Forgemark: {ids:?}"
     );
+}
+
+/// The loop's essence has to exist for the item, add to the full side, and not repeat a mod of the item.
+#[test]
+fn cycle_uses_the_cheapest_essence_that_can_clear_that_side() {
+    let pdb = test_poe2db();
+    let pricing = make_verdict(15.0, 14.0, None, None, V3PriceSource::MlPrior);
+    let cycle = |text: &str, prices: &SolverPrices| {
+        let parsed = parse_poe2_item(text, &pdb).expect("item parses");
+        let (moves, warnings) = generate_candidate_moves(&parsed, text, &pdb, prices, &pricing);
+        (moves.into_iter().find(|m| m.move_id == "cycle_2frac_p"), warnings)
+    };
+    // Perfect Essence of Sorcery and Alacrity are cheaper, but the first is for weapons and the second adds a
+    // Suffix to a Focus.
+    let mut prices = SolverPrices::test_fixture();
+    let (found, _) = cycle(RAPTURE_EMBLEM_705, &prices);
+    let label = found.expect("a loop").action_label;
+    assert!(label.contains("(Sovereign Alloy -> "), "{label}");
+
+    prices.prices_chaos.remove("sovereign alloy");
+    let (none, warnings) = cycle(RAPTURE_EMBLEM_705, &prices);
+    assert!(none.is_none(), "no other essence adds a Prefix to a Focus");
+    assert!(warnings.iter().any(|w| w.contains("adds a Prefix to this item")), "{warnings:?}");
+
+    // An item holds one Desecrated mod, so with one among the Suffixes the bone cannot be used.
+    let desecrated = RAPTURE_EMBLEM_705.replace(
+        "{ Suffix Modifier \"of the Abyss\" (Tier: 1) }",
+        "{ Desecrated Suffix Modifier \"of the Abyss\" (Tier: 1) }",
+    );
+    assert_ne!(desecrated, RAPTURE_EMBLEM_705);
+    assert!(cycle(&desecrated, &SolverPrices::test_fixture()).0.is_none());
 }
 
 #[test]
