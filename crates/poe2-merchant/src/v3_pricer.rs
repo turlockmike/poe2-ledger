@@ -468,7 +468,14 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
         let mut pp = parsed.clone();
         pp.quality = pp.quality.max(20);
         pp.sockets = pp.sockets.max(meta.sockets);
-        if !is_atk_weapon {
+        if is_atk_weapon {
+            if proj_a > 0 {
+                pp.total_dps = f64::from(proj_a).max(pp.total_dps);
+            }
+            if proj_b > 0 {
+                pp.phys_dps = f64::from(proj_b).max(pp.phys_dps);
+            }
+        } else {
             if pp.energy_shield > 0 || meta.base_es > 0 {
                 pp.energy_shield = proj_a.max(pp.energy_shield);
             }

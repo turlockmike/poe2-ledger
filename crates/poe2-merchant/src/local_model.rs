@@ -777,10 +777,56 @@ fn parse_live_surface_dps_token(token: &str) -> Option<f64> {
     None
 }
 
+/// PoE2 1.0 normal maximum rune sockets for a slot (`2` on Body Armour & 2H Weapons, `1` on
+/// 1H Weapons / Helmets / Gloves / Boots / Focus / Shields / Bucklers, `0` on Jewellery / Quivers /
+/// Jewels). Only sockets *above* this count (`3S` Body Armour / 2H Weapon, `2S` Gloves / Boots /
+/// Helmet / Focus / Shield / 1H Weapon) are exceptional (`+1` socket) bases.
+fn normal_max_sockets(slot_key: &str) -> u8 {
+    let low = slot_key.to_ascii_lowercase();
+    if low.starts_with("body armour")
+        || matches!(
+            slot_key,
+            "Bow"
+                | "Crossbow"
+                | "Quarterstaff"
+                | "Staff"
+                | "Two-Hand Sword"
+                | "Two-Hand Mace"
+                | "Two-Hand Axe"
+                | "Talisman"
+        )
+    {
+        2
+    } else if low.starts_with("helmet")
+        || low.starts_with("gloves")
+        || low.starts_with("boots")
+        || low == "focus"
+        || low.contains("shield")
+        || low == "buckler"
+        || matches!(
+            slot_key,
+            "Wand"
+                | "Sceptre"
+                | "One-Hand Sword"
+                | "One-Hand Mace"
+                | "One-Hand Axe"
+                | "Spear"
+                | "Dagger"
+                | "Claw"
+                | "Flail"
+                | "Trap"
+        )
+    {
+        1
+    } else {
+        0
+    }
+}
+
 /// Extract the exact normalized `(mod_key, roll)` feature set for a PoE2 item, combining
-/// defence/weapon-DPS/quality/socket/rarity header features (`Energy Shield: #`, `Armour: #`,
-/// `Evasion Rating: #`, `Weapon DPS: #`, `Quality (...): +#%`, `Rune Sockets: #` if `>= 2`)
-/// and every explicit/implicit/desecrated/crafted/rune modifier line.
+/// defence/weapon-DPS/quality/exceptional-socket/rarity header features (`Energy Shield: #`,
+/// `Armour: #`, `Evasion Rating: #`, `Weapon DPS: #`, `Quality: +#%`, `Rune Sockets: #` when
+/// above normal max sockets) and every explicit/implicit/desecrated/crafted/rune modifier line.
 pub fn extract_model_features(item_text: &str, parsed: &ParsedItem) -> Vec<(String, f64)> {
     let norm_text = normalize_ctrl_alt_c_for_poe2price(item_text);
     let mut out: Vec<(String, f64)> = Vec::with_capacity(parsed.mods.len() + 8);
@@ -829,24 +875,17 @@ pub fn extract_model_features(item_text: &str, parsed: &ParsedItem) -> Vec<(Stri
     }
     let has_defence_header =
         parsed.energy_shield > 0 || parsed.armour > 0 || parsed.evasion > 0;
-    if parsed.quality > 0 && (!has_defence_header || parsed.quality > 20) {
-        let mut emitted_q = false;
-        for line in norm_text.lines().take(24) {
-            let t = line.trim();
-            if t.starts_with("Quality") && t.contains(':') {
-                let (qk, qr) = normalize_mod_key_and_roll(t);
-                if !qk.is_empty() {
-                    push_feat(qk, qr);
-                    emitted_q = true;
-                    break;
-                }
-            }
-        }
-        if !emitted_q {
-            push_feat("Quality: +#%".to_string(), parsed.quality as f64);
-        }
+    let has_weapon_dps_header = parsed.total_dps.is_finite() && parsed.total_dps > 0.0;
+    if parsed.quality > 0
+        && ((!has_defence_header && !has_weapon_dps_header) || parsed.quality > 20)
+    {
+        // Unify all Quality headers (`Quality: +20%`, `Quality (Minion Modifiers): +60%`,
+        // `Quality (Caster Modifiers): +34%`) onto `"Quality: +#%"` so clipboard items match
+        // `live_surface_*.json` 1-to-1; the catalyst family itself is already reflected in the
+        // scaled modifier rolls.
+        push_feat("Quality: +#%".to_string(), parsed.quality as f64);
     }
-    if parsed.sockets >= 2 {
+    if parsed.sockets > normal_max_sockets(&parsed.slot_key) {
         push_feat("Rune Sockets: #".to_string(), parsed.sockets as f64);
     }
     if parsed.rarity.eq_ignore_ascii_case("normal") {
@@ -867,8 +906,8 @@ pub fn extract_model_features(item_text: &str, parsed: &ParsedItem) -> Vec<(Stri
             max_specific_spell_level = r;
         }
         // Sceptre header `Spirit: <N>` already reflects local flat + %Spirit; skip duplicate local
-        // `+# to Spirit` explicit so total Spirit is never double-counted (163 + 63 = 226).
-        if header_spirit > 0.0 && k == "+# to Spirit" {
+        // `+# to Spirit` and `#% increased Spirit` so total Spirit is never double-counted.
+        if header_spirit > 0.0 && (k == "+# to Spirit" || k == "#% increased Spirit") {
             continue;
         }
         push_feat(k, r);
@@ -879,9 +918,13 @@ pub fn extract_model_features(item_text: &str, parsed: &ParsedItem) -> Vec<(Stri
         if trimmed.is_empty() || low.starts_with("bonded:") {
             continue;
         }
-        // Pure local defence Iron Runes are already reflected in header Energy Shield/Armour/Evasion;
-        // skip them on defence items so Q20 + Iron Runes is never double-counted.
+        // Pure local defence Iron Runes (Armour) and local Phys Iron Runes (Weapons) are already
+        // reflected in header ES/AR/EV or Weapon DPS; skip them so Q20 + Iron Runes is never
+        // double-counted.
         if has_defence_header && low.contains("increased armour, evasion and energy shield") {
+            continue;
+        }
+        if has_weapon_dps_header && low.contains("increased physical damage") {
             continue;
         }
         let (k, r) = normalize_mod_key_and_roll(trimmed);
@@ -906,8 +949,8 @@ pub fn extract_model_features(item_text: &str, parsed: &ParsedItem) -> Vec<(Stri
             max_specific_spell_level = r;
         }
         // Sceptre header `Spirit: <N>` already reflects local flat + %Spirit; skip duplicate local
-        // `+# to Spirit` explicit so total Spirit is never double-counted (163 + 63 = 226).
-        if header_spirit > 0.0 && k == "+# to Spirit" {
+        // `+# to Spirit` and `#% increased Spirit` so total Spirit is never double-counted.
+        if header_spirit > 0.0 && (k == "+# to Spirit" || k == "#% increased Spirit") {
             continue;
         }
         push_feat(k, r);
@@ -1049,10 +1092,34 @@ impl LocalFactorModel {
         self.slots.values().map(|s| s.mods.len()).sum()
     }
 
+    /// Cross-slot empirical-Bayes geometric median log-multiplier for a non-header affix `mod_key`
+    /// evaluated at `roll`, damped slightly (`0.70x` in log-space) so slot-specific curves win.
+    fn cross_slot_median_log_mult(&self, exclude_slot: &str, mod_key: &str, roll: f64) -> Option<f64> {
+        let mut cross_logs: Vec<f64> = Vec::new();
+        for (sk, slot) in &self.slots {
+            if sk == exclude_slot {
+                continue;
+            }
+            if let Some(curve) = slot.mods.get(mod_key)
+                && curve.total_samples >= 4
+                && let Some((log_m, _)) = curve.eval(roll)
+            {
+                cross_logs.push(log_m);
+            }
+        }
+        if cross_logs.is_empty() {
+            return None;
+        }
+        cross_logs.sort_by(|a, b| a.total_cmp(b));
+        let med_log = cross_logs[cross_logs.len() / 2];
+        Some((med_log * 0.70).clamp(MIN_LOG_MULT, MAX_LOG_MULT))
+    }
+
     /// Look up the learned (or explicitly overridden) multiplicative value factor for a single
     /// `(slot_key, mod_key, roll)` in `<0.005ms`:
     /// 1. Explicit `model_overrides.json` entry for `(slot_key, mod_key)` (highest precedence).
-    /// 2. Learned `SlotFactorModel` curve for `(slot_key, mod_key)` evaluated at `roll`.
+    /// 2. Learned `SlotFactorModel` curve for `(slot_key, mod_key)` evaluated at `roll`, blended
+    ///    with the cross-slot geometric median via Empirical Bayes when `total_samples < 4`.
     /// 3. Cross-slot geometric median curve for `mod_key` (lightly damped toward `1.0`) when
     ///    `slot_key` has not yet observed `mod_key` directly.
     ///
@@ -1071,28 +1138,52 @@ impl LocalFactorModel {
             && let Some(curve) = slot.mods.get(mod_key)
             && let Some((log_m, _)) = curve.eval(roll)
         {
+            if curve.total_samples < 10
+                && let Some(prior_log) = self.cross_slot_median_log_mult(slot_key, mod_key, roll)
+            {
+                let n = curve.total_samples as f64;
+                let w = n / (n + 6.0);
+                let blended = (w * log_m + (1.0 - w) * prior_log).clamp(MIN_LOG_MULT, MAX_LOG_MULT);
+                return Some(blended.exp().clamp(0.05, 500.0));
+            }
             return Some(log_m.exp().clamp(0.05, 500.0));
         }
         // Cross-slot learned fallback (purely data-driven from other slots' observed curves)
-        let mut cross_logs: Vec<f64> = Vec::new();
-        for (sk, slot) in &self.slots {
-            if sk == slot_key {
-                continue;
-            }
-            if let Some(curve) = slot.mods.get(mod_key)
-                && curve.total_samples >= 2
-                && let Some((log_m, _)) = curve.eval(roll)
-            {
-                cross_logs.push(log_m);
-            }
-        }
-        if cross_logs.is_empty() {
-            return None;
-        }
-        cross_logs.sort_by(|a, b| a.total_cmp(b));
-        let med_log = cross_logs[cross_logs.len() / 2];
-        // Dampen cross-slot transfer slightly (0.70x in log-space) so slot-specific curves win
-        Some((med_log * 0.70).clamp(MIN_LOG_MULT, MAX_LOG_MULT).exp())
+        self.cross_slot_median_log_mult(slot_key, mod_key, roll)
+            .map(f64::exp)
+    }
+
+    /// Find the best-populated peer slot in the same game-rules `slot_category` when `slot_key`
+    /// has no dedicated trained model yet (e.g. an unseeded weapon/armour class on patch day).
+    /// Prefers peers matching `is_attack_weapon_slot` and `is_es_defence_slot`, with highest
+    /// observed training depth.
+    fn find_category_peer_slot(&self, slot_key: &str) -> Option<&str> {
+        use poe2_craft_solver::state::{slot_category, slot_key_to_id};
+        let target_cat = slot_category(slot_key_to_id(slot_key));
+        let want_atk = is_attack_weapon_slot(slot_key);
+        let want_es = is_es_defence_slot(slot_key);
+        self.slots
+            .iter()
+            .filter(|(sk, s)| {
+                !s.mods.is_empty()
+                    && s.base_ex_by_type.contains_key(DEFAULT_BASE_TYPE_KEY)
+                    && slot_category(slot_key_to_id(sk)) == target_cat
+                    && is_attack_weapon_slot(sk) == want_atk
+                    && is_es_defence_slot(sk) == want_es
+            })
+            .max_by_key(|(sk, s)| {
+                // Slightly prefer ranged peers for ranged weapons (Bow <-> Crossbow) via shared
+                // projectile-skill curve presence, otherwise highest sample depth.
+                let shared_proj = if slot_key == "Bow"
+                    && s.mods.contains_key("+# to Level of all Projectile Skills")
+                {
+                    1_000_000u64
+                } else {
+                    0
+                };
+                shared_proj + s.eval_count + (s.mods.len() as u64) * 5 + u64::from(sk.as_str() == slot_key)
+            })
+            .map(|(sk, _)| sk.as_str())
     }
 
     /// Predict item price, range, honest confidence (`0..=95`), and per-mod factor breakdown
@@ -1127,22 +1218,37 @@ impl LocalFactorModel {
         features: &[(String, f64)],
         ex_per_div: f64,
     ) -> LocalModelPrediction {
-        let Some(slot) = self.slots.get(slot_key) else {
+        let (effective_slot_key, is_peer_fallback) = if self.slots.contains_key(slot_key) {
+            (slot_key, false)
+        } else if let Some(peer) = self.find_category_peer_slot(slot_key) {
+            (peer, true)
+        } else {
+            return LocalModelPrediction {
+                unseen_mods: features.iter().map(|(k, _)| k.clone()).collect(),
+                ..Default::default()
+            };
+        };
+        let Some(slot) = self.slots.get(effective_slot_key) else {
             return LocalModelPrediction {
                 unseen_mods: features.iter().map(|(k, _)| k.clone()).collect(),
                 ..Default::default()
             };
         };
 
-        let base_stat = slot
-            .base_ex_by_type
-            .get(base_type)
-            .filter(|s| s.value.is_finite() && s.value > 0.0)
-            .or_else(|| {
-                slot.base_ex_by_type
-                    .get(DEFAULT_BASE_TYPE_KEY)
-                    .filter(|s| s.value.is_finite() && s.value > 0.0)
-            });
+        let base_stat = if is_peer_fallback {
+            slot.base_ex_by_type
+                .get(DEFAULT_BASE_TYPE_KEY)
+                .filter(|s| s.value.is_finite() && s.value > 0.0)
+        } else {
+            slot.base_ex_by_type
+                .get(base_type)
+                .filter(|s| s.value.is_finite() && s.value > 0.0)
+                .or_else(|| {
+                    slot.base_ex_by_type
+                        .get(DEFAULT_BASE_TYPE_KEY)
+                        .filter(|s| s.value.is_finite() && s.value > 0.0)
+                })
+        };
 
         let Some(base_stat) = base_stat else {
             return LocalModelPrediction {
@@ -1151,7 +1257,11 @@ impl LocalFactorModel {
             };
         };
 
-        let base_override_mult = lookup_slot_base_override(overrides, slot_key, base_type);
+        let base_override_mult = if is_peer_fallback {
+            1.0
+        } else {
+            lookup_slot_base_override(overrides, slot_key, base_type)
+        };
         let base_ex = (base_stat.value * base_override_mult).clamp(MIN_BASE_EX, MAX_BASE_EX);
         let base_samples = base_stat.samples;
 
@@ -1167,6 +1277,7 @@ impl LocalFactorModel {
         let has_es_hdr = features.iter().any(|(k, v)| k == "Energy Shield: #" && *v > 0.0);
         let has_ar_hdr = features.iter().any(|(k, v)| k == "Armour: #" && *v > 0.0);
         let has_ev_hdr = features.iter().any(|(k, v)| k == "Evasion Rating: #" && *v > 0.0);
+        let has_dps_hdr = features.iter().any(|(k, v)| k == "Weapon DPS: #" && *v > 0.0);
 
         for (mod_key, roll) in features {
             let is_header = mod_key.starts_with("Quality")
@@ -1176,12 +1287,13 @@ impl LocalFactorModel {
                 || mod_key.starts_with("Evasion Rating:")
                 || mod_key.starts_with("Weapon DPS:")
                 || mod_key.starts_with("Item Rarity:");
-            let is_redundant_def = is_redundant_local_defence_mod(
+            let is_redundant_hdr = is_redundant_local_header_mod(
                 slot_key,
                 mod_key,
                 has_es_hdr,
                 has_ar_hdr,
                 has_ev_hdr,
+                has_dps_hdr,
             );
             let feat_weight = if is_high_leverage_mod_key(mod_key) {
                 2.5
@@ -1207,8 +1319,23 @@ impl LocalFactorModel {
 
             if let Some(curve) = slot.mods.get(mod_key)
                 && curve.total_samples >= 2
-                && let Some((log_m, freshness)) = curve.eval(*roll)
+                && let Some((raw_log_m, freshness)) = curve.eval(*roll)
             {
+                // Empirical-Bayes hierarchical pooling: when a non-header affix has sparse
+                // local observations (`total_samples < 10`), shrink smoothly toward the cross-slot
+                // median curve across all learned slots so under-sampled chase mods (e.g. T1 Chaos
+                // Res on Boots with n=4) don't collapse to 1.00x.
+                let log_m = if !is_header
+                    && curve.total_samples < 10
+                    && let Some(prior_log) =
+                        self.cross_slot_median_log_mult(effective_slot_key, mod_key, *roll)
+                {
+                    let n = curve.total_samples as f64;
+                    let w = n / (n + 6.0);
+                    (w * raw_log_m + (1.0 - w) * prior_log).clamp(MIN_LOG_MULT, MAX_LOG_MULT)
+                } else {
+                    raw_log_m
+                };
                 let mult = log_m.exp();
                 total_log_mult += log_m;
                 mod_factors.push(Poe2PriceModFactor {
@@ -1220,7 +1347,7 @@ impl LocalFactorModel {
                 sample_sum += curve.total_samples as f64;
                 freshness_sum += freshness;
                 seen_count += 1;
-            } else if !is_redundant_def {
+            } else if !is_redundant_hdr {
                 // Neutral header features (Quality / Rune Sockets) are omitted by poe2price when
                 // ~1.0x, so only penalize core affixes and defence header stats when unseen.
                 if !is_header
@@ -1277,6 +1404,9 @@ impl LocalFactorModel {
         conf = conf.min(95);
         if base_samples < 3 {
             conf = conf.min(40);
+        }
+        if is_peer_fallback {
+            conf = conf.min(35);
         }
 
         // Sort mod_factors by descending impact for clean UI/HUD display
@@ -1613,12 +1743,12 @@ impl LocalFactorModel {
             return 0;
         }
 
-        // 1. Initialize per-base-type log-intercepts around each base's lower-quartile market price
-        //    so joint regression can cleanly separate base value from marginal modifier multipliers
-        //    (preventing neutral/dead filler mods from soaking up missing intercept).
+        // 1. Initialize per-base-type log-intercepts around each base's lower-decile market price
+        //    so joint non-negative isotonic regression lets positive modifier curves carry their
+        //    true marginal lift instead of soaking up required stats into `base_ex`.
         let mut all_prices: Vec<f64> = valid.iter().map(|ex| ex.price_ex).collect();
         all_prices.sort_by(f64::total_cmp);
-        let slot_p25 = all_prices[(all_prices.len() * 25) / 100].clamp(5.0, 15_000.0);
+        let slot_p10 = all_prices[(all_prices.len() * 10) / 100].clamp(1.0, 2_500.0);
 
         let mut prices_by_bt: BTreeMap<String, Vec<f64>> = BTreeMap::new();
         for ex in &valid {
@@ -1630,15 +1760,15 @@ impl LocalFactorModel {
         let mut log_base_map: BTreeMap<String, (f64, u64)> = BTreeMap::new();
         log_base_map.insert(
             DEFAULT_BASE_TYPE_KEY.to_string(),
-            (slot_p25.ln(), valid.len() as u64),
+            (slot_p10.ln(), valid.len() as u64),
         );
         for (bt, mut vals) in prices_by_bt {
             if vals.len() >= 3 {
                 vals.sort_by(f64::total_cmp);
-                let bt_p25 = vals[(vals.len() * 25) / 100].clamp(5.0, 15_000.0);
+                let bt_p10 = vals[(vals.len() * 10) / 100].clamp(1.0, 2_500.0);
                 let n = vals.len() as f64;
                 let eb_w = n / (n + 8.0);
-                let blended = (eb_w * bt_p25 + (1.0 - eb_w) * slot_p25).clamp(5.0, 15_000.0);
+                let blended = (eb_w * bt_p10 + (1.0 - eb_w) * slot_p10).clamp(1.0, 2_500.0);
                 log_base_map.insert(bt, (blended.ln(), vals.len() as u64));
             }
         }
@@ -1646,18 +1776,31 @@ impl LocalFactorModel {
         // 2. Count feature-bucket support deterministically (`BTreeMap` -> bit-exact order).
         type BucketKey = (String, i64);
         let mut bucket_support: BTreeMap<BucketKey, (f64, u64, f64, u64)> = BTreeMap::new();
+        let mut mod_doc_count: BTreeMap<String, usize> = BTreeMap::new();
         let mut ex_buckets: Vec<Vec<BucketKey>> = Vec::with_capacity(valid.len());
         for ex in &valid {
             let has_es_hdr = ex.features.iter().any(|(k, v)| k == "Energy Shield: #" && *v > 0.0);
             let has_ar_hdr = ex.features.iter().any(|(k, v)| k == "Armour: #" && *v > 0.0);
             let has_ev_hdr = ex.features.iter().any(|(k, v)| k == "Evasion Rating: #" && *v > 0.0);
+            let has_dps_hdr = ex.features.iter().any(|(k, v)| k == "Weapon DPS: #" && *v > 0.0);
             let mut bks: Vec<BucketKey> = Vec::with_capacity(ex.features.len());
+            let mut seen_mods_in_ex: HashSet<&str> = HashSet::new();
             for (mk, roll) in &ex.features {
                 if mk.trim().is_empty() || !roll.is_finite() {
                     continue;
                 }
-                if is_redundant_local_defence_mod(slot_trim, mk, has_es_hdr, has_ar_hdr, has_ev_hdr) {
+                if is_redundant_local_header_mod(
+                    slot_trim,
+                    mk,
+                    has_es_hdr,
+                    has_ar_hdr,
+                    has_ev_hdr,
+                    has_dps_hdr,
+                ) {
                     continue;
+                }
+                if seen_mods_in_ex.insert(mk.as_str()) {
+                    *mod_doc_count.entry(mk.clone()).or_insert(0) += 1;
                 }
                 let q = quantize_roll(*roll);
                 let qi = (q * 10.0).round() as i64;
@@ -1684,7 +1827,8 @@ impl LocalFactorModel {
             return 0;
         }
 
-        // Pre-index sorted roll buckets per mod_key for adjacent-knot spline smoothness.
+        // Pre-index sorted roll buckets per mod_key for adjacent-knot spline smoothness and
+        // non-negative monotone (PAVA) projection.
         let mut knots_by_mod: BTreeMap<String, Vec<BucketKey>> = BTreeMap::new();
         for bk in log_w.keys() {
             knots_by_mod.entry(bk.0.clone()).or_default().push(bk.clone());
@@ -1693,14 +1837,17 @@ impl LocalFactorModel {
             v.sort_by_key(|bk| bk.1);
         }
 
-        // 3. Deterministic 40-epoch joint L2-regularized fused-ridge spline regression:
-        //    fits `log_base[base_type]` + `log_w[(mod_key, roll_bucket)]` simultaneously
-        //    with Huber residual clipping and adjacent-knot smoothness.
-        const EPOCHS: usize = 40;
-        let min_log_base = 5.0_f64.ln();
+        // 3. Deterministic 48-epoch joint L2-regularized isotonic (non-negative monotone PAVA)
+        //    spline regression: fits `log_base[base_type]` + `log_w[(mod_key, roll_bucket)]`
+        //    simultaneously with Huber residual clipping, adjacent-knot smoothness, and exact
+        //    Euclidean projection onto `0 <= w_0 <= w_1 <= ... <= w_{k-1}` for positive stats.
+        //    This eliminates gauge-freedom negative shifts (e.g. 30% MS -> 0.39x, 35% MS -> 1.02x)
+        //    and confounder inversions (e.g. +4 Skills < +3 Skills) purely mathematically.
+        const EPOCHS: usize = 48;
+        let min_log_base = 2.0_f64.ln();
         let max_log_base = 25_000.0_f64.ln();
         for epoch in 0..EPOCHS {
-            let lr = 0.09 / (1.0 + 0.08 * (epoch as f64));
+            let lr = 0.09 / (1.0 + 0.07 * (epoch as f64));
             for (ex, bks) in valid.iter().zip(&ex_buckets) {
                 let bt_key = if log_base_map.contains_key(ex.base_type.trim()) {
                     ex.base_type.trim()
@@ -1709,7 +1856,7 @@ impl LocalFactorModel {
                 };
                 let base_log = log_base_map
                     .get(bt_key)
-                    .map_or(slot_p25.ln(), |x| x.0);
+                    .map_or(slot_p10.ln(), |x| x.0);
 
                 let mut active: Vec<&BucketKey> = Vec::new();
                 let mut log_pred = base_log;
@@ -1737,13 +1884,13 @@ impl LocalFactorModel {
 
                 // Update base intercept jointly (so dead/common mods stay near log(1.0) = 0.0!)
                 if let Some(b_entry) = log_base_map.get_mut(bt_key) {
-                    b_entry.0 = (b_entry.0 + (lr * 0.55 * w_ex * err) / denom)
+                    b_entry.0 = (b_entry.0 + (lr * 0.65 * w_ex * err) / denom)
                         .clamp(min_log_base, max_log_base);
                 }
                 if bt_key != DEFAULT_BASE_TYPE_KEY
                     && let Some(def_entry) = log_base_map.get_mut(DEFAULT_BASE_TYPE_KEY)
                 {
-                    def_entry.0 = (def_entry.0 + (lr * 0.15 * w_ex * err) / denom)
+                    def_entry.0 = (def_entry.0 + (lr * 0.18 * w_ex * err) / denom)
                         .clamp(min_log_base, max_log_base);
                 }
 
@@ -1757,14 +1904,14 @@ impl LocalFactorModel {
 
             // L2 shrinkage on mod log-weights toward 0.0 (neutral 1.0x)
             for w in log_w.values_mut() {
-                *w *= 0.972;
+                *w *= 0.974;
             }
 
             // Empirical-Bayes shrinkage on per-base intercepts toward __default__ so small-sample
             // high-tier query bases never swallow modifier multipliers.
             let def_log = log_base_map
                 .get(DEFAULT_BASE_TYPE_KEY)
-                .map_or(slot_p25.ln(), |x| x.0);
+                .map_or(slot_p10.ln(), |x| x.0);
             for (bt, (b_log, cnt)) in log_base_map.iter_mut() {
                 if bt == DEFAULT_BASE_TYPE_KEY {
                     continue;
@@ -1773,22 +1920,62 @@ impl LocalFactorModel {
                 *b_log = (def_log + shrink * (*b_log - def_log)).clamp(min_log_base, max_log_base);
             }
 
-            // Adjacent-knot fused-ridge smoothness across roll buckets of the same modifier
-            for bks in knots_by_mod.values() {
-                if bks.len() < 2 {
-                    continue;
+            // Adjacent-knot fused-ridge smoothness + gauge-invariant weighted PAVA monotonicity:
+            // 1. Project every positive feature onto `v_0 <= v_1 <= ... <= v_{k-1}` via weighted PAVA.
+            // 2. If the lowest knot `v_0 < 0`:
+            //    - For common/universal slot features (`freq >= 0.35`, e.g. Energy Shield, Weapon DPS,
+            //      Movement Speed, Spirit), shift the entire curve UP by `-v_0` and transfer `-v_0 * freq`
+            //      into `log_base` (exact gauge-invariant re-centering: preserves every prediction while
+            //      preventing bottom-half flattening and eliminating negative-baseline artifacts!).
+            //    - For sparse optional mods (`freq < 0.35`), clamp `v_i >= 0.0` so dead/confounded mods
+            //      never acquire `< 1.0x` penalties.
+            let n_valid_f = valid.len() as f64;
+            for (mod_key, bks) in &knots_by_mod {
+                if bks.len() >= 2 {
+                    let cur: Vec<f64> = bks.iter().map(|bk| log_w[bk]).collect();
+                    for i in 0..bks.len() {
+                        let target = if i == 0 {
+                            cur[1]
+                        } else if i + 1 == bks.len() {
+                            cur[i - 1]
+                        } else {
+                            0.5 * (cur[i - 1] + cur[i + 1])
+                        };
+                        if let Some(w) = log_w.get_mut(&bks[i]) {
+                            *w = (0.92 * cur[i] + 0.08 * target).clamp(MIN_LOG_MULT, MAX_LOG_MULT);
+                        }
+                    }
                 }
-                let cur: Vec<f64> = bks.iter().map(|bk| log_w[bk]).collect();
-                for i in 0..bks.len() {
-                    let target = if i == 0 {
-                        cur[1]
-                    } else if i + 1 == bks.len() {
-                        cur[i - 1]
-                    } else {
-                        0.5 * (cur[i - 1] + cur[i + 1])
-                    };
-                    if let Some(w) = log_w.get_mut(&bks[i]) {
-                        *w = (0.92 * cur[i] + 0.08 * target).clamp(MIN_LOG_MULT, MAX_LOG_MULT);
+                if is_nonnegative_monotone_feature(mod_key) {
+                    let mut vals: Vec<f64> = bks.iter().map(|bk| log_w[bk]).collect();
+                    let wts: Vec<f64> = bks
+                        .iter()
+                        .map(|bk| bucket_support.get(bk).map_or(1.0, |s| s.0.max(1.0)))
+                        .collect();
+                    project_monotone(&mut vals, &wts);
+                    let freq = (mod_doc_count.get(mod_key).copied().unwrap_or(0) as f64) / n_valid_f;
+                    if let Some(&min_v) = vals.first()
+                        && min_v < 0.0
+                    {
+                        if bks.len() >= 2 && freq >= 0.35 {
+                            let shift = -min_v;
+                            for v in &mut vals {
+                                *v += shift;
+                            }
+                            let base_delta = shift * freq;
+                            for (b_log, _) in log_base_map.values_mut() {
+                                *b_log = (*b_log - base_delta).clamp(min_log_base, max_log_base);
+                            }
+                        } else {
+                            for v in &mut vals {
+                                *v = v.max(0.0);
+                            }
+                        }
+                    }
+                    for (bk, v) in bks.iter().zip(vals) {
+                        if let Some(w) = log_w.get_mut(bk) {
+                            *w = v.clamp(0.0, MAX_LOG_MULT);
+                        }
                     }
                 }
             }
@@ -1847,7 +2034,7 @@ impl LocalFactorModel {
                 .base_ex_by_type
                 .get(ex.base_type.trim())
                 .or_else(|| slot.base_ex_by_type.get(DEFAULT_BASE_TYPE_KEY))
-                .map_or(slot_p25, |s| s.value);
+                .map_or(slot_p10, |s| s.value);
             let mut log_pred = base_ex.ln();
             for (mk, roll) in &ex.features {
                 if let Some(ov_mult) = lookup_mod_override(overrides, slot_trim, mk) {
@@ -2318,6 +2505,35 @@ fn parsed_item_from_trade2_json(item: &serde_json::Value, slot_key: &str) -> Opt
         "--------".to_string(),
     ];
 
+    if let Some(props) = item.get("properties").and_then(|v| v.as_array()) {
+        for prop in props {
+            let pname = prop.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let val_str = prop
+                .get("values")
+                .and_then(|v| v.as_array())
+                .and_then(|arr| arr.first())
+                .and_then(|pair| pair.as_array())
+                .and_then(|pair| pair.first())
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .trim();
+            if val_str.is_empty() {
+                continue;
+            }
+            if pname.starts_with("Quality") {
+                let (_, qv) = normalize_mod_key_and_roll(val_str);
+                if qv.is_finite() && qv > 0.0 {
+                    parsed.quality = qv.round().clamp(0.0, 100.0) as u8;
+                }
+            } else if pname.eq_ignore_ascii_case("Spirit") {
+                let (_, sv) = normalize_mod_key_and_roll(val_str);
+                if sv.is_finite() && sv > 0.0 {
+                    lines.push(format!("Spirit: {} (augmented)", sv.round() as i32));
+                }
+            }
+        }
+    }
+
     for (field, is_imp, is_rune, is_des, is_craft, is_frac) in [
         ("implicitMods", true, false, false, false, false),
         ("runeMods", false, true, false, false, false),
@@ -2374,17 +2590,77 @@ fn is_defence_header_slot(slot_key: &str) -> bool {
         || low.contains("buckler")
 }
 
-fn is_redundant_local_defence_mod(
+/// True for positive item modifiers and numeric headers whose marginal value is mathematically
+/// non-negative (`log_mult >= 0`) and monotonically non-decreasing with roll value.
+/// Only explicit non-Rare base rarity markers (`Item Rarity: Normal/Magic`) can price below `1.0x`.
+fn is_nonnegative_monotone_feature(mod_key: &str) -> bool {
+    !mod_key.starts_with("Item Rarity:")
+}
+
+/// Exact weighted Pool Adjacent Violators Algorithm (PAVA): Euclidean projection onto the
+/// monotone non-decreasing cone `v_0 <= v_1 <= ... <= v_{k-1}`.
+fn project_monotone(vals: &mut [f64], weights: &[f64]) {
+    if vals.is_empty() {
+        return;
+    }
+    // Stack of pooled blocks: (start_idx, end_idx_exclusive, weighted_sum, total_weight)
+    let mut blocks: Vec<(usize, usize, f64, f64)> = Vec::with_capacity(vals.len());
+    for i in 0..vals.len() {
+        let w = weights.get(i).copied().unwrap_or(1.0).max(1e-6);
+        let v = if vals[i].is_finite() { vals[i] } else { 0.0 };
+        blocks.push((i, i + 1, v * w, w));
+        while blocks.len() >= 2 {
+            let n = blocks.len();
+            let prev_mean = blocks[n - 2].2 / blocks[n - 2].3;
+            let curr_mean = blocks[n - 1].2 / blocks[n - 1].3;
+            if prev_mean <= curr_mean {
+                break;
+            }
+            let Some(curr) = blocks.pop() else {
+                break;
+            };
+            if let Some(prev) = blocks.last_mut() {
+                prev.1 = curr.1;
+                prev.2 += curr.2;
+                prev.3 += curr.3;
+            }
+        }
+    }
+    for (start, end, sum_wv, sum_w) in blocks {
+        let mean = sum_wv / sum_w;
+        for v in &mut vals[start..end] {
+            *v = mean;
+        }
+    }
+}
+
+fn is_redundant_local_header_mod(
     slot_key: &str,
     mod_key: &str,
     has_es: bool,
     has_ar: bool,
     has_ev: bool,
+    has_dps: bool,
 ) -> bool {
+    let low = mod_key.to_ascii_lowercase();
+    if has_dps && is_attack_weapon_slot(slot_key) {
+        if low == "#% increased physical damage" {
+            return true;
+        }
+        // Local weapon flat damage (`Adds # to # Physical/Fire/Cold/Lightning/Chaos Damage`
+        // without `to attacks` or `to spells`) is already baked into header `Weapon DPS: #`.
+        if low.starts_with("adds # to # ")
+            && low.ends_with(" damage")
+            && !low.contains("to attacks")
+            && !low.contains("to spells")
+            && !low.contains("minions")
+        {
+            return true;
+        }
+    }
     if !is_defence_header_slot(slot_key) {
         return false;
     }
-    let low = mod_key.to_ascii_lowercase();
     if low.contains("minions") || low.contains("recharge") || low.contains("delay") {
         return false;
     }
@@ -2547,11 +2823,23 @@ fn extract_features_from_live_surface_row(
     }
 
     if is_def_slot {
-        push("Armour: #", row.get("listed_ar").and_then(serde_json::Value::as_f64).unwrap_or(0.0));
-        push(
-            "Evasion Rating: #",
-            row.get("listed_ev").and_then(serde_json::Value::as_f64).unwrap_or(0.0),
-        );
+        let mut ar = row.get("listed_ar").and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+        let mut ev = row.get("listed_ev").and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+        // `live_surface_*.json` stores primary defence in `proj_es`/`listed_es` for pure-Armour
+        // (`Tower Shield`, `(STR)`) and pure-Evasion (`Buckler`, `(DEX)`) slots when `listed_ar` /
+        // `listed_ev` are omitted.
+        if !is_es_slot && ar <= 0.0 && ev <= 0.0 {
+            let primary = if proj_es > 0.0 { proj_es } else { listed_es };
+            if primary > 0.0 {
+                if slot_key.contains("DEX") && !slot_key.contains("STR") || slot_key == "Buckler" {
+                    ev = primary;
+                } else if slot_key.contains("STR") || slot_key == "Tower Shield" {
+                    ar = primary;
+                }
+            }
+        }
+        push("Armour: #", ar);
+        push("Evasion Rating: #", ev);
     }
 
     if is_atk_weapon {
@@ -2572,12 +2860,12 @@ fn extract_features_from_live_surface_row(
     }
 
     let sockets = row.get("sockets").and_then(serde_json::Value::as_u64).unwrap_or(0);
-    if sockets >= 2 {
+    if sockets > u64::from(normal_max_sockets(slot_key)) {
         push("Rune Sockets: #", sockets as f64);
     }
 
     let q = row.get("quality").and_then(serde_json::Value::as_u64).unwrap_or(0);
-    if q > 0 && (!is_def_slot || q > 20) {
+    if q > 0 && ((!is_def_slot && !is_atk_weapon) || q > 20) {
         push("Quality: +#%", q as f64);
     }
 
@@ -2647,6 +2935,14 @@ fn extract_features_from_live_surface_row(
         ("bow_dmg", "#% increased Damage with Bow Skills"),
         ("rithva_reseff", "#% increased Reservation Efficiency of Skills"),
     ] {
+        // Sceptre `live_surface` mirrors `ally_speed` into `atk_speed` (Sceptres cannot roll local
+        // Attack Speed), and Ring `live_surface` stores Unset Ring socket counts in `minion_skills`
+        // (Rings cannot roll `+Level of all Minion Skills`). Skip both duplicates cleanly.
+        if (slot_key == "Sceptre" && field == "atk_speed")
+            || (slot_key == "Ring" && field == "minion_skills")
+        {
+            continue;
+        }
         push(mk, row.get(field).and_then(serde_json::Value::as_f64).unwrap_or(0.0));
     }
     if slot_key == "Focus" || slot_key == "Wand" {
@@ -2706,6 +3002,9 @@ fn extract_features_from_live_surface_row(
             return;
         }
         let (mk, roll) = normalize_mod_key_and_roll(t);
+        if slot_key == "Sceptre" && seen.contains("+# to Spirit") && mk == "#% increased Spirit" {
+            return;
+        }
         if !mk.is_empty() && roll.is_finite() && roll > 0.0 && seen.insert(mk.clone()) {
             if is_specific_spell_skill_level_key(&mk)
                 && seen.insert("+# to Level of all Spell Skills".to_string())
@@ -2908,7 +3207,7 @@ pub fn seed_local_model_from_caches(
                 if proj_ev > 0 {
                     push_sale_feat("Evasion Rating: #".to_string(), proj_ev as f64);
                 }
-                if est_socks >= 2 {
+                if est_socks > normal_max_sockets(&slot_key) {
                     push_sale_feat("Rune Sockets: #".to_string(), est_socks as f64);
                 }
             }
@@ -2931,7 +3230,7 @@ pub fn seed_local_model_from_caches(
                 if mk.is_empty() || !roll.is_finite() {
                     continue;
                 }
-                if is_sceptre && mk == "+# to Spirit" {
+                if is_sceptre && (mk == "+# to Spirit" || mk == "#% increased Spirit") {
                     continue;
                 }
                 if is_specific_spell_skill_level_key(&mk) && roll > max_spec_spell {
@@ -4058,6 +4357,10 @@ Item Level: 82
                 .any(|(k, v)| k == "+# to Spirit" && (*v - 163.0).abs() < 1e-6),
             "Sceptre header Spirit: 163 must emit +163 to Spirit feature: {sceptre_feats:?}"
         );
+        assert!(
+            !sceptre_feats.iter().any(|(k, _)| k == "#% increased Spirit"),
+            "Sceptre header Spirit already includes local %Spirit (no double-count): {sceptre_feats:?}"
+        );
     }
 
     #[test]
@@ -4186,5 +4489,129 @@ Item Level: 82
         let wand_slot = &model.slots["Wand"];
         let frigid = wand_slot.base_ex_by_type["Frigid Wand"].value;
         assert!(frigid < 500.0, "Small-sample chase base intercept must stay shrunk, got {frigid}");
+    }
+
+    #[test]
+    fn pava_isotonic_regression_prevents_inversions_and_negative_positive_mod_penalties() {
+        let now_s = now_epoch_secs();
+        let mut model = LocalFactorModel::new("Conquerors of Wraeclast");
+        let ov = ModelOverridesFile::default();
+
+        // Simulate confounded Boots dataset where every boot has MS (25/30/35) and high-ES 30%
+        // boots briefly appear cheaper than some 25% boots. Isotonic non-negative regression MUST
+        // guarantee 1.0 <= mult(25%) <= mult(30%) <= mult(35%) and mult(35%) > 1.5x.
+        let mut examples = Vec::new();
+        for _ in 0..8 {
+            examples.push(SlotTrainingExample {
+                base_type: "Sekhema Sandals".into(),
+                price_ex: 300.0,
+                features: vec![("#% increased Movement Speed".into(), 25.0)],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+            examples.push(SlotTrainingExample {
+                base_type: "Sekhema Sandals".into(),
+                price_ex: 260.0,
+                features: vec![("#% increased Movement Speed".into(), 30.0)],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+            examples.push(SlotTrainingExample {
+                base_type: "Sekhema Sandals".into(),
+                price_ex: 3_000.0,
+                features: vec![("#% increased Movement Speed".into(), 35.0)],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+        assert!(model.fit_slot_from_examples(&ov, "Boots (INT)", &examples, now_s) > 0);
+        let m25 = model.lookup_learned_mod_mult(&ov, "Boots (INT)", "#% increased Movement Speed", 25.0).unwrap();
+        let m30 = model.lookup_learned_mod_mult(&ov, "Boots (INT)", "#% increased Movement Speed", 30.0).unwrap();
+        let m35 = model.lookup_learned_mod_mult(&ov, "Boots (INT)", "#% increased Movement Speed", 35.0).unwrap();
+        assert!(m25 >= 1.0 - 1e-6, "m25 must be >= 1.0, got {m25}");
+        assert!(m30 >= m25 - 1e-6, "m30 ({m30}) must be >= m25 ({m25})");
+        assert!(m35 >= m30 - 1e-6, "m35 ({m35}) must be >= m30 ({m30})");
+        assert!(m35 > 1.5, "35% MS chase boot roll must carry strong lift > 1.5x, got {m35}");
+    }
+
+    #[test]
+    fn catalyst_quality_unification_weapon_redundancy_surface_guards_and_bow_peer_fallback() {
+        let pdb = Poe2Db::default();
+        // 1. Catalyzed Ring unifies `Quality (Minion Modifiers): +60%` -> `Quality: +#%`.
+        let ring = "\
+Item Class: Rings
+Rarity: Rare
+Test Band
+Breach Ring
+--------
+Quality (Minion Modifiers): +60% (augmented)
+--------
+Item Level: 82
+--------
+Minions deal 32% increased Damage";
+        let rp = parse_poe2_item(ring, &pdb).expect("parse ring");
+        let rf = extract_model_features(ring, &rp);
+        assert!(
+            rf.iter().any(|(k, v)| k == "Quality: +#%" && (*v - 60.0).abs() < 1e-6),
+            "Catalyzed quality must unify to Quality: +#%, got {rf:?}"
+        );
+
+        // 2. Tower Shield recovers Armour from proj_es when listed_ar is absent; Sceptre drops
+        //    duplicate atk_speed; Ring drops bogus minion_skills.
+        let ts_row = serde_json::json!({
+            "base_type": "Vaal Tower Shield",
+            "proj_es": 1464.0,
+            "listed_es": 1464.0
+        });
+        let tsf = extract_features_from_live_surface_row(&ts_row, "Tower Shield");
+        assert!(tsf.iter().any(|(k, v)| k == "Armour: #" && (*v - 1464.0).abs() < 1e-6), "got {tsf:?}");
+
+        let scep_row = serde_json::json!({
+            "base_type": "Rattling Sceptre",
+            "atk_speed": 20.0,
+            "ally_speed": 20.0
+        });
+        let scf = extract_features_from_live_surface_row(&scep_row, "Sceptre");
+        assert!(!scf.iter().any(|(k, _)| k == "#% increased Attack Speed"), "got {scf:?}");
+        assert!(scf.iter().any(|(k, _)| k == "Allies in your Presence have #% increased Attack and Cast Speed"));
+
+        let ring_row = serde_json::json!({
+            "base_type": "Unset Ring",
+            "minion_skills": 1,
+            "rarity": 18.0
+        });
+        let rsf = extract_features_from_live_surface_row(&ring_row, "Ring");
+        assert!(!rsf.iter().any(|(k, _)| k == "+# to Level of all Minion Skills"), "got {rsf:?}");
+
+        // 3. Unseeded Bow slot degrades cleanly to Crossbow peer with honest low confidence <= 35.
+        let now_s = now_epoch_secs();
+        let mut model = LocalFactorModel::new("Test");
+        let ov = ModelOverridesFile::default();
+        let xbow_exs: Vec<_> = (0..12)
+            .map(|i| SlotTrainingExample {
+                base_type: "Siege Crossbow".into(),
+                price_ex: 100.0 + f64::from(i) * 400.0,
+                features: vec![
+                    ("Weapon DPS: #".into(), 300.0 + f64::from(i) * 50.0),
+                    ("+# to Level of all Projectile Skills".into(), if i >= 6 { 4.0 } else { 2.0 }),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            })
+            .collect();
+        assert!(model.fit_slot_from_examples(&ov, "Crossbow", &xbow_exs, now_s) > 0);
+        let bow_pred = model.predict_from_features(
+            &ov,
+            "Bow",
+            "Gemini Bow",
+            "",
+            &[
+                ("Weapon DPS: #".into(), 750.0),
+                ("+# to Level of all Projectile Skills".into(), 4.0),
+            ],
+            300.0,
+        );
+        assert!(bow_pred.price_div > 0.5, "Unseeded Bow should price via peer Crossbow, got {}", bow_pred.price_div);
+        assert!(bow_pred.confidence <= 35, "Peer fallback confidence must be capped <= 35, got {}", bow_pred.confidence);
     }
 }

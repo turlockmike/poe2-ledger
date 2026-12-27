@@ -27,7 +27,7 @@ use std::path::Path;
 /// Maximum unique synthesized outcome texts priced per Craft Advisor solve (prioritized by
 /// candidate move order). Native local-model scoring runs in `<0.05ms`/item, so 32 outcomes
 /// covers all legal moves cleanly in `<2ms` without silently dropping Exalt/Forgemark/Chaos.
-pub const MAX_ADVISOR_UNIQUE_OUTCOMES: usize = 32;
+pub const MAX_ADVISOR_UNIQUE_OUTCOMES: usize = 64;
 
 /// Deduplicated, budget-capped outcome batch ready for parallel `fetch_poe2price_batch` execution
 /// alongside Stage B live Trade2 comps.
@@ -172,7 +172,14 @@ pub fn price_outcome_texts_with_local_model(
             let mut pp = parsed.clone();
             pp.quality = pp.quality.max(20);
             pp.sockets = pp.sockets.max(meta.sockets);
-            if !is_atk_weapon {
+            if is_atk_weapon {
+                if proj_a > 0 {
+                    pp.total_dps = f64::from(proj_a).max(pp.total_dps);
+                }
+                if proj_b > 0 {
+                    pp.phys_dps = f64::from(proj_b).max(pp.phys_dps);
+                }
+            } else {
                 if pp.energy_shield > 0 || meta.base_es > 0 {
                     pp.energy_shield = proj_a.max(pp.energy_shield);
                 }

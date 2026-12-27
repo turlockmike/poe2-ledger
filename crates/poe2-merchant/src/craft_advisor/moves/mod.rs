@@ -407,7 +407,10 @@ pub fn generate_candidate_moves_with_model(
         return (moves, warnings);
     }
     moves.extend(open_slot::desecrate(&ctx, &mut warnings));
+    moves.extend(open_slot::full_side_desecrate(&ctx, &mut warnings));
+    moves.extend(open_slot::omen_of_light(&ctx, &mut warnings));
     moves.extend(open_slot::greater_exalt(&ctx, &mut warnings));
+    moves.extend(open_slot::catalysed_exalt(&ctx, &mut warnings));
     moves.extend(cycle::two_fractured_sides(&ctx, &mut warnings));
     moves.extend(forgemark::one_or_two(&ctx, &mut warnings));
     moves.extend(chaos::fractured_lone_mod_chaos(&ctx, &mut warnings));

@@ -1406,7 +1406,7 @@ fn eval_caps_unique_synthesized_outcomes_to_max_8_per_solve() {
         plan_steps: vec![],
         top_mod_odds: vec![],
     }];
-    for i in 0..40 {
+    for i in 0..72 {
         candidates.push(CandidateMove {
             move_id: format!("move_{i}"),
             short_name: format!("Move {i}"),
@@ -1431,10 +1431,10 @@ fn eval_caps_unique_synthesized_outcomes_to_max_8_per_solve() {
     }
 
     let collected = collect_unique_outcome_texts(&candidates, MAX_ADVISOR_UNIQUE_OUTCOMES);
-    assert_eq!(MAX_ADVISOR_UNIQUE_OUTCOMES, 32);
-    assert_eq!(collected.unique_texts.len(), 32);
+    assert_eq!(MAX_ADVISOR_UNIQUE_OUTCOMES, 64);
+    assert_eq!(collected.unique_texts.len(), 64);
     assert_eq!(collected.unique_texts[0], "SYNTH_OUTCOME_TEXT_0");
-    assert_eq!(collected.unique_texts[31], "SYNTH_OUTCOME_TEXT_31");
+    assert_eq!(collected.unique_texts[63], "SYNTH_OUTCOME_TEXT_63");
 
     let mut seen_batch_len = 0usize;
     let ranked = evaluate_candidates_with_evaluator(&candidates, &pricing, 0.05, |texts| {
@@ -1442,13 +1442,13 @@ fn eval_caps_unique_synthesized_outcomes_to_max_8_per_solve() {
         vec![Some(8.0); texts.len()]
     });
     assert!(
-        seen_batch_len <= 32,
-        "batch evaluator must receive at most 32 unique outcomes, got {seen_batch_len}"
+        seen_batch_len <= 64,
+        "batch evaluator must receive at most 64 unique outcomes, got {seen_batch_len}"
     );
-    assert_eq!(seen_batch_len, 32);
-    // Overflow moves (move_32..move_39) must not be fabricated at root_unified
-    assert!(!ranked.iter().any(|m| m.move_id == "move_32"));
-    assert!(ranked.iter().any(|m| m.move_id == "move_31"));
+    assert_eq!(seen_batch_len, 64);
+    // Overflow moves (move_64..move_71) must not be fabricated at root_unified
+    assert!(!ranked.iter().any(|m| m.move_id == "move_64"));
+    assert!(ranked.iter().any(|m| m.move_id == "move_63"));
 }
 
 #[test]
@@ -3009,4 +3009,151 @@ fn finish_q20_iron_net_does_not_double_count_already_projected_fair_div() {
         "finish_q20_iron net_div should be +0.27d against as_is_ml_div, got {}",
         fin.net_div
     );
+}
+
+#[test]
+fn new_poe2_1_0_moves_catalysing_exalt_perfect_exalt_echoes_full_necro_and_omen_of_light() {
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture()
+        .with_price("Omen of Catalysing Exaltation", 2.25)
+        .with_price("Perfect Exalted Orb", 75.0)
+        .with_price("Omen of Abyssal Echoes", 50.0)
+        .with_price("Omen of Light", 300.0)
+        .with_price("Orb of Annulment", 20.0)
+        .with_price("Reaver Catalyst", 0.5)
+        .with_price("Esh's Catalyst", 0.5)
+        .with_price("Xoph's Catalyst", 0.5)
+        .with_price("Necrotic Catalyst", 0.5);
+
+    // 1. Open-slot Gold Ring: must offer Catalysing Exaltation (with CATALYST_WEIGHT estimate),
+    //    Perfect Exalted Orb (min ilvl 50), and Omen of Abyssal Echoes (exact 2x3 best-of-two).
+    let open_ring = "\
+Item Class: Rings
+Rarity: Rare
+Test Band
+Gold Ring
+--------
+Item Level: 82
+--------
+{ Implicit Modifier — Drop }
+15(6-15)% increased Rarity of Items found (implicit)
+--------
+{ Prefix Modifier \"Incinerating\" (Tier: 1) — Damage, Elemental, Fire, Attack }
+Adds 28(25-29) to 44(37-45) Fire Damage to Attacks
+{ Prefix Modifier \"Dragon's\" (Tier: 1) — Drop }
+19(16-19)% increased Rarity of Items found
+{ Suffix Modifier \"of Excavation\" (Tier: 1) — Drop }
+18(15-18)% increased Rarity of Items found
+{ Suffix Modifier \"of the Volcano\" (Tier: 2) — Elemental, Fire, Resistance }
++38(36-40)% to Fire Resistance
+";
+    let parsed_ring = parse_poe2_item(open_ring, &pdb).expect("parse open ring");
+    let pricing_ring = make_verdict(8.0, 8.0, None, None, V3PriceSource::LocalModel);
+    let (ring_moves, _) =
+        generate_candidate_moves(&parsed_ring, open_ring, &pdb, &prices, &pricing_ring);
+    let cat_p = ring_moves
+        .iter()
+        .find(|m| m.move_id == "catalysed_exalt_open_p")
+        .expect("must emit catalysed_exalt_open_p");
+    assert!(
+        cat_p
+            .plan_steps
+            .iter()
+            .any(|s| s.contains("Catalysing Exaltation weight boost")),
+        "Catalysing Exaltation must print CATALYST_WEIGHT estimate: {:?}",
+        cat_p.plan_steps
+    );
+    assert!(
+        ring_moves.iter().any(|m| m.move_id == "perfect_exalt_open_p"),
+        "must emit perfect_exalt_open_p on i82 open slot"
+    );
+    assert!(
+        ring_moves.iter().any(|m| m.move_id == "desecrate_echoes_open_p"),
+        "must emit desecrate_echoes_open_p when Omen of Abyssal Echoes is priced"
+    );
+
+    // 2. Fractured Focus with a bad revealed Desecrated mod: Forgemarks are illegal,
+    //    so `omen_of_light_redesecrate` MUST be emitted targeting the Desecrated mod at 0% risk!
+    let frac_bad_desec = "\
+Item Class: Foci
+Rarity: Rare
+Brimstone Ward
+Sacred Focus
+--------
+Energy Shield: 310 (augmented)
+--------
+Item Level: 82
+--------
+{ Fractured Prefix Modifier \"Resplendent\" (Tier: 1) — Energy Shield }
++88(81-89) to maximum Energy Shield (fractured)
+{ Prefix Modifier \"Unassailable\" (Tier: 1) — Energy Shield }
+98(92-100)% increased Energy Shield
+{ Desecrated Prefix Modifier \"Barbed\" (Tier: 5) — Damage, Physical }
+25(20-30) to 40(35-45) Physical Thorns damage (desecrated)
+{ Suffix Modifier \"of Bameth\" (Tier: 1) — Chaos, Resistance }
++26(24-27)% to Chaos Resistance
+{ Suffix Modifier \"of the Volcano\" (Tier: 1) — Elemental, Fire, Resistance }
++43(41-45)% to Fire Resistance
+{ Suffix Modifier \"of the Virtuoso\" (Tier: 1) — Attribute }
++32(31-33) to Intelligence
+--------
+Fractured Item
+";
+    let parsed_body = parse_poe2_item(frac_bad_desec, &pdb).expect("parse fractured body");
+    let pricing_body = make_verdict(45.0, 45.0, None, None, V3PriceSource::LocalModel);
+    let (body_moves, _) =
+        generate_candidate_moves(&parsed_body, frac_bad_desec, &pdb, &prices, &pricing_body);
+    let light_mv = body_moves
+        .iter()
+        .find(|m| m.move_id == "omen_of_light_redesecrate")
+        .expect("must emit omen_of_light_redesecrate on fractured item with bad Desecrated mod");
+    assert!(light_mv.is_zero_risk, "Omen of Light must be zero-risk");
+    assert!(
+        light_mv.target_mod.to_ascii_lowercase().contains("thorns"),
+        "Omen of Light must target the Desecrated Thorns mod, got {}",
+        light_mv.target_mod
+    );
+    assert!(
+        !body_moves.iter().any(|m| m.move_id.starts_with("forgemark")),
+        "Fractured item must NOT offer Forgemarks"
+    );
+
+    // 3. Exact best-of-two Abyssal Echoes probability law: P_echo(top) = 1 - (1 - p)^2.
+    let dist = vec![
+        (
+            crate::craft_advisor::pool_eval::ScoredPoolMod {
+                text: "Top".into(),
+                family: "A".into(),
+                tier: 1,
+                ilvl: 80,
+                weight: 100.0,
+                weight_known: true,
+                is_lord: false,
+                is_desecrated: false,
+                catalyst_mask: 0,
+                est_value_div: 50.0,
+                replaces: None,
+            },
+            0.20,
+        ),
+        (
+            crate::craft_advisor::pool_eval::ScoredPoolMod {
+                text: "Mid".into(),
+                family: "B".into(),
+                tier: 2,
+                ilvl: 50,
+                weight: 100.0,
+                weight_known: true,
+                is_lord: false,
+                is_desecrated: false,
+                catalyst_mask: 0,
+                est_value_div: 10.0,
+                replaces: None,
+            },
+            0.80,
+        ),
+    ];
+    let echoed = crate::craft_advisor::pool_eval::apply_abyssal_echoes_best_of_two(&dist);
+    assert!((echoed[0].1 - 0.36).abs() < 1e-9, "1 - 0.8^2 = 0.36, got {}", echoed[0].1);
+    assert!((echoed[1].1 - 0.64).abs() < 1e-9, "0.8^2 = 0.64, got {}", echoed[1].1);
 }

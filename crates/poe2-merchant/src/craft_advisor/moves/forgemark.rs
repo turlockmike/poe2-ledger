@@ -23,7 +23,10 @@ struct Mark {
 
 impl Mark {
     fn new(ctx: &MoveContext, (idx, factor): (usize, f64)) -> Option<Self> {
-        Self::with_min_ilvl(ctx, (idx, factor), 35)
+        // PoE2 1.0 rule: Jewel modifiers are ilvl 1 (`Raw Bloodstone` has no ilvl 35 floor);
+        // Greater Forgemarks on gear enforce min_ilvl 35.
+        let min_ilvl = if ctx.category == CAT_JEWEL { 1 } else { 35 };
+        Self::with_min_ilvl(ctx, (idx, factor), min_ilvl)
     }
 
     fn with_min_ilvl(ctx: &MoveContext, (idx, factor): (usize, f64), min_ilvl: u8) -> Option<Self> {
@@ -118,7 +121,7 @@ fn slot_bloodvials(ctx: &MoveContext) -> Vec<(&'static str, &'static str)> {
 pub(super) fn one_or_two(ctx: &MoveContext, warnings: &mut Vec<String>) -> Vec<CandidateMove> {
     let parsed = ctx.parsed;
     let is_fractured = parsed.fractured_item || parsed.mods.iter().any(|m| m.fractured);
-    if is_fractured || parsed.ilvl < 65 {
+    if is_fractured || (ctx.category != CAT_JEWEL && parsed.ilvl < 65) {
         return Vec::new();
     }
     let (weak, has_keeper) = weak_mods(ctx);
@@ -197,13 +200,16 @@ fn weak_mods(ctx: &MoveContext) -> (Vec<(usize, f64)>, bool) {
         merged_es && mods[i].side == "prefix" && mods[i].text.to_ascii_lowercase().contains("increased energy shield")
     };
     let has_protected_es = (0..mods.len()).any(may_be_two_mods);
-    let mut ranked: Vec<(usize, f64)> = (0..mods.len())
+    let mut ranked: Vec<(usize, f64, bool)> = (0..mods.len())
         .filter(|&i| !mods[i].fractured && !mods[i].crafted && !may_be_two_mods(i))
-        .map(|i| (i, ctx.mod_factor(i)))
+        .map(|i| {
+            let (f, seen) = ctx.mod_factor_with_seen(i);
+            (i, f, seen)
+        })
         .collect();
-    // Bucket noisy factors in 0.15-wide bands so tiny sub-1.0 model jitter (e.g. 0.82 vs 0.88)
-    // never ranks a strong T2/T3 mod weaker than a T6/T7 junk mod.
-    ranked.sort_by(|&(a, fa), &(b, fb)| {
+    // Bucket noisy factors in 0.15-wide bands so tiny model jitter never ranks a strong T2/T3 mod
+    // weaker than a T6/T7 junk mod.
+    ranked.sort_by(|&(a, fa, _), &(b, fb, _)| {
         let ba = (fa / 0.15).floor() as i32;
         let bb = (fb / 0.15).floor() as i32;
         ba.cmp(&bb)
@@ -212,12 +218,15 @@ fn weak_mods(ctx: &MoveContext) -> (Vec<(usize, f64)>, bool) {
             .then_with(|| mods[a].ilvl.cmp(&mods[b].ilvl))
     });
     let replaceable = ranked.len();
-    ranked.retain(|&(i, f)| {
+    // Never treat an *unseen* Tier 1 mod (`!seen`, neutral 1.0 by ignorance) as weak; a Tier 1
+    // mod is only eligible for Forgemark replacement when learned market data actually observes
+    // it near neutral (`seen && f <= 1.05`, e.g. T1 Light Radius / Thorns / Stun Threshold).
+    ranked.retain(|&(i, f, seen)| {
         let tier = mods[i].tier;
-        f <= 1.25 && (tier == 0 || tier >= 2 || f <= 1.05)
+        f <= 1.25 && (tier == 0 || tier >= 2 || (seen && f <= 1.05))
     });
     let has_keeper = replaceable > ranked.len() || has_protected_es || mods.iter().any(|m| m.crafted);
-    (ranked, has_keeper)
+    (ranked.into_iter().map(|(i, f, _)| (i, f)).collect(), has_keeper)
 }
 
 fn one_mark(currency: &str, unit_div: f64, mark: Mark) -> CandidateMove {

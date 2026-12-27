@@ -13,6 +13,20 @@ pub const HIDDEN_WEIGHT: u32 = 1;
 /// Chance that a bone without a Necromancy omen goes to the prefix side while both sides have room.
 pub const BONE_PREFIX_CHANCE: f64 = 0.5;
 
+/// Omen of Catalysing Exaltation multiplies matching mod weights by `1 + rate * quality`:
+/// `+0.20` per `1%` quality up to `20%` (`5.0x` at `Q20%`), then `+0.12` per `1%` above `20%`
+/// (`7.4x` at `Q40%`, `9.8x` at `Q60%`). Synced with `poe2-craftsim/src/poe2_craftsim/estimates.py`.
+pub const CATALYST_BASE_QUALITY: u8 = 20;
+pub const CATALYST_RATE: f64 = 0.20;
+pub const CATALYST_RATE_ABOVE: f64 = 0.12;
+
+/// Multiplicative weight boost granted by `Omen of Catalysing Exaltation` at `quality` %.
+pub fn catalyst_weight_multiplier(quality: u8) -> f64 {
+    let base_q = f64::from(quality.min(CATALYST_BASE_QUALITY));
+    let above_q = f64::from(quality.saturating_sub(CATALYST_BASE_QUALITY));
+    1.0 + CATALYST_RATE * base_q + CATALYST_RATE_ABOVE * above_q
+}
+
 /// Something a result assumes because the game data does not say.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Estimate {
@@ -95,6 +109,14 @@ pub static FORGEMARK_REVEAL: Estimate = Estimate {
     confidence: "likely",
     source: "Two player guides (conquestcapped.com, u4gm.com) describe a random replacement and none a choice. \
              No official statement, and no capture of the reveal window; the screen reader still accepts 2-3 choices there.",
+};
+
+pub static CATALYST_WEIGHT: Estimate = Estimate {
+    name: "Catalysing Exaltation weight boost",
+    text: "Catalysing Exaltation makes matching mods 1 + 0.2 per quality % as likely up to 20%, then + 0.12 per %",
+    confidence: "likely",
+    source: "Craft of Exile 2 formula. x5 at 20% matches poe2wiki, credited to Prohibited Library testing in 0.4; \
+             at 40% it gives x7.4 against the wiki's x7.5; other values are untested.",
 };
 
 /// `estimates` without repeats, as the lines users see.

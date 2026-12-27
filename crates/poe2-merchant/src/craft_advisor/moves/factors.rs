@@ -120,15 +120,17 @@ pub fn lookup_mod_factor(mod_text: &str, factors: &[Poe2PriceModFactor]) -> Opti
     None
 }
 
-/// A defence that the price model reads from the item's header rather than from its mods.
+/// A header stat that the price model reads from the item's header rather than from local mods.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum HeaderDefence {
     EnergyShield,
     Armour,
     Evasion,
+    WeaponDps,
 }
 
-/// The header defences a local mod raises. Empty for mods such as recharge rate or minion defences.
+/// The header stats a local mod raises. Empty for non-local mods such as recharge rate, global
+/// flat attack mods on jewellery (`to Attacks`), or minion defences.
 fn header_defences(mod_key: &str) -> Vec<HeaderDefence> {
     let low = mod_key.to_ascii_lowercase();
     if ["minions", "recharge", "delay"].iter().any(|word| low.contains(word)) {
@@ -148,27 +150,55 @@ fn header_defences(mod_key: &str) -> Vec<HeaderDefence> {
     if low == "+# to evasion rating" || low == "#% increased evasion rating" {
         raised.push(HeaderDefence::Evasion);
     }
+    if low == "#% increased physical damage"
+        || (low.starts_with("adds # to # ")
+            && low.ends_with(" damage")
+            && !low.contains("to attacks")
+            && !low.contains("to spells"))
+    {
+        raised.push(HeaderDefence::WeaponDps);
+    }
     raised
 }
 
-fn defence_mut(item: &mut ParsedItem, defence: HeaderDefence) -> &mut i32 {
-    match defence {
-        HeaderDefence::EnergyShield => &mut item.energy_shield,
-        HeaderDefence::Armour => &mut item.armour,
-        HeaderDefence::Evasion => &mut item.evasion,
+fn header_stat_positive(item: &ParsedItem, stat: HeaderDefence) -> bool {
+    match stat {
+        HeaderDefence::EnergyShield => item.energy_shield > 0,
+        HeaderDefence::Armour => item.armour > 0,
+        HeaderDefence::Evasion => item.evasion > 0,
+        HeaderDefence::WeaponDps => item.total_dps.is_finite() && item.total_dps > 0.0,
+    }
+}
+
+fn reduce_header_stat(item: &mut ParsedItem, stat: HeaderDefence) {
+    match stat {
+        HeaderDefence::EnergyShield => {
+            item.energy_shield = (f64::from(item.energy_shield) * 0.50).round() as i32;
+        }
+        HeaderDefence::Armour => {
+            item.armour = (f64::from(item.armour) * 0.50).round() as i32;
+        }
+        HeaderDefence::Evasion => {
+            item.evasion = (f64::from(item.evasion) * 0.50).round() as i32;
+        }
+        HeaderDefence::WeaponDps => {
+            item.total_dps = (item.total_dps * 0.50).round();
+        }
     }
 }
 
 impl MoveContext<'_> {
-    /// What the item's mod at `idx` multiplies its value by:
+    /// What the item's mod at `idx` multiplies its value by, and whether that factor is backed by
+    /// observed model data (`true`) vs neutral fallback (`false` when completely unseen):
     /// 1. The root item's per-mod price factor (when available),
-    /// 2. For a local defence mod, what the model says the item's total defence is worth,
+    /// 2. For a local defence or local weapon DPS mod, what the model says the item's total
+    ///    header defence / Weapon DPS is worth,
     /// 3. The learned curve or override for `(slot, mod_key, roll)`,
-    /// 4. Neutral `1.0` when unseen.
-    pub(super) fn mod_factor(&self, idx: usize) -> f64 {
+    /// 4. Neutral `(1.0, false)` when unseen.
+    pub(super) fn mod_factor_with_seen(&self, idx: usize) -> (f64, bool) {
         let text = &self.parsed.mods[idx].text;
         if let Some(f) = lookup_mod_factor(text, self.mod_factors) {
-            return f;
+            return (f, true);
         }
         let mut prod = 1.0_f64;
         let mut hits = 0u32;
@@ -185,41 +215,57 @@ impl MoveContext<'_> {
                 hits += 1;
             }
         }
-        if hits > 0 { prod.clamp(0.5, 25.0) } else { 1.0 }
+        if hits > 0 { (prod.clamp(0.5, 25.0), true) } else { (1.0, false) }
     }
 
-    /// The model prices armour, evasion and energy shield by the item's total, so a local defence mod has no
-    /// curve of its own on armour pieces. Its worth is the price with the full total against the price with
-    /// 35% less. Without this, the lookup would fall back to curves learned on rings and amulets.
+    /// What the item's mod at `idx` multiplies its value by (neutral `1.0` when unseen).
+    pub(super) fn mod_factor(&self, idx: usize) -> f64 {
+        self.mod_factor_with_seen(idx).0
+    }
+
+    /// The model prices armour, evasion, energy shield, and attack weapon DPS by the item's total
+    /// header stat, so a local defence or local weapon damage mod has no curve of its own. Its
+    /// worth is the price with the full total against the price with 35% less.
     fn local_defence_factor(&self, mod_key: &str) -> Option<f64> {
         let mut item = self.parsed.clone();
-        let raised: Vec<_> =
-            header_defences(mod_key).into_iter().filter(|&d| *defence_mut(&mut item, d) > 0).collect();
+        let raised: Vec<_> = header_defences(mod_key)
+            .into_iter()
+            .filter(|&d| header_stat_positive(&item, d))
+            .collect();
         let slot_overrides = self.overrides.mod_mult_overrides.get(&self.parsed.slot_key);
         if raised.is_empty() || slot_overrides.is_some_and(|mods| mods.contains_key(mod_key)) {
             return None;
         }
         let (state, meta) = state_from_parsed(self.parsed);
-        let (es, evasion, armour) = projected_defences(&state, &meta, false);
-        item.energy_shield = es.max(item.energy_shield);
-        item.evasion = evasion.max(item.evasion);
-        item.armour = armour.max(item.armour);
+        let is_atk_weapon = poe2_craft_solver::is_attack_weapon_slot(meta.slot_id);
+        let (proj_a, proj_b, proj_c) = projected_defences(&state, &meta, false);
+        if is_atk_weapon {
+            if proj_a > 0 {
+                item.total_dps = f64::from(proj_a).max(item.total_dps);
+            }
+        } else {
+            item.energy_shield = proj_a.max(item.energy_shield);
+            item.evasion = proj_b.max(item.evasion);
+            item.armour = proj_c.max(item.armour);
+        }
         let mut reduced = item.clone();
-        for defence in raised {
-            let total = defence_mut(&mut reduced, defence);
-            *total = (f64::from(*total) * 0.65).round() as i32;
+        for stat in raised {
+            reduce_header_stat(&mut reduced, stat);
         }
         let price = |p: &ParsedItem| {
             self.model.predict_item_local(self.overrides, &p.slot_key, &p.base_type, "", p, 300.0).price_ex
         };
         let (full, less) = (price(&item), price(&reduced));
-        (full > 0.0 && less > 0.0).then(|| (full / less).clamp(1.0, 25.0))
+        // If the learned header curve is flat around this item's current unfinished total
+        // (`full / less <= 1.05`), return `None` rather than `Some(1.0)` so downstream Forgemark
+        // targeting treats the local defence/DPS mod as unseen instead of proven neutral junk.
+        (full > 0.0 && less > 0.0 && full / less > 1.05).then(|| (full / less).clamp(1.0, 25.0))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::HeaderDefence::{Armour, EnergyShield, Evasion};
+    use super::HeaderDefence::{self, Armour, EnergyShield, Evasion};
     use super::{MoveContext, header_defences};
     use crate::local_model::{LocalFactorModel, ModelOverridesFile, SlotTrainingExample};
     use crate::v3_pricer::V3PriceVerdict;
@@ -282,6 +328,10 @@ Item Level: 80
         assert_eq!(header_defences("#% increased Armour and Energy Shield"), [EnergyShield]);
         assert_eq!(header_defences("#% increased Armour"), [Armour]);
         assert_eq!(header_defences("+# to Evasion Rating"), [Evasion]);
+        assert_eq!(header_defences("#% increased Physical Damage"), [HeaderDefence::WeaponDps]);
+        assert_eq!(header_defences("Adds # to # Physical Damage"), [HeaderDefence::WeaponDps]);
+        assert_eq!(header_defences("Adds # to # Lightning Damage"), [HeaderDefence::WeaponDps]);
+        assert_eq!(header_defences("Adds # to # Fire Damage to Attacks"), []);
         assert_eq!(header_defences("#% faster start of Energy Shield Recharge"), []);
         assert_eq!(header_defences("Minions have #% increased Armour"), []);
         assert_eq!(header_defences("+# to maximum Life"), []);

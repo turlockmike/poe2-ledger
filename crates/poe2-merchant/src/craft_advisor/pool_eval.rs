@@ -10,7 +10,10 @@
 use crate::craft_advisor::moves::{CandidateOutcome, OutcomeAlgebra};
 use crate::craft_advisor::synth::remove_mod_and_add;
 use crate::local_model::{LocalFactorModel, ModelOverridesFile, normalize_mod_key_and_roll};
-use poe2_craft_solver::estimates::{BLOODMARK_WEIGHTS, FORGEMARK_REVEAL, SIDE_BY_WEIGHT};
+use poe2_craft_solver::estimates::{
+    BLOODMARK_WEIGHTS, CATALYST_WEIGHT, FORGEMARK_REVEAL, SIDE_BY_WEIGHT,
+    catalyst_weight_multiplier,
+};
 use poe2_craft_solver::poe2db::PooledTier;
 use poe2_craft_solver::{Draw, DrawMod, Estimate, ParsedItem, Poe2Db, WELL_CHOICES, state_from_parsed};
 use serde::{Deserialize, Serialize};
@@ -38,6 +41,8 @@ pub struct ScoredPoolMod {
     pub is_lord: bool,
     /// Only the Well of Souls can add it.
     pub is_desecrated: bool,
+    /// Catalyst tag bitmask directly from `poe2db_1_0.json` (`CAT_TAG_*`).
+    pub catalyst_mask: u16,
     pub est_value_div: f64,
     /// Index in `ParsedItem::mods` of the mod it takes the place of.
     pub replaces: Option<usize>,
@@ -197,9 +202,9 @@ fn estimate_mod_value_div(
         }
     }
 
-    // If this mod alters local Armour/ES/EV on an armour piece AND the local model has a learned
-    // header curve (`Energy Shield: #` / `Armour: #` / `Evasion Rating: #`), apply the exact
-    // relative defence-header multiplier from PoE2's local defence formula.
+    // If this mod alters local Armour/ES/EV on an armour piece OR local Weapon DPS on an attack
+    // weapon AND the local model has a learned header curve, apply the relative header multiplier
+    // derived from PoE2's local stat formula.
     let low = midroll_text.to_ascii_lowercase();
     let is_local_def = !low.contains("minions")
         && !low.contains("from equipped")
@@ -235,6 +240,58 @@ fn estimate_mod_value_div(
                 total_mult *= ratio;
                 any_learned = true;
             }
+        }
+        if parsed.armour > 0 && low.contains("armour") && !low.contains("applies to") {
+            let est_new_ar = if low.contains("increased") {
+                (parsed.armour as f64) * (1.0 + roll_v * 0.0045)
+            } else {
+                (parsed.armour as f64) + roll_v * 1.5
+            };
+            if let (Some(old_m), Some(new_m)) = (
+                model.lookup_learned_mod_mult(overrides, &parsed.slot_key, "Armour: #", parsed.armour as f64),
+                model.lookup_learned_mod_mult(overrides, &parsed.slot_key, "Armour: #", est_new_ar),
+            ) && old_m > 1e-4
+            {
+                total_mult *= (new_m / old_m).clamp(0.8, 12.0);
+                any_learned = true;
+            }
+        }
+        if parsed.evasion > 0 && low.contains("evasion") {
+            let est_new_ev = if low.contains("increased") {
+                (parsed.evasion as f64) * (1.0 + roll_v * 0.0045)
+            } else {
+                (parsed.evasion as f64) + roll_v * 1.5
+            };
+            if let (Some(old_m), Some(new_m)) = (
+                model.lookup_learned_mod_mult(overrides, &parsed.slot_key, "Evasion Rating: #", parsed.evasion as f64),
+                model.lookup_learned_mod_mult(overrides, &parsed.slot_key, "Evasion Rating: #", est_new_ev),
+            ) && old_m > 1e-4
+            {
+                total_mult *= (new_m / old_m).clamp(0.8, 12.0);
+                any_learned = true;
+            }
+        }
+    } else if parsed.total_dps.is_finite()
+        && parsed.total_dps > 0.0
+        && !low.contains("to attacks")
+        && !low.contains("to spells")
+        && !low.contains("minions")
+        && (low.contains("% increased physical damage")
+            || (low.starts_with("adds ") && low.ends_with(" damage")))
+    {
+        let (_, roll_v) = normalize_mod_key_and_roll(midroll_text);
+        let est_new_dps = if low.contains("% increased physical damage") {
+            parsed.total_dps * (1.0 + roll_v * 0.0035)
+        } else {
+            parsed.total_dps + roll_v * 1.5
+        };
+        if let (Some(old_m), Some(new_m)) = (
+            model.lookup_learned_mod_mult(overrides, &parsed.slot_key, "Weapon DPS: #", parsed.total_dps),
+            model.lookup_learned_mod_mult(overrides, &parsed.slot_key, "Weapon DPS: #", est_new_dps),
+        ) && old_m > 1e-4
+        {
+            total_mult *= (new_m / old_m).clamp(0.8, 12.0);
+            any_learned = true;
         }
     }
 
@@ -283,6 +340,7 @@ pub fn build_scored_pool(
             weight_known: t.weight_known,
             is_lord: t.desecrated_only,
             is_desecrated: t.desecrated_only,
+            catalyst_mask: t.catalyst_mask,
             replaces: replacing_idx,
         })
     };
@@ -418,6 +476,164 @@ pub fn evaluate_normal_pool_move(
     )
 }
 
+/// Exact best-of-two distribution for `Omen of Abyssal Echoes`: two independent Well of Souls
+/// unveils where the player keeps the better pick (`P_echo(i) = (1 - F_{i-1})^2 - (1 - F_i)^2`).
+pub fn apply_abyssal_echoes_best_of_two(dist: &[(ScoredPoolMod, f64)]) -> Vec<(ScoredPoolMod, f64)> {
+    let mut out = Vec::with_capacity(dist.len());
+    let mut cum_better = 0.0_f64;
+    for (m, p) in dist {
+        let surv_before = (1.0 - cum_better).max(0.0);
+        let surv_after = (1.0 - (cum_better + *p)).max(0.0);
+        let p_echo = (surv_before * surv_before - surv_after * surv_after).max(0.0);
+        cum_better += *p;
+        if p_echo > 1e-9 {
+            out.push((m.clone(), p_echo));
+        }
+    }
+    out
+}
+
+/// Evaluate `Omen of Catalysing Exaltation` + `Greater/Perfect Exalted Orb` on an open Jewellery
+/// slot, multiplying the `poe2db` roll weights of every modifier carrying `catalyst_tag_bit` by
+/// `catalyst_weight_multiplier(quality)` (`CATALYST_WEIGHT`). Zero hardcoded mod tables!
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_catalysed_exalt_move(
+    parsed: &ParsedItem,
+    item_text: &str,
+    side: &str,
+    min_ilvl: u8,
+    catalyst_tag_bit: u16,
+    quality: u8,
+    verb_label: &str,
+    pdb: &Poe2Db,
+    model: &LocalFactorModel,
+    overrides: &ModelOverridesFile,
+    root_unified_div: f64,
+) -> Option<ExactPoolEval> {
+    let base_div = root_unified_div.max(0.01);
+    let mut pool = build_scored_pool(
+        parsed, side, min_ilvl, Desecrated::None, None, pdb, model, overrides, base_div,
+    );
+    let boost = catalyst_weight_multiplier(quality);
+    let mut matched = 0usize;
+    for m in &mut pool {
+        if (m.catalyst_mask & catalyst_tag_bit) != 0 {
+            m.weight *= boost;
+            matched += 1;
+        }
+    }
+    if matched == 0 {
+        return None;
+    }
+    let pool_size = pool.len();
+    let (dist, draw) = best_drawn(pool, 1);
+    let mut estimates: Vec<&'static Estimate> = draw.estimates().to_vec();
+    if !estimates.contains(&&CATALYST_WEIGHT) {
+        estimates.push(&CATALYST_WEIGHT);
+    }
+    summarize_pool_move(
+        parsed,
+        item_text,
+        &dist,
+        pool_size,
+        estimates,
+        |_| 1.0,
+        false,
+        false,
+        verb_label,
+        base_div,
+    )
+}
+
+/// Evaluate an open-slot or replacement Well of Souls unveil with `Omen of Abyssal Echoes`
+/// (2 independent 3-choice unveils, taking the better pick via [`apply_abyssal_echoes_best_of_two`]).
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_well_with_echoes_move(
+    parsed: &ParsedItem,
+    item_text: &str,
+    side: &str,
+    min_ilvl: u8,
+    replacing_idx: Option<usize>,
+    removed_factor: f64,
+    verb_label: &str,
+    pdb: &Poe2Db,
+    model: &LocalFactorModel,
+    overrides: &ModelOverridesFile,
+    root_unified_div: f64,
+) -> Option<ExactPoolEval> {
+    let base_div = value_without(root_unified_div, replacing_idx, removed_factor);
+    let pool = build_scored_pool(
+        parsed, side, min_ilvl, Desecrated::AnyLord, replacing_idx, pdb, model, overrides, base_div,
+    );
+    let pool_size = pool.len();
+    let (single_dist, draw) = best_offered(pool, false);
+    let dist = apply_abyssal_echoes_best_of_two(&single_dist);
+    summarize_pool_move(
+        parsed,
+        item_text,
+        &dist,
+        pool_size,
+        draw.estimates().to_vec(),
+        |_| removed_factor,
+        false,
+        true,
+        verb_label,
+        root_unified_div.max(base_div),
+    )
+}
+
+/// Evaluate a full-side `Omen of Sinistral / Dextral Necromancy` + Bone move when a side is full
+/// (`3/3`) with unfractured mod(s) (`removals`) and no Desecrated mod exists on the item yet:
+/// removes 1 random unfractured mod from `side` and unveils a Desecrated mod on that same side.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_full_side_desecrate_move(
+    parsed: &ParsedItem,
+    item_text: &str,
+    side: &str,
+    min_ilvl: u8,
+    removals: &[(usize, f64)],
+    verb_label: &str,
+    pdb: &Poe2Db,
+    model: &LocalFactorModel,
+    overrides: &ModelOverridesFile,
+    root_unified_div: f64,
+) -> Option<ExactPoolEval> {
+    if removals.is_empty() {
+        return None;
+    }
+    let mut dist: Vec<(ScoredPoolMod, f64)> = Vec::new();
+    let mut estimates: Vec<&'static Estimate> = Vec::new();
+    for &(idx, factor) in removals {
+        let base_div = value_without(root_unified_div, Some(idx), factor);
+        let pool = build_scored_pool(
+            parsed, side, min_ilvl, Desecrated::AnyLord, Some(idx), pdb, model, overrides, base_div,
+        );
+        let (odds, draw) = best_offered(pool, false);
+        dist.extend(odds.into_iter().map(|(m, p)| (m, p / removals.len() as f64)));
+        for &e in draw.estimates() {
+            if !estimates.contains(&e) {
+                estimates.push(e);
+            }
+        }
+    }
+    if dist.is_empty() {
+        return None;
+    }
+    dist.sort_by(|a, b| compare_scored_mods_desc(&a.0, &b.0));
+    let factor_of = |idx: Option<usize>| {
+        removals.iter().find(|(i, _)| Some(*i) == idx).map_or(1.0, |(_, factor)| *factor)
+    };
+    let ref_div = removals
+        .iter()
+        .map(|&(idx, factor)| value_without(root_unified_div, Some(idx), factor))
+        .fold(root_unified_div, f64::max);
+    let pool_size =
+        dist.iter().map(|(m, _)| (&m.family, &m.text, m.tier)).collect::<HashSet<_>>().len();
+    summarize_pool_move(
+        parsed, item_text, &dist, pool_size, estimates, factor_of, false, true, verb_label, ref_div,
+    )
+}
+
 /// Evaluate a Bloodvial / Bloodstone Forgemark (`Bloodvial of Eldra` / `Rithva` / `Sevira` /
 /// `Komaki` / `Bloodstone of Sevira`) directly from `poe2db_1_0.json`'s `bloodmark` table for
 /// `parsed.slot_key`, filtering by `bloodmark_tag` (when non-empty), `side`, `ilvl`, and held
@@ -479,6 +695,7 @@ pub fn evaluate_bloodmark_pool_move(
                 weight_known: bm.weight_known,
                 is_lord: false,
                 is_desecrated: false,
+                catalyst_mask: 0,
                 replaces: Some(replacing_idx),
             })
         })
@@ -1021,6 +1238,7 @@ mod pool_eval_unit_tests {
                     est_value_div: 1.0,
                     is_lord: false,
                     is_desecrated: false,
+                    catalyst_mask: 0,
                     replaces: None,
                 };
                 (entry, 0.125)
@@ -1048,6 +1266,7 @@ mod pool_eval_unit_tests {
                 est_value_div: (10 - i) as f64,
                 is_lord: false,
                 is_desecrated: false,
+                catalyst_mask: 0,
                 replaces: None,
             })
             .collect();
