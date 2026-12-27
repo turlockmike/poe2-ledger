@@ -1,0 +1,101 @@
+//! Every crafting number and rule the engines use that the game data does not contain.
+//!
+//! Each one is defined once, here, with its source and how far to trust it. Results that depend on one carry
+//! its [`Estimate`], and the CLI and app print it. The `poe2-craftsim` project keeps the same list in its
+//! `estimates.py`; change both together.
+
+/// One of the 3 Well of Souls choices is always a Desecrated-only mod. Each other choice is one this often.
+pub const EXTRA_DESECRATED_ONLY_CHANCE: f64 = 0.08;
+
+/// Weight of every mod in a pool whose weights are all hidden, so that all are equally likely.
+pub const HIDDEN_WEIGHT: u32 = 1;
+
+/// Chance that a bone without a Necromancy omen goes to the prefix side while both sides have room.
+pub const BONE_PREFIX_CHANCE: f64 = 0.5;
+
+/// Something a result assumes because the game data does not say.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Estimate {
+    /// A few words, for places without room for `text`.
+    pub name: &'static str,
+    /// What is assumed, in one line.
+    pub text: &'static str,
+    /// `likely` has independent support; `assumed` is the best guess with little or none.
+    pub confidence: &'static str,
+    pub source: &'static str,
+}
+
+impl Estimate {
+    /// The line users see next to a result that depends on this.
+    pub fn label(&self) -> String {
+        format!("Estimate ({}): {}", self.confidence, self.text)
+    }
+}
+
+pub static WELL_SPLIT: Estimate = Estimate {
+    name: "Well of Souls split",
+    text: "one Well of Souls choice is always a Desecrated-only mod and each other choice is one 8% of the time",
+    confidence: "likely",
+    source: "At least one: poe2wiki, and 563 of 563 counted ring reveals. 8%: Craft of Exile 2 beta \
+             (84.64/14.72/0.64%), which fits those reveals (480/78/5). Untested on other slots and since 1.0.",
+};
+
+pub static HIDDEN_WEIGHTS: Estimate = Estimate {
+    name: "equal Desecrated weights",
+    text: "Desecrated-only mods have hidden weights and count as equally likely",
+    confidence: "assumed",
+    source: "poe2db.tw lists them at a placeholder weight of 1. The ring count above suggests the real ones are uneven.",
+};
+
+pub static HIDDEN_ORDINARY_WEIGHTS: Estimate = Estimate {
+    name: "some hidden weights",
+    text: "a few ordinary mods in this pool have hidden weights and count as the middle weight of the pool",
+    confidence: "assumed",
+    source: "poe2db.tw does not list their weights.",
+};
+
+pub static LORD_FILL: Estimate = Estimate {
+    name: "Lord mods shown first",
+    text: "a Lord omen shows that Lord's mods first and ordinary mods fill what is left",
+    confidence: "assumed",
+    source: "Follows from poe2wiki's 'if possible' for Omen of the Sovereign. Craft of Exile 2 guarantees only one Lord mod.",
+};
+
+pub static BONE_SIDE: Estimate = Estimate {
+    name: "50/50 side",
+    text: "a bone without a Necromancy omen picks prefix or suffix 50/50 while both have room",
+    confidence: "assumed",
+    source: "Craft of Exile 2 code; no published test.",
+};
+
+pub static SIDE_BY_WEIGHT: Estimate = Estimate {
+    name: "side by weight",
+    text: "with both sides open, a new mod is drawn from prefixes and suffixes together, by weight",
+    confidence: "likely",
+    source: "Craft of Exile 2, stable and beta; no official statement.",
+};
+
+pub static SIDE_SPLIT: Estimate = Estimate {
+    name: "50/50 side",
+    text: "with both sides open, a new mod is a prefix or a suffix 50/50",
+    confidence: "assumed",
+    source: "One guide states it without a source; Craft of Exile 2 draws by weight.",
+};
+
+pub static BLOODMARK_WEIGHTS: Estimate = Estimate {
+    name: "equal Bloodmark weights",
+    text: "Bloodmarks have hidden weights and count as equally likely",
+    confidence: "assumed",
+    source: "poe2db.tw lists most of them at a placeholder weight of 1.",
+};
+
+/// `estimates` without repeats, as the lines users see.
+pub fn labels(estimates: impl IntoIterator<Item = &'static Estimate>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for label in estimates.into_iter().map(Estimate::label) {
+        if !out.contains(&label) {
+            out.push(label);
+        }
+    }
+    out
+}

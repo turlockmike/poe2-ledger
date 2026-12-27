@@ -13,5 +13,8 @@ serde.workspace = true
 serde_json.workspace = true
 ureq.workspace = true
 
+[dev-dependencies]
+sha2 = "0.10.9"
+
 [lints]
 workspace = true

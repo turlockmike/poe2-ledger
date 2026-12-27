@@ -4082,6 +4082,7 @@ dependencies = [
  "poe2-craft-solver",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "ureq",
 ]
 

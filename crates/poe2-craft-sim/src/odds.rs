@@ -7,14 +7,18 @@
 //! Desecration + Abyssal Echoes, Forgemark, Bloodvial, and Essences — and NO
 //! Recombinator) stay unified in one Rust codebase.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
+use poe2_craft_solver::estimates::{
+    self, BLOODMARK_WEIGHTS, BONE_PREFIX_CHANCE, BONE_SIDE, HIDDEN_ORDINARY_WEIGHTS, SIDE_BY_WEIGHT, SIDE_SPLIT,
+};
 use poe2_craft_solver::poe2db::{Poe2Db, PooledTier};
 use poe2_craft_solver::solver::SolverPrices;
 use poe2_craft_solver::state::{
     CAT_ARMOUR, CAT_JEWEL, CAT_JEWELLERY, SLOT_BELT, SLOT_FOCUS, SLOT_JEWEL, SLOT_SHIELD,
     slot_category, slot_key_to_id, slot_max_ps,
 };
+use poe2_craft_solver::{Draw, DrawMod, Estimate, WELL_CHOICES, shares_group, with_rerolls};
 use serde::{Deserialize, Serialize};
 
 /// Affix side selector for exact odds evaluation.
@@ -104,8 +108,7 @@ pub enum CraftMechanic {
         #[serde(default)]
         greater_exalt_omen: bool,
     },
-    /// Abyssal Bone + Well-of-Souls multi-choice Desecration (default 3 distinct families without
-    /// replacement) plus optional `Omen of Abyssal Echoes` rerolls.
+    /// Abyssal Bone + Well-of-Souls Desecration (3 choices, see [`poe2_craft_solver::draw`]) plus optional `Omen of Abyssal Echoes` rerolls.
     Desecrate {
         #[serde(default)]
         ancient_bone: bool,
@@ -288,6 +291,9 @@ pub struct OddsReport {
     /// reporting an artificially free `0.0d` attempt cost.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub missing_price_currencies: Vec<String>,
+    /// What the odds assume because the game data does not say, one line each. Empty when nothing is guessed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub estimates: Vec<String>,
     /// Non-fatal diagnostic warnings (e.g. missing currency prices).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
@@ -919,8 +925,10 @@ pub fn validate_odds_request_with_slots(
     let slot_id = slot_key_to_id(&canonical_slot);
 
     match &req.mechanic {
-        CraftMechanic::Desecrate { choices: 0, .. } => {
-            return Err("Invalid --choices value (0): must be >= 1 for Desecrate.".to_string());
+        CraftMechanic::Desecrate { choices, .. } if !(1..=WELL_CHOICES).contains(&usize::from(*choices)) => {
+            return Err(format!(
+                "Invalid --choices value ({choices}): the Well of Souls offers 1 to {WELL_CHOICES} mods."
+            ));
         }
         CraftMechanic::Desecrate { ancient_bone: true, .. }
             if req.ilvl < CurrencyGrade::AncientBone.min_ilvl() =>
@@ -1410,6 +1418,7 @@ pub(crate) struct EvaluatedPool {
     pub total_weight: f64,
     pub unknown_weights: usize,
     pub matched_mods: Vec<MatchedMod>,
+    pub estimates: Vec<&'static Estimate>,
 }
 
 impl EvaluatedPool {
@@ -1423,6 +1432,7 @@ impl EvaluatedPool {
             total_weight: 0.0,
             unknown_weights: 0,
             matched_mods: Vec::new(),
+            estimates: Vec::new(),
         }
     }
 }
@@ -1449,9 +1459,9 @@ pub(crate) fn eval_exalt_pool(
     };
 
     let mut fam_tot_p: BTreeMap<String, f64> = BTreeMap::new();
-    let mut fam_hit_p: HashMap<String, f64> = HashMap::new();
+    let mut fam_hit_p: BTreeMap<String, f64> = BTreeMap::new();
     let mut fam_tot_s: BTreeMap<String, f64> = BTreeMap::new();
-    let mut fam_hit_s: HashMap<String, f64> = HashMap::new();
+    let mut fam_hit_s: BTreeMap<String, f64> = BTreeMap::new();
 
     let mut wp = 0.0_f64;
     let mut hp = 0.0_f64;
@@ -1490,15 +1500,15 @@ pub(crate) fn eval_exalt_pool(
     let total_weight = wp + ws;
     let target_weight = hp + hs;
     if total_weight <= 0.0 || (op + os) == 0 {
-        return EvaluatedPool {
-            hit_prob: 0.0,
-            draw1_prob: 0.0,
-            draw2_conditional_prob: None,
-            target_weight: 0.0,
-            total_weight: 0.0,
-            unknown_weights: pool.unknown_weights,
-            matched_mods: Vec::new(),
-        };
+        return EvaluatedPool { unknown_weights: pool.unknown_weights, ..EvaluatedPool::illegal() };
+    }
+
+    let mut estimates: Vec<&'static Estimate> = Vec::new();
+    if wp > 0.0 && ws > 0.0 {
+        estimates.push(if side_split { &SIDE_SPLIT } else { &SIDE_BY_WEIGHT });
+    }
+    if pool.unknown_weights > 0 {
+        estimates.push(&HIDDEN_ORDINARY_WEIGHTS);
     }
 
     let use_split_1 = side_split
@@ -1560,13 +1570,7 @@ pub(crate) fn eval_exalt_pool(
             }
         }
     }
-    matched_mods.sort_by(|a, b| {
-        b.prob
-            .total_cmp(&a.prob)
-            .then_with(|| a.family.cmp(&b.family))
-            .then_with(|| a.tier.cmp(&b.tier))
-            .then_with(|| a.text.cmp(&b.text))
-    });
+    sort_matched_mods(&mut matched_mods);
 
     if !greater_exalt_omen || (op + os) < 2 {
         return EvaluatedPool {
@@ -1577,6 +1581,7 @@ pub(crate) fn eval_exalt_pool(
             total_weight,
             unknown_weights: pool.unknown_weights,
             matched_mods,
+            estimates,
         };
     }
 
@@ -1584,6 +1589,12 @@ pub(crate) fn eval_exalt_pool(
     // P(hit in 2 draws) = P(hit1) + sum_{f in miss} P(miss1 = f) * P(hit2 | miss1 = f)
     // which equals 1 - (1 - p1) * (1 - p2_cond).
     let mut p_hit2_joint = 0.0_f64;
+
+    // Drawing a mod takes out every mod that shares a group with it, on both sides.
+    let left_after = |fam_name: &str, all: f64, by_fam: &BTreeMap<String, f64>| {
+        let gone: f64 = by_fam.iter().filter(|(f, _)| *f == fam_name || shares_group(f, fam_name)).map(|(_, w)| w).sum();
+        (all - gone).max(0.0)
+    };
 
     for (is_prefix, fam_tot, fam_hit, side_w) in [
         (true, &fam_tot_p, &fam_hit_p, wp),
@@ -1608,22 +1619,22 @@ pub(crate) fn eval_exalt_pool(
             let rem_os = os.saturating_sub(u8::from(!is_prefix));
 
             let rem_wp = if rem_op > 0 {
-                (wp - fam_tot_p.get(fam_name).copied().unwrap_or(0.0)).max(0.0)
+                left_after(fam_name, wp, &fam_tot_p)
             } else {
                 0.0
             };
             let rem_ws = if rem_os > 0 {
-                (ws - fam_tot_s.get(fam_name).copied().unwrap_or(0.0)).max(0.0)
+                left_after(fam_name, ws, &fam_tot_s)
             } else {
                 0.0
             };
             let rem_hp = if rem_op > 0 {
-                (hp - fam_hit_p.get(fam_name).copied().unwrap_or(0.0)).max(0.0)
+                left_after(fam_name, hp, &fam_hit_p)
             } else {
                 0.0
             };
             let rem_hs = if rem_os > 0 {
-                (hs - fam_hit_s.get(fam_name).copied().unwrap_or(0.0)).max(0.0)
+                left_after(fam_name, hs, &fam_hit_s)
             } else {
                 0.0
             };
@@ -1662,300 +1673,97 @@ pub(crate) fn eval_exalt_pool(
         total_weight,
         unknown_weights: pool.unknown_weights,
         matched_mods,
+        estimates,
     }
 }
 
-/// Exact probability of seeing >= 1 target hit across `choices` distinct-family weighted draws
-/// without replacement (Well-of-Souls Desecration), plus `echoes` full Abyssal Echoes rerolls.
-pub fn exact_desecrate_hit_prob(
-    family_totals: &[f64],
-    family_hits: &[f64],
-    choices: u8,
-    echoes: u8,
-) -> f64 {
-    let n = family_totals.len().min(family_hits.len());
-    if n == 0 || choices == 0 {
-        return 0.0;
-    }
-
-    let mut tot_w: Vec<f64> = Vec::with_capacity(n);
-    let mut miss_w: Vec<f64> = Vec::with_capacity(n);
-    let mut total_w = 0.0_f64;
-    let mut total_hit = 0.0_f64;
-
-    for i in 0..n {
-        let tw = family_totals[i];
-        let hw = family_hits[i].clamp(0.0, tw.max(0.0));
-        if tw.is_finite() && tw > 0.0 {
-            tot_w.push(tw);
-            miss_w.push((tw - hw).max(0.0));
-            total_w += tw;
-            total_hit += hw;
-        }
-    }
-
-    if total_w <= 0.0 || total_hit <= 0.0 {
-        return 0.0;
-    }
-
-    let m = tot_w.len();
-    let draws = (choices as usize).min(m);
-    let sum_miss_all: f64 = miss_w.iter().sum();
-
-    let p_miss = match draws {
-        0 => 1.0,
-        1 => sum_miss_all / total_w,
-        2 => {
-            let mut acc = 0.0_f64;
-            for i in 0..m {
-                if miss_w[i] <= 0.0 {
-                    continue;
-                }
-                let rem1 = total_w - tot_w[i];
-                if rem1 <= 0.0 {
-                    continue;
-                }
-                let p1 = miss_w[i] / total_w;
-                let sum_j = (sum_miss_all - miss_w[i]).max(0.0);
-                acc += p1 * (sum_j / rem1);
-            }
-            acc
-        }
-        3 => {
-            let mut acc = 0.0_f64;
-            for i in 0..m {
-                if miss_w[i] <= 0.0 {
-                    continue;
-                }
-                let rem1 = total_w - tot_w[i];
-                if rem1 <= 0.0 {
-                    continue;
-                }
-                let p1 = miss_w[i] / total_w;
-                for j in 0..m {
-                    if j == i || miss_w[j] <= 0.0 {
-                        continue;
-                    }
-                    let rem2 = rem1 - tot_w[j];
-                    if rem2 <= 0.0 {
-                        continue;
-                    }
-                    let p2 = miss_w[j] / rem1;
-                    let sum_k = (sum_miss_all - miss_w[i] - miss_w[j]).max(0.0);
-                    if sum_k > 0.0 {
-                        acc += p1 * p2 * (sum_k / rem2);
-                    }
-                }
-            }
-            acc
-        }
-        k => {
-            fn dfs_miss(
-                depth: usize,
-                k: usize,
-                tot_w: &[f64],
-                miss_w: &[f64],
-                used: &mut [bool],
-                rem_total: f64,
-            ) -> f64 {
-                if rem_total <= 0.0 {
-                    return 0.0;
-                }
-                if depth + 1 == k {
-                    let mut sum_m = 0.0;
-                    for i in 0..tot_w.len() {
-                        if !used[i] {
-                            sum_m += miss_w[i];
-                        }
-                    }
-                    return sum_m / rem_total;
-                }
-                let mut acc = 0.0;
-                for i in 0..tot_w.len() {
-                    if used[i] || miss_w[i] <= 0.0 {
-                        continue;
-                    }
-                    let p = miss_w[i] / rem_total;
-                    used[i] = true;
-                    acc += p * dfs_miss(depth + 1, k, tot_w, miss_w, used, rem_total - tot_w[i]);
-                    used[i] = false;
-                }
-                acc
-            }
-            let mut used = vec![false; m];
-            dfs_miss(0, k.min(6), &tot_w, &miss_w, &mut used, total_w)
-        }
-    };
-
-    let p_hit_one = (1.0 - p_miss).clamp(0.0, 1.0);
-    if p_hit_one < 1e-12 {
-        return 0.0;
-    }
-    let p_final = 1.0 - (1.0 - p_hit_one).powi(1 + i32::from(echoes));
-    if p_final < 1e-12 {
-        0.0
-    } else {
-        p_final.clamp(0.0, 1.0)
-    }
-}
-
+/// Odds that the Well of Souls offers a target after a bone, with `echoes` full rerolls.
+///
+/// Weights in the result are plain sums. The two kinds of mod are not drawn from one pool, so a target's
+/// share of the total is not its chance; see [`poe2_craft_solver::draw`].
 fn eval_desecrate_pool(
     pool: &SidePool,
     matcher: &TargetMatcher,
     choices: u8,
     echoes: u8,
 ) -> EvaluatedPool {
-    let mut fam_tot: BTreeMap<(String, String), f64> = BTreeMap::new();
-    let mut fam_hit: HashMap<(String, String), f64> = HashMap::new();
-    let mut total_weight = 0.0_f64;
-    let mut target_weight = 0.0_f64;
-
-    for (side_lbl, tiers) in [("prefix", &pool.prefix), ("suffix", &pool.suffix)] {
-        for t in tiers {
-            let w = t.weight as f64;
-            if w <= 0.0 {
-                continue;
-            }
-            total_weight += w;
-            let key = (side_lbl.to_string(), t.family.clone());
-            *fam_tot.entry(key.clone()).or_insert(0.0) += w;
-            if matcher.matches_tier(t) {
-                target_weight += w;
-                *fam_hit.entry(key).or_insert(0.0) += w;
-            }
+    let mut result = EvaluatedPool { unknown_weights: pool.unknown_weights, ..EvaluatedPool::illegal() };
+    let both = !pool.prefix.is_empty() && !pool.suffix.is_empty();
+    if both {
+        result.estimates.push(&BONE_SIDE);
+    }
+    for (side, tiers, side_chance) in [
+        ("prefix", &pool.prefix, BONE_PREFIX_CHANCE),
+        ("suffix", &pool.suffix, 1.0 - BONE_PREFIX_CHANCE),
+    ] {
+        if tiers.is_empty() {
+            continue;
         }
-    }
-
-    if total_weight <= 0.0 {
-        return EvaluatedPool {
-            hit_prob: 0.0,
-            draw1_prob: 0.0,
-            draw2_conditional_prob: None,
-            target_weight: 0.0,
-            total_weight: 0.0,
-            unknown_weights: pool.unknown_weights,
-            matched_mods: Vec::new(),
-        };
-    }
-
-    let mut totals = Vec::with_capacity(fam_tot.len());
-    let mut hits = Vec::with_capacity(fam_tot.len());
-    for (k, tw) in &fam_tot {
-        totals.push(*tw);
-        hits.push(fam_hit.get(k).copied().unwrap_or(0.0));
-    }
-
-    let draw1_prob = (target_weight / total_weight).clamp(0.0, 1.0);
-    let hit_prob = exact_desecrate_hit_prob(&totals, &hits, choices, echoes);
-
-    let mut matched_mods = Vec::new();
-    for (side_lbl, tiers) in [("prefix", &pool.prefix), ("suffix", &pool.suffix)] {
-        for t in tiers {
-            let w = t.weight as f64;
-            if w > 0.0 && matcher.matches_tier(t) {
-                matched_mods.push(MatchedMod {
-                    side: side_lbl.to_string(),
+        let side_chance = if both { side_chance } else { 1.0 };
+        let mods: Vec<DrawMod> = tiers.iter().map(DrawMod::from).collect();
+        let well = Draw::well(&mods, false, usize::from(choices).min(WELL_CHOICES));
+        let offer_prob = well.hit_prob(|i| matcher.matches_tier(&tiers[i]));
+        // The bone has picked its side by the time the offer is rerolled.
+        result.hit_prob += side_chance * with_rerolls(offer_prob, echoes);
+        result.draw1_prob += side_chance * offer_prob;
+        result.estimates.extend(well.estimates());
+        for (i, t) in tiers.iter().enumerate() {
+            let weight = f64::from(t.weight);
+            result.total_weight += weight;
+            if matcher.matches_tier(t) {
+                result.target_weight += weight;
+                result.matched_mods.push(MatchedMod {
+                    side: side.to_string(),
                     family: t.family.clone(),
                     tier: t.tier,
                     ilvl: t.ilvl,
-                    weight: w,
-                    prob: w / total_weight,
+                    weight,
+                    prob: side_chance * well.hit_prob(|j| j == i),
                     name: t.name.clone(),
                     text: t.text.clone(),
                 });
             }
         }
     }
-    matched_mods.sort_by(|a, b| {
+    sort_matched_mods(&mut result.matched_mods);
+    result
+}
+
+fn sort_matched_mods(mods: &mut [MatchedMod]) {
+    mods.sort_by(|a, b| {
         b.prob
             .total_cmp(&a.prob)
             .then_with(|| a.family.cmp(&b.family))
             .then_with(|| a.tier.cmp(&b.tier))
             .then_with(|| a.text.cmp(&b.text))
     });
-
-    EvaluatedPool {
-        hit_prob,
-        draw1_prob,
-        draw2_conditional_prob: None,
-        target_weight,
-        total_weight,
-        unknown_weights: pool.unknown_weights,
-        matched_mods,
-    }
 }
 
-/// Append `poe2db_1_0.json` desecrated-exclusive `desecrated_prefix` / `desecrated_suffix`
-/// pools onto a [`SidePool`] for `CraftMechanic::Desecrate` (33.3% share matching `solver.rs`).
+/// Add the Desecrated-only mods of each open side to a bone's [`SidePool`].
 #[allow(clippy::too_many_arguments)]
 fn append_desecrated_pool_entries(
     db: &Poe2Db,
     slot_key: &str,
     side: AffixSide,
-    min_ilvl: u8,
     max_ilvl: u8,
     open_p: u8,
     open_s: u8,
     blocked: &HashSet<String>,
     pool: &mut SidePool,
 ) {
-    let Some(slot_db) = db.slot_db(slot_key) else {
-        return;
-    };
-    let append_side = |src: &[poe2_craft_solver::DesecratedMod], dst: &mut Vec<PooledTier>| {
-        let eligible: Vec<&poe2_craft_solver::DesecratedMod> = src
-            .iter()
-            .filter(|d| {
-                let mi = if d.ilvl > 0 { d.ilvl } else { 65 };
-                mi <= max_ilvl
-                    && (min_ilvl == 0 || mi >= min_ilvl || mi == 1)
-                    && (d.family.is_empty() || !blocked.contains(&d.family))
-            })
-            .collect();
-        if eligible.is_empty() {
-            return;
-        }
-        let reg_tot: f64 = dst.iter().map(|t| t.weight as f64).sum();
-        let raw_tot: f64 = eligible.iter().map(|d| d.weight.max(1) as f64).sum();
-        // Real datamined `poe2db_1_0.json` pools ALREADY store exact relative weights
-        // (`raw_tot >= 100.0`), so use them verbatim (`scale = 1.0`, matching `solver.rs`).
-        // Only apply the synthetic-pool fallback share when `raw_tot < 100.0`.
-        let scale = if raw_tot >= 100.0 {
-            1.0
-        } else if reg_tot > 0.0 && raw_tot > 0.0 {
-            (0.50 * reg_tot) / raw_tot
-        } else {
-            1000.0
-        };
-        for d in eligible {
-            let mi = if d.ilvl > 0 { d.ilvl } else { 65 };
-            let fam = if d.family.is_empty() || d.family.eq_ignore_ascii_case("AbyssJewelMod") {
-                format!("Desecrated:{}", d.text.trim())
-            } else {
-                d.family.clone()
-            };
-            let w = ((d.weight.max(1) as f64) * scale).round().max(1.0) as u32;
-            dst.push(PooledTier {
-                family: fam,
-                tier: 1,
-                ilvl: mi,
-                weight: w,
-                text: d.text.clone(),
-                name: if d.lord.is_empty() {
-                    "Desecrated".to_string()
-                } else {
-                    d.lord.clone()
-                },
-                catalyst_mask: 0,
-            });
-        }
+    let mut unknown = 0;
+    let mut append = |name: &str, dst: &mut Vec<PooledTier>| {
+        let mods = db.desecrated_only_pool(slot_key, name, None, max_ilvl, blocked);
+        unknown += mods.iter().filter(|m| !m.weight_known).count();
+        dst.extend(mods);
     };
     if matches!(side, AffixSide::Prefix | AffixSide::Both) && open_p > 0 {
-        append_side(&slot_db.desecrated_prefix, &mut pool.prefix);
+        append("prefix", &mut pool.prefix);
     }
     if matches!(side, AffixSide::Suffix | AffixSide::Both) && open_s > 0 {
-        append_side(&slot_db.desecrated_suffix, &mut pool.suffix);
+        append("suffix", &mut pool.suffix);
     }
+    pool.unknown_weights += unknown;
 }
 
 fn evaluate_mechanic(
@@ -2021,7 +1829,6 @@ fn evaluate_mechanic(
                 db,
                 &req.slot_key,
                 req.side,
-                min_ilvl,
                 req.ilvl,
                 open_p,
                 open_s,
@@ -2089,6 +1896,7 @@ fn evaluate_mechanic(
                 total_weight: 1.0,
                 unknown_weights: 0,
                 matched_mods,
+                estimates: Vec::new(),
             }
         }
         CraftMechanic::Bloodvial {
@@ -2102,15 +1910,7 @@ fn evaluate_mechanic(
                 || *total_candidates == 0
                 || *matching_candidates == 0
             {
-                return EvaluatedPool {
-                    hit_prob: 0.0,
-                    draw1_prob: 0.0,
-                    draw2_conditional_prob: None,
-                    target_weight: 0.0,
-                    total_weight: *total_candidates as f64,
-                    unknown_weights: 0,
-                    matched_mods: Vec::new(),
-                };
+                return EvaluatedPool { total_weight: *total_candidates as f64, ..EvaluatedPool::illegal() };
             }
             let hits = (*matching_candidates).min(*total_candidates) as f64;
             let tot = *total_candidates as f64;
@@ -2123,6 +1923,7 @@ fn evaluate_mechanic(
                 total_weight: tot,
                 unknown_weights: 0,
                 matched_mods: Vec::new(),
+                estimates: if p < 1.0 { vec![&BLOODMARK_WEIGHTS] } else { Vec::new() },
             }
         }
     }
@@ -2297,6 +2098,7 @@ fn compute_odds_inner(
         total_weight: eval.total_weight,
         unknown_weights: eval.unknown_weights,
         matched_mods: eval.matched_mods,
+        estimates: estimates::labels(eval.estimates),
         block_impact,
         suggestions,
         missing_price_currencies,
@@ -2912,18 +2714,18 @@ mod tests {
                     "bloodvial_slot_legal({slot}, true) must match conquerors_vampire_mod tag"
                 );
 
-                // Property B: desec_scale == 1.0 on every slot with datamined desecrated weights (raw_tot >= 100)
+                // Property B: every Desecrated-only mod keeps the weight in the data, on every slot
                 let raw_p_tot: u32 = sdb
                     .desecrated_prefix
                     .iter()
                     .filter(|d| (if d.ilvl > 0 { d.ilvl } else { 65 }) <= 82)
                     .map(|d| d.weight.max(1))
                     .sum();
-                if raw_p_tot >= 100 {
+                {
                     let blocked = HashSet::new();
                     let mut pool = fetch_side_pools(&live_db, slot, AffixSide::Prefix, 0, 82, 3, 3, &blocked);
                     let reg_before: u32 = pool.prefix.iter().map(|t| t.weight).sum();
-                    append_desecrated_pool_entries(&live_db, slot, AffixSide::Prefix, 0, 82, 3, 3, &blocked, &mut pool);
+                    append_desecrated_pool_entries(&live_db, slot, AffixSide::Prefix, 82, 3, 3, &blocked, &mut pool);
                     let after: u32 = pool.prefix.iter().map(|t| t.weight).sum();
                     assert_eq!(
                         after - reg_before,

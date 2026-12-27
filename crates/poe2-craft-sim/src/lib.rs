@@ -34,7 +34,7 @@ pub use odds::{
     AffixSide, BlockImpact, ConfidenceTries, CraftMechanic, CurrencyGrade,
     FORGEMARK_BASE_MAX_ILVL, FORGEMARK_UPGRADE_MAX_ILVL, MatchedMod, OddsReport, OddsRequest,
     bloodvial_slot_legal, compute_odds, compute_odds_with_prices, confidence_tries,
-    estimate_attempt_cost_div, estimate_attempt_cost_div_with_db, exact_desecrate_hit_prob,
+    estimate_attempt_cost_div, estimate_attempt_cost_div_with_db,
     resolve_essence_currency_name, tries_for_confidence, try_estimate_attempt_cost_div_with_db,
     two_draw_hit_prob,
 };

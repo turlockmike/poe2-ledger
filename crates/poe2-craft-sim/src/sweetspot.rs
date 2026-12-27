@@ -156,6 +156,9 @@ pub struct SweetspotReport {
     /// Top closest / highest-weight modifier families on this slot+side when no target matched.
     #[serde(default)]
     pub suggestions: Vec<String>,
+    /// What the odds assume because the game data does not say, one line each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub estimates: Vec<String>,
 }
 
 struct LevelSnapshot {
@@ -407,6 +410,7 @@ pub fn analyze_sweetspot(db: &Poe2Db, req: &SweetspotRequest) -> SweetspotReport
             breakpoints,
             recommendation,
             suggestions,
+            estimates: Vec::new(),
         };
     };
 
@@ -628,6 +632,7 @@ pub fn analyze_sweetspot(db: &Poe2Db, req: &SweetspotRequest) -> SweetspotReport
         breakpoints,
         recommendation,
         suggestions: Vec::new(),
+        estimates: poe2_craft_solver::estimates::labels(opt_snap.eval.estimates.iter().copied()),
     }
 }
 

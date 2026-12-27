@@ -7,6 +7,8 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
+use crate::draw::shares_group;
+use crate::estimates::HIDDEN_WEIGHT;
 use crate::parser::{classify_universal_mod, extract_midpoint_int};
 use crate::solver::{
     CAT_TAG_ATTACK, CAT_TAG_ATTR, CAT_TAG_CASTER, CAT_TAG_CHAOS, CAT_TAG_COLD, CAT_TAG_DEFENCES,
@@ -411,6 +413,22 @@ pub struct PooledTier {
     pub text: String,
     pub name: String,
     pub catalyst_mask: u16,
+    /// False when `weight` is a guess because the data hides it ([`crate::estimates`]).
+    pub weight_known: bool,
+    /// Only the Well of Souls can add it.
+    pub desecrated_only: bool,
+}
+
+/// The weight a mod with a hidden weight counts as: the middle one of its pool's `known` weights.
+fn hidden_weight(known: impl Iterator<Item = u32>) -> Option<u32> {
+    let mut known: Vec<u32> = known.filter(|&w| w > 0).collect();
+    known.sort_unstable();
+    known.get(known.len() / 2).copied()
+}
+
+/// Whether an item holding mods in the groups `held` cannot also take a mod of `family`.
+fn is_blocked(family: &str, held: &HashSet<String>) -> bool {
+    held.iter().any(|h| shares_group(h, family))
 }
 
 /// Map `poe2db_1_0.json` modifier tags to PoE2 1.0 Catalyst tag bitmask.
@@ -1227,7 +1245,9 @@ impl Poe2Db {
         None
     }
 
-    /// Exact PoE2 1.0 weighted pool with Minimum Modifier Level + family retention + unknown-weight guard.
+    /// The ordinary mods one side can roll, by weight. A family whose tiers are all below `min_ilvl` keeps
+    /// its best one. `blocked` lists the mod groups the item holds, on either side. Also returns how many
+    /// tiers have a hidden weight.
     pub fn build_mod_pool(
         &self,
         slot_key: &str,
@@ -1249,7 +1269,7 @@ impl Poe2Db {
         let mut unk = 0usize;
 
         for fam in fams {
-            if blocked.contains(&fam.family) {
+            if is_blocked(&fam.family, blocked) {
                 continue;
             }
             let tiered: Vec<(u8, &ModTier)> = sorted_tiers_with_rank(fam)
@@ -1316,6 +1336,8 @@ impl Poe2Db {
                         text: t.text.clone(),
                         name: t.name.clone(),
                         catalyst_mask: tier_cat_mask,
+                        weight_known: false,
+                        desecrated_only: false,
                     });
                     continue;
                 }
@@ -1328,27 +1350,16 @@ impl Poe2Db {
                         text: t.text.clone(),
                         name: t.name.clone(),
                         catalyst_mask: tier_cat_mask,
+                        weight_known: true,
+                        desecrated_only: false,
                     });
                 }
             }
         }
 
-        // Never silently drop `weight_known: false` endgame tiers (e.g. Crossbow `GrenadeCooldownUse`,
-        // Sword `MaximumRage`, Flail `Intelligence`, Dagger suffixes, Mace/Talisman Warcry Exert):
-        // assign a conservative median-known weight prior (>= 1) matching known tiers in `out`
-        // (or uniform 1000 if no known weights exist).
+        // Tiers with a hidden weight (e.g. Crossbow `GrenadeCooldownUse`, Dagger suffixes) stay in the pool.
         if !unk_tiers.is_empty() {
-            let prior_weight: u32 = if out.is_empty() {
-                1000
-            } else {
-                let mut known_w: Vec<u32> = out.iter().map(|p| p.weight).filter(|&w| w > 0).collect();
-                if known_w.is_empty() {
-                    1000
-                } else {
-                    known_w.sort_unstable();
-                    known_w[known_w.len() / 2].max(1)
-                }
-            };
+            let prior_weight = hidden_weight(out.iter().map(|p| p.weight)).unwrap_or(1000);
             for mut ut in unk_tiers {
                 ut.weight = prior_weight;
                 out.push(ut);
@@ -1447,22 +1458,16 @@ impl Poe2Db {
         )
     }
 
-    /// Return all eligible PoE2 1.0 Abyssal Lord desecrated modifiers for `(slot_key, side, lord)`
-    /// at `ilvl` after excluding any modifier family already present on the item.
-    ///
-    /// Because a Lord Omen (`Omen of the Liege` / `Amanamu`, `Omen of the Blackblooded` / `Kurgal`,
-    /// `Omen of the Sovereign` / `Ulaman`) forces ALL 3 Well of Souls unveil options to be drawn
-    /// from that Lord's pool, whenever `pool.len() <= 3` every modifier in the returned pool is
-    /// **100% guaranteed** to appear at the Well (`p = 1.0`); when `pool.len() > 3`, drawing 3
-    /// distinct choices gives `p = 3 / pool.len()` under uniform weights.
-    pub fn lord_desecrated_pool(
+    /// The Desecrated-only mods the Well of Souls can offer on one side, or only those of `lord`
+    /// (`"ulaman"`, `"amanamu"`, `"kurgal"`). `blocked` lists the mod groups the item holds, on either side.
+    pub fn desecrated_only_pool(
         &self,
         slot_key: &str,
         side: &str,
-        lord: &str,
+        lord: Option<&str>,
         ilvl: u8,
-        existing_fams: &HashSet<String>,
-    ) -> Vec<DesecratedMod> {
+        blocked: &HashSet<String>,
+    ) -> Vec<PooledTier> {
         let Some(slot) = self.slots.get(slot_key) else {
             return Vec::new();
         };
@@ -1471,27 +1476,37 @@ impl Poe2Db {
         } else {
             &slot.desecrated_suffix
         };
-        let lord_low = lord.trim().to_ascii_lowercase();
-        let max_ilvl = ilvl.max(1);
-        let mut out: Vec<DesecratedMod> = src
+        let lord = lord.unwrap_or_default().trim().to_ascii_lowercase();
+        let mods: Vec<(&DesecratedMod, u8)> = src
             .iter()
-            .filter(|m| {
-                let mi = if m.ilvl > 0 { m.ilvl } else { 65 };
-                mi <= max_ilvl
-                    && (lord_low.is_empty() || m.lord.to_ascii_lowercase().contains(&lord_low))
-                    && (m.family.is_empty()
-                        || !existing_fams
-                            .iter()
-                            .any(|ef| ef.eq_ignore_ascii_case(&m.family)))
+            .map(|m| (m, if m.ilvl > 0 { m.ilvl } else { 65 }))
+            .filter(|(m, min)| {
+                *min <= ilvl.max(1) && m.lord.to_ascii_lowercase().contains(&lord) && !is_blocked(&m.family, blocked)
             })
-            .cloned()
+            .collect();
+        let known = |m: &DesecratedMod| m.weight_known && m.weight > 0;
+        let hidden =
+            hidden_weight(mods.iter().filter(|(m, _)| known(m)).map(|(m, _)| m.weight)).unwrap_or(HIDDEN_WEIGHT);
+        let mut out: Vec<PooledTier> = mods
+            .into_iter()
+            .map(|(m, min)| PooledTier {
+                family: m.family.clone(),
+                tier: 1,
+                ilvl: min,
+                weight: if known(m) { m.weight } else { hidden },
+                text: m.text.clone(),
+                name: if m.lord.is_empty() { "Desecrated".to_string() } else { m.lord.clone() },
+                catalyst_mask: tags_to_catalyst_mask(&m.tags),
+                weight_known: known(m),
+                desecrated_only: true,
+            })
             .collect();
         out.sort_by(|a, b| {
             a.family
                 .cmp(&b.family)
                 .then_with(|| b.ilvl.cmp(&a.ilvl))
                 .then_with(|| b.weight.cmp(&a.weight))
-                .then_with(|| a.lord.cmp(&b.lord))
+                .then_with(|| a.name.cmp(&b.name))
                 .then_with(|| a.text.cmp(&b.text))
         });
         out
@@ -2960,7 +2975,7 @@ mod wave4a_poe2db_tests {
     #[test]
     fn regression_deterministic_pool_ordering_and_per_template_subladder_tiers() {
         // 1. Two differently ordered JSON documents must produce byte-identical `build_mod_pool`
-        //    and `lord_desecrated_pool` outputs, and Amulet `IncreaseSocketedGemLevel` must rank
+        //    and `desecrated_only_pool` outputs, and Amulet `IncreaseSocketedGemLevel` must rank
         //    ALL five `+3` skill sub-ladders as Tier 1 (NOT T1..T5!).
         let json_a = r#"{
             "Amulet": {
@@ -3091,12 +3106,12 @@ mod wave4a_poe2db_tests {
             "build_mod_pool suffix order must be 100% deterministic"
         );
 
-        let la = db_a.lord_desecrated_pool("Amulet", "suffix", "Ulaman", 82, &empty);
-        let lb = db_b.lord_desecrated_pool("Amulet", "suffix", "Ulaman", 82, &empty);
+        let la = db_a.desecrated_only_pool("Amulet", "suffix", Some("Ulaman"), 82, &empty);
+        let lb = db_b.desecrated_only_pool("Amulet", "suffix", Some("Ulaman"), 82, &empty);
         assert_eq!(
             la.iter().map(|t| (&t.family, &t.text)).collect::<Vec<_>>(),
             lb.iter().map(|t| (&t.family, &t.text)).collect::<Vec<_>>(),
-            "lord_desecrated_pool order must be 100% deterministic"
+            "desecrated_only_pool order must be 100% deterministic"
         );
 
         // All five +3 Amulet skills must be Tier 1; Minion +2 = T2, +1 = T3

@@ -1004,7 +1004,7 @@ fn render_odds_card(odds: &OddsReport, cpd: f64) -> Div {
         .grid_cols(4)
         .gap(px(12.0))
         .child(kpi_rich_card(
-            "EXACT HIT PROBABILITY",
+            if odds.estimates.is_empty() { "EXACT HIT PROBABILITY" } else { "ESTIMATED HIT PROBABILITY" },
             pct_str,
             if odds.hit_prob >= 0.15 {
                 GREEN
@@ -1045,7 +1045,11 @@ fn render_odds_card(odds: &OddsReport, cpd: f64) -> Div {
                 .items_center()
                 .justify_between()
                 .gap(px(8.0))
-                .child(card_heading("Exact Crafting Odds & Confidence Intervals"))
+                .child(card_heading(if odds.estimates.is_empty() {
+                    "Exact Crafting Odds & Confidence Intervals"
+                } else {
+                    "Estimated Crafting Odds & Confidence Intervals"
+                }))
                 .when_some(odds.draw2_conditional_prob, |d, p2| {
                     d.child(status_pill(
                         &format!(
@@ -1061,7 +1065,8 @@ fn render_odds_card(odds: &OddsReport, cpd: f64) -> Div {
                     ))
                 }),
         )
-        .child(kpis);
+        .child(kpis)
+        .children(estimate_lines(&odds.estimates));
 
     if let Some(ref bi) = odds.block_impact {
         card = card.child(
@@ -1125,7 +1130,11 @@ fn render_odds_card(odds: &OddsReport, cpd: f64) -> Div {
                     .child(div().w(px(46.0)).child("Tier"))
                     .child(div().w(px(52.0)).child("ilvl"))
                     .child(div().w(px(68.0)).child("Weight"))
-                    .child(div().w(px(68.0)).child("Prob"))
+                    .child(div().w(px(68.0)).child(if matches!(odds.mechanic, CraftMechanic::Desecrate { .. }) {
+                        "Offered"
+                    } else {
+                        "Prob"
+                    }))
                     .child(div().flex_1().child("Modifier")),
             );
 
@@ -1189,6 +1198,11 @@ fn render_odds_card(odds: &OddsReport, cpd: f64) -> Div {
     card
 }
 
+/// What the odds assume because the game data does not have it, one line each.
+fn estimate_lines(estimates: &[String]) -> impl Iterator<Item = Div> {
+    estimates.iter().map(|e| div().text_size(px(11.5)).text_color(rgb(AMBER)).child(e.clone()))
+}
+
 fn render_sweetspot_card(sw: &SweetspotReport, current_ilvl: u8) -> Div {
     let opt_label = sw
         .optimal_ilvl
@@ -1226,7 +1240,8 @@ fn render_sweetspot_card(sw: &SweetspotReport, current_ilvl: u8) -> Div {
                 .text_size(px(12.0))
                 .text_color(rgb(TEXT_SOFT))
                 .child(sw.recommendation.clone()),
-        );
+        )
+        .children(estimate_lines(&sw.estimates));
 
     if let Some(ref cliff) = sw.worst_dilution_cliff {
         card = card.child(

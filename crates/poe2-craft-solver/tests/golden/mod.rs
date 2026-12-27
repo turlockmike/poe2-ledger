@@ -1,8 +1,8 @@
-//! Loader for `crafting_golden_v1.json`: crafting questions with exact answers, worked out from mod
-//! data by the `poe2-craftsim` project without using any crafting engine. Vendored unchanged from its
-//! `tests/golden`; its README there describes the format. The file is hash-checked, never edited here.
+//! Loader for the `crafting_golden_v*.json` files: crafting questions with exact answers, worked out from
+//! mod data by the `poe2-craftsim` project without using any crafting engine. Vendored unchanged from its
+//! `tests/golden`; its README there describes the format. The files are hash-checked, never edited here.
 //!
-//! Shared by the tests of `poe2-craft-solver` and `poe2-craft-sim`.
+//! Shared by the tests of `poe2-craft-solver`, `poe2-craft-sim` and `poe2-merchant`.
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
@@ -11,8 +11,16 @@ use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-const JSON: &str = include_str!("crafting_golden_v1.json");
-const SHA256: &str = "5228bdeb5a4e0b69708ad053d1eb1094e14293f234969a89b9b1ef1ea6e84bee";
+const FILES: [(&str, &str); 2] = [
+    (
+        include_str!("crafting_golden_v1.json"),
+        "5228bdeb5a4e0b69708ad053d1eb1094e14293f234969a89b9b1ef1ea6e84bee",
+    ),
+    (
+        include_str!("crafting_golden_v2.json"),
+        "64abdde8f2f9c3eae37ad9d578ff9bccfd1bbefca1b0d1232e86d383a169e0f9",
+    ),
+];
 
 #[derive(Deserialize)]
 pub struct Golden {
@@ -80,10 +88,66 @@ pub struct Expect {
 }
 
 impl Golden {
-    pub fn load() -> Self {
-        let hash: String = Sha256::digest(JSON).iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(hash, SHA256, "the vendored golden file was changed");
-        serde_json::from_str(JSON).expect("golden file parses")
+    /// Every golden file. Each has its own copy of the pools its cases use.
+    pub fn load_all() -> Vec<Self> {
+        FILES
+            .iter()
+            .map(|(json, sha256)| {
+                let hash: String = Sha256::digest(json).iter().map(|b| format!("{b:02x}")).collect();
+                assert_eq!(hash, *sha256, "a vendored golden file was changed");
+                serde_json::from_str(json).expect("golden file parses")
+            })
+            .collect()
+    }
+
+    /// The case's item as the game's Ctrl+Alt+C text.
+    pub fn item_text(&self, case: &Case) -> String {
+        let item = &case.item;
+        let (class, stats) = match case.pool.as_str() {
+            "Ring" => ("Rings", ""),
+            "Amulet" => ("Amulets", ""),
+            "Belt" => ("Belts", ""),
+            "Quiver" => ("Quivers", ""),
+            "Boots (INT)" => ("Boots", "Energy Shield: 30\n--------\n"),
+            other => panic!("no clipboard class for {other}"),
+        };
+        let name = match item.rarity.as_str() {
+            "rare" => "Rarity: Rare\nGolden Case",
+            "normal" => "Rarity: Normal",
+            other => panic!("no clipboard header for {other}"),
+        };
+        let mut text = format!(
+            "Item Class: {class}\n{name}\n{}\n--------\n{stats}Item Level: {}\n--------\n",
+            item.base, item.item_level
+        );
+        for m in &item.mods {
+            let kind = match (m.fractured, m.desecrated) {
+                (true, _) => "Fractured ",
+                (_, true) => "Desecrated ",
+                _ => "",
+            };
+            let side = if m.side == "prefix" { "Prefix" } else { "Suffix" };
+            let tier = self
+                .rows(&case.pool, &m.side)
+                .iter()
+                .filter(|(group, ilvl, ..)| *group == m.group && *ilvl >= m.ilvl)
+                .count()
+                .max(1);
+            // `(41—45)` in the mod data is shown as `41(41-45)` on an item.
+            let mut roll = String::new();
+            for (i, part) in m.text.split('(').enumerate() {
+                if i > 0 {
+                    roll.push_str(part.split('—').next().unwrap_or_default());
+                    roll.push('(');
+                }
+                roll.push_str(&part.replace('—', "-"));
+            }
+            text.push_str(&format!("{{ {kind}{side} Modifier \"Golden\" (Tier: {tier}) }}\n{roll}\n"));
+        }
+        if item.corrupted {
+            text.push_str("--------\nCorrupted\n");
+        }
+        text
     }
 
     /// The slot's mod data as a one-slot `poe2db_1_0.json` document.

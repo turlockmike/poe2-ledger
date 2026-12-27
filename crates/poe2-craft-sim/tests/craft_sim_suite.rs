@@ -3,11 +3,12 @@
 
 use std::path::Path;
 
+use poe2_craft_solver::{Draw, DrawMod, with_rerolls};
 use poe2_craft_sim::{
     AffixSide, CraftMechanic, CurrencyGrade, FunnelRecipe, FunnelReport, FunnelStep, MarkovChain,
     MarkovError, MarkovSolution, MarkovTransition, OddsReport, OddsRequest, Poe2Db,
     SensitivityTarget, SimRng, SolverPrices, SweetspotReport, SweetspotRequest, analyze_sweetspot,
-    compute_odds, compute_odds_with_prices, confidence_tries, exact_desecrate_hit_prob,
+    compute_odds, compute_odds_with_prices, confidence_tries,
     invert_matrix, sensitivity_sweep, simulate_funnel, simulate_funnel_default,
     solve_linear_system, two_draw_hit_prob,
 };
@@ -294,8 +295,11 @@ fn test_poe2_1_0_mechanics_desecrate_forgemark_essence_bloodvial() {
     // 4 families: Target (1000), M1 (1000), M2 (1000), M3 (1000).
     // P(miss all 3 draws) = (3/4)*(2/3)*(1/2) = 1/4 -> P(hit) = 3/4 = 0.75.
     // With 1 Abyssal Echoes reroll: 1 - (1/4)^2 = 15/16 = 0.9375.
-    let p_des_0 = exact_desecrate_hit_prob(&[1000.0, 1000.0, 1000.0, 1000.0], &[1000.0, 0.0, 0.0, 0.0], 3, 0);
-    let p_des_1 = exact_desecrate_hit_prob(&[1000.0, 1000.0, 1000.0, 1000.0], &[1000.0, 0.0, 0.0, 0.0], 3, 1);
+    let mods: Vec<DrawMod> = ["Target", "M1", "M2", "M3"]
+        .map(|f| DrawMod { groups: f.into(), weight: 1000.0, weight_known: true, desecrated_only: false })
+        .into();
+    let p_des_0 = Draw::well(&mods, false, 3).hit_prob(|i| i == 0);
+    let p_des_1 = with_rerolls(p_des_0, 1);
     approx_eq(p_des_0, 0.75, 1e-12);
     approx_eq(p_des_1, 0.9375, 1e-12);
 

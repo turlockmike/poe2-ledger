@@ -1,30 +1,18 @@
-//! Pure Data-Driven Exact Pool Evaluator (`craft_advisor::pool_eval`).
+//! Odds and local value of every pool-based move, from `poe2db_1_0.json` and the learned price curves
+//! (`LocalFactorModel` + `ModelOverridesFile`), with no mod tables of its own.
 //!
-//! Computes exact PoE2 1.0 crafting outcome probabilities directly from `poe2db_1_0.json`
-//! (`Poe2Db`) and learned valuation curves (`LocalFactorModel` + `ModelOverridesFile`) with
-//! **zero hardcoded slot/mod tables**:
-//! - **1-draw pools** (Greater Exalt, Perfect Exalt, Greater Chaos / Whittle): `P(i) = w_i / W`.
-//! - **3-draw pick-best pools** (Plain Well of Souls, Forgemark Reveal, 2-Frac Cycle):
-//!   exact 3-choice order statistics `P(best = i) = F_le^3 - F_lt^3` (or exact `C(N, 3)` triple
-//!   enumeration for small pools `N <= 12`).
-//! - **Abyssal Lord Omen pools** (`Omen of the Liege` / `Amanamu`, `Omen of the Blackblooded` /
-//!   `Kurgal`, `Omen of the Sovereign` / `Ulaman`):
-//!   - `N >= 3`: all 3 Well options are drawn without replacement from the `N`-mod Lord pool
-//!     (exact `C(N, 3)` triple sum -> `N == 3` gives `100%` guaranteed pick of best Lord mod,
-//!     `N == 4` uniform gives `75% / 25%`, `N == 5` uniform gives `60% / 30% / 10%`).
-//!   - `N < 3` (`N == 1` or `N == 2`): ALL `N` Lord mods are guaranteed to appear, and the
-//!     remaining `3 - N` choice(s) are drawn from the normal core+desecrated pool (so you get
-//!     the guaranteed Lord floor `max(Lord)` PLUS exact upgrade odds from the `3 - N` normal
-//!     draws!).
-//!
-//! Zero I/O, zero network, `#![forbid(unsafe_code)]`.
+//! The draw rules, and what they assume where the game data is silent, live in
+//! [`poe2_craft_solver::draw`] and [`poe2_craft_solver::estimates`]. This module picks which mods go in,
+//! scores them, and always takes the best one offered.
 
 #![forbid(unsafe_code)]
 
 use crate::craft_advisor::moves::{CandidateOutcome, OutcomeAlgebra};
 use crate::craft_advisor::synth::remove_mod_and_add;
 use crate::local_model::{LocalFactorModel, ModelOverridesFile, normalize_mod_key_and_roll};
-use poe2_craft_solver::{ParsedItem, Poe2Db, state_from_parsed};
+use poe2_craft_solver::estimates::SIDE_BY_WEIGHT;
+use poe2_craft_solver::poe2db::PooledTier;
+use poe2_craft_solver::{Draw, DrawMod, Estimate, ParsedItem, Poe2Db, WELL_CHOICES, state_from_parsed};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -43,10 +31,25 @@ pub struct ScoredPoolMod {
     pub text: String,
     pub family: String,
     pub tier: u8,
+    pub ilvl: u8,
     pub weight: f64,
+    /// False when `weight` is a guess because the data hides it.
+    pub weight_known: bool,
     pub is_lord: bool,
+    /// Only the Well of Souls can add it.
     pub is_desecrated: bool,
     pub est_value_div: f64,
+    /// Index in `ParsedItem::mods` of the mod it takes the place of.
+    pub replaces: Option<usize>,
+}
+
+/// Which Desecrated-only mods join the ordinary ones in a pool.
+#[derive(Clone, Copy, Debug)]
+pub enum Desecrated<'a> {
+    None,
+    AnyLord,
+    /// Only the mods of one Lord: `"ulaman"`, `"amanamu"` or `"kurgal"`.
+    Lord(&'a str),
 }
 
 /// Complete exact distribution for a pool-based crafting step.
@@ -66,6 +69,10 @@ pub struct ExactPoolEval {
     pub outcomes: Vec<CandidateOutcome>,
     /// Full list of Lord pool option texts when a Lord Omen is active (for exact UI/plan display).
     pub lord_option_texts: Vec<String>,
+    /// Whether every one of those options is certain to be offered.
+    pub all_lord_options_shown: bool,
+    /// What the odds assume because the game data does not say. Empty when nothing is guessed.
+    pub estimates: Vec<&'static Estimate>,
 }
 
 /// Replace `poe2db` range tokens like `(15—25)` or `(13-17)` with their midpoint (`20`, `15`)
@@ -127,11 +134,9 @@ fn round_4dp(v: f64) -> f64 {
     }
 }
 
-/// Collect the exact set of modifier family names already present on `parsed.mods` (excluding
-/// `replacing_idx` when replacing a mod via Forgemark/Whittle/2-Frac Cycle).
-pub fn existing_families_for_side(
+/// The mod groups the item holds on either side, without the mod being replaced at `replacing_idx`.
+pub fn held_groups(
     parsed: &ParsedItem,
-    side: &str,
     replacing_idx: Option<usize>,
     pdb: &Poe2Db,
 ) -> HashSet<String> {
@@ -140,15 +145,12 @@ pub fn existing_families_for_side(
         if replacing_idx == Some(idx) {
             continue;
         }
-        if !m.side.eq_ignore_ascii_case(side) {
-            continue;
-        }
         if !m.family.is_empty() {
             fams.insert(m.family.clone());
         } else if !pdb.is_empty() {
             let (f, _, _) = pdb.lookup_mod_meta_with_tier(
                 &parsed.slot_key,
-                side,
+                &m.side,
                 &m.name,
                 &m.text,
                 m.desecrated,
@@ -244,330 +246,87 @@ fn estimate_mod_value_div(
     (base * total_mult.clamp(0.15, 40.0) * tie_break).max(0.001)
 }
 
-/// Build the exact eligible core (+ optional desecrated) modifier pool from `Poe2Db` and score
-/// every entry using `LocalFactorModel` + `overrides`.
+/// Every mod one side can add, scored with `LocalFactorModel` + `overrides`.
 #[allow(clippy::too_many_arguments)]
-pub fn build_scored_normal_pool(
+pub fn build_scored_pool(
     parsed: &ParsedItem,
     side: &str,
     min_ilvl: u8,
-    include_desecrated: bool,
-    extra_blocked_fams: &HashSet<String>,
+    desecrated: Desecrated,
     replacing_idx: Option<usize>,
     pdb: &Poe2Db,
     model: &LocalFactorModel,
     overrides: &ModelOverridesFile,
     base_div: f64,
 ) -> Vec<ScoredPoolMod> {
-    if pdb.is_empty() {
-        return Vec::new();
+    let held = held_groups(parsed, replacing_idx, pdb);
+    let ilvl = parsed.ilvl.max(1);
+    let (mut tiers, _) = pdb.build_mod_pool(&parsed.slot_key, side, min_ilvl, ilvl, &held);
+    let lord = match desecrated {
+        Desecrated::Lord(lord) => Some(lord),
+        Desecrated::None | Desecrated::AnyLord => None,
+    };
+    if !matches!(desecrated, Desecrated::None) {
+        tiers.extend(pdb.desecrated_only_pool(&parsed.slot_key, side, lord, ilvl, &held));
     }
-    let mut blocked = existing_families_for_side(parsed, side, replacing_idx, pdb);
-    for f in extra_blocked_fams {
-        blocked.insert(f.clone());
-    }
-
-    let (core_tiers, _) = pdb.build_mod_pool(
-        &parsed.slot_key,
-        side,
-        min_ilvl,
-        parsed.ilvl.max(1),
-        &blocked,
-    );
-
-    let mut out: Vec<ScoredPoolMod> = Vec::with_capacity(core_tiers.len() + 16);
-    let mut core_weight_sum = 0.0_f64;
-
-    for t in core_tiers {
-        let w = (t.weight as f64).max(1.0);
-        let rendered = render_poe2db_midroll_text(&t.text);
-        if rendered.is_empty() {
-            continue;
-        }
-        let val = estimate_mod_value_div(parsed, &rendered, t.tier, base_div, model, overrides);
-        core_weight_sum += w;
-        out.push(ScoredPoolMod {
-            text: rendered,
+    let score = |t: PooledTier| {
+        let text = render_poe2db_midroll_text(&t.text);
+        (!text.is_empty()).then(|| ScoredPoolMod {
+            est_value_div: estimate_mod_value_div(parsed, &text, t.tier, base_div, model, overrides),
+            text,
             family: t.family,
             tier: t.tier,
-            weight: w,
-            is_lord: false,
-            is_desecrated: false,
-            est_value_div: val,
-        });
-    }
-
-    if include_desecrated {
-        let des_mods =
-            pdb.lord_desecrated_pool(&parsed.slot_key, side, "", parsed.ilvl.max(1), &blocked);
-        if !des_mods.is_empty() {
-            // Honor explicit weights when known; when `weight_known == false`, assign a uniform
-            // relative weight totaling ~12% of the core pool (matching poe2db.rs).
-            let any_known = des_mods.iter().any(|m| m.weight_known && m.weight > 0);
-            let unk_w = if core_weight_sum > 0.0 {
-                (0.12 * core_weight_sum) / (des_mods.len() as f64)
-            } else {
-                100.0
-            };
-            for m in des_mods {
-                let rendered = render_poe2db_midroll_text(&m.text);
-                if rendered.is_empty() {
-                    continue;
-                }
-                let w = if any_known && m.weight_known && m.weight > 0 {
-                    m.weight as f64
-                } else {
-                    unk_w.max(1.0)
-                };
-                let val =
-                    estimate_mod_value_div(parsed, &rendered, 1, base_div, model, overrides);
-                out.push(ScoredPoolMod {
-                    text: rendered,
-                    family: m.family,
-                    tier: 1,
-                    weight: w,
-                    is_lord: !m.lord.trim().is_empty(),
-                    is_desecrated: true,
-                    est_value_div: val,
-                });
-            }
-        }
-    }
-
-    out
-}
-
-/// Build the exact eligible Abyssal Lord pool from `Poe2Db` and score every mod in it.
-#[allow(clippy::too_many_arguments)]
-pub fn build_scored_lord_pool(
-    parsed: &ParsedItem,
-    side: &str,
-    lord_key: &str,
-    replacing_idx: Option<usize>,
-    pdb: &Poe2Db,
-    model: &LocalFactorModel,
-    overrides: &ModelOverridesFile,
-    base_div: f64,
-) -> Vec<ScoredPoolMod> {
-    if pdb.is_empty() {
-        return Vec::new();
-    }
-    let blocked = existing_families_for_side(parsed, side, replacing_idx, pdb);
-    let raw = pdb.lord_desecrated_pool(
-        &parsed.slot_key,
-        side,
-        lord_key,
-        parsed.ilvl.max(1),
-        &blocked,
-    );
-    let mut out: Vec<ScoredPoolMod> = Vec::with_capacity(raw.len());
-    for m in raw {
-        let rendered = render_poe2db_midroll_text(&m.text);
-        if rendered.is_empty() {
-            continue;
-        }
-        let w = if m.weight_known && m.weight > 0 {
-            m.weight as f64
-        } else {
-            1.0
-        };
-        let val = estimate_mod_value_div(parsed, &rendered, 1, base_div, model, overrides);
-        out.push(ScoredPoolMod {
-            text: rendered,
-            family: m.family,
-            tier: 1,
-            weight: w,
-            is_lord: true,
-            is_desecrated: true,
-            est_value_div: val,
-        });
-    }
-    out
-}
-
-/// Exact `k`-draw pick-best probability distribution over `entries` (sorted descending by
-/// `est_value_div`).
-/// - `k == 1`: exact `w_i / sum(w)`.
-/// - `k == 2` or `k == 3`:
-///   - When `entries.len() <= 12`: exact without-replacement tuple enumeration (skipping duplicate
-///     families within a single Well reveal!).
-///   - When `entries.len() > 12`: exact cumulative order statistic `F_le^k - F_lt^k` (grouped by
-///     value order, normalized cleanly to sum `1.0`).
-pub fn compute_k_draw_pick_best_probs(entries: &[ScoredPoolMod], k: usize) -> Vec<f64> {
-    let n = entries.len();
-    if n == 0 || k == 0 {
-        return Vec::new();
-    }
-    let total_w: f64 = entries.iter().map(|e| e.weight.max(0.0)).sum();
-    if total_w <= 0.0 {
-        return vec![0.0; n];
-    }
-    if k == 1 || n == 1 {
-        return entries.iter().map(|e| e.weight.max(0.0) / total_w).collect();
-    }
-    let distinct_fams: HashSet<&str> = entries
-        .iter()
-        .enumerate()
-        .map(|(i, e)| {
-            if e.family.is_empty() {
-                entries[i].text.as_str()
-            } else {
-                e.family.as_str()
-            }
+            ilvl: t.ilvl,
+            weight: f64::from(t.weight),
+            weight_known: t.weight_known,
+            is_lord: t.desecrated_only,
+            is_desecrated: t.desecrated_only,
+            replaces: replacing_idx,
         })
-        .collect();
-    if k >= distinct_fams.len() {
-        // Drawing all distinct families guarantees the highest-value family's best tier appears!
-        let mut p = vec![0.0; n];
-        p[0] = 1.0;
-        return p;
-    }
-
-    // Exact sequential without-replacement draw probabilities for small pools (`n <= 12`):
-    // Sums `P(first = i) * P(second = j | fam != fam_i) * P(third = m | fam != fam_i, fam_j)`
-    // over all valid ordered draws, crediting `min(i, j, m)` (the highest-value drawn mod!).
-    // Unlike naive `wa*wb*wc`, this is 100% mathematically exact for BOTH uniform AND unequal weights!
-    if n <= 12 {
-        let mut win_p = vec![0.0_f64; n];
-        let same_fam = |x: usize, y: usize| -> bool {
-            x == y || (!entries[x].family.is_empty() && entries[x].family == entries[y].family)
-        };
-        if k == 2 {
-            for a in 0..n {
-                let pa = entries[a].weight / total_w;
-                let rem_b: f64 = (0..n)
-                    .filter(|&b| !same_fam(a, b))
-                    .map(|b| entries[b].weight)
-                    .sum();
-                if rem_b <= 0.0 {
-                    win_p[a] += pa;
-                    continue;
-                }
-                for b in 0..n {
-                    if same_fam(a, b) {
-                        continue;
-                    }
-                    let pb = entries[b].weight / rem_b;
-                    win_p[a.min(b)] += pa * pb;
-                }
-            }
-        } else {
-            // k == 3
-            for a in 0..n {
-                let pa = entries[a].weight / total_w;
-                let rem_b: f64 = (0..n)
-                    .filter(|&b| !same_fam(a, b))
-                    .map(|b| entries[b].weight)
-                    .sum();
-                if rem_b <= 0.0 {
-                    win_p[a] += pa;
-                    continue;
-                }
-                for b in 0..n {
-                    if same_fam(a, b) {
-                        continue;
-                    }
-                    let pb = entries[b].weight / rem_b;
-                    let rem_c: f64 = (0..n)
-                        .filter(|&c| !same_fam(a, c) && !same_fam(b, c))
-                        .map(|c| entries[c].weight)
-                        .sum();
-                    if rem_c <= 0.0 {
-                        win_p[a.min(b)] += pa * pb;
-                        continue;
-                    }
-                    for c in 0..n {
-                        if same_fam(a, c) || same_fam(b, c) {
-                            continue;
-                        }
-                        let pc = entries[c].weight / rem_c;
-                        win_p[a.min(b).min(c)] += pa * pb * pc;
-                    }
-                }
-            }
-        }
-        let sum_p: f64 = win_p.iter().sum();
-        if sum_p > 1e-12 {
-            for p in &mut win_p {
-                *p /= sum_p;
-            }
-            return win_p;
-        }
-    }
-
-    // Exact order-statistic `F_le^k - F_lt^k` for large pools (`n > 12`), iterating from worst
-    // (`n - 1`) to best (`0`) so `cum_worse` tracks strictly worse weight mass cleanly.
-    let mut probs = vec![0.0_f64; n];
-    let mut cum_worse = 0.0_f64;
-    let kf = k as i32;
-    for i in (0..n).rev() {
-        let f_lt = (cum_worse / total_w).clamp(0.0, 1.0);
-        cum_worse += entries[i].weight.max(0.0);
-        let f_le = (cum_worse / total_w).clamp(0.0, 1.0);
-        probs[i] = (f_le.powi(kf) - f_lt.powi(kf)).max(0.0);
-    }
-    let p_sum: f64 = probs.iter().sum();
-    if p_sum > 1e-12 {
-        for p in &mut probs {
-            *p /= p_sum;
-        }
-    }
-    probs
+    };
+    tiers.into_iter().filter_map(score).collect()
 }
 
-/// Exact Abyssal Lord Omen distribution following PoE2 1.0 Well of Souls rules:
-/// - `N >= 3`: all 3 choices drawn without replacement from `lord_entries` (`C(N, 3)` exact!).
-/// - `0 < N < 3`: ALL `N` Lord mods appear (`100%` guaranteed floor = best Lord mod!), and the
-///   remaining `3 - N` slot(s) are drawn from `normal_entries` (giving exact upgrade odds when
-///   any normal mod beats the best Lord mod!).
-pub fn compute_lord_omen_distribution(
-    lord_entries: &[ScoredPoolMod],
-    normal_entries: &[ScoredPoolMod],
-) -> Vec<(ScoredPoolMod, f64)> {
-    let n = lord_entries.len();
-    if n == 0 {
-        return Vec::new();
-    }
-
-    let mut lords = lord_entries.to_vec();
-    lords.sort_by(|a, b| b.est_value_div.total_cmp(&a.est_value_div));
-
-    if n >= 3 {
-        let probs = compute_k_draw_pick_best_probs(&lords, 3);
-        return lords
-            .into_iter()
-            .zip(probs)
-            .filter(|(_, p)| *p > 1e-9)
-            .collect();
-    }
-
-    // 0 < N < 3: all N Lord mods are guaranteed to appear, and `rem = 3 - N` slots come from normal_entries!
-    let rem = 3 - n;
-    let best_lord = lords[0].clone();
-    let lord_floor_val = best_lord.est_value_div;
-
-    if normal_entries.is_empty() {
-        return vec![(best_lord, 1.0)];
-    }
-
-    let mut normals = normal_entries.to_vec();
-    normals.sort_by(|a, b| b.est_value_div.total_cmp(&a.est_value_div));
-    let norm_probs = compute_k_draw_pick_best_probs(&normals, rem);
-
-    let mut dist: Vec<(ScoredPoolMod, f64)> = Vec::new();
-    let mut upgrade_prob = 0.0_f64;
-    for (entry, p) in normals.into_iter().zip(norm_probs) {
-        if entry.est_value_div > lord_floor_val * 1.001 && p > 1e-9 {
-            upgrade_prob += p;
-            dist.push((entry, p));
+impl From<&ScoredPoolMod> for DrawMod {
+    fn from(m: &ScoredPoolMod) -> Self {
+        Self {
+            groups: m.family.clone(),
+            weight: m.weight,
+            weight_known: m.weight_known,
+            desecrated_only: m.is_desecrated,
         }
     }
-    let floor_prob = (1.0 - upgrade_prob).max(0.0);
-    if floor_prob > 1e-9 {
-        dist.push((best_lord, floor_prob));
+}
+
+/// Each mod of `pool` with the chance that it is taken, and the draw behind it.
+pub type PickOdds = (Vec<(ScoredPoolMod, f64)>, Draw);
+
+/// The best of `draws` mods drawn by weight. Best mods first; mods that are never taken are left out.
+pub fn best_drawn(mut pool: Vec<ScoredPoolMod>, draws: usize) -> PickOdds {
+    pool.sort_by(compare_scored_mods_desc);
+    with_odds(pool, |mods| Draw::by_weight(mods, draws))
+}
+
+/// The best mod the Well of Souls offers. With `lord`, the Desecrated-only mods in `pool` are one Lord's,
+/// and they win near-ties: an ordinary mod is only taken when it beats the best of them by 0.1%.
+pub fn best_offered(mut pool: Vec<ScoredPoolMod>, lord: bool) -> PickOdds {
+    pool.sort_by(compare_scored_mods_desc);
+    if lord {
+        let best_lord = pool.iter().find(|m| m.is_desecrated).map_or(0.0, |m| m.est_value_div);
+        // The sort is stable, so each of the three groups stays best first.
+        pool.sort_by_key(|m| match m.is_desecrated {
+            false if m.est_value_div > best_lord * 1.001 => 0,
+            true => 1,
+            false => 2,
+        });
     }
-    dist.sort_by(|a, b| compare_scored_mods_desc(&a.0, &b.0));
-    dist
+    with_odds(pool, |mods| Draw::well(mods, lord, WELL_CHOICES))
+}
+
+fn with_odds(pool: Vec<ScoredPoolMod>, draw: impl Fn(&[DrawMod]) -> Draw) -> PickOdds {
+    let draw = draw(&pool.iter().map(DrawMod::from).collect::<Vec<_>>());
+    let odds = draw.best_of();
+    (pool.into_iter().zip(odds).filter(|(_, p)| *p > 1e-9).collect(), draw)
 }
 
 fn compare_scored_mods_desc(a: &ScoredPoolMod, b: &ScoredPoolMod) -> std::cmp::Ordering {
@@ -605,8 +364,16 @@ fn representative_bucket_entry(slice: &[(ScoredPoolMod, f64)]) -> Option<&Scored
         })
 }
 
-/// Evaluate a standard (non-Lord) pool crafting move (1-draw Exalt/Whittle or 3-draw Well /
-/// Forgemark / 2-Frac Cycle) using 100% real `poe2db_1_0.json` entries + `LocalFactorModel`.
+/// What an item is worth without the mod being replaced, or as it is when nothing is.
+fn value_without(root_unified_div: f64, replacing_idx: Option<usize>, removed_factor: f64) -> f64 {
+    match replacing_idx {
+        Some(_) => (root_unified_div / removed_factor.clamp(0.5, 25.0)).max(0.01),
+        None => root_unified_div.max(0.01),
+    }
+}
+
+/// Evaluate a pool move without a Lord omen: the best of `draws_k` mods by weight, or the best mod the Well
+/// of Souls offers when `include_desecrated`.
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate_normal_pool_move(
     parsed: &ParsedItem,
@@ -625,52 +392,130 @@ pub fn evaluate_normal_pool_move(
     overrides: &ModelOverridesFile,
     root_unified_div: f64,
 ) -> Option<ExactPoolEval> {
-    let base_div = if replacing_idx.is_some() {
-        (root_unified_div / removed_factor.clamp(0.5, 25.0)).max(0.01)
-    } else {
-        root_unified_div.max(0.01)
-    };
-
-    let mut entries = build_scored_normal_pool(
-        parsed,
-        side,
-        min_ilvl,
-        include_desecrated,
-        &HashSet::new(),
-        replacing_idx,
-        pdb,
-        model,
-        overrides,
-        base_div,
+    let base_div = value_without(root_unified_div, replacing_idx, removed_factor);
+    let desecrated = if include_desecrated { Desecrated::AnyLord } else { Desecrated::None };
+    let pool = build_scored_pool(
+        parsed, side, min_ilvl, desecrated, replacing_idx, pdb, model, overrides, base_div,
     );
-    if entries.is_empty() {
-        return None;
+    let pool_size = pool.len();
+    let (dist, draw) =
+        if include_desecrated { best_offered(pool, false) } else { best_drawn(pool, draws_k) };
+    summarize_pool_move(
+        parsed,
+        item_text,
+        &dist,
+        pool_size,
+        draw.estimates().to_vec(),
+        |_| removed_factor,
+        mark_fractured,
+        mark_desecrated,
+        verb_label,
+        root_unified_div.max(base_div),
+    )
+}
+
+/// The mod a Chaos Orb adds after removing one of `removals` at random, best first. It can land on the side
+/// of the removed mod or on any other side with room. Each removal comes with the value factor of its mod.
+#[allow(clippy::too_many_arguments)]
+pub fn replacement_odds(
+    parsed: &ParsedItem,
+    removals: &[(usize, f64)],
+    min_ilvl: u8,
+    pdb: &Poe2Db,
+    model: &LocalFactorModel,
+    overrides: &ModelOverridesFile,
+    root_unified_div: f64,
+) -> (Vec<(ScoredPoolMod, f64)>, Vec<&'static Estimate>) {
+    let (_, meta) = state_from_parsed(parsed);
+    let (max_p, max_s) = meta.max_ps();
+    let mut dist = Vec::new();
+    let mut estimates: Vec<&'static Estimate> = Vec::new();
+    for &(idx, factor) in removals {
+        let base_div = value_without(root_unified_div, Some(idx), factor);
+        let has_room = |side: &str, max: u8| {
+            let left = parsed.mods.iter().enumerate().filter(|(i, m)| *i != idx && m.side == side).count();
+            left < usize::from(max)
+        };
+        let sides: Vec<&str> =
+            [("prefix", max_p), ("suffix", max_s)].into_iter().filter(|(s, max)| has_room(s, *max)).map(|(s, _)| s).collect();
+        let pool = sides
+            .iter()
+            .flat_map(|side| {
+                build_scored_pool(
+                    parsed, side, min_ilvl, Desecrated::None, Some(idx), pdb, model, overrides, base_div,
+                )
+            })
+            .collect();
+        let (odds, draw) = best_drawn(pool, 1);
+        dist.extend(odds.into_iter().map(|(m, p)| (m, p / removals.len() as f64)));
+        let both_sides = (sides.len() > 1).then_some(&SIDE_BY_WEIGHT);
+        for e in both_sides.into_iter().chain(draw.estimates().iter().copied()) {
+            if !estimates.contains(&e) {
+                estimates.push(e);
+            }
+        }
     }
+    dist.sort_by(|a, b| compare_scored_mods_desc(&a.0, &b.0));
+    (dist, estimates)
+}
 
-    entries.sort_by(compare_scored_mods_desc);
-    let probs = compute_k_draw_pick_best_probs(&entries, draws_k);
-    let pool_size = entries.len();
+/// Evaluate a Chaos Orb that removes one of `removals`, see [`replacement_odds`].
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_replacement_move(
+    parsed: &ParsedItem,
+    item_text: &str,
+    removals: &[(usize, f64)],
+    min_ilvl: u8,
+    verb_label: &str,
+    pdb: &Poe2Db,
+    model: &LocalFactorModel,
+    overrides: &ModelOverridesFile,
+    root_unified_div: f64,
+) -> Option<ExactPoolEval> {
+    let (dist, estimates) =
+        replacement_odds(parsed, removals, min_ilvl, pdb, model, overrides, root_unified_div);
+    let factor_of = |idx: Option<usize>| {
+        removals.iter().find(|(i, _)| Some(*i) == idx).map_or(1.0, |(_, factor)| *factor)
+    };
+    let ref_div = removals
+        .iter()
+        .map(|&(idx, factor)| value_without(root_unified_div, Some(idx), factor))
+        .fold(root_unified_div, f64::max);
+    // A mod that can follow several removals is still one mod.
+    let pool_size =
+        dist.iter().map(|(m, _)| (&m.family, &m.text, m.tier)).collect::<HashSet<_>>().len();
+    summarize_pool_move(
+        parsed, item_text, &dist, pool_size, estimates, factor_of, false, false, verb_label, ref_div,
+    )
+}
 
-    let dist: Vec<(ScoredPoolMod, f64)> = entries
-        .into_iter()
-        .zip(probs)
-        .filter(|(_, p)| *p > 1e-9)
-        .collect();
+/// Boil exact odds (best mods first) down to top mods and at most three outcomes to price.
+#[allow(clippy::too_many_arguments)]
+fn summarize_pool_move(
+    parsed: &ParsedItem,
+    item_text: &str,
+    dist: &[(ScoredPoolMod, f64)],
+    pool_size: usize,
+    estimates: Vec<&'static Estimate>,
+    removed_factor_of: impl Fn(Option<usize>) -> f64,
+    mark_fractured: bool,
+    mark_desecrated: bool,
+    verb_label: &str,
+    ref_div: f64,
+) -> Option<ExactPoolEval> {
     if dist.is_empty() {
         return None;
     }
-
     let local_ev_div: f64 = dist.iter().map(|(e, p)| e.est_value_div * p).sum();
 
     // Top-6 exact individual mod odds (deduplicated by family for clean display, summing tier probs)
-    let top_mod_odds = summarize_top_mod_odds(&dist, 6);
+    let top_mod_odds = summarize_top_mod_odds(dist, 6);
 
     // Partition exact distribution into 3 tight, probability-bounded quantiles anchored to Stage C:
     //   1. Top Hit: strictly above `ref_div * 1.15`, capped at <= 25% cumulative mass (so a single
     //      jackpot exemplar can NEVER be multiplied by 60%–100% of a broad pool!)
     //   2. Mid:     entries >= `ref_div * 0.98`, capped at <= 35% cumulative mass
     //   3. Miss:    remaining pool mass (priced algebraically via `RemoveModFactor`)
-    let ref_div = root_unified_div.max(base_div);
     let hit_thresh = ref_div * 1.15;
     let mid_thresh = ref_div * 0.98;
 
@@ -686,7 +531,7 @@ pub fn evaluate_normal_pool_move(
         // Cold-start slot (no learned curves yet): split by exact cumulative probability quantiles
         // so Stage C `poe2price -m` anchors real top + mid `poe2db` mods while keeping miss algebraic.
         let mut acc = 0.0_f64;
-        for item in &dist {
+        for item in dist {
             if acc < 0.15 {
                 top_slice.push(item.clone());
             } else if acc < 0.45 {
@@ -702,7 +547,7 @@ pub fn evaluate_normal_pool_move(
     } else {
         let mut top_mass = 0.0_f64;
         let mut mid_mass = 0.0_f64;
-        for item in &dist {
+        for item in dist {
             let v = item.0.est_value_div;
             if v >= hit_thresh && (top_slice.is_empty() || top_mass + item.1 <= 0.25) {
                 top_mass += item.1;
@@ -731,7 +576,7 @@ pub fn evaluate_normal_pool_move(
                 synthesized_text: Some(remove_mod_and_add(
                     item_text,
                     parsed,
-                    replacing_idx,
+                    rep.replaces,
                     Some(&rep.text),
                     false,
                     mark_fractured,
@@ -753,7 +598,7 @@ pub fn evaluate_normal_pool_move(
                 synthesized_text: Some(remove_mod_and_add(
                     item_text,
                     parsed,
-                    replacing_idx,
+                    rep.replaces,
                     Some(&rep.text),
                     false,
                     mark_fractured,
@@ -775,7 +620,7 @@ pub fn evaluate_normal_pool_move(
                 synthesized_text: Some(remove_mod_and_add(
                     item_text,
                     parsed,
-                    replacing_idx,
+                    rep.replaces,
                     Some(&rep.text),
                     false,
                     mark_fractured,
@@ -783,7 +628,9 @@ pub fn evaluate_normal_pool_move(
                 )),
                 extra_cost_div: 0.0,
                 fixed_value_div: None,
-                algebra: Some(OutcomeAlgebra::RemoveModFactor { removed_factor }),
+                algebra: Some(OutcomeAlgebra::RemoveModFactor {
+                    removed_factor: removed_factor_of(rep.replaces),
+                }),
             });
         }
     }
@@ -796,13 +643,14 @@ pub fn evaluate_normal_pool_move(
         top_mod_odds,
         outcomes,
         lord_option_texts: Vec::new(),
+        all_lord_options_shown: false,
+        estimates,
     })
 }
 
 /// Evaluate ANY Abyssal Lord Omen (`amanamu` / `kurgal` / `ulaman`) on ANY eligible slot & side
-/// directly from `poe2db_1_0.json` + `LocalFactorModel`, implementing the exact PoE2 1.0 Well of
-/// Souls rules (`N >= 3` -> `C(N, 3)` from Lord pool; `N < 3` -> all `N` Lord mods guaranteed +
-/// `3 - N` options from normal pool).
+/// directly from `poe2db_1_0.json` + `LocalFactorModel`. The Well offers that Lord's mods first and
+/// fills what is left with ordinary mods.
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate_lord_pool_move(
     parsed: &ParsedItem,
@@ -817,55 +665,21 @@ pub fn evaluate_lord_pool_move(
     overrides: &ModelOverridesFile,
     root_unified_div: f64,
 ) -> Option<ExactPoolEval> {
-    let base_div = if replacing_idx.is_some() {
-        (root_unified_div / removed_factor.clamp(0.5, 25.0)).max(0.01)
-    } else {
-        root_unified_div.max(0.01)
-    };
-
-    let mut lord_entries = build_scored_lord_pool(
-        parsed,
-        side,
-        lord_key,
-        replacing_idx,
-        pdb,
-        model,
-        overrides,
-        base_div,
+    let base_div = value_without(root_unified_div, replacing_idx, removed_factor);
+    let pool = build_scored_pool(
+        parsed, side, 0, Desecrated::Lord(lord_key), replacing_idx, pdb, model, overrides, base_div,
     );
+    let mut lord_entries: Vec<ScoredPoolMod> = pool.iter().filter(|e| e.is_lord).cloned().collect();
     if lord_entries.is_empty() {
         return None;
     }
-
     lord_entries.sort_by(compare_scored_mods_desc);
     let lord_n = lord_entries.len();
-    let normal_fill_slots = 3usize.saturating_sub(lord_n);
     let lord_option_texts: Vec<String> = lord_entries.iter().map(|e| e.text.clone()).collect();
 
-    // Only build the normal fill pool when `lord_n < 3` (since 3 - N Well slots draw from normal pool).
-    let normal_entries = if normal_fill_slots > 0 {
-        let lord_fams: HashSet<String> = lord_entries
-            .iter()
-            .filter(|e| !e.family.is_empty())
-            .map(|e| e.family.clone())
-            .collect();
-        build_scored_normal_pool(
-            parsed,
-            side,
-            0,
-            true,
-            &lord_fams,
-            replacing_idx,
-            pdb,
-            model,
-            overrides,
-            base_div,
-        )
-    } else {
-        Vec::new()
-    };
-
-    let dist = compute_lord_omen_distribution(&lord_entries, &normal_entries);
+    let (dist, draw) = best_offered(pool, true);
+    let normal_fill_slots = draw.ordinary_choices();
+    let all_lord_options_shown = draw.shows_all_desecrated_only();
     if dist.is_empty() {
         return None;
     }
@@ -874,7 +688,7 @@ pub fn evaluate_lord_pool_move(
     let top_mod_odds = summarize_top_mod_odds(&dist, 6);
 
     let mut outcomes: Vec<CandidateOutcome> = Vec::with_capacity(3);
-    if lord_n <= 3 {
+    if all_lord_options_shown {
         // Case 1: N == 3 (all 3 Well choices are the 3 Lord mods) -> 100% pick best Lord mod!
         // Case 2: N < 3 (all N Lord mods guaranteed + `3 - N` normal choices):
         //   - If normal upgrades >= 5% probability, emit Upgrade branch + Guaranteed Lord floor!
@@ -957,12 +771,14 @@ pub fn evaluate_lord_pool_move(
             });
         }
     } else {
-        // N > 3: emit exact top-2 winning Lord mods + any tail (`3/N` exact order-stat probs!)
+        // Not every Lord mod fits in the offer: emit exact top-2 winning Lord mods + any tail (`3/N` exact order-stat probs!)
+        let kind = |e: &ScoredPoolMod| if e.is_lord { lord_display } else { "normal" };
         let (top0, p0) = &dist[0];
         outcomes.push(CandidateOutcome {
             label: format!(
-                "Unveil ({:.0}% {lord_display}): {}",
+                "Unveil ({:.0}% {}): {}",
                 p0 * 100.0,
+                kind(top0),
                 short_snippet(&top0.text)
             ),
             prob: *p0,
@@ -984,8 +800,9 @@ pub fn evaluate_lord_pool_move(
             let (top1, p1) = &dist[1];
             outcomes.push(CandidateOutcome {
                 label: format!(
-                    "Alt ({:.0}% {lord_display}): {}",
+                    "Alt ({:.0}% {}): {}",
                     p1 * 100.0,
+                    kind(top1),
                     short_snippet(&top1.text)
                 ),
                 prob: *p1,
@@ -1011,8 +828,9 @@ pub fn evaluate_lord_pool_move(
         {
             outcomes.push(CandidateOutcome {
                 label: format!(
-                    "Fallback ({:.0}% {lord_display}): {}",
+                    "Fallback ({:.0}% {}): {}",
                     rem_p * 100.0,
+                    kind(tail_rep),
                     short_snippet(&tail_rep.text)
                 ),
                 prob: rem_p,
@@ -1041,6 +859,8 @@ pub fn evaluate_lord_pool_move(
         top_mod_odds,
         outcomes,
         lord_option_texts,
+        all_lord_options_shown,
+        estimates: draw.estimates().to_vec(),
     })
 }
 
@@ -1099,14 +919,17 @@ mod pool_eval_unit_tests {
                 family: format!("Fam{i}"),
                 text: format!("Mod {i}"),
                 tier: 1,
+                ilvl: 65,
                 weight: w,
+                weight_known: true,
                 est_value_div: (10 - i) as f64,
                 is_lord: false,
                 is_desecrated: false,
+                replaces: None,
             })
             .collect();
 
-        let got = compute_k_draw_pick_best_probs(&entries, 3);
+        let got = best_drawn(entries, 3).1.best_of();
         let sum: f64 = got.iter().sum();
         assert!((sum - 1.0).abs() < 1e-12, "probabilities must sum to 1, got {sum}");
 

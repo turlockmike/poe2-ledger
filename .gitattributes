@@ -1,2 +1,2 @@
 # Hash-checked by tests, so no line-ending conversion on checkout.
-crates/poe2-craft-solver/tests/golden/crafting_golden_v1.json -text
+crates/poe2-craft-solver/tests/golden/*.json -text

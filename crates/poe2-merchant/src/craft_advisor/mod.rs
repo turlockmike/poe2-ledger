@@ -16,6 +16,12 @@ pub mod synth;
 pub mod unveil;
 
 #[cfg(test)]
+#[path = "../../../poe2-craft-solver/tests/golden/mod.rs"]
+mod golden;
+#[cfg(test)]
+mod golden_tests;
+
+#[cfg(test)]
 mod tests;
 
 use crate::local_model::{load_local_factor_model_cached, load_model_overrides_cached};
@@ -40,9 +46,8 @@ pub use moves::{
     generate_candidate_moves_with_model, lookup_mod_factor,
 };
 pub use pool_eval::{
-    ExactPoolEval, ModOddsEntry, ScoredPoolMod, compute_k_draw_pick_best_probs,
-    compute_lord_omen_distribution, evaluate_lord_pool_move, evaluate_normal_pool_move,
-    render_poe2db_midroll_text,
+    ExactPoolEval, ModOddsEntry, ScoredPoolMod, evaluate_lord_pool_move, evaluate_normal_pool_move,
+    evaluate_replacement_move, render_poe2db_midroll_text,
 };
 pub use synth::{
     BREACH_MAX_QUALITY_MOD_TEXT, HORROR_MOD_TEXT, add_horror_and_project_runes,

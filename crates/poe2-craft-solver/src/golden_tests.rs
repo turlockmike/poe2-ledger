@@ -220,7 +220,7 @@ fn pool_share(case: &Case, s: &Setup, st: &CraftState, sides: &[u8], catalyst: u
 
 #[test]
 fn golden_items_read_back_exactly() {
-    let golden = Golden::load();
+    let golden = Golden::load_all().remove(0);
     for case in &golden.cases {
         let s = setup(&golden, case);
         assert_eq!(s.parsed.mods.len(), case.item.mods.len(), "{}", case.id);
@@ -237,7 +237,7 @@ fn golden_items_read_back_exactly() {
 
 #[test]
 fn golden_illegal_actions_are_not_offered_and_do_nothing() {
-    let golden = Golden::load();
+    let golden = Golden::load_all().remove(0);
     let mut wrong = Vec::new();
     for case in golden.cases.iter().filter(|c| c.expect.legal == Some(false)) {
         let s = setup(&golden, case);
@@ -259,7 +259,7 @@ fn golden_illegal_actions_are_not_offered_and_do_nothing() {
 /// cut to the 28 likeliest, so this looks at the pools rather than at [`transitions`].
 #[test]
 fn golden_added_mods_match_the_pools() {
-    let golden = Golden::load();
+    let golden = Golden::load_all().remove(0);
     let mut skipped = Vec::new();
     let mut wrong = Vec::new();
     for case in golden.cases.iter().filter(|c| c.event.as_deref() == Some("adds")) {
@@ -318,7 +318,7 @@ fn golden_added_mods_match_the_pools() {
 
 #[test]
 fn golden_removals_match() {
-    let golden = Golden::load();
+    let golden = Golden::load_all().remove(0);
     for case in golden.cases.iter().filter(|c| c.event.as_deref() == Some("removes")) {
         let s = setup(&golden, case);
         let act = case_action(case).expect("removals have an action");
@@ -341,7 +341,7 @@ fn golden_removals_match() {
 
 #[test]
 fn golden_well_offers_match() {
-    let golden = Golden::load();
+    let golden = Golden::load_all().remove(0);
     let mut wrong = Vec::new();
     let mut skipped = Vec::new();
     for case in golden.cases.iter().filter(|c| c.event.as_deref() == Some("offers")) {
@@ -396,7 +396,7 @@ fn golden_well_offers_match() {
 /// Lightning share tokens, so the coarse family mask cannot say so: the exact groups must.
 #[test]
 fn a_held_or_added_mod_blocks_its_own_group() {
-    let golden = Golden::load();
+    let golden = Golden::load_all().remove(0);
     let elements = ["FireResistance", "ColdResistance", "LightningResistance"];
     let find = |id: &str| golden.cases.iter().find(|c| c.id == id).expect("case exists");
     let share = |s: &Setup, st: &CraftState| {

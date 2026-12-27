@@ -12,7 +12,7 @@
 #![forbid(unsafe_code)]
 
 use crate::craft_advisor::pool_eval::{
-    ModOddsEntry, evaluate_lord_pool_move, evaluate_normal_pool_move,
+    ExactPoolEval, ModOddsEntry, evaluate_lord_pool_move, evaluate_normal_pool_move, evaluate_replacement_move,
 };
 use crate::craft_advisor::synth::{
     BREACH_MAX_QUALITY_MOD_TEXT, add_horror_and_project_runes, remove_mod_and_add,
@@ -26,8 +26,8 @@ use poe2_craft_solver::state::{
     SLOT_BOOTS, SLOT_FOCUS, SLOT_GLOVES, SLOT_HELMET, SLOT_RING, slot_category, slot_key_to_id,
 };
 use poe2_craft_solver::{
-    ParsedItem, ParsedMod, Poe2Db, SolverPrices, compute_finishing_cost, has_unrevealed_veil,
-    state_from_parsed,
+    ParsedItem, ParsedMod, Poe2Db, SolverPrices, WELL_CHOICES, compute_finishing_cost,
+    has_unrevealed_veil, state_from_parsed,
 };
 
 /// Zero-call (`0.001ms`) local multiplicative algebra using Stage A `poe2price -m` per-mod
@@ -336,19 +336,37 @@ fn short_mod_snippet(text: &str) -> String {
     }
 }
 
-fn format_top_odds_line(pool_size: usize, odds: &[ModOddsEntry]) -> Option<String> {
-    if odds.is_empty() {
+/// The mods an Omen of Whittling can remove: the unfractured ones with the lowest modifier level, at random.
+/// Empty when a level is unknown, because the wrong mod could then be named.
+pub(crate) fn whittling_targets(parsed: &ParsedItem) -> Vec<usize> {
+    let open: Vec<(usize, u8)> =
+        parsed.mods.iter().enumerate().filter(|(_, m)| !m.fractured).map(|(i, m)| (i, m.ilvl)).collect();
+    let lowest = open.iter().map(|&(_, ilvl)| ilvl).min().unwrap_or(0);
+    if lowest == 0 {
+        return Vec::new();
+    }
+    open.into_iter().filter(|&(_, ilvl)| ilvl == lowest).map(|(i, _)| i).collect()
+}
+
+/// The top mods of a pool move with their odds, saying which estimates the odds depend on.
+fn format_top_odds_line(ev: &ExactPoolEval) -> Option<String> {
+    if ev.top_mod_odds.is_empty() {
         return None;
     }
-    let parts: Vec<String> = odds
+    let parts: Vec<String> = ev
+        .top_mod_odds
         .iter()
         .take(4)
         .map(|o| format!("{} ({:.1}%)", short_mod_snippet(&o.mod_text), o.prob * 100.0))
         .collect();
-    Some(format!(
-        "Exact poe2db pool ({pool_size} mods): {}",
-        parts.join(" · ")
-    ))
+    let pool_size = ev.pool_size;
+    let source = if ev.estimates.is_empty() {
+        format!("Exact poe2db pool ({pool_size} mods)")
+    } else {
+        let names: Vec<&str> = ev.estimates.iter().map(|e| e.name).collect();
+        format!("Estimated odds from the poe2db pool ({pool_size} mods; assumes {})", names.join(", "))
+    };
+    Some(format!("{source}: {}", parts.join(" · ")))
 }
 
 /// True when `parsed` exhibits the PoE2 Combined Hybrid `%ES` game-mechanic trap (`> 100%`
@@ -1260,12 +1278,12 @@ pub fn generate_candidate_moves_with_model(
                                 .map(|t| short_mod_snippet(t))
                                 .collect::<Vec<_>>()
                                 .join(" | ");
-                            let step2 = if ev.lord_pool_size <= 3 && ev.normal_fill_slots == 0 {
+                            let step2 = if ev.all_lord_options_shown && ev.normal_fill_slots == 0 {
                                 format!(
                                     "100% guaranteed ({}/{} {lord_display} options — all shown at Well): {pool_list}",
                                     ev.lord_pool_size, ev.lord_pool_size
                                 )
-                            } else if ev.normal_fill_slots > 0 {
+                            } else if ev.all_lord_options_shown {
                                 format!(
                                     "All {} {lord_display} option(s) guaranteed + {} normal pool option(s) at Well: {pool_list}",
                                     ev.lord_pool_size, ev.normal_fill_slots
@@ -1277,7 +1295,8 @@ pub fn generate_candidate_moves_with_model(
                                     .map(|o| o.prob * 100.0)
                                     .unwrap_or(0.0);
                                 format!(
-                                    "Well draws 3 of {} {lord_display} options (top pick {top_p:.0}%): {pool_list}",
+                                    "Well shows {} of {} {lord_display} options (top pick {top_p:.0}%): {pool_list}",
+                                    WELL_CHOICES - ev.normal_fill_slots,
                                     ev.lord_pool_size
                                 )
                             };
@@ -1288,7 +1307,7 @@ pub fn generate_candidate_moves_with_model(
                                 step2,
                             ];
                             if let Some(odds_line) =
-                                format_top_odds_line(ev.pool_size, &ev.top_mod_odds)
+                                format_top_odds_line(&ev)
                             {
                                 plan_steps.push(odds_line);
                             }
@@ -1363,7 +1382,7 @@ pub fn generate_candidate_moves_with_model(
                         format!("Apply {bone_name} into open {slot_lbl} (0% risk to existing mods)"),
                         "Unveil best of 3 options at Well of Souls".to_string(),
                     ];
-                    if let Some(odds_line) = format_top_odds_line(ev.pool_size, &ev.top_mod_odds) {
+                    if let Some(odds_line) = format_top_odds_line(&ev) {
                         plan_steps.push(odds_line);
                     }
                     moves.push(CandidateMove {
@@ -1460,7 +1479,7 @@ pub fn generate_candidate_moves_with_model(
                 "Slam Greater Exalted Orb into open {slot_prefix}{} (min ilvl 35)",
                 cur_cnt + 1
             )];
-            if let Some(odds_line) = format_top_odds_line(ev.pool_size, &ev.top_mod_odds) {
+            if let Some(odds_line) = format_top_odds_line(&ev) {
                 plan_steps.push(odds_line);
             }
             moves.push(CandidateMove {
@@ -1585,7 +1604,7 @@ pub fn generate_candidate_moves_with_model(
             ),
             "Repeat cycle on miss without needing Omen of Light!".to_string(),
         ];
-        if let Some(odds_line) = format_top_odds_line(ev.pool_size, &ev.top_mod_odds) {
+        if let Some(odds_line) = format_top_odds_line(&ev) {
             plan_steps.push(odds_line);
         }
         moves.push(CandidateMove {
@@ -1618,6 +1637,7 @@ pub fn generate_candidate_moves_with_model(
 
     // -----------------------------------------------------------------------
     // 9. 1x / 2x Forgemark (Incurable Hide / Auric Gold / Sanguine Iron, min_ilvl = 35)
+    //    The Reforging Bench turns each mark into one random mod of the same side; there is no choice.
     //    Target selection is 100% data-driven: lowest value-multiplier unfractured mod(s).
     // -----------------------------------------------------------------------
     if !is_fractured && !combined_es_trap && parsed.ilvl >= 65 {
@@ -1665,7 +1685,7 @@ pub fn generate_candidate_moves_with_model(
                 item_text,
                 &m0.side,
                 35,
-                3,
+                1,
                 false,
                 Some(w0),
                 w0_factor,
@@ -1684,7 +1704,7 @@ pub fn generate_candidate_moves_with_model(
                     ),
                     "Click Reveal at Reforging Bench (locks revealed mod as Fractured)".to_string(),
                 ];
-                if let Some(odds_line) = format_top_odds_line(ev0.pool_size, &ev0.top_mod_odds) {
+                if let Some(odds_line) = format_top_odds_line(&ev0) {
                     plan_steps.push(odds_line);
                 }
                 // Keep ev0's outcomes & odds available to reuse in 2x Forgemark (zero duplicate eval!)
@@ -1714,7 +1734,7 @@ pub fn generate_candidate_moves_with_model(
                         item_text,
                         &m1.side,
                         35,
-                        3,
+                        1,
                         false,
                         Some(w1),
                         w1_factor,
@@ -1895,91 +1915,61 @@ pub fn generate_candidate_moves_with_model(
     //     the wrong lowest-ilvl target when a mod's ilvl could not be resolved!
     // -----------------------------------------------------------------------
     if pricing.fair_div >= 2.0 {
-        let all_unfrac: Vec<(usize, &ParsedMod)> = parsed
-            .mods
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| !m.fractured)
+        let targets: Vec<(usize, f64)> = whittling_targets(parsed)
+            .into_iter()
+            .map(|i| {
+                let m = &parsed.mods[i];
+                (i, mod_value_multiplier(m, &parsed.slot_key, mod_factors, local_model, overrides))
+            })
             .collect();
-        let all_ilvl_known = !all_unfrac.is_empty() && all_unfrac.iter().all(|(_, m)| m.ilvl > 0);
-        if all_ilvl_known
-            && let Some(min_ilvl) = all_unfrac.iter().map(|(_, m)| m.ilvl).min()
+        let all_weak = targets.iter().all(|&(i, factor)| !parsed.mods[i].crafted && factor <= 1.25);
+        if !targets.is_empty()
+            && all_weak
+            && let (Some(whittle_div), Some(g_chaos_div)) = (
+                require_price_div(prices, "Omen of Whittling", &mut warnings),
+                require_price_div(prices, "Greater Chaos Orb", &mut warnings),
+            )
+            && let Some(ev) = evaluate_replacement_move(
+                parsed,
+                item_text,
+                &targets,
+                35,
+                "Whittle hit",
+                pdb,
+                local_model,
+                overrides,
+                root_div,
+            )
         {
-            let lowest: Vec<(usize, &ParsedMod)> = all_unfrac
-                .into_iter()
-                .filter(|(_, m)| m.ilvl == min_ilvl)
-                .collect();
-            let all_lowest_weak = !lowest.is_empty()
-                && lowest.iter().all(|(_, m)| {
-                    !m.crafted
-                        && mod_value_multiplier(
-                            m,
-                            &parsed.slot_key,
-                            mod_factors,
-                            local_model,
-                            overrides,
-                        ) <= 1.25
-                });
-            if all_lowest_weak
-                && let (Some(whittle_div), Some(g_chaos_div)) = (
-                    require_price_div(prices, "Omen of Whittling", &mut warnings),
-                    require_price_div(prices, "Greater Chaos Orb", &mut warnings),
-                )
-            {
-                let (wi, wm) = lowest[0];
-                let wm_factor = mod_value_multiplier(
-                    wm,
-                    &parsed.slot_key,
-                    mod_factors,
-                    local_model,
-                    overrides,
-                );
-                if let Some(ev) = evaluate_normal_pool_move(
-                    parsed,
-                    item_text,
-                    &wm.side,
-                    35,
-                    1,
-                    false,
-                    Some(wi),
-                    wm_factor,
-                    false,
-                    false,
-                    "Whittle hit",
-                    pdb,
-                    local_model,
-                    overrides,
-                    root_div,
-                ) {
-                    let w_slot = slot_num_label(parsed, wi);
-                    let mut plan_steps = vec![
-                        format!(
-                            "Verify in-game Whittling highlight targets {w_slot} (ilvl {min_ilvl} {})",
-                            short_mod_snippet(&wm.text)
-                        ),
-                        "Apply Omen of Whittling + Greater Chaos Orb (min ilvl 35)".to_string(),
-                    ];
-                    if let Some(odds_line) = format_top_odds_line(ev.pool_size, &ev.top_mod_odds) {
-                        plan_steps.push(odds_line);
-                    }
-                    moves.push(CandidateMove {
-                        move_id: "whittle_greater_chaos".to_string(),
-                        short_name: "Whittle + Gr. Chaos".to_string(),
-                        action_label: format!(
-                            "Omen of Whittling + Greater Chaos on {w_slot} (ilvl {min_ilvl}: {})",
-                            short_mod_snippet(&wm.text)
-                        ),
-                        badge: "WHITTLE".to_string(),
-                        target_slot: w_slot,
-                        target_mod: short_mod_snippet(&wm.text),
-                        cost_div: round_4dp(whittle_div + g_chaos_div),
-                        is_zero_risk: false,
-                        outcomes: ev.outcomes,
-                        plan_steps,
-                        top_mod_odds: ev.top_mod_odds,
-                    });
-                }
+            // Equally low mods are removed at random.
+            let min_ilvl = parsed.mods[targets[0].0].ilvl;
+            let each = |f: &dyn Fn(usize) -> String| {
+                targets.iter().map(|&(i, _)| f(i)).collect::<Vec<_>>().join(" or ")
+            };
+            let w_slot = each(&|i| slot_num_label(parsed, i));
+            let w_mod = each(&|i| short_mod_snippet(&parsed.mods[i].text));
+            let mut plan_steps = vec![
+                format!("Verify in-game Whittling highlight targets {w_slot} (ilvl {min_ilvl} {w_mod})"),
+                "Apply Omen of Whittling + Greater Chaos Orb (min ilvl 35)".to_string(),
+            ];
+            if let Some(odds_line) = format_top_odds_line(&ev) {
+                plan_steps.push(odds_line);
             }
+            moves.push(CandidateMove {
+                move_id: "whittle_greater_chaos".to_string(),
+                short_name: "Whittle + Gr. Chaos".to_string(),
+                action_label: format!(
+                    "Omen of Whittling + Greater Chaos on {w_slot} (ilvl {min_ilvl}: {w_mod})"
+                ),
+                badge: "WHITTLE".to_string(),
+                target_slot: w_slot,
+                target_mod: w_mod,
+                cost_div: round_4dp(whittle_div + g_chaos_div),
+                is_zero_risk: false,
+                outcomes: ev.outcomes,
+                plan_steps,
+                top_mod_odds: ev.top_mod_odds,
+            });
         }
     }
 

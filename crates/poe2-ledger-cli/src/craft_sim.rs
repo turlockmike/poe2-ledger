@@ -15,6 +15,7 @@ use poe2_craft_sim::{
     SolverPrices, SweetspotReport, SweetspotRequest, analyze_sweetspot, compute_odds_with_prices,
     simulate_funnel_with_sensitivity,
 };
+use poe2_craft_solver::WELL_CHOICES;
 use poe2_merchant::paths::{league_dir_under, resolve_league_dir};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -376,8 +377,8 @@ fn extra_slot_keys_if_needed(db: &Poe2Db, path: &Path) -> Vec<String> {
 pub fn validate_odds_args(args: &OddsArgs) -> Result<()> {
     poe2_craft_sim::odds::validate_cost_div(args.cost_div).map_err(|e| anyhow::anyhow!(e))?;
     poe2_craft_sim::odds::validate_max_tier(args.max_tier).map_err(|e| anyhow::anyhow!(e))?;
-    if args.choices == 0 {
-        bail!("Invalid --choices value (0): must be >= 1.");
+    if !(1..=WELL_CHOICES).contains(&usize::from(args.choices)) {
+        bail!("Invalid --choices value ({}): the Well of Souls offers 1 to {WELL_CHOICES} mods.", args.choices);
     }
     if args.bloodvial_total == 0 {
         bail!("Invalid --bloodvial-total value (0): must be >= 1.");
@@ -725,7 +726,13 @@ pub fn format_odds_terminal(report: &OddsReport) -> String {
         let _ = writeln!(
             out,
             "  {:<6} {:<4} {:>4} {:>7} {:>7}  {:<24}  Text",
-            "Side", "Tier", "iLvl", "Weight", "Draw1", "Family"
+            "Side",
+            "Tier",
+            "iLvl",
+            "Weight",
+            // A bone offers several mods at once, so this is the chance that the mod is among them.
+            if matches!(report.mechanic, CraftMechanic::Desecrate { .. }) { "Offered" } else { "Draw1" },
+            "Family"
         );
         let _ = writeln!(out, "  {}", "-".repeat(94));
         for m in report.matched_mods.iter().take(20) {
@@ -771,6 +778,8 @@ pub fn format_odds_terminal(report: &OddsReport) -> String {
         );
     }
 
+    write_estimates(&mut out, &report.estimates);
+
     if !report.warnings.is_empty() {
         let _ = writeln!(out);
         for w in &report.warnings {
@@ -779,6 +788,16 @@ pub fn format_odds_terminal(report: &OddsReport) -> String {
     }
 
     out
+}
+
+/// Say what the odds assume because the game data does not have it.
+fn write_estimates(out: &mut String, estimates: &[String]) {
+    if !estimates.is_empty() {
+        let _ = writeln!(out);
+    }
+    for e in estimates {
+        let _ = writeln!(out, "{e}");
+    }
 }
 
 /// Execute `pcb sweetspot` and return formatted terminal output or pretty JSON.
@@ -890,6 +909,7 @@ pub fn format_sweetspot_terminal(report: &SweetspotReport) -> String {
     if report.optimal_ilvl.is_none() && !report.suggestions.is_empty() {
         let _ = writeln!(out, "Suggest:  Try: {}", report.suggestions.join(", "));
     }
+    write_estimates(&mut out, &report.estimates);
 
     if let Some(ref cliff) = report.worst_dilution_cliff {
         let fams = if cliff.added_families.is_empty() {
@@ -1708,6 +1728,34 @@ mod tests {
                 "missing warning `{w}` in terminal output:\n{term}"
             );
         }
+    }
+
+    #[test]
+    fn odds_that_depend_on_estimates_say_so() {
+        let db = Poe2Db::load_from_str(
+            r#"{"Ring": {
+                "prefix": [{"family": "IncreasedLife", "tiers": [{"ilvl": 1, "weight": 1000, "str": "+(10-19) to maximum Life"}]},
+                           {"family": "IncreasedMana", "tiers": [{"ilvl": 1, "weight": 1000, "str": "+(10-19) to maximum Mana"}]}],
+                "suffix": [],
+                "desecrated_prefix": [{"ilvl": 65, "weight": 1, "family": "A", "lord": "Kurgal", "str": "a"},
+                                      {"ilvl": 65, "weight": 1, "family": "B", "lord": "Kurgal", "str": "b"}]
+            }}"#,
+        )
+        .expect("pool loads");
+        let mut args = base_odds_args();
+        args.slot = "Ring".into();
+        args.target = vec!["IncreasedLife".into()];
+        args.cost_div = Some(0.1);
+        let show = |args: &OddsArgs| {
+            format_odds_terminal(&compute_odds_for_args(&db, args, &SolverPrices::default()).expect("valid"))
+        };
+        assert!(!show(&args).contains("Estimate"));
+        args.mechanic = MechanicArg::Desecrate;
+        let bone = show(&args);
+        assert!(bone.contains("Estimate (likely): one Well of Souls choice is always"), "{bone}");
+        assert!(bone.contains("Offered"), "{bone}");
+        args.ilvl = 64;
+        assert!(!show(&args).contains("Estimate"));
     }
 
     #[test]
