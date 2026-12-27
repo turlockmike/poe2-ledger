@@ -4,6 +4,7 @@
 //! V3 Well of Souls 3-way unveil picker, Unique high-roll comps, Expedition Runeshape OCR),
 //! and mtime-cached disk loading decoupled from the main worker event loop in [`crate::hud_worker`].
 
+use crate::hud_worker::surface::HudSurface;
 use anyhow::Result;
 use poe2_core::rare::{
     CraftPriceBook, CraftPriceRule, MarketCompBook, evaluate_rare_price_unified,
@@ -1182,23 +1183,19 @@ pub(crate) fn expedition_crop_box(
 }
 
 /// Single manual region-capture helper shared by Well of Souls Unveil and Expedition Runeshape
-/// OCR (hides our HUD from capture for ~30ms via `WDA_EXCLUDEFROMCAPTURE` when visible).
+/// OCR (hides our HUD from capture for ~30ms via `WDA_EXCLUDEFROMCAPTURE`; `hud` is `Some` only while
+/// a scene is on screen).
 fn capture_region_excluding_hud<'a>(
     crop_box: poe2_core::models::PixelBox,
     capturer: &'a mut poe2_win::capture::win::GdiCapturer,
-    hud: Option<&poe2_win::overlay::win::CompositionHud>,
-    hud_visible: bool,
+    hud: Option<&dyn HudSurface>,
 ) -> anyhow::Result<&'a poe2_cv::ImageBgr> {
-    if hud_visible
-        && let Some(h) = hud
-    {
+    if let Some(h) = hud {
         h.set_capture_visible(false);
         std::thread::sleep(Duration::from_millis(30));
     }
     let captured = capturer.capture(crop_box);
-    if hud_visible
-        && let Some(h) = hud
-    {
+    if let Some(h) = hud {
         h.set_capture_visible(true);
     }
     captured
@@ -1211,13 +1208,12 @@ pub(crate) fn capture_and_build_expedition_card(
     client_box: poe2_core::models::PixelBox,
     capturer: &mut poe2_win::capture::win::GdiCapturer,
     ocr: &WinRtOcr,
-    hud: Option<&poe2_win::overlay::win::CompositionHud>,
-    hud_visible: bool,
+    hud: Option<&dyn HudSurface>,
     price_book: &poe2_core::market::PriceBook,
     t0: Instant,
 ) -> Option<poe2_core::models::ExpeditionOverlayCard> {
     let crop_box = expedition_crop_box(client_box);
-    let frame = match capture_region_excluding_hud(crop_box, capturer, hud, hud_visible) {
+    let frame = match capture_region_excluding_hud(crop_box, capturer, hud) {
         Ok(f) => f,
         Err(e) => {
             tracing::warn!(error = %e, crop = ?crop_box, "expedition panel capture failed");
@@ -1339,8 +1335,7 @@ pub(crate) fn capture_and_build_unveil_card(
     item_text: &str,
     capturer: &mut poe2_win::capture::win::GdiCapturer,
     ocr: &WinRtOcr,
-    hud: Option<&poe2_win::overlay::win::CompositionHud>,
-    hud_visible: bool,
+    hud: Option<&dyn HudSurface>,
     state_dir: &Path,
     data_dir: &Path,
     league: &str,
@@ -1349,7 +1344,7 @@ pub(crate) fn capture_and_build_unveil_card(
     t0: Instant,
 ) -> Option<poe2_core::models::HudUnveilCard> {
     let crop_box = center_unveil_crop_box(client_box);
-    let frame = match capture_region_excluding_hud(crop_box, capturer, hud, hud_visible) {
+    let frame = match capture_region_excluding_hud(crop_box, capturer, hud) {
         Ok(f) => f,
         Err(e) => {
             tracing::warn!(error = %e, crop = ?crop_box, "unveil modal capture failed");

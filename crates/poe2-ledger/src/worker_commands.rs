@@ -8,6 +8,7 @@
 #![cfg(windows)]
 
 use crate::AtomicFlagGuard;
+use crate::hud_worker::surface::HudSlot;
 use crate::web::{CompanionSnapshot, WebCmd};
 use poe2_core::engine::OverlayEngine;
 use poe2_core::market::{NinjaClient, PriceBook, TradeClient};
@@ -15,7 +16,6 @@ use poe2_core::state::league_state_dir;
 use poe2_win::input::win::KeyEdgeTracker;
 use poe2_win::input::{ScanKey, read_clipboard_text};
 use poe2_win::ocr::WinRtOcr;
-use poe2_win::overlay::win::CompositionHud;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -301,8 +301,7 @@ pub(crate) struct WebCmdCtx<'a> {
     pub(crate) settings_path: &'a Path,
     pub(crate) ocr: &'a WinRtOcr,
     pub(crate) keys: &'a mut KeyEdgeTracker,
-    pub(crate) hud: &'a mut Option<CompositionHud>,
-    pub(crate) hud_visible: &'a mut bool,
+    pub(crate) hud: &'a mut HudSlot,
     pub(crate) enabled: &'a mut bool,
     pub(crate) last_price_refresh: &'a mut Instant,
     pub(crate) last_snap_sync: &'a mut Instant,
@@ -330,7 +329,6 @@ pub(crate) fn drain_web_commands(
         ocr,
         keys,
         hud,
-        hud_visible,
         enabled,
         last_price_refresh,
         last_snap_sync,
@@ -349,10 +347,8 @@ pub(crate) fn drain_web_commands(
                 *enabled = !*enabled;
                 tracing::info!(enabled = *enabled, "overlay toggled");
                 if !*enabled {
-                    if let Some(h) = hud.as_mut() {
-                        h.clear();
-                    }
-                    *hud_visible = false;
+                    hud.clear();
+                    hud.visible = false;
                     engine.clear_active_stash();
                 }
             }
@@ -377,10 +373,8 @@ pub(crate) fn drain_web_commands(
                 engine.settings.floor_value = payload.floor_div.max(0.0);
                 engine.settings.floor_unit = "div".into();
                 let _ = engine.settings.save_atomic(settings_path);
-                if let Some(h) = hud.as_mut() {
-                    h.clear();
-                }
-                *hud_visible = false;
+                hud.clear();
+                hud.visible = false;
                 engine.clear_active_stash();
                 tracing::info!(
                     tiers = engine.settings.theme.effective_tiers().len(),
@@ -1233,10 +1227,8 @@ pub(crate) fn drain_web_commands(
                 tracing::info!("shutting down PoE2 Crafting Bench worker");
                 let _ = build_req_tx.send(crate::build_worker::BuildReq::Shutdown);
                 let _ = craft_req_tx.send(crate::craft_lab_worker::CraftLabReq::Shutdown);
-                if let Some(h) = hud.as_mut() {
-                    h.clear();
-                }
-                *hud = None;
+                hud.clear();
+                hud.release();
                 return DrainOutcome::Quit;
             }
         }
@@ -1256,8 +1248,11 @@ mod tests {
     use super::*;
     use crate::build_worker::BuildReq;
     use crate::craft_lab_worker::{CraftLabReq, CraftLabSnapshot};
+    use crate::hud_worker::surface::Ensured;
+    use crate::hud_worker::surface::fake::{FakeLog, fake_slot};
     use crate::web::{SettingsUpdatePayload, ThemeUpdatePayload};
     use poe2_core::state::Settings;
+    use std::rc::Rc;
 
     const LEAGUE: &str = "Standard";
 
@@ -1270,8 +1265,8 @@ mod tests {
         settings_path: PathBuf,
         ocr: WinRtOcr,
         keys: KeyEdgeTracker,
-        hud: Option<CompositionHud>,
-        hud_visible: bool,
+        hud: HudSlot,
+        overlay: Rc<FakeLog>,
         enabled: bool,
         last_price_refresh: Instant,
         last_snap_sync: Instant,
@@ -1324,6 +1319,10 @@ mod tests {
                 trades_scan_in_flight: armed(),
                 trade2_sync_in_flight: armed(),
             };
+            let (mut hud, overlay) = fake_slot();
+            let screen = poe2_core::models::PixelBox::new(0, 0, 2560, 1440);
+            assert!(matches!(hud.ensure(screen), Ensured::Ready));
+            hud.visible = true;
             let settings_path = dir.join("settings.json");
             Self {
                 dir,
@@ -1334,8 +1333,8 @@ mod tests {
                 settings_path,
                 ocr: WinRtOcr::new("en"),
                 keys: KeyEdgeTracker::new(ScanKey::Tilde),
-                hud: None,
-                hud_visible: true,
+                hud,
+                overlay,
                 enabled: true,
                 last_price_refresh: Instant::now(),
                 last_snap_sync: Instant::now(),
@@ -1372,7 +1371,6 @@ mod tests {
                     ocr: &self.ocr,
                     keys: &mut self.keys,
                     hud: &mut self.hud,
-                    hud_visible: &mut self.hud_visible,
                     enabled: &mut self.enabled,
                     last_price_refresh: &mut self.last_price_refresh,
                     last_snap_sync: &mut self.last_snap_sync,
@@ -1480,12 +1478,13 @@ mod tests {
         let mut r = Rig::new("toggle");
         r.with_active_scene();
         r.run(vec![WebCmd::ToggleHud]);
-        assert!(!r.enabled && !r.hud_visible && !r.engine.has_active_scene());
+        assert!(!r.enabled && !r.hud.visible && !r.engine.has_active_scene());
+        assert_eq!(r.overlay.cleared.get(), 1);
 
         r.with_active_scene();
-        r.hud_visible = true;
+        r.hud.visible = true;
         r.run(vec![WebCmd::ToggleHud]);
-        assert!(r.enabled && r.hud_visible && r.engine.has_active_scene());
+        assert!(r.enabled && r.hud.visible && r.engine.has_active_scene());
     }
 
     #[test]
@@ -1499,7 +1498,7 @@ mod tests {
         })]);
         assert_eq!(r.engine.settings.floor_value, 0.0);
         assert_eq!(r.engine.settings.floor_unit, "div");
-        assert!(!r.hud_visible && !r.engine.has_active_scene());
+        assert!(!r.hud.visible && !r.engine.has_active_scene());
         assert!(r.settings_path.is_file());
     }
 
@@ -1770,7 +1769,8 @@ mod tests {
         assert_eq!(r.build_reqs(), ["Shutdown"]);
         assert_eq!(r.craft_reqs(), ["Shutdown"]);
         assert!(r.enabled, "commands after Quit must not run");
-        assert!(r.hud_visible, "Quit does not touch the visible flag");
+        assert!(r.hud.visible, "Quit does not touch the visible flag");
+        assert_eq!((r.overlay.cleared.get(), r.overlay.dropped.get()), (1, 1));
         assert!(!r.forced_resync());
     }
 }

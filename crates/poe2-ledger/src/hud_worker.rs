@@ -37,12 +37,14 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 mod decide;
+pub(crate) mod surface;
 
 use decide::{
     HotkeyGate, HotkeyStep, base_scene, clipboard_ready, empty_scene, is_cooldown_notice,
     next_overlay_tab, next_req_id, ninja_floor_div, positive_or, route_hotkey, stash_diag_slug,
     tick_sleep,
 };
+use surface::{Ensured, HudSlot, Shown};
 
 /// `last_snap_sync` value that makes the current tick publish a fresh companion snapshot.
 fn resync_now() -> Instant {
@@ -68,7 +70,7 @@ pub(crate) fn run_hud_worker(
 ) -> Result<()> {
     use poe2_win::capture::win::{GdiCapturer, WindowTracker};
     use poe2_win::input::win::KeyEdgeTracker;
-    use poe2_win::overlay::win::{CompositionHud, pump_messages};
+    use poe2_win::overlay::win::pump_messages;
 
     let _done_guard = AtomicFlagGuard {
         flag: worker_done,
@@ -155,9 +157,7 @@ pub(crate) fn run_hud_worker(
     keys.enable_global_hotkeys(false);
     let mut win_tracker = WindowTracker::new();
     let mut capturer = GdiCapturer::new();
-    let mut hud: Option<CompositionHud> = None;
-    let mut hud_visible = false;
-    let mut hud_retry_after: Option<Instant> = None;
+    let mut hud = HudSlot::new(div_icon_path);
     let mut enabled = true;
     let mut last_price_refresh = Instant::now();
     let mut last_ange_refresh = Instant::now();
@@ -232,10 +232,8 @@ pub(crate) fn run_hud_worker(
             tracing::info!("shutting down PoE2 Crafting Bench worker via shutdown flag");
             let _ = build_req_tx.send(crate::build_worker::BuildReq::Shutdown);
             let _ = craft_req_tx.send(crate::craft_lab_worker::CraftLabReq::Shutdown);
-            if let Some(h) = &mut hud {
-                h.clear();
-            }
-            drop(hud);
+            hud.clear();
+            hud.release();
             return Ok(());
         }
 
@@ -314,7 +312,6 @@ pub(crate) fn run_hud_worker(
                 ocr: &ocr,
                 keys: &mut keys,
                 hud: &mut hud,
-                hud_visible: &mut hud_visible,
                 enabled: &mut enabled,
                 last_price_refresh: &mut last_price_refresh,
                 last_snap_sync: &mut last_snap_sync,
@@ -369,10 +366,8 @@ pub(crate) fn run_hud_worker(
             }
         } else if last_seen_win {
             last_seen_win = false;
-            if let Some(h) = &mut hud {
-                h.clear();
-            }
-            hud_visible = false;
+            hud.clear();
+            hud.visible = false;
             engine.last_scene = None;
             pending_craft_hud = None;
             active_ctrl_c_hud = None;
@@ -388,7 +383,7 @@ pub(crate) fn run_hud_worker(
                 poe_attached,
                 poe_in_front,
                 enabled,
-                hud_visible,
+                hud_visible: hud.visible,
                 scene_active: engine.has_active_scene(),
                 copy_pending: pending_craft_hud.is_some() || pending_ctrl_c.is_some(),
                 ctrl_c_sim: engine.settings.enable_ctrl_c_sim,
@@ -411,9 +406,7 @@ pub(crate) fn run_hud_worker(
                         {
                             let mut scene = base_scene(engine.last_scene.as_ref(), win.client_box, &engine.settings.theme);
                             scene.upgrade_card = Some(card.clone());
-                            if let Some(h) = &mut hud {
-                                let _ = h.draw(&scene);
-                            }
+                            hud.redraw(&scene);
                         }
                         active_ctrl_c_hud =
                             Some((raw_txt.clone(), cx, cy, is_unique, card));
@@ -585,40 +578,8 @@ pub(crate) fn run_hud_worker(
                                     summary_anchor: Some(poe2_core::models::PixelBox::new(28, 88, 320, 40)),
                                     ..empty_scene(win.client_box, &engine.settings.theme)
                                 };
-                                if hud.is_none()
-                                    && hud_retry_after
-                                        .is_none_or(|retry_at| Instant::now() >= retry_at)
-                                {
-                                    match CompositionHud::create(
-                                        win.client_box,
-                                        div_icon_path.as_deref(),
-                                    ) {
-                                        Ok(created) => {
-                                            hud = Some(created);
-                                            hud_retry_after = None;
-                                        }
-                                        Err(e) => {
-                                            tracing::warn!(error = %e, "HUD create failed for F6 empty banner");
-                                            hud_retry_after =
-                                                Some(Instant::now() + Duration::from_millis(500));
-                                        }
-                                    }
-                                }
-                                if let Some(h) = &mut hud {
-                                    if let Err(e) = h.draw(&banner_scene) {
-                                        tracing::warn!(error = %e, "HUD draw failed for F6 empty banner");
-                                        hud = None;
-                                        hud_visible = false;
-                                        reprice_tab_name = None;
-                                        reprice_empty_banner = false;
-                                        reprice_panel_rect = None;
-                                        hud_retry_after =
-                                            Some(Instant::now() + Duration::from_millis(500));
-                                        if let Ok(mut snap) = web_snap.lock() {
-                                            snap.hud_visible = false;
-                                        }
-                                    } else {
-                                        hud_visible = true;
+                                match hud.show(win.client_box, &banner_scene, "F6 empty banner") {
+                                    Shown::Drawn => {
                                         reprice_tab_name = None;
                                         reprice_empty_banner = true;
                                         reprice_panel_rect = None;
@@ -627,6 +588,15 @@ pub(crate) fn run_hud_worker(
                                         }
                                         tracing::info!("drew F6 banner: Nothing left to reprice");
                                     }
+                                    Shown::DrawFailed => {
+                                        reprice_tab_name = None;
+                                        reprice_empty_banner = false;
+                                        reprice_panel_rect = None;
+                                        if let Ok(mut snap) = web_snap.lock() {
+                                            snap.hud_visible = false;
+                                        }
+                                    }
+                                    Shown::NoSurface => {}
                                 }
                             }
                         } else if let Some((idx, tab_name)) = next_target {
@@ -639,37 +609,8 @@ pub(crate) fn run_hud_worker(
                                 win.client_box,
                                 &engine.settings.theme,
                             );
-                            if hud.is_none()
-                                && hud_retry_after
-                                    .is_none_or(|retry_at| Instant::now() >= retry_at)
-                            {
-                                match CompositionHud::create(
-                                    win.client_box,
-                                    div_icon_path.as_deref(),
-                                ) {
-                                    Ok(created) => {
-                                        hud = Some(created);
-                                        hud_retry_after = None;
-                                    }
-                                    Err(e) => {
-                                        tracing::warn!(error = %e, "HUD create failed for reprice overlay");
-                                        hud_retry_after =
-                                            Some(Instant::now() + Duration::from_millis(500));
-                                    }
-                                }
-                            }
-                            if let Some(h) = &mut hud {
-                                if let Err(e) = h.draw(&scene) {
-                                    tracing::warn!(error = %e, "HUD draw failed for reprice overlay");
-                                    hud = None;
-                                    hud_visible = false;
-                                    reprice_tab_name = None;
-                                    reprice_empty_banner = false;
-                                    reprice_panel_rect = None;
-                                    hud_retry_after =
-                                        Some(Instant::now() + Duration::from_millis(500));
-                                } else {
-                                    hud_visible = true;
+                            match hud.show(win.client_box, &scene, "reprice overlay") {
+                                Shown::Drawn => {
                                     reprice_tab_name = Some(tab_name.clone());
                                     reprice_panel_rect = Some(panel_rect);
                                     if let Ok(mut snap) = web_snap.lock() {
@@ -682,6 +623,12 @@ pub(crate) fn run_hud_worker(
                                         "drew Merchant Reprice HUD overlay (F6)"
                                     );
                                 }
+                                Shown::DrawFailed => {
+                                    reprice_tab_name = None;
+                                    reprice_empty_banner = false;
+                                    reprice_panel_rect = None;
+                                }
+                                Shown::NoSurface => {}
                             }
                         } else {
                             clear_reason = Some("reprice_cycle_off");
@@ -737,36 +684,8 @@ pub(crate) fn run_hud_worker(
                                         .craft_stash_min_gain_div
                                         .max(engine.settings.min_craft_net_div),
                                 );
-                            if hud.is_none()
-                                && hud_retry_after
-                                    .is_none_or(|retry_at| Instant::now() >= retry_at)
-                            {
-                                match CompositionHud::create(
-                                    win.client_box,
-                                    div_icon_path.as_deref(),
-                                ) {
-                                    Ok(created) => {
-                                        hud = Some(created);
-                                        hud_retry_after = None;
-                                    }
-                                    Err(e) => {
-                                        tracing::warn!(error = %e, "HUD create failed for craft stash overlay");
-                                        hud_retry_after =
-                                            Some(Instant::now() + Duration::from_millis(500));
-                                    }
-                                }
-                            }
-                            if let Some(h) = &mut hud {
-                                if let Err(e) = h.draw(&scene) {
-                                    tracing::warn!(error = %e, "HUD draw failed for craft stash overlay");
-                                    hud = None;
-                                    hud_visible = false;
-                                    craft_stash_tab_idx = None;
-                                    craft_stash_panel_rect = None;
-                                    hud_retry_after =
-                                        Some(Instant::now() + Duration::from_millis(500));
-                                } else {
-                                    hud_visible = true;
+                            match hud.show(win.client_box, &scene, "craft stash overlay") {
+                                Shown::Drawn => {
                                     craft_stash_tab_idx = Some(idx);
                                     craft_stash_panel_rect = Some(panel_rect);
                                     if let Ok(mut snap) = web_snap.lock() {
@@ -778,6 +697,11 @@ pub(crate) fn run_hud_worker(
                                         "drew Craft Stash HUD overlay (F7)"
                                     );
                                 }
+                                Shown::DrawFailed => {
+                                    craft_stash_tab_idx = None;
+                                    craft_stash_panel_rect = None;
+                                }
+                                Shown::NoSurface => {}
                             }
                         } else {
                             tracing::info!("F7 Craft Stash overlay cycled off");
@@ -827,7 +751,7 @@ pub(crate) fn run_hud_worker(
                 win.visible_unobstructed,
                 engine.settings.keep_overlay_visible_when_unfocused,
             )
-            && (hud_visible
+            && (hud.visible
                 || engine.has_active_scene()
                 || pending_craft_hud.is_some()
                 || pending_ctrl_c.is_some())
@@ -840,7 +764,7 @@ pub(crate) fn run_hud_worker(
             last_log_poll = Instant::now();
             let prev_trades_logged = engine.trades_logged_count;
             if engine.poll_client_log(None)
-                && (hud_visible
+                && (hud.visible
                     || engine.has_active_scene()
                     || pending_craft_hud.is_some()
                     || pending_ctrl_c.is_some())
@@ -856,11 +780,9 @@ pub(crate) fn run_hud_worker(
         }
 
         if let Some(reason) = clear_reason {
-            if let Some(h) = &mut hud {
-                h.clear();
-            }
-            if hud_visible {
-                hud_visible = false;
+            hud.clear();
+            if hud.visible {
+                hud.visible = false;
                 tracing::info!(reason, "cleared HUD scene");
                 if let Ok(mut snap) = web_snap.lock() {
                     snap.hud_visible = false;
@@ -920,8 +842,7 @@ pub(crate) fn run_hud_worker(
                                 &trimmed_txt,
                                 &mut capturer,
                                 &ocr,
-                                hud.as_ref(),
-                                hud_visible,
+                                hud.on_screen(),
                                 &state_dir,
                                 &data_dir,
                                 &league,
@@ -933,38 +854,8 @@ pub(crate) fn run_hud_worker(
                                     unveil_card: Some(ucard.clone()),
                                     ..empty_scene(win.client_box, &engine.settings.theme)
                                 };
-                                if hud.is_none()
-                                    && hud_retry_after
-                                        .is_none_or(|retry_at| Instant::now() >= retry_at)
-                                {
-                                    match CompositionHud::create(
-                                        win.client_box,
-                                        div_icon_path.as_deref(),
-                                    ) {
-                                        Ok(created) => {
-                                            hud = Some(created);
-                                            hud_retry_after = None;
-                                        }
-                                        Err(e) => {
-                                            tracing::warn!(error = %e, "HUD create failed for auto-unveil card");
-                                            hud_retry_after =
-                                                Some(Instant::now() + Duration::from_millis(500));
-                                        }
-                                    }
-                                }
-                                if let Some(h) = &mut hud {
-                                    if let Err(e) = h.draw(&uscene) {
-                                        tracing::warn!(error = %e, "HUD draw failed for auto-unveil card");
-                                        hud = None;
-                                        hud_visible = false;
-                                        active_unveil_exempt_rects.clear();
-                                        hud_retry_after =
-                                            Some(Instant::now() + Duration::from_millis(500));
-                                        if let Ok(mut snap) = web_snap.lock() {
-                                            snap.hud_visible = false;
-                                        }
-                                    } else {
-                                        hud_visible = true;
+                                match hud.show(win.client_box, &uscene, "auto-unveil card") {
+                                    Shown::Drawn => {
                                         auto_unveil_drawn = true;
                                         reprice_panel_rect = None;
                                         craft_stash_panel_rect = None;
@@ -987,6 +878,13 @@ pub(crate) fn run_hud_worker(
                                             "auto-drew Well of Souls / Reforging unveil advisor HUD on Ctrl+C"
                                         );
                                     }
+                                    Shown::DrawFailed => {
+                                        active_unveil_exempt_rects.clear();
+                                        if let Ok(mut snap) = web_snap.lock() {
+                                            snap.hud_visible = false;
+                                        }
+                                    }
+                                    Shown::NoSurface => {}
                                 }
                             }
                         }
@@ -1015,61 +913,25 @@ pub(crate) fn run_hud_worker(
                                 ) {
                                     let mut scene = base_scene(engine.last_scene.as_ref(), win.client_box, &engine.settings.theme);
                                     scene.upgrade_card = Some(frame0_card.clone());
-                                    if hud.is_none()
-                                        && hud_retry_after
-                                            .is_none_or(|retry_at| Instant::now() >= retry_at)
-                                    {
-                                        match CompositionHud::create(
-                                            win.client_box,
-                                            div_icon_path.as_deref(),
-                                        ) {
-                                            Ok(created) => {
-                                                hud = Some(created);
-                                                hud_retry_after = None;
-                                            }
-                                            Err(e) => {
-                                                tracing::warn!(
-                                                    error = %e,
-                                                    "HUD create failed for Frame 0 loading card"
-                                                );
-                                                hud_retry_after = Some(
-                                                    Instant::now() + Duration::from_millis(500),
-                                                );
-                                            }
+                                    if hud.show(win.client_box, &scene, "Frame 0 loading card") == Shown::Drawn {
+                                        active_unveil_exempt_rects.clear();
+                                        let f0_ms = started.elapsed().as_millis() as u64;
+                                        last_draw_ms = Some(f0_ms);
+                                        active_ctrl_c_hud = Some((
+                                            trimmed_txt.clone(),
+                                            cx,
+                                            cy,
+                                            false,
+                                            frame0_card,
+                                        ));
+                                        if let Ok(mut snap) = web_snap.lock() {
+                                            snap.hud_visible = true;
                                         }
-                                    }
-                                    if let Some(h) = &mut hud {
-                                        if let Err(e) = h.draw(&scene) {
-                                            tracing::warn!(
-                                                error = %e,
-                                                "HUD draw failed for Frame 0 loading card"
-                                            );
-                                            hud = None;
-                                            hud_visible = false;
-                                            hud_retry_after = Some(
-                                                Instant::now() + Duration::from_millis(500),
-                                            );
-                                        } else {
-                                            hud_visible = true;
-                                            active_unveil_exempt_rects.clear();
-                                            let f0_ms = started.elapsed().as_millis() as u64;
-                                            last_draw_ms = Some(f0_ms);
-                                            active_ctrl_c_hud = Some((
-                                                trimmed_txt.clone(),
-                                                cx,
-                                                cy,
-                                                false,
-                                                frame0_card,
-                                            ));
-                                            if let Ok(mut snap) = web_snap.lock() {
-                                                snap.hud_visible = true;
-                                            }
-                                            tracing::info!(
-                                                req_id,
-                                                frame0_ms = f0_ms,
-                                                "drew instant Frame 0 Ctrl+C skeleton HUD card"
-                                            );
-                                        }
+                                        tracing::info!(
+                                            req_id,
+                                            frame0_ms = f0_ms,
+                                            "drew instant Frame 0 Ctrl+C skeleton HUD card"
+                                        );
                                     }
                                 }
                             }
@@ -1105,37 +967,8 @@ pub(crate) fn run_hud_worker(
                         {
                             let mut scene = base_scene(engine.last_scene.as_ref(), win.client_box, &engine.settings.theme);
                             scene.upgrade_card = Some(unique_card);
-                            if hud.is_none()
-                                && hud_retry_after
-                                    .is_none_or(|retry_at| Instant::now() >= retry_at)
-                            {
-                                match CompositionHud::create(
-                                    win.client_box,
-                                    div_icon_path.as_deref(),
-                                ) {
-                                    Ok(created) => {
-                                        hud = Some(created);
-                                        hud_retry_after = None;
-                                    }
-                                    Err(e) => {
-                                        tracing::warn!(error = %e, "HUD create failed for Unique price card");
-                                        hud_retry_after =
-                                            Some(Instant::now() + Duration::from_millis(500));
-                                    }
-                                }
-                            }
-                            if let Some(h) = &mut hud {
-                                if let Err(e) = h.draw(&scene) {
-                                    tracing::warn!(error = %e, "HUD draw failed for Unique price card");
-                                    hud = None;
-                                    hud_visible = false;
-                                    hud_retry_after =
-                                        Some(Instant::now() + Duration::from_millis(500));
-                                    if let Ok(mut snap) = web_snap.lock() {
-                                        snap.hud_visible = false;
-                                    }
-                                } else {
-                                    hud_visible = true;
+                            match hud.show(win.client_box, &scene, "Unique price card") {
+                                Shown::Drawn => {
                                     active_unveil_exempt_rects.clear();
                                     if let Some(ref uc) = scene.upgrade_card {
                                         active_ctrl_c_hud = Some((
@@ -1150,6 +983,12 @@ pub(crate) fn run_hud_worker(
                                         snap.hud_visible = true;
                                     }
                                 }
+                                Shown::DrawFailed => {
+                                    if let Ok(mut snap) = web_snap.lock() {
+                                        snap.hud_visible = false;
+                                    }
+                                }
+                                Shown::NoSurface => {}
                             }
                         }
                         if should_fetch_live {
@@ -1226,44 +1065,16 @@ pub(crate) fn run_hud_worker(
                                 }
                                 let mut scene = base_scene(engine.last_scene.as_ref(), win.client_box, &engine.settings.theme);
                                 scene.upgrade_card = Some(price_card.clone());
-                                if hud.is_none()
-                                    && hud_retry_after
-                                        .is_none_or(|retry_at| Instant::now() >= retry_at)
-                                {
-                                    match CompositionHud::create(
-                                        win.client_box,
-                                        div_icon_path.as_deref(),
-                                    ) {
-                                        Ok(created) => {
-                                            hud = Some(created);
-                                            hud_retry_after = None;
-                                        }
-                                        Err(e) => {
-                                            tracing::warn!(error = %e, "HUD create failed for price card");
-                                            hud_retry_after =
-                                                Some(Instant::now() + Duration::from_millis(500));
-                                        }
+                                if hud.show(win.client_box, &scene, "price card") == Shown::Drawn {
+                                    active_unveil_exempt_rects.clear();
+                                    if let Ok(mut snap) = web_snap.lock() {
+                                        snap.hud_visible = true;
                                     }
-                                }
-                                if let Some(h) = &mut hud {
-                                    if let Err(e) = h.draw(&scene) {
-                                        tracing::warn!(error = %e, "HUD draw failed for price card");
-                                        hud = None;
-                                        hud_visible = false;
-                                        hud_retry_after =
-                                            Some(Instant::now() + Duration::from_millis(500));
-                                    } else {
-                                        hud_visible = true;
-                                        active_unveil_exempt_rects.clear();
-                                        if let Ok(mut snap) = web_snap.lock() {
-                                            snap.hud_visible = true;
-                                        }
-                                        tracing::info!(
-                                            slot = %price_card.slot,
-                                            headline = ?price_card.price_headline,
-                                            "drew instant Ctrl+C unified price card"
-                                        );
-                                    }
+                                    tracing::info!(
+                                        slot = %price_card.slot,
+                                        headline = ?price_card.price_headline,
+                                        "drew instant Ctrl+C unified price card"
+                                    );
                                 }
                             }
                         }
@@ -1349,47 +1160,19 @@ pub(crate) fn run_hud_worker(
                     {
                         let mut scene = base_scene(engine.last_scene.as_ref(), win.client_box, &engine.settings.theme);
                         scene.upgrade_card = Some(outcome.card.clone());
-                        if hud.is_none() {
-                            let ready_to_create = hud_retry_after
-                                .is_none_or(|retry_at| Instant::now() >= retry_at);
-                            if ready_to_create {
-                                match CompositionHud::create(
-                                    win.client_box,
-                                    div_icon_path.as_deref(),
-                                ) {
-                                    Ok(created) => {
-                                        hud = Some(created);
-                                        hud_retry_after = None;
-                                    }
-                                    Err(e) => {
-                                        tracing::warn!(error = %e, "HUD create failed for upgrade card");
-                                        hud_retry_after =
-                                            Some(Instant::now() + Duration::from_millis(500));
-                                    }
-                                }
+                        if hud.show(win.client_box, &scene, "upgrade card") == Shown::Drawn {
+                            active_unveil_exempt_rects.clear();
+                            if let Ok(mut snap) = web_snap.lock() {
+                                snap.hud_visible = true;
                             }
-                        }
-                        if let Some(h) = &mut hud {
-                            if let Err(e) = h.draw(&scene) {
-                                tracing::warn!(error = %e, "HUD draw failed for upgrade card");
-                                hud = None;
-                                hud_visible = false;
-                                hud_retry_after = Some(Instant::now() + Duration::from_millis(500));
-                            } else {
-                                hud_visible = true;
-                                active_unveil_exempt_rects.clear();
-                                if let Ok(mut snap) = web_snap.lock() {
-                                    snap.hud_visible = true;
-                                }
-                                tracing::info!(
-                                    slot = %outcome.card.slot,
-                                    verdict = ?outcome.card.verdict,
-                                    dps_pct = outcome.card.dps_pct,
-                                    ehp_pct = outcome.card.ehp_pct,
-                                    ms = outcome.card.elapsed_ms,
-                                    "drew Ctrl+C upgrade card"
-                                );
-                            }
+                            tracing::info!(
+                                slot = %outcome.card.slot,
+                                verdict = ?outcome.card.verdict,
+                                dps_pct = outcome.card.dps_pct,
+                                ehp_pct = outcome.card.ehp_pct,
+                                ms = outcome.card.elapsed_ms,
+                                "drew Ctrl+C upgrade card"
+                            );
                         }
                     }
                 }
@@ -1413,7 +1196,7 @@ pub(crate) fn run_hud_worker(
                 continue;
             }
             active_unique_req_id = None;
-            if !enabled || !hud_visible {
+            if !enabled || !hud.visible {
                 continue;
             }
             if let Some(ref win) = current_win
@@ -1432,9 +1215,7 @@ pub(crate) fn run_hud_worker(
                 );
                 let mut scene = base_scene(engine.last_scene.as_ref(), win.client_box, &engine.settings.theme);
                 scene.upgrade_card = Some(card);
-                if let Some(h) = &mut hud {
-                    let _ = h.draw(&scene);
-                }
+                hud.redraw(&scene);
             }
         }
 
@@ -1472,57 +1253,27 @@ pub(crate) fn run_hud_worker(
                         );
                         let mut scene = base_scene(engine.last_scene.as_ref(), win.client_box, &engine.settings.theme);
                         scene.upgrade_card = Some(preview_card.clone());
-                        if hud.is_none()
-                            && hud_retry_after.is_none_or(|retry_at| Instant::now() >= retry_at)
-                        {
-                            match CompositionHud::create(win.client_box, div_icon_path.as_deref()) {
-                                Ok(created) => {
-                                    hud = Some(created);
-                                    hud_retry_after = None;
-                                }
-                                Err(e) => {
-                                    tracing::warn!(
-                                        error = %e,
-                                        "HUD create failed for V3 preview card"
-                                    );
-                                    hud_retry_after =
-                                        Some(Instant::now() + Duration::from_millis(500));
-                                }
+                        if hud.show(win.client_box, &scene, "V3 preview card") == Shown::Drawn {
+                            active_unveil_exempt_rects.clear();
+                            let preview_e2e_ms = ctrl_c_started.elapsed().as_millis() as u64;
+                            last_draw_ms = Some(preview_e2e_ms);
+                            active_ctrl_c_hud = Some((
+                                raw_text.clone(),
+                                cx,
+                                cy,
+                                false,
+                                preview_card.clone(),
+                            ));
+                            if let Ok(mut snap) = web_snap.lock() {
+                                snap.hud_visible = true;
                             }
-                        }
-                        if let Some(h) = &mut hud {
-                            if let Err(e) = h.draw(&scene) {
-                                tracing::warn!(
-                                    error = %e,
-                                    "HUD draw failed for V3 preview card"
-                                );
-                                hud = None;
-                                hud_visible = false;
-                                hud_retry_after =
-                                    Some(Instant::now() + Duration::from_millis(500));
-                            } else {
-                                hud_visible = true;
-                                active_unveil_exempt_rects.clear();
-                                let preview_e2e_ms = ctrl_c_started.elapsed().as_millis() as u64;
-                                last_draw_ms = Some(preview_e2e_ms);
-                                active_ctrl_c_hud = Some((
-                                    raw_text.clone(),
-                                    cx,
-                                    cy,
-                                    false,
-                                    preview_card.clone(),
-                                ));
-                                if let Ok(mut snap) = web_snap.lock() {
-                                    snap.hud_visible = true;
-                                }
-                                tracing::info!(
-                                    slot = %preview_card.slot,
-                                    headline = ?preview_card.price_headline,
-                                    stage_a_ms = preview_card.elapsed_ms,
-                                    preview_e2e_ms,
-                                    "drew progressive Stage A Ctrl+C V3 preview HUD card"
-                                );
-                            }
+                            tracing::info!(
+                                slot = %preview_card.slot,
+                                headline = ?preview_card.price_headline,
+                                stage_a_ms = preview_card.elapsed_ms,
+                                preview_e2e_ms,
+                                "drew progressive Stage A Ctrl+C V3 preview HUD card"
+                            );
                         }
                     }
                     continue;
@@ -1539,9 +1290,7 @@ pub(crate) fn run_hud_worker(
                         {
                             let mut scene = base_scene(engine.last_scene.as_ref(), win.client_box, &engine.settings.theme);
                             scene.upgrade_card = Some(card.clone());
-                            if let Some(h) = &mut hud {
-                                let _ = h.draw(&scene);
-                            }
+                            hud.redraw(&scene);
                         }
                         active_ctrl_c_hud = Some((raw_txt, cx, cy, is_unique, card));
                     }
@@ -1631,50 +1380,27 @@ pub(crate) fn run_hud_worker(
             {
                 let mut scene = base_scene(engine.last_scene.as_ref(), win.client_box, &engine.settings.theme);
                 scene.upgrade_card = Some(craft_card.clone());
-                if hud.is_none()
-                    && hud_retry_after.is_none_or(|retry_at| Instant::now() >= retry_at)
-                {
-                    match CompositionHud::create(win.client_box, div_icon_path.as_deref()) {
-                        Ok(created) => {
-                            hud = Some(created);
-                            hud_retry_after = None;
-                        }
-                        Err(e) => {
-                            tracing::warn!(error = %e, "HUD create failed for V3 craft advisor card");
-                            hud_retry_after =
-                                Some(Instant::now() + Duration::from_millis(500));
-                        }
+                if hud.show(win.client_box, &scene, "V3 craft advisor card") == Shown::Drawn {
+                    active_unveil_exempt_rects.clear();
+                    let e2e_ms = ctrl_c_started.elapsed().as_millis() as u64;
+                    last_draw_ms = Some(e2e_ms);
+                    active_ctrl_c_hud = Some((
+                        _outcome.raw_item_text.clone(),
+                        craft_card.anchor_x,
+                        craft_card.anchor_y,
+                        false,
+                        craft_card.clone(),
+                    ));
+                    if let Ok(mut snap) = web_snap.lock() {
+                        snap.hud_visible = true;
                     }
-                }
-                if let Some(h) = &mut hud {
-                    if let Err(e) = h.draw(&scene) {
-                        tracing::warn!(error = %e, "HUD draw failed for V3 craft advisor card");
-                        hud = None;
-                        hud_visible = false;
-                        hud_retry_after = Some(Instant::now() + Duration::from_millis(500));
-                    } else {
-                        hud_visible = true;
-                        active_unveil_exempt_rects.clear();
-                        let e2e_ms = ctrl_c_started.elapsed().as_millis() as u64;
-                        last_draw_ms = Some(e2e_ms);
-                        active_ctrl_c_hud = Some((
-                            _outcome.raw_item_text.clone(),
-                            craft_card.anchor_x,
-                            craft_card.anchor_y,
-                            false,
-                            craft_card.clone(),
-                        ));
-                        if let Ok(mut snap) = web_snap.lock() {
-                            snap.hud_visible = true;
-                        }
-                        tracing::info!(
-                            slot = %craft_card.slot,
-                            headline = ?craft_card.price_headline,
-                            solve_ms = craft_card.elapsed_ms,
-                            e2e_ms,
-                            "drew live Ctrl+C V3 Craft Advisor HUD card"
-                        );
-                    }
+                    tracing::info!(
+                        slot = %craft_card.slot,
+                        headline = ?craft_card.price_headline,
+                        solve_ms = craft_card.elapsed_ms,
+                        e2e_ms,
+                        "drew live Ctrl+C V3 Craft Advisor HUD card"
+                    );
                 }
             }
         }
@@ -1696,9 +1422,7 @@ pub(crate) fn run_hud_worker(
             let png_path = diag_dir.join("latest.png");
             let json_path = diag_dir.join("latest.json");
 
-            if hud_visible
-                && let Some(ref h) = hud
-            {
+            if let Some(h) = hud.on_screen() {
                 h.set_capture_visible(false);
                 std::thread::sleep(Duration::from_millis(25));
             }
@@ -1706,9 +1430,7 @@ pub(crate) fn run_hud_worker(
                 let _ = poe2_cv::imwrite_bgr_png(&png_path, frame);
                 engine.diagnose_frame(frame, &ocr)
             });
-            if hud_visible
-                && let Some(ref h) = hud
-            {
+            if let Some(h) = hud.on_screen() {
                 h.set_capture_visible(true);
             }
 
@@ -1795,8 +1517,7 @@ pub(crate) fn run_hud_worker(
                         &item_text,
                         &mut capturer,
                         &ocr,
-                        hud.as_ref(),
-                        hud_visible,
+                        hud.on_screen(),
                         &state_dir,
                         &data_dir,
                         &league,
@@ -1809,37 +1530,8 @@ pub(crate) fn run_hud_worker(
                         unveil_card: Some(ucard.clone()),
                         ..empty_scene(win.client_box, &engine.settings.theme)
                     };
-                    if hud.is_none()
-                        && hud_retry_after
-                            .is_none_or(|retry_at| Instant::now() >= retry_at)
-                    {
-                        match CompositionHud::create(
-                            win.client_box,
-                            div_icon_path.as_deref(),
-                        ) {
-                            Ok(created) => {
-                                hud = Some(created);
-                                hud_retry_after = None;
-                            }
-                            Err(e) => {
-                                tracing::warn!(error = %e, "HUD create failed for F8 unveil card");
-                                hud_retry_after =
-                                    Some(Instant::now() + Duration::from_millis(500));
-                            }
-                        }
-                    }
-                    if let Some(h) = &mut hud {
-                        if let Err(e) = h.draw(&uscene) {
-                            tracing::warn!(error = %e, "HUD draw failed for F8 unveil card");
-                            hud = None;
-                            hud_visible = false;
-                            active_unveil_exempt_rects.clear();
-                            hud_retry_after = Some(Instant::now() + Duration::from_millis(500));
-                            if let Ok(mut snap) = web_snap.lock() {
-                                snap.hud_visible = false;
-                            }
-                        } else {
-                            hud_visible = true;
+                    match hud.show(win.client_box, &uscene, "F8 unveil card") {
+                        Shown::Drawn => {
                             f8_unveil_drawn = true;
                             reprice_panel_rect = None;
                             craft_stash_panel_rect = None;
@@ -1861,6 +1553,13 @@ pub(crate) fn run_hud_worker(
                                 "drew Well of Souls / Reforging unveil advisor HUD via F8"
                             );
                         }
+                        Shown::DrawFailed => {
+                            active_unveil_exempt_rects.clear();
+                            if let Ok(mut snap) = web_snap.lock() {
+                                snap.hud_visible = false;
+                            }
+                        }
+                        Shown::NoSurface => {}
                     }
                 }
             }
@@ -1870,8 +1569,7 @@ pub(crate) fn run_hud_worker(
                     win.client_box,
                     &mut capturer,
                     &ocr,
-                    hud.as_ref(),
-                    hud_visible,
+                    hud.on_screen(),
                     &engine.price_book,
                     t0,
                 )
@@ -1880,33 +1578,8 @@ pub(crate) fn run_hud_worker(
                     expedition_card: Some(ecard.clone()),
                     ..empty_scene(win.client_box, &engine.settings.theme)
                 };
-                if hud.is_none()
-                    && hud_retry_after
-                        .is_none_or(|retry_at| Instant::now() >= retry_at)
-                {
-                    match CompositionHud::create(win.client_box, div_icon_path.as_deref()) {
-                        Ok(created) => {
-                            hud = Some(created);
-                            hud_retry_after = None;
-                        }
-                        Err(e) => {
-                            tracing::warn!(error = %e, "HUD create failed for F8 expedition card");
-                            hud_retry_after = Some(Instant::now() + Duration::from_millis(500));
-                        }
-                    }
-                }
-                if let Some(h) = &mut hud {
-                    if let Err(e) = h.draw(&escene) {
-                        tracing::warn!(error = %e, "HUD draw failed for F8 expedition card");
-                        hud = None;
-                        hud_visible = false;
-                        active_unveil_exempt_rects.clear();
-                        hud_retry_after = Some(Instant::now() + Duration::from_millis(500));
-                        if let Ok(mut snap) = web_snap.lock() {
-                            snap.hud_visible = false;
-                        }
-                    } else {
-                        hud_visible = true;
+                match hud.show(win.client_box, &escene, "F8 expedition card") {
+                    Shown::Drawn => {
                         reprice_panel_rect = None;
                         craft_stash_panel_rect = None;
                         let panel_screen = poe2_core::models::PixelBox::new(
@@ -1928,6 +1601,13 @@ pub(crate) fn run_hud_worker(
                             "drew Expedition Runeshape prices HUD via F8"
                         );
                     }
+                    Shown::DrawFailed => {
+                        active_unveil_exempt_rects.clear();
+                        if let Ok(mut snap) = web_snap.lock() {
+                            snap.hud_visible = false;
+                        }
+                    }
+                    Shown::NoSurface => {}
                 }
             }
         }
@@ -1940,16 +1620,12 @@ pub(crate) fn run_hud_worker(
             && win.visible_unobstructed
         {
             let t0 = Instant::now();
-            if hud_visible
-                && let Some(ref h) = hud
-            {
+            if let Some(h) = hud.on_screen() {
                 h.set_capture_visible(false);
                 std::thread::sleep(Duration::from_millis(25));
             }
             let captured = capturer.capture(win.client_box);
-            if hud_visible
-                && let Some(ref h) = hud
-            {
+            if let Some(h) = hud.on_screen() {
                 h.set_capture_visible(true);
             }
             match captured {
@@ -1987,38 +1663,22 @@ pub(crate) fn run_hud_worker(
                     }
                     match scan_outcome {
                     FrameOutcome::Draw(scene) => {
-                        if hud.is_none() {
-                            let ready_to_create = hud_retry_after
-                                .is_none_or(|retry_at| Instant::now() >= retry_at);
-                            if ready_to_create {
-                                match CompositionHud::create(
-                                    win.client_box,
-                                    div_icon_path.as_deref(),
-                                ) {
-                                    Ok(created) => {
-                                        hud = Some(created);
-                                        hud_retry_after = None;
-                                    }
-                                    Err(e) => {
-                                        tracing::warn!(
-                                            error = %e,
-                                            "HUD create failed; retrying after 500ms backoff"
-                                        );
-                                        engine.last_scene = None;
-                                        hud_retry_after =
-                                            Some(Instant::now() + Duration::from_millis(500));
-                                    }
-                                }
-                            } else {
+                        match hud.ensure(win.client_box) {
+                            Ensured::Ready => {}
+                            Ensured::Failed(e) => {
+                                tracing::warn!(
+                                    error = %e,
+                                    "HUD create failed; retrying after 500ms backoff"
+                                );
                                 engine.last_scene = None;
                             }
+                            Ensured::Backoff => engine.last_scene = None,
                         }
-                        if let Some(h) = &mut hud {
-                            match h.draw(&scene) {
+                        if let Some(drawn) = hud.draw(&scene) {
+                            match drawn {
                                 Ok(()) => {
                                     let elapsed = t0.elapsed().as_millis() as u64;
                                     last_draw_ms = Some(elapsed);
-                                    hud_visible = true;
                                     active_unveil_exempt_rects.clear();
                                     if let Ok(mut snap) = web_snap.lock() {
                                         snap.hud_visible = true;
@@ -2059,21 +1719,15 @@ pub(crate) fn run_hud_worker(
                                         error = %e,
                                         "HUD draw error; resetting D3D11 overlay with 500ms backoff"
                                     );
-                                    hud = None;
-                                    hud_visible = false;
                                     engine.clear_active_stash();
-                                    hud_retry_after =
-                                        Some(Instant::now() + Duration::from_millis(500));
                                 }
                             }
                         }
                     }
                     FrameOutcome::Clear => {
-                        if let Some(h) = &mut hud {
-                            h.clear();
-                        }
-                        if hud_visible {
-                            hud_visible = false;
+                        hud.clear();
+                        if hud.visible {
+                            hud.visible = false;
                             tracing::info!(reason = "manual_scan_empty", "cleared HUD scene");
                             if let Ok(mut snap) = web_snap.lock() {
                                 snap.hud_visible = false;
@@ -2110,7 +1764,7 @@ pub(crate) fn run_hud_worker(
                 snap.prices_refreshing = is_refreshing;
                 snap.available_leagues = available_leagues.clone();
                 snap.hud_enabled = enabled;
-                snap.hud_visible = hud_visible;
+                snap.hud_visible = hud.visible;
                 snap.hud_pob2_upgrade_enabled = hud_pob2_upgrade_enabled;
                 snap.poe_attached = last_seen_win;
                 snap.current_zone = engine.state.current_zone.clone();
