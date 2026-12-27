@@ -4,11 +4,13 @@ use super::decide::{empty_scene, stash_diag_slug};
 use super::resync_now;
 use super::state::{HudWorker, Tick};
 use super::surface::{Ensured, Shown};
+use crate::craft_lab_worker::CraftLabReq;
 use crate::hud_cards::{
     capture_and_build_expedition_card, capture_and_build_unveil_card, compute_unveil_exempt_rects,
     select_f8_unveil_item_text,
 };
 use poe2_core::engine::{FrameOutcome, OverlayEngine, StashScanDiag};
+use poe2_core::models::{HudScene, HudUnveilCard};
 use poe2_cv::ImageBgr;
 use poe2_win::capture::GameWindowInfo;
 use poe2_win::input::read_clipboard_text;
@@ -89,7 +91,6 @@ impl HudWorker<'_> {
     }
 
     fn try_f8_unveil(&mut self, win: &GameWindowInfo, t0: Instant) -> bool {
-        let mut f8_unveil_drawn = false;
         let clip_raw = read_clipboard_text();
         let last_craft_raw = self
             .web_snap
@@ -113,41 +114,53 @@ impl HudWorker<'_> {
                 t0,
             )
         {
-            let uscene = poe2_core::models::HudScene {
-                unveil_card: Some(ucard.clone()),
-                ..empty_scene(win.client_box, &self.engine.settings.theme)
-            };
-            match self.hud.show(win.client_box, &uscene, "F8 unveil card") {
-                Shown::Drawn => {
-                    f8_unveil_drawn = true;
-                    self.panels.reprice_panel_rect = None;
-                    self.panels.craft_stash_panel_rect = None;
-                    self.panels.unveil_exempt_rects =
-                        compute_unveil_exempt_rects(win.client_box, &ucard).to_vec();
-                    let _ = self.craft_req_tx.send(
-                        crate::craft_lab_worker::CraftLabReq::SetUnveilCard(Some(ucard.clone())),
-                    );
-                    if let Ok(mut snap) = self.web_snap.lock() {
-                        snap.hud_visible = true;
-                        if let Some(ref mut cl) = snap.craft_lab {
-                            cl.last_unveil_card = Some(ucard);
-                        }
-                    }
-                    tracing::info!(
-                        ms = t0.elapsed().as_millis() as u64,
-                        "drew Well of Souls / Reforging unveil advisor HUD via F8"
-                    );
-                }
-                Shown::DrawFailed => {
-                    self.panels.unveil_exempt_rects.clear();
-                    if let Ok(mut snap) = self.web_snap.lock() {
-                        snap.hud_visible = false;
-                    }
-                }
-                Shown::NoSurface => {}
+            let drawn = self.show_unveil_card(win, ucard, "F8 unveil card");
+            if drawn {
+                tracing::info!(
+                    ms = t0.elapsed().as_millis() as u64,
+                    "drew Well of Souls / Reforging unveil advisor HUD via F8"
+                );
             }
+            return drawn;
         }
-        f8_unveil_drawn
+        false
+    }
+
+    /// Draw the unveil card and hand it to Craft Lab and the companion. Returns whether it was drawn.
+    pub(super) fn show_unveil_card(
+        &mut self,
+        win: &GameWindowInfo,
+        ucard: HudUnveilCard,
+        what: &str,
+    ) -> bool {
+        let scene = HudScene {
+            unveil_card: Some(ucard.clone()),
+            ..empty_scene(win.client_box, &self.engine.settings.theme)
+        };
+        match self.hud.show(win.client_box, &scene, what) {
+            Shown::Drawn => {
+                self.panels.reprice_panel_rect = None;
+                self.panels.craft_stash_panel_rect = None;
+                self.panels.unveil_exempt_rects =
+                    compute_unveil_exempt_rects(win.client_box, &ucard).to_vec();
+                let _ = self
+                    .craft_req_tx
+                    .send(CraftLabReq::SetUnveilCard(Some(ucard.clone())));
+                if let Ok(mut snap) = self.web_snap.lock() {
+                    snap.hud_visible = true;
+                    if let Some(ref mut cl) = snap.craft_lab {
+                        cl.last_unveil_card = Some(ucard);
+                    }
+                }
+                true
+            }
+            Shown::DrawFailed => {
+                self.panels.unveil_exempt_rects.clear();
+                self.publish_hud_visible(false);
+                false
+            }
+            Shown::NoSurface => false,
+        }
     }
 
     fn show_expedition_prices(&mut self, win: &GameWindowInfo, t0: Instant) {
@@ -159,7 +172,7 @@ impl HudWorker<'_> {
             &self.engine.price_book,
             t0,
         ) {
-            let escene = poe2_core::models::HudScene {
+            let escene = HudScene {
                 expedition_card: Some(ecard.clone()),
                 ..empty_scene(win.client_box, &self.engine.settings.theme)
             };
@@ -175,9 +188,7 @@ impl HudWorker<'_> {
                     )
                     .inflate(40);
                     self.panels.unveil_exempt_rects = vec![panel_screen];
-                    if let Ok(mut snap) = self.web_snap.lock() {
-                        snap.hud_visible = true;
-                    }
+                    self.publish_hud_visible(true);
                     tracing::info!(
                         title = %ecard.title,
                         rows = ecard.rows.len(),
@@ -188,9 +199,7 @@ impl HudWorker<'_> {
                 }
                 Shown::DrawFailed => {
                     self.panels.unveil_exempt_rects.clear();
-                    if let Ok(mut snap) = self.web_snap.lock() {
-                        snap.hud_visible = false;
-                    }
+                    self.publish_hud_visible(false);
                 }
                 Shown::NoSurface => {}
             }
@@ -216,78 +225,71 @@ impl HudWorker<'_> {
             }
             match captured {
                 Ok(frame) => {
-                    if tick.trigger_scan {
-                        let scan_outcome = self.engine.process_manual_scan_at(
-                            frame,
-                            win.client_box,
-                            &self.ocr,
-                            poe2_win::capture::win::cursor_position(),
-                        );
-                        if let Some(diag) = self.engine.last_manual_stash_diag.clone() {
-                            save_stash_scan(&self.state_dir, diag, frame.clone());
-                        }
-                        match scan_outcome {
-                            FrameOutcome::Draw(scene) => {
-                                match self.hud.ensure(win.client_box) {
-                                    Ensured::Ready => {}
-                                    Ensured::Failed(e) => {
+                    let scan_outcome = self.engine.process_manual_scan_at(
+                        frame,
+                        win.client_box,
+                        &self.ocr,
+                        poe2_win::capture::win::cursor_position(),
+                    );
+                    if let Some(diag) = self.engine.last_manual_stash_diag.clone() {
+                        save_stash_scan(&self.state_dir, diag, frame.clone());
+                    }
+                    match scan_outcome {
+                        FrameOutcome::Draw(scene) => {
+                            match self.hud.ensure(win.client_box) {
+                                Ensured::Ready => {}
+                                Ensured::Failed(e) => {
+                                    tracing::warn!(
+                                        error = %e,
+                                        "HUD create failed; retrying after 500ms backoff"
+                                    );
+                                    self.engine.last_scene = None;
+                                }
+                                Ensured::Backoff => self.engine.last_scene = None,
+                            }
+                            if let Some(drawn) = self.hud.draw(&scene) {
+                                match drawn {
+                                    Ok(()) => {
+                                        let elapsed = t0.elapsed().as_millis() as u64;
+                                        self.last_draw_ms = Some(elapsed);
+                                        self.panels.unveil_exempt_rects.clear();
+                                        if let Ok(mut snap) = self.web_snap.lock() {
+                                            snap.hud_visible = true;
+                                        }
+                                        self.last_snap_sync = resync_now();
+                                        tracing::info!(
+                                            ms = elapsed,
+                                            labels = scene.labels.len(),
+                                            cutouts = scene.cutouts.len(),
+                                            summary = ?scene.summary_lines,
+                                            "drew HUD scene (manual scan)"
+                                        );
+                                        if scene.labels.is_empty() && !self.engine.is_in_map() {
+                                            log_empty_stash_scan(self.engine, frame);
+                                        }
+                                    }
+                                    Err(e) => {
                                         tracing::warn!(
                                             error = %e,
-                                            "HUD create failed; retrying after 500ms backoff"
+                                            "HUD draw error; resetting D3D11 overlay with 500ms backoff"
                                         );
-                                        self.engine.last_scene = None;
-                                    }
-                                    Ensured::Backoff => self.engine.last_scene = None,
-                                }
-                                if let Some(drawn) = self.hud.draw(&scene) {
-                                    match drawn {
-                                        Ok(()) => {
-                                            let elapsed = t0.elapsed().as_millis() as u64;
-                                            self.last_draw_ms = Some(elapsed);
-                                            self.panels.unveil_exempt_rects.clear();
-                                            if let Ok(mut snap) = self.web_snap.lock() {
-                                                snap.hud_visible = true;
-                                            }
-                                            self.last_snap_sync = resync_now();
-                                            tracing::info!(
-                                                ms = elapsed,
-                                                labels = scene.labels.len(),
-                                                cutouts = scene.cutouts.len(),
-                                                summary = ?scene.summary_lines,
-                                                "drew HUD scene (manual scan)"
-                                            );
-                                            if scene.labels.is_empty() && !self.engine.is_in_map() {
-                                                log_empty_stash_scan(self.engine, frame);
-                                            }
-                                        }
-                                        Err(e) => {
-                                            tracing::warn!(
-                                                error = %e,
-                                                "HUD draw error; resetting D3D11 overlay with 500ms backoff"
-                                            );
-                                            self.engine.clear_active_stash();
-                                        }
+                                        self.engine.clear_active_stash();
                                     }
                                 }
                             }
-                            FrameOutcome::Clear => {
-                                self.hud.clear();
-                                if self.hud.visible {
-                                    self.hud.visible = false;
-                                    tracing::info!(
-                                        reason = "manual_scan_empty",
-                                        "cleared HUD scene"
-                                    );
-                                    if let Ok(mut snap) = self.web_snap.lock() {
-                                        snap.hud_visible = false;
-                                    }
-                                }
-                                self.engine.clear_active_stash();
-                                self.last_snap_sync = resync_now();
+                        }
+                        FrameOutcome::Clear => {
+                            self.hud.clear();
+                            if self.hud.visible {
+                                self.hud.visible = false;
+                                tracing::info!(reason = "manual_scan_empty", "cleared HUD scene");
+                                self.publish_hud_visible(false);
                             }
-                            FrameOutcome::Unchanged => {
-                                self.last_snap_sync = resync_now();
-                            }
+                            self.engine.clear_active_stash();
+                            self.last_snap_sync = resync_now();
+                        }
+                        FrameOutcome::Unchanged => {
+                            self.last_snap_sync = resync_now();
                         }
                     }
                 }

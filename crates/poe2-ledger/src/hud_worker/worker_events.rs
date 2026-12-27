@@ -1,6 +1,6 @@
 //! Results coming back from the build, Trade2 and Craft Lab background workers.
 
-use super::decide::{base_scene, positive_or};
+use super::decide::positive_or;
 use super::state::{HudWorker, PendingCraftCard, ShownItem, Tick, UniqueCompsDone};
 use super::surface::Shown;
 use crate::build_worker::BuildEvt;
@@ -95,17 +95,10 @@ impl HudWorker<'_> {
             && let Some(ref win) = tick.win
             && win.visible_unobstructed
         {
-            let mut scene = base_scene(
-                self.engine.last_scene.as_ref(),
-                win.client_box,
-                &self.engine.settings.theme,
-            );
-            scene.upgrade_card = Some(outcome.card.clone());
+            let scene = self.card_scene(win, outcome.card.clone());
             if self.hud.show(win.client_box, &scene, "upgrade card") == Shown::Drawn {
                 self.panels.unveil_exempt_rects.clear();
-                if let Ok(mut snap) = self.web_snap.lock() {
-                    snap.hud_visible = true;
-                }
+                self.publish_hud_visible(true);
                 tracing::info!(
                     slot = %outcome.card.slot,
                     verdict = ?outcome.card.verdict,
@@ -157,12 +150,7 @@ impl HudWorker<'_> {
                 cy,
                 started.elapsed().as_millis() as u64,
             );
-            let mut scene = base_scene(
-                self.engine.last_scene.as_ref(),
-                win.client_box,
-                &self.engine.settings.theme,
-            );
-            scene.upgrade_card = Some(card);
+            let scene = self.card_scene(win, card);
             self.hud.redraw(&scene);
         }
     }
@@ -212,18 +200,13 @@ impl HudWorker<'_> {
             }
         }
 
-        if let Some((craft_card, _outcome, ctrl_c_started)) = craft_card_to_draw
+        if let Some((craft_card, outcome, ctrl_c_started)) = craft_card_to_draw
             && self.enabled
             && tick.poe_in_front
             && let Some(ref win) = tick.win
             && win.visible_unobstructed
         {
-            let mut scene = base_scene(
-                self.engine.last_scene.as_ref(),
-                win.client_box,
-                &self.engine.settings.theme,
-            );
-            scene.upgrade_card = Some(craft_card.clone());
+            let scene = self.card_scene(win, craft_card.clone());
             if self
                 .hud
                 .show(win.client_box, &scene, "V3 craft advisor card")
@@ -233,15 +216,13 @@ impl HudWorker<'_> {
                 let e2e_ms = ctrl_c_started.elapsed().as_millis() as u64;
                 self.last_draw_ms = Some(e2e_ms);
                 self.copy.shown = Some(ShownItem {
-                    raw_text: _outcome.raw_item_text.clone(),
+                    raw_text: outcome.raw_item_text.clone(),
                     x: craft_card.anchor_x,
                     y: craft_card.anchor_y,
                     is_unique: false,
                     card: craft_card.clone(),
                 });
-                if let Ok(mut snap) = self.web_snap.lock() {
-                    snap.hud_visible = true;
-                }
+                self.publish_hud_visible(true);
                 tracing::info!(
                     slot = %craft_card.slot,
                     headline = ?craft_card.price_headline,
@@ -284,12 +265,7 @@ impl HudWorker<'_> {
             );
             let preview_card =
                 build_v3_advisor_hud_card(report, &raw_text, poe2db, eff_cpd, eff_epd, cx, cy);
-            let mut scene = base_scene(
-                self.engine.last_scene.as_ref(),
-                win.client_box,
-                &self.engine.settings.theme,
-            );
-            scene.upgrade_card = Some(preview_card.clone());
+            let scene = self.card_scene(win, preview_card.clone());
             if self.hud.show(win.client_box, &scene, "V3 preview card") == Shown::Drawn {
                 self.panels.unveil_exempt_rects.clear();
                 let preview_e2e_ms = ctrl_c_started.elapsed().as_millis() as u64;
@@ -301,9 +277,7 @@ impl HudWorker<'_> {
                     is_unique: false,
                     card: preview_card.clone(),
                 });
-                if let Ok(mut snap) = self.web_snap.lock() {
-                    snap.hud_visible = true;
-                }
+                self.publish_hud_visible(true);
                 tracing::info!(
                     slot = %preview_card.slot,
                     headline = ?preview_card.price_headline,
@@ -336,12 +310,7 @@ impl HudWorker<'_> {
             if let Some(ref win) = tick.win
                 && win.visible_unobstructed
             {
-                let mut scene = base_scene(
-                    self.engine.last_scene.as_ref(),
-                    win.client_box,
-                    &self.engine.settings.theme,
-                );
-                scene.upgrade_card = Some(card.clone());
+                let scene = self.card_scene(win, card.clone());
                 self.hud.redraw(&scene);
             }
             self.copy.shown = Some(ShownItem {

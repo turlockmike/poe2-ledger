@@ -1,14 +1,11 @@
 //! Hotkeys that act at once: `F9`, `Alt+F`, `Alt+C`, `Ctrl+V`, and dispatch of all others.
 
-use super::decide::{
-    HotkeyStep, base_scene, next_req_id, ninja_floor_div, positive_or, route_hotkey,
-};
+use super::decide::{HotkeyStep, next_req_id, route_hotkey};
 use super::resync_now;
-use super::state::{HudWorker, PendingCopy, PendingCraftCard, ShownItem, Tick, UniqueCompsDone};
+use super::state::{HudWorker, PendingCopy, PendingCraftCard, ShownItem, Tick};
 use crate::AtomicFlagGuard;
 use crate::hud_cards::{is_poe2_clipboard_item, mark_hud_card_fetching_live_comps};
 use poe2_core::rare::{build_rare_trade_query, evaluate_pob2_upgrade, parse_clipboard_item};
-use poe2_core::state::league_state_dir;
 use poe2_win::input::{HotkeyAction, clipboard_sequence_number, read_clipboard_text};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -61,12 +58,7 @@ impl HudWorker<'_> {
             if let Some(ref win) = tick.win
                 && win.visible_unobstructed
             {
-                let mut scene = base_scene(
-                    self.engine.last_scene.as_ref(),
-                    win.client_box,
-                    &self.engine.settings.theme,
-                );
-                scene.upgrade_card = Some(card.clone());
+                let scene = self.card_scene(win, card.clone());
                 self.hud.redraw(&scene);
             }
             self.copy.shown = Some(ShownItem {
@@ -79,41 +71,13 @@ impl HudWorker<'_> {
 
             if is_unique {
                 if let Some(roll) = poe2_merchant::analyze_unique_rolls(&raw_txt) {
-                    let cpd = positive_or(self.engine.price_book.chaos_per_div, 25.0);
-                    let epd = positive_or(self.engine.price_book.ex_per_div, 250.0);
-                    let ninja_floor_div = ninja_floor_div(&self.engine.price_book, &roll.name);
-                    self.copy.next_unique_req_id = next_req_id(self.copy.next_unique_req_id);
-                    let req_id = self.copy.next_unique_req_id;
-                    self.copy.active_unique_req_id = Some(req_id);
-                    let tx = self.copy.unique_tx.clone();
-                    let raw_bg = raw_txt;
-                    let lg_bg = self.league.clone();
-                    let ldir_bg = league_state_dir(&self.state_dir, &self.league);
-                    let started = Instant::now();
-                    let _ = std::thread::Builder::new()
-                        .name("poe2-unique-comps-f9".into())
-                        .spawn(move || {
-                            let sid = poe2_win::credential::read_poe_session();
-                            let res = poe2_merchant::fetch_unique_high_roll_comps(
-                                &raw_bg,
-                                &lg_bg,
-                                &ldir_bg,
-                                cpd,
-                                epd,
-                                false,
-                                sid.as_deref(),
-                            )
-                            .ok();
-                            let _ = tx.send(UniqueCompsDone {
-                                req_id,
-                                roll,
-                                ninja_floor_div,
-                                comps: res,
-                                x: cx,
-                                y: cy,
-                                started,
-                            });
-                        });
+                    let req_id = self.spawn_unique_lookup(
+                        "poe2-unique-comps-f9",
+                        &raw_txt,
+                        roll,
+                        (cx, cy),
+                        Instant::now(),
+                    );
                     tracing::info!(req_id, "triggered on-demand F9 Unique Live Trade2 Comps");
                 }
             } else {

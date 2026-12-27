@@ -35,18 +35,14 @@ impl HudWorker<'_> {
                             self.panels.reprice_tab_name = None;
                             self.panels.reprice_empty_banner = true;
                             self.panels.reprice_panel_rect = None;
-                            if let Ok(mut snap) = self.web_snap.lock() {
-                                snap.hud_visible = true;
-                            }
+                            self.publish_hud_visible(true);
                             tracing::info!("drew F6 banner: Nothing left to reprice");
                         }
                         Shown::DrawFailed => {
                             self.panels.reprice_tab_name = None;
                             self.panels.reprice_empty_banner = false;
                             self.panels.reprice_panel_rect = None;
-                            if let Ok(mut snap) = self.web_snap.lock() {
-                                snap.hud_visible = false;
-                            }
+                            self.publish_hud_visible(false);
                         }
                         Shown::NoSurface => {}
                     }
@@ -65,9 +61,7 @@ impl HudWorker<'_> {
                     Shown::Drawn => {
                         self.panels.reprice_tab_name = Some(tab_name.clone());
                         self.panels.reprice_panel_rect = Some(panel_rect);
-                        if let Ok(mut snap) = self.web_snap.lock() {
-                            snap.hud_visible = true;
-                        }
+                        self.publish_hud_visible(true);
                         tracing::info!(
                             tab = %tab_name,
                             pending_tabs = pending_tabs.len(),
@@ -140,9 +134,7 @@ impl HudWorker<'_> {
                     Shown::Drawn => {
                         self.panels.craft_stash_tab_idx = Some(idx);
                         self.panels.craft_stash_panel_rect = Some(panel_rect);
-                        if let Ok(mut snap) = self.web_snap.lock() {
-                            snap.hud_visible = true;
-                        }
+                        self.publish_hud_visible(true);
                         tracing::info!(
                             tab = %tab_name,
                             labels = scene.labels.len(),

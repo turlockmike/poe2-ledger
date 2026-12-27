@@ -213,9 +213,7 @@ impl HudWorker<'_> {
             if self.hud.visible {
                 self.hud.visible = false;
                 tracing::info!(reason, "cleared HUD scene");
-                if let Ok(mut snap) = self.web_snap.lock() {
-                    snap.hud_visible = false;
-                }
+                self.publish_hud_visible(false);
             }
             self.engine.clear_active_stash();
             self.copy.pending_craft = None;

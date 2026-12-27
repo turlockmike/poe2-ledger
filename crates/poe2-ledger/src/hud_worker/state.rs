@@ -1,6 +1,6 @@
 //! State owned by the HUD worker thread, and its startup.
 
-use super::decide::HotkeyGate;
+use super::decide::{HotkeyGate, base_scene};
 use super::resync_now;
 use super::surface::HudSlot;
 use crate::build_worker::{BuildEvt, BuildReq};
@@ -10,7 +10,7 @@ use crate::worker_commands::AsyncSyncTasks;
 use anyhow::Result;
 use poe2_core::engine::OverlayEngine;
 use poe2_core::market::PriceBook;
-use poe2_core::models::{HudUpgradeCard, PixelBox};
+use poe2_core::models::{HudScene, HudUpgradeCard, PixelBox};
 use poe2_core::rare::{CraftPriceBook, MarketCompBook};
 use poe2_craft_solver::Poe2Db;
 use poe2_win::capture::GameWindowInfo;
@@ -413,5 +413,21 @@ impl<'a> HudWorker<'a> {
     /// Whether there is a scene, or a pending `Ctrl+C`, that a focus loss or zone change clears.
     pub(super) fn has_something_to_clear(&self) -> bool {
         self.hud.visible || self.engine.has_active_scene() || self.copy.is_pending()
+    }
+
+    /// Mirror overlay visibility into the companion snapshot.
+    pub(super) fn publish_hud_visible(&self, visible: bool) {
+        if let Ok(mut snap) = self.web_snap.lock() {
+            snap.hud_visible = visible;
+        }
+    }
+
+    /// The current scene with `card` as its item card.
+    pub(super) fn card_scene(&self, win: &GameWindowInfo, card: HudUpgradeCard) -> HudScene {
+        let theme = &self.engine.settings.theme;
+        HudScene {
+            upgrade_card: Some(card),
+            ..base_scene(self.engine.last_scene.as_ref(), win.client_box, theme)
+        }
     }
 }
