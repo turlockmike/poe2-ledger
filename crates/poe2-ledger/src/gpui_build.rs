@@ -377,19 +377,10 @@ impl LedgerApp {
                             .text_color(rgb(DIM))
                             .child("Paste PoB2 share code (Ctrl+V) and press Enter…")
                     } else {
-                        let preview = if self.build_code_buf.len() > 48 {
-                            format!(
-                                "{}… ({} chars)",
-                                &self.build_code_buf[..48],
-                                self.build_code_buf.len()
-                            )
-                        } else {
-                            self.build_code_buf.clone()
-                        };
                         div()
                             .text_size(px(11.5))
                             .text_color(rgb(TEXT))
-                            .child(preview)
+                            .child(pasted_code_preview(&self.build_code_buf))
                     }),
             )
             .child(
@@ -1196,4 +1187,34 @@ fn upgrade_metrics(c: &HudUpgradeCard, is_price_or_craft: bool) -> Div {
         }
     }
     metrics_row
+}
+
+/// The start of a pasted share code, which can be thousands of characters long, or any other text by mistake.
+fn pasted_code_preview(code: &str) -> String {
+    let len = code.chars().count();
+    if len <= 48 {
+        return code.to_string();
+    }
+    let start: String = code.chars().take(48).collect();
+    format!("{start}… ({len} chars)")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pasted_code_preview_accepts_any_text() {
+        assert_eq!(pasted_code_preview("eNrtVV"), "eNrtVV");
+        assert_eq!(
+            pasted_code_preview(&"a".repeat(60)),
+            format!("{}… (60 chars)", "a".repeat(48))
+        );
+        // Byte 48 is inside the "é".
+        let text = format!("{}é and more text", "a".repeat(47));
+        assert_eq!(
+            pasted_code_preview(&text),
+            format!("{}é… (62 chars)", "a".repeat(47))
+        );
+    }
 }

@@ -1138,8 +1138,11 @@ impl TabletCatalog {
 fn strip_affix_prefix(raw: &str) -> &str {
     let t = raw.trim_start();
     for p in ["IMPLICIT", "IMPLIZIT", "PREFIX", "SUFFIX", "PRÄFIX", "PRAFIX"] {
-        if t.len() > p.len() && t[..p.len()].eq_ignore_ascii_case(p) {
-            return t[p.len()..].trim_start();
+        if let Some((head, rest)) = t.split_at_checked(p.len())
+            && !rest.is_empty()
+            && head.eq_ignore_ascii_case(p)
+        {
+            return rest.trim_start();
         }
     }
     t
@@ -2419,5 +2422,14 @@ mod regex_tests {
                 "mod cannot be in BOTH matched_avoid and dropped_avoid: {d}"
             );
         }
+    }
+
+    #[test]
+    fn affix_prefix_is_stripped_and_other_text_survives() {
+        assert_eq!(strip_affix_prefix("PREFIX Area has 20% more Rarity"), "Area has 20% more Rarity");
+        assert_eq!(strip_affix_prefix("präfix Hexproof"), "präfix Hexproof");
+        // Bytes 6 to 8 are inside a character.
+        assert_eq!(strip_affix_prefix("abcdeü"), "abcdeü");
+        assert_eq!(strip_affix_prefix("abcdefgü more"), "abcdefgü more");
     }
 }

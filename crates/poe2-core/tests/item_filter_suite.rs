@@ -292,3 +292,14 @@ fn base_without_known_defences_goes_by_the_tooltip() {
     let parsed = parse_clipboard_for_filter(text, &db).expect("parse gloves");
     assert_eq!(parsed.mod_group, "Gloves_dex_int");
 }
+
+/// `Item Class:` has 11 bytes and byte 11 of these lines is inside a character.
+#[test]
+fn copied_text_in_any_language_is_read_without_a_crash() {
+    let db = load_db();
+    let text = "Item Class: Rings\nRarity: Rare\nAbcdefghijéclat\nGold Ring\n--------\n\
+                Item Level: 82\n--------\n+30 to maximum Life";
+    let parsed = parse_clipboard_for_filter(text, &db).expect("parse ring");
+    assert_eq!(parsed.mods.len(), 1);
+    let _ = parse_clipboard_for_filter("Gegenstandsklasse: Ringe\nAbcdefghijü: x", &db);
+}

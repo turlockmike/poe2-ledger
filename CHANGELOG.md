@@ -16,6 +16,8 @@ All notable changes to **poe2-ledger** are documented here.
 - **Ancient bones need item level 40:** the craft simulator now refuses them on lower items instead of giving odds.
 - **The item filter uses 1.0 data:** its bases and mod tiers still came from 0.5.5. Tiers and rolls now match the current patch, and the bases 1.0 added are known.
 - **Item filter weapon rules match:** rules for daggers, claws, flails, talismans and traps now find their items.
+- **The loop beside two Fractured mods names an essence that works:** the advisor picked the cheapest of ten Perfect Essences even if the item could not take it, and so counted too low a cost. It now picks the cheapest essence or Alloy that adds a mod to that side.
+- **Unusual text no longer closes the app:** pasting text with accents as a share code, or copying some non-English items, could crash it.
 - **Advice no longer changes order between runs:** equally good mods are always listed in the same order.
 
 ## 2.0.0-alpha.2 — 2026-12-24
