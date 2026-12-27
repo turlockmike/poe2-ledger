@@ -68,7 +68,7 @@ Do not regress these verified constraints:
    - Catalog icons under `data/catalog/images/` are `<= 84px` WebP with alpha (converted via `tools/optimize-assets.py`); `stash_parity.rs` verifies every path in `catalog.json` exists on disk.
    - The **Ritual specialty stash tab** (`data/ui/stash-ritual.png`) is supported; there is intentionally no in-map Ritual Favours altar overlay.
 8. **Release & Packaging (`Cargo.toml`, `tools/package-release.ps1`):**
-   - Always run `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace --release` before packaging.
+   - Always run `cargo clippy --workspace --all-targets -- -D warnings` and `cargo test --workspace --profile fast` before packaging. `fast` (in `Cargo.toml`) is only for checks: it rebuilds what changed and skips link-time optimization.
    - Build `poe2-ledger` and `poe2-ledger-cli` in **separate** `cargo build --release -p ...` invocations so Cargo does not unify GUI image codecs into the CLI binary.
    - Workspace release uses `opt-level = "s"`, `lto = "fat"`, `codegen-units = 1`, `panic = "abort"`, `strip = "symbols"`, with `[profile.release.package.poe2-cv]` and `[profile.release.package.poe2-core]` pinned to `opt-level = 3` for full SIMD/FFT speed.
    - `tools/package-release.ps1 -SkipBuild` safely rotates a running `dist\poe2-ledger\poe2-crafting-bench.exe`, stages `data/` (excluding `data/guide/`), runs `poe2-crafting-bench.exe --selftest`, and writes `SHA256SUMS.txt`.
