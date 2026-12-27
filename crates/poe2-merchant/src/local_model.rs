@@ -800,7 +800,7 @@ pub fn extract_model_features(item_text: &str, parsed: &ParsedItem) -> Vec<(Stri
         }
     };
 
-    // 1. Header features (defences, weapon DPS, quality, sockets, non-Rare rarity)
+    // 1. Header features (defences, weapon DPS, Sceptre header Spirit, quality, sockets, non-Rare rarity)
     if parsed.energy_shield > 0 {
         push_feat("Energy Shield: #".to_string(), parsed.energy_shield as f64);
     }
@@ -812,6 +812,20 @@ pub fn extract_model_features(item_text: &str, parsed: &ParsedItem) -> Vec<(Stri
     }
     if parsed.total_dps.is_finite() && parsed.total_dps > 0.0 {
         push_feat("Weapon DPS: #".to_string(), parsed.total_dps.round());
+    }
+    let mut header_spirit = 0.0_f64;
+    for line in norm_text.lines().take(24) {
+        let t = line.trim();
+        if let Some(rest) = t.strip_prefix("Spirit:") {
+            let (_, sr) = normalize_mod_key_and_roll(rest.trim());
+            if sr.is_finite() && sr > 0.0 {
+                header_spirit = sr;
+                break;
+            }
+        }
+    }
+    if header_spirit > 0.0 {
+        push_feat("+# to Spirit".to_string(), header_spirit);
     }
     let has_defence_header =
         parsed.energy_shield > 0 || parsed.armour > 0 || parsed.evasion > 0;
@@ -852,6 +866,11 @@ pub fn extract_model_features(item_text: &str, parsed: &ParsedItem) -> Vec<(Stri
         if is_specific_spell_skill_level_key(&k) && r > max_specific_spell_level {
             max_specific_spell_level = r;
         }
+        // Sceptre header `Spirit: <N>` already reflects local flat + %Spirit; skip duplicate local
+        // `+# to Spirit` explicit so total Spirit is never double-counted (163 + 63 = 226).
+        if header_spirit > 0.0 && k == "+# to Spirit" {
+            continue;
+        }
         push_feat(k, r);
     }
     for rune in &parsed.runes {
@@ -885,6 +904,11 @@ pub fn extract_model_features(item_text: &str, parsed: &ParsedItem) -> Vec<(Stri
         }
         if is_specific_spell_skill_level_key(&k) && r > max_specific_spell_level {
             max_specific_spell_level = r;
+        }
+        // Sceptre header `Spirit: <N>` already reflects local flat + %Spirit; skip duplicate local
+        // `+# to Spirit` explicit so total Spirit is never double-counted (163 + 63 = 226).
+        if header_spirit > 0.0 && k == "+# to Spirit" {
+            continue;
         }
         push_feat(k, r);
     }
@@ -3856,5 +3880,27 @@ Item Level: 82
         assert_eq!(parse_live_surface_dps_token("454 DPS (326 pDPS)"), Some(454.0));
         assert_eq!(parse_live_surface_dps_token("610 DPS"), Some(610.0));
         assert_eq!(parse_live_surface_dps_token("i82"), None);
+
+        // Sceptre header Spirit: <N> parity (never double-counted with explicit +Spirit)
+        let sceptre_text = "\
+Item Class: Sceptres
+Rarity: Rare
+Blight Rod
+Rattling Sceptre
+--------
+Spirit: 163 (augmented)
+--------
+Item Level: 82
+--------
++4 to Level of all Minion Skills
+63% increased Spirit";
+        let sceptre_parsed = parse_poe2_item(sceptre_text, &pdb).expect("parse sceptre");
+        let sceptre_feats = extract_model_features(sceptre_text, &sceptre_parsed);
+        assert!(
+            sceptre_feats
+                .iter()
+                .any(|(k, v)| k == "+# to Spirit" && (*v - 163.0).abs() < 1e-6),
+            "Sceptre header Spirit: 163 must emit +163 to Spirit feature: {sceptre_feats:?}"
+        );
     }
 }
