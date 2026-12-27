@@ -502,7 +502,7 @@ fn synth_void_flux_converts_ele_res_to_exact_same_tier_chaos_res() {
 }
 
 // =========================================================================
-// 2. moves.rs hard trap guards & curated move generation tests
+// 2. moves/ hard trap guards & curated move generation tests
 // =========================================================================
 
 #[test]

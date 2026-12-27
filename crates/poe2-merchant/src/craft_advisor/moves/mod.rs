@@ -1,0 +1,383 @@
+//! Pure Game-Rules & Data-Driven PoE2 1.0 Move Generator (`craft_advisor::moves`).
+//!
+//! Emits ONLY mechanically legal, trap-guarded PoE2 1.0 crafting moves for an item's exact
+//! state, with **zero hardcoded slot/mod representative tables, zero hardcoded Lord special-cases,
+//! and zero hardcoded stat-threshold keeper lists**. Every pool-based move (Exalt, Plain
+//! Desecrate, Abyssal Lord Omens, Forgemark, 2-Frac Cycle, Whittle) computes exact odds directly
+//! from `poe2db_1_0.json` (`Poe2Db`) + learned valuation curves (`LocalFactorModel` /
+//! `ModelOverridesFile` / Stage A `mod_factors`).
+//!
+//! Each kind of craft has its own file, and each move its own function, which gives no move when the craft
+//! is illegal, unpriced or pointless for the item. [`generate_candidate_moves_with_model`] calls them in the
+//! order in which the moves and warnings are reported.
+
+#![forbid(unsafe_code)]
+
+mod chaos;
+mod cycle;
+mod essences;
+mod factors;
+mod finish;
+mod flux;
+mod forgemark;
+mod open_slot;
+mod prices;
+mod rules;
+
+pub use factors::lookup_mod_factor;
+pub use rules::is_combined_hybrid_es_trap;
+#[cfg(test)]
+pub(crate) use rules::whittling_targets;
+
+use crate::craft_advisor::pool_eval::{ExactPoolEval, ModOddsEntry, evaluate_normal_pool_move};
+use crate::local_model::{LocalFactorModel, ModelOverridesFile};
+use crate::poe2price::Poe2PriceModFactor;
+use crate::v3_pricer::V3PriceVerdict;
+use poe2_craft_solver::state::{ItemMeta, slot_category};
+use poe2_craft_solver::{
+    ParsedItem, Poe2Db, SolverPrices, WELL_CHOICES, has_unrevealed_veil, state_from_parsed,
+};
+
+/// Zero-call (`0.001ms`) local multiplicative algebra using Stage A `poe2price -m` per-mod
+/// multipliers (`mod_factors`), eliminating redundant HTTP calls on pure miss/removal branches
+/// and sibling multi-removal permutations (`Essence of the Breach`, `Essence of Horror`).
+#[derive(Clone, Debug, PartialEq)]
+pub enum OutcomeAlgebra {
+    /// Pure miss or removal replacing an existing mod with neutral filler:
+    /// `val = (root_unified / removed_factor.clamp(0.5, 25.0)).min(root_unified * 1.15)`.
+    RemoveModFactor { removed_factor: f64 },
+    /// Derived from a sibling anchor outcome at `anchor_outcome_idx` in the SAME `CandidateMove`
+    /// that removes a weaker mod (`anchor_removed_factor`) while this branch removes a different
+    /// mod (`this_removed_factor`):
+    /// `gross_val = anchor_gross_val * (anchor_removed_factor / this_removed_factor)`.
+    RelativeToAnchor {
+        anchor_outcome_idx: usize,
+        anchor_removed_factor: f64,
+        this_removed_factor: f64,
+    },
+}
+
+/// One concrete branch outcome emitted by the move generator before batch pricing.
+#[derive(Clone, Debug)]
+pub struct CandidateOutcome {
+    pub label: String,
+    pub prob: f64,
+    pub is_hit: bool,
+    /// Concrete synthesized item text to price via `poe2price -m`.
+    /// `None` reuses the root item's unified value (`STOP` / `UNVEIL`).
+    pub synthesized_text: Option<String>,
+    /// Extra finishing cost (e.g., Catalysts or Q20+Iron Runes applied on this outcome)
+    /// deducted from this branch's outcome value.
+    pub extra_cost_div: f64,
+    /// Optional fixed Divine value override (e.g. `0.0` for `Vendor for Gold`).
+    pub fixed_value_div: Option<f64>,
+    /// Optional zero-call `mod_factors` algebraic derivation (`0.001ms`, skips network batch).
+    pub algebra: Option<OutcomeAlgebra>,
+}
+
+/// One candidate crafting move ready for batch outcome pricing in [`crate::craft_advisor::eval`].
+#[derive(Clone, Debug)]
+pub struct CandidateMove {
+    pub move_id: String,
+    pub short_name: String,
+    pub action_label: String,
+    pub badge: String,
+    pub target_slot: String,
+    pub target_mod: String,
+    pub cost_div: f64,
+    /// Zero-downside moves (`STOP`, `UNVEIL`, `FINISH`, open-slot `DESECRATE`/`EXALT`,
+    /// `VOID FLUX`) only need `net_div >= min_craft_net_div.max(0.05)` instead of the
+    /// `0.10 * downside` hurdle.
+    pub is_zero_risk: bool,
+    pub outcomes: Vec<CandidateOutcome>,
+    pub plan_steps: Vec<String>,
+    /// Exact top per-modifier pick probabilities computed straight from `poe2db_1_0.json`.
+    pub top_mod_odds: Vec<ModOddsEntry>,
+}
+
+impl CandidateOutcome {
+    /// The only outcome of a move without chance. `text` is the item it leaves, or `None` if it stays the same.
+    fn certain(label: String, text: Option<String>) -> Self {
+        Self {
+            label,
+            prob: 1.0,
+            is_hit: true,
+            synthesized_text: text,
+            extra_cost_div: 0.0,
+            fixed_value_div: None,
+            algebra: None,
+        }
+    }
+}
+
+/// One side of the item, prefixes or suffixes. The mods are indices in `ParsedItem::mods`.
+struct Side {
+    /// `"prefix"` or `"suffix"`.
+    key: &'static str,
+    title: &'static str,
+    letter: &'static str,
+    max: u8,
+    held: Vec<usize>,
+    unfractured: Vec<usize>,
+}
+
+impl Side {
+    fn new(parsed: &ParsedItem, is_prefix: bool, max: u8) -> Self {
+        let (key, title, letter) =
+            if is_prefix { ("prefix", "Prefix", "P") } else { ("suffix", "Suffix", "S") };
+        let held: Vec<usize> = (0..parsed.mods.len()).filter(|&i| parsed.mods[i].side == key).collect();
+        let unfractured = held.iter().copied().filter(|&i| !parsed.mods[i].fractured).collect();
+        Self { key, title, letter, max, held, unfractured }
+    }
+
+    fn count(&self) -> u8 {
+        self.held.len() as u8
+    }
+
+    fn open_slots(&self) -> u8 {
+        self.max.saturating_sub(self.count())
+    }
+
+    /// The name of the next free slot, such as `P3`.
+    fn next_slot(&self) -> String {
+        format!("{}{}", self.letter, self.count() + 1)
+    }
+
+    fn is_prefix(&self) -> bool {
+        self.key == "prefix"
+    }
+
+    fn necromancy_omen(&self) -> &'static str {
+        if self.is_prefix() { "Omen of Sinistral Necromancy" } else { "Omen of Dextral Necromancy" }
+    }
+
+    fn exaltation_omen(&self) -> &'static str {
+        if self.is_prefix() { "Omen of Sinistral Exaltation" } else { "Omen of Dextral Exaltation" }
+    }
+}
+
+/// Everything the moves look at: the item, what it is worth and what currency costs.
+struct MoveContext<'a> {
+    parsed: &'a ParsedItem,
+    item_text: &'a str,
+    pdb: &'a Poe2Db,
+    prices: &'a SolverPrices,
+    pricing: &'a V3PriceVerdict,
+    model: &'a LocalFactorModel,
+    overrides: &'a ModelOverridesFile,
+    mod_factors: &'a [Poe2PriceModFactor],
+    root_div: f64,
+    meta: ItemMeta,
+    slot_id: u8,
+    /// The slot's category, one of `state::CAT_*`.
+    category: u8,
+    prefixes: Side,
+    suffixes: Side,
+    crafted_cap: u8,
+    is_crafted_full: bool,
+    has_veiled: bool,
+    is_rare: bool,
+}
+
+impl<'a> MoveContext<'a> {
+    fn new(
+        parsed: &'a ParsedItem,
+        item_text: &'a str,
+        pdb: &'a Poe2Db,
+        prices: &'a SolverPrices,
+        pricing: &'a V3PriceVerdict,
+        model: &'a LocalFactorModel,
+        overrides: &'a ModelOverridesFile,
+    ) -> Self {
+        let (root, meta) = state_from_parsed(parsed);
+        let slot_id = meta.slot_id;
+        let (max_p, max_s) = meta.max_ps();
+        let crafted_cap = root.eff_crafted_mod_cap(&meta);
+        let crafted = parsed.mods.iter().filter(|m| m.crafted).count() as u8;
+        Self {
+            parsed,
+            item_text,
+            pdb,
+            prices,
+            pricing,
+            model,
+            overrides,
+            mod_factors: pricing.ml_estimate.as_ref().map_or(&[], |e| e.mod_factors.as_slice()),
+            root_div: pricing.fair_div.max(0.01),
+            category: slot_category(slot_id),
+            slot_id,
+            meta,
+            prefixes: Side::new(parsed, true, max_p),
+            suffixes: Side::new(parsed, false, max_s),
+            crafted_cap,
+            is_crafted_full: crafted >= crafted_cap,
+            has_veiled: has_unrevealed_veil(item_text),
+            is_rare: parsed.rarity.eq_ignore_ascii_case("Rare"),
+        }
+    }
+
+    /// Both sides, each with the other one.
+    fn sides(&self) -> [(&Side, &Side); 2] {
+        [(&self.prefixes, &self.suffixes), (&self.suffixes, &self.prefixes)]
+    }
+
+    /// One mod drawn by weight from item level 35 up, in a free slot or in place of the mod `replacing`
+    /// (its index and value factor). Only a revealed Forgemark is `fractured`.
+    fn draw_one(
+        &self,
+        side: &str,
+        replacing: Option<(usize, f64)>,
+        fractured: bool,
+        verb: &str,
+    ) -> Option<ExactPoolEval> {
+        self.pool_move(side, 35, 1, false, replacing, fractured, verb)
+    }
+
+    /// The best mod the Well of Souls offers, in a free slot or in place of the mod `replacing`.
+    fn best_at_well(&self, side: &str, replacing: Option<(usize, f64)>, verb: &str) -> Option<ExactPoolEval> {
+        self.pool_move(side, 0, WELL_CHOICES, true, replacing, false, verb)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn pool_move(
+        &self,
+        side: &str,
+        min_ilvl: u8,
+        draws: usize,
+        at_well: bool,
+        replacing: Option<(usize, f64)>,
+        fractured: bool,
+        verb: &str,
+    ) -> Option<ExactPoolEval> {
+        evaluate_normal_pool_move(
+            self.parsed,
+            self.item_text,
+            side,
+            min_ilvl,
+            draws,
+            at_well,
+            replacing.map(|(idx, _)| idx),
+            replacing.map_or(1.0, |(_, factor)| factor),
+            fractured,
+            at_well,
+            verb,
+            self.pdb,
+            self.model,
+            self.overrides,
+            self.root_div,
+        )
+    }
+}
+
+fn short_mod_snippet(text: &str) -> String {
+    let clean = crate::craft_advisor::synth::strip_inline_roll_ranges(text);
+    let first = clean.split(" + ").next().unwrap_or(&clean).trim();
+    if first.chars().count() <= 42 {
+        first.to_string()
+    } else {
+        let head: String = first.chars().take(39).collect();
+        format!("{head}...")
+    }
+}
+
+/// The top mods of a pool move with their odds, saying which estimates the odds depend on.
+fn format_top_odds_line(ev: &ExactPoolEval) -> Option<String> {
+    if ev.top_mod_odds.is_empty() {
+        return None;
+    }
+    let parts: Vec<String> = ev
+        .top_mod_odds
+        .iter()
+        .take(4)
+        .map(|o| format!("{} ({:.1}%)", short_mod_snippet(&o.mod_text), o.prob * 100.0))
+        .collect();
+    let pool_size = ev.pool_size;
+    let source = if ev.estimates.is_empty() {
+        format!("Exact poe2db pool ({pool_size} mods)")
+    } else {
+        let names: Vec<&str> = ev.estimates.iter().map(|e| e.name).collect();
+        format!("Estimated odds from the poe2db pool ({pool_size} mods; assumes {})", names.join(", "))
+    };
+    Some(format!("{source}: {}", parts.join(" · ")))
+}
+
+/// Generate all mechanically legal, pure-data candidate crafting moves using the live learned
+/// [`LocalFactorModel`] and [`ModelOverridesFile`] alongside [`Poe2Db`].
+pub fn generate_candidate_moves(
+    parsed: &ParsedItem,
+    item_text: &str,
+    pdb: &Poe2Db,
+    prices: &SolverPrices,
+    pricing: &V3PriceVerdict,
+) -> (Vec<CandidateMove>, Vec<String>) {
+    generate_candidate_moves_with_model(
+        parsed,
+        item_text,
+        pdb,
+        prices,
+        pricing,
+        &LocalFactorModel::default(),
+        &ModelOverridesFile::default(),
+    )
+}
+
+/// Full data-driven candidate move generator backed by `Poe2Db` (`poe2db_1_0.json`) +
+/// `LocalFactorModel` + `ModelOverridesFile`.
+#[allow(clippy::too_many_arguments)]
+pub fn generate_candidate_moves_with_model(
+    parsed: &ParsedItem,
+    item_text: &str,
+    pdb: &Poe2Db,
+    prices: &SolverPrices,
+    pricing: &V3PriceVerdict,
+    local_model: &LocalFactorModel,
+    overrides: &ModelOverridesFile,
+) -> (Vec<CandidateMove>, Vec<String>) {
+    let mut moves = vec![finish::sell_as_is()];
+    let mut warnings: Vec<String> = Vec::new();
+
+    if parsed.corrupted {
+        warnings.push(format!(
+            "Item is {} — crafting locked; sell as-is.",
+            parsed.lock_reason.as_deref().unwrap_or("Corrupted")
+        ));
+    }
+    if parsed.corrupted || parsed.rarity.eq_ignore_ascii_case("Unique") {
+        return (moves, warnings);
+    }
+
+    let ctx = MoveContext::new(parsed, item_text, pdb, prices, pricing, local_model, overrides);
+
+    // A veiled mod has to be revealed before anything else.
+    if ctx.has_veiled {
+        moves.push(finish::reveal_first(&ctx));
+        warnings.push("Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.".to_string());
+    }
+    if is_combined_hybrid_es_trap(parsed) {
+        warnings.push("Combined Hybrid %ES (>100% / >110% chest) detected — Incurable Hide blocked to prevent bricking merged %ES.".to_string());
+    }
+    moves.extend(finish::quality_and_iron_runes(&ctx));
+    moves.extend(finish::catalyse(&ctx, &mut warnings));
+    if !ctx.is_rare || ctx.has_veiled {
+        return (moves, warnings);
+    }
+
+    moves.extend(flux::void_flux(&ctx, &mut warnings));
+    moves.extend(essences::breach(&ctx, &mut warnings));
+    moves.extend(essences::horror(&ctx, &mut warnings));
+
+    // All remaining moves draw from the real mod pools.
+    if pdb.is_empty() {
+        warnings.push(
+            "poe2db_1_0.json not loaded — pool-based moves (Desecrate, Lord Omens, Exalt, Forgemark, Whittle) skipped."
+                .to_string(),
+        );
+        return (moves, warnings);
+    }
+    moves.extend(open_slot::desecrate(&ctx, &mut warnings));
+    moves.extend(open_slot::greater_exalt(&ctx, &mut warnings));
+    moves.extend(cycle::two_fractured_sides(&ctx, &mut warnings));
+    moves.extend(forgemark::one_or_two(&ctx, &mut warnings));
+    moves.extend(chaos::whittle(&ctx, &mut warnings));
+    (moves, warnings)
+}
