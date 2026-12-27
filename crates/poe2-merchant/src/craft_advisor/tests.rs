@@ -638,7 +638,16 @@ fn cycle_uses_the_cheapest_essence_that_can_clear_that_side() {
     let mut prices = SolverPrices::test_fixture();
     let (found, _) = cycle(RAPTURE_EMBLEM_705, &prices);
     let label = found.expect("a loop").action_label;
-    assert!(label.contains("(Sovereign Alloy -> "), "{label}");
+    assert!(label.contains("repeat with Sovereign Alloy"), "{label}");
+
+    // The first bone replaces an ordinary mod by itself, so only a Desecrated one costs an Alloy up front.
+    let open = RAPTURE_EMBLEM_705.replace("{ Prefix Modifier \"Resplendent\"", "{ Desecrated Prefix Modifier \"Resplendent\"");
+    assert_ne!(open, RAPTURE_EMBLEM_705);
+    let (plain, first_cleared) = (cycle(RAPTURE_EMBLEM_705, &prices).0, cycle(&open, &prices).0);
+    let (plain, first_cleared) = (plain.expect("a loop"), first_cleared.expect("a loop"));
+    assert!(first_cleared.action_label.contains("(Sovereign Alloy -> "), "{}", first_cleared.action_label);
+    let alloy_div = prices.price_chaos("Sovereign Alloy").expect("priced") / prices.effective_cpd();
+    assert!((first_cleared.cost_div - plain.cost_div - alloy_div).abs() < 2e-3);
 
     prices.prices_chaos.remove("sovereign alloy");
     let (none, warnings) = cycle(RAPTURE_EMBLEM_705, &prices);
