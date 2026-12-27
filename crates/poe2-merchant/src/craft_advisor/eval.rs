@@ -14,8 +14,7 @@ use crate::craft_advisor::moves::{CandidateMove, OutcomeAlgebra};
 use crate::craft_advisor::{AdvisorMove, OutcomeDetail};
 use crate::history::hash_item_text;
 use crate::local_model::{
-    LOCAL_MODEL_OUTCOME_CONF_THRESHOLD, load_local_factor_model_cached,
-    load_model_overrides_cached, update_local_factor_model_locked,
+    load_local_factor_model_cached, load_model_overrides_cached, update_local_factor_model_locked,
 };
 use crate::poe2price::{fetch_poe2price_batch, normalize_ctrl_alt_c_for_poe2price};
 use crate::v3_pricer::{V3PriceSource, V3PriceVerdict};
@@ -153,13 +152,18 @@ pub fn price_outcome_texts_with_local_model(
 
     let model = load_local_factor_model_cached(league_dir, league);
     let overrides = load_model_overrides_cached(league_dir);
+    let circuit_open = crate::poe2price::is_poe2price_circuit_open();
     let mut prices: Vec<Option<f64>> = vec![None; texts.len()];
-    let mut fallback_items: Vec<(usize, &str, Option<ParsedItem>)> = Vec::new();
+    let mut fallback_items: Vec<(usize, &str, Option<ParsedItem>, Option<f64>)> = Vec::new();
 
+    // Native Local-First outcome pricing: score synthesized craft outcomes directly with our
+    // calibrated `LocalFactorModel` whenever the slot is trained (`confidence >= 30`), avoiding
+    // slow/unreliable third-party `poe2price` calls.
+    const NATIVE_OUTCOME_MIN_CONF: u32 = 30;
     for (idx, &txt) in texts.iter().enumerate() {
         let parsed_opt = parse_poe2_item(txt, pdb).ok();
-        if !no_cache
-            && let Some(ref parsed) = parsed_opt
+        let mut local_div_opt: Option<f64> = None;
+        if let Some(ref parsed) = parsed_opt
             && !parsed.rarity.eq_ignore_ascii_case("Unique")
         {
             let pred = model.predict_item_local(
@@ -170,22 +174,25 @@ pub fn price_outcome_texts_with_local_model(
                 parsed,
                 ex_per_div,
             );
-            if pred.confidence >= LOCAL_MODEL_OUTCOME_CONF_THRESHOLD
-                && pred.price_div.is_finite()
-                && pred.price_div > 0.0
-            {
-                prices[idx] = Some(pred.price_div);
-                continue;
+            if pred.price_div.is_finite() && pred.price_div > 0.0 {
+                local_div_opt = Some(pred.price_div);
+                if (!no_cache && pred.confidence >= NATIVE_OUTCOME_MIN_CONF)
+                    || circuit_open
+                    || offline
+                {
+                    prices[idx] = Some(pred.price_div);
+                    continue;
+                }
             }
         }
-        fallback_items.push((idx, txt, parsed_opt));
+        fallback_items.push((idx, txt, parsed_opt, local_div_opt));
     }
 
     if fallback_items.is_empty() {
         return prices;
     }
 
-    let fallback_refs: Vec<&str> = fallback_items.iter().map(|(_, t, _)| *t).collect();
+    let fallback_refs: Vec<&str> = fallback_items.iter().map(|(_, t, _, _)| *t).collect();
     let batch = fetch_poe2price_batch(
         &fallback_refs,
         league,
@@ -198,7 +205,7 @@ pub fn price_outcome_texts_with_local_model(
 
     let now_s = now_epoch_secs();
     let mut fresh_obs: Vec<(&str, ParsedItem, crate::poe2price::Poe2PriceEstimate)> = Vec::new();
-    for ((orig_idx, txt, parsed_opt), est_opt) in fallback_items.into_iter().zip(batch) {
+    for ((orig_idx, txt, parsed_opt, local_div_opt), est_opt) in fallback_items.into_iter().zip(batch) {
         if let Some(est) = est_opt {
             prices[orig_idx] = Some(est.price_div);
             if !est.from_cache
@@ -207,6 +214,10 @@ pub fn price_outcome_texts_with_local_model(
             {
                 fresh_obs.push((txt, parsed, est));
             }
+        } else if let Some(local_div) = local_div_opt {
+            // Graceful fallback when `poe2price` fails / 403 Blocked / 429:
+            // score candidate moves cleanly using our own native local factor model.
+            prices[orig_idx] = Some(local_div);
         }
     }
 

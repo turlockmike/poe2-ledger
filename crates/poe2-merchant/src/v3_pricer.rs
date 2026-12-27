@@ -15,9 +15,8 @@ use crate::live_comps::{
     is_chase_implicit_base, lookup_cached_live_comps, lookup_cached_unique_high_roll_comps,
 };
 use crate::local_model::{
-    LOCAL_MODEL_FAST_CAP_DIV, LOCAL_MODEL_HIGH_CONF_THRESHOLD, ModelObservationRecord,
-    append_model_observation, extract_model_features, load_local_factor_model_cached,
-    load_model_overrides_cached, update_local_factor_model_locked,
+    ModelObservationRecord, append_model_observation, extract_model_features,
+    load_local_factor_model_cached, load_model_overrides_cached, update_local_factor_model_locked,
 };
 use crate::paths::live_comps_cache_path;
 use crate::poe2price::{
@@ -512,14 +511,24 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
         },
     );
 
+    // Native Local-First Stage A:
+    // Use our own calibrated `LocalFactorModel` (trained from real Trade2 listings, live comps,
+    // and completed Ange sales) as the PRIMARY pricer whenever it has learned coverage for this
+    // slot (`confidence >= 30 && price_div > 0.0`). External `poe2price` is strictly an optional
+    // fallback for completely untrained slots when its circuit-breaker is closed.
+    const NATIVE_LOCAL_MIN_CONF: u32 = 30;
     let as_is_local_ok = !req.no_cache
-        && local_as_is.confidence >= LOCAL_MODEL_HIGH_CONF_THRESHOLD
+        && local_as_is.price_div.is_finite()
         && local_as_is.price_div > 0.0
-        && local_as_is.price_div < LOCAL_MODEL_FAST_CAP_DIV;
+        && (local_as_is.confidence >= NATIVE_LOCAL_MIN_CONF
+            || crate::poe2price::is_poe2price_circuit_open()
+            || req.offline);
     let proj_local_ok = local_proj_opt.as_ref().is_none_or(|lp| {
-        lp.confidence >= LOCAL_MODEL_HIGH_CONF_THRESHOLD
+        lp.price_div.is_finite()
             && lp.price_div > 0.0
-            && lp.price_div < LOCAL_MODEL_FAST_CAP_DIV
+            && (lp.confidence >= NATIVE_LOCAL_MIN_CONF
+                || crate::poe2price::is_poe2price_circuit_open()
+                || req.offline)
     });
 
     let item_title = if parsed.name.trim().is_empty() {
@@ -635,7 +644,41 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
             }
         }
 
-        (as_is, proj, false)
+        // Graceful fallback: if external `poe2price` failed / returned 403 Blocked / 429,
+        // ALWAYS fall back to our own native `LocalFactorModel` prediction instead of returning
+        // `Unavailable` (preserving its honest confidence score!).
+        let mut fell_back_to_local = false;
+        let final_as_is = match as_is {
+            Some(est) => Some(est),
+            None if local_as_is.price_div.is_finite() && local_as_is.price_div > 0.0 => {
+                fell_back_to_local = true;
+                Some(local_as_is.to_poe2price_estimate(
+                    &req.league,
+                    &norm_hash,
+                    &item_title,
+                    req.ex_per_div,
+                ))
+            }
+            None => None,
+        };
+        let final_proj = match proj {
+            Some(est) => Some(est),
+            None => local_proj_opt
+                .as_ref()
+                .zip(proj_text_opt.as_deref())
+                .filter(|(lp, _)| lp.price_div.is_finite() && lp.price_div > 0.0)
+                .map(|(lp, pt)| {
+                    fell_back_to_local = true;
+                    lp.to_poe2price_estimate(
+                        &req.league,
+                        &hash_item_text(pt),
+                        &item_title,
+                        req.ex_per_div,
+                    )
+                }),
+        };
+
+        (final_as_is, final_proj, fell_back_to_local)
     };
     let as_is_ml_div = as_is_est.as_ref().map_or(0.0, |e| e.price_div);
     let projected_ml_div = proj_est.as_ref().map(|e| e.price_div);
@@ -1376,7 +1419,9 @@ Item Level: 82
         assert!(v_fast.ml_estimate.is_some());
         assert!(!v_fast.ml_estimate.as_ref().unwrap().mod_factors.is_empty());
 
-        // 2. Unseen chase mod drops confidence -> routes to poe2price backup (Unavailable here since missing_bin)
+        // 2. Unseen chase mod lowers confidence, and when poe2price backup is unavailable
+        //    we gracefully keep the LocalModel estimate (so HUD/advisor never shows Unavailable)
+        //    while flagging lower confidence for Stage B live-comp escalation.
         let unseen_ring = "\
 Item Class: Rings
 Rarity: Rare
@@ -1394,20 +1439,32 @@ Minions have 20% increased Critical Hit Chance";
         req_unseen.allow_live_comps = false;
         req_unseen.poe2price_bin = Some(missing_bin.clone());
         let v_unseen = price_item_v3(&req_unseen).expect("unseen fallback verdict");
-        assert_eq!(v_unseen.source, V3PriceSource::Unavailable);
+        assert_eq!(v_unseen.source, V3PriceSource::LocalModel);
+        assert!(
+            v_unseen.ml_estimate.as_ref().unwrap().confidence
+                < v_fast.ml_estimate.as_ref().unwrap().confidence,
+            "unseen chase mod must lower confidence"
+        );
 
-        // 3. High-value (>= 5d) item MUST route to poe2price backup even when confident!
+        // 3. High-value (>= 5d) item is served directly by our native LocalModel (no 5d cap!)
         let mut model_high = LocalFactorModel::new(league);
         for i in 0..6u64 {
             model_high.observe_poe2price(
                 &parsed.slot_key,
                 &parsed.base_type,
-                &train_est(2000.0), // 8.0d >= 5.0d cap
+                &train_est(2000.0), // 8.0d
                 t0 + 100 + i * 10,
             );
         }
         save_local_factor_model_atomic(&dir.0, &model_high).unwrap();
-        let v_chase = price_item_v3(&req).expect("chase cap fallback verdict");
-        assert_eq!(v_chase.source, V3PriceSource::Unavailable);
+        let v_chase = price_item_v3(&req).expect("high-value native local verdict");
+        assert_eq!(v_chase.source, V3PriceSource::LocalModel);
+        assert!(v_chase.fair_div >= 5.0, "expected >= 5d native estimate, got {}", v_chase.fair_div);
+
+        // 4. Completely untrained slot still returns Unavailable when poe2price & live comps are disabled
+        let empty_model = LocalFactorModel::new(league);
+        save_local_factor_model_atomic(&dir.0, &empty_model).unwrap();
+        let v_untrained = price_item_v3(&req).expect("untrained verdict");
+        assert_eq!(v_untrained.source, V3PriceSource::Unavailable);
     }
 }

@@ -1619,13 +1619,22 @@ pub fn generate_candidate_moves_with_model(
     // -----------------------------------------------------------------------
     // 9. 1x / 2x Forgemark (Incurable Hide / Auric Gold / Sanguine Iron, min_ilvl = 35)
     //    Target selection is 100% data-driven: lowest value-multiplier unfractured mod(s).
+    //    When `combined_es_trap` is active (>100% / >110% chest merged %ES), exclude merged
+    //    `% increased Energy Shield` prefixes from Forgemark targeting while STILL allowing
+    //    safe Forgemarks on unrelated clean suffixes (e.g. Stun Threshold / Life Regen).
     // -----------------------------------------------------------------------
-    if !is_fractured && !combined_es_trap && parsed.ilvl >= 65 {
+    if !is_fractured && parsed.ilvl >= 65 {
         let mut ranked_unfrac: Vec<(usize, f64, u8, u8)> = parsed
             .mods
             .iter()
             .enumerate()
-            .filter(|(_, m)| !m.fractured && !m.crafted)
+            .filter(|(_, m)| {
+                !m.fractured
+                    && !m.crafted
+                    && !(combined_es_trap
+                        && m.side == "prefix"
+                        && m.text.to_ascii_lowercase().contains("increased energy shield"))
+            })
             .map(|(i, m)| {
                 let f = mod_value_multiplier(
                     m,
