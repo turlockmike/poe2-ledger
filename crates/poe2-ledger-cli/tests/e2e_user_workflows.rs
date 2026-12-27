@@ -437,16 +437,27 @@ impl E2eEnv {
             "items": items_json,
             "lines": lines_json
         });
-        let cached = serde_json::json!({
-            "fetched_at": chrono::Utc::now().to_rfc3339(),
-            "etag": null,
-            "body": body_val.to_string()
-        });
-        fs::write(
-            ninja_dir.join("Currency.json"),
-            serde_json::to_string_pretty(&cached).unwrap(),
-        )
-        .expect("write ninja Currency.json");
+        let seed = |path: PathBuf, body: &serde_json::Value| {
+            let cached = serde_json::json!({
+                "fetched_at": chrono::Utc::now().to_rfc3339(),
+                "etag": null,
+                "body": body.to_string()
+            });
+            fs::write(path, cached.to_string()).expect("write ninja cache file");
+        };
+        // `pcb prices` downloads every category without a fresh file, so give each one an empty one.
+        let empty = serde_json::json!({ "core": body_val["core"], "items": [], "lines": [] });
+        for cat in poe2_core::market::EXCHANGE_TYPES
+            .iter()
+            .chain(poe2_core::market::UNIQUE_TYPES)
+        {
+            seed(ninja_dir.join(format!("{cat}.json")), &empty);
+        }
+        seed(ninja_dir.join("Currency.json"), &body_val);
+        seed(
+            self.state_dir.join("ninja").join("leagues.json"),
+            &serde_json::json!([{ "name": "Conquerors of Wraeclast" }]),
+        );
     }
 
     fn seed_poe2price_entries(&self, items: &[(&str, f64)]) {
@@ -509,7 +520,9 @@ impl E2eEnv {
             .arg(&self.state_dir)
             // Disable live `poe2price.exe` subprocesses so black-box E2E tests are 100% offline,
             // deterministic, and never hit PoE Overlay II's live server or trip HTTP 429!
-            .env("POE2PRICE_BIN", "none");
+            .env("POE2PRICE_BIN", "none")
+            // A proxy nobody listens on: a command that still tries the internet cannot reach it.
+            .env("ALL_PROXY", "http://127.0.0.1:9");
         c
     }
 
@@ -1127,7 +1140,14 @@ fn e2e_regex_recipes_model_unveil_mcp_and_daily_cockpit() {
     let out_state_txt = env.run(&["state"]);
     assert!(!String::from_utf8_lossy(&out_state_txt.stdout).contains("-0.00"));
     assert!(env.run(&["runs", "--limit", "5", "--json"]).status.success());
-    assert!(env.run(&["prices", "--search", "Divine", "--json"]).status.success());
+    let t0 = Instant::now();
+    let out_prices = env.run(&["prices", "--search", "Divine", "--json"]);
+    assert!(out_prices.status.success());
+    assert!(String::from_utf8_lossy(&out_prices.stdout).contains("Divine Orb"));
+    assert!(
+        t0.elapsed().as_secs() < 5,
+        "prices must come from the seeded cache, not poe.ninja (one request per second)"
+    );
     assert!(env.run(&["last", "--json"]).status.success());
     assert!(env.run(&["session", "--json"]).status.success());
     assert!(env.run(&["test-filter"]).status.success());
