@@ -27,7 +27,7 @@ use poe2_craft_solver::state::{
 };
 use poe2_craft_solver::{
     ParsedItem, ParsedMod, Poe2Db, SolverPrices, compute_finishing_cost, has_unrevealed_veil,
-    state_from_parsed,
+    projected_defences, state_from_parsed,
 };
 
 /// Zero-call (`0.001ms`) local multiplicative algebra using Stage A `poe2price -m` per-mod
@@ -170,11 +170,12 @@ pub fn lookup_mod_factor(mod_text: &str, factors: &[Poe2PriceModFactor]) -> Opti
 /// 3. Neutral `1.0` when unseen.
 fn mod_value_multiplier(
     m: &ParsedMod,
-    slot_key: &str,
+    parsed: &ParsedItem,
     mod_factors: &[Poe2PriceModFactor],
     model: &LocalFactorModel,
     overrides: &ModelOverridesFile,
 ) -> f64 {
+    let slot_key = &parsed.slot_key;
     if let Some(f) = lookup_mod_factor(&m.text, mod_factors) {
         return f;
     }
@@ -182,11 +183,79 @@ fn mod_value_multiplier(
     let mut hits = 0u32;
     for part in m.text.split(" + ") {
         let (mk, roll) = normalize_mod_key_and_roll(part);
-        if !mk.is_empty()
-            && let Some(lm) = model.lookup_learned_mod_mult(overrides, slot_key, &mk, roll)
-        {
-            prod *= lm;
-            hits += 1;
+        if !mk.is_empty() {
+            // On armour/focus/shield slots where local ES/AR/EV prefixes are consolidated into
+            // the header defence curve (`Energy Shield: #` / `Armour: #` / `Evasion Rating: #`)
+            // to avoid double-counting, derive this affix's true marginal keeper factor directly
+            // from the full local model (including numeric synergy cliffs) BEFORE cross-slot
+            // fallback (otherwise Ring/Amulet flat ES curves pollute Body Armour flat ES!).
+            let low = mk.to_ascii_lowercase();
+            let is_local_def = !low.contains("minions")
+                && !low.contains("recharge")
+                && !low.contains("delay");
+            let is_es_mod = is_local_def
+                && (low == "+# to maximum energy shield"
+                    || low == "#% increased energy shield"
+                    || low.contains("increased armour and energy shield")
+                    || low.contains("increased evasion and energy shield"));
+            let is_ar_mod = is_local_def
+                && (low == "+# to armour"
+                    || low == "#% increased armour"
+                    || low.contains("increased armour and evasion"));
+            let is_ev_mod = is_local_def
+                && (low == "+# to evasion rating" || low == "#% increased evasion rating");
+            let has_explicit_slot_ov = overrides
+                .mod_mult_overrides
+                .get(slot_key)
+                .is_some_and(|sm| sm.contains_key(&mk));
+            if !has_explicit_slot_ov
+                && ((is_es_mod && parsed.energy_shield > 0)
+                    || (is_ar_mod && parsed.armour > 0)
+                    || (is_ev_mod && parsed.evasion > 0))
+            {
+                let (st, meta) = state_from_parsed(parsed);
+                let (proj_es, proj_ev, proj_ar) = projected_defences(&st, &meta, false);
+                let mut full_p = parsed.clone();
+                full_p.energy_shield = proj_es.max(parsed.energy_shield);
+                full_p.evasion = proj_ev.max(parsed.evasion);
+                full_p.armour = proj_ar.max(parsed.armour);
+                let mut red_p = full_p.clone();
+                if is_es_mod {
+                    red_p.energy_shield = ((full_p.energy_shield as f64) * 0.65).round() as i32;
+                }
+                if is_ar_mod {
+                    red_p.armour = ((full_p.armour as f64) * 0.65).round() as i32;
+                }
+                if is_ev_mod {
+                    red_p.evasion = ((full_p.evasion as f64) * 0.65).round() as i32;
+                }
+                let full_v = model.predict_item_local(
+                    overrides,
+                    slot_key,
+                    &parsed.base_type,
+                    "",
+                    &full_p,
+                    300.0,
+                );
+                let red_v = model.predict_item_local(
+                    overrides,
+                    slot_key,
+                    &parsed.base_type,
+                    "",
+                    &red_p,
+                    300.0,
+                );
+                if full_v.price_ex > 0.0 && red_v.price_ex > 0.0 {
+                    let ratio = (full_v.price_ex / red_v.price_ex).clamp(1.0, 25.0);
+                    prod *= ratio;
+                    hits += 1;
+                    continue;
+                }
+            }
+            if let Some(lm) = model.lookup_learned_mod_mult(overrides, slot_key, &mk, roll) {
+                prod *= lm;
+                hits += 1;
+            }
         }
     }
     if hits > 0 {
@@ -921,7 +990,7 @@ pub fn generate_candidate_moves_with_model(
                 .map(|&pi| {
                     mod_value_multiplier(
                         &parsed.mods[pi],
-                        &parsed.slot_key,
+                        parsed,
                         mod_factors,
                         local_model,
                         overrides,
@@ -1063,7 +1132,7 @@ pub fn generate_candidate_moves_with_model(
                 .map(|&si| {
                     mod_value_multiplier(
                         &parsed.mods[si],
-                        &parsed.slot_key,
+                        parsed,
                         mod_factors,
                         local_model,
                         overrides,
@@ -1523,7 +1592,7 @@ pub fn generate_candidate_moves_with_model(
         }
         let lone_factor = mod_value_multiplier(
             lone_mod,
-            &parsed.slot_key,
+            parsed,
             mod_factors,
             local_model,
             overrides,
@@ -1638,7 +1707,7 @@ pub fn generate_candidate_moves_with_model(
             .map(|(i, m)| {
                 let f = mod_value_multiplier(
                     m,
-                    &parsed.slot_key,
+                    parsed,
                     mod_factors,
                     local_model,
                     overrides,
@@ -1923,7 +1992,7 @@ pub fn generate_candidate_moves_with_model(
                     !m.crafted
                         && mod_value_multiplier(
                             m,
-                            &parsed.slot_key,
+                            parsed,
                             mod_factors,
                             local_model,
                             overrides,
@@ -1938,7 +2007,7 @@ pub fn generate_candidate_moves_with_model(
                 let (wi, wm) = lowest[0];
                 let wm_factor = mod_value_multiplier(
                     wm,
-                    &parsed.slot_key,
+                    parsed,
                     mod_factors,
                     local_model,
                     overrides,

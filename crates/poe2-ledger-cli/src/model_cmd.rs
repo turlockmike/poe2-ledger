@@ -555,6 +555,7 @@ fn run_override(
             base_type_contains: base_contains.clone(),
             multiplier: mult_val,
             note: note.unwrap_or("").trim().to_string(),
+            ..Default::default()
         };
         if let Some(existing) = ov.synergy_rules.iter_mut().find(|r| {
             r.slot.eq_ignore_ascii_case(slot_key)

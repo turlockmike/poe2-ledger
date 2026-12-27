@@ -16,9 +16,15 @@ use crate::history::hash_item_text;
 use crate::local_model::{
     load_local_factor_model_cached, load_model_overrides_cached, update_local_factor_model_locked,
 };
-use crate::poe2price::{fetch_poe2price_batch, normalize_ctrl_alt_c_for_poe2price};
+use crate::poe2price::{
+    fetch_poe2price_batch, normalize_ctrl_alt_c_for_poe2price,
+    project_unfinished_defences_for_poe2price,
+};
 use crate::v3_pricer::{V3PriceSource, V3PriceVerdict};
-use poe2_craft_solver::{ParsedItem, Poe2Db, parse_poe2_item};
+use poe2_craft_solver::{
+    ParsedItem, Poe2Db, is_attack_weapon_slot, parse_poe2_item, projected_defences,
+    state_from_parsed,
+};
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -166,7 +172,7 @@ pub fn price_outcome_texts_with_local_model(
         if let Some(ref parsed) = parsed_opt
             && !parsed.rarity.eq_ignore_ascii_case("Unique")
         {
-            let pred = model.predict_item_local(
+            let mut best_pred = model.predict_item_local(
                 &overrides,
                 &parsed.slot_key,
                 &parsed.base_type,
@@ -174,13 +180,45 @@ pub fn price_outcome_texts_with_local_model(
                 parsed,
                 ex_per_div,
             );
-            if pred.price_div.is_finite() && pred.price_div > 0.0 {
-                local_div_opt = Some(pred.price_div);
-                if (!no_cache && pred.confidence >= NATIVE_OUTCOME_MIN_CONF)
+            // Project unfinished Q0/empty-socket defences apples-to-apples with Stage A (`v3_pricer.rs`)
+            // so crafting moves on Q0 bases never compare unprojected outcomes against a projected root!
+            if let Some(proj_txt) = project_unfinished_defences_for_poe2price(txt, parsed) {
+                let (st, meta) = state_from_parsed(parsed);
+                let is_atk_weapon = is_attack_weapon_slot(meta.slot_id);
+                let (proj_a, proj_b, proj_c) = projected_defences(&st, &meta, false);
+                let mut pp = parsed.clone();
+                pp.quality = pp.quality.max(20);
+                pp.sockets = pp.sockets.max(meta.sockets);
+                if !is_atk_weapon {
+                    if pp.energy_shield > 0 || meta.base_es > 0 {
+                        pp.energy_shield = proj_a.max(pp.energy_shield);
+                    }
+                    if pp.evasion > 0 || meta.base_ev > 0 {
+                        pp.evasion = proj_b.max(pp.evasion);
+                    }
+                    if pp.armour > 0 || meta.base_ar > 0 {
+                        pp.armour = proj_c.max(pp.armour);
+                    }
+                }
+                let proj_pred = model.predict_item_local(
+                    &overrides,
+                    &pp.slot_key,
+                    &pp.base_type,
+                    &proj_txt,
+                    &pp,
+                    ex_per_div,
+                );
+                if proj_pred.price_div.is_finite() && proj_pred.price_div > best_pred.price_div {
+                    best_pred = proj_pred;
+                }
+            }
+            if best_pred.price_div.is_finite() && best_pred.price_div > 0.0 {
+                local_div_opt = Some(best_pred.price_div);
+                if (!no_cache && best_pred.confidence >= NATIVE_OUTCOME_MIN_CONF)
                     || circuit_open
                     || offline
                 {
-                    prices[idx] = Some(pred.price_div);
+                    prices[idx] = Some(best_pred.price_div);
                     continue;
                 }
             }
