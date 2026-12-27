@@ -123,7 +123,7 @@ pub fn tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": "pcb_advise",
-            "description": "V3 Concrete-Outcome PoE2 1.0 crafting advisor (Unified Live Trade2 + poe2price -m + curated legal move synthesis).",
+            "description": "V3 Concrete-Outcome PoE2 1.0 crafting advisor (native Local Factor ML model + Live Trade2 comps + curated legal move synthesis).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -152,7 +152,7 @@ pub fn tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": "pcb_price_item",
-            "description": "Price a PoE2 item via the V3 Unified Live Pricer (normalized poe2price -m + gated 2-step auto-relaxing Trade2 comps).",
+            "description": "Price a PoE2 item via the V3 Unified Live Pricer (native Local Factor ML model + gated 2-step auto-relaxing Trade2 comps).",
             "inputSchema": {
                 "type": "object",
                 "properties": {

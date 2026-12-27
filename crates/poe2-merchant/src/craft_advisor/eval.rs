@@ -13,21 +13,16 @@
 use crate::craft_advisor::moves::{CandidateMove, OutcomeAlgebra};
 use crate::craft_advisor::{AdvisorMove, OutcomeDetail};
 use crate::history::hash_item_text;
-use crate::local_model::{
-    load_local_factor_model_cached, load_model_overrides_cached, update_local_factor_model_locked,
-};
+use crate::local_model::{load_local_factor_model_cached, load_model_overrides_cached};
 use crate::poe2price::{
-    fetch_poe2price_batch, normalize_ctrl_alt_c_for_poe2price,
-    project_unfinished_defences_for_poe2price,
+    normalize_ctrl_alt_c_for_poe2price, project_unfinished_defences_for_poe2price,
 };
 use crate::v3_pricer::{V3PriceSource, V3PriceVerdict};
 use poe2_craft_solver::{
-    ParsedItem, Poe2Db, is_attack_weapon_slot, parse_poe2_item, projected_defences,
-    state_from_parsed,
+    Poe2Db, is_attack_weapon_slot, parse_poe2_item, projected_defences, state_from_parsed,
 };
 use std::collections::HashMap;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Maximum unique synthesized outcome texts priced per Craft Advisor solve (prioritized by
 /// candidate move order) so `Ctrl+C` never fires 15+ `poe2price` subprocesses.
@@ -130,26 +125,18 @@ pub fn compute_ratio_anchor_scale(pricing: &V3PriceVerdict) -> f64 {
     }
 }
 
-fn now_epoch_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
-/// Price synthesized craft-advisor outcome texts by evaluating high-confidence learned outcomes
-/// (`confidence >= LOCAL_MODEL_OUTCOME_CONF_THRESHOLD`) locally in `~0.05ms` with `0` HTTP calls,
-/// and piping ONLY the remaining low-confidence/unseen outcomes into ONE `fetch_poe2price_batch`
-/// call (feeding fresh results back into `local_factor_model.json`).
+/// Score synthesized Stage C outcome texts purely with our native [`LocalFactorModel`]
+/// (`local_factor_model.json` + `model_overrides.json`, `<2ms`, zero external subprocesses),
+/// projecting unfinished `Q0`/empty-socket defences apples-to-apples with Stage A.
 #[allow(clippy::too_many_arguments)]
 pub fn price_outcome_texts_with_local_model(
     texts: &[&str],
     league: &str,
     league_dir: &Path,
     ex_per_div: f64,
-    offline: bool,
-    no_cache: bool,
-    bin_override: Option<&Path>,
+    _offline: bool,
+    _no_cache: bool,
+    _bin_override: Option<&Path>,
     pdb: &Poe2Db,
 ) -> Vec<Option<f64>> {
     if texts.is_empty() {
@@ -158,117 +145,58 @@ pub fn price_outcome_texts_with_local_model(
 
     let model = load_local_factor_model_cached(league_dir, league);
     let overrides = load_model_overrides_cached(league_dir);
-    let circuit_open = crate::poe2price::is_poe2price_circuit_open();
     let mut prices: Vec<Option<f64>> = vec![None; texts.len()];
-    let mut fallback_items: Vec<(usize, &str, Option<ParsedItem>, Option<f64>)> = Vec::new();
 
-    // Native Local-First outcome pricing: score synthesized craft outcomes directly with our
-    // calibrated `LocalFactorModel` whenever the slot is trained (`confidence >= 30`), avoiding
-    // slow/unreliable third-party `poe2price` calls.
-    const NATIVE_OUTCOME_MIN_CONF: u32 = 30;
     for (idx, &txt) in texts.iter().enumerate() {
-        let parsed_opt = parse_poe2_item(txt, pdb).ok();
-        let mut local_div_opt: Option<f64> = None;
-        if let Some(ref parsed) = parsed_opt
-            && !parsed.rarity.eq_ignore_ascii_case("Unique")
-        {
-            let mut best_pred = model.predict_item_local(
+        let Ok(parsed) = parse_poe2_item(txt, pdb) else {
+            continue;
+        };
+        if parsed.rarity.eq_ignore_ascii_case("Unique") {
+            continue;
+        }
+        let mut best_pred = model.predict_item_local(
+            &overrides,
+            &parsed.slot_key,
+            &parsed.base_type,
+            txt,
+            &parsed,
+            ex_per_div,
+        );
+        // Project unfinished Q0/empty-socket defences apples-to-apples with Stage A (`v3_pricer.rs`)
+        // so crafting moves on Q0 bases never compare unprojected outcomes against a projected root!
+        if let Some(proj_txt) = project_unfinished_defences_for_poe2price(txt, &parsed) {
+            let (st, meta) = state_from_parsed(&parsed);
+            let is_atk_weapon = is_attack_weapon_slot(meta.slot_id);
+            let (proj_a, proj_b, proj_c) = projected_defences(&st, &meta, false);
+            let mut pp = parsed.clone();
+            pp.quality = pp.quality.max(20);
+            pp.sockets = pp.sockets.max(meta.sockets);
+            if !is_atk_weapon {
+                if pp.energy_shield > 0 || meta.base_es > 0 {
+                    pp.energy_shield = proj_a.max(pp.energy_shield);
+                }
+                if pp.evasion > 0 || meta.base_ev > 0 {
+                    pp.evasion = proj_b.max(pp.evasion);
+                }
+                if pp.armour > 0 || meta.base_ar > 0 {
+                    pp.armour = proj_c.max(pp.armour);
+                }
+            }
+            let proj_pred = model.predict_item_local(
                 &overrides,
-                &parsed.slot_key,
-                &parsed.base_type,
-                txt,
-                parsed,
+                &pp.slot_key,
+                &pp.base_type,
+                &proj_txt,
+                &pp,
                 ex_per_div,
             );
-            // Project unfinished Q0/empty-socket defences apples-to-apples with Stage A (`v3_pricer.rs`)
-            // so crafting moves on Q0 bases never compare unprojected outcomes against a projected root!
-            if let Some(proj_txt) = project_unfinished_defences_for_poe2price(txt, parsed) {
-                let (st, meta) = state_from_parsed(parsed);
-                let is_atk_weapon = is_attack_weapon_slot(meta.slot_id);
-                let (proj_a, proj_b, proj_c) = projected_defences(&st, &meta, false);
-                let mut pp = parsed.clone();
-                pp.quality = pp.quality.max(20);
-                pp.sockets = pp.sockets.max(meta.sockets);
-                if !is_atk_weapon {
-                    if pp.energy_shield > 0 || meta.base_es > 0 {
-                        pp.energy_shield = proj_a.max(pp.energy_shield);
-                    }
-                    if pp.evasion > 0 || meta.base_ev > 0 {
-                        pp.evasion = proj_b.max(pp.evasion);
-                    }
-                    if pp.armour > 0 || meta.base_ar > 0 {
-                        pp.armour = proj_c.max(pp.armour);
-                    }
-                }
-                let proj_pred = model.predict_item_local(
-                    &overrides,
-                    &pp.slot_key,
-                    &pp.base_type,
-                    &proj_txt,
-                    &pp,
-                    ex_per_div,
-                );
-                if proj_pred.price_div.is_finite() && proj_pred.price_div > best_pred.price_div {
-                    best_pred = proj_pred;
-                }
-            }
-            if best_pred.price_div.is_finite() && best_pred.price_div > 0.0 {
-                local_div_opt = Some(best_pred.price_div);
-                if (!no_cache && best_pred.confidence >= NATIVE_OUTCOME_MIN_CONF)
-                    || circuit_open
-                    || offline
-                {
-                    prices[idx] = Some(best_pred.price_div);
-                    continue;
-                }
+            if proj_pred.price_div.is_finite() && proj_pred.price_div > best_pred.price_div {
+                best_pred = proj_pred;
             }
         }
-        fallback_items.push((idx, txt, parsed_opt, local_div_opt));
-    }
-
-    if fallback_items.is_empty() {
-        return prices;
-    }
-
-    let fallback_refs: Vec<&str> = fallback_items.iter().map(|(_, t, _, _)| *t).collect();
-    let batch = fetch_poe2price_batch(
-        &fallback_refs,
-        league,
-        league_dir,
-        ex_per_div,
-        offline,
-        no_cache,
-        bin_override,
-    );
-
-    let now_s = now_epoch_secs();
-    let mut fresh_obs: Vec<(&str, ParsedItem, crate::poe2price::Poe2PriceEstimate)> = Vec::new();
-    for ((orig_idx, txt, parsed_opt, local_div_opt), est_opt) in fallback_items.into_iter().zip(batch) {
-        if let Some(est) = est_opt {
-            prices[orig_idx] = Some(est.price_div);
-            if !est.from_cache
-                && let Some(parsed) = parsed_opt
-                && !parsed.rarity.eq_ignore_ascii_case("Unique")
-            {
-                fresh_obs.push((txt, parsed, est));
-            }
-        } else if let Some(local_div) = local_div_opt {
-            // Graceful fallback when `poe2price` fails / 403 Blocked / 429:
-            // score candidate moves cleanly using our own native local factor model.
-            prices[orig_idx] = Some(local_div);
+        if best_pred.price_div.is_finite() && best_pred.price_div > 0.0 {
+            prices[idx] = Some(best_pred.price_div);
         }
-    }
-
-    if !fresh_obs.is_empty()
-        && let Err(e) = update_local_factor_model_locked(league_dir, league, |locked_model| {
-            for (txt, parsed, est) in &fresh_obs {
-                locked_model.observe_poe2price(&parsed.slot_key, &parsed.base_type, est, now_s);
-                locked_model.observe_neutral_item_features(&parsed.slot_key, txt, parsed, est, now_s);
-            }
-            true
-        })
-    {
-        eprintln!("[poe2-merchant] warning: failed to persist Stage C local model updates: {e}");
     }
 
     prices
@@ -919,7 +847,11 @@ Item Level: 82
         let pdb = Poe2Db::default();
         let parsed = parse_poe2_item(outcome_text, &pdb).expect("parse outcome");
         let mut model = LocalFactorModel::new(league);
-        let t0 = now_epoch_secs().saturating_sub(120);
+        let t0 = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+            .saturating_sub(120);
         let est = Poe2PriceEstimate {
             price_ex: 500.0,
             price_div: 2.0,

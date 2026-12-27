@@ -10,8 +10,9 @@
 
 #![forbid(unsafe_code)]
 
+use crate::craft_advisor::eval::price_outcome_texts_with_local_model;
 use crate::craft_advisor::synth::{remove_mod_and_add, set_catalyst_quality};
-use crate::poe2price::{fetch_poe2price_batch, project_unfinished_defences_for_poe2price};
+use crate::poe2price::project_unfinished_defences_for_poe2price;
 use anyhow::{Result, anyhow};
 use poe2_craft_solver::{
     Poe2Db, SolverPrices, parse_poe2_item, strip_veiled_placeholder,
@@ -118,29 +119,28 @@ fn synthesize_unveil_candidate(
     with_cat
 }
 
-/// Evaluate 2 or 3 real Well of Souls unveil options in parallel via `fetch_poe2price_batch`.
+/// Evaluate 2 or 3 real Well of Souls unveil options in `<2ms` purely via our native
+/// [`LocalFactorModel`] (zero external `poe2price` dependency).
 pub fn evaluate_well_unveil_options_v3(
     base_item_text: &str,
     options: &[String],
     ctx: &V3UnveilContext<'_>,
 ) -> Result<V3UnveilReport> {
     evaluate_well_unveil_options_v3_with_evaluator(base_item_text, options, ctx, |texts| {
-        fetch_poe2price_batch(
+        price_outcome_texts_with_local_model(
             texts,
             ctx.league,
             ctx.league_dir,
             ctx.prices.effective_epd(),
-            false,
+            true,
             ctx.no_cache,
             ctx.bin_override,
+            ctx.pdb,
         )
-        .into_iter()
-        .map(|opt| opt.map(|e| e.price_div))
-        .collect()
     })
 }
 
-/// Evaluate 3 Well of Souls unveil options in parallel via `fetch_poe2price_batch` (`~120ms`).
+/// Evaluate 3 Well of Souls unveil options in `<2ms` via our native [`LocalFactorModel`].
 pub fn evaluate_well_unveil_v3(
     base_item_text: &str,
     options: &[String; 3],

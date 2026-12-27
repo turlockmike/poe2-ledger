@@ -1180,12 +1180,9 @@ Minions have +19% to Critical Damage Bonus
 
 #[test]
 fn advise_item_v3_with_preview_fires_stage_a_before_final_and_populates_parsed_mods_and_price() {
-    use crate::history::hash_item_text;
-    use crate::paths::poe2price_cache_path;
+    use crate::local_model::{LocalFactorModel, save_local_factor_model_atomic};
     use crate::poe2price::{
-        POE2PRICE_SCHEMA_VERSION, Poe2PriceEstimate, Poe2PriceModFactor,
-        normalize_ctrl_alt_c_for_poe2price, project_unfinished_defences_for_poe2price,
-        save_cached_poe2price_atomic,
+        Poe2PriceEstimate, Poe2PriceModFactor, project_unfinished_defences_for_poe2price,
     };
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -1200,43 +1197,47 @@ fn advise_item_v3_with_preview_fires_stage_a_before_final_and_populates_parsed_m
     let pdb = Poe2Db::empty();
     let prices = SolverPrices::test_fixture();
     let parsed = parse_poe2_item(PHOENIX_CLUTCHES, &pdb).expect("parse Phoenix Clutches");
-    let proj_txt = project_unfinished_defences_for_poe2price(PHOENIX_CLUTCHES, &parsed)
+    let _proj_txt = project_unfinished_defences_for_poe2price(PHOENIX_CLUTCHES, &parsed)
         .expect("unfinished Phoenix Clutches must project");
 
-    // Seed Stage A ML cache (as-is + projected) and pass a missing binary path so Stage C makes
-    // zero network/subprocess calls and executes deterministically offline.
+    // Seed native LocalFactorModel so Q0 170 ES (~1.5d) projects cleanly to ~264 ES (~8.6d)
     let now_s = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())
         .unwrap_or(0);
-    let cache_path = poe2price_cache_path(&tmp);
-    let seed = |txt: &str, div: f64| {
-        let norm = normalize_ctrl_alt_c_for_poe2price(txt);
-        Poe2PriceEstimate {
-            schema_version: POE2PRICE_SCHEMA_VERSION,
-            league: league.to_string(),
-            item_hash: hash_item_text(&norm),
-            item_name: "Phoenix Clutches".to_string(),
-            price_ex: div * 250.0,
-            low_ex: div * 0.7 * 250.0,
-            high_ex: div * 1.4 * 250.0,
-            price_div: div,
-            low_div: div * 0.7,
-            high_div: div * 1.4,
-            confidence: 74,
-            mod_factors: vec![Poe2PriceModFactor {
+    let mut model = LocalFactorModel::new(league);
+    let train_est = |div: f64, es: f64, es_f: f64| Poe2PriceEstimate {
+        price_ex: div * 250.0,
+        price_div: div,
+        confidence: 78,
+        mod_factors: vec![
+            Poe2PriceModFactor {
+                factor: es_f,
+                text: format!("Energy Shield: {es}"),
+            },
+            Poe2PriceModFactor {
                 factor: 2.2,
                 text: "+38% to Fire Resistance".to_string(),
-            }],
-            fetched_at_utc: "2026-12-26T00:00:00Z".to_string(),
-            fetched_at_epoch_s: now_s,
-            from_cache: false,
-        }
+            },
+        ],
+        ..Default::default()
     };
-    save_cached_poe2price_atomic(&cache_path, &seed(PHOENIX_CLUTCHES, 1.5)).unwrap();
-    save_cached_poe2price_atomic(&cache_path, &seed(&proj_txt, 8.6)).unwrap();
+    for i in 0..5u64 {
+        model.observe_poe2price(
+            &parsed.slot_key,
+            &parsed.base_type,
+            &train_est(1.5, 175.0, 1.0),
+            now_s.saturating_sub(300) + i * 10,
+        );
+        model.observe_poe2price(
+            &parsed.slot_key,
+            &parsed.base_type,
+            &train_est(12.0, 264.0, 10.0),
+            now_s.saturating_sub(200) + i * 10,
+        );
+    }
+    save_local_factor_model_atomic(&tmp, &model).unwrap();
 
-    let missing_bin = tmp.join("missing-poe2price.exe");
     let req = CraftAdvisorRequest {
         item_text: PHOENIX_CLUTCHES,
         league,
@@ -1247,7 +1248,7 @@ fn advise_item_v3_with_preview_fires_stage_a_before_final_and_populates_parsed_m
         no_cache: false,
         min_craft_net_div: 0.25,
         poesessid: None,
-        bin_override: Some(&missing_bin),
+        bin_override: None,
     };
 
     let mut events: Vec<&'static str> = Vec::new();
@@ -2222,13 +2223,11 @@ Item Level: 82
 
 #[test]
 fn perf_local_model_moves_and_warm_cache_within_budgets() {
-    use crate::local_model::{LocalFactorModel, ModelOverridesFile};
-    use crate::paths::poe2price_cache_path;
-    use crate::poe2price::{
-        POE2PRICE_CACHE_TTL_SECS, POE2PRICE_SCHEMA_VERSION, Poe2PriceEstimate,
-        lookup_cached_poe2price, save_cached_poe2price_atomic,
+    use crate::local_model::{
+        LocalFactorModel, ModelOverridesFile, load_local_factor_model_cached,
+        save_local_factor_model_atomic,
     };
-    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+    use std::time::Instant;
 
     let pdb = test_poe2db();
     let prices = SolverPrices::test_fixture();
@@ -2255,7 +2254,7 @@ fn perf_local_model_moves_and_warm_cache_within_budgets() {
     );
 
     // 2. Candidate move generation (< 15ms in release, generous 80ms in debug)
-    let pricing = make_verdict(5.0, 5.0, None, None, V3PriceSource::MlPrior);
+    let pricing = make_verdict(5.0, 5.0, None, None, V3PriceSource::LocalModel);
     let t1 = Instant::now();
     let _moves = generate_candidate_moves(&parsed, GHOUL_KNUCKLE_712, &pdb, &prices, &pricing);
     let moves_ms = t1.elapsed().as_millis();
@@ -2265,66 +2264,23 @@ fn perf_local_model_moves_and_warm_cache_within_budgets() {
         "generate_candidate_moves took {moves_ms}ms > {moves_limit_ms}ms budget"
     );
 
-    // 3. Warm poe2price disk cache lookup (< 1ms average via mtime-validated RAM cache)
+    // 3. Warm LocalFactorModel disk cache lookup (< 1ms average via mtime-validated RAM cache)
     let tmp = std::env::temp_dir().join(format!(
         "poe2-perf-cache-test-{}",
         std::process::id()
     ));
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
-    let cpath = poe2price_cache_path(&tmp);
-    let now_s = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
-    save_cached_poe2price_atomic(
-        &cpath,
-        &Poe2PriceEstimate {
-            schema_version: POE2PRICE_SCHEMA_VERSION,
-            league: "Conquerors of Wraeclast".into(),
-            item_hash: "perf_hash_1".into(),
-            item_name: "Perf Ring".into(),
-            price_ex: 500.0,
-            low_ex: 400.0,
-            high_ex: 600.0,
-            price_div: 2.0,
-            low_div: 1.6,
-            high_div: 2.4,
-            confidence: 80,
-            mod_factors: Vec::new(),
-            fetched_at_utc: "2026-12-26T00:00:00Z".into(),
-            fetched_at_epoch_s: now_s,
-            from_cache: false,
-        },
-    )
-    .unwrap();
-    // Warm once
-    assert!(
-        lookup_cached_poe2price(
-            &cpath,
-            "perf_hash_1",
-            "Conquerors of Wraeclast",
-            now_s,
-            POE2PRICE_CACHE_TTL_SECS,
-            250.0,
-        )
-        .is_some()
-    );
+    save_local_factor_model_atomic(&tmp, &model).unwrap();
+    let _ = load_local_factor_model_cached(&tmp, "Conquerors of Wraeclast");
     let t2 = Instant::now();
     for _ in 0..200 {
-        let _ = lookup_cached_poe2price(
-            &cpath,
-            "perf_hash_1",
-            "Conquerors of Wraeclast",
-            now_s,
-            POE2PRICE_CACHE_TTL_SECS,
-            250.0,
-        );
+        let _ = load_local_factor_model_cached(&tmp, "Conquerors of Wraeclast");
     }
     let avg_cache_us = t2.elapsed().as_micros() as f64 / 200.0;
     assert!(
         avg_cache_us < 1_000.0,
-        "warm lookup_cached_poe2price avg {avg_cache_us:.1}us exceeded 1000us (1ms) budget"
+        "warm load_local_factor_model_cached avg {avg_cache_us:.1}us exceeded 1000us (1ms) budget"
     );
 
     let _ = std::fs::remove_dir_all(&tmp);

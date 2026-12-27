@@ -16,8 +16,9 @@ use poe2_craft_solver::{
 use poe2_merchant::{
     BriefCompListing, BriefCompSummary, BriefItemFlags, BriefItemState, BriefLegalMove,
     BriefModLine, CRAFT_BRIEF_SCHEMA_VERSION, CraftBrief, annotate_whittle_rewhittle_note,
-    fetch_live_comps_auto, fetch_poe2price_estimate, hash_item_text, live_comp_input_from_parsed,
-    load_active_slot_lessons, load_recent_slot_sales, load_slot_playbook_hits,
+    fetch_live_comps_auto, hash_item_text, live_comp_input_from_parsed, load_active_slot_lessons,
+    load_local_factor_model_cached, load_model_overrides_cached, load_recent_slot_sales,
+    load_slot_playbook_hits, normalize_ctrl_alt_c_for_poe2price,
 };
 use std::path::{Path, PathBuf};
 
@@ -192,17 +193,29 @@ pub fn run_brief(args: &BriefArgs, league: &str, state_dir: &Path, data_dir: &Pa
             .then_with(|| a.name.cmp(&b.name))
     });
 
-    let poe2price = fetch_poe2price_estimate(
+    let local_model = load_local_factor_model_cached(&league_dir, league);
+    let overrides = load_model_overrides_cached(&league_dir);
+    let local_pred = local_model.predict_item_local(
+        &overrides,
+        &parsed.slot_key,
+        &parsed.base_type,
         &item_text,
-        league,
-        &league_dir,
+        &parsed,
         epd,
-        args.offline,
-        args.no_cache,
-        None,
-    )
-    .ok()
-    .flatten();
+    );
+    let item_title = if parsed.name.trim().is_empty() {
+        parsed.base_type.clone()
+    } else {
+        format!("{}, {}", parsed.name.trim(), parsed.base_type.trim())
+    };
+    let poe2price = (local_pred.price_div.is_finite() && local_pred.price_div > 0.0).then(|| {
+        local_pred.to_poe2price_estimate(
+            league,
+            &hash_item_text(&normalize_ctrl_alt_c_for_poe2price(&item_text)),
+            &item_title,
+            epd,
+        )
+    });
 
     let mut as_is_comps: Option<BriefCompSummary> = None;
     let mut comps_note: Option<String> = None;

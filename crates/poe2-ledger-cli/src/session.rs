@@ -10,8 +10,8 @@ use clap::Args;
 use poe2_core::state::PlayerState;
 use poe2_merchant::{
     CraftHistoryRecord, ange_sales_path, craft_history_path, league_dir_under,
-    live_comps_cache_path, load_ange_sales_cache, poe2price_cache_path, recipes_eval_cache_path,
-    resolve_league_dir, resolve_poe2price_binary,
+    live_comps_cache_path, load_ange_sales_cache, load_local_factor_model, load_model_overrides,
+    local_factor_model_path, recipes_eval_cache_path, resolve_league_dir,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
@@ -79,9 +79,9 @@ pub struct CacheHealthEntry {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct V3EngineHealth {
-    pub poe2price_available: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub poe2price_path: Option<String>,
+    pub local_model_slots: usize,
+    pub local_model_curves: usize,
+    pub manual_overrides: usize,
     pub caches: Vec<CacheHealthEntry>,
 }
 
@@ -279,16 +279,22 @@ fn inspect_json_cache(name: &str, path: &Path, now_epoch_s: u64) -> CacheHealthE
     }
 }
 
-fn read_v3_health(league_dir: &Path, now_epoch_s: u64) -> V3EngineHealth {
-    let bin = resolve_poe2price_binary(None);
+fn read_v3_health(league_dir: &Path, league: &str, now_epoch_s: u64) -> V3EngineHealth {
+    let model = load_local_factor_model(league_dir, league);
+    let overrides = load_model_overrides(league_dir);
     let caches = vec![
-        inspect_json_cache("poe2price", &poe2price_cache_path(league_dir), now_epoch_s),
+        inspect_json_cache(
+            "local_model",
+            &local_factor_model_path(league_dir),
+            now_epoch_s,
+        ),
         inspect_json_cache("live_comps", &live_comps_cache_path(league_dir), now_epoch_s),
         inspect_json_cache("recipes", &recipes_eval_cache_path(league_dir), now_epoch_s),
     ];
     V3EngineHealth {
-        poe2price_available: bin.is_some(),
-        poe2price_path: bin.map(|p| p.display().to_string()),
+        local_model_slots: model.slots.len(),
+        local_model_curves: model.total_mod_curves(),
+        manual_overrides: overrides.total_overrides(),
         caches,
     }
 }
@@ -308,7 +314,7 @@ pub fn build_session_report(
         bankroll: read_bankroll(league_dir, state_dir),
         ange: read_ange_snapshot(league_dir, now_utc),
         craft_lab: read_craft_telemetry(league_dir, now_utc),
-        v3_health: read_v3_health(league_dir, now_epoch_s),
+        v3_health: read_v3_health(league_dir, league, now_epoch_s),
     }
 }
 
@@ -368,11 +374,12 @@ pub fn format_session_cockpit(rep: &SessionReport) -> String {
         let _ = writeln!(out, "Craft Lab: 0 solves today");
     }
 
-    let bin_tag = if rep.v3_health.poe2price_available {
-        "poe2price OK"
-    } else {
-        "poe2price MISSING"
-    };
+    let ml_tag = format!(
+        "Native ML ({} slots / {} curves / {} ov)",
+        rep.v3_health.local_model_slots,
+        rep.v3_health.local_model_curves,
+        rep.v3_health.manual_overrides
+    );
     let cache_bits: Vec<String> = rep
         .v3_health
         .caches
@@ -389,7 +396,7 @@ pub fn format_session_cockpit(rep: &SessionReport) -> String {
             }
         })
         .collect();
-    let _ = writeln!(out, "V3 Engine: {bin_tag} | {}", cache_bits.join(" · "));
+    let _ = writeln!(out, "V3 Engine: {ml_tag} | {}", cache_bits.join(" · "));
 
     out
 }

@@ -16,10 +16,10 @@ use crate::history::CraftHistoryRecord;
 use crate::live_comps::{IngestedLiveCompRecord, PriceReliability, strip_poe2_markup};
 use crate::paths::{
     ange_sales_path, craft_history_path, league_slug, live_comps_ingested_path,
-    local_factor_model_path, model_observations_path, model_overrides_path, poe2price_cache_path,
+    local_factor_model_path, model_observations_path, model_overrides_path,
 };
 use crate::poe2price::{
-    POE2PRICE_SCHEMA_VERSION, Poe2PriceCacheFile, Poe2PriceEstimate, Poe2PriceModFactor,
+    POE2PRICE_SCHEMA_VERSION, Poe2PriceEstimate, Poe2PriceModFactor,
     normalize_ctrl_alt_c_for_poe2price,
 };
 use crate::sheet::atomic_write_bytes;
@@ -741,13 +741,49 @@ fn is_high_leverage_mod_key(mod_key: &str) -> bool {
         || low.contains("critical damage bonus")
 }
 
+fn is_specific_spell_skill_level_key(mod_key: &str) -> bool {
+    let low = mod_key.to_ascii_lowercase();
+    low.starts_with("+# to level of all ")
+        && low.ends_with(" spell skills")
+        && low != "+# to level of all spell skills"
+}
+
+fn parse_live_surface_dps_token(token: &str) -> Option<f64> {
+    let t = token.trim();
+    let bytes = t.as_bytes();
+    let mut i = 0usize;
+    let mut has_dot = false;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            i += 1;
+        } else if bytes[i] == b'.' && !has_dot && i + 1 < bytes.len() && bytes[i + 1].is_ascii_digit()
+        {
+            has_dot = true;
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    if i == 0 {
+        return None;
+    }
+    let rest = t[i..].trim_start();
+    if rest.len() >= 3 && rest[..3].eq_ignore_ascii_case("dps") {
+        let after = rest.as_bytes().get(3).copied();
+        if after.is_none() || after == Some(b' ') || after == Some(b'(') {
+            return t[..i].parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0);
+        }
+    }
+    None
+}
+
 /// Extract the exact normalized `(mod_key, roll)` feature set for a PoE2 item, combining
-/// defence/quality/socket header features (`Energy Shield: #`, `Armour: #`, `Evasion Rating: #`,
-/// `Quality (...): +#%`, `Rune Sockets: #` if `>= 2`) and every explicit/implicit/desecrated/
-/// crafted/rune modifier line so it matches the feature vocabulary emitted by `poe2price -m`.
+/// defence/weapon-DPS/quality/socket/rarity header features (`Energy Shield: #`, `Armour: #`,
+/// `Evasion Rating: #`, `Weapon DPS: #`, `Quality (...): +#%`, `Rune Sockets: #` if `>= 2`)
+/// and every explicit/implicit/desecrated/crafted/rune modifier line.
 pub fn extract_model_features(item_text: &str, parsed: &ParsedItem) -> Vec<(String, f64)> {
     let norm_text = normalize_ctrl_alt_c_for_poe2price(item_text);
-    let mut out: Vec<(String, f64)> = Vec::with_capacity(parsed.mods.len() + 6);
+    let mut out: Vec<(String, f64)> = Vec::with_capacity(parsed.mods.len() + 8);
     let mut seen_idx: HashMap<String, usize> = HashMap::new();
 
     let mut push_feat = |key: String, roll: f64| {
@@ -764,7 +800,7 @@ pub fn extract_model_features(item_text: &str, parsed: &ParsedItem) -> Vec<(Stri
         }
     };
 
-    // 1. Header features matching `poe2price -m`
+    // 1. Header features (defences, weapon DPS, quality, sockets, non-Rare rarity)
     if parsed.energy_shield > 0 {
         push_feat("Energy Shield: #".to_string(), parsed.energy_shield as f64);
     }
@@ -773,6 +809,9 @@ pub fn extract_model_features(item_text: &str, parsed: &ParsedItem) -> Vec<(Stri
     }
     if parsed.evasion > 0 {
         push_feat("Evasion Rating: #".to_string(), parsed.evasion as f64);
+    }
+    if parsed.total_dps.is_finite() && parsed.total_dps > 0.0 {
+        push_feat("Weapon DPS: #".to_string(), parsed.total_dps.round());
     }
     let has_defence_header =
         parsed.energy_shield > 0 || parsed.armour > 0 || parsed.evasion > 0;
@@ -796,14 +835,23 @@ pub fn extract_model_features(item_text: &str, parsed: &ParsedItem) -> Vec<(Stri
     if parsed.sockets >= 2 {
         push_feat("Rune Sockets: #".to_string(), parsed.sockets as f64);
     }
+    if parsed.rarity.eq_ignore_ascii_case("normal") {
+        push_feat("Item Rarity: Normal".to_string(), 1.0);
+    } else if parsed.rarity.eq_ignore_ascii_case("magic") {
+        push_feat("Item Rarity: Magic".to_string(), 1.0);
+    }
 
     // 2. Implicit, rune, and explicit/desecrated/crafted/fractured modifiers
+    let mut max_specific_spell_level = 0.0_f64;
     for imp in &parsed.implicits {
         let trimmed = imp.trim();
         if trimmed.is_empty() {
             continue;
         }
         let (k, r) = normalize_mod_key_and_roll(trimmed);
+        if is_specific_spell_skill_level_key(&k) && r > max_specific_spell_level {
+            max_specific_spell_level = r;
+        }
         push_feat(k, r);
     }
     for rune in &parsed.runes {
@@ -835,7 +883,24 @@ pub fn extract_model_features(item_text: &str, parsed: &ParsedItem) -> Vec<(Stri
             let mult = 1.0 + (m.quality_inc_pct as f64) * 0.01;
             r = (r * mult).floor();
         }
+        if is_specific_spell_skill_level_key(&k) && r > max_specific_spell_level {
+            max_specific_spell_level = r;
+        }
         push_feat(k, r);
+    }
+
+    // Unify element/phys/chaos-specific Spell Skill Level mods onto the shared
+    // `+# to Level of all Spell Skills` curve (taking max roll, never summing) so live
+    // clipboard Wands/Staves match `live_surface_wand.json` 1-to-1.
+    if max_specific_spell_level > 0.0 {
+        let unified_key = "+# to Level of all Spell Skills";
+        if let Some(&idx) = seen_idx.get(unified_key) {
+            if max_specific_spell_level > out[idx].1 {
+                out[idx].1 = max_specific_spell_level;
+            }
+        } else {
+            out.push((unified_key.to_string(), max_specific_spell_level));
+        }
     }
 
     out
@@ -1084,7 +1149,9 @@ impl LocalFactorModel {
                 || mod_key.starts_with("Rune Sockets:")
                 || mod_key.starts_with("Energy Shield:")
                 || mod_key.starts_with("Armour:")
-                || mod_key.starts_with("Evasion Rating:");
+                || mod_key.starts_with("Evasion Rating:")
+                || mod_key.starts_with("Weapon DPS:")
+                || mod_key.starts_with("Item Rarity:");
             let is_redundant_def = is_redundant_local_defence_mod(
                 slot_key,
                 mod_key,
@@ -1136,6 +1203,7 @@ impl LocalFactorModel {
                     || mod_key.starts_with("Energy Shield:")
                     || mod_key.starts_with("Armour:")
                     || mod_key.starts_with("Evasion Rating:")
+                    || mod_key.starts_with("Weapon DPS:")
                 {
                     total_weight_den += feat_weight;
                     unseen_mods.push(mod_key.clone());
@@ -2122,27 +2190,6 @@ pub fn read_model_observations(league_dir: &Path) -> Vec<ModelObservationRecord>
 // Zero-API Seeding from Existing League Caches & JSONL Logs
 // ---------------------------------------------------------------------------
 
-fn infer_slot_and_base_from_item_name(item_name: &str) -> Option<(String, String)> {
-    let trimmed = item_name.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-    let candidate = trimmed
-        .rsplit_once(',')
-        .map(|(_, rhs)| rhs.trim())
-        .unwrap_or(trimmed);
-    let canonical = extract_canonical_base(candidate).or_else(|| extract_canonical_base(trimmed))?;
-    let spec = lookup_base(canonical)?;
-    let slot_key = resolve_slot_key(
-        &spec.item_class,
-        &spec.name,
-        spec.ar.round() as i32,
-        spec.ev.round() as i32,
-        spec.es.round() as i32,
-    );
-    Some((slot_key, spec.name.clone()))
-}
-
 fn parse_utc_to_epoch(ts: &str, fallback: u64) -> u64 {
     DateTime::parse_from_rfc3339(ts.trim())
         .ok()
@@ -2199,6 +2246,9 @@ fn parsed_item_from_trade2_json(item: &serde_json::Value, slot_key: &str) -> Opt
         }
         if let Some(ar) = ext.get("ar").and_then(|v| v.as_f64()) {
             parsed.armour = ar.round() as i32;
+        }
+        if let Some(dps) = ext.get("dps").and_then(|v| v.as_f64()) {
+            parsed.total_dps = dps;
         }
     }
 
@@ -2508,6 +2558,12 @@ fn extract_features_from_live_surface_row(
     let mut seen: HashSet<String> = feats.iter().map(|(k, _)| k.clone()).collect();
     let mut parse_key_stat = |s: &str| {
         let t = s.trim();
+        if let Some(dps) = parse_live_surface_dps_token(t) {
+            if seen.insert("Weapon DPS: #".to_string()) {
+                feats.push(("Weapon DPS: #".to_string(), dps.round()));
+            }
+            return;
+        }
         if t.is_empty()
             || t.starts_with('i') && t[1..].chars().all(|c| c.is_ascii_digit())
             || t.ends_with('S') && t[..t.len() - 1].chars().all(|c| c.is_ascii_digit())
@@ -2521,6 +2577,11 @@ fn extract_features_from_live_surface_row(
         }
         let (mk, roll) = normalize_mod_key_and_roll(t);
         if !mk.is_empty() && roll.is_finite() && roll > 0.0 && seen.insert(mk.clone()) {
+            if is_specific_spell_skill_level_key(&mk)
+                && seen.insert("+# to Level of all Spell Skills".to_string())
+            {
+                feats.push(("+# to Level of all Spell Skills".to_string(), roll));
+            }
             feats.push((mk, roll));
         }
     };
@@ -2580,47 +2641,8 @@ pub fn seed_local_model_from_caches(
         }
     }
 
-    // 1. Optional prior from poe2price_cache.json (if present)
-    let mut poe2price_seeded = 0usize;
-    let cache_path = poe2price_cache_path(league_dir);
-    if let Ok(raw) = fs::read_to_string(&cache_path)
-        && let Ok(cache) = serde_json::from_str::<Poe2PriceCacheFile>(&raw)
-    {
-        let mut entries: Vec<Poe2PriceEstimate> = cache
-            .entries
-            .into_values()
-            .filter(|e| {
-                e.price_ex.is_finite()
-                    && e.price_ex > 0.0
-                    && !e.mod_factors.is_empty()
-                    && (e.league.trim().is_empty() || league_slug(&e.league) == target_slug)
-            })
-            .collect();
-        entries.sort_by_key(|e| e.fetched_at_epoch_s);
-
-        for est in &entries {
-            let (slot_key, base_type) = if let Some((sk, bt, is_u)) = hash_meta.get(&est.item_hash)
-            {
-                if *is_u {
-                    continue;
-                }
-                (sk.clone(), bt.clone())
-            } else if let Some((sk, bt)) = infer_slot_and_base_from_item_name(&est.item_name) {
-                (sk, bt)
-            } else {
-                continue;
-            };
-            let ts = if est.fetched_at_epoch_s > 0 {
-                est.fetched_at_epoch_s
-            } else {
-                now_s
-            };
-            model.observe_poe2price(&slot_key, &base_type, est, ts);
-            poe2price_seeded += 1;
-        }
-    }
-
-    // 2. Collect real Trade2 market listings from all `live_surface_*.json` files in `league_dir`
+    // 1. Collect real Trade2 market listings from all `live_surface_*.json` files in `league_dir`
+    let poe2price_seeded = 0usize;
     let mut live_surface_seeded = 0usize;
     if let Ok(entries) = fs::read_dir(league_dir) {
         let mut surface_paths: Vec<PathBuf> = entries
@@ -3344,45 +3366,28 @@ Item Level: 82
     }
 
     #[test]
-    fn seed_local_model_from_caches_ingests_poe2price_and_history_zero_api() {
+    fn seed_local_model_from_caches_ingests_history_and_surface_zero_poe2price() {
         let dir = TestDir::new("seed-caches");
         let league = "Conquerors of Wraeclast";
 
-        // Populate poe2price_cache.json with 4 Focus entries
-        let mut cache = Poe2PriceCacheFile {
-            schema_version: POE2PRICE_SCHEMA_VERSION,
-            entries: HashMap::new(),
-        };
-        for idx in 0..4u64 {
-            let h = format!("deadbeef0000000{idx}");
-            cache.entries.insert(
-                format!("{h}:conquerors_of_wraeclast"),
-                Poe2PriceEstimate {
-                    schema_version: POE2PRICE_SCHEMA_VERSION,
-                    league: league.into(),
-                    item_hash: h,
-                    item_name: "Rapture Emblem, Sacred Focus".into(),
-                    price_ex: 500.0 + (idx as f64) * 10.0,
-                    price_div: 2.0,
-                    confidence: 82,
-                    mod_factors: vec![
-                        Poe2PriceModFactor {
-                            factor: 6.5,
-                            text: "+1 to Level of all Minion Skills".into(),
-                        },
-                        Poe2PriceModFactor {
-                            factor: 2.1,
-                            text: "+27% to Chaos Resistance".into(),
-                        },
-                    ],
-                    fetched_at_epoch_s: 1_750_000_000 + idx * 60,
-                    ..Default::default()
-                },
-            );
-        }
+        // Populate live_surface_focus.json with 6 Focus entries + 1 craft_history.jsonl live-comp entry
+        let surface = serde_json::json!({
+            "schema_version": 1,
+            "league": league,
+            "slot_key": "Focus",
+            "fetched_at_epoch_s": now_epoch_secs(),
+            "listings": [
+                { "base_type": "Sacred Focus", "proj_es": 260.0, "price_div": 0.5, "corrupted": false },
+                { "base_type": "Sacred Focus", "proj_es": 280.0, "price_div": 0.6, "corrupted": false },
+                { "base_type": "Sacred Focus", "proj_es": 320.0, "minion_skills": 1, "price_div": 3.0, "corrupted": false },
+                { "base_type": "Sacred Focus", "proj_es": 350.0, "minion_skills": 1, "chaos_res": 25.0, "price_div": 6.0, "corrupted": false },
+                { "base_type": "Sacred Focus", "proj_es": 380.0, "minion_skills": 1, "chaos_res": 26.0, "price_div": 8.0, "corrupted": false },
+                { "base_type": "Sacred Focus", "proj_es": 410.0, "minion_skills": 1, "chaos_res": 27.0, "price_div": 10.0, "corrupted": false }
+            ]
+        });
         fs::write(
-            poe2price_cache_path(&dir.0),
-            serde_json::to_vec_pretty(&cache).unwrap(),
+            dir.0.join("live_surface_focus.json"),
+            serde_json::to_vec_pretty(&surface).unwrap(),
         )
         .unwrap();
 
@@ -3410,7 +3415,8 @@ Item Level: 82
 
         let pdb = Poe2Db::default();
         let summary = seed_local_model_from_caches(&dir.0, league, 250.0, &pdb).unwrap();
-        assert_eq!(summary.poe2price_seeded, 4);
+        assert_eq!(summary.poe2price_seeded, 0);
+        assert_eq!(summary.live_surface_seeded, 6);
         assert_eq!(summary.live_comps_seeded, 1);
         assert_eq!(summary.slots_learned, 1);
         assert!(summary.mod_curves >= 2);
@@ -3780,5 +3786,75 @@ Item Level: 82
             ((above.price_div / base_above.price_div) - 2.0).abs() < 0.05,
             "synergy must apply 2.0x when all min_features meet threshold"
         );
+    }
+
+    #[test]
+    fn extract_model_features_emits_weapon_dps_unified_spell_skills_and_rarity() {
+        let pdb = Poe2Db::default();
+        let wand_text = "\
+Item Class: Wands
+Rarity: Rare
+Blight Spire
+Attuned Wand
+--------
+Item Level: 82
+--------
++5 to Level of all Physical Spell Skills
+26% increased Cast Speed
+17% more Spell Damage";
+        let wand_parsed = parse_poe2_item(wand_text, &pdb).expect("parse wand");
+        let wand_feats = extract_model_features(wand_text, &wand_parsed);
+        assert!(
+            wand_feats
+                .iter()
+                .any(|(k, v)| k == "+# to Level of all Spell Skills" && (*v - 5.0).abs() < 1e-6),
+            "Wand specific spell skill mod must also emit unified Spell Skills feature: {wand_feats:?}"
+        );
+
+        let xbow_text = "\
+Item Class: Crossbows
+Rarity: Rare
+Doom Repeater
+Siege Crossbow
+--------
+Physical Damage: 200-400 (augmented)
+Elemental Damage: 50-150 (augmented)
+Attacks per Second: 2.00 (augmented)
+--------
+Item Level: 82
+--------
++5 to Level of all Projectile Skills";
+        let xbow_parsed = parse_poe2_item(xbow_text, &pdb).expect("parse crossbow");
+        let xbow_feats = extract_model_features(xbow_text, &xbow_parsed);
+        assert!(
+            xbow_feats
+                .iter()
+                .any(|(k, v)| k == "Weapon DPS: #" && (*v - 800.0).abs() < 1.0),
+            "Weapon clipboard must emit Weapon DPS: # header feature: {xbow_feats:?}"
+        );
+
+        let magic_text = "\
+Item Class: Rings
+Rarity: Magic
+Amethyst Ring of the Bear
+--------
+Item Level: 82
+--------
++11% to Chaos Resistance (implicit)
+--------
++15 to Strength";
+        let magic_parsed = parse_poe2_item(magic_text, &pdb).expect("parse magic ring");
+        let magic_feats = extract_model_features(magic_text, &magic_parsed);
+        assert!(
+            magic_feats
+                .iter()
+                .any(|(k, v)| k == "Item Rarity: Magic" && (*v - 1.0).abs() < 1e-6),
+            "Magic item must emit Item Rarity: Magic feature: {magic_feats:?}"
+        );
+
+        // Live surface DPS token parser parity
+        assert_eq!(parse_live_surface_dps_token("454 DPS (326 pDPS)"), Some(454.0));
+        assert_eq!(parse_live_surface_dps_token("610 DPS"), Some(610.0));
+        assert_eq!(parse_live_surface_dps_token("i82"), None);
     }
 }
