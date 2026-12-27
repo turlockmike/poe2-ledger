@@ -897,6 +897,8 @@ fn summarize_top_mod_odds(dist: &[(ScoredPoolMod, f64)], limit: usize) -> Vec<Mo
         b.est_value_div
             .total_cmp(&a.est_value_div)
             .then_with(|| b.prob.total_cmp(&a.prob))
+            // The map has no order of its own, and the first entry decides what 2x Forgemark aims for.
+            .then_with(|| a.mod_text.cmp(&b.mod_text))
     });
     for e in &mut list {
         e.prob = round_4dp(e.prob.clamp(0.0, 1.0));
@@ -909,6 +911,31 @@ fn summarize_top_mod_odds(dist: &[(ScoredPoolMod, f64)], limit: usize) -> Vec<Mo
 #[cfg(test)]
 mod pool_eval_unit_tests {
     use super::*;
+
+    #[test]
+    fn equal_top_mods_are_always_listed_in_the_same_order() {
+        let dist: Vec<(ScoredPoolMod, f64)> = (0..8)
+            .rev()
+            .map(|i| {
+                let entry = ScoredPoolMod {
+                    family: format!("Fam{i}"),
+                    text: format!("Mod {i}"),
+                    tier: 1,
+                    ilvl: 1,
+                    weight: 100.0,
+                    weight_known: true,
+                    est_value_div: 1.0,
+                    is_lord: false,
+                    is_desecrated: false,
+                    replaces: None,
+                };
+                (entry, 0.125)
+            })
+            .collect();
+        let texts: Vec<String> =
+            summarize_top_mod_odds(&dist, 6).into_iter().map(|o| o.mod_text).collect();
+        assert_eq!(texts, ["Mod 0", "Mod 1", "Mod 2", "Mod 3", "Mod 4", "Mod 5"]);
+    }
 
     #[test]
     fn exact_sequential_without_replacement_matches_independent_enumeration_on_uneven_weights() {
