@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 mod ange;
 mod trade_jobs;
 mod trades_scan;
+pub(crate) use ange::ANGE_REFRESH_INTERVAL;
 
 /// Shared background-sync flags, HTTP clients, and single-flight Trade2 serialization gate
 /// owned by the HUD worker thread.

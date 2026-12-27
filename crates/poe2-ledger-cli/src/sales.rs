@@ -11,9 +11,9 @@ use chrono::{DateTime, Local, Utc};
 use clap::Args;
 use poe2_core::market::NinjaClient;
 use poe2_merchant::{
-    AngeError, AngeSale, AngeSalesSnapshot, AngeSalesSummary, ange_sales_path,
-    fetch_ange_sales_with_options, league_dir_under, load_ange_sales_cache, resolve_league_dir,
-    verify_ange_session,
+    AngeError, AngeSale, AngeSalesSnapshot, AngeSalesSummary, ange_history_cooldown_remaining_secs,
+    ange_sales_path, fetch_ange_sales_with_options, league_dir_under, load_ange_sales_cache,
+    resolve_league_dir, verify_and_cache_ange_session,
 };
 use poe2_win::credential::{normalize_poe_session, read_poe_session};
 use poe2_win::poe_login::{
@@ -22,7 +22,7 @@ use poe2_win::poe_login::{
 };
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[derive(Args, Debug, Clone)]
 pub struct SalesArgs {
@@ -75,32 +75,45 @@ fn resolve_poe_session_from_env_or_cred() -> Option<(String, bool)> {
     read_poe_session().map(|sid| (sid, false))
 }
 
-fn fetch_sales_with_auto_refresh<FResolve, FFetch, FRefresh, FCache>(
+/// Read the sales, opening the browser to renew the session when it is missing or expired.
+///
+/// `fetch_sales` takes `(session, force)`. After a renewal it is called with `force = false`,
+/// because verifying the new session already fetched and saved the sales. `cooldown_secs` is read
+/// right before each renewal, since the call that found the session expired may have used up the
+/// rate limit.
+fn fetch_sales_with_auto_refresh<FResolve, FFetch, FCooldown, FRefresh, FCache>(
     refresh: bool,
     allow_auto_login: bool,
     resolve_session: FResolve,
     mut fetch_sales: FFetch,
+    cooldown_secs: FCooldown,
     mut auto_refresh: FRefresh,
     load_cached: FCache,
 ) -> Result<AngeSalesSnapshot>
 where
     FResolve: FnOnce() -> Option<(String, bool)>,
-    FFetch: FnMut(&str) -> std::result::Result<AngeSalesSnapshot, AngeError>,
+    FFetch: FnMut(&str, bool) -> std::result::Result<AngeSalesSnapshot, AngeError>,
+    FCooldown: Fn() -> Option<u64>,
     FRefresh: FnMut() -> Result<String>,
     FCache: FnOnce() -> Option<AngeSalesSnapshot>,
 {
+    let mut renew_and_fetch = |fetch_sales: &mut FFetch| -> Result<AngeSalesSnapshot> {
+        if let Some(secs) = cooldown_secs() {
+            return Err(AngeError::RateLimited(secs).into());
+        }
+        let new_sid = auto_refresh()
+            .context("automatic session refresh failed; run `pcb login` to sign in again")?;
+        Ok(fetch_sales(&new_sid, false)?)
+    };
+
     if let Some((sid, from_env)) = resolve_session() {
-        match fetch_sales(&sid) {
+        match fetch_sales(&sid, refresh) {
             Ok(snap) => return Ok(snap),
             Err(AngeError::AuthExpired(code)) if !from_env && allow_auto_login => {
-                if let Ok(new_sid) = auto_refresh() {
-                    return fetch_sales(&new_sid).map_err(|e| anyhow::anyhow!("{e}"));
-                }
-                bail!(
-                    "PoE session expired (HTTP {code}) and automatic session refresh failed. Run `pcb login` to re-authenticate."
-                );
+                return renew_and_fetch(&mut fetch_sales)
+                    .with_context(|| format!("PoE session expired (HTTP {code})"));
             }
-            Err(e) => return Err(anyhow::anyhow!("{e}")),
+            Err(e) => return Err(e.into()),
         }
     }
 
@@ -110,16 +123,46 @@ where
         return Ok(cached);
     }
 
-    if allow_auto_login && let Ok(new_sid) = auto_refresh() {
-        return fetch_sales(&new_sid).map_err(|e| anyhow::anyhow!("{e}"));
+    if allow_auto_login {
+        return renew_and_fetch(&mut fetch_sales).context("No PoE session found");
     }
 
     bail!("No PoE session found in POE_SID or Windows Credential Manager. Run `pcb login` first.")
 }
 
-pub fn run_login(args: &LoginArgs, league: &str) -> Result<String> {
-    let verify_lg = league.to_string();
-    let _sid = run_poe_login(move |sid| verify_ange_session(&verify_lg, sid))?;
+/// Where the sales are cached, and the `(exalted, chaos)` per divine rates used to value them.
+fn sales_cache_and_rates(
+    league: &str,
+    explicit_state_dir: Option<&Path>,
+    state_dir: &Path,
+) -> (PathBuf, f64, f64) {
+    let league_dir = match explicit_state_dir {
+        Some(root) => league_dir_under(root, league),
+        None => resolve_league_dir(league),
+    };
+    let book = NinjaClient::new(state_dir.join("ninja")).load_cached_book(league);
+    let or_default = |rate: f64, default: f64| if rate > 0.0 { rate } else { default };
+    (
+        ange_sales_path(&league_dir),
+        or_default(book.ex_per_div, 100.0),
+        or_default(book.chaos_per_div, 25.0),
+    )
+}
+
+pub fn run_login(
+    args: &LoginArgs,
+    league: &str,
+    explicit_state_dir: Option<&Path>,
+    state_dir: &Path,
+) -> Result<String> {
+    let (cache_path, epd, cpd) = sales_cache_and_rates(league, explicit_state_dir, state_dir);
+    if let Some(secs) = ange_history_cooldown_remaining_secs(&cache_path) {
+        // The window could only sit there until it timed out.
+        return Err(AngeError::RateLimited(secs)).context("cannot verify a sign-in yet");
+    }
+    let _sid = run_poe_login(|sid| {
+        verify_and_cache_ange_session(league, sid, epd, cpd, &cache_path)
+    })?;
 
     if args.json {
         serde_json::to_string_pretty(&serde_json::json!({
@@ -142,36 +185,17 @@ pub fn run_sales(
     explicit_state_dir: Option<&Path>,
     state_dir: &Path,
 ) -> Result<String> {
-    let league_dir = match explicit_state_dir {
-        Some(root) => league_dir_under(root, league),
-        None => resolve_league_dir(league),
-    };
-    let cache_path = ange_sales_path(&league_dir);
-
-    let ninja = NinjaClient::new(state_dir.join("ninja"));
-    let book = ninja.load_cached_book(league);
-    let cpd = if book.chaos_per_div > 0.0 {
-        book.chaos_per_div
-    } else {
-        25.0
-    };
-    let epd = if book.ex_per_div > 0.0 {
-        book.ex_per_div
-    } else {
-        100.0
-    };
-
+    let (cache_path, epd, cpd) = sales_cache_and_rates(league, explicit_state_dir, state_dir);
     let allow_auto_login = !args.no_auto_login && has_saved_login_profile();
-    let verify_lg = league.to_string();
     let snapshot: AngeSalesSnapshot = fetch_sales_with_auto_refresh(
         args.refresh,
         allow_auto_login,
         resolve_poe_session_from_env_or_cred,
-        |sid| fetch_ange_sales_with_options(league, sid, epd, cpd, &cache_path, args.refresh),
+        |sid, force| fetch_ange_sales_with_options(league, sid, epd, cpd, &cache_path, force),
+        || ange_history_cooldown_remaining_secs(&cache_path),
         || {
-            let lg = verify_lg.clone();
-            try_auto_refresh_poe_session(AUTO_REFRESH_LOGIN_TIMEOUT, move |sid| {
-                verify_ange_session(&lg, sid)
+            try_auto_refresh_poe_session(AUTO_REFRESH_LOGIN_TIMEOUT, |sid| {
+                verify_and_cache_ange_session(league, sid, epd, cpd, &cache_path)
             })
         },
         || load_ange_sales_cache(&cache_path),
@@ -369,10 +393,11 @@ mod tests {
             true,
             true,
             || None,
-            |sid| {
-                assert_eq!(sid, "fresh_sid");
+            |sid, force| {
+                assert_eq!((sid, force), ("fresh_sid", false), "verifying already fetched");
                 Ok(make_snap("Test League"))
             },
+            || None,
             || {
                 refresh_calls += 1;
                 Ok("fresh_sid".to_string())
@@ -385,19 +410,20 @@ mod tests {
 
         // 2. Expired session (HTTP 401) -> auto-refreshes once and retries fetch.
         let mut expired_refreshes = 0usize;
-        let mut fetched_sids: Vec<String> = Vec::new();
+        let mut fetched: Vec<(String, bool)> = Vec::new();
         let snap2 = fetch_sales_with_auto_refresh(
             true,
             true,
             || Some(("stale_sid".to_string(), false)),
-            |sid| {
-                fetched_sids.push(sid.to_string());
+            |sid, force| {
+                fetched.push((sid.to_string(), force));
                 if sid == "stale_sid" {
                     Err(AngeError::AuthExpired(401))
                 } else {
                     Ok(make_snap("Test League"))
                 }
             },
+            || None,
             || {
                 expired_refreshes += 1;
                 Ok("refreshed_sid".to_string())
@@ -406,7 +432,10 @@ mod tests {
         )
         .expect("expired session should auto-refresh and retry");
         assert_eq!(expired_refreshes, 1);
-        assert_eq!(fetched_sids, vec!["stale_sid", "refreshed_sid"]);
+        assert_eq!(
+            fetched,
+            [("stale_sid".to_string(), true), ("refreshed_sid".to_string(), false)]
+        );
         assert_eq!(snap2.league, "Test League");
 
         // 3. Explicit --no-auto-login -> does NOT launch browser and returns clear error.
@@ -415,7 +444,8 @@ mod tests {
             true,
             false,
             || None,
-            |_| unreachable!(),
+            |_, _| unreachable!(),
+            || None,
             || {
                 blocked_calls += 1;
                 Ok("unused".to_string())
@@ -425,5 +455,42 @@ mod tests {
         .unwrap_err();
         assert_eq!(blocked_calls, 0);
         assert!(err.to_string().contains("pcb login"));
+    }
+
+    #[test]
+    fn sales_never_open_the_browser_during_a_cooldown() {
+        use std::cell::Cell;
+        let never_opens = || -> Result<String> { panic!("browser opened during a cooldown") };
+
+        // No saved session, cooldown already running.
+        let err = fetch_sales_with_auto_refresh(
+            true,
+            true,
+            || None,
+            |_, _| unreachable!(),
+            || Some(1800),
+            never_opens,
+            || None,
+        )
+        .unwrap_err();
+        assert!(format!("{err:#}").contains("1800s"), "{err:#}");
+
+        // The cooldown starts with the very call that finds the session expired.
+        let cooldown = Cell::new(None);
+        let err = fetch_sales_with_auto_refresh(
+            true,
+            true,
+            || Some(("stale_sid".to_string(), false)),
+            |_, _| {
+                cooldown.set(Some(3600));
+                Err(AngeError::AuthExpired(401))
+            },
+            || cooldown.get(),
+            never_opens,
+            || None,
+        )
+        .unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("401") && msg.contains("3600s"), "{msg}");
     }
 }

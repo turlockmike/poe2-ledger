@@ -7,7 +7,7 @@ use crate::desktop::TrayHandle;
 use crate::hud_cards::should_clear_hud_for_focus_loss;
 use crate::resolve_live_league;
 use crate::web::WebCmd;
-use crate::worker_commands::{DrainOutcome, WebCmdCtx, drain_web_commands};
+use crate::worker_commands::{ANGE_REFRESH_INTERVAL, DrainOutcome, WebCmdCtx, drain_web_commands};
 use poe2_core::state::league_state_dir;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
@@ -249,10 +249,9 @@ impl HudWorker<'_> {
     }
 
     pub(super) fn refresh_ange_if_due(&mut self, tick: &Tick) {
-        // Gentle 15-minute cached background Ange sales refresh while PoE2 is running & signed in
-        // (<= 12 calls per 3h, safely below GGG's 15/10800s trade-history 1h-penalty rule).
+        // Background Ange sales refresh while PoE2 is running and signed in.
         if tick.poe_attached
-            && self.last_ange_refresh.elapsed() >= Duration::from_secs(900)
+            && self.last_ange_refresh.elapsed() >= ANGE_REFRESH_INTERVAL
             && !self.tasks.ange_refresh_in_flight.load(Ordering::Acquire)
         {
             self.last_ange_refresh = Instant::now();

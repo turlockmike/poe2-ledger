@@ -778,7 +778,7 @@ fn main() -> Result<()> {
         }
         Cmd::Login(args) => {
             let lg = resolve_league(args.league.clone(), &state_dir);
-            let out = run_login(&args, &lg)?;
+            let out = run_login(&args, &lg, explicit_state_dir.as_deref(), &state_dir)?;
             print_output(&out);
         }
         Cmd::Unveil(args) => {

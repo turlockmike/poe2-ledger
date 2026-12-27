@@ -579,18 +579,41 @@ pub fn is_ange_cache_fresh(
     ts > 0 && now_epoch_s.saturating_sub(ts) <= ttl_secs
 }
 
+fn history_rate_limit_path(cache_path: &Path) -> PathBuf {
+    cache_path
+        .parent()
+        .map(ange_history_rate_limit_path)
+        .unwrap_or_else(|| PathBuf::from(ANGE_HISTORY_RATE_LIMIT_FILENAME))
+}
+
+/// Waits up to this long are slept through; anything longer is reported as a cooldown.
+const HISTORY_MAX_PACING_SLEEP_MS: u64 = 5_000;
+
+/// Seconds until `/api/trade2/history` may be called again, or `None` when a call can go ahead.
+///
+/// Check this before opening the sign-in browser: verifying a session needs that endpoint, so
+/// the window could not succeed during a cooldown. Performs no network I/O.
+pub fn ange_history_cooldown_remaining_secs(cache_path: &Path) -> Option<u64> {
+    let rl = load_trade2_rate_limit(&history_rate_limit_path(cache_path));
+    let rem_ms = rl
+        .retry_after_epoch_ms
+        .max(rl.next_allowed_epoch_ms)
+        .saturating_sub(now_epoch_millis());
+    (rem_ms > HISTORY_MAX_PACING_SLEEP_MS).then(|| rem_ms.div_ceil(1000))
+}
+
 fn check_rate_limit_before_history(rl_path: &Path) -> Result<(), AngeError> {
     let rl = load_trade2_rate_limit(rl_path);
     let now_ms = now_epoch_millis();
     if rl.retry_after_epoch_ms > now_ms {
         let rem_ms = rl.retry_after_epoch_ms - now_ms;
-        if rem_ms > 5_000 {
+        if rem_ms > HISTORY_MAX_PACING_SLEEP_MS {
             return Err(AngeError::RateLimited(rem_ms.div_ceil(1000)));
         }
         std::thread::sleep(Duration::from_millis(rem_ms));
     } else if rl.next_allowed_epoch_ms > now_ms {
         let rem_ms = rl.next_allowed_epoch_ms - now_ms;
-        if rem_ms > 5_000 {
+        if rem_ms > HISTORY_MAX_PACING_SLEEP_MS {
             return Err(AngeError::RateLimited(rem_ms.div_ceil(1000)));
         }
         std::thread::sleep(Duration::from_millis(rem_ms));
@@ -637,10 +660,7 @@ pub fn fetch_ange_sales_with_options(
 
     // Isolate GGG's `trade-history` policy (`15:10800:3600`) in its own rate-limit file so a
     // history cooldown NEVER blocks unrelated `trade-search` / `trade-fetch` calls!
-    let rl_path = cache_path
-        .parent()
-        .map(ange_history_rate_limit_path)
-        .unwrap_or_else(|| PathBuf::from(ANGE_HISTORY_RATE_LIMIT_FILENAME));
+    let rl_path = history_rate_limit_path(cache_path);
     check_rate_limit_before_history(&rl_path)?;
 
     let league_enc = url_encode_segment(eff_league);
@@ -682,6 +702,7 @@ pub fn fetch_ange_sales_with_options(
         .body_mut()
         .read_json()
         .map_err(|e| AngeError::Parse(e.to_string()))?;
+    require_result_array(&raw_json)?;
 
     let snapshot = parse_ange_history_json(
         &raw_json,
@@ -694,49 +715,43 @@ pub fn fetch_ange_sales_with_options(
     Ok(snapshot)
 }
 
-/// Lightweight live verification check for a candidate `POESESSID` against
-/// `GET https://www.pathofexile.com/api/trade2/history/{league}`.
-///
-/// Returns `true` strictly when GGG responds with HTTP `200` and a JSON object containing
-/// a `"result"` array.
-pub fn verify_ange_session(league: &str, poe_sid: &str) -> bool {
-    let sid = poe_sid.trim();
-    if sid.is_empty() {
-        return false;
-    }
-    let eff_league = if league.trim().is_empty() {
-        "Standard"
+/// Reject an HTTP `200` without a `"result"` array, so an unexpected reply neither counts as a
+/// signed-in session nor replaces the saved sales with an empty list.
+fn require_result_array(raw: &serde_json::Value) -> Result<(), AngeError> {
+    if raw.get("result").is_some_and(|r| r.is_array()) {
+        Ok(())
     } else {
-        league.trim()
-    };
-    let league_enc = url_encode_segment(eff_league);
-    let url = format!("https://www.pathofexile.com/api/trade2/history/{league_enc}");
-    let cookie_hdr = format!("POESESSID={sid}");
-
-    let agent = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(12)))
-        .http_status_as_error(false)
-        .build()
-        .new_agent();
-
-    let Ok(mut resp) = agent
-        .get(&url)
-        .header("Cookie", &cookie_hdr)
-        .header("Referer", ANGE_REFERER)
-        .header("Accept", "application/json")
-        .header("User-Agent", ANGE_USER_AGENT)
-        .call()
-    else {
-        return false;
-    };
-
-    if resp.status().as_u16() != 200 {
-        return false;
+        Err(AngeError::Parse("response has no \"result\" array".into()))
     }
-    resp.body_mut()
-        .read_json::<serde_json::Value>()
-        .ok()
-        .is_some_and(|v| v.get("result").and_then(|r| r.as_array()).is_some())
+}
+
+/// Check a candidate `POESESSID` with one `/api/trade2/history/{league}` call, and save the sales
+/// it returns to `cache_path`.
+///
+/// GGG allows 15 of these calls per 3 hours and locks the account out for an hour after that.
+/// This honors and records `ange_history_rate_limit.json`, and makes no call during a cooldown.
+/// Afterwards read the sales with `force = false`, so signing in costs one call instead of two.
+pub fn verify_and_cache_ange_session(
+    league: &str,
+    poe_sid: &str,
+    ex_per_div: f64,
+    chaos_per_div: f64,
+    cache_path: &Path,
+) -> bool {
+    session_accepted(&fetch_ange_sales_with_options(
+        league,
+        poe_sid,
+        ex_per_div,
+        chaos_per_div,
+        cache_path,
+        true,
+    ))
+}
+
+/// GGG accepted the session. Failing to save the sales afterwards does not change that, and
+/// treating it as a rejection would spend another call on every retry.
+fn session_accepted(res: &Result<AngeSalesSnapshot, AngeError>) -> bool {
+    matches!(res, Ok(_) | Err(AngeError::Io(_)))
 }
 
 /// Mtime-cached loader for per-league `ange_sales.json` so idle UI frames perform zero disk I/O.
@@ -1002,5 +1017,85 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn active_cooldown_stops_session_verification_before_any_network_call() {
+        use crate::live_comps::{Trade2RateLimitState, save_trade2_rate_limit};
+
+        let dir = std::env::temp_dir().join(format!(
+            "poe2-ange-cooldown-verify-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let cache_path = dir.join("ange_sales.json");
+        let hist_rl = ange_history_rate_limit_path(&dir);
+        let set_cooldown = |retry_after: u64, next_allowed: u64| {
+            save_trade2_rate_limit(
+                &hist_rl,
+                &Trade2RateLimitState {
+                    retry_after_epoch_ms: retry_after,
+                    next_allowed_epoch_ms: next_allowed,
+                    ..Default::default()
+                },
+            );
+        };
+        let remaining = || ange_history_cooldown_remaining_secs(&cache_path);
+
+        assert_eq!(remaining(), None, "no rate-limit file means no cooldown");
+
+        let now_ms = now_epoch_millis();
+        set_cooldown(0, now_ms + 120_000);
+        assert!(remaining().is_some_and(|s| (115..=120).contains(&s)));
+        set_cooldown(now_ms + 3_600_000, 0);
+        assert!(remaining().is_some_and(|s| (3_595..=3_600).contains(&s)));
+
+        // Every request rewrites the rate-limit file, even one that is refused, so unchanged
+        // bytes show that nothing was sent.
+        let before = fs::read(&hist_rl).unwrap();
+        let started = Instant::now();
+        assert!(!verify_and_cache_ange_session(
+            "Standard",
+            "not_a_real_session",
+            375.0,
+            25.0,
+            &cache_path,
+        ));
+        assert!(started.elapsed() < Duration::from_secs(2), "must not wait out the cooldown");
+        assert_eq!(fs::read(&hist_rl).unwrap(), before);
+        assert!(!cache_path.exists());
+
+        // Short pacing is slept through, so it is not a cooldown. Neither is a past one.
+        set_cooldown(0, now_epoch_millis() + 2_000);
+        assert_eq!(remaining(), None);
+        set_cooldown(now_ms - 10_000, now_ms - 10_000);
+        assert_eq!(remaining(), None);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_a_real_history_reply_counts_as_signed_in() {
+        assert!(require_result_array(&serde_json::json!({ "result": [] })).is_ok());
+        for bad in [
+            serde_json::json!({}),
+            serde_json::json!({ "result": null }),
+            serde_json::json!({ "error": { "code": 8 } }),
+        ] {
+            assert!(matches!(require_result_array(&bad), Err(AngeError::Parse(_))), "{bad}");
+        }
+
+        assert!(session_accepted(&Ok(AngeSalesSnapshot::default())));
+        assert!(session_accepted(&Err(AngeError::Io("disk full".into()))));
+        for err in [
+            AngeError::AuthExpired(401),
+            AngeError::RateLimited(3600),
+            AngeError::HttpStatus(500, String::new()),
+            AngeError::Network("timeout".into()),
+            AngeError::Parse("no result".into()),
+        ] {
+            assert!(!session_accepted(&Err(err)));
+        }
     }
 }
