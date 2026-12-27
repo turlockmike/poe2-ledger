@@ -19,8 +19,11 @@ use std::path::{Path, PathBuf};
 #[derive(Args, Debug, Clone)]
 pub struct UnveilArgs {
     /// Path to raw PoE2 item text file, or `-` to read from stdin (defaults to stdin/clipboard).
-    #[arg(long)]
+    #[arg(long, alias = "file", conflicts_with = "stdin")]
     pub item: Option<String>,
+    /// Read raw PoE2 item text from stdin.
+    #[arg(long, conflicts_with = "item")]
+    pub stdin: bool,
     /// Candidate unveiled mod line(s) from the Well of Souls (pass 2–3 times, or use `--ocr-image`).
     #[arg(long = "choice")]
     pub choices: Vec<String>,
@@ -36,6 +39,17 @@ pub struct UnveilArgs {
     /// Emit structured `poe2_merchant::V3UnveilReport` JSON to stdout.
     #[arg(long)]
     pub json: bool,
+}
+
+pub(crate) fn resolve_unveil_input(args: &UnveilArgs) -> ItemInputSource {
+    if args.stdin {
+        return ItemInputSource::Stdin;
+    }
+    match args.item.as_deref() {
+        Some("-") | Some("stdin") => ItemInputSource::Stdin,
+        Some(p) => ItemInputSource::File(PathBuf::from(p)),
+        None => ItemInputSource::Auto,
+    }
 }
 
 pub fn run_unveil(
@@ -83,11 +97,7 @@ pub fn run_unveil(
         normalized_choices.get(2).cloned().unwrap_or_default(),
     ];
 
-    let input = match args.item.as_deref() {
-        Some("-") | Some("stdin") => ItemInputSource::Stdin,
-        Some(p) => ItemInputSource::File(PathBuf::from(p)),
-        None => ItemInputSource::Auto,
-    };
+    let input = resolve_unveil_input(args);
     let item_text = read_item_text(&input)?;
 
     let pdb = load_poe2db_optional(state_dir, data_dir, league);
@@ -232,5 +242,34 @@ mod tests {
             txt_reroll.contains("recommend_echoes_reroll=true (REROLL RECOMMENDED)"),
             "txt={txt_reroll}"
         );
+    }
+
+    #[test]
+    fn unveil_input_resolves_file_alias_item_and_stdin_consistently() {
+        let base = UnveilArgs {
+            item: None,
+            stdin: false,
+            choices: vec!["Mod A".into(), "Mod B".into()],
+            ocr_image: None,
+            league: None,
+            no_cache: false,
+            json: false,
+        };
+        assert_eq!(resolve_unveil_input(&base), ItemInputSource::Auto);
+
+        let mut with_file = base.clone();
+        with_file.item = Some("sample_item.txt".into());
+        assert_eq!(
+            resolve_unveil_input(&with_file),
+            ItemInputSource::File(PathBuf::from("sample_item.txt"))
+        );
+
+        let mut with_stdin = base.clone();
+        with_stdin.stdin = true;
+        assert_eq!(resolve_unveil_input(&with_stdin), ItemInputSource::Stdin);
+
+        let mut with_dash = base;
+        with_dash.item = Some("-".into());
+        assert_eq!(resolve_unveil_input(&with_dash), ItemInputSource::Stdin);
     }
 }

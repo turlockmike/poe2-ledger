@@ -963,11 +963,25 @@ impl CraftState {
         (mp.saturating_sub(p), ms.saturating_sub(s))
     }
 
-    /// Open `(prefixes, suffixes)` honoring implicit modifier cap overrides (e.g. Lament Amulet `-1 Prefix`).
+    /// Effective `(max_prefixes, max_suffixes)` for this `CraftState`, respecting rarity caps
+    /// (`Unique` = `0/0`, `Magic` = `1/1`, `Normal`/`Rare` = `meta.max_ps()`).
+    #[inline]
+    pub const fn max_ps_for(&self, meta: &ItemMeta) -> (u8, u8) {
+        if self.is_unique() {
+            (0, 0)
+        } else if self.is_magic() {
+            let (mp, ms) = meta.max_ps();
+            (if mp > 1 { 1 } else { mp }, if ms > 1 { 1 } else { ms })
+        } else {
+            meta.max_ps()
+        }
+    }
+
+    /// Open `(prefixes, suffixes)` honoring rarity caps and implicit modifier cap overrides (e.g. Lament Amulet `-1 Prefix`).
     #[inline]
     pub fn open_ps_for(&self, meta: &ItemMeta) -> (u8, u8) {
         let (p, s) = self.count_ps();
-        let (mp, ms) = meta.max_ps();
+        let (mp, ms) = self.max_ps_for(meta);
         (mp.saturating_sub(p), ms.saturating_sub(s))
     }
 
@@ -1314,6 +1328,16 @@ pub struct ItemMeta {
     /// Belt Flask/Charm utility score (Flask Life/Mana recovery, Flask charges gained/used, Charm duration).
     #[serde(default)]
     pub flask_util_score: f32,
+    /// True when the item carries a Jewel-Socket augment rune (`Destroys all Augment Sockets ... to create a Jewel Socket`)
+    /// or `Sockets: ... J`, leaving 0 usable Augment/Iron Rune sockets.
+    #[serde(default)]
+    pub has_jewel_socket_rune: bool,
+    /// True when the root item was parsed as `Rarity: Normal` (uncrafted white base).
+    #[serde(default)]
+    pub is_normal_base: bool,
+    /// True when the root item was parsed as `Rarity: Unique` (non-craftable even when uncorrupted).
+    #[serde(default)]
+    pub is_unique_item: bool,
 }
 
 impl ItemMeta {
@@ -1435,7 +1459,7 @@ pub fn jewellery_catalyst_finish_step(
     st: &CraftState,
     meta: &ItemMeta,
 ) -> Option<(&'static str, u8, &'static str)> {
-    if meta.corrupted {
+    if meta.corrupted || st.is_unique() || meta.is_unique_item {
         return None;
     }
     if meta.slot_id == SLOT_AMULET && st.has_crafted_chase() {
@@ -1550,11 +1574,13 @@ pub fn compute_finishing_cost_for_state(
     meta: &ItemMeta,
     pr: &crate::solver::SolverPrices,
 ) -> FinishingCost {
-    if meta.corrupted {
+    if meta.corrupted || st.is_unique() || meta.is_unique_item {
         return FinishingCost::default();
     }
     let mut fc = FinishingCost::default();
     let cpd = pr.effective_cpd();
+    let is_uncrafted_0s_normal =
+        (st.is_normal() || (st.len == 0 && meta.is_normal_base)) && meta.actual_sockets == 0;
 
     // 1. Missing Quality (Q0..19 -> Q20) for Armour / Martial Weapons (never Arcanist's Etcher on Focus!)
     if let Some(q_curr) = quality_currency_for_slot(meta.slot_id)
@@ -1581,9 +1607,13 @@ pub fn compute_finishing_cost_for_state(
     }
 
     // 2. Missing Greater Iron Runes (subtracting static + dynamically socketed Astrid's Creativity,
-    //    and counting only actual Iron Runes as already filled — non-Iron runes still need replacing!)
-    let projects_iron_runes = (meta.base_es > 0 || meta.base_ev > 0 || meta.base_ar > 0)
-        || is_attack_weapon_slot(meta.slot_id);
+    //    and counting only actual Iron Runes as already filled — non-Iron runes still need replacing!).
+    //    Skip completely when a Jewel-Socket augment destroyed all Augment Sockets (`has_jewel_socket_rune`)
+    //    or on an uncrafted 0-socket Normal white base.
+    let projects_iron_runes = !meta.has_jewel_socket_rune
+        && !is_uncrafted_0s_normal
+        && ((meta.base_es > 0 || meta.base_ev > 0 || meta.base_ar > 0)
+            || is_attack_weapon_slot(meta.slot_id));
     if projects_iron_runes && meta.sockets > 0 {
         let eff_astrids = st.eff_astrids_rune_sockets(meta);
         let usable_iron_sockets = meta.sockets.saturating_sub(eff_astrids);
@@ -1625,17 +1655,16 @@ pub fn compute_finishing_cost(meta: &ItemMeta, pr: &crate::solver::SolverPrices)
 
 #[inline]
 pub fn projected_defences(st: &CraftState, meta: &ItemMeta, perfect_runes: bool) -> (i32, i32, i32) {
-    // Corrupted items cannot receive Quality, sockets, or new Iron Runes — use exact observed stats!
-    if meta.corrupted
-        && (meta.actual_es > 0.0 || meta.actual_ev > 0.0 || meta.actual_ar > 0.0)
-    {
+    let locked = meta.corrupted || st.is_unique() || meta.is_unique_item;
+    // Corrupted/Unique items cannot receive Quality, sockets, or new Iron Runes — use exact observed stats!
+    if locked && (meta.actual_es > 0.0 || meta.actual_ev > 0.0 || meta.actual_ar > 0.0) {
         return (
             meta.actual_es.round() as i32,
             meta.actual_ev.round() as i32,
             meta.actual_ar.round() as i32,
         );
     }
-    let q_eff = if meta.corrupted {
+    let q_eff = if locked {
         meta.quality
     } else {
         meta.quality.max(20)
@@ -1674,12 +1703,16 @@ pub fn projected_defences(st: &CraftState, meta: &ItemMeta, perfect_runes: bool)
             } else {
                 base_per_rune
             };
-            let project_iron_runes = !meta.corrupted
+            let project_iron_runes = !locked
+                && !meta.has_jewel_socket_rune
                 && (meta.weapon_rune_phys_inc > 0
                     || meta.actual_quality < 20
                     || meta.filled_rune_sockets < meta.sockets);
-            let eff_iron_sockets =
-                (meta.sockets.saturating_sub(st.eff_astrids_rune_sockets(meta))) as i32;
+            let eff_iron_sockets = if meta.has_jewel_socket_rune {
+                0
+            } else {
+                (meta.sockets.saturating_sub(st.eff_astrids_rune_sockets(meta))) as i32
+            };
             let rune_phys_inc = if project_iron_runes {
                 if st.astrid_socketed {
                     eff_iron_sockets * per_rune
@@ -1802,9 +1835,13 @@ pub fn projected_defences(st: &CraftState, meta: &ItemMeta, perfect_runes: bool)
             has_horror = true;
         }
     }
-    let per_rune = iron_rune_pct_per_socket(meta.corrupted, has_horror, perfect_runes);
-    let eff_iron_sockets = (meta.sockets.saturating_sub(st.eff_astrids_rune_sockets(meta))) as i32;
-    let rune_inc = if meta.corrupted {
+    let per_rune = iron_rune_pct_per_socket(locked, has_horror, perfect_runes);
+    let eff_iron_sockets = if meta.has_jewel_socket_rune {
+        0
+    } else {
+        (meta.sockets.saturating_sub(st.eff_astrids_rune_sockets(meta))) as i32
+    };
+    let rune_inc = if locked || meta.has_jewel_socket_rune {
         0
     } else if st.astrid_socketed {
         eff_iron_sockets * per_rune

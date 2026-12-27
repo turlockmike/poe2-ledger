@@ -1327,6 +1327,24 @@ pub struct CompiledRegex {
     pub unmatched_queries: Vec<String>,
 }
 
+/// Maximum PoE2 Waystone tier (`Tier 1..=16`).
+pub const MAX_POE2_WAYSTONE_TIER: u32 = 16;
+
+/// Generate a compact, exact PoE2 stash-search regex matching Waystone tiers in `min_tier..=16`
+/// without wasting characters matching impossible tiers `17..999+`.
+pub fn generate_poe2_waystone_tier_regex(min_tier: u32) -> String {
+    match min_tier {
+        0 | 1 => r"([1-9]|1[0-6])".to_string(),
+        2..=7 => format!("([{min_tier}-9]|1[0-6])"),
+        8 => r"([89]|1[0-6])".to_string(),
+        9 => r"(9|1[0-6])".to_string(),
+        10..=14 => format!("1[{}-6]", min_tier - 10),
+        15 => "1[56]".to_string(),
+        16 => "16".to_string(),
+        other => format!("{other}"),
+    }
+}
+
 /// Generate a compact PoE2 stash-search regex matching decimal integers `>= min_val`.
 ///
 /// When `round10` is `true` and `min_val >= 10`, rounds down to the nearest multiple of 10
@@ -1343,8 +1361,9 @@ pub fn generate_poe2_number_regex(min_val: u32, round10: bool) -> String {
     if eff < 10 {
         return match eff {
             1 => r"[1-9]\d*".to_string(),
-            9 => r"9|[1-9]\d+".to_string(),
-            d => format!("[{d}-9]|[1-9]\\d+"),
+            8 => r"[89]|\d\d+".to_string(),
+            9 => r"9|\d\d+".to_string(),
+            d => format!("[{d}-9]|\\d\\d+"),
         };
     }
     if eff < 100 {
@@ -1353,7 +1372,9 @@ pub fn generate_poe2_number_regex(min_val: u32, round10: bool) -> String {
         let mut parts: Vec<String> = Vec::new();
         if u == 0 {
             if t == 1 {
-                return r"[1-9]\d+".to_string();
+                return r"\d\d+".to_string();
+            } else if t == 8 {
+                parts.push(r"[89]\d".to_string());
             } else if t == 9 {
                 parts.push(r"9\d".to_string());
             } else {
@@ -1362,16 +1383,20 @@ pub fn generate_poe2_number_regex(min_val: u32, round10: bool) -> String {
         } else {
             if u == 9 {
                 parts.push(format!("{t}9"));
+            } else if u == 8 {
+                parts.push(format!("{t}[89]"));
             } else {
                 parts.push(format!("{t}[{u}-9]"));
             }
             if t == 8 {
                 parts.push(r"9\d".to_string());
-            } else if t < 8 {
+            } else if t == 7 {
+                parts.push(r"[89]\d".to_string());
+            } else if t < 7 {
                 parts.push(format!("[{}-9]\\d", t + 1));
             }
         }
-        parts.push(r"[1-9]\d\d+".to_string());
+        parts.push(r"\d\d\d+".to_string());
         return parts.join("|");
     }
     if eff < 1000 {
@@ -1382,7 +1407,9 @@ pub fn generate_poe2_number_regex(min_val: u32, round10: bool) -> String {
         let mut parts: Vec<String> = Vec::new();
         if rem == 0 {
             if h == 1 {
-                return r"[1-9]\d\d+".to_string();
+                return r"\d\d\d+".to_string();
+            } else if h == 8 {
+                parts.push(r"[89]\d\d".to_string());
             } else if h == 9 {
                 parts.push(r"9\d\d".to_string());
             } else {
@@ -1391,32 +1418,42 @@ pub fn generate_poe2_number_regex(min_val: u32, round10: bool) -> String {
         } else if u == 0 {
             if t == 9 {
                 parts.push(format!("{h}9\\d"));
+            } else if t == 8 {
+                parts.push(format!("{h}[89]\\d"));
             } else {
                 parts.push(format!("{h}[{t}-9]\\d"));
             }
             if h == 8 {
                 parts.push(r"9\d\d".to_string());
-            } else if h < 8 {
+            } else if h == 7 {
+                parts.push(r"[89]\d\d".to_string());
+            } else if h < 7 {
                 parts.push(format!("[{}-9]\\d\\d", h + 1));
             }
         } else {
             if u == 9 {
                 parts.push(format!("{h}{t}9"));
+            } else if u == 8 {
+                parts.push(format!("{h}{t}[89]"));
             } else {
                 parts.push(format!("{h}{t}[{u}-9]"));
             }
             if t == 8 {
                 parts.push(format!("{h}9\\d"));
-            } else if t < 8 {
+            } else if t == 7 {
+                parts.push(format!("{h}[89]\\d"));
+            } else if t < 7 {
                 parts.push(format!("{h}[{}-9]\\d", t + 1));
             }
             if h == 8 {
                 parts.push(r"9\d\d".to_string());
-            } else if h < 8 {
+            } else if h == 7 {
+                parts.push(r"[89]\d\d".to_string());
+            } else if h < 7 {
                 parts.push(format!("[{}-9]\\d\\d", h + 1));
             }
         }
-        parts.push(r"[1-9]\d\d\d+".to_string());
+        parts.push(r"\d\d\d\d+".to_string());
         return parts.join("|");
     }
     format!("{eff}")
@@ -1825,6 +1862,16 @@ pub fn compile_mod_regex(
     extra_safe_lines: &[String],
     max_len: usize,
 ) -> CompiledRegex {
+    let budget = (max_len > 0).then_some(max_len);
+    compile_mod_regex_with_budget(catalog_texts, avoid_indices, extra_safe_lines, budget)
+}
+
+fn compile_mod_regex_with_budget(
+    catalog_texts: &[String],
+    avoid_indices: &[usize],
+    extra_safe_lines: &[String],
+    budget: Option<usize>,
+) -> CompiledRegex {
     let mut unique_avoid: Vec<usize> = avoid_indices
         .iter()
         .copied()
@@ -1941,14 +1988,24 @@ pub fn compile_mod_regex(
     let all_toks: Vec<String> = chosen_tokens.iter().map(|(t, _)| t.clone()).collect();
     let full_regex = format_neg(&all_toks);
 
-    // Budget packing (preserve greedy priority order, drop overflow tokens cleanly)
+    // Budget packing (preserve greedy priority order, drop lowest-priority overflow tokens cleanly).
+    // `budget == Some(0)` means ZERO chars remain (drop ALL avoid tokens); `None` means unlimited.
     let mut fitted_toks: Vec<String> = Vec::new();
+    let mut kept_local_indices: std::collections::HashSet<usize> = std::collections::HashSet::new();
     let mut dropped_avoid: Vec<String> = Vec::new();
     for (tok, cov) in &chosen_tokens {
         let mut trial = fitted_toks.clone();
         trial.push(tok.clone());
-        if max_len == 0 || format_neg(&trial).len() <= max_len {
+        let fits = match budget {
+            None => true,
+            Some(0) => false,
+            Some(lim) => format_neg(&trial).len() <= lim,
+        };
+        if fits {
             fitted_toks.push(tok.clone());
+            for &local_idx in cov {
+                kept_local_indices.insert(local_idx);
+            }
         } else {
             for &local_idx in cov {
                 dropped_avoid.push(catalog_texts[unique_avoid[local_idx]].clone());
@@ -1969,11 +2026,16 @@ pub fn compile_mod_regex(
         }
     }
 
+    // Only keep mods actually covered by the fitted regex in `matched_avoid` (strictly disjoint
+    // from `dropped_avoid` so dropped mods are never listed under both Avoided and Dropped).
     let matched_avoid: Vec<String> = unique_avoid
         .iter()
-        .map(|&i| catalog_texts[i].clone())
+        .enumerate()
+        .filter(|(local_idx, _)| kept_local_indices.contains(local_idx))
+        .map(|(_, &i)| catalog_texts[i].clone())
         .collect();
-    let within_budget = max_len == 0 || full_regex.len() <= max_len;
+    let max_len = budget.unwrap_or(0);
+    let within_budget = budget.is_none_or(|lim| full_regex.len() <= lim);
 
     CompiledRegex {
         length: regex.len(),
@@ -1989,6 +2051,14 @@ pub fn compile_mod_regex(
         dropped_avoid,
         false_positives,
         unmatched_queries: Vec::new(),
+    }
+}
+
+fn wrap_num_group(num: &str) -> String {
+    if num.contains('|') {
+        format!("({num})")
+    } else {
+        num.to_string()
     }
 }
 
@@ -2028,33 +2098,33 @@ fn compile_catalog_regex_request(
     if let Some(t) = req.min_tier
         && t > 0
     {
-        let num = generate_poe2_number_regex(t, false);
-        prefix_terms.push(format!("\"tier: ({num})$\""));
+        let tier_pat = generate_poe2_waystone_tier_regex(t);
+        prefix_terms.push(format!("\"tier: {tier_pat}$\""));
     }
     if let Some(r) = req.min_revives
         && r > 0
     {
-        let num = generate_poe2_number_regex(r, false);
-        prefix_terms.push(format!("\"available: ({num})$\""));
+        let num = wrap_num_group(&generate_poe2_number_regex(r, false));
+        prefix_terms.push(format!("\"available: {num}$\""));
     }
     if let Some(r) = req.min_rarity
         && r > 0
     {
-        let num = generate_poe2_number_regex(r, req.round10);
-        prefix_terms.push(format!("\"m rarity: \\+({num})%\""));
+        let num = wrap_num_group(&generate_poe2_number_regex(r, req.round10));
+        prefix_terms.push(format!("\"m rarity: \\+{num}%\""));
     }
     if let Some(p) = req.min_pack_size
         && p > 0
     {
-        let num = generate_poe2_number_regex(p, req.round10);
-        prefix_terms.push(format!("\"pack size: \\+({num})%\""));
+        let num = wrap_num_group(&generate_poe2_number_regex(p, req.round10));
+        prefix_terms.push(format!("\"pack size: \\+{num}%\""));
     }
 
     // Positive `want` tokens (0 false positives against non-wanted mods)
     let mut want_tokens = Vec::new();
     let mut matched_want = Vec::new();
     if !want_indices.is_empty() {
-        let want_res = compile_mod_regex(catalog_texts, &want_indices, &extra_safe, 0);
+        let want_res = compile_mod_regex_with_budget(catalog_texts, &want_indices, &extra_safe, None);
         for tok in want_res.avoid_tokens {
             prefix_terms.push(format!("\"{tok}\""));
             want_tokens.push(tok);
@@ -2068,13 +2138,16 @@ fn compile_catalog_regex_request(
     } else {
         prefix_str.len() + 1 // +1 for separating space before !"..."
     };
+    // Distinguish unlimited (`None`) from exhausted budget (`Some(0)`): when `prefix_cost >= max_len`,
+    // `Some(0)` forces ALL avoid tokens to be dropped cleanly instead of disabling budget trimming!
     let avoid_budget = if req.max_len == 0 {
-        0
+        None
     } else {
-        req.max_len.saturating_sub(prefix_cost)
+        Some(req.max_len.saturating_sub(prefix_cost))
     };
 
-    let avoid_res = compile_mod_regex(catalog_texts, &avoid_indices, &extra_safe, avoid_budget);
+    let avoid_res =
+        compile_mod_regex_with_budget(catalog_texts, &avoid_indices, &extra_safe, avoid_budget);
 
     let join_parts = |a: &str, b: &str| -> String {
         match (a.is_empty(), b.is_empty()) {
@@ -2087,7 +2160,8 @@ fn compile_catalog_regex_request(
 
     let full_regex = join_parts(&prefix_str, &avoid_res.full_regex);
     let regex = join_parts(&prefix_str, &avoid_res.regex);
-    let within_budget = req.max_len == 0 || full_regex.len() <= req.max_len;
+    let within_budget = req.max_len == 0
+        || (regex.len() <= req.max_len && avoid_res.dropped_avoid.is_empty());
 
     CompiledRegex {
         length: regex.len(),
@@ -2248,5 +2322,102 @@ mod regex_tests {
         assert!(compiled.false_positives.is_empty());
         assert!(compiled.within_budget);
         assert!(!compiled.matched_want.is_empty());
+    }
+
+    #[test]
+    fn waystone_tier_regex_is_bounded_to_1_through_16_and_compact() {
+        assert_eq!(generate_poe2_waystone_tier_regex(15), "1[56]");
+        assert_eq!(generate_poe2_waystone_tier_regex(16), "16");
+        assert_eq!(generate_poe2_waystone_tier_regex(14), "1[4-6]");
+
+        for min_tier in 1..=MAX_POE2_WAYSTONE_TIER {
+            let pat = format!("tier: {}$", generate_poe2_waystone_tier_regex(min_tier));
+            for tier in 0..=150u32 {
+                let line = format!("Waystone Tier: {tier}");
+                let expected = tier >= min_tier && tier <= MAX_POE2_WAYSTONE_TIER;
+                assert_eq!(
+                    poe2_regex_matches_ascii(&pat, &line),
+                    expected,
+                    "min_tier={min_tier} pat={pat} line={line}: expected {expected}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn compile_waystone_regex_50_char_budget_drops_avoid_cleanly_and_keeps_matched_disjoint() {
+        let cat = WaystoneCatalog::load(repo_data_dir().join("waystones").join("mods.json"))
+            .expect("load data/waystones/mods.json");
+
+        // Regression: min_tier=15 + min_rarity=85 + avoid terms under 50 chars previously hit
+        // saturating_sub -> 0 (unlimited!) and produced an 83/50 regex with dropped_avoid=[].
+        let req_tight = WaystoneRegexRequest {
+            avoid: vec![
+                "penetrate".into(),
+                "temporal".into(),
+                "elemental weakness".into(),
+            ],
+            want: vec![],
+            min_tier: Some(15),
+            min_rarity: Some(85),
+            min_pack_size: None,
+            min_revives: None,
+            round10: false,
+            max_len: 50,
+        };
+        let compiled_tight = compile_waystone_regex(&cat, &req_tight);
+        assert!(
+            compiled_tight.regex.contains("\"tier: 1[56]$\""),
+            "tier 15 must use bounded 14-char tier regex, got: {}",
+            compiled_tight.regex
+        );
+        assert!(
+            compiled_tight.length <= 50,
+            "tight 50-char regex must NEVER overflow to 83/50: len={} regex={}",
+            compiled_tight.length,
+            compiled_tight.regex
+        );
+        assert!(
+            !compiled_tight.dropped_avoid.is_empty(),
+            "overflowing avoid terms must be recorded in dropped_avoid"
+        );
+        for d in &compiled_tight.dropped_avoid {
+            assert!(
+                !compiled_tight.matched_avoid.contains(d),
+                "dropped avoid mod must NOT also appear in matched_avoid: {d}"
+            );
+        }
+
+        // Partial trim: min_tier=15 (14 chars) leaves 35 chars for avoid tokens -> some kept, some dropped, ZERO overlap.
+        let req_partial = WaystoneRegexRequest {
+            avoid: vec![
+                "penetrate".into(),
+                "temporal".into(),
+                "elemental weakness".into(),
+                "less recovery".into(),
+                "burning ground".into(),
+                "chilled ground".into(),
+                "shocked ground".into(),
+            ],
+            want: vec![],
+            min_tier: Some(15),
+            min_rarity: None,
+            min_pack_size: None,
+            min_revives: None,
+            round10: false,
+            max_len: 32,
+        };
+        let compiled_partial = compile_waystone_regex(&cat, &req_partial);
+        assert!(compiled_partial.false_positives.is_empty());
+        assert!(compiled_partial.length <= 32, "got {}", compiled_partial.regex);
+        assert!(!compiled_partial.matched_avoid.is_empty());
+        assert!(!compiled_partial.dropped_avoid.is_empty());
+        assert!(!compiled_partial.within_budget);
+        for d in &compiled_partial.dropped_avoid {
+            assert!(
+                !compiled_partial.matched_avoid.contains(d),
+                "mod cannot be in BOTH matched_avoid and dropped_avoid: {d}"
+            );
+        }
     }
 }

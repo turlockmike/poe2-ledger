@@ -6,8 +6,8 @@ use clap::Args;
 use poe2_core::market::{NinjaClient, PriceBook, trade2_entry_to_item_text};
 use poe2_core::state::league_state_dir;
 use poe2_craft_solver::{
-    LegalMovesReport, Poe2Db, SolverPrices, compute_legal_moves, parse_poe2_item,
-    state_from_parsed,
+    LegalMovesReport, Poe2Db, SolverPrices, compute_finishing_cost, compute_legal_moves,
+    parse_poe2_item, state_from_parsed,
 };
 use poe2_merchant::{
     LiveCompsResult, V3PriceRequest, V3PriceSource, V3PriceVerdict, analyze_unique_rolls,
@@ -253,6 +253,36 @@ pub fn run_price_item(
     run_price_item_text(&item_text, args, league, state_dir, data_dir)
 }
 
+/// Build a [`V3PriceRequest`] using the exact same `compute_finishing_cost(&meta, &prices)`
+/// calculation as `advise_item_v3`, so `pcb price-item` and `pcb advise` never disagree on
+/// finish cost or Fair price for unfinished armour/foci.
+fn build_price_item_v3_request(
+    item_text: &str,
+    parsed: &poe2_craft_solver::ParsedItem,
+    prices: &SolverPrices,
+    args: &PriceItemArgs,
+    league: &str,
+    state_dir: &Path,
+    session: Option<String>,
+) -> V3PriceRequest {
+    let (_, meta) = state_from_parsed(parsed);
+    let fin = compute_finishing_cost(&meta, prices);
+    let league_dir = league_state_dir(state_dir, league);
+    let mut req = V3PriceRequest::new(
+        item_text,
+        league,
+        league_dir,
+        prices.effective_cpd(),
+        prices.effective_epd(),
+    );
+    req.allow_live_comps = !args.no_live;
+    req.no_cache = args.no_cache;
+    req.poesessid = session;
+    req.parsed = Some(parsed.clone());
+    req.finishing_cost_div = Some(fin.total_div);
+    req
+}
+
 /// Execute V3 unified pricing on an in-memory PoE2 clipboard text string (also used by `pcb mcp`).
 pub fn run_price_item_text(
     item_text: &str,
@@ -261,6 +291,10 @@ pub fn run_price_item_text(
     state_dir: &Path,
     data_dir: &Path,
 ) -> Result<String> {
+    if let Some(reason) = non_craftable_reason(item_text) {
+        bail!("{reason} (use `pcb prices --search <name>` for currency/consumable rates)");
+    }
+
     let pdb = load_poe2db_optional(state_dir, data_dir, league);
     let parsed = parse_poe2_item(item_text, &pdb)
         .map_err(|e| anyhow::anyhow!("Failed to parse PoE2 item: {e}"))?;
@@ -273,19 +307,13 @@ pub fn run_price_item_text(
     };
     let prices = solver_prices_from_book(&book);
     let cpd = prices.effective_cpd();
-    let epd = prices.effective_epd();
-    let league_dir = league_state_dir(state_dir, league);
     let session = if args.no_live {
         None
     } else {
         poe2_win::credential::read_poe_session()
     };
 
-    let mut req = V3PriceRequest::new(item_text, league, league_dir, cpd, epd);
-    req.allow_live_comps = !args.no_live;
-    req.no_cache = args.no_cache;
-    req.poesessid = session;
-    req.parsed = Some(parsed.clone());
+    let req = build_price_item_v3_request(item_text, &parsed, &prices, args, league, state_dir, session);
 
     let verdict = price_item_v3(&req)?;
     if args.json {
@@ -765,6 +793,121 @@ Item Level: 82
         let out = run_legal_moves(&args).expect("run legal moves");
         assert!(out.contains("Grim Tread"), "out={out}");
         assert!(out.contains("Legal Moves"), "out={out}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn price_item_rejects_currency_and_non_craftable_items() {
+        let tmp = std::env::temp_dir().join(format!("pcb-price-currency-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let args = PriceItemArgs {
+            text_file: None,
+            file: None,
+            trade2_json: None,
+            stdin: false,
+            clipboard: false,
+            league: None,
+            no_live: true,
+            no_cache: true,
+            json: false,
+        };
+
+        let divine_orb = "\
+Item Class: Stackable Currency
+Rarity: Currency
+Divine Orb
+--------
+Stack Size: 1/20
+--------
+Randomises the values of the random modifiers on an item";
+
+        let err = run_price_item_text(
+            divine_orb,
+            &args,
+            "Conquerors of Wraeclast",
+            &tmp,
+            Path::new("data"),
+        )
+        .expect_err("Currency item must be rejected by price-item");
+        let msg = format!("{err}");
+        assert!(
+            msg.contains("Non-craftable") && msg.contains("Currency"),
+            "unexpected error message: {msg}"
+        );
+
+        let rarity_only_currency = "Rarity: Currency\nDivine Orb";
+        let err2 = run_price_item_text(
+            rarity_only_currency,
+            &args,
+            "Conquerors of Wraeclast",
+            &tmp,
+            Path::new("data"),
+        )
+        .expect_err("Rarity: Currency without Item Class must be rejected");
+        assert!(format!("{err2}").contains("Currency"), "err2={err2}");
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn price_item_request_sets_exact_finishing_cost_matching_craft_solver() {
+        let tmp = std::env::temp_dir().join(format!("pcb-price-fin-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let unfinished_focus = "\
+Item Class: Foci
+Rarity: Rare
+Blight Focus
+Sacred Focus
+--------
+Energy Shield: 240 (augmented)
+--------
+Item Level: 82
+--------
++60 to maximum Energy Shield
++100% increased Energy Shield
++1 to Level of all Minion Skills";
+
+        let pdb = Poe2Db::empty();
+        let parsed = parse_poe2_item(unfinished_focus, &pdb).expect("parse focus");
+        let (_, meta) = state_from_parsed(&parsed);
+
+        let mut prices = SolverPrices::empty(25.0, 250.0);
+        prices.insert("Arcanist's Etcher", 2.0);
+        prices.insert("Artificer's Orb", 1.0);
+        prices.insert("Greater Iron Rune", 3.0);
+
+        let expected_fin = compute_finishing_cost(&meta, &prices);
+        assert!(
+            expected_fin.total_div > 0.0,
+            "unfinished Q0 0S focus must have positive finishing cost"
+        );
+
+        let args = PriceItemArgs {
+            text_file: None,
+            file: None,
+            trade2_json: None,
+            stdin: false,
+            clipboard: false,
+            league: None,
+            no_live: true,
+            no_cache: true,
+            json: false,
+        };
+        let req = build_price_item_v3_request(
+            unfinished_focus,
+            &parsed,
+            &prices,
+            &args,
+            "Conquerors of Wraeclast",
+            &tmp,
+            None,
+        );
+        assert_eq!(req.finishing_cost_div, Some(expected_fin.total_div));
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

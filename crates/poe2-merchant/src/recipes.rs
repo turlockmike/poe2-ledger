@@ -612,12 +612,18 @@ fn apply_recipe_economics(
         0.0
     };
     let miss_salvage_div = clean_buy * salvage_ratio;
-    let expected_rev_div = round4(hit_prob * clean_sell + (1.0 - hit_prob) * miss_salvage_div);
-    let expected_profit_div = round4(expected_rev_div - total_cost_div);
-    let roi_pct = if total_cost_div > 1e-9 {
-        round1((expected_profit_div / total_cost_div) * 100.0)
+    let (expected_rev_div, expected_profit_div, roi_pct) = if clean_sell > 0.0 {
+        let rev = round4(hit_prob * clean_sell + (1.0 - hit_prob) * miss_salvage_div);
+        let prof = round4(rev - total_cost_div);
+        let roi = if total_cost_div > 1e-9 {
+            round1((prof / total_cost_div) * 100.0)
+        } else {
+            0.0
+        };
+        (rev, prof, roi)
     } else {
-        0.0
+        // Offline / unpriced sell target: never fabricate bogus -mat_cost / -100% ROI!
+        (0.0, 0.0, 0.0)
     };
 
     eval.buy_div = round4(clean_buy);

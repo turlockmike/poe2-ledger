@@ -215,8 +215,15 @@ pub(crate) fn generate_legal_actions_resolved(
     out: &mut Vec<Action>,
 ) {
     out.clear();
-    out.push(Action::stop());
-    if meta.corrupted || st.is_unique() {
+    let mut stop_act = Action::stop();
+    if let Some((cat_name, missing_q, _)) = crate::state::jewellery_catalyst_finish_step(st, meta)
+        && let Some(cat_idx) = CATALYST_SPECS.iter().position(|&(_, nm)| nm == cat_name)
+        && let Some(unit_c) = rpr.catalysts[cat_idx]
+    {
+        stop_act.cost_d = (missing_q as f64) * unit_c / rpr.cpd;
+    }
+    out.push(stop_act);
+    if meta.corrupted || st.is_unique() || meta.is_unique_item {
         return;
     }
 
@@ -409,11 +416,6 @@ fn emit_magic_actions(
         && let Some(c) = rpr.regal_p
     {
         out.push(Action { kind: ACT_REGAL, grade_perfect: true, target_idx: -1, cost_d: c / cpd });
-    }
-    if !filter.inner_ply
-        && let Some(c) = rpr.alchemy
-    {
-        out.push(Action { kind: ACT_ALCHEMY, grade_perfect: false, target_idx: -1, cost_d: c / cpd });
     }
     if let Some(an_c) = rpr.annul {
         let (_, unfrac_any, _) =
@@ -723,7 +725,9 @@ fn emit_forgemarks(
     let cat = slot_category(meta.slot_id);
     let (fm35_nm, fm50_nm, bv_nm, _) = slot_forgemark_names_for_meta(meta);
     let has_i50 = cat != CAT_JEWEL && !fm50_nm.is_empty() && fm50_nm != fm35_nm;
-    let bv_min_ilvl = if caps.bloodmark_min_ilvl > 0 {
+    let bv_min_ilvl = if cat == CAT_JEWEL {
+        caps.bloodmark_min_ilvl.min(1)
+    } else if caps.bloodmark_min_ilvl > 0 {
         caps.bloodmark_min_ilvl
     } else {
         65
@@ -846,9 +850,18 @@ fn emit_forgemarks(
     }
     let bv_target_idx = if dead_idx[1] >= 0 {
         dead_idx[1]
-    } else if bv_t2_len >= 2 {
+    } else if bv_t2_len >= 2 || (!filter.inner_ply && bv_t2_len >= 1) {
         bv_t2_fallback[..bv_t2_len].sort_unstable();
         bv_t2_fallback[0].4
+    } else if !filter.inner_ply && non_chase_len[1] > 0 {
+        non_chase_all[1][0].4
+    } else if !filter.inner_ply {
+        (0..(st.len as usize))
+            .find(|&i| {
+                let m = st.mods[i];
+                mod_side(m) == 1 && (mod_flags(m) & (FLG_FRAC | FLG_VEILED | FLG_FM_VEILED)) == 0
+            })
+            .map_or(-1, |i| i as i8)
     } else {
         -1
     };
@@ -1074,14 +1087,22 @@ fn emit_desecration(
         && matches!(cat, CAT_WEAPON | CAT_QUIVER | CAT_JEWELLERY)
         && let Some(bone_c) = rpr.bone_pres
     {
+        let no_lord_pools = pools.is_none_or(|p| {
+            p.desec_p_lords.iter().all(Vec::is_empty) && p.desec_s_lords.iter().all(Vec::is_empty)
+        });
         for (li, &lord_opt) in rpr.lord_omens.iter().enumerate() {
             let Some(lord_c) = lord_opt else {
                 continue;
             };
             for s in 0..2usize {
-                let has_lord = pools.is_none_or(|p| {
-                    if s == 0 { !p.desec_p_lords[li].is_empty() } else { !p.desec_s_lords[li].is_empty() }
-                });
+                let has_lord = no_lord_pools
+                    || pools.is_none_or(|p| {
+                        if s == 0 {
+                            !p.desec_p_lords[li].is_empty()
+                        } else {
+                            !p.desec_s_lords[li].is_empty()
+                        }
+                    });
                 if allow[s]
                     && has_lord
                     && let Some(om_c) = side_omen[s]
@@ -1442,17 +1463,13 @@ fn emit_chaos_and_omens(
     if !filter.inner_ply {
         let is_upgradeable_whittle = |idxs: &[usize; 6], cnt: usize| -> bool {
             let mut hits_crafted_keeper = false;
-            let mut any_upgradeable = false;
             for &i in idxs.iter().take(cnt) {
                 let m = st.mods[i];
                 if (mod_flags(m) & FLG_CRAFTED) != 0 && mod_ilvl(m) <= 1 {
                     hits_crafted_keeper = true;
                 }
-                if !meta.is_good_mod(m) || (meta.ilvl >= 75 && mod_tier(m) >= 4) {
-                    any_upgradeable = true;
-                }
             }
-            !hits_crafted_keeper && any_upgradeable
+            !hits_crafted_keeper
         };
 
         // 1. Plain Omen of Whittling (lowest-ilvl unfractured non-veiled mod across both sides)

@@ -1814,8 +1814,19 @@ fn accumulate_extra_line(
 pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
     let slot_id = slot_key_to_id(&it.slot_key);
     let cat = slot_category(slot_id);
+    let rarity_id = match it.rarity.trim().to_ascii_lowercase().as_str() {
+        "normal" => RARITY_NORMAL,
+        "magic" => RARITY_MAGIC,
+        "unique" => RARITY_UNIQUE,
+        _ => RARITY_RARE,
+    };
     let mut extra_fams: HashMap<String, u8> = HashMap::new();
-    let kept = it.mods.len().min(6);
+    // Unique modifiers (`{ Unique Modifier }`) are NOT Rare/Magic Prefix/Suffix crafting slots.
+    let kept = if rarity_id == RARITY_UNIQUE {
+        0
+    } else {
+        it.mods.len().min(6)
+    };
     let mut toks: Vec<ModToken> = Vec::with_capacity(kept);
     let mut extra_bonus = [0.0f64; crate::state::N_BASE_FEATURES];
     let mut charm_slots = it.charm_slots;
@@ -2130,17 +2141,20 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
     }
 
     // Overflow (>6) explicit modifiers (e.g., `Can have 1 additional Crafted Modifier` 7-mod items)
+    // Skip for Unique items since their modifiers are not Rare crafting affixes.
     let mut extra_ele_extra_dmg = 0.0f64;
-    for m in it.mods.iter().skip(kept) {
-        for sub in m.text.split(" + ") {
-            let sl = sub.to_ascii_lowercase();
-            if sl.contains("gain ")
-                && sl.contains("damage as extra")
-                && contains_any(&sl, &["as extra fire", "as extra cold", "as extra lightning"])
-            {
-                extra_ele_extra_dmg += 1.5 * extract_stat_f64(sub);
+    if rarity_id != RARITY_UNIQUE {
+        for m in it.mods.iter().skip(kept) {
+            for sub in m.text.split(" + ") {
+                let sl = sub.to_ascii_lowercase();
+                if sl.contains("gain ")
+                    && sl.contains("damage as extra")
+                    && contains_any(&sl, &["as extra fire", "as extra cold", "as extra lightning"])
+                {
+                    extra_ele_extra_dmg += 1.5 * extract_stat_f64(sub);
+                }
+                accumulate_extra_line(sub, slot_id, false, &mut extra_bonus, &mut charm_slots);
             }
-            accumulate_extra_line(sub, slot_id, false, &mut extra_bonus, &mut charm_slots);
         }
     }
 
@@ -2354,11 +2368,28 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
     let mut has_melee_splash = false;
     let mut flask_util_score = 0.0f32;
     for (idx, (&p_tok, m)) in packed.iter().zip(it.mods.iter().take(kept)).enumerate().take(6) {
-        let h = crate::state::fnv1a_lower_hash(&m.family);
+        let ml = m.text.to_ascii_lowercase();
+        let fam_for_hash = if !m.family.is_empty() {
+            m.family.as_str()
+        } else if mod_fam(p_tok) == FAM_GOOD_INT {
+            if ml.contains("to all attributes") {
+                "allattributes"
+            } else if ml.contains("to strength") {
+                "strength"
+            } else if ml.contains("to dexterity") {
+                "dexterity"
+            } else if ml.contains("to intelligence") {
+                "intelligence"
+            } else {
+                ""
+            }
+        } else {
+            ""
+        };
+        let h = crate::state::fnv1a_lower_hash(fam_for_hash);
         if h != 0 {
             root_mod_fam_hashes[idx] = (p_tok, h);
         }
-        let ml = m.text.to_ascii_lowercase();
         let mv_raw = extract_stat_f64(&m.text);
         let mv = if m.quality_inc_pct > 0 {
             (mv_raw * (1.0 + (m.quality_inc_pct as f64) * 0.01)).floor() as f32
@@ -2387,12 +2418,6 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
             flask_util_score += compute_belt_flask_score(&il, iv) * 0.6;
         }
     }
-    let rarity_id = match it.rarity.trim().to_ascii_lowercase().as_str() {
-        "normal" => RARITY_NORMAL,
-        "magic" => RARITY_MAGIC,
-        "unique" => RARITY_UNIQUE,
-        _ => RARITY_RARE,
-    };
     // When PoE2 merges a hybrid `%ES/EV/AR + Life/Mana/Stun` prefix (e.g. `Pope's`) into a
     // pure `%ES` prefix above it (e.g. `Unassailable`), `Unassailable` displays the combined
     // `%ES` (e.g. `134%`) while `Pope's` displays only `+154 Life` (`val == 0`).
@@ -2436,14 +2461,23 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
         }
     }
     let state = CraftState::from_slice(&packed).with_rarity(rarity_id);
-    let corrupted = it.corrupted || rarity_id == RARITY_UNIQUE;
+    let corrupted = it.corrupted;
+    let locked = corrupted || rarity_id == RARITY_UNIQUE;
+    let has_jewel_socket_rune = it.has_jewel_socket_rune
+        || it.runes.iter().any(|r| {
+            let rl = r.to_ascii_lowercase();
+            rl.contains("destroys all augment sockets") || rl.contains("create a jewel socket")
+        });
 
-    let quality = if corrupted {
+    let quality = if locked {
         it.quality
     } else {
         it.quality.max(if has_max_quality_40 { 40 } else { 20 })
     };
-    let sockets = if corrupted
+    let sockets = if has_jewel_socket_rune {
+        0
+    } else if locked
+        || rarity_id == RARITY_NORMAL
         || matches!(cat, CAT_JEWELLERY | CAT_QUIVER | CAT_JEWEL)
         || slot_id == SLOT_SCEPTRE
     {
@@ -2558,6 +2592,9 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
         root_mod_minion_stats,
         has_melee_splash,
         flask_util_score,
+        has_jewel_socket_rune,
+        is_normal_base: rarity_id == RARITY_NORMAL,
+        is_unique_item: rarity_id == RARITY_UNIQUE,
     };
     (state, meta)
 }

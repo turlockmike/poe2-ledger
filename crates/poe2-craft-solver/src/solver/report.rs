@@ -95,6 +95,104 @@ pub fn concise_action_label_with_prices(
     crate::orbs::describe_orb_move(st, act, meta, pr, pools).concise
 }
 
+/// Derive the short local-defence label (`"AR"`, `"EV"`, `"ES"`, `"AR/EV"`, `"AR/ES"`, `"EV/ES"`,
+/// `"AR/EV/ES"`) for an item from `meta`'s base defences (falling back to canonical slot key).
+fn defence_label_for_meta(meta: &ItemMeta) -> &'static str {
+    let (mut has_ar, mut has_ev, mut has_es) = (meta.base_ar > 0, meta.base_ev > 0, meta.base_es > 0);
+    if !has_ar && !has_ev && !has_es
+        && let Some(sk) = meta.canonical_slot_key()
+    {
+        has_ar = sk.contains("STR") || matches!(sk, "Tower Shield" | "Targe" | "Crest Shield");
+        has_ev = sk.contains("DEX") || matches!(sk, "Buckler" | "Targe");
+        has_es = sk.contains("INT") || matches!(sk, "Focus" | "Crest Shield");
+    }
+    match (has_ar, has_ev, has_es) {
+        (true, true, true) => "AR/EV/ES",
+        (true, true, false) => "AR/EV",
+        (true, false, true) => "AR/ES",
+        (false, true, true) => "EV/ES",
+        (true, false, false) => "AR",
+        (false, true, false) => "EV",
+        _ => "ES",
+    }
+}
+
+/// Derive the short attribute label (`"Str"`, `"Dex"`, `"Int"`, `"All Attr"`, or `"Attr"`)
+/// for a packed `FAM_GOOD_INT` token from `meta.root_mod_fam_hashes` (falling back to slot profile).
+fn attr_label_for_meta(tok: u64, meta: &ItemMeta) -> &'static str {
+    let strip_frac = !(FLG_FRAC as u64);
+    let m_key = tok & strip_frac;
+    let h_str = fnv1a_lower_hash("strength");
+    let h_dex = fnv1a_lower_hash("dexterity");
+    let h_int = fnv1a_lower_hash("intelligence");
+    let h_all = fnv1a_lower_hash("allattributes");
+    for &(rt, rh) in &meta.root_mod_fam_hashes {
+        if rh != 0 && rt != 0 && (rt & strip_frac) == m_key {
+            if rh == h_str {
+                return "Str";
+            }
+            if rh == h_dex {
+                return "Dex";
+            }
+            if rh == h_int {
+                return "Int";
+            }
+            if rh == h_all {
+                return "All Attr";
+            }
+        }
+    }
+    if meta.base_ar > 0 && meta.base_es == 0 && meta.base_ev == 0 {
+        "Str"
+    } else if meta.base_ev > 0 && meta.base_es == 0 && meta.base_ar == 0 {
+        "Dex"
+    } else if meta.base_es > 0 && meta.base_ar == 0 && meta.base_ev == 0 {
+        "Int"
+    } else if let Some(sk) = meta.canonical_slot_key() {
+        if sk.ends_with("(STR)") {
+            "Str"
+        } else if sk.ends_with("(DEX)") {
+            "Dex"
+        } else if sk.ends_with("(INT)") || sk == "Focus" {
+            "Int"
+        } else {
+            "Attr"
+        }
+    } else {
+        "Int"
+    }
+}
+
+/// Human-readable, base- and attribute-aware description of a packed solver `ModToken`
+/// (e.g. `42% Hybrid AR/Life` on STR Gloves, `+31 Str` for Strength instead of `+31 Int`).
+pub fn describe_mod_token_for_meta(tok: u64, meta: &ItemMeta) -> String {
+    let f = mod_fam(tok);
+    let v = mod_val(tok);
+    match f {
+        FAM_HYB_STUN => {
+            let def = defence_label_for_meta(meta);
+            if v > 0 { format!("{v}% Hybrid {def}/Stun") } else { format!("Hybrid {def}/Stun") }
+        }
+        FAM_HYB_LIFE => {
+            let def = defence_label_for_meta(meta);
+            if v > 0 { format!("{v}% Hybrid {def}/Life") } else { format!("Hybrid {def}/Life") }
+        }
+        FAM_HYB_MANA => {
+            let def = defence_label_for_meta(meta);
+            if v > 0 { format!("{v}% Hybrid {def}/Mana") } else { format!("Hybrid {def}/Mana") }
+        }
+        FAM_HYB_ES_FLAT => {
+            let def = defence_label_for_meta(meta);
+            if v > 0 { format!("{v}% Hybrid {def}") } else { format!("Hybrid {def}") }
+        }
+        FAM_GOOD_INT => {
+            let attr = attr_label_for_meta(tok, meta);
+            if v > 0 { format!("+{v} {attr}") } else { format!("{attr}/Attr") }
+        }
+        _ => describe_mod_token(tok, meta.slot_id),
+    }
+}
+
 /// Human-readable description of a packed solver `ModToken` (including its rolled value when known).
 pub fn describe_mod_token(tok: u64, slot_id: u8) -> String {
     let f = mod_fam(tok);
@@ -227,7 +325,7 @@ pub fn compute_legal_moves(
 ) -> LegalMovesReport {
     let cpd = pr.effective_cpd();
     let (p_cnt, s_cnt) = st.count_ps();
-    let (max_p, max_s) = meta.max_ps();
+    let (max_p, max_s) = st.max_ps_for(meta);
     let flg = st.flags_union();
     let crafted_cap = meta.crafted_mod_cap.max(1);
     let crafted_cnt = (0..(st.len as usize))
@@ -238,7 +336,7 @@ pub fn compute_legal_moves(
     let has_fractured = meta.fractured_item || (flg & FLG_FRAC) != 0;
     let has_desecrated = (flg & (FLG_DESEC | FLG_VEILED)) != 0;
     let has_veiled = (flg & FLG_VEILED) != 0;
-    let finishing_cost = compute_finishing_cost(meta, pr);
+    let finishing_cost = compute_finishing_cost_for_state(st, meta, pr);
 
     let mut acts = Vec::with_capacity(64);
     legal_actions_with_pools(st, meta, pr, Some(pools), &mut acts);
@@ -320,6 +418,10 @@ pub fn compute_legal_moves(
                 ),
             );
         }
+        push_reason(
+            "Orb of Alchemy",
+            "Normal-only currency — Orb of Alchemy cannot be used on Magic items (use Regal Orb or Greater Essence instead)".into(),
+        );
         push_reason(
             "Exalts / Perfect Essences / Forgemarks / Desecration / Bloodvial / Void Flux",
             "Rare-only crafting currency — upgrade Magic -> Rare via Regal or Greater Essence first".into(),
@@ -472,7 +574,16 @@ pub fn compute_legal_moves(
                     ),
                 );
             }
-            if pools.caps.bloodmark_count == 0 {
+            if slot_category(meta.slot_id) == CAT_JEWEL {
+                // Bloodstone of Sevira IS legal on Jewels (no ilvl 65 gate); gear Bloodvials are not.
+                push_reason(
+                    "Gear Bloodvials (Eldra / Rithva / Sevira / Komaki)",
+                    format!(
+                        "Gear Bloodvials are not legal on {} — use Bloodstone of Sevira instead",
+                        parsed.slot_key
+                    ),
+                );
+            } else if pools.caps.bloodmark_count == 0 {
                 if matches!(meta.slot_id, SLOT_FOCUS | SLOT_SHIELD) {
                     if meta.ilvl < 65 {
                         push_reason(

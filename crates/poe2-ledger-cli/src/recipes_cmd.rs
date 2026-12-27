@@ -34,6 +34,9 @@ pub struct RecipesArgs {
     /// Bypass the 30-minute `recipes_eval_cache.json` cache when running `--live`.
     #[arg(long)]
     pub no_cache: bool,
+    /// Print full clickable Trade2 Buy URLs on indented lines below each recipe row.
+    #[arg(long)]
+    pub urls: bool,
     /// Emit structured JSON (`RecipeEvalSheet` or validation report) to stdout.
     #[arg(long)]
     pub json: bool,
@@ -177,6 +180,14 @@ pub fn run_recipes(
         None
     };
 
+    let mut available_slots: Vec<String> = catalog
+        .recipes
+        .iter()
+        .map(|r| r.slot.clone())
+        .collect();
+    available_slots.sort();
+    available_slots.dedup();
+
     let filtered: Vec<_> = catalog
         .recipes
         .iter()
@@ -235,13 +246,36 @@ pub fn run_recipes(
             .context("Failed to serialize RecipeEvalSheet to JSON");
     }
 
-    Ok(format_recipes_table(&sheet, args.live, cpd, &warnings))
+    Ok(format_recipes_table_with_options(
+        &sheet,
+        args.live,
+        args.urls,
+        args.slot.as_deref(),
+        &available_slots,
+        cpd,
+        &warnings,
+    ))
 }
 
-/// Format a [`RecipeEvalSheet`] as a crisp ranked terminal table with clickable Trade2 URLs.
+/// Format a [`RecipeEvalSheet`] as a crisp ranked terminal table (backwards-compatible wrapper).
+#[allow(dead_code)]
 pub fn format_recipes_table(
     sheet: &RecipeEvalSheet,
     live_mode: bool,
+    cpd: f64,
+    warnings: &[String],
+) -> String {
+    format_recipes_table_with_options(sheet, live_mode, false, None, &[], cpd, warnings)
+}
+
+/// Format a [`RecipeEvalSheet`] as a crisp ranked terminal table with optional indented Trade2 URLs
+/// and helpful slot listing when `--slot <X>` matches 0 recipes.
+pub fn format_recipes_table_with_options(
+    sheet: &RecipeEvalSheet,
+    live_mode: bool,
+    show_urls: bool,
+    slot_filter: Option<&str>,
+    available_slots: &[String],
     cpd: f64,
     warnings: &[String],
 ) -> String {
@@ -258,20 +292,43 @@ pub fn format_recipes_table(
         mode_lbl,
         sheet.results.len()
     );
-    if !live_mode {
+
+    if sheet.results.is_empty() {
+        if let Some(f) = slot_filter.map(str::trim).filter(|s| !s.is_empty()) {
+            let _ = writeln!(out, "No recipes matched --slot \"{f}\".");
+            if !available_slots.is_empty() {
+                let _ = writeln!(out, "Available slots: {}", available_slots.join(", "));
+            }
+        } else {
+            let _ = writeln!(out, "No recipes found in catalog.");
+        }
+        return out;
+    }
+
+    if !live_mode && !show_urls {
+        let _ = writeln!(
+            out,
+            "Tip: pass `--live` for live Trade2 buy/sell floors & ROI, or `--urls` to print full Trade2 Buy URLs."
+        );
+    } else if !live_mode {
         let _ = writeln!(
             out,
             "Tip: pass `--live` to fetch live Trade2 buy/sell floors & rank by Expected Profit / ROI."
+        );
+    } else if !show_urls {
+        let _ = writeln!(
+            out,
+            "Tip: pass `--urls` (or `--json`) to print full clickable Trade2 Buy URLs."
         );
     }
     let _ = writeln!(out);
 
     let _ = writeln!(
         out,
-        "  {:<16} {:<34} {:>8} {:>9} {:>9} {:>10} {:>7} {:>7}  Buy URL",
+        "  {:<16} {:<34} {:>8} {:>9} {:>9} {:>10} {:>7} {:>7}",
         "Slot", "Recipe", "Mat Cost", "Buy Floor", "Sell Med", "Exp Profit", "ROI%", "Stock"
     );
-    let _ = writeln!(out, "  {}", "-".repeat(120));
+    let _ = writeln!(out, "  {}", "-".repeat(107));
 
     for r in &sheet.results {
         let buy_s = r
@@ -294,7 +351,7 @@ pub fn format_recipes_table(
         };
         let _ = writeln!(
             out,
-            "  {:<16} {:<34} {:>8} {:>9} {:>9} {:>10} {:>7} {:>7}  {}",
+            "  {:<16} {:<34} {:>8} {:>9} {:>9} {:>10} {:>7} {:>7}",
             truncate_chars(&r.slot, 16),
             truncate_chars(&r.title, 34),
             fmt_val(r.mat_cost_div, cpd),
@@ -303,8 +360,10 @@ pub fn format_recipes_table(
             profit_s,
             roi_s,
             stock_s,
-            r.buy_url,
         );
+        if show_urls && !r.buy_url.is_empty() {
+            let _ = writeln!(out, "      Buy URL: {}", r.buy_url);
+        }
         if !r.missing_mat_names.is_empty() {
             let _ = writeln!(
                 out,
@@ -346,6 +405,7 @@ mod tests {
             league: None,
             live: false,
             no_cache: false,
+            urls: false,
             json: false,
             validate: true,
             catalog: None,
@@ -359,7 +419,7 @@ mod tests {
     }
 
     #[test]
-    fn recipes_offline_table_and_slot_filter_work() {
+    fn recipes_offline_table_stays_concise_by_default_and_prints_urls_with_flag() {
         let tmp = std::env::temp_dir().join(format!("pcb-recipes-off-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
@@ -369,6 +429,7 @@ mod tests {
             league: None,
             live: false,
             no_cache: false,
+            urls: false,
             json: false,
             validate: false,
             catalog: None,
@@ -376,9 +437,47 @@ mod tests {
         let out = run_recipes(&args, "Conquerors of Wraeclast", &tmp, &workspace_data_dir())
             .expect("offline recipes table");
         assert!(out.contains("Boots (INT)"), "out={out}");
-        assert!(out.contains("https://www.pathofexile.com/trade2/search/poe2/"));
         assert!(out.contains("Slot"), "out={out}");
-        assert!(out.contains("Buy URL"), "out={out}");
+        assert!(
+            !out.contains("https://www.pathofexile.com/trade2/search/poe2/"),
+            "default table must not inline 1,100-char Trade2 URLs:\n{out}"
+        );
+
+        let mut with_urls = args;
+        with_urls.urls = true;
+        let out_urls = run_recipes(&with_urls, "Conquerors of Wraeclast", &tmp, &workspace_data_dir())
+            .expect("recipes table with --urls");
+        assert!(
+            out_urls.contains("      Buy URL: https://www.pathofexile.com/trade2/search/poe2/"),
+            "expected indented Buy URL line with --urls:\n{out_urls}"
+        );
+
+        // Unmatched --slot filter lists valid slots clearly
+        let empty_args = RecipesArgs {
+            slot: Some("NonexistentSlotXYZ".into()),
+            league: None,
+            live: false,
+            no_cache: false,
+            urls: false,
+            json: false,
+            validate: false,
+            catalog: None,
+        };
+        let empty_out = run_recipes(
+            &empty_args,
+            "Conquerors of Wraeclast",
+            &tmp,
+            &workspace_data_dir(),
+        )
+        .expect("unmatched slot filter should succeed with helpful note");
+        assert!(
+            empty_out.contains("No recipes matched --slot \"NonexistentSlotXYZ\""),
+            "empty_out={empty_out}"
+        );
+        assert!(
+            empty_out.contains("Available slots:") && empty_out.contains("Boots (INT)"),
+            "empty_out={empty_out}"
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

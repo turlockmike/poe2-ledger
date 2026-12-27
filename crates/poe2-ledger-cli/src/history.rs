@@ -38,6 +38,9 @@ pub struct LastArgs {
     /// League name (defaults to configured active league or "Conquerors of Wraeclast").
     #[arg(long)]
     pub league: Option<String>,
+    /// Emit structured JSON (`HistoryReport` with full `CraftHistoryRecord` entries) to stdout.
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// Top-level JSON payload emitted by `pcb history --json`.
@@ -88,6 +91,16 @@ pub fn run_last(
 ) -> Result<String> {
     let path = resolve_history_file(explicit_state_dir, league);
     let records = read_history_tail(&path, args.count.max(1));
+    if args.json {
+        let report = HistoryReport {
+            league: league.to_string(),
+            history_path: path.display().to_string(),
+            count: records.len(),
+            records,
+        };
+        return serde_json::to_string_pretty(&report)
+            .context("Failed to serialize LastReport to JSON");
+    }
     Ok(format_last_brief(&records))
 }
 
@@ -721,9 +734,13 @@ mod tests {
         assert_eq!(parsed.records[1].item_name, "Junk Sole");
         assert!(parsed.records[0].raw_text.contains("Sekhema Sandals"));
 
-        // `pcb last` ultra-compact brief output
+        // `pcb last` ultra-compact brief output + `--json` mode
         let last_out = run_last(
-            &LastArgs { count: 1, league: None },
+            &LastArgs {
+                count: 1,
+                league: None,
+                json: false,
+            },
             "Conquerors of Wraeclast",
             Some(&tmp),
         )
@@ -731,6 +748,21 @@ mod tests {
         assert!(last_out.contains("Grim Tread"));
         assert!(last_out.contains("Sell 5.50d | EV 8.20d | Net +2.70d"));
         assert!(!last_out.contains("Junk Sole"));
+
+        let last_json = run_last(
+            &LastArgs {
+                count: 1,
+                league: None,
+                json: true,
+            },
+            "Conquerors of Wraeclast",
+            Some(&tmp),
+        )
+        .expect("run last --json");
+        let last_parsed: HistoryReport =
+            serde_json::from_str(&last_json).expect("parse pcb last --json");
+        assert_eq!(last_parsed.count, 1);
+        assert_eq!(last_parsed.records[0].item_name, "Grim Tread");
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

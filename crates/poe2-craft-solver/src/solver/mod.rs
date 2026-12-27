@@ -22,6 +22,7 @@ pub use report::{
     ActionOutcome, IllegalMoveReason, LegalMoveInfo, LegalMovesReport, RawRankedLine,
     UnveilPickTarget, action_label, action_label_with_pools, compute_legal_moves,
     concise_action_label, concise_action_label_with_prices, describe_mod_token,
+    describe_mod_token_for_meta,
 };
 
 use crate::state::*;

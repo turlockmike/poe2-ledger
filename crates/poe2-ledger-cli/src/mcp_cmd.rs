@@ -771,6 +771,7 @@ fn dispatch_tool(name: &str, args: &Value, ctx: &McpContext) -> Value {
                 league: Some(league.clone()),
                 live: args.get("live").and_then(|v| v.as_bool()).unwrap_or(false),
                 no_cache: args.get("no_cache").and_then(|v| v.as_bool()).unwrap_or(false),
+                urls: false,
                 json: true,
                 validate: args.get("validate").and_then(|v| v.as_bool()).unwrap_or(false),
                 catalog: None,
@@ -1102,7 +1103,7 @@ fn dispatch_tool(name: &str, args: &Value, ctx: &McpContext) -> Value {
 /// Handle a single JSON-RPC 2.0 line and return an optional JSON-RPC response object.
 /// Notifications (messages without `"id"` or `notifications/*`) return `None`.
 pub fn handle_jsonrpc_line(line: &str, ctx: &McpContext) -> Option<Value> {
-    let trimmed = line.trim();
+    let trimmed = line.trim().trim_start_matches('\u{FEFF}').trim();
     if trimmed.is_empty() {
         return None;
     }
@@ -1677,5 +1678,30 @@ mod tests {
                 .unwrap();
         assert_eq!(parsed_ok["clean"], true);
         assert_eq!(parsed_ok["violation_count"], 0);
+    }
+
+    #[test]
+    fn stdio_loop_and_handler_strip_leading_utf8_bom() {
+        let ctx = test_ctx();
+
+        // Direct handler with leading UTF-8 BOM char
+        let bom_init = "\u{FEFF}{\"jsonrpc\":\"2.0\",\"id\":101,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2025-06-18\"}}";
+        let resp = handle_jsonrpc_line(bom_init, &ctx).expect("BOM init must succeed");
+        assert_eq!(resp["id"], 101);
+        assert!(resp.get("error").is_none(), "must not return -32700: {resp}");
+        assert_eq!(resp["result"]["protocolVersion"], "2025-06-18");
+
+        // Full stdio loop with raw PowerShell UTF-8 BOM bytes (0xEF 0xBB 0xBF)
+        let mut raw_stream: Vec<u8> = Vec::new();
+        raw_stream.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+        raw_stream.extend_from_slice(br#"{"jsonrpc":"2.0","id":102,"method":"ping"}"#);
+        raw_stream.push(b'\n');
+
+        let mut out = Vec::new();
+        run_stdio_loop(raw_stream.as_slice(), &mut out, &ctx).unwrap();
+        let out_str = String::from_utf8(out).unwrap();
+        let parsed: Value = serde_json::from_str(out_str.trim()).expect("valid JSON-RPC response");
+        assert_eq!(parsed["id"], 102);
+        assert_eq!(parsed["result"], json!({}));
     }
 }

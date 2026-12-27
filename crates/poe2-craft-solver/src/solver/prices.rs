@@ -209,6 +209,7 @@ impl SolverPrices {
                 ("Sovereign Iron", 95.00),
                 ("Crimson Iron", 0.11),
                 ("Raw Bloodstone", 3.63),
+                ("Bloodstone of Sevira", 12.00),
                 ("Omen of Dextral Necromancy", 2.14),
                 ("Omen of Sinistral Necromancy", 8.59),
                 ("Preserved Rib", 1.35),

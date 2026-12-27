@@ -504,16 +504,19 @@ fn inv_01b_magic_1mod_and_2mod_legality_matrix() {
             ACT_AUGMENT,
             ACT_REGAL,
             ACT_G_ESSENCE,
-            ACT_ALCHEMY,
             ACT_ANNUL,
         ]
         .into_iter()
         .collect(),
-        "1-mod Magic must ONLY allow {{STOP, AUGMENT, REGAL, G_ESSENCE, ALCHEMY, ANNUL}}, got {:?}",
+        "1-mod Magic must ONLY allow {{STOP, AUGMENT, REGAL, G_ESSENCE, ANNUL}} (NEVER Alchemy), got {:?}",
         acts
     );
+    assert!(
+        !kinds1.contains(&ACT_ALCHEMY),
+        "Orb of Alchemy works on Normal items ONLY — NEVER Magic items"
+    );
 
-    // 2-mod Magic (1P + 1S, non-Rarity): ONLY {STOP, REGAL, G_ESSENCE, ALCHEMY, ANNUL_P, ANNUL_S}
+    // 2-mod Magic (1P + 1S, non-Rarity): ONLY {STOP, REGAL, G_ESSENCE, ANNUL_P, ANNUL_S}
     let m2 = CraftState::from_slice(&[
         pack_mod(0, FAM_PCT_ES, 1, 65, 95, 0),
         pack_mod(1, FAM_GOOD_RES_T1, 1, 60, 38, 0),
@@ -527,14 +530,17 @@ fn inv_01b_magic_1mod_and_2mod_legality_matrix() {
             ACT_STOP,
             ACT_REGAL,
             ACT_G_ESSENCE,
-            ACT_ALCHEMY,
             poe2_craft_solver::solver::ACT_ANNUL_P,
             poe2_craft_solver::solver::ACT_ANNUL_S,
         ]
         .into_iter()
         .collect(),
-        "2-mod Magic must ONLY allow {{STOP, REGAL, G_ESSENCE, ALCHEMY, ANNUL_P, ANNUL_S}} (no AUGMENT), got {:?}",
+        "2-mod Magic must ONLY allow {{STOP, REGAL, G_ESSENCE, ANNUL_P, ANNUL_S}} (no AUGMENT, no ALCHEMY), got {:?}",
         acts
+    );
+    assert!(
+        !kinds2.contains(&ACT_ALCHEMY),
+        "2-mod Magic must NOT allow Orb of Alchemy"
     );
     assert!(
         !kinds2.contains(&ACT_AUGMENT),

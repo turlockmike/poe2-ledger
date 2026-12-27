@@ -1,6 +1,6 @@
 //! `pcb session`: Ultra-compact (~15ms, zero network) V3 session cockpit summarizing:
 //! - Bankroll (`state.json`: Total Stash / Orbs / Ritual / Essence / Abyss)
-//! - Ange Sales (`ange_sales.json`: Today rev & count, 24h rev & count, Top 3 recent sales)
+//! - Ange Sales (`ange_sales.json`: Today rev & count, 24h rev & count, 3 most recent sales)
 //! - Craft Lab Telemetry (`craft_history.jsonl`: today's solves, p50/p95/max ms latency, top item)
 //! - V3 Engine & Cache Health (`poe2price` binary, `poe2price_cache.json`, `live_comps_cache.json`, `recipes_eval_cache.json`)
 
@@ -341,7 +341,7 @@ pub fn format_session_cockpit(rep: &SessionReport) -> String {
         };
         let _ = writeln!(
             out,
-            "Ange: Today {:.1}d ({}) | 24h {:.1}d ({}) | Top3: {recent_str}",
+            "Ange: Today {:.1}d ({}) | 24h {:.1}d ({}) | Recent3: {recent_str}",
             a.today_div, a.today_count, a.h24_div, a.h24_count
         );
     } else {
@@ -539,6 +539,8 @@ mod tests {
         let txt = format_session_cockpit(&rep);
         assert!(txt.contains("Bankroll: 132.0d total"));
         assert!(txt.contains("Ange: Today 52.0d (2)"));
+        assert!(txt.contains("Recent3: Miracle Grip (40d), Ghoul Road (12d)"), "txt={txt}");
+        assert!(!txt.contains("Top3:"), "must use Recent3 instead of Top3: {txt}");
         assert!(txt.contains("Craft Lab: 2 solves today"));
         assert!(txt.contains("V3 Engine:"));
         assert!(txt.contains("recipes 2"));

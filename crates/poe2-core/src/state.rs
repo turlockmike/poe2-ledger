@@ -184,7 +184,41 @@ impl Default for PlayerState {
     }
 }
 
+/// Normalize floating-point negative zero (`-0.0`) and sub-nanodivine dust (`|v| < 1e-9`)
+/// or non-finite values to canonical `+0.0`.
+#[inline]
+pub fn normalize_zero_f64(v: f64) -> f64 {
+    if !v.is_finite() || v.abs() < 1e-9 {
+        0.0
+    } else {
+        v
+    }
+}
+
 impl PlayerState {
+    /// Normalize all Divine total fields (`stash_total_div`, `inventory_total_div`, per-tab
+    /// totals, item unit/total values, and Ange summary totals) so `-0.0` never leaks into
+    /// `state.json` or `/api/data`.
+    pub fn normalize_totals(&mut self) {
+        for tab in self.stash.values_mut() {
+            for item in &mut tab.items {
+                item.unit_div = normalize_zero_f64(item.unit_div);
+                item.total_div = normalize_zero_f64(item.total_div);
+            }
+            tab.total_div = normalize_zero_f64(tab.total_div);
+        }
+        self.stash_total_div = normalize_zero_f64(self.stash_total_div);
+        for item in &mut self.inventory {
+            item.unit_div = normalize_zero_f64(item.unit_div);
+            item.total_div = normalize_zero_f64(item.total_div);
+        }
+        self.inventory_total_div = normalize_zero_f64(self.inventory_total_div);
+        if let Some(ref mut ange) = self.ange {
+            ange.uncollected_div = normalize_zero_f64(ange.uncollected_div);
+            ange.recent_sales_div = normalize_zero_f64(ange.recent_sales_div);
+        }
+    }
+
     pub fn update_stash_tab(&mut self, kind: &str, slots: &[StashSlot], book: &PriceBook) {
         let mut counts: HashMap<String, u32> = HashMap::new();
         for s in slots {
@@ -198,8 +232,8 @@ impl PlayerState {
         let mut items = Vec::with_capacity(counts.len());
         let mut total = 0.0;
         for (name, count) in counts {
-            let unit_div = book.find(&name).map(|p| p.divine).unwrap_or(0.0);
-            let total_div = unit_div * count as f64;
+            let unit_div = normalize_zero_f64(book.find(&name).map(|p| p.divine).unwrap_or(0.0));
+            let total_div = normalize_zero_f64(unit_div * count as f64);
             total += total_div;
             items.push(PricedItemCount {
                 name,
@@ -214,11 +248,11 @@ impl PlayerState {
             StashTabState {
                 kind: kind.to_string(),
                 seen_at: Utc::now(),
-                total_div: total,
+                total_div: normalize_zero_f64(total),
                 items,
             },
         );
-        self.stash_total_div = self.stash.values().map(|t| t.total_div).sum();
+        self.stash_total_div = normalize_zero_f64(self.stash.values().map(|t| t.total_div).sum());
         self.updated_at = Utc::now();
     }
 
@@ -226,8 +260,8 @@ impl PlayerState {
         let mut items = Vec::with_capacity(bag.items.len());
         let mut total = 0.0;
         for (name, &count) in &bag.items {
-            let unit_div = book.find(name).map(|p| p.divine).unwrap_or(0.0);
-            let total_div = unit_div * count as f64;
+            let unit_div = normalize_zero_f64(book.find(name).map(|p| p.divine).unwrap_or(0.0));
+            let total_div = normalize_zero_f64(unit_div * count as f64);
             total += total_div;
             items.push(PricedItemCount {
                 name: name.clone(),
@@ -238,7 +272,7 @@ impl PlayerState {
         }
         items.sort_by(|a, b| b.total_div.total_cmp(&a.total_div));
         self.inventory = items;
-        self.inventory_total_div = total;
+        self.inventory_total_div = normalize_zero_f64(total);
         self.inventory_seen_at = Some(Utc::now());
         self.updated_at = Utc::now();
     }
@@ -248,41 +282,49 @@ impl PlayerState {
     /// Returns `true` if any tab, stash, or inventory total changed by `> 1e-6`.
     pub fn reprice(&mut self, book: &PriceBook) -> bool {
         if book.by_name.is_empty() {
+            self.normalize_totals();
             return false;
         }
-        let old_stash_total = self.stash_total_div;
-        let old_inv_total = self.inventory_total_div;
+        let old_stash_total = normalize_zero_f64(self.stash_total_div);
+        let old_inv_total = normalize_zero_f64(self.inventory_total_div);
         let mut changed = false;
 
         for tab in self.stash.values_mut() {
-            let old_tab_total = tab.total_div;
+            let old_tab_total = normalize_zero_f64(tab.total_div);
             for item in &mut tab.items {
                 if let Some(p) = book.find(&item.name) {
-                    item.unit_div = p.divine;
-                    item.total_div = p.divine * item.count as f64;
+                    item.unit_div = normalize_zero_f64(p.divine);
+                    item.total_div = normalize_zero_f64(item.unit_div * item.count as f64);
+                } else {
+                    item.unit_div = normalize_zero_f64(item.unit_div);
+                    item.total_div = normalize_zero_f64(item.total_div);
                 }
             }
             tab.items
                 .sort_by(|a, b| b.total_div.total_cmp(&a.total_div));
-            tab.total_div = tab.items.iter().map(|i| i.total_div).sum();
+            tab.total_div = normalize_zero_f64(tab.items.iter().map(|i| i.total_div).sum());
             if (old_tab_total - tab.total_div).abs() > 1e-6 {
                 changed = true;
             }
         }
-        self.stash_total_div = self.stash.values().map(|t| t.total_div).sum();
+        self.stash_total_div = normalize_zero_f64(self.stash.values().map(|t| t.total_div).sum());
         if (old_stash_total - self.stash_total_div).abs() > 1e-6 {
             changed = true;
         }
 
         for item in &mut self.inventory {
             if let Some(p) = book.find(&item.name) {
-                item.unit_div = p.divine;
-                item.total_div = p.divine * item.count as f64;
+                item.unit_div = normalize_zero_f64(p.divine);
+                item.total_div = normalize_zero_f64(item.unit_div * item.count as f64);
+            } else {
+                item.unit_div = normalize_zero_f64(item.unit_div);
+                item.total_div = normalize_zero_f64(item.total_div);
             }
         }
         self.inventory
             .sort_by(|a, b| b.total_div.total_cmp(&a.total_div));
-        self.inventory_total_div = self.inventory.iter().map(|i| i.total_div).sum();
+        self.inventory_total_div =
+            normalize_zero_f64(self.inventory.iter().map(|i| i.total_div).sum());
         if (old_inv_total - self.inventory_total_div).abs() > 1e-6 {
             changed = true;
         }
@@ -294,14 +336,18 @@ impl PlayerState {
     }
 
     pub fn save_atomic(&self, path: &Path) -> anyhow::Result<()> {
-        atomic_write_json(path, self)
+        let mut normalized = self.clone();
+        normalized.normalize_totals();
+        atomic_write_json(path, &normalized)
     }
 
     pub fn load_or_default(path: &Path) -> Self {
-        std::fs::read_to_string(path)
+        let mut state: Self = std::fs::read_to_string(path)
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        state.normalize_totals();
+        state
     }
 }
 
@@ -717,9 +763,10 @@ impl MapRunTracker {
         let tablets: Vec<TabletReading> = staged_tabs.iter().map(|(t, _)| t.clone()).collect();
         let map_overlay = self.active_map_overlay.take();
 
-        let cost_div = bag_consumed_div + ws_cost + tab_cost;
-        let net_div = gross_div - cost_div;
-        let div_per_hr = net_div / (active_s / 3600.0);
+        let gross_div = normalize_zero_f64(gross_div);
+        let cost_div = normalize_zero_f64(bag_consumed_div + ws_cost + tab_cost);
+        let net_div = normalize_zero_f64(gross_div - cost_div);
+        let div_per_hr = normalize_zero_f64(net_div / (active_s / 3600.0));
         let run_id = self
             .emitted_run_id
             .take()
@@ -824,7 +871,7 @@ impl MapRunTracker {
         if total_s <= 0.0 {
             0.0
         } else {
-            total_net / (total_s / 3600.0)
+            normalize_zero_f64(total_net / (total_s / 3600.0))
         }
     }
 }
@@ -1435,5 +1482,74 @@ mod tests {
         let loaded = Settings::load_with_backup(&tmp);
         let _ = std::fs::remove_file(&tmp);
         assert!(loaded.keep_overlay_visible_when_unfocused);
+    }
+
+    #[test]
+    fn player_state_normalizes_negative_zero_in_totals_and_json() {
+        assert!(normalize_zero_f64(-0.0).is_sign_positive());
+        assert!(normalize_zero_f64(-1e-12).is_sign_positive());
+        assert_eq!(normalize_zero_f64(-0.5), -0.5);
+        assert_eq!(normalize_zero_f64(0.001), 0.001);
+
+        let mut st = PlayerState {
+            league: "Conquerors of Wraeclast".into(),
+            stash_total_div: -0.0,
+            inventory_total_div: -0.0,
+            ..Default::default()
+        };
+        st.stash.insert(
+            "currency".into(),
+            StashTabState {
+                kind: "currency".into(),
+                seen_at: Utc::now(),
+                total_div: -0.0,
+                items: vec![PricedItemCount {
+                    name: "Chaos Orb".into(),
+                    count: 0,
+                    unit_div: -0.0,
+                    total_div: -0.0,
+                }],
+            },
+        );
+        st.inventory.push(PricedItemCount {
+            name: "Exalted Orb".into(),
+            count: 0,
+            unit_div: -0.0,
+            total_div: -0.0,
+        });
+
+        let tmp = std::env::temp_dir().join(format!(
+            "poe2-state-neg-zero-{}.json",
+            std::process::id()
+        ));
+        st.save_atomic(&tmp).expect("save state");
+        let raw = std::fs::read_to_string(&tmp).expect("read state json");
+        assert!(
+            !raw.contains("-0.0"),
+            "saved state.json must NEVER contain -0.0: {raw}"
+        );
+
+        // Even if a pre-existing state.json on disk contains `-0.0`, load_or_default heals it.
+        std::fs::write(&tmp, raw.replace("0.0", "-0.0")).expect("write neg-zero json");
+        let loaded = PlayerState::load_or_default(&tmp);
+        let _ = std::fs::remove_file(&tmp);
+        assert!(loaded.stash_total_div.is_sign_positive());
+        assert!(loaded.inventory_total_div.is_sign_positive());
+        assert!(loaded.stash["currency"].total_div.is_sign_positive());
+
+        // Repricing with negative-zero book entries also yields +0.0
+        let mut book = PriceBook::new("Conquerors of Wraeclast");
+        book.by_name.insert(
+            "Chaos Orb".into(),
+            crate::market::Price {
+                divine: -0.0,
+                ..Default::default()
+            },
+        );
+        let mut st2 = loaded;
+        st2.reprice(&book);
+        assert!(st2.stash_total_div.is_sign_positive());
+        assert!(st2.inventory_total_div.is_sign_positive());
+        assert!(st2.stash["currency"].total_div.is_sign_positive());
     }
 }

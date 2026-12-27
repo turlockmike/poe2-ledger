@@ -370,8 +370,56 @@ fn handle_client(
         ),
         ("GET", "/api/data") => {
             let json = {
+                let mut guard = snapshot.lock().unwrap_or_else(|e| e.into_inner());
+                guard.state.normalize_totals();
+                // Strip the 5,000+ node passive tree preview (~537 KB) from the 1.8s polling payload
+                // while keeping `active_build.tree` intact in-memory for GPUI and `/api/build-tree`.
+                let saved_tree = guard.active_build.as_mut().and_then(|b| b.tree.take());
+                let bytes = serde_json::to_vec(&*guard).unwrap_or_else(|_| b"{}".to_vec());
+                if let (Some(b), Some(tree)) = (guard.active_build.as_mut(), saved_tree) {
+                    b.tree = Some(tree);
+                }
+                bytes
+            };
+            send_bytes(
+                &mut stream,
+                "200 OK",
+                "application/json",
+                CACHE_NO_STORE,
+                &json,
+            )
+        }
+        ("GET", "/api/build-tree") => {
+            let json = {
                 let guard = snapshot.lock().unwrap_or_else(|e| e.into_inner());
-                serde_json::to_vec(&*guard).unwrap_or_else(|_| b"{}".to_vec())
+                let tree = guard.active_build.as_ref().and_then(|b| b.tree.as_ref());
+                serde_json::to_vec(&tree).unwrap_or_else(|_| b"null".to_vec())
+            };
+            send_bytes(
+                &mut stream,
+                "200 OK",
+                "application/json",
+                CACHE_NO_STORE,
+                &json,
+            )
+        }
+        ("GET", "/api/settings") => {
+            let json = {
+                let guard = snapshot.lock().unwrap_or_else(|e| e.into_inner());
+                serde_json::to_vec(&guard.settings).unwrap_or_else(|_| b"{}".to_vec())
+            };
+            send_bytes(
+                &mut stream,
+                "200 OK",
+                "application/json",
+                CACHE_NO_STORE,
+                &json,
+            )
+        }
+        ("GET", "/api/theme") => {
+            let json = {
+                let guard = snapshot.lock().unwrap_or_else(|e| e.into_inner());
+                serde_json::to_vec(&guard.theme).unwrap_or_else(|_| b"{}".to_vec())
             };
             send_bytes(
                 &mut stream,
@@ -1455,5 +1503,144 @@ mod tests {
         assert!(DASHBOARD_HTML.contains("function removeThemeTier("));
         assert!(DASHBOARD_HTML.contains("visibilitychange"));
         assert!(DASHBOARD_HTML.contains("if (!document.hidden) poll(false)"));
+    }
+
+    #[test]
+    fn api_data_omits_build_tree_and_serves_build_tree_settings_theme_endpoints() {
+        use poe2_core::pob2_bridge::{BuildTreePreview, TreePreviewNode};
+
+        let nodes: Vec<TreePreviewNode> = (0..5_000u32)
+            .map(|id| TreePreviewNode {
+                id,
+                x: id as f32 * 1.5,
+                y: id as f32 * -0.5,
+                kind: (id % 4) as u8,
+                allocated: id < 100,
+                name: format!("Passive Node {id}"),
+            })
+            .collect();
+        let build = LoadedBuildSnapshot {
+            build_id: "b1".into(),
+            name: "Spectre Witch".into(),
+            class: "Witch".into(),
+            ascendancy: "Infernalist".into(),
+            level: 95,
+            tree: Some(BuildTreePreview {
+                tree_version: "1_0".into(),
+                min_x: 0.0,
+                min_y: -2500.0,
+                max_x: 7500.0,
+                max_y: 0.0,
+                nodes,
+                allocated_edges: vec![(0, 1), (1, 2)],
+            }),
+            ..Default::default()
+        };
+
+        let mut st = PlayerState {
+            league: "Conquerors of Wraeclast".into(),
+            stash_total_div: -0.0,
+            inventory_total_div: -0.0,
+            ..Default::default()
+        };
+        st.stash.insert(
+            "currency".into(),
+            poe2_core::state::StashTabState {
+                kind: "currency".into(),
+                seen_at: Utc::now(),
+                total_div: -0.0,
+                items: Vec::new(),
+            },
+        );
+
+        let snap = Arc::new(Mutex::new(CompanionSnapshot {
+            league: "Conquerors of Wraeclast".into(),
+            state: st,
+            active_build: Some(build),
+            ..Default::default()
+        }));
+        let (tx, _rx) = mpsc::channel();
+        let port = spawn_companion_server(
+            0,
+            std::env::temp_dir(),
+            Arc::new(HashMap::new()),
+            Arc::clone(&snap),
+            tx,
+        )
+        .expect("spawn server");
+
+        fn split_body(resp: &str) -> (&str, &str) {
+            resp.split_once("\r\n\r\n").expect("http response split")
+        }
+
+        // 1. GET /api/data must strip active_build.tree (tiny payload, no -0.0), while keeping
+        //    snap.active_build.tree intact in memory for GPUI!
+        let r_data = send_http(
+            port,
+            &format!("GET /api/data HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
+        );
+        assert!(r_data.starts_with("HTTP/1.1 200 OK"));
+        let (_, data_body) = split_body(&r_data);
+        assert!(
+            data_body.len() < 32_768,
+            "/api/data must omit 5,000-node tree bloat (got {} bytes)",
+            data_body.len()
+        );
+        assert!(
+            !data_body.contains("-0.0"),
+            "/api/data must not emit -0.0: {data_body}"
+        );
+        let data_json: serde_json::Value = serde_json::from_str(data_body).expect("parse /api/data");
+        assert!(
+            data_json["active_build"].get("tree").is_none(),
+            "active_build.tree must be omitted from /api/data"
+        );
+        assert_eq!(data_json["active_build"]["name"], "Spectre Witch");
+        assert_eq!(
+            snap.lock()
+                .unwrap()
+                .active_build
+                .as_ref()
+                .and_then(|b| b.tree.as_ref())
+                .map(|t| t.nodes.len()),
+            Some(5_000),
+            "in-memory active_build.tree must remain intact for GPUI"
+        );
+
+        // 2. GET /api/build-tree serves the full passive tree on demand
+        let r_tree = send_http(
+            port,
+            &format!("GET /api/build-tree HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
+        );
+        assert!(r_tree.starts_with("HTTP/1.1 200 OK"));
+        let (_, tree_body) = split_body(&r_tree);
+        let tree_json: serde_json::Value =
+            serde_json::from_str(tree_body).expect("parse /api/build-tree");
+        assert_eq!(
+            tree_json["nodes"].as_array().map(Vec::len),
+            Some(5_000)
+        );
+
+        // 3. GET /api/settings returns 200 OK JSON of snap.settings
+        let r_set = send_http(
+            port,
+            &format!("GET /api/settings HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
+        );
+        assert!(r_set.starts_with("HTTP/1.1 200 OK"), "got {r_set}");
+        let (_, set_body) = split_body(&r_set);
+        let set_json: serde_json::Value =
+            serde_json::from_str(set_body).expect("parse /api/settings");
+        assert_eq!(set_json["language"], "en");
+
+        // 4. GET /api/theme returns 200 OK JSON of snap.theme
+        let r_theme = send_http(
+            port,
+            &format!("GET /api/theme HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
+        );
+        assert!(r_theme.starts_with("HTTP/1.1 200 OK"), "got {r_theme}");
+        let (_, theme_body) = split_body(&r_theme);
+        let theme_json: serde_json::Value =
+            serde_json::from_str(theme_body).expect("parse /api/theme");
+        assert!(theme_json.get("midThresholdDiv").is_some());
     }
 }

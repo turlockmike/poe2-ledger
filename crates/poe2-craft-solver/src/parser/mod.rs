@@ -252,6 +252,10 @@ pub struct ParsedItem {
     pub filled_rune_sockets: u8,
     #[serde(default)]
     pub filled_iron_rune_sockets: u8,
+    /// True when the item has a Jewel Socket (`Sockets: ... J`) or a rune that
+    /// destroys all Augment Sockets to create a Jewel Socket (`0` usable Iron Rune sockets).
+    #[serde(default)]
+    pub has_jewel_socket_rune: bool,
     /// Parsed hideout merchant buyout note `(amount, canonical_currency)` from `Note: ~b/o ...` / `Note: ~price ...`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note_buyout: Option<(f64, String)>,
@@ -292,6 +296,7 @@ impl Default for ParsedItem {
             runes: Vec::new(),
             filled_rune_sockets: 0,
             filled_iron_rune_sockets: 0,
+            has_jewel_socket_rune: false,
             note_buyout: None,
             mods: Vec::new(),
         }
@@ -398,6 +403,23 @@ impl ParsedItem {
 
     pub fn suffixes(&self) -> Vec<&ParsedMod> {
         self.mods.iter().filter(|m| m.side == "suffix").collect()
+    }
+
+    /// Effective `(max_prefixes, max_suffixes)` affix caps for this parsed item:
+    /// - `Unique` -> `(0, 0)` (Unique modifiers are not Rare/Magic prefix/suffix slots)
+    /// - `Magic` -> `(mp.min(1), ms.min(1))` (1 Prefix + 1 Suffix cap in PoE2 1.0)
+    /// - `Normal` / `Rare` -> slot max `(mp, ms)` honoring implicit overrides (e.g. Lament Amulet)
+    pub fn max_prefix_suffix_caps(&self) -> (u8, u8) {
+        if self.rarity.eq_ignore_ascii_case("unique") {
+            return (0, 0);
+        }
+        let slot_id = slot_key_to_id(&self.slot_key);
+        let (mp, ms) = implicit_max_ps(slot_id, &self.implicits);
+        if self.rarity.eq_ignore_ascii_case("magic") {
+            (mp.min(1), ms.min(1))
+        } else {
+            (mp, ms)
+        }
     }
 }
 
@@ -2062,7 +2084,6 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
             saw_header = true;
             it.rarity = rest.trim().to_string();
             if it.rarity.eq_ignore_ascii_case("unique") {
-                it.corrupted = true;
                 it.lock_reason = Some("UNIQUE".to_string());
             }
             if i + 1 < non_empty.len() && non_empty[i + 1] != "--------" {
@@ -2118,6 +2139,9 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
         } else if ln.starts_with("Charm Slots:") {
             it.charm_slots = extract_first_int(ln).clamp(0, 10) as u8;
         } else if let Some(rest) = ln.strip_prefix("Sockets:") {
+            if rest.chars().any(|c| c == 'J') {
+                it.has_jewel_socket_rune = true;
+            }
             it.sockets = rest
                 .chars()
                 .filter(|c| matches!(c, 'S' | 'R' | 'G' | 'B' | 'W'))
@@ -2156,6 +2180,11 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
                     .to_string();
                 if !clean.is_empty() {
                     it.runes.push(clean);
+                }
+                if low.contains("destroys all augment sockets")
+                    || low.contains("create a jewel socket")
+                {
+                    it.has_jewel_socket_rune = true;
                 }
                 if low.contains("increased")
                     && !contains_any(
@@ -2367,7 +2396,7 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
                 idx = j;
                 continue;
             }
-            if side == "unique" {
+            if side == "unique" && !it.rarity.eq_ignore_ascii_case("unique") {
                 let low_st = stat_txt.to_ascii_lowercase();
                 side = infer_plain_mod_side(&low_st, &it.slot_key).to_string();
             }
@@ -2549,7 +2578,9 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
                 || clean_low.contains("forgemark")
                 || clean_low.contains("veiled")
                 || clean_low.contains("unrevealed");
-            let (side, fam, mut ilvl, tier) = if !is_explicit_veil_line
+            let (side, fam, mut ilvl, tier) = if is_unique {
+                ("unique".to_string(), String::new(), 0u8, 0u8)
+            } else if !is_explicit_veil_line
                 && let Some((s, f, il, tr)) =
                     pdb.infer_mod_side_and_meta(&it.slot_key, &clean_txt, desecrated, crafted)
             {

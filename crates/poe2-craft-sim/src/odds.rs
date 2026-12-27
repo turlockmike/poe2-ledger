@@ -1541,6 +1541,7 @@ pub(crate) fn eval_exalt_pool(
             .total_cmp(&a.prob)
             .then_with(|| a.family.cmp(&b.family))
             .then_with(|| a.tier.cmp(&b.tier))
+            .then_with(|| a.text.cmp(&b.text))
     });
 
     if !greater_exalt_omen || (op + os) < 2 {
@@ -1846,6 +1847,7 @@ fn eval_desecrate_pool(
             .total_cmp(&a.prob)
             .then_with(|| a.family.cmp(&b.family))
             .then_with(|| a.tier.cmp(&b.tier))
+            .then_with(|| a.text.cmp(&b.text))
     });
 
     EvaluatedPool {

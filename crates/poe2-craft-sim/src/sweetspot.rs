@@ -194,16 +194,33 @@ fn eval_level(
     LevelSnapshot { pool, eval }
 }
 
-fn pool_tier_keys(pool: &SidePool) -> BTreeSet<(String, String, u8)> {
+type PoolTierKey = (String, String, u8, u8, String);
+type FamKey = (String, String);
+type TierSig = (u8, u8, String);
+type TierEntry = (u8, u8, u32, String);
+
+fn pool_tier_keys(pool: &SidePool) -> BTreeSet<PoolTierKey> {
     let mut keys = BTreeSet::new();
     for t in &pool.prefix {
         if t.weight > 0 {
-            keys.insert(("prefix".to_string(), t.family.clone(), t.tier));
+            keys.insert((
+                "prefix".to_string(),
+                t.family.clone(),
+                t.tier,
+                t.ilvl,
+                t.text.clone(),
+            ));
         }
     }
     for t in &pool.suffix {
         if t.weight > 0 {
-            keys.insert(("suffix".to_string(), t.family.clone(), t.tier));
+            keys.insert((
+                "suffix".to_string(),
+                t.family.clone(),
+                t.tier,
+                t.ilvl,
+                t.text.clone(),
+            ));
         }
     }
     keys
@@ -271,7 +288,7 @@ pub fn analyze_sweetspot(db: &Poe2Db, req: &SweetspotRequest) -> SweetspotReport
 
     let mut snapshots: BTreeMap<u8, LevelSnapshot> = BTreeMap::new();
     let mut breakpoints: Vec<SweetspotRow> = Vec::new();
-    let mut prev_keys: Option<BTreeSet<(String, String, u8)>> = None;
+    let mut prev_keys: Option<BTreeSet<PoolTierKey>> = None;
     let mut prev_bp_prob: Option<f64> = None;
     let mut unlock_ilvl: Option<u8> = None;
 
@@ -297,7 +314,13 @@ pub fn analyze_sweetspot(db: &Poe2Db, req: &SweetspotRequest) -> SweetspotReport
                             if t.weight == 0 {
                                 continue;
                             }
-                            let key = (side_lbl.to_string(), t.family.clone(), t.tier);
+                            let key = (
+                                side_lbl.to_string(),
+                                t.family.clone(),
+                                t.tier,
+                                t.ilvl,
+                                t.text.clone(),
+                            );
                             if !pk.contains(&key) && !matcher.matches_tier(t) {
                                 added_fams.insert(t.family.clone());
                                 added_dil_w += t.weight as f64;
@@ -442,8 +465,8 @@ pub fn analyze_sweetspot(db: &Poe2Db, req: &SweetspotRequest) -> SweetspotReport
     }
 
     // Identify dilution traps: non-hit weight present at max_ilvl that is absent at optimal_ilvl.
-    let mut opt_fam_w: BTreeMap<(String, String), f64> = BTreeMap::new();
-    let mut opt_fam_tiers: BTreeMap<(String, String), BTreeSet<u8>> = BTreeMap::new();
+    let mut opt_fam_w: BTreeMap<FamKey, f64> = BTreeMap::new();
+    let mut opt_fam_tiers: BTreeMap<FamKey, BTreeSet<TierSig>> = BTreeMap::new();
     for (side_lbl, tiers) in [
         ("prefix", &opt_snap.pool.prefix),
         ("suffix", &opt_snap.pool.suffix),
@@ -454,14 +477,17 @@ pub fn analyze_sweetspot(db: &Poe2Db, req: &SweetspotRequest) -> SweetspotReport
             }
             let key = (side_lbl.to_string(), t.family.clone());
             *opt_fam_w.entry(key.clone()).or_insert(0.0) += t.weight as f64;
-            opt_fam_tiers.entry(key).or_default().insert(t.tier);
+            opt_fam_tiers
+                .entry(key)
+                .or_default()
+                .insert((t.tier, t.ilvl, t.text.clone()));
         }
     }
 
     let max_snap = &snapshots[&max_ilvl];
-    let mut max_fam_w: BTreeMap<(String, String), f64> = BTreeMap::new();
-    let mut max_fam_tiers: BTreeMap<(String, String), BTreeMap<u8, u8>> = BTreeMap::new();
-    let mut max_fam_text: BTreeMap<(String, String), String> = BTreeMap::new();
+    let mut max_fam_w: BTreeMap<FamKey, f64> = BTreeMap::new();
+    // Per `(side, family)`: list of `(tier, ilvl, weight, text)` present at `max_ilvl`.
+    let mut max_fam_tiers: BTreeMap<FamKey, Vec<TierEntry>> = BTreeMap::new();
     for (side_lbl, tiers) in [
         ("prefix", &max_snap.pool.prefix),
         ("suffix", &max_snap.pool.suffix),
@@ -473,10 +499,9 @@ pub fn analyze_sweetspot(db: &Poe2Db, req: &SweetspotRequest) -> SweetspotReport
             let key = (side_lbl.to_string(), t.family.clone());
             *max_fam_w.entry(key.clone()).or_insert(0.0) += t.weight as f64;
             max_fam_tiers
-                .entry(key.clone())
+                .entry(key)
                 .or_default()
-                .insert(t.tier, t.ilvl);
-            max_fam_text.insert(key, t.text.clone());
+                .push((t.tier, t.ilvl, t.weight, t.text.clone()));
         }
     }
 
@@ -490,25 +515,48 @@ pub fn analyze_sweetspot(db: &Poe2Db, req: &SweetspotRequest) -> SweetspotReport
         let opt_t = opt_fam_tiers.get(key);
         let mut added_count = 0usize;
         let mut first_trap_ilvl: Option<u8> = None;
-        if let Some(tier_map) = max_fam_tiers.get(key) {
-            for (&tier_rank, &tier_ilvl) in tier_map {
-                let in_opt = opt_t.is_some_and(|s| s.contains(&tier_rank));
+        // Pick the highest-ilvl avoided tier (tie-broken by best/lowest tier, highest weight, text)
+        // so `Sample Mod` displays the actual newly unlocked top tier (e.g. `i82` T1 `+(41—45)%`),
+        // never an `i1` tier that was already rollable before the dilution cliff.
+        let mut best_sample: Option<(u8, u8, u32, &str)> = None;
+        let mut best_any: Option<(u8, u8, u32, &str)> = None;
+        let is_better = |a: (u8, u8, u32, &str), b: (u8, u8, u32, &str)| -> bool {
+            a.0 > b.0
+                || (a.0 == b.0 && a.1 < b.1)
+                || (a.0 == b.0 && a.1 == b.1 && a.2 > b.2)
+                || (a.0 == b.0 && a.1 == b.1 && a.2 == b.2 && a.3 < b.3)
+        };
+        if let Some(tier_list) = max_fam_tiers.get(key) {
+            for (tier_rank, tier_ilvl, tier_w, tier_text) in tier_list {
+                let cand = (*tier_ilvl, *tier_rank, *tier_w, tier_text.as_str());
+                if best_any.is_none_or(|cur| is_better(cand, cur)) {
+                    best_any = Some(cand);
+                }
+                let in_opt = opt_t
+                    .is_some_and(|s| s.contains(&(*tier_rank, *tier_ilvl, tier_text.clone())));
                 if !in_opt {
                     added_count += 1;
                     first_trap_ilvl = Some(match first_trap_ilvl {
-                        Some(cur) => cur.min(tier_ilvl),
-                        None => tier_ilvl,
+                        Some(cur) => cur.min(*tier_ilvl),
+                        None => *tier_ilvl,
                     });
+                    if best_sample.is_none_or(|cur| is_better(cand, cur)) {
+                        best_sample = Some(cand);
+                    }
                 }
             }
         }
+        let sample_text = best_sample
+            .or(best_any)
+            .map(|(_, _, _, txt)| txt.to_string())
+            .unwrap_or_default();
         dilution_traps.push(DilutionTrap {
             family: key.1.clone(),
             side: key.0.clone(),
             unlock_ilvl: first_trap_ilvl.unwrap_or(optimal_ilvl.saturating_add(1)),
             avoided_weight,
             tiers_avoided: added_count.max(1),
-            sample_text: max_fam_text.get(key).cloned().unwrap_or_default(),
+            sample_text,
         });
     }
     dilution_traps.sort_by(|a, b| {

@@ -54,11 +54,12 @@ use poe2_core::engine::{FrameOutcome, NoopOcr, OverlayEngine};
 use poe2_core::item_filter::{
     FilterDb, ItemFilterConfig, diagnose_all_rules, parse_clipboard_for_filter,
 };
-use poe2_core::market::NinjaClient;
+use poe2_core::market::{NinjaClient, PriceBook};
 use poe2_core::models::PixelBox;
 use poe2_core::stash::StashTabReader;
 use poe2_core::state::{MapRunRecord, PlayerState, Settings, league_state_dir};
 use poe2_cv::{ImageBgr, imread_bgr, imwrite_bgr_png};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -90,6 +91,9 @@ enum Cmd {
         search: Option<String>,
         #[arg(long)]
         refresh: bool,
+        /// Emit structured JSON to stdout.
+        #[arg(long)]
+        json: bool,
     },
     /// Scan a 1440p PoE2 stash screenshot offline and print tab kind, items, and stack counts.
     ScanStash {
@@ -103,9 +107,15 @@ enum Cmd {
         file: Option<PathBuf>,
         #[arg(long)]
         league: Option<String>,
+        /// Maximum number of recent runs to display (newest first).
+        #[arg(long, default_value_t = 15)]
+        limit: usize,
         /// Optional path to export runs as a farming CSV.
         #[arg(long)]
         csv: Option<PathBuf>,
+        /// Emit structured JSON to stdout.
+        #[arg(long)]
+        json: bool,
     },
     /// Inspect `state.json` stash net worth summary.
     State {
@@ -113,6 +123,9 @@ enum Cmd {
         file: Option<PathBuf>,
         #[arg(long)]
         league: Option<String>,
+        /// Emit structured JSON to stdout.
+        #[arg(long)]
+        json: bool,
     },
     /// Price a PoE2 item via the V3 Unified Live Pricer (`poe2price -m` + gated Trade2 comps).
     PriceItem(PriceItemArgs),
@@ -279,6 +292,163 @@ fn print_output(out: &str) {
     }
 }
 
+/// Normalize `-0.0` / near-zero negative floats so `{:.2}` never prints `-0.00 div`.
+fn normalize_display_zero(v: f64) -> f64 {
+    if !v.is_finite() || v.abs() < 0.005 {
+        0.0
+    } else {
+        v
+    }
+}
+
+fn format_prices_output(book: &PriceBook, search: Option<&str>, json: bool) -> Result<String> {
+    let mut entries: Vec<_> = book.by_name.iter().collect();
+    if let Some(q) = search.map(str::trim).filter(|s| !s.is_empty()) {
+        let ql = q.to_ascii_lowercase();
+        entries.retain(|(n, _)| n.to_ascii_lowercase().contains(&ql));
+    }
+    entries.sort_by(|a, b| b.1.divine.total_cmp(&a.1.divine));
+
+    if json {
+        let items: Vec<serde_json::Value> = entries
+            .into_iter()
+            .take(25)
+            .map(|(name, p)| {
+                serde_json::json!({
+                    "name": name,
+                    "divine": p.divine,
+                    "exalted": p.exalted,
+                    "chaos": p.chaos,
+                    "category": p.category,
+                    "listings": p.listings,
+                    "price_outlier": p.price_outlier,
+                    "thin_liquidity": p.thin_liquidity,
+                    "cx_divine": p.cx_divine,
+                    "cx_volume_units": p.cx_volume_units,
+                })
+            })
+            .collect();
+        return Ok(serde_json::to_string_pretty(&serde_json::json!({
+            "league": book.league,
+            "fetched_at": book.fetched_at,
+            "ex_per_div": book.ex_per_div,
+            "chaos_per_div": book.chaos_per_div,
+            "total_items": book.by_name.len(),
+            "returned": items.len(),
+            "items": items,
+        }))?);
+    }
+
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "League: {} | {} items | 1 div = {:.1} ex / {:.1} chaos",
+        book.league,
+        book.by_name.len(),
+        book.ex_per_div,
+        book.chaos_per_div
+    );
+    for (name, p) in entries.into_iter().take(25) {
+        let _ = writeln!(out, "  {:42} {:>10}  [{}]", name, p.format_in("div"), p.category);
+    }
+    Ok(out)
+}
+
+fn format_runs_output(runs: &[MapRunRecord], limit: usize, json: bool) -> Result<String> {
+    let total_net: f64 = runs.iter().map(|r| r.net_div).sum();
+    let total_s: f64 = runs.iter().map(|r| r.active_s).sum();
+    let div_hr = if total_s > 0.0 {
+        total_net / (total_s / 3600.0)
+    } else {
+        0.0
+    };
+    let displayed: Vec<&MapRunRecord> = runs.iter().rev().take(limit).collect();
+
+    if json {
+        return Ok(serde_json::to_string_pretty(&serde_json::json!({
+            "total_runs": runs.len(),
+            "shown": displayed.len(),
+            "limit": limit,
+            "total_net_div": total_net,
+            "active_minutes": total_s / 60.0,
+            "div_per_hour": div_hr,
+            "runs": displayed,
+        }))?);
+    }
+
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "Runs: {} | Total Net: {:+.2} div | Active Time: {:.1} min | Pace: {:.2} div/hr",
+        runs.len(),
+        normalize_display_zero(total_net),
+        total_s / 60.0,
+        normalize_display_zero(div_hr)
+    );
+    for r in &displayed {
+        let ws_str = r
+            .waystone
+            .as_ref()
+            .map(|w| format!("T{} ({}m)", w.tier.unwrap_or(0), w.mods.len()))
+            .unwrap_or_else(|| "-".into());
+        let _ = writeln!(
+            out,
+            "  {:20} {:>8} {:>6.0}s  gross={:6.2}  cost={:5.2}  net={:+6.2} div",
+            r.area, ws_str, r.active_s, r.gross_div, r.cost_div, r.net_div
+        );
+    }
+    if runs.len() > displayed.len() {
+        let _ = writeln!(
+            out,
+            "Showing {} of {} total runs",
+            displayed.len(),
+            runs.len()
+        );
+    }
+    Ok(out)
+}
+
+fn format_state_output(st: &PlayerState, json: bool) -> Result<String> {
+    if json {
+        let mut clean = st.clone();
+        if clean.stash_total_div == 0.0 {
+            clean.stash_total_div = 0.0;
+        }
+        if clean.inventory_total_div == 0.0 {
+            clean.inventory_total_div = 0.0;
+        }
+        for tab in clean.stash.values_mut() {
+            if tab.total_div == 0.0 {
+                tab.total_div = 0.0;
+            }
+        }
+        return Ok(serde_json::to_string_pretty(&clean)?);
+    }
+
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "League: {} | Source: {} | Zone: {} | Stash Total: {:.2} div | Inventory: {:.2} div",
+        st.league,
+        st.source,
+        st.current_zone.as_deref().unwrap_or("-"),
+        normalize_display_zero(st.stash_total_div),
+        normalize_display_zero(st.inventory_total_div)
+    );
+    let mut tabs: Vec<_> = st.stash.values().collect();
+    tabs.sort_by(|a, b| b.total_div.total_cmp(&a.total_div));
+    for t in tabs {
+        let _ = writeln!(
+            out,
+            "  {:24} {:>8.2} div ({} items)",
+            t.kind,
+            normalize_display_zero(t.total_div),
+            t.items.len()
+        );
+    }
+    Ok(out)
+}
+
 fn main() -> Result<()> {
     let cli = Cli::parse();
     if let Some(topic) = cli.skill {
@@ -304,6 +474,7 @@ fn main() -> Result<()> {
             league,
             search,
             refresh,
+            json,
         } => {
             let ninja = NinjaClient::new(state_dir.join("ninja"));
             let lg = match league {
@@ -311,22 +482,8 @@ fn main() -> Result<()> {
                 None => ninja.default_league()?,
             };
             let book = ninja.fetch_book(&lg, refresh)?;
-            println!(
-                "League: {} | {} items | 1 div = {:.1} ex / {:.1} chaos",
-                book.league,
-                book.by_name.len(),
-                book.ex_per_div,
-                book.chaos_per_div
-            );
-            let mut entries: Vec<_> = book.by_name.iter().collect();
-            if let Some(q) = search {
-                let ql = q.to_ascii_lowercase();
-                entries.retain(|(n, _)| n.to_ascii_lowercase().contains(&ql));
-            }
-            entries.sort_by(|a, b| b.1.divine.total_cmp(&a.1.divine));
-            for (name, p) in entries.into_iter().take(25) {
-                println!("  {:42} {:>10}  [{}]", name, p.format_in("div"), p.category);
-            }
+            let out = format_prices_output(&book, search.as_deref(), json)?;
+            print_output(&out);
         }
         Cmd::ScanStash { image, json } => {
             let reader = StashTabReader::load(cli.data_dir.join("ui"))?;
@@ -373,7 +530,14 @@ fn main() -> Result<()> {
                 }
             }
         }
-        Cmd::Runs { file, league, csv } => {
+        Cmd::Runs {
+            file,
+            league,
+            limit,
+            csv,
+            json,
+        } => {
+            let explicit_file = file.is_some();
             let p = file.unwrap_or_else(|| {
                 let lg = league.unwrap_or_else(|| {
                     Settings::load_with_backup(&state_dir.join("settings.json"))
@@ -384,7 +548,13 @@ fn main() -> Result<()> {
                 let lp = league_state_dir(&state_dir, &lg).join("runs.jsonl");
                 if lp.is_file() { lp } else { state_dir.join("runs.jsonl") }
             });
-            let raw = std::fs::read_to_string(&p)?;
+            let raw = match std::fs::read_to_string(&p) {
+                Ok(s) => s,
+                Err(e) if !explicit_file && e.kind() == std::io::ErrorKind::NotFound => {
+                    String::new()
+                }
+                Err(e) => return Err(e.into()),
+            };
             let runs: Vec<MapRunRecord> = raw
                 .lines()
                 .filter(|l| !l.trim().is_empty())
@@ -392,35 +562,16 @@ fn main() -> Result<()> {
                 .collect();
             if let Some(csv_out) = csv {
                 poe2_core::state::export_runs_csv(&csv_out, &runs, 0.0)?;
-                println!("Exported {} runs to {}", runs.len(), csv_out.display());
+                if json {
+                    eprintln!("Exported {} runs to {}", runs.len(), csv_out.display());
+                } else {
+                    println!("Exported {} runs to {}", runs.len(), csv_out.display());
+                }
             }
-            let total_net: f64 = runs.iter().map(|r| r.net_div).sum();
-            let total_s: f64 = runs.iter().map(|r| r.active_s).sum();
-            let div_hr = if total_s > 0.0 {
-                total_net / (total_s / 3600.0)
-            } else {
-                0.0
-            };
-            println!(
-                "Runs: {} | Total Net: {:+.2} div | Active Time: {:.1} min | Pace: {:.2} div/hr",
-                runs.len(),
-                total_net,
-                total_s / 60.0,
-                div_hr
-            );
-            for r in runs.iter().rev().take(15) {
-                let ws_str = r
-                    .waystone
-                    .as_ref()
-                    .map(|w| format!("T{} ({}m)", w.tier.unwrap_or(0), w.mods.len()))
-                    .unwrap_or_else(|| "-".into());
-                println!(
-                    "  {:20} {:>8} {:>6.0}s  gross={:6.2}  cost={:5.2}  net={:+6.2} div",
-                    r.area, ws_str, r.active_s, r.gross_div, r.cost_div, r.net_div
-                );
-            }
+            let out = format_runs_output(&runs, limit, json)?;
+            print_output(&out);
         }
-        Cmd::State { file, league } => {
+        Cmd::State { file, league, json } => {
             let p = file.unwrap_or_else(|| {
                 let lg = league.unwrap_or_else(|| {
                     Settings::load_with_backup(&state_dir.join("settings.json"))
@@ -432,24 +583,8 @@ fn main() -> Result<()> {
                 if lp.is_file() { lp } else { state_dir.join("state.json") }
             });
             let st = PlayerState::load_or_default(&p);
-            println!(
-                "League: {} | Source: {} | Zone: {} | Stash Total: {:.2} div | Inventory: {:.2} div",
-                st.league,
-                st.source,
-                st.current_zone.as_deref().unwrap_or("-"),
-                st.stash_total_div,
-                st.inventory_total_div
-            );
-            let mut tabs: Vec<_> = st.stash.values().collect();
-            tabs.sort_by(|a, b| b.total_div.total_cmp(&a.total_div));
-            for t in tabs {
-                println!(
-                    "  {:24} {:>8.2} div ({} items)",
-                    t.kind,
-                    t.total_div,
-                    t.items.len()
-                );
-            }
+            let out = format_state_output(&st, json)?;
+            print_output(&out);
         }
         Cmd::PriceItem(args) => {
             let lg = resolve_league(args.league.clone(), &state_dir);
@@ -1551,5 +1686,216 @@ mod tests {
             },
             other => panic!("unexpected command: {other:?}"),
         }
+
+        let clear_syn = Cli::try_parse_from(["pcb", "model", "override", "--clear-synergy", "2"])
+            .expect("parse pcb model override --clear-synergy");
+        match clear_syn.cmd.expect("subcommand") {
+            Cmd::Model(args) => match args.action {
+                ModelSubcommand::Override { clear_synergy, .. } => assert_eq!(clear_synergy, Some(2)),
+                other => panic!("unexpected action: {other:?}"),
+            },
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parse_unveil_file_alias_item_and_stdin_flags() {
+        let via_file = Cli::try_parse_from([
+            "pcb", "unveil", "--file", "ring.txt", "--choice", "A", "--choice", "B",
+        ])
+        .expect("parse pcb unveil --file");
+        match via_file.cmd.expect("subcommand") {
+            Cmd::Unveil(args) => {
+                assert_eq!(args.item.as_deref(), Some("ring.txt"));
+                assert!(!args.stdin);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let via_item = Cli::try_parse_from([
+            "pcb", "unveil", "--item", "ring.txt", "--choice", "A", "--choice", "B",
+        ])
+        .expect("parse pcb unveil --item");
+        match via_item.cmd.expect("subcommand") {
+            Cmd::Unveil(args) => {
+                assert_eq!(args.item.as_deref(), Some("ring.txt"));
+                assert!(!args.stdin);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        let via_stdin = Cli::try_parse_from([
+            "pcb", "unveil", "--stdin", "--choice", "A", "--choice", "B",
+        ])
+        .expect("parse pcb unveil --stdin");
+        match via_stdin.cmd.expect("subcommand") {
+            Cmd::Unveil(args) => {
+                assert!(args.stdin);
+                assert!(args.item.is_none());
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        // Conflicting --file and --stdin must be rejected
+        assert!(
+            Cli::try_parse_from([
+                "pcb", "unveil", "--file", "ring.txt", "--stdin", "--choice", "A", "--choice", "B",
+            ])
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn parse_state_runs_prices_last_json_and_runs_limit_flags() {
+        match Cli::try_parse_from(["pcb", "state", "--json"])
+            .expect("parse state --json")
+            .cmd
+            .expect("cmd")
+        {
+            Cmd::State { json, .. } => assert!(json),
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        match Cli::try_parse_from(["pcb", "runs", "--limit", "5", "--json"])
+            .expect("parse runs --limit --json")
+            .cmd
+            .expect("cmd")
+        {
+            Cmd::Runs { limit, json, .. } => {
+                assert_eq!(limit, 5);
+                assert!(json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        match Cli::try_parse_from(["pcb", "runs"])
+            .expect("parse runs default limit")
+            .cmd
+            .expect("cmd")
+        {
+            Cmd::Runs { limit, json, .. } => {
+                assert_eq!(limit, 15);
+                assert!(!json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        match Cli::try_parse_from(["pcb", "prices", "--search", "divine", "--json"])
+            .expect("parse prices --json")
+            .cmd
+            .expect("cmd")
+        {
+            Cmd::Prices { search, json, .. } => {
+                assert_eq!(search.as_deref(), Some("divine"));
+                assert!(json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+
+        match Cli::try_parse_from(["pcb", "last", "2", "--json"])
+            .expect("parse last --json")
+            .cmd
+            .expect("cmd")
+        {
+            Cmd::Last(args) => {
+                assert_eq!(args.count, 2);
+                assert!(args.json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn state_normalizes_negative_zero_and_supports_json() {
+        let mut st = PlayerState {
+            league: "Conquerors of Wraeclast".into(),
+            source: "manual".into(),
+            stash_total_div: -0.0,
+            inventory_total_div: -0.001,
+            ..PlayerState::default()
+        };
+        st.stash.insert(
+            "Currency".into(),
+            poe2_core::state::StashTabState {
+                kind: "Currency".into(),
+                seen_at: chrono::Utc::now(),
+                total_div: -0.0,
+                items: Vec::new(),
+            },
+        );
+
+        let text = format_state_output(&st, false).expect("format state text");
+        assert!(
+            !text.contains("-0.00 div"),
+            "state output must never print -0.00 div:\n{text}"
+        );
+        assert!(text.contains("Stash Total: 0.00 div"), "text={text}");
+        assert!(text.contains("Inventory: 0.00 div"), "text={text}");
+
+        let raw_json = format_state_output(&st, true).expect("format state json");
+        let parsed: serde_json::Value = serde_json::from_str(&raw_json).expect("valid state JSON");
+        assert_eq!(parsed["league"], "Conquerors of Wraeclast");
+        assert_eq!(parsed["stash_total_div"], 0.0);
+    }
+
+    #[test]
+    fn runs_formats_limit_footer_and_json_and_prices_formats_json() {
+        let make_run = |idx: usize| MapRunRecord {
+            run_id: format!("run-{idx}"),
+            league: "Conquerors of Wraeclast".into(),
+            area: format!("Map #{idx}"),
+            area_level: 80,
+            seed: idx as u64,
+            started_at: chrono::Utc::now(),
+            ended_at: chrono::Utc::now(),
+            duration_s: 120.0,
+            active_s: 120.0,
+            waystone: None,
+            tablets: Vec::new(),
+            map_overlay: None,
+            biomes: Vec::new(),
+            loot_delta: Vec::new(),
+            gross_div: 1.5,
+            cost_div: 0.5,
+            net_div: 1.0,
+            div_per_hr: 30.0,
+        };
+        let runs: Vec<MapRunRecord> = (1..=4).map(make_run).collect();
+
+        let text = format_runs_output(&runs, 2, false).expect("runs text");
+        assert!(text.contains("Map #4"), "should show newest runs:\n{text}");
+        assert!(text.contains("Map #3"), "text={text}");
+        assert!(!text.contains("Map #1"), "should respect --limit 2:\n{text}");
+        assert!(
+            text.contains("Showing 2 of 4 total runs"),
+            "expected truncation footer:\n{text}"
+        );
+
+        let no_footer = format_runs_output(&runs, 15, false).expect("runs no footer");
+        assert!(
+            !no_footer.contains("Showing "),
+            "should omit footer when all runs fit:\n{no_footer}"
+        );
+
+        let runs_json = format_runs_output(&runs, 2, true).expect("runs json");
+        let parsed: serde_json::Value = serde_json::from_str(&runs_json).expect("valid runs JSON");
+        assert_eq!(parsed["total_runs"], 4);
+        assert_eq!(parsed["shown"], 2);
+        assert_eq!(parsed["runs"].as_array().map(|a| a.len()), Some(2));
+
+        let mut book = PriceBook::default();
+        book.league = "Conquerors of Wraeclast".into();
+        book.ex_per_div = 250.0;
+        book.chaos_per_div = 25.0;
+        book.by_name.insert(
+            "Divine Orb".into(),
+            poe2_core::market::Price::simple(1.0, 250.0, 25.0, "Currency"),
+        );
+        let prices_json = format_prices_output(&book, Some("divine"), true).expect("prices json");
+        let p_val: serde_json::Value =
+            serde_json::from_str(&prices_json).expect("valid prices JSON");
+        assert_eq!(p_val["league"], "Conquerors of Wraeclast");
+        assert_eq!(p_val["returned"], 1);
+        assert_eq!(p_val["items"][0]["name"], "Divine Orb");
     }
 }

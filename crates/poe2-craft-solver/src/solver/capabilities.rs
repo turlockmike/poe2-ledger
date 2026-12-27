@@ -264,11 +264,19 @@ impl SlotCapabilities {
                     (4.0 / 8.0, pack_mod(1, FAM_ELDRA_DECOMP, 1, 65, 0, FLG_FRAC)),
                 ],
             )
-        } else if matches!(slot_id, SLOT_QUIVER | SLOT_JEWEL)
+        } else if slot_id == SLOT_QUIVER
             || is_claw
             || is_axe_or_flail
         {
             (0, 0, Vec::new())
+        } else if slot_id == SLOT_JEWEL {
+            // Verified PoE2 1.0.1 ConquerorsCurrencyTypes.datc64: Bloodstone of Sevira
+            // (`conquerors_vampire_jewel_mod`, no `min_mod_ilvl` gate) is legal on Magic/Rare Jewels.
+            (
+                1,
+                1,
+                vec![(1.0, pack_mod(1, FAM_ELDRA_DECOMP, 1, 1, 0, FLG_FRAC))],
+            )
         } else if slot_id == SLOT_CROSSBOW {
             // Verified PoE2 1.0.1 Mods.datc64 (Domain=30): Crossbow has 3 Komaki bloodmarks.
             (

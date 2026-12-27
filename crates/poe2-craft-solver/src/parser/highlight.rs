@@ -131,6 +131,7 @@ pub fn short_action_name(kind: &str, raw_label: &str) -> (String, String) {
             let (nm, badge) = pick_by_keyword(
                 &low,
                 &[
+                    ("bloodstone of sevira", ("Bloodstone of Sevira", "0% BRICK")),
                     ("rithva", ("Bloodvial of Rithva", "0% BRICK")),
                     ("sevira", ("Bloodvial of Sevira", "0% BRICK")),
                     ("komaki", ("Bloodvial of Komaki", "0% BRICK")),
@@ -476,7 +477,7 @@ pub fn build_visual_plan(
     cpd: f64,
     vendor_min_c: f64,
 ) -> (VisualSlots, Vec<RankedMove>) {
-    let (max_p, max_s) = meta.max_ps();
+    let (max_p, max_s) = parsed.max_prefix_suffix_caps();
     let mut extra_fams: HashMap<String, u8> = HashMap::new();
 
     let mut build_side = |prefix_ch: &str, mods: Vec<&ParsedMod>, cap: u8| -> Vec<VisualModSlot> {
@@ -576,7 +577,7 @@ pub fn build_visual_plan(
             (
                 packed,
                 short_mod_text(&pm.text),
-                crate::solver::describe_mod_token(packed, meta.slot_id),
+                crate::solver::describe_mod_token_for_meta(packed, meta),
             )
         })
         .collect();
@@ -1232,7 +1233,7 @@ pub fn build_item_warnings_with_val(
     if meta.corrupted || root.is_unique() {
         return warnings;
     }
-    let (max_p, max_s) = meta.max_ps();
+    let (max_p, max_s) = root.max_ps_for(meta);
     let (open_p, open_s) = root.open_ps_for(meta);
     let cat = slot_category(meta.slot_id);
     let flg = root.flags_union();
@@ -1250,7 +1251,7 @@ pub fn build_item_warnings_with_val(
         );
     }
     if cat == CAT_JEWEL {
-        warnings.push("Rare Jewel 4-mod cap (2 Prefixes / 2 Suffixes) — Raw Bloodstone Forgemark & Preserved Cranium Desecration ARE legal; Bloodvials & Fracturing Orbs are NOT legal.".into());
+        warnings.push("Rare Jewel 4-mod cap (2 Prefixes / 2 Suffixes) — Raw Bloodstone, Bloodstone of Sevira & Preserved Cranium Desecration ARE legal; Gear Bloodvials & Fracturing Orbs are NOT legal.".into());
     }
     if crafted_at_cap {
         warnings.push(format!(
@@ -1269,40 +1270,46 @@ pub fn build_item_warnings_with_val(
             mod_side(m) == 1 && (mod_flags(m) & FLG_FRAC) == 0
         })
         .count() as u8;
-    if open_s == 0 && open_p > 0 {
-        warnings.push(format!(
-            "{max_s}/{max_s} Suffixes full — NO Sinistral Omen needed for Prefix Exalt/Desecrate!"
-        ));
-    }
-    if open_p == 0 && open_s > 0 {
-        warnings.push(format!(
-            "{max_p}/{max_p} Prefixes full — NO Dextral Omen needed for Suffix Exalt/Desecrate!"
-        ));
-    }
-    if open_s == 0 && unfrac_s == 0 {
-        warnings.push(format!(
-            "{max_s}/{max_s} Suffixes Fractured — Essence of Horror / Suffix Essences are impossible!"
-        ));
-    } else if open_s == 0
-        && unfrac_s > 0
-        && !crafted_at_cap
-        && matches!(meta.slot_id, SLOT_BOOTS | SLOT_GLOVES)
-        && matches!(slot_key, "Boots (INT)" | "Gloves (INT)")
-    {
-        warnings.push(format!(
-            "{max_s}/{max_s} Suffixes full — Essence of Horror needs NO Dextral Crystallisation!"
-        ));
-    }
-    if open_p == 0 && unfrac_p == 0 {
-        warnings.push(format!(
-            "{max_p}/{max_p} Prefixes Fractured — Prefix Essences are impossible!"
-        ));
+    if root.is_rare() {
+        if open_s == 0 && open_p > 0 {
+            warnings.push(format!(
+                "{max_s}/{max_s} Suffixes full — NO Sinistral Omen needed for Prefix Exalt/Desecrate!"
+            ));
+        }
+        if open_p == 0 && open_s > 0 {
+            warnings.push(format!(
+                "{max_p}/{max_p} Prefixes full — NO Dextral Omen needed for Suffix Exalt/Desecrate!"
+            ));
+        }
+        if open_s == 0 && unfrac_s == 0 {
+            warnings.push(format!(
+                "{max_s}/{max_s} Suffixes Fractured — Essence of Horror / Suffix Essences are impossible!"
+            ));
+        } else if open_s == 0
+            && unfrac_s > 0
+            && !crafted_at_cap
+            && matches!(meta.slot_id, SLOT_BOOTS | SLOT_GLOVES)
+            && matches!(slot_key, "Boots (INT)" | "Gloves (INT)")
+        {
+            warnings.push(format!(
+                "{max_s}/{max_s} Suffixes full — Essence of Horror needs NO Dextral Crystallisation!"
+            ));
+        }
+        if open_p == 0 && unfrac_p == 0 {
+            warnings.push(format!(
+                "{max_p}/{max_p} Prefixes Fractured — Prefix Essences are impossible!"
+            ));
+        }
     }
     let is_atk_wep = is_attack_weapon_slot(meta.slot_id);
     let is_iron_armour = cat == CAT_ARMOUR
         && meta.slot_id != SLOT_FOCUS
         && (meta.base_es > 0 || meta.base_ev > 0 || meta.base_ar > 0);
-    let eff_iron_socks = meta.sockets.saturating_sub(meta.astrids_rune_sockets);
+    let eff_iron_socks = if meta.has_jewel_socket_rune {
+        0
+    } else {
+        meta.sockets.saturating_sub(meta.astrids_rune_sockets)
+    };
     let perf_pct = iron_rune_pct_per_socket(false, !is_atk_wep && root.has_horror(), true);
     let already_perf_runes = if is_atk_wep {
         meta.weapon_rune_phys_inc >= (eff_iron_socks as i32) * PERFECT_IRON_RUNE_PCT

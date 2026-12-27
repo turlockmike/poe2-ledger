@@ -1287,7 +1287,10 @@ fn poe2_1_0_1_greentusk_and_verisium_multiline_unique_and_rare_resilience() {
     assert_eq!(parsed_gt.rarity, "Unique");
     assert_eq!(parsed_gt.name, "Greentusk");
     assert_eq!(parsed_gt.lock_reason.as_deref(), Some("UNIQUE"));
-    assert!(parsed_gt.corrupted);
+    assert!(
+        !parsed_gt.corrupted,
+        "Uncorrupted Unique Greentusk must NOT falsely set corrupted=true"
+    );
     assert_eq!(
         parsed_gt.mods.len(),
         3,
@@ -1427,4 +1430,194 @@ fn brimstone_torc_q34_and_storm_whorl_q60_ctrl_alt_c_scaling() {
         .unwrap_or(0.0);
     assert_eq!(cc, 56.0, "Q60 Storm Whorl 35% CC must scale to floor(35*1.6)=56%");
     assert_eq!(cd, 32.0, "Q60 Storm Whorl 20% CD must scale to floor(20*1.6)=32%");
+}
+
+#[test]
+fn regression_uncorrupted_unique_not_corrupted_and_zero_ps_slots() {
+    let pdb = Poe2Db::empty();
+    let pr = SolverPrices::test_fixture();
+
+    let molten_tenet = concat!(
+        "Item Class: Belts\n",
+        "Rarity: Unique\n",
+        "Molten Tenet\n",
+        "Plate Belt\n",
+        "--------\n",
+        "Requires: Level 24\n",
+        "--------\n",
+        "Item Level: 80\n",
+        "--------\n",
+        "{ Implicit Modifier — Armour }\n",
+        "+175(140-180) to Armour\n",
+        "{ Implicit Modifier — Charm }\n",
+        "Has 2(1-2) Charm Slots\n",
+        "--------\n",
+        "{ Unique Modifier — Damage, Physical, Elemental, Fire }\n",
+        "Gain 10% of Physical Damage as Extra Fire Damage\n",
+        "{ Unique Modifier — Attribute }\n",
+        "+20(10-20) to Strength\n",
+        "{ Unique Modifier — Elemental, Fire, Resistance }\n",
+        "+47(25-50)% to Fire Resistance\n",
+        "{ Unique Modifier — Elemental, Fire }\n",
+        "+48(25-50)% of Armour also applies to Fire Damage\n",
+        "{ Unique Modifier — Elemental, Fire }\n",
+        "Enemies in your Presence Gain 10% of their Physical Damage as Extra Fire Damage\n",
+        "{ Unique Modifier — Life, Elemental, Fire }\n",
+        "10% of Fire Damage prevented Recouped as Life\n",
+    );
+    let parsed = parse_poe2_item(molten_tenet, &pdb).expect("parse Molten Tenet");
+    assert!(!parsed.corrupted, "Uncorrupted Unique MUST have corrupted=false");
+    assert_eq!(parsed.lock_reason.as_deref(), Some("UNIQUE"));
+    assert_eq!(parsed.mods.len(), 6, "Unique mods preserved for inspection");
+    assert!(parsed.prefixes().is_empty(), "Unique mods must not count as Rare prefixes");
+    assert!(parsed.suffixes().is_empty(), "Unique mods must not count as Rare suffixes");
+    assert_eq!(parsed.max_prefix_suffix_caps(), (0, 0));
+
+    let (st, meta) = state_from_parsed(&parsed);
+    assert!(!meta.corrupted, "ItemMeta.corrupted must remain false on uncorrupted Unique");
+    assert!(meta.is_unique_item);
+    assert!(st.is_unique());
+    assert_eq!(st.count_ps(), (0, 0));
+    assert_eq!(st.max_ps_for(&meta), (0, 0));
+
+    let (pools, _) = pdb.build_mod_pools(&parsed.slot_key, meta.ilvl);
+    let report = crate::compute_legal_moves(&parsed, &st, &meta, &pr, &pools);
+    assert!(!report.corrupted);
+    assert_eq!((report.prefixes, report.suffixes), (0, 0));
+    assert_eq!((report.max_prefixes, report.max_suffixes), (0, 0));
+    assert_eq!(report.finishing_cost.total_div, 0.0);
+    assert_eq!(report.legal_moves.len(), 1);
+    assert_eq!(report.legal_moves[0].kind, "STOP");
+    assert!(
+        report.legal_moves[0].name.contains("Unique"),
+        "Uncorrupted Unique STOP label should mention Unique, got: {}",
+        report.legal_moves[0].name
+    );
+
+    // Corrupted Unique MUST still set corrupted=true
+    let corrupted_unique = format!("{molten_tenet}--------\nCorrupted\n");
+    let parsed_c = parse_poe2_item(&corrupted_unique, &pdb).expect("parse Corrupted Unique");
+    assert!(parsed_c.corrupted);
+    let (_st_c, meta_c) = state_from_parsed(&parsed_c);
+    assert!(meta_c.corrupted);
+}
+
+#[test]
+fn regression_magic_cap_1p1s_jewel_socket_gloves_labels_and_normal_exceptional_mace() {
+    let pdb = Poe2Db::empty();
+    let pr = SolverPrices::test_fixture();
+
+    // 1. Magic Helmet (`07_Helmet_INT.txt`): 1P/1S cap in both legal_moves and build_visual_plan
+    let magic_helm = concat!(
+        "Item Class: Helmets\n",
+        "Rarity: Magic\n",
+        "Ancestral Tiara of the Lightning\n",
+        "--------\n",
+        "Energy Shield: 109\n",
+        "--------\n",
+        "Item Level: 80\n",
+        "--------\n",
+        "{ Suffix Modifier \"of the Lightning\" (Tier: 2) — Elemental, Lightning, Resistance }\n",
+        "+39(36-40)% to Lightning Resistance\n",
+    );
+    let parsed_mh = parse_poe2_item(magic_helm, &pdb).expect("parse Magic Helmet");
+    assert_eq!(parsed_mh.max_prefix_suffix_caps(), (1, 1));
+    let (st_mh, meta_mh) = state_from_parsed(&parsed_mh);
+    assert_eq!(st_mh.max_ps_for(&meta_mh), (1, 1));
+    let (pools_mh, _) = pdb.build_mod_pools(&parsed_mh.slot_key, meta_mh.ilvl);
+    let rep_mh = crate::compute_legal_moves(&parsed_mh, &st_mh, &meta_mh, &pr, &pools_mh);
+    assert_eq!((rep_mh.prefixes, rep_mh.max_prefixes), (0, 1));
+    assert_eq!((rep_mh.suffixes, rep_mh.max_suffixes), (1, 1));
+    let (vslots_mh, _) = build_visual_plan(&parsed_mh, &meta_mh, &[], pr.effective_cpd(), 2.0);
+    assert_eq!(vslots_mh.prefixes.len(), 1);
+    assert_eq!(vslots_mh.suffixes.len(), 1);
+
+    // 2. Normal Exceptional Q23% 0S Mace (`03_One_Hand_Mace.txt`): strips "Exceptional ", 0 finishing cost
+    let normal_mace = concat!(
+        "Item Class: One Hand Maces\n",
+        "Rarity: Normal\n",
+        "Exceptional Crown Mace\n",
+        "--------\n",
+        "Quality: +23% (augmented)\n",
+        "Physical Damage: 50-103 (augmented)\n",
+        "Attacks per Second: 1.35\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "{ Implicit Modifier }\n",
+        "23(20-25)% Surpassing chance for Empowered Slams to cause an Aftershock\n",
+    );
+    let parsed_nm = parse_poe2_item(normal_mace, &pdb).expect("parse Exceptional Crown Mace");
+    assert_eq!(parsed_nm.base_type, "Crown Mace");
+    let (st_nm, meta_nm) = state_from_parsed(&parsed_nm);
+    let fc_nm = crate::state::compute_finishing_cost_for_state(&st_nm, &meta_nm, &pr);
+    assert_eq!(
+        fc_nm.total_div, 0.0,
+        "Normal Q23% 0S base must have 0.0 finishing cost, got {:?}",
+        fc_nm
+    );
+
+    // 3. Rare STR Gloves with Jewel Socket rune (`08_Gloves_STR.txt`):
+    //    - 0 finishing cost (Q20% + Jewel socket destroys Augment sockets)
+    //    - `+31 Str` (never `+31 Int`) and `42% Hybrid AR/Life` (never `Hybrid ES/Life`)
+    let gloves_str = concat!(
+        "Item Class: Gloves\n",
+        "Rarity: Rare\n",
+        "Vengeance Touch\n",
+        "Ornate Mitts\n",
+        "--------\n",
+        "Quality: +20% (augmented)\n",
+        "Armour: 591 (augmented)\n",
+        "--------\n",
+        "Sockets: S J \n",
+        "--------\n",
+        "Item Level: 79\n",
+        "--------\n",
+        "Destroys all Augment Sockets on the item to create a Jewel Socket (rune)\n",
+        "--------\n",
+        "{ Prefix Modifier \"Crocodile's\" (Tier: 1) — Life, Armour }\n",
+        "42(39-42)% increased Armour\n",
+        "+44(42-49) to maximum Life\n",
+        "{ Prefix Modifier \"Encased\" (Tier: 1) — Armour }\n",
+        "+176(160-190) to Armour\n",
+        "{ Prefix Modifier \"Shocking\" (Tier: 3) — Damage, Elemental, Lightning, Attack }\n",
+        "Adds 2(1-2) to 42(41-47) Lightning damage to Attacks\n",
+        "{ Suffix Modifier \"of Exile\" (Tier: 2) — Chaos, Resistance }\n",
+        "+23(20-23)% to Chaos Resistance\n",
+        "{ Suffix Modifier \"of the Titan\" (Tier: 1) — Attribute }\n",
+        "+31(31-33) to Strength\n",
+        "{ Suffix Modifier \"of Archaeology\" (Tier: 1) }\n",
+        "16(15-18)% increased Rarity of Items found\n",
+    );
+    let parsed_gl = parse_poe2_item(gloves_str, &pdb).expect("parse Vengeance Touch");
+    assert!(parsed_gl.has_jewel_socket_rune);
+    let (st_gl, meta_gl) = state_from_parsed(&parsed_gl);
+    assert!(meta_gl.has_jewel_socket_rune);
+    assert_eq!(meta_gl.sockets, 0, "Jewel socket rune leaves 0 usable Iron Rune sockets");
+    let fc_gl = crate::state::compute_finishing_cost_for_state(&st_gl, &meta_gl, &pr);
+    assert_eq!(
+        fc_gl.total_div, 0.0,
+        "Q20% Gloves with Jewel Socket rune must have 0.0 finishing cost, got {:?}",
+        fc_gl
+    );
+
+    let descs: Vec<String> = (0..(st_gl.len as usize))
+        .map(|i| crate::solver::describe_mod_token_for_meta(st_gl.mods[i], &meta_gl))
+        .collect();
+    assert!(
+        descs.iter().any(|d| d == "+31 Str"),
+        "Strength mod must describe as `+31 Str` (never `+31 Int`), got: {descs:?}"
+    );
+    assert!(
+        !descs.iter().any(|d| d.contains("Int")),
+        "STR Gloves must NEVER label Strength as Int: {descs:?}"
+    );
+    assert!(
+        descs.iter().any(|d| d == "42% Hybrid AR/Life"),
+        "Armour+Life hybrid mod must describe as `42% Hybrid AR/Life` (never `Hybrid ES/Life`), got: {descs:?}"
+    );
+    assert!(
+        !descs.iter().any(|d| d.contains("Hybrid ES/")),
+        "STR Gloves must NEVER label Hybrid AR/Life as Hybrid ES/Life: {descs:?}"
+    );
 }

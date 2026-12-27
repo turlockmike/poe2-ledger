@@ -821,3 +821,190 @@ fn breach_catalyse_stop_banner_and_free_unveil_exempt_from_min_craft_net() {
     );
 }
 
+#[test]
+fn regression_magic_alchemy_gloves_eldra_whittle_sceptre_lords_jewel_sevira_and_stop_catalyse_cost() {
+    use crate::parser::{parse_poe2_item, state_from_parsed};
+    use crate::poe2db::Poe2Db;
+    use crate::solver::compute_legal_moves;
+
+    let pdb = Poe2Db::empty();
+    let pr = SolverPrices::test_fixture();
+
+    // 1. Magic Helmet (`07_Helmet_INT.txt`) MUST NOT emit Orb of Alchemy (Normal ONLY)
+    let magic_helm = concat!(
+        "Item Class: Helmets\nRarity: Magic\nAncestral Tiara of the Lightning\n--------\n",
+        "Energy Shield: 109\n--------\nItem Level: 80\n--------\n",
+        "{ Suffix Modifier \"of the Lightning\" (Tier: 2) — Elemental, Lightning, Resistance }\n",
+        "+39(36-40)% to Lightning Resistance\n",
+    );
+    let p_mh = parse_poe2_item(magic_helm, &pdb).unwrap();
+    let (st_mh, meta_mh) = state_from_parsed(&p_mh);
+    let (pools_mh, _) = pdb.build_mod_pools(&p_mh.slot_key, meta_mh.ilvl);
+    let rep_mh = compute_legal_moves(&p_mh, &st_mh, &meta_mh, &pr, &pools_mh);
+    assert!(
+        !rep_mh.legal_moves.iter().any(|m| m.kind == "ALCHEMY"),
+        "Magic item MUST NOT allow Orb of Alchemy: {:?}",
+        rep_mh.legal_moves
+    );
+    assert!(
+        rep_mh.illegal_reasons.iter().any(|r| r.category == "Orb of Alchemy"),
+        "Magic item must explain why Orb of Alchemy is illegal"
+    );
+
+    // Normal Mace MUST still allow Orb of Alchemy
+    let normal_mace = concat!(
+        "Item Class: One Hand Maces\nRarity: Normal\nExceptional Crown Mace\n--------\n",
+        "Quality: +23% (augmented)\nItem Level: 82\n",
+    );
+    let p_nm = parse_poe2_item(normal_mace, &pdb).unwrap();
+    let (st_nm, meta_nm) = state_from_parsed(&p_nm);
+    let (pools_nm, _) = pdb.build_mod_pools(&p_nm.slot_key, meta_nm.ilvl);
+    let rep_nm = compute_legal_moves(&p_nm, &st_nm, &meta_nm, &pr, &pools_nm);
+    assert!(
+        rep_nm.legal_moves.iter().any(|m| m.kind == "ALCHEMY"),
+        "Normal item MUST still allow Orb of Alchemy"
+    );
+
+    // 2. Unfractured i79 Rare STR Gloves (`08_Gloves_STR.txt`) MUST emit Bloodvial of Eldra & Omen of Whittling
+    let gloves_str = concat!(
+        "Item Class: Gloves\nRarity: Rare\nVengeance Touch\nOrnate Mitts\n--------\n",
+        "Quality: +20% (augmented)\nArmour: 591 (augmented)\n--------\nSockets: S J \n--------\n",
+        "Item Level: 79\n--------\n",
+        "Destroys all Augment Sockets on the item to create a Jewel Socket (rune)\n--------\n",
+        "{ Prefix Modifier \"Crocodile's\" (Tier: 1) — Life, Armour }\n42(39-42)% increased Armour\n+44(42-49) to maximum Life\n",
+        "{ Prefix Modifier \"Encased\" (Tier: 1) — Armour }\n+176(160-190) to Armour\n",
+        "{ Prefix Modifier \"Shocking\" (Tier: 3) — Damage, Elemental, Lightning, Attack }\nAdds 2(1-2) to 42(41-47) Lightning damage to Attacks\n",
+        "{ Suffix Modifier \"of Exile\" (Tier: 2) — Chaos, Resistance }\n+23(20-23)% to Chaos Resistance\n",
+        "{ Suffix Modifier \"of the Titan\" (Tier: 1) — Attribute }\n+31(31-33) to Strength\n",
+        "{ Suffix Modifier \"of Archaeology\" (Tier: 1) }\n16(15-18)% increased Rarity of Items found\n",
+    );
+    let p_gl = parse_poe2_item(gloves_str, &pdb).unwrap();
+    let (st_gl, meta_gl) = state_from_parsed(&p_gl);
+    let (pools_gl, _) = pdb.build_mod_pools(&p_gl.slot_key, meta_gl.ilvl);
+    let rep_gl = compute_legal_moves(&p_gl, &st_gl, &meta_gl, &pr, &pools_gl);
+    assert!(
+        rep_gl.legal_moves.iter().any(|m| m.kind == "ELDRA" && m.name.contains("Bloodvial of Eldra")),
+        "Unfractured i79 Gloves (STR) MUST emit Bloodvial of Eldra: {:?}",
+        rep_gl.legal_moves.iter().map(|m| (&m.kind, &m.name)).collect::<Vec<_>>()
+    );
+    assert!(
+        rep_gl.legal_moves.iter().any(|m| m.kind == "WHITTLE_G" || m.kind == "WHITTLE_P"),
+        "Unfractured i79 Gloves (STR) MUST emit Omen of Whittling: {:?}",
+        rep_gl.legal_moves.iter().map(|m| (&m.kind, &m.name)).collect::<Vec<_>>()
+    );
+
+    // 3. i82 Sceptre (`04_Sceptre.txt`) with real prefix/suffix pools & empty desecrated tables
+    //    (exact shape of live `poe2db_1_0.json`) MUST emit all 3 Abyssal Lord Omens
+    let sceptre_db = Poe2Db::load_from_str(
+        r#"{
+            "Sceptre": {
+                "prefix": [{
+                    "family": "Spirit",
+                    "tags": ["spirit"],
+                    "tiers": [{"ilvl": 75, "weight": 1000, "weight_known": true, "str": "40% increased Spirit", "name": "Lord's"}]
+                }],
+                "suffix": [{
+                    "family": "MinionAttackSpeed",
+                    "tags": ["minion"],
+                    "tiers": [{"ilvl": 75, "weight": 1000, "weight_known": true, "str": "Allies in your Presence have 20% increased Attack Speed", "name": "of Command"}]
+                }],
+                "desecrated_prefix": [],
+                "desecrated_suffix": [],
+                "bloodmark": []
+            }
+        }"#,
+    )
+    .unwrap();
+    let sceptre = concat!(
+        "Item Class: Sceptres\nRarity: Rare\nHypnotic Bane\nOmen Sceptre\n--------\n",
+        "Spirit: 100\n--------\nItem Level: 82\n--------\nGrants Skill: Level 18 Malice\n--------\n",
+        "{ Prefix Modifier \"Crackling\" (Tier: 6) }\nAllies in your Presence deal 1 to 23(23-27) added Attack Lightning Damage\n",
+        "{ Prefix Modifier \"Chilled\" (Tier: 8) }\nAllies in your Presence deal 4(3-4) to 6(5-8) added Attack Cold Damage\n",
+        "{ Suffix Modifier \"of the Talented\" (Tier: 3) }\n25% reduced Attribute Requirements\n",
+        "{ Suffix Modifier \"of Menace\" (Tier: 6) }\nAllies in your Presence have 11(10-14)% increased Critical Hit Chance\n",
+    );
+    let p_sc = parse_poe2_item(sceptre, &sceptre_db).unwrap();
+    let (st_sc, meta_sc) = state_from_parsed(&p_sc);
+    let (pools_sc, _) = sceptre_db.build_mod_pools(&p_sc.slot_key, meta_sc.ilvl);
+    let rep_sc = compute_legal_moves(&p_sc, &st_sc, &meta_sc, &pr, &pools_sc);
+    for lord in ["Omen of the Sovereign", "Omen of the Liege", "Omen of the Blackblooded"] {
+        assert!(
+            rep_sc.legal_moves.iter().any(|m| m.kind == "LORD_DESEC" && m.omen.contains(lord)),
+            "i82 Sceptre MUST emit {lord}, got: {:?}",
+            rep_sc
+                .legal_moves
+                .iter()
+                .filter(|m| m.kind == "LORD_DESEC")
+                .map(|m| (&m.omen, &m.name))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    // 4. i80 Emerald Jewel (`05_Emerald_Jewel.txt`, all T1, empty bloodmark array) MUST emit Bloodstone of Sevira
+    let jewel_db = Poe2Db::load_from_str(
+        r#"{"Emerald Jewel": {"prefix": [], "suffix": [], "bloodmark": []}}"#,
+    )
+    .unwrap();
+    let jewel = concat!(
+        "Item Class: Jewels\nRarity: Rare\nRapture Glisten\nEmerald\n--------\n",
+        "Item Level: 80\n--------\n",
+        "{ Prefix Modifier \"Archer's\" (Tier: 1) — Damage }\n11(8-12)% increased Projectile Damage\n",
+        "{ Prefix Modifier \"Venomous\" (Tier: 1) — Damage, Ailment }\n10(8-12)% increased Magnitude of Poison you inflict\n",
+        "{ Suffix Modifier \"of Speed\" (Tier: 1) — Speed }\n2(1-2)% increased Movement Speed\n",
+        "{ Suffix Modifier \"of Alacrity\" (Tier: 1) — Attack, Speed }\n3(2-4)% increased Attack Speed\n",
+    );
+    let p_jw = parse_poe2_item(jewel, &jewel_db).unwrap();
+    let (st_jw, meta_jw) = state_from_parsed(&p_jw);
+    let (pools_jw, _) = jewel_db.build_mod_pools(&p_jw.slot_key, meta_jw.ilvl);
+    let rep_jw = compute_legal_moves(&p_jw, &st_jw, &meta_jw, &pr, &pools_jw);
+    assert!(
+        rep_jw
+            .legal_moves
+            .iter()
+            .any(|m| m.kind == "ELDRA" && m.name.contains("Bloodstone of Sevira") && !m.name.contains("Bloodvial")),
+        "Emerald Jewel MUST emit Bloodstone of Sevira (never gear Bloodvial): {:?}",
+        rep_jw.legal_moves.iter().map(|m| (&m.kind, &m.name)).collect::<Vec<_>>()
+    );
+
+    // 5. Q40% Breach Ring (`02_Ring.txt`) `STOP & CATALYSE` MUST price `20x Necrotic Catalyst` (NOT 0.0!)
+    let breach_ring = concat!(
+        "Item Class: Rings\nRarity: Rare\nBramble Knot\nBreach Ring\n--------\n",
+        "Quality (Minion Modifiers): +40% (augmented)\n--------\n",
+        "Item Level: 82\n--------\n",
+        "{ Implicit Modifier }\n+20% to Maximum Quality\n--------\n",
+        "{ Fractured Crafted Prefix Modifier \"Breachlord's\" (Tier: 1) }\n+20% to Maximum Quality — Unscalable Value\n",
+        "{ Prefix Modifier \"Steady\" (Tier: 3) — Attack }\n+195(168-236) to Accuracy Rating\n",
+        "{ Suffix Modifier \"of Gouging\" (Tier: 1) — Minion, Critical — 40% Increased }\nMinions have 25(21-28)% increased Critical Hit Chance\n",
+        "{ Suffix Modifier \"of Desensitisation\" (Tier: 1) — Elemental, Fire, Cold, Lightning, Resistance, Minion — 40% Increased }\nMinions have +16(14-16)% to all Elemental Resistances\n",
+        "{ Suffix Modifier \"of Devastation\" (Tier: 1) — Damage, Minion, Critical — 40% Increased }\nMinions have 25(21-25)% increased Critical Damage Bonus\n",
+        "{ Prefix Modifier \"Veiled\" }\nDesecrated Prefix\n--------\nFractured Item\n",
+    );
+    let p_br = parse_poe2_item(breach_ring, &pdb).unwrap();
+    let (st_br, meta_br) = state_from_parsed(&p_br);
+    let (pools_br, _) = pdb.build_mod_pools(&p_br.slot_key, meta_br.ilvl);
+    let rep_br = compute_legal_moves(&p_br, &st_br, &meta_br, &pr, &pools_br);
+    let stop_mv = rep_br
+        .legal_moves
+        .iter()
+        .find(|m| m.kind == "STOP")
+        .expect("STOP move present");
+    assert!(
+        stop_mv.name.contains("STOP & CATALYSE") && stop_mv.name.contains("20x Necrotic Catalyst"),
+        "Breach Ring Q40% must recommend 20x Necrotic Catalyst, got: {}",
+        stop_mv.name
+    );
+    let expected_c = 20.0 * pr.price_chaos("Necrotic Catalyst").unwrap();
+    let expected_d = (expected_c / pr.effective_cpd() * 10_000.0).round() / 10_000.0;
+    assert!(
+        stop_mv.step_cost_d > 0.0 && (stop_mv.step_cost_d - expected_d).abs() < 1e-4,
+        "STOP & CATALYSE step_cost_d must equal 20x Necrotic Catalyst ({expected_d:.4}d), got {:.4}d ({:.1}c)",
+        stop_mv.step_cost_d,
+        stop_mv.step_cost_c
+    );
+    assert!(
+        (stop_mv.step_cost_c - expected_c).abs() < 0.2,
+        "STOP & CATALYSE step_cost_c must equal {expected_c:.1}c, got {:.1}c",
+        stop_mv.step_cost_c
+    );
+}
+

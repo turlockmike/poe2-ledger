@@ -260,12 +260,35 @@ pub struct FunnelArgs {
     pub json: bool,
 }
 
-/// Locate `poe2db_1_0.json` using `--poe2db` override, the resolved league directory
-/// (`poe2_merchant::paths::resolve_league_dir`), or `data_dir` fallback.
+/// Locate `poe2db_1_0.json` using `--poe2db` override, the active league directory,
+/// `<data_dir>/poe2db_1_0.json`, `<exe_dir>/data/poe2db_1_0.json`, or the default
+/// `%LOCALAPPDATA%\poe2-ledger\leagues\<slug>\poe2db_1_0.json` fallback.
 pub fn resolve_poe2db_path(
     override_path: Option<&Path>,
     explicit_state_dir: Option<&Path>,
     data_dir: &Path,
+    league: &str,
+) -> Result<PathBuf> {
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(Path::to_path_buf));
+    let default_league_dir = resolve_league_dir(league);
+    resolve_poe2db_path_inner(
+        override_path,
+        explicit_state_dir,
+        data_dir,
+        exe_dir.as_deref(),
+        &default_league_dir,
+        league,
+    )
+}
+
+fn resolve_poe2db_path_inner(
+    override_path: Option<&Path>,
+    explicit_state_dir: Option<&Path>,
+    data_dir: &Path,
+    exe_dir: Option<&Path>,
+    default_league_dir: &Path,
     league: &str,
 ) -> Result<PathBuf> {
     if let Some(p) = override_path {
@@ -278,26 +301,40 @@ pub fn resolve_poe2db_path(
         );
     }
 
-    let league_dir = match explicit_state_dir {
-        Some(root) => league_dir_under(root, league),
-        None => resolve_league_dir(league),
+    let mut candidates: Vec<PathBuf> = Vec::with_capacity(4);
+    let mut push_unique = |p: PathBuf| {
+        if !candidates.iter().any(|existing| existing == &p) {
+            candidates.push(p);
+        }
     };
-    let league_candidate = league_dir.join(POE2DB_FILENAME);
-    if league_candidate.is_file() {
-        return Ok(league_candidate);
+
+    if let Some(root) = explicit_state_dir {
+        push_unique(league_dir_under(root, league).join(POE2DB_FILENAME));
+    } else {
+        push_unique(default_league_dir.join(POE2DB_FILENAME));
+    }
+    push_unique(data_dir.join(POE2DB_FILENAME));
+    if let Some(ed) = exe_dir {
+        push_unique(ed.join("data").join(POE2DB_FILENAME));
+    }
+    if explicit_state_dir.is_some() {
+        push_unique(default_league_dir.join(POE2DB_FILENAME));
     }
 
-    let data_candidate = data_dir.join(POE2DB_FILENAME);
-    if data_candidate.is_file() {
-        return Ok(data_candidate);
+    for candidate in &candidates {
+        if candidate.is_file() {
+            return Ok(candidate.clone());
+        }
     }
 
+    let mut searched = String::new();
+    for (idx, c) in candidates.iter().enumerate() {
+        let _ = writeln!(searched, "  {}. {}", idx + 1, c.display());
+    }
     bail!(
         "Could not locate {POE2DB_FILENAME} for league \"{league}\".\n\
-         Searched:\n  1. {}\n  2. {}\n\
-         Pass --poe2db <PATH> to specify a {POE2DB_FILENAME} file directly.",
-        league_candidate.display(),
-        data_candidate.display(),
+         Searched:\n{searched}\
+         Place {POE2DB_FILENAME} in your league or data directory, or pass --poe2db <PATH>."
     );
 }
 
@@ -645,15 +682,23 @@ pub fn format_odds_terminal(report: &OddsReport) -> String {
         fmt_opt_u64(report.ci_80),
         fmt_opt_u64(report.ci_90),
     );
-    let _ = writeln!(
-        out,
-        "Cost:     Per Try {} | Avg {} | 63% CI: {} | 80% CI: {} | 90% CI: {}",
-        fmt_div(report.attempt_cost_div),
-        fmt_opt_f64(report.expected_cost_div, 2, "d"),
-        fmt_opt_f64(report.ci_63_cost_div, 2, "d"),
-        fmt_opt_f64(report.ci_80_cost_div, 2, "d"),
-        fmt_opt_f64(report.ci_90_cost_div, 2, "d"),
-    );
+    if !report.missing_price_currencies.is_empty() {
+        let _ = writeln!(
+            out,
+            "Cost: Unavailable (missing prices: {})",
+            report.missing_price_currencies.join(", "),
+        );
+    } else {
+        let _ = writeln!(
+            out,
+            "Cost:     Per Try {} | Avg {} | 63% CI: {} | 80% CI: {} | 90% CI: {}",
+            fmt_div(report.attempt_cost_div),
+            fmt_opt_f64(report.expected_cost_div, 2, "d"),
+            fmt_opt_f64(report.ci_63_cost_div, 2, "d"),
+            fmt_opt_f64(report.ci_80_cost_div, 2, "d"),
+            fmt_opt_f64(report.ci_90_cost_div, 2, "d"),
+        );
+    }
 
     if let Some(ref bi) = report.block_impact {
         let _ = writeln!(out);
@@ -724,6 +769,13 @@ pub fn format_odds_terminal(report: &OddsReport) -> String {
             report.side.as_str(),
             report.suggestions.join(", ")
         );
+    }
+
+    if !report.warnings.is_empty() {
+        let _ = writeln!(out);
+        for w in &report.warnings {
+            let _ = writeln!(out, "WARN: {w}");
+        }
     }
 
     out
@@ -1548,11 +1600,114 @@ mod tests {
     #[test]
     fn missing_poe2db_produces_friendly_error() {
         let tmp = std::env::temp_dir().join(format!("pcb-missing-db-{}", std::process::id()));
-        let err = resolve_poe2db_path(None, Some(&tmp), &tmp, "Conquerors of Wraeclast")
+        let err = resolve_poe2db_path(None, Some(&tmp), &tmp, "NonexistentTestLeague")
             .expect_err("should fail cleanly when missing");
         let msg = format!("{err}");
-        assert!(msg.contains("poe2db_1_0.json"));
-        assert!(msg.contains("--poe2db"));
+        assert!(msg.contains("poe2db_1_0.json"), "msg={msg}");
+        assert!(msg.contains("--poe2db"), "msg={msg}");
+    }
+
+    #[test]
+    fn resolve_poe2db_path_checks_exe_data_and_default_league_fallbacks() {
+        let base = std::env::temp_dir().join(format!("pcb-db-fallback-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let fresh_state = base.join("fresh_state");
+        let empty_data = base.join("empty_data");
+        let exe_dir = base.join("exe_dir");
+        let exe_data = exe_dir.join("data");
+        let default_league = base.join("default_appdata").join("leagues").join("test_league");
+        std::fs::create_dir_all(&fresh_state).unwrap();
+        std::fs::create_dir_all(&empty_data).unwrap();
+        std::fs::create_dir_all(&exe_data).unwrap();
+        std::fs::create_dir_all(&default_league).unwrap();
+
+        // 1. Default league fallback found when fresh --state-dir, data_dir, and exe_dir/data are empty
+        let default_db = default_league.join(POE2DB_FILENAME);
+        std::fs::write(&default_db, "{}").unwrap();
+        let found_default = resolve_poe2db_path_inner(
+            None,
+            Some(&fresh_state),
+            &empty_data,
+            Some(&exe_dir),
+            &default_league,
+            "Test League",
+        )
+        .expect("should fall back to default league dir");
+        assert_eq!(found_default, default_db);
+
+        // 2. <exe_dir>/data/poe2db_1_0.json takes priority over default league fallback
+        let exe_db = exe_data.join(POE2DB_FILENAME);
+        std::fs::write(&exe_db, "{}").unwrap();
+        let found_exe = resolve_poe2db_path_inner(
+            None,
+            Some(&fresh_state),
+            &empty_data,
+            Some(&exe_dir),
+            &default_league,
+            "Test League",
+        )
+        .expect("should resolve exe_dir/data fallback");
+        assert_eq!(found_exe, exe_db);
+
+        // 3. <data_dir>/poe2db_1_0.json takes priority over exe_dir/data
+        let data_db = empty_data.join(POE2DB_FILENAME);
+        std::fs::write(&data_db, "{}").unwrap();
+        let found_data = resolve_poe2db_path_inner(
+            None,
+            Some(&fresh_state),
+            &empty_data,
+            Some(&exe_dir),
+            &default_league,
+            "Test League",
+        )
+        .expect("should resolve data_dir");
+        assert_eq!(found_data, data_db);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn odds_terminal_shows_unavailable_cost_and_warnings_when_prices_missing() {
+        let db = sample_poe2db();
+        let mut args = base_odds_args();
+        args.grade = Some(GradeArg::Greater);
+        args.cost_div = None;
+
+        // Empty SolverPrices leaves Greater Exalted Orb unpriced
+        let report = compute_odds_for_args(&db, &args, &SolverPrices::default())
+            .expect("odds with empty prices should succeed with warnings");
+        assert!(
+            !report.missing_price_currencies.is_empty(),
+            "expected missing_price_currencies to be populated"
+        );
+        assert!(
+            !report.warnings.is_empty(),
+            "expected warnings to be populated when currency price is missing"
+        );
+
+        let term = format_odds_terminal(&report);
+        let expected_cost_line = format!(
+            "Cost: Unavailable (missing prices: {})",
+            report.missing_price_currencies.join(", ")
+        );
+        assert!(
+            term.contains(&expected_cost_line),
+            "expected `{expected_cost_line}`, got:\n{term}"
+        );
+        assert!(
+            term.contains("Greater Exalted Orb"),
+            "expected Greater Exalted Orb in missing prices:\n{term}"
+        );
+        assert!(
+            !term.contains("Per Try 0.00d"),
+            "must NOT print fake Per Try 0.00d when prices are missing:\n{term}"
+        );
+        for w in &report.warnings {
+            assert!(
+                term.contains(&format!("WARN: {w}")),
+                "missing warning `{w}` in terminal output:\n{term}"
+            );
+        }
     }
 
     #[test]

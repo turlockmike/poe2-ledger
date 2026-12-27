@@ -20,7 +20,7 @@ mod tests;
 
 use crate::local_model::{load_local_factor_model_cached, load_model_overrides_cached};
 use crate::v3_pricer::{
-    V3PriceRequest, V3PriceVerdict, finish_stage_b_live_comps, stage_a_price_item_v3,
+    V3PriceRequest, V3PriceSource, V3PriceVerdict, finish_stage_b_live_comps, stage_a_price_item_v3,
 };
 use anyhow::{Result, anyhow};
 use poe2_craft_solver::{
@@ -195,6 +195,7 @@ where
         ..Default::default()
     };
     let preview_report = assemble_report(
+        req.item_text,
         &parsed,
         stage_a.preliminary_verdict.clone(),
         vec![preview_move],
@@ -206,7 +207,7 @@ where
     // 3. Generate candidate moves (<1ms) using Stage A pricing + live learned local model & poe2db
     let local_model = load_local_factor_model_cached(req.league_dir, req.league);
     let model_overrides = load_model_overrides_cached(req.league_dir);
-    let (candidates, warnings) = moves::generate_candidate_moves_with_model(
+    let (candidates, mut warnings) = moves::generate_candidate_moves_with_model(
         &parsed,
         req.item_text,
         req.pdb,
@@ -249,15 +250,32 @@ where
     let pricing = pricing_res?;
 
     // 5. Pure ratio-anchoring + move ranking (<1ms) against final reconciled V3PriceVerdict
-    let alternatives = eval::score_candidates_with_batch_prices(
+    let (mut alternatives, dropped_unpriced) = eval::score_candidates_with_batch_prices_checked(
         &candidates,
         &pricing,
         req.min_craft_net_div,
         &collected,
         &batch_prices,
     );
+    if dropped_unpriced > 0 {
+        warnings.push(format!(
+            "Skipped {dropped_unpriced} craft move(s): ML pricer rate-limited or unavailable — retry shortly"
+        ));
+    }
+    if pricing.source == V3PriceSource::Unavailable && parsed.rarity.eq_ignore_ascii_case("Normal")
+    {
+        for mv in &mut alternatives {
+            if mv.badge.eq_ignore_ascii_case("CHECK") {
+                mv.action_label = "CHECK — ML pricer does not price Normal bases".to_string();
+                mv.transparent_summary =
+                    "ML pricer does not support Normal bases — check base Trade2 comps manually"
+                        .to_string();
+            }
+        }
+    }
 
     Ok(assemble_report(
+        req.item_text,
         &parsed,
         pricing,
         alternatives,
@@ -303,6 +321,7 @@ where
     );
 
     Ok(assemble_report(
+        req.item_text,
         &parsed,
         pricing,
         alternatives,
@@ -312,19 +331,20 @@ where
 }
 
 fn assemble_report(
+    item_text: &str,
     parsed: &ParsedItem,
     pricing: V3PriceVerdict,
     alternatives: Vec<AdvisorMove>,
     mut warnings: Vec<String>,
     elapsed_ms: u64,
 ) -> CraftAdvisorReport {
-    let (_, meta) = state_from_parsed(parsed);
-    let (max_prefixes, max_suffixes) = meta.max_ps();
+    let (max_prefixes, max_suffixes) = parsed.max_prefix_suffix_caps();
     let prefixes = parsed.mods.iter().filter(|m| m.side == "prefix").count() as u8;
     let suffixes = parsed.mods.iter().filter(|m| m.side == "suffix").count() as u8;
     let is_crafted = parsed.mods.iter().any(|m| m.crafted);
     let is_fractured = parsed.fractured_item || parsed.mods.iter().any(|m| m.fractured);
-    let is_desecrated = parsed.mods.iter().any(|m| m.desecrated);
+    let is_desecrated =
+        parsed.mods.iter().any(|m| m.desecrated) || poe2_craft_solver::has_unrevealed_veil(item_text);
     let (obs_es, proj_es) = synth::observe_and_project_es(parsed);
 
     if let Some(ref note) = pricing.unfinished_finish_note

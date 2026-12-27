@@ -600,6 +600,64 @@ pub fn remove_mod_and_add(
     }
 }
 
+/// Atomically remove TWO distinct explicit modifiers (`remove_idx_a`, `remove_idx_b`) from
+/// `parsed.mods` and append up to two replacement modifiers in ONE pass.
+///
+/// Avoids re-parsing and text-matching between steps, which previously failed on 2-line hybrid
+/// `Ctrl+Alt+C` modifiers whose inline `(lo-hi)` roll ranges were stripped in pass 1 (synthesizing
+/// illegal 7-mod / 4-prefix items).
+#[allow(clippy::too_many_arguments)]
+pub fn remove_two_mods_and_add(
+    base_text: &str,
+    parsed: &ParsedItem,
+    remove_idx_a: usize,
+    add_mod_a: Option<&str>,
+    remove_idx_b: usize,
+    add_mod_b: Option<&str>,
+    mark_fractured: bool,
+) -> String {
+    let mut explicit_lines: Vec<String> = Vec::with_capacity(parsed.mods.len() + 2);
+    let mut any_fractured = mark_fractured || parsed.fractured_item;
+    let mut defence_changed = false;
+
+    for (idx, m) in parsed.mods.iter().enumerate() {
+        if idx == remove_idx_a || idx == remove_idx_b {
+            if mod_touches_local_defence(&m.text) {
+                defence_changed = true;
+            }
+            continue;
+        }
+        if m.fractured {
+            any_fractured = true;
+        }
+        explicit_lines.extend(format_mod_lines(
+            &m.text,
+            m.quality_inc_pct,
+            m.crafted,
+            m.fractured,
+            m.desecrated,
+        ));
+    }
+
+    for added_opt in [add_mod_a, add_mod_b] {
+        if let Some(added) = added_opt
+            && !added.trim().is_empty()
+        {
+            if mod_touches_local_defence(added) {
+                defence_changed = true;
+            }
+            explicit_lines.extend(format_mod_lines(added, 0, false, mark_fractured, false));
+        }
+    }
+
+    let rebuilt = rebuild_item_with_explicit_lines(base_text, &explicit_lines, any_fractured);
+    if defence_changed {
+        refresh_armour_defence_headers(&rebuilt, parsed, None, None)
+    } else {
+        rebuilt
+    }
+}
+
 /// True when `mod_text` is scaled by PoE2 Catalyst quality of `catalyst_kind`
 /// (e.g. `"Minion Modifiers"`, `"Caster Modifiers"`, `"Attack Modifiers"`, `"Life Modifiers"`,
 /// `"Defence Modifiers"`, `"Fire Modifiers"`, `"Cold Modifiers"`, `"Lightning Modifiers"`,

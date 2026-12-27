@@ -936,3 +936,76 @@ fn test_wave2a_odds_aliases_pricing_bloodvial_and_desecrate_pools() {
     let rep_belt_bv64 = compute_odds_with_prices(&db, &req_belt_bv64, &prices);
     approx_eq(rep_belt_bv64.hit_prob, 0.0, 1e-12);
 }
+
+#[test]
+fn regression_amulet_plus3_skills_all_t1_and_sweetspot_sample_mod_shows_top_ilvl_tier() {
+    let raw = r#"{
+        "Amulet": {
+            "prefix": [],
+            "suffix": [
+                {
+                    "family": "IncreaseSocketedGemLevel",
+                    "tags": ["gem"],
+                    "tiers": [
+                        {"ilvl": 75, "weight": 100, "weight_known": true, "str": "+3 to Level of all Spell Skills", "name": "of the Archmage"},
+                        {"ilvl": 75, "weight": 100, "weight_known": true, "str": "+3 to Level of all Minion Skills", "name": "of the Overseer"},
+                        {"ilvl": 75, "weight": 100, "weight_known": true, "str": "+3 to Level of all Trap Skills", "name": "of the Saboteur"},
+                        {"ilvl": 75, "weight": 100, "weight_known": true, "str": "+3 to Level of all Melee Skills", "name": "of the Warlord"},
+                        {"ilvl": 75, "weight": 100, "weight_known": true, "str": "+3 to Level of all Projectile Skills", "name": "of the Marksman"},
+                        {"ilvl": 41, "weight": 200, "weight_known": true, "str": "+2 to Level of all Minion Skills", "name": "of the Commander"},
+                        {"ilvl": 11, "weight": 300, "weight_known": true, "str": "+1 to Level of all Minion Skills", "name": "of the Acolyte"}
+                    ]
+                },
+                {
+                    "family": "FireResistance",
+                    "tags": ["fire", "resistance"],
+                    "tiers": [
+                        {"ilvl": 82, "weight": 1000, "weight_known": true, "str": "+(41—45)% to Fire Resistance", "name": "of Tzteosh"},
+                        {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(31—35)% to Fire Resistance", "name": "of the Magma"},
+                        {"ilvl": 1,  "weight": 1000, "weight_known": true, "str": "+(6—10)% to Fire Resistance", "name": "of the Whelpling"}
+                    ]
+                }
+            ]
+        }
+    }"#;
+    let db = Poe2Db::load_from_str(raw).expect("load amulet db");
+
+    // 1. `--target Minion --max-tier 1` MUST hit `+3 to Level of all Minion Skills` as T1!
+    for skill in ["Spell", "Minion", "Trap", "Melee", "Projectile"] {
+        let mut req = OddsRequest::exalt("Amulet", 82, AffixSide::Suffix, vec![]);
+        req.target_text_contains = vec![skill.to_string()];
+        req.max_tier = Some(1);
+        let rep = compute_odds(&db, &req);
+        assert_eq!(
+            rep.matched_mods.len(),
+            1,
+            "--target {skill} --max-tier 1 must match exactly 1 T1 +3 mod, got: {:?}",
+            rep.matched_mods
+        );
+        assert_eq!(rep.matched_mods[0].tier, 1);
+        assert!(
+            rep.matched_mods[0].text.contains(&format!("+3 to Level of all {skill} Skills")),
+            "expected +3 {skill}, got: {}",
+            rep.matched_mods[0].text
+        );
+        assert!(rep.hit_prob > 0.0);
+    }
+
+    // 2. Sweetspot `DilutionTrap::sample_text` MUST display the highest-ilvl newly unlocked avoided tier
+    //    (`i82` `+(41—45)% to Fire Resistance`), NEVER the `i1` tier `+(6—10)% to Fire Resistance`!
+    let mut sw_req = SweetspotRequest::new("Amulet", AffixSide::Suffix, vec![], Some(1));
+    sw_req.target_text_contains = vec!["Minion".to_string()];
+    let sw_rep = analyze_sweetspot(&db, &sw_req);
+    assert_eq!(sw_rep.optimal_ilvl, Some(75));
+    let fire_trap = sw_rep
+        .dilution_traps
+        .iter()
+        .find(|t| t.family == "FireResistance")
+        .expect("FireResistance dilution trap at ilvl 82");
+    assert_eq!(fire_trap.unlock_ilvl, 82);
+    assert_eq!(
+        fire_trap.sample_text, "+(41—45)% to Fire Resistance",
+        "DilutionTrap.sample_text must show the i82 avoided T1 mod, NOT the i1 mod! got: {}",
+        fire_trap.sample_text
+    );
+}

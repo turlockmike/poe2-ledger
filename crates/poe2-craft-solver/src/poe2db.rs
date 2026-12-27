@@ -1,6 +1,6 @@
 //! Pure-Rust `poe2db_1_0.json` loader, modifier metadata lookup, and exact PoE2 1.0 weighted pool builder.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
@@ -1252,18 +1252,9 @@ impl Poe2Db {
             if blocked.contains(&fam.family) {
                 continue;
             }
-            let mut all_sorted: Vec<&ModTier> = fam.tiers.iter().collect();
-            all_sorted.sort_by_key(|b| std::cmp::Reverse(b.ilvl));
-            let tiered: Vec<(u8, &ModTier)> = all_sorted
+            let tiered: Vec<(u8, &ModTier)> = sorted_tiers_with_rank(fam)
                 .into_iter()
-                .enumerate()
-                .filter_map(|(i, t)| {
-                    if t.ilvl <= max_ilvl {
-                        Some(((i + 1).min(15) as u8, t))
-                    } else {
-                        None
-                    }
-                })
+                .filter(|(_, t)| t.ilvl <= max_ilvl)
                 .collect();
             if tiered.is_empty() {
                 continue;
@@ -1274,7 +1265,14 @@ impl Poe2Db {
                 .filter(|(_, t)| t.ilvl >= min_ilvl)
                 .collect();
             if kept.is_empty() {
-                kept.push(tiered[0]); // PoE2 family retention: highest rollable tier stays!
+                // PoE2 family retention: retain all highest-rollable-ilvl tier(s) in the family
+                // (preserving all tied sub-ladders such as Amulet +2 Skill tiers at ilvl 41).
+                let max_roll_ilvl = tiered.iter().map(|(_, t)| t.ilvl).max().unwrap_or(0);
+                for &(ti, t) in &tiered {
+                    if t.ilvl == max_roll_ilvl {
+                        kept.push((ti, t));
+                    }
+                }
             }
             let cat_mask = tags_to_catalyst_mask(&fam.tags);
             let is_jewellery_slot = matches!(slot_key, "Ring" | "Amulet");
@@ -1356,6 +1354,16 @@ impl Poe2Db {
                 out.push(ut);
             }
         }
+
+        out.sort_by(|a, b| {
+            a.family
+                .cmp(&b.family)
+                .then_with(|| b.ilvl.cmp(&a.ilvl))
+                .then_with(|| a.tier.cmp(&b.tier))
+                .then_with(|| b.weight.cmp(&a.weight))
+                .then_with(|| a.text.cmp(&b.text))
+                .then_with(|| a.name.cmp(&b.name))
+        });
 
         (out, unk)
     }
@@ -1465,7 +1473,8 @@ impl Poe2Db {
         };
         let lord_low = lord.trim().to_ascii_lowercase();
         let max_ilvl = ilvl.max(1);
-        src.iter()
+        let mut out: Vec<DesecratedMod> = src
+            .iter()
             .filter(|m| {
                 let mi = if m.ilvl > 0 { m.ilvl } else { 65 };
                 mi <= max_ilvl
@@ -1476,7 +1485,16 @@ impl Poe2Db {
                             .any(|ef| ef.eq_ignore_ascii_case(&m.family)))
             })
             .cloned()
-            .collect()
+            .collect();
+        out.sort_by(|a, b| {
+            a.family
+                .cmp(&b.family)
+                .then_with(|| b.ilvl.cmp(&a.ilvl))
+                .then_with(|| b.weight.cmp(&a.weight))
+                .then_with(|| a.lord.cmp(&b.lord))
+                .then_with(|| a.text.cmp(&b.text))
+        });
+        out
     }
 
     fn build_desecrated_entries(
@@ -1736,8 +1754,9 @@ impl Poe2Db {
         // 3. Bloodmarks straight from poe2db `bloodmark` table (enforcing PoE2 1.0.1 Mods.datc64 Domain=30 slot pools:
         //    Eldra = Armour (Helmet/Body/Gloves/Boots) + Focus / Shield (Tower/Crest/Targe) / Buckler;
         //    Komaki = Weapons incl. Sceptre, Crossbow, Quarterstaff, Spear, Talisman & Trap (0 Domain=30 mods on Quiver/Axe/Claw/Flail);
-        //    Sevira = Belt + Amulet `conquerors_vampire_mod`; Rithva = Ring + Amulet `conquerors_maraketh_mod`).
-        let bloodmark_allowed = !matches!(slot_id, SLOT_QUIVER | SLOT_JEWEL)
+        //    Sevira = Belt + Amulet `conquerors_vampire_mod`; Rithva = Ring + Amulet `conquerors_maraketh_mod`;
+        //    Bloodstone of Sevira = Jewels `conquerors_vampire_jewel_mod` with no ilvl 65 gate).
+        let bloodmark_allowed = slot_id != SLOT_QUIVER
             && !matches!(
                 slot_key,
                 "One-Hand Axe" | "Two-Hand Axe" | "Claw" | "Flail"
@@ -1890,13 +1909,21 @@ impl Poe2Db {
             } else {
                 let all_entries: Vec<&BloodmarkMod> = slot.bloodmark.iter().collect();
                 // PoE2 1.0: Bloodvial of Sevira (Belts & Amulets), Eldra, Rithva, Komaki all have mod ilvl 65+
-                // (75 is currency drop level, NOT item level gate).
-                let min_floor = 65;
+                // (75 is currency drop level, NOT item level gate); Bloodstone of Sevira on Jewels has no ilvl 65 gate.
+                let min_floor = if slot_id == SLOT_JEWEL { 1 } else { 65 };
                 let (c, m, o) = build_bm_outcomes(&all_entries, min_floor);
                 caps.bloodmark_count = c;
                 caps.bloodmark_min_ilvl = m;
                 caps.bloodmark_outcomes = o;
             }
+        } else if slot_id == SLOT_JEWEL {
+            // Verified PoE2 1.0.1 ConquerorsCurrencyTypes.datc64: `Bloodstone of Sevira` is legal on
+            // Magic/Rare Jewels (`conquerors_vampire_jewel_mod`, no `min_mod_ilvl` gate) even when
+            // `poe2db_1_0.json` has an empty `bloodmark` array for Jewel slots. Use a conservative
+            // `FAM_ELDRA_DECOMP` outcome so legality is accurate with zero phantom EV inflation.
+            caps.bloodmark_count = 1;
+            caps.bloodmark_min_ilvl = 1;
+            caps.bloodmark_outcomes = vec![(1.0, pack_mod(1, FAM_ELDRA_DECOMP, 1, 1, 0, FLG_FRAC))];
         }
 
         caps
@@ -2151,10 +2178,7 @@ impl Poe2Db {
         let mut best: HashMap<(u8, u8, u8), (u8, u16)> = HashMap::new();
         for (side, fams) in [(0u8, &slot.prefix), (1u8, &slot.suffix)] {
             for fam in fams {
-                let mut sorted: Vec<&ModTier> = fam.tiers.iter().collect();
-                sorted.sort_by_key(|t| std::cmp::Reverse(t.ilvl));
-                for (i, t) in sorted.into_iter().enumerate() {
-                    let tier = (i + 1).min(15) as u8;
+                for (tier, t) in sorted_tiers_with_rank(fam) {
                     let low = t.text.to_ascii_lowercase();
                     let mid = extract_midpoint_int(&t.text);
                     let (cfam, cval) =
@@ -2167,7 +2191,7 @@ impl Poe2Db {
                     }
                     let key = (side, fid, tier);
                     let entry = best.entry(key).or_insert((t.ilvl, cval));
-                    if cval > entry.1 {
+                    if cval > entry.1 || (cval == entry.1 && t.ilvl > entry.0) {
                         *entry = (t.ilvl, cval);
                     }
                 }
@@ -2192,14 +2216,63 @@ pub(crate) fn reverse_two_part_hybrid(text: &str) -> Option<String> {
     Some(format!("{b} + {a}"))
 }
 
+/// Canonical sub-ladder key for assigning PoE2 tier ranks (`T1..T15`) within a `ModFamily`.
+///
+/// Multi-stat families such as Amulet `IncreaseSocketedGemLevel` (`+3 Spell`, `+3 Minion`,
+/// `+3 Trap`, `+3 Melee`, `+3 Projectile`), Wand/Staff elemental `+Spell`, and
+/// `ReducedAilmentDuration` (`Shock`, `Chill`, `Freeze`) share a single mutually-exclusive
+/// `family` string but each distinct stat template has its OWN independent `T1..Tk` tier ladder.
+/// Normalizes singular/plural `"an additional <noun>"` vs `"# additional <nouns>"` so Crossbow
+/// `AdditionalAmmo` (`Loads 2 additional bolts` T1 / `Loads an additional bolt` T2) stays one ladder.
+fn mod_subladder_key(text: &str) -> String {
+    let mut norm = normalize_mod_template(text);
+    if norm.contains(" an additional ") {
+        norm = norm.replace(" an additional ", " # additional ");
+    } else if let Some(rest) = norm.strip_prefix("an additional ") {
+        norm = format!("# additional {rest}");
+    }
+    if let Some(pos) = norm.find("# additional ") {
+        let word_start = pos + "# additional ".len();
+        let word_end = norm[word_start..]
+            .find(' ')
+            .map_or(norm.len(), |rel| word_start + rel);
+        if word_end > word_start + 2 && norm.as_bytes()[word_end - 1] == b's' {
+            norm.remove(word_end - 1);
+        }
+    }
+    norm
+}
+
 fn sorted_tiers_with_rank(fam: &ModFamily) -> Vec<(u8, &ModTier)> {
-    let mut sorted: Vec<&ModTier> = fam.tiers.iter().collect();
-    sorted.sort_by_key(|t| std::cmp::Reverse(t.ilvl));
-    sorted
-        .into_iter()
-        .enumerate()
-        .map(|(i, t)| ((i + 1).min(15) as u8, t))
-        .collect()
+    let mut subladders: BTreeMap<String, Vec<&ModTier>> = BTreeMap::new();
+    for t in &fam.tiers {
+        subladders
+            .entry(mod_subladder_key(&t.text))
+            .or_default()
+            .push(t);
+    }
+    let mut out: Vec<(u8, &ModTier)> = Vec::with_capacity(fam.tiers.len());
+    for mut tiers in subladders.into_values() {
+        tiers.sort_by(|a, b| {
+            b.ilvl
+                .cmp(&a.ilvl)
+                .then_with(|| b.weight.cmp(&a.weight))
+                .then_with(|| a.text.cmp(&b.text))
+                .then_with(|| a.name.cmp(&b.name))
+        });
+        for (i, t) in tiers.into_iter().enumerate() {
+            out.push(((i + 1).min(15) as u8, t));
+        }
+    }
+    out.sort_by(|a, b| {
+        b.1.ilvl
+            .cmp(&a.1.ilvl)
+            .then_with(|| a.0.cmp(&b.0))
+            .then_with(|| b.1.weight.cmp(&a.1.weight))
+            .then_with(|| a.1.text.cmp(&b.1.text))
+            .then_with(|| a.1.name.cmp(&b.1.name))
+    });
+    out
 }
 
 /// Extract ALL parenthesized `(lo, hi)` numeric ranges (including decimals like `(0.43—0.48)` or
@@ -2882,5 +2955,166 @@ mod wave4a_poe2db_tests {
                 "real poe2db_1_0.json health check failed: {real_issues:?}"
             );
         }
+    }
+
+    #[test]
+    fn regression_deterministic_pool_ordering_and_per_template_subladder_tiers() {
+        // 1. Two differently ordered JSON documents must produce byte-identical `build_mod_pool`
+        //    and `lord_desecrated_pool` outputs, and Amulet `IncreaseSocketedGemLevel` must rank
+        //    ALL five `+3` skill sub-ladders as Tier 1 (NOT T1..T5!).
+        let json_a = r#"{
+            "Amulet": {
+                "prefix": [
+                    {
+                        "family": "BaseLife",
+                        "tags": ["life"],
+                        "tiers": [
+                            {"ilvl": 54, "weight": 1000, "weight_known": true, "str": "+(70—79) to maximum Life", "name": "Vigorous"},
+                            {"ilvl": 1, "weight": 1000, "weight_known": true, "str": "+(10—20) to maximum Life", "name": "Hale"}
+                        ]
+                    },
+                    {
+                        "family": "Spirit",
+                        "tags": [],
+                        "tiers": [
+                            {"ilvl": 74, "weight": 200, "weight_known": true, "str": "+(47—50) to Spirit", "name": "Duchess'"}
+                        ]
+                    }
+                ],
+                "suffix": [
+                    {
+                        "family": "IncreaseSocketedGemLevel",
+                        "tags": ["gem"],
+                        "tiers": [
+                            {"ilvl": 75, "weight": 100, "weight_known": true, "str": "+3 to Level of all Spell Skills", "name": "of the Archmage"},
+                            {"ilvl": 75, "weight": 100, "weight_known": true, "str": "+3 to Level of all Minion Skills", "name": "of the Overseer"},
+                            {"ilvl": 75, "weight": 100, "weight_known": true, "str": "+3 to Level of all Trap Skills", "name": "of the Saboteur"},
+                            {"ilvl": 75, "weight": 100, "weight_known": true, "str": "+3 to Level of all Melee Skills", "name": "of the Warlord"},
+                            {"ilvl": 75, "weight": 100, "weight_known": true, "str": "+3 to Level of all Projectile Skills", "name": "of the Marksman"},
+                            {"ilvl": 41, "weight": 200, "weight_known": true, "str": "+2 to Level of all Minion Skills", "name": "of the Commander"},
+                            {"ilvl": 11, "weight": 300, "weight_known": true, "str": "+1 to Level of all Minion Skills", "name": "of the Acolyte"}
+                        ]
+                    }
+                ],
+                "desecrated_suffix": [
+                    {"ilvl": 65, "weight": 0, "weight_known": false, "str": "Ulaman B", "family": "UlamanB", "lord": "Ulaman"},
+                    {"ilvl": 65, "weight": 0, "weight_known": false, "str": "Ulaman A", "family": "UlamanA", "lord": "Ulaman"}
+                ]
+            },
+            "Crossbow": {
+                "prefix": [],
+                "suffix": [
+                    {
+                        "family": "AdditionalAmmo",
+                        "tags": ["attack"],
+                        "tiers": [
+                            {"ilvl": 82, "weight": 50, "weight_known": true, "str": "Loads 2 additional bolts", "name": "of Repeater"},
+                            {"ilvl": 55, "weight": 100, "weight_known": true, "str": "Loads an additional bolt", "name": "of Loading"}
+                        ]
+                    }
+                ]
+            }
+        }"#;
+
+        let json_b = r#"{
+            "Amulet": {
+                "prefix": [
+                    {
+                        "family": "Spirit",
+                        "tags": [],
+                        "tiers": [
+                            {"ilvl": 74, "weight": 200, "weight_known": true, "str": "+(47—50) to Spirit", "name": "Duchess'"}
+                        ]
+                    },
+                    {
+                        "family": "BaseLife",
+                        "tags": ["life"],
+                        "tiers": [
+                            {"ilvl": 1, "weight": 1000, "weight_known": true, "str": "+(10—20) to maximum Life", "name": "Hale"},
+                            {"ilvl": 54, "weight": 1000, "weight_known": true, "str": "+(70—79) to maximum Life", "name": "Vigorous"}
+                        ]
+                    }
+                ],
+                "suffix": [
+                    {
+                        "family": "IncreaseSocketedGemLevel",
+                        "tags": ["gem"],
+                        "tiers": [
+                            {"ilvl": 11, "weight": 300, "weight_known": true, "str": "+1 to Level of all Minion Skills", "name": "of the Acolyte"},
+                            {"ilvl": 75, "weight": 100, "weight_known": true, "str": "+3 to Level of all Projectile Skills", "name": "of the Marksman"},
+                            {"ilvl": 75, "weight": 100, "weight_known": true, "str": "+3 to Level of all Melee Skills", "name": "of the Warlord"},
+                            {"ilvl": 41, "weight": 200, "weight_known": true, "str": "+2 to Level of all Minion Skills", "name": "of the Commander"},
+                            {"ilvl": 75, "weight": 100, "weight_known": true, "str": "+3 to Level of all Trap Skills", "name": "of the Saboteur"},
+                            {"ilvl": 75, "weight": 100, "weight_known": true, "str": "+3 to Level of all Minion Skills", "name": "of the Overseer"},
+                            {"ilvl": 75, "weight": 100, "weight_known": true, "str": "+3 to Level of all Spell Skills", "name": "of the Archmage"}
+                        ]
+                    }
+                ],
+                "desecrated_suffix": [
+                    {"ilvl": 65, "weight": 0, "weight_known": false, "str": "Ulaman A", "family": "UlamanA", "lord": "Ulaman"},
+                    {"ilvl": 65, "weight": 0, "weight_known": false, "str": "Ulaman B", "family": "UlamanB", "lord": "Ulaman"}
+                ]
+            },
+            "Crossbow": {
+                "prefix": [],
+                "suffix": [
+                    {
+                        "family": "AdditionalAmmo",
+                        "tags": ["attack"],
+                        "tiers": [
+                            {"ilvl": 55, "weight": 100, "weight_known": true, "str": "Loads an additional bolt", "name": "of Loading"},
+                            {"ilvl": 82, "weight": 50, "weight_known": true, "str": "Loads 2 additional bolts", "name": "of Repeater"}
+                        ]
+                    }
+                ]
+            }
+        }"#;
+
+        let db_a = Poe2Db::load_from_str(json_a).expect("load db_a");
+        let db_b = Poe2Db::load_from_str(json_b).expect("load db_b");
+        let empty = HashSet::new();
+
+        // Exact determinism across reordered JSON
+        let (pa, _) = db_a.build_mod_pool("Amulet", "prefix", 0, 82, &empty);
+        let (pb, _) = db_b.build_mod_pool("Amulet", "prefix", 0, 82, &empty);
+        assert_eq!(
+            pa.iter().map(|t| (&t.family, t.tier, t.ilvl, &t.text)).collect::<Vec<_>>(),
+            pb.iter().map(|t| (&t.family, t.tier, t.ilvl, &t.text)).collect::<Vec<_>>(),
+            "build_mod_pool prefix order must be 100% deterministic"
+        );
+
+        let (sa, _) = db_a.build_mod_pool("Amulet", "suffix", 0, 82, &empty);
+        let (sb, _) = db_b.build_mod_pool("Amulet", "suffix", 0, 82, &empty);
+        assert_eq!(
+            sa.iter().map(|t| (&t.family, t.tier, t.ilvl, &t.text)).collect::<Vec<_>>(),
+            sb.iter().map(|t| (&t.family, t.tier, t.ilvl, &t.text)).collect::<Vec<_>>(),
+            "build_mod_pool suffix order must be 100% deterministic"
+        );
+
+        let la = db_a.lord_desecrated_pool("Amulet", "suffix", "Ulaman", 82, &empty);
+        let lb = db_b.lord_desecrated_pool("Amulet", "suffix", "Ulaman", 82, &empty);
+        assert_eq!(
+            la.iter().map(|t| (&t.family, &t.text)).collect::<Vec<_>>(),
+            lb.iter().map(|t| (&t.family, &t.text)).collect::<Vec<_>>(),
+            "lord_desecrated_pool order must be 100% deterministic"
+        );
+
+        // All five +3 Amulet skills must be Tier 1; Minion +2 = T2, +1 = T3
+        for skill in ["Spell", "Minion", "Trap", "Melee", "Projectile"] {
+            let needle = format!("+3 to Level of all {skill} Skills");
+            let entry = sa.iter().find(|t| t.text == needle).expect("find +3 skill");
+            assert_eq!(entry.tier, 1, "{needle} MUST be Tier 1, got T{}", entry.tier);
+        }
+        let min2 = sa.iter().find(|t| t.text.contains("+2 to Level of all Minion")).unwrap();
+        let min1 = sa.iter().find(|t| t.text.contains("+1 to Level of all Minion")).unwrap();
+        assert_eq!(min2.tier, 2);
+        assert_eq!(min1.tier, 3);
+
+        // Crossbow AdditionalAmmo ("an additional bolt" vs "2 additional bolts") stays 1 ladder: T1 & T2
+        let (cb, _) = db_a.build_mod_pool("Crossbow", "suffix", 0, 82, &empty);
+        let cb_t1 = cb.iter().find(|t| t.text.contains("2 additional bolts")).unwrap();
+        let cb_t2 = cb.iter().find(|t| t.text.contains("an additional bolt")).unwrap();
+        assert_eq!(cb_t1.tier, 1);
+        assert_eq!(cb_t2.tier, 2);
     }
 }

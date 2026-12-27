@@ -78,6 +78,9 @@ pub enum ModelSubcommand {
         /// Remove the `--base` override for `--slot`.
         #[arg(long = "clear-base")]
         clear_base: bool,
+        /// Remove the 1-based synergy rule `#INDEX` (matching `model override --list`).
+        #[arg(long = "clear-synergy", value_name = "INDEX")]
+        clear_synergy: Option<usize>,
         /// Emit structured JSON to stdout.
         #[arg(long)]
         json: bool,
@@ -237,6 +240,7 @@ pub fn run_model(
             note,
             clear_mod,
             clear_base,
+            clear_synergy,
             json,
             ..
         } => run_override(
@@ -251,6 +255,7 @@ pub fn run_model(
             note.as_deref(),
             *clear_mod,
             *clear_base,
+            *clear_synergy,
             *json,
         ),
         ModelSubcommand::Inspect { slot, json, .. } => {
@@ -420,9 +425,11 @@ fn run_override(
     note: Option<&str>,
     clear_mod: bool,
     clear_base: bool,
+    clear_synergy: Option<usize>,
     json: bool,
 ) -> Result<String> {
-    let is_mutation = clear_mod || clear_base || synergy || mult.is_some();
+    let is_mutation =
+        clear_mod || clear_base || clear_synergy.is_some() || synergy || mult.is_some();
     let mut ov = if is_mutation {
         // P0 safety: refuse to overwrite a syntactically corrupt model_overrides.json
         load_model_overrides_strict(league_dir)?
@@ -434,6 +441,29 @@ fn run_override(
             return Ok(serde_json::to_string_pretty(&ov)?);
         }
         return Ok(format_overrides_list(league_dir, &ov));
+    }
+
+    if let Some(idx_1based) = clear_synergy {
+        if ov.synergy_rules.is_empty() {
+            bail!("No synergy rules configured to clear (requested #{idx_1based})");
+        }
+        if idx_1based == 0 || idx_1based > ov.synergy_rules.len() {
+            bail!(
+                "Synergy rule #{idx_1based} out of range (valid: 1..={})",
+                ov.synergy_rules.len()
+            );
+        }
+        let removed = ov.synergy_rules.remove(idx_1based - 1);
+        save_model_overrides_atomic(league_dir, &ov)?;
+        return Ok(if json {
+            serde_json::to_string_pretty(&ov)?
+        } else {
+            format!(
+                "Removed synergy override #{idx_1based}: [{}] require=[{}]",
+                removed.slot,
+                removed.required_mods.join(", ")
+            )
+        });
     }
 
     let slot_key = slot
@@ -572,7 +602,9 @@ fn run_override(
         });
     }
 
-    bail!("Specify one of --list, --mod-key, --base, --synergy, --clear-mod, or --clear-base")
+    bail!(
+        "Specify one of --list, --mod-key, --base, --synergy, --clear-mod, --clear-base, or --clear-synergy"
+    )
 }
 
 fn format_overrides_list(league_dir: &Path, ov: &ModelOverridesFile) -> String {
@@ -796,6 +828,7 @@ mod tests {
             None,
             false,
             false,
+            None,
             false,
         )
         .unwrap();
@@ -813,6 +846,7 @@ mod tests {
             None,
             false,
             false,
+            None,
             false,
         )
         .unwrap();
@@ -830,6 +864,7 @@ mod tests {
             Some("Sacred Minion+Chaos"),
             false,
             false,
+            None,
             false,
         )
         .unwrap();
@@ -837,7 +872,7 @@ mod tests {
 
         // List & status & inspect
         let listed = run_override(
-            &lg_dir, true, None, None, None, None, false, None, None, false, false, false,
+            &lg_dir, true, None, None, None, None, false, None, None, false, false, None, false,
         )
         .unwrap();
         assert!(listed.contains("3 total"));
@@ -864,10 +899,89 @@ mod tests {
             None,
             true,
             false,
+            None,
             false,
         )
         .unwrap();
         assert!(cleared.contains("Removed mod override"));
         assert_eq!(load_model_overrides(&lg_dir).total_overrides(), 2);
+    }
+
+    #[test]
+    fn model_override_clear_synergy_removes_by_1based_index_and_validates_bounds() {
+        let tmp = TempState::new("clear-synergy");
+        let league = "Conquerors of Wraeclast";
+        let lg_dir = league_state_dir(&tmp.0, league);
+        std::fs::create_dir_all(&lg_dir).unwrap();
+
+        // Clearing when empty errors cleanly
+        let empty_err = run_override(
+            &lg_dir, false, None, None, None, None, false, None, None, false, false, Some(1), false,
+        )
+        .expect_err("clearing from empty synergy list must error");
+        assert!(format!("{empty_err}").contains("No synergy rules"));
+
+        // Add two synergy rules
+        run_override(
+            &lg_dir,
+            false,
+            Some("Focus"),
+            None,
+            Some("Sacred"),
+            Some(1.4),
+            true,
+            Some("minion skills,chaos resistance"),
+            Some("First rule"),
+            false,
+            false,
+            None,
+            false,
+        )
+        .unwrap();
+        run_override(
+            &lg_dir,
+            false,
+            Some("Boots (INT)"),
+            None,
+            None,
+            Some(1.6),
+            true,
+            Some("movement speed,chaos resistance"),
+            Some("Second rule"),
+            false,
+            false,
+            None,
+            false,
+        )
+        .unwrap();
+        assert_eq!(load_model_overrides(&lg_dir).synergy_rules.len(), 2);
+
+        // Index 0 and out-of-range fail without mutating file
+        assert!(
+            run_override(
+                &lg_dir, false, None, None, None, None, false, None, None, false, false, Some(0),
+                false,
+            )
+            .is_err()
+        );
+        assert!(
+            run_override(
+                &lg_dir, false, None, None, None, None, false, None, None, false, false, Some(3),
+                false,
+            )
+            .is_err()
+        );
+        assert_eq!(load_model_overrides(&lg_dir).synergy_rules.len(), 2);
+
+        // Remove #1 without requiring --slot; #2 becomes the remaining rule
+        let msg = run_override(
+            &lg_dir, false, None, None, None, None, false, None, None, false, false, Some(1), false,
+        )
+        .expect("clear synergy #1");
+        assert!(msg.contains("Removed synergy override #1"), "msg={msg}");
+        assert!(msg.contains("Focus"), "msg={msg}");
+        let after = load_model_overrides(&lg_dir);
+        assert_eq!(after.synergy_rules.len(), 1);
+        assert_eq!(after.synergy_rules[0].slot, "Boots (INT)");
     }
 }

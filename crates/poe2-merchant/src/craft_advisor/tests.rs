@@ -1035,7 +1035,7 @@ Minions have +19% to Critical Damage Bonus
     assert!((rep.best_value_div - 14.5).abs() < 1e-4);
     assert!((rep.margin_over_second_div - 7.3).abs() < 1e-4);
     assert!(!rep.recommend_echoes_reroll);
-    assert!(rep.verdict_banner.contains("PICK #2"));
+    assert!(rep.verdict_banner.contains("PICK Box#2"));
 
     // Case B: High-value 12d base where all 3 unveil options are junk (+0.1d lift vs 2.8d Echoes)
     let opts_weak = [
@@ -2223,4 +2223,334 @@ fn perf_local_model_moves_and_warm_cache_within_budgets() {
     );
 
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+// =========================================================================
+// 7. Blind QA Regression Tests (100% determinism, no 7-mod synth, monotonic buckets,
+//    silent-drop warning, VENDOR consistency, veiled is_desecrated, offline recipes)
+// =========================================================================
+
+#[test]
+fn qa_2x_forgemark_ctrl_alt_c_hybrid_focus_never_synthesizes_7_mods_and_is_deterministic() {
+    use crate::craft_advisor::synth::remove_two_mods_and_add;
+
+    // Exact Ctrl+Alt+C item (`06_Focus.txt`) with 2-line hybrid Prefix P3 (`35(33-38)% ES` + `+31(27-32) Mana`)
+    let focus_ctrl_alt_c = "\
+Item Class: Foci
+Rarity: Rare
+Rapture Emblem
+Sacred Focus
+--------
+Energy Shield: 212 (augmented)
+--------
+Requires: Level 75, 103 (augmented) Int
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Scintillating\" (Tier: 2) — Energy Shield }
++76(74-80) to maximum Energy Shield
+{ Prefix Modifier \"Blue\" (Tier: 1) — Mana }
++164(150-164) to maximum Mana
+{ Prefix Modifier \"Heavenly\" (Tier: 2) — Mana, Energy Shield }
+35(33-38)% increased Energy Shield
++31(27-32) to maximum Mana
+{ Suffix Modifier \"of the Philosopher\" (Tier: 4) — Attribute }
++23(21-24) to Intelligence
+{ Suffix Modifier \"of Bameth\" (Tier: 1) — Chaos, Resistance }
++27(24-27)% to Chaos Resistance
+{ Suffix Modifier \"of the Volcano\" (Tier: 3) — Elemental, Fire, Resistance }
++35(31-35)% to Fire Resistance";
+
+    let pdb = test_poe2db();
+    let parsed = parse_poe2_item(focus_ctrl_alt_c, &pdb).expect("parse Ctrl+Alt+C Focus");
+    assert_eq!(parsed.mods.len(), 6);
+    let p3_idx = parsed
+        .mods
+        .iter()
+        .position(|m| m.text.contains("35(33-38)% increased Energy Shield"))
+        .expect("hybrid P3 present");
+    let s1_idx = parsed
+        .mods
+        .iter()
+        .position(|m| m.text.contains("+23(21-24) to Intelligence"))
+        .expect("S1 Int present");
+
+    let synth = remove_two_mods_and_add(
+        focus_ctrl_alt_c,
+        &parsed,
+        s1_idx,
+        Some("+38% to Cold Resistance"),
+        p3_idx,
+        Some("+1 to Level of all Spell Skills"),
+        true,
+    );
+    assert!(
+        !synth.contains("35% increased Energy Shield"),
+        "hybrid P3 ES line must be removed:\n{synth}"
+    );
+    assert!(
+        !synth.contains("+31 to maximum Mana"),
+        "hybrid P3 Mana line must be removed:\n{synth}"
+    );
+    assert!(
+        !synth.contains("+23 to Intelligence"),
+        "S1 Int line must be removed:\n{synth}"
+    );
+    let reparsed = parse_poe2_item(&synth, &pdb).expect("reparse synthesized Focus");
+    assert!(
+        reparsed.mods.len() <= 6,
+        "synthesized 2x Forgemark Focus must NEVER exceed 6 mods, got {}: {:?}",
+        reparsed.mods.len(),
+        reparsed.mods.iter().map(|m| &m.text).collect::<Vec<_>>()
+    );
+
+    // Determinism across 5 identical calls
+    let prices = SolverPrices::test_fixture();
+    let pricing = make_verdict(0.68, 0.55, None, None, V3PriceSource::MlPrior);
+    let (baseline, _) = generate_candidate_moves(&parsed, focus_ctrl_alt_c, &pdb, &prices, &pricing);
+    for run in 0..5 {
+        let (cur, _) = generate_candidate_moves(&parsed, focus_ctrl_alt_c, &pdb, &prices, &pricing);
+        assert_eq!(
+            cur.len(),
+            baseline.len(),
+            "run {run}: move count must be deterministic"
+        );
+        for (a, b) in baseline.iter().zip(cur.iter()) {
+            assert_eq!(a.move_id, b.move_id);
+            assert_eq!(a.outcomes.len(), b.outcomes.len());
+            for (oa, ob) in a.outcomes.iter().zip(b.outcomes.iter()) {
+                assert_eq!(oa.label, ob.label, "run {run} label drift");
+                assert!((oa.prob - ob.prob).abs() < 1e-12, "run {run} prob drift");
+            }
+        }
+    }
+}
+
+#[test]
+fn qa_monotonic_buckets_dropped_move_warning_and_vendor_steps_consistency() {
+    use crate::craft_advisor::eval::{
+        collect_unique_outcome_texts, score_candidates_with_batch_prices_checked,
+    };
+
+    // 1. Mid > Hit inversion is clamped so Mid never exceeds Hit, and unpriced move increments dropped count
+    let pricing = make_verdict(10.0, 8.0, None, None, V3PriceSource::MlPrior);
+    let candidates = vec![
+        CandidateMove {
+            move_id: "stop".into(),
+            short_name: "Sell As-Is".into(),
+            action_label: "STOP & Sell As-Is".into(),
+            badge: "STOP".into(),
+            target_slot: String::new(),
+            target_mod: String::new(),
+            cost_div: 0.0,
+            is_zero_risk: true,
+            outcomes: vec![CandidateOutcome {
+                label: "Sell item as-is".into(),
+                prob: 1.0,
+                is_hit: true,
+                synthesized_text: None,
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            }],
+            plan_steps: vec!["List item directly at fair/fast Trade2 price".into()],
+            top_mod_odds: Vec::new(),
+        },
+        CandidateMove {
+            move_id: "pool_move".into(),
+            short_name: "Pool Move".into(),
+            action_label: "Pool Move".into(),
+            badge: "HIDE".into(),
+            target_slot: "P3".into(),
+            target_mod: "Dead".into(),
+            cost_div: 1.0,
+            is_zero_risk: false,
+            outcomes: vec![
+                CandidateOutcome {
+                    label: "Reveal T1 Hit".into(),
+                    prob: 0.20,
+                    is_hit: true,
+                    synthesized_text: Some("TOP_ITEM".into()),
+                    extra_cost_div: 0.0,
+                    fixed_value_div: None,
+                    algebra: None,
+                },
+                CandidateOutcome {
+                    label: "Mid Surprise Jackpot".into(),
+                    prob: 0.35,
+                    is_hit: true,
+                    synthesized_text: Some("MID_ITEM".into()),
+                    extra_cost_div: 0.0,
+                    fixed_value_div: None,
+                    algebra: None,
+                },
+                CandidateOutcome {
+                    label: "Miss Filler".into(),
+                    prob: 0.45,
+                    is_hit: false,
+                    synthesized_text: Some("MISS_ITEM".into()),
+                    extra_cost_div: 0.0,
+                    fixed_value_div: None,
+                    algebra: Some(OutcomeAlgebra::RemoveModFactor {
+                        removed_factor: 0.5,
+                    }),
+                },
+            ],
+            plan_steps: Vec::new(),
+            top_mod_odds: Vec::new(),
+        },
+        CandidateMove {
+            move_id: "rate_limited_move".into(),
+            short_name: "Rate Limited".into(),
+            action_label: "Rate Limited".into(),
+            badge: "EXALT".into(),
+            target_slot: "P3".into(),
+            target_mod: "Open".into(),
+            cost_div: 0.5,
+            is_zero_risk: true,
+            outcomes: vec![CandidateOutcome {
+                label: "Exalt Hit".into(),
+                prob: 1.0,
+                is_hit: true,
+                synthesized_text: Some("UNPRICED_429_ITEM".into()),
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            }],
+            plan_steps: Vec::new(),
+            top_mod_odds: Vec::new(),
+        },
+    ];
+
+    let collected = collect_unique_outcome_texts(&candidates, 8);
+    let batch_prices: Vec<Option<f64>> = collected
+        .unique_texts
+        .iter()
+        .map(|t| match t.as_str() {
+            "TOP_ITEM" => Some(12.0),
+            "MID_ITEM" => Some(28.0), // unexpected unlearned jackpot inside Mid!
+            _ => None,                // UNPRICED_429_ITEM fails
+        })
+        .collect();
+
+    let (ranked, dropped) = score_candidates_with_batch_prices_checked(
+        &candidates,
+        &pricing,
+        0.25,
+        &collected,
+        &batch_prices,
+    );
+    assert_eq!(dropped, 1, "unpriced 429 move must be counted as dropped");
+    let pool_mv = ranked
+        .iter()
+        .find(|m| m.move_id == "pool_move")
+        .expect("pool_move evaluated");
+    assert!(
+        pool_mv.outcomes[1].value_div <= pool_mv.outcomes[0].value_div,
+        "Mid ({}) must be clamped <= Hit ({})",
+        pool_mv.outcomes[1].value_div,
+        pool_mv.outcomes[0].value_div
+    );
+    assert!(
+        pool_mv.outcomes[2].value_div <= pool_mv.outcomes[1].value_div,
+        "Miss ({}) must be clamped <= Mid ({})",
+        pool_mv.outcomes[2].value_div,
+        pool_mv.outcomes[1].value_div
+    );
+
+    // 2. VENDOR promotion updates plan_steps & outcome label (no "List item directly" contradiction)
+    let cheap = make_verdict(0.01, 0.01, None, None, V3PriceSource::Vendor);
+    let stop_only = vec![candidates[0].clone()];
+    let c0 = collect_unique_outcome_texts(&stop_only, 8);
+    let (v_ranked, _) =
+        score_candidates_with_batch_prices_checked(&stop_only, &cheap, 0.25, &c0, &[]);
+    assert_eq!(v_ranked[0].badge, "VENDOR");
+    assert!(
+        v_ranked[0].plan_steps[0].contains("Vendor for Gold"),
+        "VENDOR plan_steps must not say List item directly: {:?}",
+        v_ranked[0].plan_steps
+    );
+    assert_eq!(v_ranked[0].outcomes[0].label, "Vendor for Gold");
+}
+
+#[test]
+fn qa_veiled_is_desecrated_unveil_box_banner_and_offline_recipes_zero_roi() {
+    use crate::recipes::{evaluate_recipe_offline_math, load_recipe_catalog};
+    use std::collections::HashMap;
+
+    // 1. Veiled item sets is_desecrated = true
+    let veiled_ring = "\
+Item Class: Rings
+Rarity: Rare
+Bramble Knot
+Breach Ring
+--------
+Item Level: 82
+--------
++76 to maximum Life
+Desecrated Prefix
++39% to Cold Resistance";
+    let pdb = Poe2Db::empty();
+    let prices = SolverPrices::test_fixture();
+    let dir = PathBuf::from(".");
+    let pricing = make_verdict(10.0, 8.0, None, None, V3PriceSource::MlPrior);
+    let req = CraftAdvisorRequest {
+        item_text: veiled_ring,
+        league: "Conquerors of Wraeclast",
+        league_dir: &dir,
+        pdb: &pdb,
+        prices: &prices,
+        allow_live_comps: false,
+        no_cache: true,
+        min_craft_net_div: 0.25,
+        poesessid: None,
+        bin_override: None,
+    };
+    let rep = advise_item_v3_with_evaluator(&req, pricing, |t| vec![Some(10.0); t.len()])
+        .expect("advise veiled");
+    assert!(rep.is_desecrated, "veiled item must set is_desecrated=true");
+
+    // 2. Unveil banner says "PICK Box#2 (... over 2nd)" and tied delta is +0.0 (not -0.0)
+    let ctx = V3UnveilContext {
+        league: "Conquerors of Wraeclast",
+        league_dir: &dir,
+        pdb: &pdb,
+        prices: &prices,
+        no_cache: true,
+        bin_override: None,
+    };
+    let opts = vec!["Mod A".to_string(), "Mod B".to_string()];
+    let urep = evaluate_well_unveil_options_v3_with_evaluator(veiled_ring, &opts, &ctx, |t| {
+        t.iter()
+            .map(|s| {
+                if s.contains("Mod A") || s.contains("Mod B") {
+                    Some(12.0)
+                } else {
+                    Some(4.0) // base value
+                }
+            })
+            .collect()
+    })
+    .expect("tied unveil");
+    assert!(
+        urep.verdict_banner.contains("PICK Box#") && urep.verdict_banner.contains("over 2nd"),
+        "unexpected unveil banner: {}",
+        urep.verdict_banner
+    );
+    assert!(
+        !urep.options[1].delta_vs_second_div.is_sign_negative(),
+        "tied delta must not be negative zero: {}",
+        urep.options[1].delta_vs_second_div
+    );
+
+    // 3. Offline recipes with sell_div == 0.0 must emit 0.0 profit & 0.0 roi_pct (never -100%)
+    let catalog = load_recipe_catalog(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../data/craft_recipes.json"),
+    )
+    .expect("load catalog");
+    let mut orb_prices = HashMap::new();
+    orb_prices.insert("Essence of Horror".to_string(), 0.4);
+    let ev = evaluate_recipe_offline_math(&catalog.recipes[0], 0.0, 0.0, &orb_prices);
+    assert_eq!(ev.expected_profit_div, 0.0);
+    assert_eq!(ev.roi_pct, 0.0);
 }

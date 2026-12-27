@@ -58,13 +58,13 @@ pub enum FilterAction {
         /// Cross-check poe.ninja prices against GGG's public hourly Currency Exchange digest (`web.poecdn.com`).
         #[arg(long)]
         cx_guard: bool,
-        /// S-tier Divine threshold (default: 5.0).
+        /// S-tier Divine threshold.
         #[arg(long, default_value_t = 5.0)]
         s_tier_div: f64,
-        /// A-tier Divine threshold (default: 1.0).
+        /// A-tier Divine threshold.
         #[arg(long, default_value_t = 1.0)]
         a_tier_div: f64,
-        /// B-tier Divine threshold (default: 0.20)]
+        /// B-tier Divine threshold.
         #[arg(long, default_value_t = 0.20)]
         b_tier_div: f64,
         /// Emit structured JSON summary to stdout.
@@ -256,4 +256,33 @@ fn format_sync_terminal(src: &Path, out_path: &Path, rep: &FilterSyncReport) -> 
         "Note:    Reload the new filter manually in PoE2 (Options -> Game -> Item Filter)."
     );
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use clap::CommandFactory;
+
+    #[derive(clap::Parser)]
+    struct TestFilterCli {
+        #[command(flatten)]
+        filter: FilterArgs,
+    }
+
+    #[test]
+    fn filter_sync_help_has_no_duplicate_default_text() {
+        let mut cmd = TestFilterCli::command();
+        let sync = cmd
+            .find_subcommand_mut("sync")
+            .expect("filter sync subcommand");
+        let help = sync.render_help().to_string();
+        assert!(
+            !help.contains("(default:"),
+            "filter sync --help must not duplicate clap [default: ...]:\n{help}"
+        );
+        assert!(
+            help.contains("[default: 0.2]"),
+            "filter sync --help should still display clap default:\n{help}"
+        );
+    }
 }

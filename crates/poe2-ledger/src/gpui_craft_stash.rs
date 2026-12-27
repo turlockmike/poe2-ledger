@@ -197,6 +197,15 @@ pub fn effective_verdict_with_min_net(
     }
 }
 
+/// Returns `true` when an item represents an unpriced / manual-check outcome (`CHK` / `CHECK`
+/// with zero `as_is_d`) rather than a genuine priced `Sell As-Is` listing.
+pub fn is_unpriced_check_item(item: &CraftStashItem) -> bool {
+    (item.short_tag.eq_ignore_ascii_case("CHK")
+        || item.short_tag.eq_ignore_ascii_case("CHECK")
+        || item.top_kind.eq_ignore_ascii_case("CHECK"))
+        && item.as_is_d <= 0.0
+}
+
 pub fn effective_matches_filter_with_min_net(
     filter: CraftStashSweepFilter,
     item: &CraftStashItem,
@@ -224,7 +233,9 @@ pub fn effective_matches_filter_with_min_net(
         CraftStashSweepFilter::AnnulChaos => {
             eff == CraftVerdict::Craft && item.orb_bucket == OrbBucket::AnnulChaos
         }
-        CraftStashSweepFilter::SellAsIs => eff == CraftVerdict::Sell,
+        CraftStashSweepFilter::SellAsIs => {
+            eff == CraftVerdict::Sell && !is_unpriced_check_item(item)
+        }
     }
 }
 
@@ -244,7 +255,11 @@ pub fn effective_tab_pending_counts_with_min_net(
         }
         match effective_verdict_with_min_net(it, cutoff, min_craft_net_div, cpd) {
             CraftVerdict::Craft => craft += 1,
-            CraftVerdict::Sell => sell += 1,
+            CraftVerdict::Sell => {
+                if !is_unpriced_check_item(it) {
+                    sell += 1;
+                }
+            }
             CraftVerdict::Junk => junk += 1,
         }
     }
@@ -313,16 +328,24 @@ pub fn craft_stash_tile_labels(
             (tag, sub)
         }
         CraftVerdict::Sell => {
-            let price = poe2_merchant::format_listable_price(item.as_is_d, cpd);
-            if is_quad_narrow {
-                let compact = if price.len() <= 2 {
-                    price
+            if is_unpriced_check_item(item) {
+                if is_quad_narrow {
+                    ("?".to_string(), None)
                 } else {
-                    "$".to_string()
-                };
-                (compact, None)
+                    ("CHK".to_string(), None)
+                }
             } else {
-                (price, Some("SELL".to_string()))
+                let price = poe2_merchant::format_listable_price(item.as_is_d, cpd);
+                if is_quad_narrow {
+                    let compact = if price.len() <= 2 {
+                        price
+                    } else {
+                        "$".to_string()
+                    };
+                    (compact, None)
+                } else {
+                    (price, Some("SELL".to_string()))
+                }
             }
         }
     }
@@ -1876,5 +1899,43 @@ Note: ~b/o 999 wisdom\n";
                 "+44% to Fire Resistance".to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn unpriced_check_items_render_chk_label_and_are_excluded_from_sell_filter() {
+        let mut chk = mk_item("chk-1", CraftVerdict::Sell, 0.0, 0.0);
+        chk.short_tag = "CHK".into();
+        chk.top_kind = "CHECK".into();
+        chk.orb_bucket = OrbBucket::Other;
+        chk.w = 2;
+        chk.h = 2;
+
+        assert!(is_unpriced_check_item(&chk));
+        assert_eq!(
+            craft_stash_tile_labels(&chk, CraftVerdict::Sell, false, 12, 25.0),
+            ("CHK".to_string(), None)
+        );
+        chk.w = 1;
+        assert_eq!(
+            craft_stash_tile_labels(&chk, CraftVerdict::Sell, false, 24, 25.0),
+            ("?".to_string(), None)
+        );
+        assert!(
+            !effective_matches_filter_with_min_net(
+                CraftStashSweepFilter::SellAsIs,
+                &chk,
+                MinCraftCutoff::TwoChaos,
+                0.0,
+                25.0
+            ),
+            "unpriced CHK items must not flood the SellAsIs filter"
+        );
+        assert!(effective_matches_filter_with_min_net(
+            CraftStashSweepFilter::All,
+            &chk,
+            MinCraftCutoff::TwoChaos,
+            0.0,
+            25.0
+        ));
     }
 }

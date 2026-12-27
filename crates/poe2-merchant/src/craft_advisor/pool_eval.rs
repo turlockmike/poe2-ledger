@@ -566,25 +566,43 @@ pub fn compute_lord_omen_distribution(
     if floor_prob > 1e-9 {
         dist.push((best_lord, floor_prob));
     }
-    dist.sort_by(|a, b| b.0.est_value_div.total_cmp(&a.0.est_value_div));
+    dist.sort_by(|a, b| compare_scored_mods_desc(&a.0, &b.0));
     dist
 }
 
-/// Pick the probability-weighted median entry from a slice of `(entry, prob)` sorted descending.
-fn weighted_median_entry(slice: &[(ScoredPoolMod, f64)]) -> Option<&ScoredPoolMod> {
-    let tot: f64 = slice.iter().map(|(_, p)| *p).sum();
-    if tot <= 0.0 || slice.is_empty() {
+fn compare_scored_mods_desc(a: &ScoredPoolMod, b: &ScoredPoolMod) -> std::cmp::Ordering {
+    b.est_value_div
+        .total_cmp(&a.est_value_div)
+        .then_with(|| a.tier.cmp(&b.tier))
+        .then_with(|| b.weight.total_cmp(&a.weight))
+        .then_with(|| a.family.cmp(&b.family))
+        .then_with(|| a.text.cmp(&b.text))
+}
+
+/// Pick the most representative mod inside a probability slice: closest `est_value_div` to the
+/// slice's probability-weighted mean, breaking ties by highest `poe2db` roll weight (most common
+/// real roll, never an outlier rare jackpot) and deterministic text order.
+fn representative_bucket_entry(slice: &[(ScoredPoolMod, f64)]) -> Option<&ScoredPoolMod> {
+    if slice.is_empty() {
+        return None;
+    }
+    let total_p: f64 = slice.iter().map(|(_, p)| *p).sum();
+    if total_p <= 1e-12 {
         return slice.first().map(|(e, _)| e);
     }
-    let half = tot * 0.5;
-    let mut acc = 0.0;
-    for (e, p) in slice {
-        acc += *p;
-        if acc >= half {
-            return Some(e);
-        }
-    }
-    slice.last().map(|(e, _)| e)
+    let mean_v: f64 = slice.iter().map(|(e, p)| e.est_value_div * (*p)).sum::<f64>() / total_p;
+    slice
+        .iter()
+        .map(|(e, _)| e)
+        .min_by(|a, b| {
+            (a.est_value_div - mean_v)
+                .abs()
+                .total_cmp(&(b.est_value_div - mean_v).abs())
+                .then_with(|| b.weight.total_cmp(&a.weight))
+                .then_with(|| b.tier.cmp(&a.tier))
+                .then_with(|| a.family.cmp(&b.family))
+                .then_with(|| a.text.cmp(&b.text))
+        })
 }
 
 /// Evaluate a standard (non-Lord) pool crafting move (1-draw Exalt/Whittle or 3-draw Well /
@@ -629,7 +647,7 @@ pub fn evaluate_normal_pool_move(
         return None;
     }
 
-    entries.sort_by(|a, b| b.est_value_div.total_cmp(&a.est_value_div));
+    entries.sort_by(compare_scored_mods_desc);
     let probs = compute_k_draw_pick_best_probs(&entries, draws_k);
     let pool_size = entries.len();
 
@@ -647,12 +665,11 @@ pub fn evaluate_normal_pool_move(
     // Top-6 exact individual mod odds (deduplicated by family for clean display, summing tier probs)
     let top_mod_odds = summarize_top_mod_odds(&dist, 6);
 
-    // Partition exact distribution into 3 probability-weighted quantiles anchored to Stage C:
-    //   1. Top Hit: strictly positive entries above `ref_div * 1.15`
-    //   2. Mid:     remaining entries >= `ref_div * 0.98`
-    //   3. Miss:    entries < `ref_div * 0.98` (priced in 0.001ms via `RemoveModFactor`)
-    // Compare against `max(root, base_div)` so replacing a negative-factor penalty mod (`f < 1.0`)
-    // doesn't misclassify every neutral filler mod as a "Top Hit".
+    // Partition exact distribution into 3 tight, probability-bounded quantiles anchored to Stage C:
+    //   1. Top Hit: strictly above `ref_div * 1.15`, capped at <= 25% cumulative mass (so a single
+    //      jackpot exemplar can NEVER be multiplied by 60%–100% of a broad pool!)
+    //   2. Mid:     entries >= `ref_div * 0.98`, capped at <= 35% cumulative mass
+    //   3. Miss:    remaining pool mass (priced algebraically via `RemoveModFactor`)
     let ref_div = root_unified_div.max(base_div);
     let hit_thresh = ref_div * 1.15;
     let mid_thresh = ref_div * 0.98;
@@ -683,10 +700,15 @@ pub fn evaluate_normal_pool_move(
             mid_slice.push(miss_slice.remove(0));
         }
     } else {
+        let mut top_mass = 0.0_f64;
+        let mut mid_mass = 0.0_f64;
         for item in &dist {
-            if item.0.est_value_div >= hit_thresh {
+            let v = item.0.est_value_div;
+            if v >= hit_thresh && (top_slice.is_empty() || top_mass + item.1 <= 0.25) {
+                top_mass += item.1;
                 top_slice.push(item.clone());
-            } else if item.0.est_value_div >= mid_thresh {
+            } else if v >= mid_thresh && (mid_slice.is_empty() || mid_mass + item.1 <= 0.35) {
+                mid_mass += item.1;
                 mid_slice.push(item.clone());
             } else {
                 miss_slice.push(item.clone());
@@ -701,7 +723,7 @@ pub fn evaluate_normal_pool_move(
     let mut outcomes: Vec<CandidateOutcome> = Vec::with_capacity(3);
     if !top_slice.is_empty() {
         let p_top: f64 = top_slice.iter().map(|(_, p)| *p).sum();
-        if let Some(rep) = weighted_median_entry(&top_slice) {
+        if let Some(rep) = representative_bucket_entry(&top_slice) {
             outcomes.push(CandidateOutcome {
                 label: format!("{verb_label} {}", short_snippet(&rep.text)),
                 prob: p_top,
@@ -723,7 +745,7 @@ pub fn evaluate_normal_pool_move(
     }
     if !mid_slice.is_empty() {
         let p_mid: f64 = mid_slice.iter().map(|(_, p)| *p).sum();
-        if let Some(rep) = weighted_median_entry(&mid_slice) {
+        if let Some(rep) = representative_bucket_entry(&mid_slice) {
             outcomes.push(CandidateOutcome {
                 label: format!("Mid {}", short_snippet(&rep.text)),
                 prob: p_mid,
@@ -745,7 +767,7 @@ pub fn evaluate_normal_pool_move(
     }
     if !miss_slice.is_empty() {
         let p_miss: f64 = miss_slice.iter().map(|(_, p)| *p).sum();
-        if let Some(rep) = weighted_median_entry(&miss_slice) {
+        if let Some(rep) = representative_bucket_entry(&miss_slice) {
             outcomes.push(CandidateOutcome {
                 label: format!("Miss {}", short_snippet(&rep.text)),
                 prob: p_miss,
@@ -815,7 +837,7 @@ pub fn evaluate_lord_pool_move(
         return None;
     }
 
-    lord_entries.sort_by(|a, b| b.est_value_div.total_cmp(&a.est_value_div));
+    lord_entries.sort_by(compare_scored_mods_desc);
     let lord_n = lord_entries.len();
     let normal_fill_slots = 3usize.saturating_sub(lord_n);
     let lord_option_texts: Vec<String> = lord_entries.iter().map(|e| e.text.clone()).collect();
@@ -863,7 +885,7 @@ pub fn evaluate_lord_pool_move(
         let best_lord = &lord_entries[0];
 
         if p_upg >= 0.05
-            && let Some(rep_upg) = weighted_median_entry(&upgrades)
+            && let Some(rep_upg) = representative_bucket_entry(&upgrades)
         {
             outcomes.push(CandidateOutcome {
                 label: format!(

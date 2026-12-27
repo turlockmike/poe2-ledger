@@ -10,9 +10,9 @@
 
 pub use crate::craft_stash::format_empty_tab_diagnostic;
 use crate::craft_stash::{
-    collect_poe2price_warm_texts, discover_cached_tabs_and_tags, format_compact_val,
-    load_craft_stash_config_checked, load_done_state_checked, load_poe2db_checked,
-    map_advisor_move_to_kind, resolve_solver_artifact, solver_prices_from_book,
+    advise_item_v3_offline, collect_poe2price_warm_texts, discover_cached_tabs_and_tags,
+    format_compact_val, load_craft_stash_config_checked, load_done_state_checked,
+    load_poe2db_checked, map_advisor_move_to_kind, resolve_solver_artifact, solver_prices_from_book,
 };
 use crate::market::{
     NinjaClient, TradeClient, TradeMerchantEntry, atomic_write_bytes, filter_merchant_entries,
@@ -683,21 +683,31 @@ pub fn evaluate_merchant_entries_v3(
         }
     }
 
+    let offline_mode = !allow_live_comps;
     let mut reports_by_idx: Vec<Option<CraftAdvisorReport>> = vec![None; total_entries];
     if !groups.is_empty() {
         let total_unique = groups.len();
         if total_unique >= 4 {
             eprintln!(
-                "[merchant] V3 Pass 1 pricing {total_entries} listings ({total_unique} unique) via poe2price batch..."
+                "[merchant] V3 Pass 1 pricing {total_entries} listings ({total_unique} unique) via poe2price batch{}...",
+                if offline_mode { " (offline cache)" } else { "" }
             );
         }
 
-        // Pass 1: Parallel ML prior (`0` Trade2 calls) across raw + projected texts
+        // Pass 1: Parallel ML prior (`0` Trade2 calls) across raw + projected texts.
+        // When `offline_mode` is true (`--cached`), use disk cache + local factor model ONLY.
         let unique_texts: Vec<&str> = groups.iter().map(|g| g.text).collect();
         let (warm_texts, per_group_indices) = collect_poe2price_warm_texts(&unique_texts, pdb);
         let warm_refs: Vec<&str> = warm_texts.iter().map(String::as_str).collect();
-        let batch_est =
-            fetch_poe2price_batch(&warm_refs, league, league_dir, epd, false, false, None);
+        let batch_est = fetch_poe2price_batch(
+            &warm_refs,
+            league,
+            league_dir,
+            epd,
+            offline_mode,
+            false,
+            None,
+        );
 
         let group_ml_divs: Vec<f64> = per_group_indices
             .iter()
@@ -744,7 +754,12 @@ pub fn evaluate_merchant_entries_v3(
                 poesessid,
                 bin_override: None,
             };
-            if let Ok(report) = advise_item_v3(&req) {
+            let advised = if offline_mode {
+                advise_item_v3_offline(&req)
+            } else {
+                advise_item_v3(&req)
+            };
+            if let Ok(report) = advised {
                 for &orig_idx in &group.indices {
                     reports_by_idx[orig_idx] = Some(report.clone());
                 }
@@ -773,9 +788,36 @@ pub fn evaluate_merchant_entries_v3(
         })
         .collect();
 
+    let tabs = rebuild_reprice_tabs(&items, grid_override);
+
+    RepriceSheet {
+        schema_version: Some(SUPPORTED_SHEET_SCHEMA_VERSION),
+        at_utc: now.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        account: None,
+        grid_rect: None,
+        tabs,
+        items,
+        done_ids: Vec::new(),
+    }
+}
+
+/// Returns `true` when a [`RepriceItem`] could not be priced (`Unavailable` / HTTP 429 / missing
+/// local evidence) and fell back to the safe unpriced HOLD sentinel.
+pub(crate) fn is_unpriced_reprice_item(item: &RepriceItem) -> bool {
+    let low = item.reason.to_ascii_lowercase();
+    low.contains("no price evidence")
+        || low.contains("unavailable")
+        || low.contains("rate-limited")
+}
+
+/// Rebuild per-tab counts and auto-detected 12×12 vs 24×24 quad dimensions from `items`.
+pub(crate) fn rebuild_reprice_tabs(
+    items: &[RepriceItem],
+    grid_override: &HashMap<String, u32>,
+) -> HashMap<String, RepriceTabMeta> {
     let mut tabs: HashMap<String, RepriceTabMeta> = HashMap::new();
     let mut max_extents: HashMap<String, u32> = HashMap::new();
-    for it in &items {
+    for it in items {
         let ext = (it.x + it.w.max(1)).max(it.y + it.h.max(1));
         max_extents
             .entry(it.tab.clone())
@@ -810,14 +852,103 @@ pub fn evaluate_merchant_entries_v3(
         }
     }
 
-    RepriceSheet {
-        schema_version: Some(SUPPORTED_SHEET_SCHEMA_VERSION),
-        at_utc: now.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
-        account: None,
-        grid_rect: None,
-        tabs,
-        items,
-        done_ids: Vec::new(),
+    tabs
+}
+
+/// Mass-degradation guard for Merchant Reprice scans: if an existing `reprice_sheet.json` had
+/// priced items AND the new run fails to price `> 50%` of items (`Unavailable` / HTTP 429 /
+/// `"No price evidence"`), preserve each failed item's prior priced verdict (when its ask price
+/// hasn't changed), rebuild tab counts, and log a clear `tracing::warn!`.
+///
+/// Returns `(preserved_count, should_skip_disk_overwrite)`.
+pub(crate) fn reconcile_degraded_reprice_sheet(
+    new_sheet: &mut RepriceSheet,
+    prev_sheet: Option<&RepriceSheet>,
+    grid_override: &HashMap<String, u32>,
+) -> (usize, bool) {
+    let Some(prev) = prev_sheet else {
+        return (0, false);
+    };
+    if prev.items.is_empty() || new_sheet.items.is_empty() {
+        return (0, false);
+    }
+
+    let prev_priced: HashMap<&str, &RepriceItem> = prev
+        .items
+        .iter()
+        .filter(|it| !is_unpriced_reprice_item(it))
+        .map(|it| (it.id.as_str(), it))
+        .collect();
+    if prev_priced.is_empty() {
+        return (0, false);
+    }
+
+    let total_new = new_sheet.items.len();
+    let failed_new = new_sheet
+        .items
+        .iter()
+        .filter(|it| is_unpriced_reprice_item(it))
+        .count();
+    let overlapping_prev = new_sheet
+        .items
+        .iter()
+        .filter(|it| prev_priced.contains_key(it.id.as_str()))
+        .count();
+    let regressed = new_sheet
+        .items
+        .iter()
+        .filter(|it| is_unpriced_reprice_item(it) && prev_priced.contains_key(it.id.as_str()))
+        .count();
+
+    let mass_degraded =
+        failed_new * 2 > total_new || (overlapping_prev > 0 && regressed * 2 > overlapping_prev);
+    if !mass_degraded {
+        return (0, false);
+    }
+
+    let mut preserved = 0usize;
+    for item in &mut new_sheet.items {
+        if !is_unpriced_reprice_item(item) {
+            continue;
+        }
+        let Some(&prev_item) = prev_priced.get(item.id.as_str()) else {
+            continue;
+        };
+        if prev_item.current_price != item.current_price {
+            continue;
+        }
+        item.action = prev_item.action.clone();
+        item.new_price = prev_item.new_price.clone();
+        item.reason = prev_item.reason.clone();
+        if item.inflation_bleed_pct.is_none() {
+            item.inflation_bleed_pct = prev_item.inflation_bleed_pct;
+        }
+        preserved += 1;
+    }
+
+    if preserved > 0 {
+        new_sheet.tabs = rebuild_reprice_tabs(&new_sheet.items, grid_override);
+        tracing::warn!(
+            preserved,
+            failed_new,
+            total_new,
+            "merchant reprice scan mass-degraded (>50% Unavailable/429); preserved previous priced verdicts instead of wiping sheet"
+        );
+        eprintln!(
+            "[merchant] WARNING: {failed_new}/{total_new} listings lacked price evidence (Unavailable/429); preserved {preserved} prior priced verdicts instead of wiping reprice_sheet.json"
+        );
+        (preserved, false)
+    } else {
+        tracing::warn!(
+            failed_new,
+            total_new,
+            prev_priced_count = prev_priced.len(),
+            "merchant reprice scan mass-degraded (>50% Unavailable/429) with 0 preservable listings; refusing to overwrite existing priced reprice_sheet.json"
+        );
+        eprintln!(
+            "[merchant] WARNING: {failed_new}/{total_new} listings lacked price evidence (Unavailable/429); keeping existing reprice_sheet.json on disk untouched"
+        );
+        (0, true)
     }
 }
 
@@ -1028,9 +1159,15 @@ pub fn run_merchant_reprice_scan(
     sheet.account = Some(cfg.account.clone());
 
     let sheet_path = reprice_sheet_path(&opts.state_dir, &opts.league);
-    sheet
-        .save_atomic(&sheet_path)
-        .with_context(|| format!("failed to save {}", sheet_path.display()))?;
+    let prev_sheet = RepriceSheet::load(&sheet_path).ok();
+    let (_, skip_overwrite) =
+        reconcile_degraded_reprice_sheet(&mut sheet, prev_sheet.as_ref(), &cfg.grid_override);
+
+    if !skip_overwrite {
+        sheet
+            .save_atomic(&sheet_path)
+            .with_context(|| format!("failed to save {}", sheet_path.display()))?;
+    }
 
     // Preserve existing reprice_done.json sidecar state and merge it into the returned sheet.
     let done_path = reprice_done_path(&opts.state_dir, &opts.league);
@@ -2149,5 +2286,166 @@ Item Level: 70
         );
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn cached_merchant_scan_runs_offline_and_preserves_existing_priced_sheet() {
+        let dir = std::env::temp_dir().join(format!(
+            "poe2-merchant-cached-preserve-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let league = "CachedMerchantPreserve";
+        let lg_dir = league_state_dir(&dir, league);
+        std::fs::create_dir_all(&lg_dir).unwrap();
+
+        CraftStashConfig {
+            account: "TestExile#1234".into(),
+            ..Default::default()
+        }
+        .save_atomic(&craft_stash_config_path(&dir, league))
+        .unwrap();
+
+        let mut cache: HashMap<String, TradeMerchantEntry> = HashMap::new();
+        cache.insert(
+            "m-cut".into(),
+            make_merchant_entry("m-cut", "Boots", 0, 0, 12.0, "divine", "2026-12-20T00:00:00Z"),
+        );
+        cache.insert(
+            "m-raise".into(),
+            make_merchant_entry("m-raise", "Boots", 2, 0, 2.0, "divine", "2026-12-26T16:00:00Z"),
+        );
+        cache.insert(
+            "m-craft".into(),
+            make_merchant_entry("m-craft", "Boots", 4, 0, 4.0, "divine", "2026-12-26T16:00:00Z"),
+        );
+        std::fs::write(
+            lg_dir.join("merchant_item_cache.json"),
+            serde_json::to_vec(&cache).unwrap(),
+        )
+        .unwrap();
+
+        // Seed a working reprice_sheet.json with priced CUT / RAISE / CRAFT verdicts.
+        let prev_items = vec![
+            RepriceItem {
+                id: "m-cut".into(),
+                name: "Ghoul Road".into(),
+                base: "Sekhema Sandals".into(),
+                tab: "Boots".into(),
+                x: 0,
+                y: 0,
+                w: 2,
+                h: 2,
+                current_price: "12d".into(),
+                new_price: "9d".into(),
+                action: "CUT".into(),
+                reason: "Stale 72.0h (72h+ decay; live 10d, fast 8d)".into(),
+                age_hours: 72.0,
+                inflation_bleed_pct: None,
+            },
+            RepriceItem {
+                id: "m-raise".into(),
+                name: "Ghoul Road".into(),
+                base: "Sekhema Sandals".into(),
+                tab: "Boots".into(),
+                x: 2,
+                y: 0,
+                w: 2,
+                h: 2,
+                current_price: "2d".into(),
+                new_price: "3d".into(),
+                action: "RAISE".into(),
+                reason: "Underpriced vs live 4d (2.0h)".into(),
+                age_hours: 2.0,
+                inflation_bleed_pct: None,
+            },
+            RepriceItem {
+                id: "m-craft".into(),
+                name: "Ghoul Road".into(),
+                base: "Sekhema Sandals".into(),
+                tab: "Boots".into(),
+                x: 4,
+                y: 0,
+                w: 2,
+                h: 2,
+                current_price: "4d".into(),
+                new_price: "4d".into(),
+                action: "CRAFT".into(),
+                reason: "Craft: Essence of Horror (+2.8d EV -> 7.0d)".into(),
+                age_hours: 2.0,
+                inflation_bleed_pct: None,
+            },
+        ];
+        let prev_sheet = RepriceSheet {
+            schema_version: Some(SUPPORTED_SHEET_SCHEMA_VERSION),
+            at_utc: "2026-12-26T18:00:00Z".into(),
+            account: Some("TestExile#1234".into()),
+            grid_rect: None,
+            tabs: rebuild_reprice_tabs(&prev_items, &HashMap::new()),
+            items: prev_items,
+            done_ids: Vec::new(),
+        };
+        let sheet_path = reprice_sheet_path(&dir, league);
+        prev_sheet.save_atomic(&sheet_path).unwrap();
+
+        let t0 = std::time::Instant::now();
+        let opts = MerchantScanOptions {
+            league: league.into(),
+            state_dir: dir.clone(),
+            data_dir: dir.join("empty_data"),
+            account_override: None,
+            from_cache_only: true,
+            force_rescan: false,
+            min_craft_net_div: 0.0,
+        };
+        let sheet = run_merchant_reprice_scan(&opts, None).expect("cached merchant scan");
+        assert!(
+            t0.elapsed().as_secs_f64() < 5.0,
+            "offline --cached merchant scan must never trigger live poe2price storms (took {:?})",
+            t0.elapsed()
+        );
+        assert_eq!(sheet.tabs["Boots"].cut, 1);
+        assert_eq!(sheet.tabs["Boots"].raise, 1);
+        assert_eq!(sheet.tabs["Boots"].craft, 1);
+        assert_eq!(sheet.tabs["Boots"].hold, 0);
+
+        let disk_sheet = load_reprice_sheet(&dir, league).expect("reload reprice_sheet.json");
+        assert_eq!(disk_sheet.tabs["Boots"].cut, 1);
+        assert_eq!(disk_sheet.tabs["Boots"].raise, 1);
+        assert_eq!(disk_sheet.tabs["Boots"].craft, 1);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reconcile_degraded_reprice_sheet_preserves_on_mass_429_and_accepts_healthy_scans() {
+        let prev = sample_sheet();
+
+        // 1. Mass 429 (> 50% unpriced): 3 of 4 items degraded -> MUST preserve prior verdicts
+        let mut degraded = prev.clone();
+        for it in degraded.items.iter_mut().take(3) {
+            it.action = "HOLD".into();
+            it.new_price = it.current_price.clone();
+            it.reason = "No price evidence — verify manually".into();
+        }
+        degraded.tabs = rebuild_reprice_tabs(&degraded.items, &HashMap::new());
+        let (preserved, skip) =
+            reconcile_degraded_reprice_sheet(&mut degraded, Some(&prev), &HashMap::new());
+        assert_eq!(preserved, 3);
+        assert!(!skip);
+        assert_eq!(degraded.tabs["Boots"].cut, 1);
+        assert_eq!(degraded.tabs["2+d"].cut, 2);
+
+        // 2. Healthy scan (<= 50% unpriced: only 1 of 4 unpriced): accept fresh verdicts normally
+        let mut healthy = prev.clone();
+        healthy.items[0].action = "HOLD".into();
+        healthy.items[0].new_price = healthy.items[0].current_price.clone();
+        healthy.items[0].reason = "No price evidence — verify manually".into();
+        healthy.tabs = rebuild_reprice_tabs(&healthy.items, &HashMap::new());
+        let (preserved_h, skip_h) =
+            reconcile_degraded_reprice_sheet(&mut healthy, Some(&prev), &HashMap::new());
+        assert_eq!(preserved_h, 0);
+        assert!(!skip_h);
+        assert_eq!(healthy.items[0].action, "HOLD");
     }
 }

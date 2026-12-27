@@ -397,10 +397,16 @@ where
         return p.is_file().then(|| p.to_path_buf());
     }
 
-    // 1) POE2PRICE_BIN env var
+    // 1) POE2PRICE_BIN env var (explicit "none"/"off"/"disabled" disables subprocess lookup)
     if let Some(raw) = get_env(ENV_POE2PRICE_BIN) {
         let s = raw.to_string_lossy();
         let trimmed = s.trim();
+        if trimmed.eq_ignore_ascii_case("none")
+            || trimmed.eq_ignore_ascii_case("off")
+            || trimmed.eq_ignore_ascii_case("disabled")
+        {
+            return None;
+        }
         if !trimmed.is_empty() {
             let p = PathBuf::from(trimmed);
             if p.is_file() {

@@ -256,7 +256,8 @@ where
         opt.delta_vs_second_div = if pos == 0 {
             margin
         } else {
-            -((best_val - opt.value_div).max(0.0) * 10_000.0).round() * 0.0001
+            let diff = ((best_val - opt.value_div).max(0.0) * 10_000.0).round() * 0.0001;
+            if diff <= 1e-6 { 0.0 } else { -diff }
         };
     }
 
@@ -274,16 +275,16 @@ where
     let best_pick_num = ranked_opts[0].index + 1;
     let verdict_banner = if any_missing {
         format!(
-            "CHECK — partial unveil pricing ({priced_count}/{} priced; best priced #{best_pick_num}: {best_val:.2}d)",
+            "CHECK — partial unveil pricing ({priced_count}/{} priced; best priced Box#{best_pick_num}: {best_val:.2}d)",
             real_opts.len()
         )
     } else if recommend_echoes_reroll {
         format!(
-            "REROLL w/ Abyssal Echoes ({echoes_cost_div:.2}d) — all {} options weak (best #{best_pick_num}: {best_val:.2}d vs {base_value_div:.2}d base)",
+            "REROLL w/ Abyssal Echoes ({echoes_cost_div:.2}d) — all {} options weak (best Box#{best_pick_num}: {best_val:.2}d vs {base_value_div:.2}d base)",
             real_opts.len()
         )
     } else {
-        format!("PICK #{best_pick_num} ({best_val:.2}d, +{margin:.2}d over #2)")
+        format!("PICK Box#{best_pick_num} ({best_val:.2}d, +{margin:.2}d over 2nd)")
     };
 
     Ok(V3UnveilReport {

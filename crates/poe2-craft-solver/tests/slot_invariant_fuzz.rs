@@ -229,10 +229,15 @@ fn assert_legal_actions_invariants(
             );
         }
 
-        if matches!(meta.slot_id, SLOT_QUIVER | SLOT_JEWEL) {
+        if meta.slot_id == SLOT_QUIVER {
             assert_ne!(
                 act.kind, ACT_ELDRA,
-                "[{label}] Gear Bloodvial MUST NOT be legal on Quiver/Jewel ({act_lbl})"
+                "[{label}] Gear Bloodvial MUST NOT be legal on Quiver ({act_lbl})"
+            );
+        } else if meta.slot_id == SLOT_JEWEL && act.kind == ACT_ELDRA {
+            assert!(
+                act_lbl.contains("Bloodstone of Sevira") && !act_lbl.contains("Bloodvial"),
+                "[{label}] Jewel bloodmark action must be Bloodstone of Sevira (never gear Bloodvial), got ({act_lbl})"
             );
         }
 

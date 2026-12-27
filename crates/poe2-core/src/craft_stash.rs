@@ -180,7 +180,10 @@ pub(crate) fn is_unavailable_or_check_verdict(
     item: &CraftStashItem,
     meta: Option<&CraftStashVerdictMeta>,
 ) -> bool {
-    if item.short_tag.eq_ignore_ascii_case("CHECK") || item.short_tag.eq_ignore_ascii_case("CHK") {
+    if item.short_tag.eq_ignore_ascii_case("CHECK")
+        || item.short_tag.eq_ignore_ascii_case("CHK")
+        || item.top_kind.eq_ignore_ascii_case("CHECK")
+    {
         return true;
     }
     if item.best_move.eq_ignore_ascii_case("Check Manually")
@@ -304,6 +307,63 @@ pub(crate) fn collect_poe2price_warm_texts(
     (batch_texts, per_item)
 }
 
+/// Run the V3 Craft Advisor strictly offline (`offline = true` for Stage A `poe2price` / local
+/// model, Stage B disk-cached live comps only, and Stage C outcome pricing), making ZERO
+/// subprocess or network calls so `--cached` runs complete in `<1s` without tripping HTTP 429.
+pub(crate) fn advise_item_v3_offline(req: &CraftAdvisorRequest<'_>) -> Result<CraftAdvisorReport> {
+    let parsed = parse_poe2_item(req.item_text, req.pdb)
+        .map_err(|e| anyhow::anyhow!("Failed to parse PoE2 item: {e}"))?;
+    let (_, meta) = poe2_craft_solver::state_from_parsed(&parsed);
+    let fin = poe2_craft_solver::compute_finishing_cost(&meta, req.prices);
+
+    let mut price_req = poe2_merchant::V3PriceRequest::new(
+        req.item_text,
+        req.league,
+        req.league_dir.to_path_buf(),
+        req.prices.effective_cpd(),
+        req.prices.effective_epd(),
+    );
+    price_req.allow_live_comps = false;
+    price_req.offline = true;
+    price_req.no_cache = req.no_cache;
+    price_req.poesessid = req.poesessid.map(str::to_string);
+    price_req.poe2price_bin = req.bin_override.map(Path::to_path_buf);
+    price_req.parsed = Some(parsed);
+    price_req.finishing_cost_div = Some(fin.total_div);
+
+    let pricing = poe2_merchant::price_item_v3(&price_req)?;
+    poe2_merchant::advise_item_v3_with_evaluator(req, pricing, |texts| {
+        poe2_merchant::craft_advisor::price_outcome_texts_with_local_model(
+            texts,
+            req.league,
+            req.league_dir,
+            req.prices.effective_epd(),
+            true,
+            req.no_cache,
+            req.bin_override,
+            req.pdb,
+        )
+    })
+}
+
+/// Returns `true` if `top_kind` represents a Forgemark (`Hide` / `Gold` / `Iron`) crafting move
+/// whose concise tile/overlay tag should be `HIDE` (never `DESEC`).
+pub(crate) fn is_forgemark_kind(top_kind: &str) -> bool {
+    matches!(
+        top_kind.trim().to_ascii_uppercase().as_str(),
+        "HIDE_1"
+            | "HIDE_35"
+            | "HIDE_50"
+            | "HIDE_S_1"
+            | "HIDE_S_35"
+            | "HIDE_S_50"
+            | "HIDE_2X_P"
+            | "HIDE_2X_S"
+            | "UNVEIL_FM"
+            | "UPGRADE_FM"
+    )
+}
+
 /// Map a V3 [`AdvisorMove`] to a canonical `top_kind` token understood by [`OrbBucket::classify`]
 /// and [`short_tag_for_move`].
 pub(crate) fn map_advisor_move_to_kind(mv: &AdvisorMove) -> &'static str {
@@ -334,11 +394,11 @@ pub(crate) fn map_advisor_move_to_kind(mv: &AdvisorMove) -> &'static str {
     if id == "desecrate_open_s" {
         return "RIB_S";
     }
-    if id == "forgemark_1x" {
-        return "HIDE_35";
-    }
     if id == "forgemark_2x" {
         return "HIDE_2X_P";
+    }
+    if id == "forgemark_1x" || id.starts_with("forgemark") {
+        return "HIDE_35";
     }
     if id.starts_with("whittle") || badge == "WHITTLE" {
         return "WHITTLE";
@@ -351,6 +411,18 @@ pub(crate) fn map_advisor_move_to_kind(mv: &AdvisorMove) -> &'static str {
     }
 
     let low = mv.short_name.to_ascii_lowercase();
+    let is_forgemark_name = low.contains("forgemark")
+        || low.contains("incurable hide")
+        || low.contains("undying hide")
+        || low.contains("scarlet hide")
+        || low.contains("auric gold")
+        || low.contains("eternal gold")
+        || low.contains("vermilion gold")
+        || low.contains("sanguine iron")
+        || low.contains("sovereign iron")
+        || low.contains("crimson iron")
+        || low.contains("hide");
+
     if low.contains("horror") {
         "HORROR"
     } else if low.contains("essence") {
@@ -374,11 +446,14 @@ pub(crate) fn map_advisor_move_to_kind(mv: &AdvisorMove) -> &'static str {
         "CHAOS_1C"
     } else if low.contains("exalt") {
         "EXALT_P"
+    } else if badge == "HIDE" || is_forgemark_name {
+        if low.contains("2x") {
+            "HIDE_2X_P"
+        } else {
+            "HIDE_35"
+        }
     } else if low.contains("desecrat")
         || low.contains("unveil")
-        || low.contains("hide")
-        || low.contains("forgemark")
-        || badge == "HIDE"
         || badge == "DESECRATE"
         || badge == "CYCLE"
     {
@@ -766,13 +841,13 @@ pub fn classify_v3_advisor_item_with_min_net(
             price_tag: entry.price_tag.clone(),
             verdict: CraftVerdict::Sell,
             orb_bucket: OrbBucket::Other,
-            short_tag: "CHECK".to_string(),
+            short_tag: "CHK".to_string(),
             as_is_d: 0.0,
             opt_ev_d: 0.0,
             net_gain_d: 0.0,
             step_cost_d: 0.0,
             best_move: "Check Manually".to_string(),
-            top_kind: "STOP".to_string(),
+            top_kind: "CHECK".to_string(),
             summary_line: "ML pricer unavailable/rate-limited — check live Trade2 comps"
                 .to_string(),
             item_text: entry.item_text.clone(),
@@ -858,6 +933,8 @@ pub fn classify_v3_advisor_item_with_min_net(
     };
     let short_tag = if verdict == CraftVerdict::Craft && top_kind == "FINISH" {
         "FINISH".to_string()
+    } else if verdict == CraftVerdict::Craft && is_forgemark_kind(top_kind) {
+        "HIDE".to_string()
     } else {
         short_tag_for_move(verdict, top_kind, &best_move)
     };
@@ -1186,7 +1263,10 @@ pub(crate) fn evaluate_trade_stash_entries_v3_at(
             );
         }
 
-        // Pass 1a: Warm poe2price cache across all unique items (raw + projected) in ONE parallel batch (`0` Trade2 calls)
+        // Pass 1a: Warm poe2price cache across all unique items (raw + projected) in ONE parallel batch (`0` Trade2 calls).
+        // When `allow_live_comps` is false (`--cached` / offline evaluation), run strictly offline
+        // (`offline = true`) using only disk cache + local factor model so it finishes in <1s with zero 429 storms.
+        let offline_mode = !allow_live_comps;
         let unique_texts: Vec<&str> = unsolved_groups.iter().map(|g| g.text).collect();
         let (warm_texts, _) = collect_poe2price_warm_texts(&unique_texts, pdb);
         if !warm_texts.is_empty() {
@@ -1196,7 +1276,7 @@ pub(crate) fn evaluate_trade_stash_entries_v3_at(
                 league,
                 league_dir,
                 epd,
-                false,
+                offline_mode,
                 false,
                 None,
             );
@@ -1218,7 +1298,12 @@ pub(crate) fn evaluate_trade_stash_entries_v3_at(
                 poesessid,
                 bin_override: None,
             };
-            let res = advise_item_v3(&req).map_err(|e| format!("{e:#}"));
+            let res = if offline_mode {
+                advise_item_v3_offline(&req)
+            } else {
+                advise_item_v3(&req)
+            }
+            .map_err(|e| format!("{e:#}"));
             reports.push(res);
             let done = idx + 1;
             if total_unique >= 8 && (done.is_multiple_of(25) || done == total_unique) {
@@ -1317,11 +1402,31 @@ pub(crate) fn evaluate_trade_stash_entries_v3_at(
     }
 
     let items: Vec<CraftStashItem> = results.into_iter().flatten().collect();
+    let tabs = rebuild_craft_stash_tabs(&items, grid_override);
 
-    // Build per-tab metadata with auto-detected 12 vs 24 quad grid (honoring grid_override)
+    CraftStashSheet {
+        schema_version: CRAFT_STASH_SCHEMA_VERSION,
+        at_utc: now.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+        league: league.to_string(),
+        account: account.to_string(),
+        chaos_per_div: cpd,
+        grid_rect: None,
+        tabs,
+        items,
+        done_ids: HashSet::new(),
+    }
+}
+
+/// Rebuild per-tab metadata with auto-detected 12 vs 24 quad grid (honoring `grid_override`).
+/// Unpriced `CHK` / `CHECK` (`as_is_d <= 0.0`) items are NOT counted as `sell` so failed-pricer
+/// entries never inflate SELL counts.
+pub(crate) fn rebuild_craft_stash_tabs(
+    items: &[CraftStashItem],
+    grid_override: &HashMap<String, u32>,
+) -> HashMap<String, CraftStashTabMeta> {
     let mut tabs: HashMap<String, CraftStashTabMeta> = HashMap::new();
     let mut max_extents: HashMap<String, u32> = HashMap::new();
-    for it in &items {
+    for it in items {
         let ext = (it.x + it.w.max(1)).max(it.y + it.h.max(1));
         max_extents
             .entry(it.tab.clone())
@@ -1339,7 +1444,11 @@ pub(crate) fn evaluate_trade_stash_entries_v3_at(
         meta.total += 1;
         match it.verdict {
             CraftVerdict::Craft => meta.craft += 1,
-            CraftVerdict::Sell => meta.sell += 1,
+            CraftVerdict::Sell => {
+                if !(is_unavailable_or_check_verdict(it, None) && it.as_is_d <= 0.0) {
+                    meta.sell += 1;
+                }
+            }
             CraftVerdict::Junk => meta.junk += 1,
         }
     }
@@ -1354,16 +1463,137 @@ pub(crate) fn evaluate_trade_stash_entries_v3_at(
         }
     }
 
-    CraftStashSheet {
-        schema_version: CRAFT_STASH_SCHEMA_VERSION,
-        at_utc: now.format("%Y-%m-%dT%H:%M:%SZ").to_string(),
-        league: league.to_string(),
-        account: account.to_string(),
-        chaos_per_div: cpd,
-        grid_rect: None,
-        tabs,
-        items,
-        done_ids: HashSet::new(),
+    tabs
+}
+
+/// Mass-failure guard for Craft Stash scans: if a previous `craft_stash_sheet.json` had priced
+/// items AND the new scan suffers `> 50%` `Unavailable` / `CHECK` failures (e.g. HTTP 429 storm
+/// or cold `--cached` run), preserve prior valid verdicts for every failed item (keeping original
+/// `priced_at_epoch_s` metadata and refreshing live tab/coords), rebuild tab counts, and emit a
+/// clear `tracing::warn!`.
+///
+/// Returns `(preserved_count, should_skip_disk_overwrite)`.
+pub(crate) fn reconcile_degraded_craft_stash_sheet(
+    new_sheet: &mut CraftStashSheet,
+    prev_sheet: Option<&CraftStashSheet>,
+    prev_meta: &HashMap<String, CraftStashVerdictMeta>,
+    next_meta: &mut HashMap<String, CraftStashVerdictMeta>,
+    now_epoch_s: i64,
+    grid_override: &HashMap<String, u32>,
+) -> (usize, bool) {
+    let Some(prev) = prev_sheet else {
+        return (0, false);
+    };
+    if prev.items.is_empty() || new_sheet.items.is_empty() {
+        return (0, false);
+    }
+
+    let prev_valid: HashMap<&str, &CraftStashItem> = prev
+        .items
+        .iter()
+        .filter(|it| !is_unavailable_or_check_verdict(it, prev_meta.get(&it.id)))
+        .map(|it| (it.id.as_str(), it))
+        .collect();
+    if prev_valid.is_empty() {
+        return (0, false);
+    }
+
+    let total_new = new_sheet.items.len();
+    let failed_new = new_sheet
+        .items
+        .iter()
+        .filter(|it| is_unavailable_or_check_verdict(it, next_meta.get(&it.id)))
+        .count();
+    let overlapping_prev_valid = new_sheet
+        .items
+        .iter()
+        .filter(|it| prev_valid.contains_key(it.id.as_str()))
+        .count();
+    let regressed = new_sheet
+        .items
+        .iter()
+        .filter(|it| {
+            is_unavailable_or_check_verdict(it, next_meta.get(&it.id))
+                && prev_valid.contains_key(it.id.as_str())
+        })
+        .count();
+
+    let mass_degraded = failed_new * 2 > total_new
+        || (overlapping_prev_valid > 0 && regressed * 2 > overlapping_prev_valid);
+    if !mass_degraded {
+        return (0, false);
+    }
+
+    let prev_sheet_ts = DateTime::parse_from_rfc3339(prev.at_utc.trim())
+        .ok()
+        .map(|dt| dt.timestamp())
+        .unwrap_or(0);
+
+    let mut preserved = 0usize;
+    let mut preserved_non_expired = 0usize;
+    for item in &mut new_sheet.items {
+        if !is_unavailable_or_check_verdict(item, next_meta.get(&item.id)) {
+            continue;
+        }
+        let Some(&prev_item) = prev_valid.get(item.id.as_str()) else {
+            continue;
+        };
+        if !prev_item.item_text.is_empty()
+            && !item.item_text.is_empty()
+            && prev_item.item_text != item.item_text
+        {
+            continue;
+        }
+        let orig_meta = prev_meta
+            .get(&item.id)
+            .cloned()
+            .unwrap_or_else(|| CraftStashVerdictMeta {
+                priced_at_epoch_s: prev_sheet_ts,
+                price_source: if prev_item.summary_line.contains("[Live]") {
+                    "LiveCompsAndMl".to_string()
+                } else {
+                    "Cached".to_string()
+                },
+            });
+        if !is_verdict_expired(orig_meta.priced_at_epoch_s, now_epoch_s) {
+            preserved_non_expired += 1;
+        }
+        let mut restored = prev_item.clone();
+        restored.tab = item.tab.clone();
+        restored.x = item.x;
+        restored.y = item.y;
+        restored.w = item.w.max(1);
+        restored.h = item.h.max(1);
+        restored.price_tag = item.price_tag.clone();
+        *item = restored;
+        next_meta.insert(item.id.clone(), orig_meta);
+        preserved += 1;
+    }
+
+    if preserved > 0 {
+        new_sheet.tabs = rebuild_craft_stash_tabs(&new_sheet.items, grid_override);
+        tracing::warn!(
+            preserved,
+            preserved_non_expired,
+            failed_new,
+            total_new,
+            "craft-stash scan mass-degraded (>50% Unavailable/429); preserved previous priced verdicts instead of wiping sheet"
+        );
+        eprintln!(
+            "[craft-stash] WARNING: {failed_new}/{total_new} items failed to price (Unavailable/429); preserved {preserved} prior priced verdicts instead of wiping craft_stash_sheet.json"
+        );
+        (preserved, false)
+    } else {
+        tracing::warn!(
+            failed_new,
+            total_new,
+            prev_valid_count = prev_valid.len(),
+            "craft-stash scan mass-degraded (>50% Unavailable/429) with 0 preservable items; refusing to overwrite existing priced craft_stash_sheet.json"
+        );
+        eprintln!(
+            "[craft-stash] WARNING: {failed_new}/{total_new} items failed to price (Unavailable/429); keeping existing craft_stash_sheet.json on disk untouched"
+        );
+        (0, true)
     }
 }
 
@@ -1547,6 +1777,10 @@ pub fn run_craft_stash_scan(
     let solver_prices = solver_prices_from_book(&book);
 
     let sheet_path = craft_stash_sheet_path(&opts.state_dir, &opts.league);
+    let meta_path = craft_stash_verdict_meta_path(&league_dir);
+    let prev_sheet = CraftStashSheet::load(&sheet_path).ok();
+    let prev_meta = load_verdict_meta(&meta_path);
+
     let existing_items: Option<HashMap<String, CraftStashItem>> =
         if !opts.from_cache_only && !opts.force_rescan {
             load_reusable_existing_items(&sheet_path, poe2db_path.as_deref())
@@ -1554,7 +1788,8 @@ pub fn run_craft_stash_scan(
             None
         };
 
-    let mut sheet = evaluate_trade_stash_entries_v3(
+    let now = Utc::now();
+    let mut sheet = evaluate_trade_stash_entries_v3_at(
         entries,
         &opts.league,
         &league_dir,
@@ -1566,11 +1801,27 @@ pub fn run_craft_stash_scan(
         opts.min_craft_net_div,
         !opts.from_cache_only,
         poesessid.as_deref(),
+        now,
     );
 
-    sheet
-        .save_atomic(&sheet_path)
-        .with_context(|| format!("failed to save {}", sheet_path.display()))?;
+    let mut next_meta = load_verdict_meta(&meta_path);
+    let (preserved, skip_overwrite) = reconcile_degraded_craft_stash_sheet(
+        &mut sheet,
+        prev_sheet.as_ref(),
+        &prev_meta,
+        &mut next_meta,
+        now.timestamp(),
+        &cfg.grid_override,
+    );
+    if preserved > 0 {
+        save_verdict_meta(&meta_path, &next_meta);
+    }
+
+    if !skip_overwrite {
+        sheet
+            .save_atomic(&sheet_path)
+            .with_context(|| format!("failed to save {}", sheet_path.display()))?;
+    }
 
     let done_path = craft_stash_done_path(&opts.state_dir, &opts.league);
     let done = load_done_state_checked(&done_path)?;
@@ -1759,21 +2010,37 @@ pub fn overlay_labels_with_min_gain(
                 });
             }
             CraftVerdict::Sell => {
-                sell_cnt += 1;
-                let price = format_listable_price(it.as_is_d, cpd);
-                labels.push(HudLabel {
-                    bounds,
-                    text: price,
-                    tier: PriceTier::Normal,
-                    mark: Some("SELL".into()),
-                    caption: Some(it.name.clone()),
-                    highlight: true,
-                    unit_hint: Some("SELL".into()),
-                    show_div_icon: false,
-                    color: Some("#66B8FF".into()),
-                    font_size: Some(if grid_dim > 12.0 { 11.0 } else { 14.5 }),
-                    dim: false,
-                });
+                if is_unavailable_or_check_verdict(it, None) && it.as_is_d <= 0.0 {
+                    labels.push(HudLabel {
+                        bounds,
+                        text: "CHK".to_string(),
+                        tier: PriceTier::Low,
+                        mark: Some("CHECK".into()),
+                        caption: Some(it.name.clone()),
+                        highlight: false,
+                        unit_hint: None,
+                        show_div_icon: false,
+                        color: Some("#F0C850".into()),
+                        font_size: Some(if grid_dim > 12.0 { 10.5 } else { 13.5 }),
+                        dim: false,
+                    });
+                } else {
+                    sell_cnt += 1;
+                    let price = format_listable_price(it.as_is_d, cpd);
+                    labels.push(HudLabel {
+                        bounds,
+                        text: price,
+                        tier: PriceTier::Normal,
+                        mark: Some("SELL".into()),
+                        caption: Some(it.name.clone()),
+                        highlight: true,
+                        unit_hint: Some("SELL".into()),
+                        show_div_icon: false,
+                        color: Some("#66B8FF".into()),
+                        font_size: Some(if grid_dim > 12.0 { 11.0 } else { 14.5 }),
+                        dim: false,
+                    });
+                }
             }
         }
     }
@@ -2735,6 +3002,220 @@ Item Level: 75
         // Missing done file still returns empty DoneState cleanly
         let missing_done = lg_dir.join("missing_done.json");
         assert!(load_done_state_checked(&missing_done).unwrap().done_ids.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn forgemark_short_tag_is_hide_never_desec() {
+        let entry = sample_entry("fm1", "Craft", 0, 0);
+        let pr = SolverPrices::empty(25.0, 250.0);
+
+        for (move_id, badge, short_name) in [
+            ("forgemark_2x", "HIDE", "2x Incurable Hide"),
+            ("forgemark_1x", "HIDE", "1x Incurable Hide"),
+            ("forgemark_1x", "CRAFT", "Auric Gold"),
+            ("forgemark_1x", "CRAFT", "Sanguine Iron"),
+            ("custom_fm", "CRAFT", "2x Undying Hide"),
+            ("custom_fm", "CRAFT", "Eternal Gold"),
+            ("custom_fm", "CRAFT", "Sovereign Iron"),
+        ] {
+            let rep = make_v3_report(
+                1.0,
+                move_id,
+                badge,
+                short_name,
+                4.5,
+                0.7,
+                V3PriceSource::LiveCompsAndMl,
+            );
+            let item = classify_v3_advisor_item(&entry, &rep, Some(&pr));
+            assert_eq!(item.verdict, CraftVerdict::Craft);
+            assert_eq!(
+                item.short_tag, "HIDE",
+                "Forgemark '{short_name}' (id={move_id}) MUST tag as HIDE, not DESEC (got {})",
+                item.short_tag
+            );
+            assert_eq!(item.orb_bucket, OrbBucket::Desecrate);
+        }
+
+        // Genuine Abyssal Desecration (Preserved Rib) must still tag as DESEC.
+        let rep_desec = make_v3_report(
+            1.0,
+            "desecrate_open_p",
+            "DESECRATE",
+            "Preserved Rib (Prefix)",
+            3.5,
+            0.3,
+            V3PriceSource::LiveCompsAndMl,
+        );
+        let desec_item = classify_v3_advisor_item(&entry, &rep_desec, Some(&pr));
+        assert_eq!(desec_item.verdict, CraftVerdict::Craft);
+        assert_eq!(desec_item.short_tag, "DESEC");
+    }
+
+    #[test]
+    fn unavailable_or_check_item_is_tagged_chk_and_excluded_from_sell_counts() {
+        let entry = sample_entry("unavail-1", "Wisdom1", 0, 0);
+        let pr = SolverPrices::empty(25.0, 250.0);
+        let rep = make_v3_report(
+            0.0,
+            "stop",
+            "CHECK",
+            "Check Manually",
+            0.0,
+            0.0,
+            V3PriceSource::Unavailable,
+        );
+        let item = classify_v3_advisor_item(&entry, &rep, Some(&pr));
+        assert_eq!(item.short_tag, "CHK");
+        assert_eq!(item.top_kind, "CHECK");
+        assert_eq!(item.orb_bucket, OrbBucket::Other);
+        assert!(is_unavailable_or_check_verdict(&item, None));
+
+        // Tab summary & F7 overlay must NOT inflate SELL counts with unpriced 0.0d CHK items.
+        let tabs = rebuild_craft_stash_tabs(std::slice::from_ref(&item), &HashMap::new());
+        assert_eq!(tabs["Wisdom1"].sell, 0);
+        assert_eq!(tabs["Wisdom1"].total, 1);
+
+        let sheet = CraftStashSheet {
+            schema_version: CRAFT_STASH_SCHEMA_VERSION,
+            at_utc: "2026-12-26T12:00:00Z".into(),
+            league: "Conquerors of Wraeclast".into(),
+            account: "TestExile#1234".into(),
+            chaos_per_div: 25.0,
+            grid_rect: None,
+            tabs,
+            items: vec![item],
+            done_ids: HashSet::new(),
+        };
+        let (labels, craft_cnt, sell_cnt, junk_cnt) =
+            overlay_labels_with_min_gain(&sheet, "Wisdom1", 0.0);
+        assert_eq!((craft_cnt, sell_cnt, junk_cnt), (0, 0, 0));
+        assert_eq!(labels.len(), 1);
+        assert_eq!(labels[0].text, "CHK");
+        assert_eq!(labels[0].mark.as_deref(), Some("CHECK"));
+    }
+
+    #[test]
+    fn craft_stash_cached_runs_offline_and_preserves_existing_sheet_on_mass_unavailable() {
+        let dir = std::env::temp_dir().join(format!(
+            "poe2_craft_stash_cached_preserve_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let league = "CachedPreserveLeague";
+        let lg_dir = league_state_dir(&dir, league);
+        std::fs::create_dir_all(&lg_dir).unwrap();
+
+        CraftStashConfig {
+            account: "TestExile#1234".into(),
+            ..Default::default()
+        }
+        .save_atomic(&craft_stash_config_path(&dir, league))
+        .unwrap();
+
+        let pr = SolverPrices::empty(25.0, 250.0);
+        let e1 = sample_entry("cs-1", "Wisdom1", 0, 0);
+        let e2 = sample_entry("cs-2", "Wisdom1", 2, 0);
+        let e3 = sample_entry("cs-3", "Wisdom1", 4, 0);
+
+        let mut item_cache = HashMap::new();
+        item_cache.insert(e1.id.clone(), e1.clone());
+        item_cache.insert(e2.id.clone(), e2.clone());
+        item_cache.insert(e3.id.clone(), e3.clone());
+        std::fs::write(
+            lg_dir.join("craft_stash_item_cache.json"),
+            serde_json::to_vec(&item_cache).unwrap(),
+        )
+        .unwrap();
+
+        // Seed an existing working craft_stash_sheet.json with 3 priced verdicts (1 CRAFT, 2 SELL).
+        let prev_items = vec![
+            classify_v3_advisor_item(
+                &e1,
+                &make_v3_report(
+                    1.2,
+                    "forgemark_2x",
+                    "HIDE",
+                    "2x Incurable Hide",
+                    4.2,
+                    0.7,
+                    V3PriceSource::LiveCompsAndMl,
+                ),
+                Some(&pr),
+            ),
+            classify_v3_advisor_item(
+                &e2,
+                &make_v3_report(
+                    2.5,
+                    "stop",
+                    "STOP",
+                    "Sell As-Is",
+                    2.5,
+                    0.0,
+                    V3PriceSource::LiveCompsAndMl,
+                ),
+                Some(&pr),
+            ),
+            classify_v3_advisor_item(
+                &e3,
+                &make_v3_report(
+                    1.8,
+                    "stop",
+                    "STOP",
+                    "Sell As-Is",
+                    1.8,
+                    0.0,
+                    V3PriceSource::MlPrior,
+                ),
+                Some(&pr),
+            ),
+        ];
+        let prev_sheet = CraftStashSheet {
+            schema_version: CRAFT_STASH_SCHEMA_VERSION,
+            at_utc: Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            league: league.into(),
+            account: "TestExile#1234".into(),
+            chaos_per_div: 25.0,
+            grid_rect: None,
+            tabs: rebuild_craft_stash_tabs(&prev_items, &HashMap::new()),
+            items: prev_items,
+            done_ids: HashSet::new(),
+        };
+        let sheet_path = craft_stash_sheet_path(&dir, league);
+        prev_sheet.save_atomic(&sheet_path).unwrap();
+
+        // Run `--cached` with empty poe2price cache -> offline evaluation gets Unavailable for all 3,
+        // so mass-degradation guard MUST preserve all 3 prior priced verdicts on disk & in return value.
+        let t0 = std::time::Instant::now();
+        let opts = CraftStashScanOptions {
+            league: league.into(),
+            state_dir: dir.clone(),
+            data_dir: dir.join("empty_data"),
+            account_override: None,
+            currency_override: None,
+            prices_override: None,
+            from_cache_only: true,
+            force_rescan: false,
+            min_craft_net_div: 0.0,
+        };
+        let sheet = run_craft_stash_scan(&opts, None).expect("cached craft-stash scan");
+        assert!(
+            t0.elapsed().as_secs_f64() < 5.0,
+            "offline --cached scan must never spawn live poe2price storms (took {:?})",
+            t0.elapsed()
+        );
+        assert_eq!(sheet.items.len(), 3);
+        assert_eq!(sheet.tabs["Wisdom1"].craft, 1);
+        assert_eq!(sheet.tabs["Wisdom1"].sell, 2);
+        let c1 = sheet.items.iter().find(|i| i.id == "cs-1").unwrap();
+        assert_eq!(c1.verdict, CraftVerdict::Craft);
+        assert_eq!(c1.short_tag, "HIDE");
+
+        let disk_sheet = CraftStashSheet::load(&sheet_path).expect("reload saved sheet");
+        assert_eq!(disk_sheet.tabs["Wisdom1"].craft, 1);
+        assert_eq!(disk_sheet.tabs["Wisdom1"].sell, 2);
 
         let _ = std::fs::remove_dir_all(&dir);
     }

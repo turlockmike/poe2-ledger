@@ -175,7 +175,7 @@ const CRAFTING_RULES: &[CraftingRule] = &[
         rule_section: "Removed PoE1 Mechanics",
         claim: "Recommends Orb of Alteration / alt-spamming / alt-regal crafting.",
         correction: "PoE2 1.0.1 has NO Orb of Alteration. Start from clean Normal/Magic bases with Greater/Perfect Transmute & Augment (min_ilvl 44/70 with Family Retention), or recover bases via the 3-to-1 Reforging Bench.",
-        match_all: &["orb of alteration|alteration orb|alt spam|alt-spam|alt regal|alt-regal|spam alteration|roll with alteration|use alteration"],
+        match_all: &["orb of alteration|alteration orb|alteration spam|alt spam|alt-spam|spamming alterations|alt regal|alt-regal|spam alteration|roll with alteration|use alteration"],
         unless: &["no orb of alteration", "no alteration"],
         allow_negation_veto: true,
         numeric_gate: NumericGate::None,
@@ -1242,5 +1242,23 @@ mod tests {
         let ids: Vec<&str> = rep.violations.iter().map(|v| v.id.as_str()).collect();
         assert!(!ids.contains(&"poe1_recombinator"), "Clause 1 was negated");
         assert!(ids.contains(&"poe1_orb_of_alteration"), "Clause 2 must still be caught");
+    }
+
+    #[test]
+    fn catches_alteration_spam_variants_without_false_positives() {
+        assert_caught(
+            "Alteration spam this magic ring until you hit T1 life.",
+            "poe1_orb_of_alteration",
+        );
+        assert_caught(
+            "Alt spam your magic boots for 35% movement speed.",
+            "poe1_orb_of_alteration",
+        );
+        assert_caught(
+            "Try spamming alterations on your wand base first.",
+            "poe1_orb_of_alteration",
+        );
+        assert_clean("PoE2 has no alteration spam or alt spam; start with Greater Transmute.");
+        assert_clean("Never use alteration spam in Path of Exile 2.");
     }
 }

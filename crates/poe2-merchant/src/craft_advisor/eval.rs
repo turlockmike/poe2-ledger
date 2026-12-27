@@ -296,42 +296,46 @@ where
 }
 
 /// Pure `<1ms` ratio-anchoring, downside-hurdle, and ranking pass over pre-collected candidate
-/// outcomes and pre-fetched Stage C `batch_prices` against the final Stage B [`V3PriceVerdict`].
-pub fn score_candidates_with_batch_prices(
+/// outcomes and pre-fetched Stage C `batch_prices` against the final Stage B [`V3PriceVerdict`],
+/// returning `(ranked_moves, dropped_unpriced_craft_moves)`.
+pub fn score_candidates_with_batch_prices_checked(
     candidates: &[CandidateMove],
     pricing: &V3PriceVerdict,
     min_craft_net_div: f64,
     collected: &CollectedOutcomes,
     batch_prices: &[Option<f64>],
-) -> Vec<AdvisorMove> {
+) -> (Vec<AdvisorMove>, usize) {
     if pricing.source == V3PriceSource::Unavailable {
-        return vec![AdvisorMove {
-            move_id: "stop".to_string(),
-            short_name: "Check Manually".to_string(),
-            action_label: "ML pricer unavailable/rate-limited — check live Trade2 comps"
-                .to_string(),
-            badge: "CHECK".to_string(),
-            target_slot: String::new(),
-            target_mod: String::new(),
-            cost_div: 0.0,
-            ev_div: 0.0,
-            net_div: 0.0,
-            hit_prob: 1.0,
-            expected_downside_div: 0.0,
-            transparent_summary:
-                "ML pricer unavailable/rate-limited — check live Trade2 comps".to_string(),
-            outcomes: vec![OutcomeDetail {
-                label: "Check live Trade2 comps".to_string(),
-                prob: 1.0,
-                value_div: 0.0,
-                is_hit: true,
-                synthesized_text: None,
+        return (
+            vec![AdvisorMove {
+                move_id: "stop".to_string(),
+                short_name: "Check Manually".to_string(),
+                action_label: "ML pricer unavailable/rate-limited — check live Trade2 comps"
+                    .to_string(),
+                badge: "CHECK".to_string(),
+                target_slot: String::new(),
+                target_mod: String::new(),
+                cost_div: 0.0,
+                ev_div: 0.0,
+                net_div: 0.0,
+                hit_prob: 1.0,
+                expected_downside_div: 0.0,
+                transparent_summary:
+                    "ML pricer unavailable/rate-limited — check live Trade2 comps".to_string(),
+                outcomes: vec![OutcomeDetail {
+                    label: "Check live Trade2 comps".to_string(),
+                    prob: 1.0,
+                    value_div: 0.0,
+                    is_hit: true,
+                    synthesized_text: None,
+                }],
+                plan_steps: vec![
+                    "ML pricer unavailable/rate-limited — check live Trade2 comps".to_string(),
+                ],
+                top_mod_odds: Vec::new(),
             }],
-            plan_steps: vec![
-                "ML pricer unavailable/rate-limited — check live Trade2 comps".to_string(),
-            ],
-            top_mod_odds: Vec::new(),
-        }];
+            0,
+        );
     }
 
     let root_unified = if pricing.fair_div.is_finite() && pricing.fair_div > 0.0 {
@@ -356,6 +360,7 @@ pub fn score_candidates_with_batch_prices(
     }
 
     let mut scored: Vec<ScoredMove> = Vec::with_capacity(candidates.len());
+    let mut dropped_unpriced: usize = 0;
 
     for (cand_idx, cand) in candidates.iter().enumerate() {
         let is_stop = cand.move_id == "stop" || cand.badge.eq_ignore_ascii_case("STOP");
@@ -429,16 +434,15 @@ pub fn score_candidates_with_batch_prices(
             gross_vals.push(gross);
         }
         if missing_outcome_price && !is_stop && !is_unveil {
+            dropped_unpriced += 1;
             continue;
         }
 
-        // Pass 2: derive sibling RelativeToAnchor outcomes in 0.001ms & accumulate EV/downside
+        // Pass 2: derive sibling RelativeToAnchor outcomes in 0.001ms & enforce bucket
+        // monotonicity (Miss <= Mid <= Hit) so an unlearned jackpot inside Mid or an algebraic
+        // Miss can never exceed the Hit exemplar and explode EV.
+        let mut resolved_vals: Vec<f64> = Vec::with_capacity(cand.outcomes.len());
         for (out_idx, out) in cand.outcomes.iter().enumerate() {
-            let p = if out.prob.is_finite() && out.prob > 0.0 {
-                out.prob / prob_norm
-            } else {
-                0.0
-            };
             let gross = match out.algebra {
                 Some(OutcomeAlgebra::RelativeToAnchor {
                     anchor_outcome_idx,
@@ -468,7 +472,30 @@ pub fn score_candidates_with_batch_prices(
             } else {
                 (gross - out.extra_cost_div).max(0.0)
             };
-            let val = round_4dp(raw_val);
+            resolved_vals.push(round_4dp(raw_val));
+        }
+
+        let has_mid = cand.outcomes.iter().any(|o| o.label.starts_with("Mid "));
+        let has_miss = cand.outcomes.iter().any(|o| o.label.starts_with("Miss "));
+        if !is_stop && !is_unveil && (has_mid || has_miss) && resolved_vals.len() >= 2 {
+            let mut running_cap = resolved_vals[0];
+            for (idx, out) in cand.outcomes.iter().enumerate() {
+                if idx > 0 && (out.label.starts_with("Mid ") || out.label.starts_with("Miss ")) {
+                    if resolved_vals[idx] > running_cap {
+                        resolved_vals[idx] = running_cap;
+                    }
+                    running_cap = resolved_vals[idx];
+                }
+            }
+        }
+
+        for (out_idx, out) in cand.outcomes.iter().enumerate() {
+            let p = if out.prob.is_finite() && out.prob > 0.0 {
+                out.prob / prob_norm
+            } else {
+                0.0
+            };
+            let val = resolved_vals[out_idx];
 
             gross_ev += p * val;
             let loss = (root_unified - val).max(0.0);
@@ -612,6 +639,10 @@ pub fn score_candidates_with_batch_prices(
         stop_mv.badge = "VENDOR".to_string();
         stop_mv.transparent_summary =
             format!("Vendor for Gold ({:.2}d < 0.08d, no +EV craft)", root_unified);
+        stop_mv.plan_steps = vec!["Vendor for Gold (<0.08d, no +EV craft)".to_string()];
+        for o in &mut stop_mv.outcomes {
+            o.label = "Vendor for Gold".to_string();
+        }
     }
 
     let mut ordered = Vec::with_capacity(passing.len() + rejected.len() + 2);
@@ -621,7 +652,26 @@ pub fn score_candidates_with_batch_prices(
     ordered.extend(passing);
     ordered.push(stop_mv);
     ordered.extend(rejected);
-    ordered
+    (ordered, dropped_unpriced)
+}
+
+/// Pure `<1ms` ratio-anchoring, downside-hurdle, and ranking pass over pre-collected candidate
+/// outcomes and pre-fetched Stage C `batch_prices` against the final Stage B [`V3PriceVerdict`].
+pub fn score_candidates_with_batch_prices(
+    candidates: &[CandidateMove],
+    pricing: &V3PriceVerdict,
+    min_craft_net_div: f64,
+    collected: &CollectedOutcomes,
+    batch_prices: &[Option<f64>],
+) -> Vec<AdvisorMove> {
+    score_candidates_with_batch_prices_checked(
+        candidates,
+        pricing,
+        min_craft_net_div,
+        collected,
+        batch_prices,
+    )
+    .0
 }
 
 /// Canonical single-source-of-truth re-ranker for already-evaluated [`AdvisorMove`]s when the

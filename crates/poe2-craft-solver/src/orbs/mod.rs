@@ -31,7 +31,7 @@ use crate::solver::{
     ACT_UNVEIL_NO_ECHO, ACT_UPGRADE_FM, ACT_VOID_FLUX, ACT_WHITTLE_ERASURE_P,
     ACT_WHITTLE_ERASURE_S, ACT_WHITTLE_G, ACT_WHITTLE_P, Action, CATALYST_SPECS,
     CycleEssenceEntry, ModPools, SlotCapabilities, SolverPrices, abbreviate_cycle_essence,
-    add_trans, coalesce_trans, describe_mod_token, prune_states_top_k, resolve_caps,
+    add_trans, coalesce_trans, describe_mod_token_for_meta, prune_states_top_k, resolve_caps,
 };
 use crate::state::{
     CAT_JEWEL, CAT_JEWELLERY, CAT_QUIVER, CAT_WEAPON, CraftState, FAM_DEAD_P, FAM_DEAD_S,
@@ -543,7 +543,12 @@ pub(crate) fn slot_forgemark_names(
             "Preserved Jawbone",
         ),
         CAT_QUIVER => ("Sanguine Iron", "Sovereign Iron", "", "Preserved Jawbone"),
-        CAT_JEWEL => ("Raw Bloodstone", "Raw Bloodstone", "", "Preserved Cranium"),
+        CAT_JEWEL => (
+            "Raw Bloodstone",
+            "Raw Bloodstone",
+            "Bloodstone of Sevira",
+            "Preserved Cranium",
+        ),
         _ => (
             "Incurable Hide",
             "Undying Hide",
@@ -673,6 +678,10 @@ pub fn describe_orb_move(
             }
             let label = if meta.corrupted {
                 "STOP & SELL AS-IS (Corrupted — list directly)"
+            } else if st.is_unique() || meta.is_unique_item {
+                "STOP & SELL AS-IS (Unique — list directly)"
+            } else if meta.has_jewel_socket_rune {
+                "STOP & SELL AS-IS (Jewel Socket augment — no Iron Rune sockets)"
             } else if matches!(cat, CAT_JEWELLERY | CAT_QUIVER | CAT_JEWEL)
                 || matches!(meta.slot_id, SLOT_WAND | SLOT_STAFF | SLOT_SCEPTRE)
             {
@@ -721,9 +730,9 @@ pub fn describe_orb_move(
 
         OrbOp::Alchemy => OrbMoveDesc::new(
             "NONE",
-            "Orb of Alchemy (Normal/Magic -> 4-mod Rare)",
+            "Orb of Alchemy (Normal -> 4-mod Rare)",
             "Orb of Alchemy",
-            "Normal/Magic -> Rare (4 random mods from Prefix/Suffix pools)",
+            "Normal -> Rare (4 random mods from Prefix/Suffix pools)",
         ),
 
         OrbOp::Exalt {
@@ -994,7 +1003,7 @@ pub fn describe_orb_move(
                     let cnt = if is_sevira { caps.sevira_bloodmark_count } else { caps.bloodmark_count };
                     let concise = target_tok.map_or_else(
                         || nm.to_string(),
-                        |tok| format!("{nm} ({})", describe_mod_token(tok, meta.slot_id)),
+                        |tok| format!("{nm} ({})", describe_mod_token_for_meta(tok, meta)),
                     );
                     OrbMoveDesc::new(
                         "NONE",
@@ -1018,7 +1027,7 @@ pub fn describe_orb_move(
                     };
                     let concise = target_tok.map_or_else(
                         || nm.to_string(),
-                        |tok| format!("{nm} ({})", describe_mod_token(tok, meta.slot_id)),
+                        |tok| format!("{nm} ({})", describe_mod_token_for_meta(tok, meta)),
                     );
                     let summary = if kind == ForgemarkKind::Tier1 {
                         "Choose target mod to veil with Forgemark (ilvl<=64 base; stackable before 1 Reveal)".to_string()
@@ -1053,8 +1062,8 @@ pub fn describe_orb_move(
             let pair_str = match (t1, t2) {
                 (Some(a), Some(b)) => format!(
                     "{} + {}",
-                    describe_mod_token(a, meta.slot_id),
-                    describe_mod_token(b, meta.slot_id)
+                    describe_mod_token_for_meta(a, meta),
+                    describe_mod_token_for_meta(b, meta)
                 ),
                 _ => format!("2 dead {side_plural}"),
             };
@@ -1066,8 +1075,8 @@ pub fn describe_orb_move(
             let concise = match (t1, t2) {
                 (Some(a), Some(b)) => format!(
                     "2x {nm} ({} + {})",
-                    describe_mod_token(a, meta.slot_id),
-                    describe_mod_token(b, meta.slot_id)
+                    describe_mod_token_for_meta(a, meta),
+                    describe_mod_token_for_meta(b, meta)
                 ),
                 _ => format!("2x {nm}"),
             };

@@ -16,7 +16,7 @@ use crate::craft_advisor::pool_eval::{
 };
 use crate::craft_advisor::synth::{
     BREACH_MAX_QUALITY_MOD_TEXT, add_horror_and_project_runes, remove_mod_and_add,
-    replace_ele_res_with_chaos_res, set_catalyst_quality,
+    remove_two_mods_and_add, replace_ele_res_with_chaos_res, set_catalyst_quality,
 };
 use crate::local_model::{LocalFactorModel, ModelOverridesFile, normalize_mod_key_and_roll};
 use crate::poe2price::{Poe2PriceModFactor, project_unfinished_defences_for_poe2price};
@@ -1768,39 +1768,28 @@ pub fn generate_candidate_moves_with_model(
 
                         if !line0_top.is_empty() && !line1_top.is_empty() {
                             let synth_both = |l0: &str, l1: &str| -> String {
-                                let s1 = remove_mod_and_add(
+                                remove_two_mods_and_add(
                                     item_text,
                                     parsed,
-                                    Some(w0),
+                                    w0,
                                     (!l0.is_empty()).then_some(l0),
-                                    false,
+                                    w1,
+                                    (!l1.is_empty()).then_some(l1),
                                     true,
-                                    false,
-                                );
-                                if let Ok(p1) = poe2_craft_solver::parse_poe2_item(&s1, pdb) {
-                                    let rem1 = p1
-                                        .mods
-                                        .iter()
-                                        .position(|pm| pm.text == m1.text && !pm.fractured);
-                                    remove_mod_and_add(
-                                        &s1,
-                                        &p1,
-                                        rem1,
-                                        (!l1.is_empty()).then_some(l1),
-                                        false,
-                                        true,
-                                        false,
-                                    )
-                                } else {
-                                    s1
-                                }
+                                )
                             };
 
-                            // Exact symmetric joint probabilities (zero arbitrary clamps!)
-                            let p_both_hit = p0_good * p1_good;
-                            let p_only_0 = p0_good * p1_miss;
-                            let p_only_1 = p0_miss * p1_good;
-                            let p_both_miss = (p0_miss * p1_miss).max(0.0);
+                            // Exact symmetric joint probabilities normalized cleanly to sum 1.0
+                            let raw_both_hit = p0_good * p1_good;
+                            let raw_only_0 = p0_good * p1_miss;
+                            let raw_only_1 = p0_miss * p1_good;
+                            let raw_both_miss = (p0_miss * p1_miss).max(0.0);
+                            let raw_sum =
+                                (raw_both_hit + raw_only_0 + raw_only_1 + raw_both_miss).max(1e-9);
+                            let p_both_hit = raw_both_hit / raw_sum;
+                            let p_only_0 = raw_only_0 / raw_sum;
+                            let p_only_1 = raw_only_1 / raw_sum;
+                            let p_both_miss = raw_both_miss / raw_sum;
                             let both_removed_factor = (w0_factor * w1_factor).clamp(0.5, 25.0);
 
                             let mut joint_outcomes: Vec<CandidateOutcome> = Vec::with_capacity(4);
