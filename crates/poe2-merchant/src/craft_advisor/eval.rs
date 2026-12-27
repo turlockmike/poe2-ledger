@@ -25,8 +25,9 @@ use std::collections::HashMap;
 use std::path::Path;
 
 /// Maximum unique synthesized outcome texts priced per Craft Advisor solve (prioritized by
-/// candidate move order) so `Ctrl+C` never fires 15+ `poe2price` subprocesses.
-pub const MAX_ADVISOR_UNIQUE_OUTCOMES: usize = 8;
+/// candidate move order). Native local-model scoring runs in `<0.05ms`/item, so 32 outcomes
+/// covers all legal moves cleanly in `<2ms` without silently dropping Exalt/Forgemark/Chaos.
+pub const MAX_ADVISOR_UNIQUE_OUTCOMES: usize = 32;
 
 /// Deduplicated, budget-capped outcome batch ready for parallel `fetch_poe2price_batch` execution
 /// alongside Stage B live Trade2 comps.
@@ -501,6 +502,18 @@ pub fn score_candidates_with_batch_prices_checked(
         }
 
         let cost_div = round_4dp(cand.cost_div.max(0.0));
+        // For `finish_q20_iron`, `pricing.fair_div` already reflects the projected post-Q20/Iron
+        // value minus finishing cost; compare against the unprojected `as_is_ml_div` baseline so
+        // finishing cost is never double-counted against an already-projected root.
+        let move_baseline = if cand.move_id == "finish_q20_iron"
+            && pricing.projected_ml_div.is_some()
+            && pricing.as_is_ml_div.is_finite()
+            && pricing.as_is_ml_div > 0.0
+        {
+            (pricing.as_is_ml_div * scale).min(root_unified)
+        } else {
+            root_unified
+        };
         let ev_div = if is_stop || is_unveil {
             round_4dp(root_unified)
         } else {
@@ -509,7 +522,7 @@ pub fn score_candidates_with_batch_prices_checked(
         let net_div = if is_stop || is_unveil {
             0.0
         } else {
-            round_4dp(ev_div - root_unified)
+            round_4dp(ev_div - move_baseline)
         };
         let expected_downside_div = if is_stop || is_unveil {
             0.0

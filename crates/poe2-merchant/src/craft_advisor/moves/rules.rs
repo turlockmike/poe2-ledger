@@ -224,6 +224,15 @@ pub(super) fn slot_bone_name(cat: u8) -> &'static str {
     }
 }
 
+pub(super) fn slot_ancient_bone_name(cat: u8) -> Option<&'static str> {
+    match cat {
+        CAT_ARMOUR => Some("Ancient Rib"),
+        CAT_JEWELLERY => Some("Ancient Collarbone"),
+        CAT_WEAPON | CAT_QUIVER => Some("Ancient Jawbone"),
+        _ => None,
+    }
+}
+
 pub(super) fn slot_forgemark_name(slot_id: u8, prices: &SolverPrices) -> &'static str {
     match slot_category(slot_id) {
         CAT_ARMOUR => "Incurable Hide",

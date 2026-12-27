@@ -20,6 +20,7 @@ mod factors;
 mod finish;
 mod flux;
 mod forgemark;
+mod magic;
 mod open_slot;
 mod prices;
 mod rules;
@@ -250,7 +251,18 @@ impl<'a> MoveContext<'a> {
 
     /// The best mod the Well of Souls offers, in a free slot or in place of the mod `replacing`.
     fn best_at_well(&self, side: &str, replacing: Option<(usize, f64)>, verb: &str) -> Option<ExactPoolEval> {
-        self.pool_move(side, 0, WELL_CHOICES, true, replacing, false, verb)
+        self.best_at_well_min_ilvl(side, 0, replacing, verb)
+    }
+
+    /// The best mod the Well of Souls offers from `min_ilvl` up (e.g. `40` for Ancient bones).
+    fn best_at_well_min_ilvl(
+        &self,
+        side: &str,
+        min_ilvl: u8,
+        replacing: Option<(usize, f64)>,
+        verb: &str,
+    ) -> Option<ExactPoolEval> {
+        self.pool_move(side, min_ilvl, WELL_CHOICES, true, replacing, false, verb)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -368,12 +380,17 @@ pub fn generate_candidate_moves_with_model(
         moves.push(finish::reveal_first(&ctx));
         warnings.push("Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.".to_string());
     }
-    if is_combined_hybrid_es_trap(parsed) {
+    let is_fractured = parsed.fractured_item || parsed.mods.iter().any(|m| m.fractured);
+    if !is_fractured && parsed.ilvl >= 65 && is_combined_hybrid_es_trap(parsed) {
         warnings.push("Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.".to_string());
     }
     moves.extend(finish::quality_and_iron_runes(&ctx));
     moves.extend(finish::catalyse(&ctx, &mut warnings));
-    if !ctx.is_rare || ctx.has_veiled {
+    if ctx.has_veiled {
+        return (moves, warnings);
+    }
+    if !ctx.is_rare {
+        moves.extend(magic::normal_or_magic(&ctx, &mut warnings));
         return (moves, warnings);
     }
 
@@ -393,6 +410,7 @@ pub fn generate_candidate_moves_with_model(
     moves.extend(open_slot::greater_exalt(&ctx, &mut warnings));
     moves.extend(cycle::two_fractured_sides(&ctx, &mut warnings));
     moves.extend(forgemark::one_or_two(&ctx, &mut warnings));
+    moves.extend(chaos::fractured_lone_mod_chaos(&ctx, &mut warnings));
     moves.extend(chaos::whittle(&ctx, &mut warnings));
     (moves, warnings)
 }

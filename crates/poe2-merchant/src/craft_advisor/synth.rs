@@ -19,6 +19,25 @@ pub const HORROR_MOD_TEXT: &str = "60% increased effect of Socketed Augment Item
 /// Canonical modifier text for `Essence of the Breach` on Amulets & Rings.
 pub const BREACH_MAX_QUALITY_MOD_TEXT: &str = "+20% to Maximum Quality";
 
+/// Rewrite the `Rarity: ...` header line of a synthesized item (e.g. `Normal` -> `Magic` or
+/// `Magic` -> `Rare`) so downstream pricing evaluates the upgraded rarity accurately.
+pub fn set_item_rarity(text: &str, new_rarity: &str) -> String {
+    let mut replaced = false;
+    let lines: Vec<String> = text
+        .lines()
+        .map(|l| {
+            let trimmed = l.trim_end_matches('\r');
+            if !replaced && trimmed.starts_with("Rarity:") {
+                replaced = true;
+                format!("Rarity: {new_rarity}")
+            } else {
+                trimmed.to_string()
+            }
+        })
+        .collect();
+    lines.join("\n")
+}
+
 /// Strip `Ctrl+Alt+C` inline roll ranges like `35(29-36)%` -> `35%` or `+81(70-85)` -> `+81`.
 pub fn strip_inline_roll_ranges(line: &str) -> String {
     let bytes = line.as_bytes();

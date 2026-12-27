@@ -59,6 +59,9 @@ fn test_poe2db() -> Poe2Db {
           {"ilvl":65,"weight":1,"weight_known":false,"lord":"of Ulaman","tags":["ulaman_mod"],"str":"Recover (2—3)% of maximum Life on Kill","family":"LifeOnKill"},
           {"ilvl":65,"weight":1,"weight_known":false,"lord":"of Ulaman","tags":["ulaman_mod"],"str":"(3—6)% increased Skill Speed","family":"SkillSpeed"},
           {"ilvl":65,"weight":1,"weight_known":false,"lord":"of Ulaman","tags":["ulaman_mod"],"str":"+(9—15) to Strength and Dexterity","family":"StrDex"}
+        ],
+        "essence": [
+          {"gen":"suffix","ilvl":40,"name":"Greater Essence of Opulence","family":"ItemFoundRarityIncrease","tags":["drop"],"str":"(15—18)% increased Rarity of Items found"}
         ]
       },
       "Amulet": {
@@ -1403,7 +1406,7 @@ fn eval_caps_unique_synthesized_outcomes_to_max_8_per_solve() {
         plan_steps: vec![],
         top_mod_odds: vec![],
     }];
-    for i in 0..12 {
+    for i in 0..40 {
         candidates.push(CandidateMove {
             move_id: format!("move_{i}"),
             short_name: format!("Move {i}"),
@@ -1428,10 +1431,10 @@ fn eval_caps_unique_synthesized_outcomes_to_max_8_per_solve() {
     }
 
     let collected = collect_unique_outcome_texts(&candidates, MAX_ADVISOR_UNIQUE_OUTCOMES);
-    assert_eq!(MAX_ADVISOR_UNIQUE_OUTCOMES, 8);
-    assert_eq!(collected.unique_texts.len(), 8);
+    assert_eq!(MAX_ADVISOR_UNIQUE_OUTCOMES, 32);
+    assert_eq!(collected.unique_texts.len(), 32);
     assert_eq!(collected.unique_texts[0], "SYNTH_OUTCOME_TEXT_0");
-    assert_eq!(collected.unique_texts[7], "SYNTH_OUTCOME_TEXT_7");
+    assert_eq!(collected.unique_texts[31], "SYNTH_OUTCOME_TEXT_31");
 
     let mut seen_batch_len = 0usize;
     let ranked = evaluate_candidates_with_evaluator(&candidates, &pricing, 0.05, |texts| {
@@ -1439,13 +1442,13 @@ fn eval_caps_unique_synthesized_outcomes_to_max_8_per_solve() {
         vec![Some(8.0); texts.len()]
     });
     assert!(
-        seen_batch_len <= 8,
-        "batch evaluator must receive at most 8 unique outcomes, got {seen_batch_len}"
+        seen_batch_len <= 32,
+        "batch evaluator must receive at most 32 unique outcomes, got {seen_batch_len}"
     );
-    assert_eq!(seen_batch_len, 8);
-    // Overflow moves (move_8..move_11) must not be fabricated at root_unified
-    assert!(!ranked.iter().any(|m| m.move_id == "move_8"));
-    assert!(ranked.iter().any(|m| m.move_id == "move_7"));
+    assert_eq!(seen_batch_len, 32);
+    // Overflow moves (move_32..move_39) must not be fabricated at root_unified
+    assert!(!ranked.iter().any(|m| m.move_id == "move_32"));
+    assert!(ranked.iter().any(|m| m.move_id == "move_31"));
 }
 
 #[test]
@@ -2857,5 +2860,153 @@ Item Level: 80
         lc.exact_base_type.as_deref(),
         Some("Vile Robe"),
         "clean 3S top-tier Vile Robe must pin exact_base_type so it never comps against low-tier robes"
+    );
+}
+
+#[test]
+fn normal_magic_fractured_lone_mod_and_ancient_bone_emit_data_driven_moves() {
+    let pdb = test_poe2db();
+    let mut prices = SolverPrices::test_fixture();
+    prices.insert("Perfect Orb of Transmutation", 1.8);
+    prices.insert("Perfect Orb of Augmentation", 5.9);
+    prices.insert("Greater Essence of Opulence", 3.7);
+    prices.insert("Perfect Regal Orb", 2.2);
+    prices.insert("Ancient Collarbone", 72.0);
+    prices.insert("Chaos Orb", 1.0);
+    prices.insert("Greater Chaos Orb", 2.9);
+    let pricing = make_verdict(2.0, 2.0, None, None, V3PriceSource::LocalModel);
+
+    // 1. Normal Gold Ring -> Perfect Transmutation
+    let normal_ring = "Item Class: Rings\nRarity: Normal\nGold Ring\n--------\nItem Level: 82\n--------\n15% increased Rarity of Items found (implicit)\n";
+    let p_norm = parse_poe2_item(normal_ring, &pdb).expect("parse normal");
+    let (m_norm, _) = generate_candidate_moves(&p_norm, normal_ring, &pdb, &prices, &pricing);
+    assert!(
+        m_norm.iter().any(|m| m.move_id == "magic_transmute"),
+        "Normal ring must emit magic_transmute: {:?}",
+        m_norm.iter().map(|m| &m.move_id).collect::<Vec<_>>()
+    );
+
+    // 2. 1-mod Magic Gold Ring -> Perfect Augment + Greater Essence of Opulence + Perfect Regal
+    let magic_ring = "Item Class: Rings\nRarity: Magic\nCremating Gold Ring\n--------\nItem Level: 82\n--------\n15% increased Rarity of Items found (implicit)\n--------\n{ Prefix Modifier \"Blasting\" (Tier: 1) }\nAdds 22(20-24) to 34(33-36) Fire damage to Attacks\n";
+    let p_mag = parse_poe2_item(magic_ring, &pdb).expect("parse magic");
+    let (m_mag, _) = generate_candidate_moves(&p_mag, magic_ring, &pdb, &prices, &pricing);
+    let mag_ids: Vec<&str> = m_mag.iter().map(|m| m.move_id.as_str()).collect();
+    assert!(mag_ids.contains(&"magic_augment"), "1-mod Magic must emit magic_augment: {mag_ids:?}");
+    assert!(
+        mag_ids.contains(&"magic_greater_essence"),
+        "Magic ring must emit data-driven Greater Essence: {mag_ids:?}"
+    );
+    assert!(mag_ids.contains(&"magic_regal"), "Magic ring must emit magic_regal: {mag_ids:?}");
+
+    // 3. Fractured 2-mod Rare (1 fractured + 1 lone unfractured) -> Chaos Orb + Greater Chaos Orb + Ancient Collarbone
+    let frac_ring = "Item Class: Rings\nRarity: Rare\nMiracle Loop\nGold Ring\n--------\nItem Level: 82\n--------\n15% increased Rarity of Items found (implicit)\n--------\n{ Fractured Prefix Modifier \"Blasting\" (Tier: 1) }\nAdds 22(20-24) to 34(33-36) Fire damage to Attacks (fractured)\n{ Suffix Modifier \"of Radiance\" (Tier: 6) }\n10% increased Light Radius\n--------\nFractured Item\n";
+    let p_frac = parse_poe2_item(frac_ring, &pdb).expect("parse frac");
+    let (m_frac, _) = generate_candidate_moves(&p_frac, frac_ring, &pdb, &prices, &pricing);
+    let frac_ids: Vec<&str> = m_frac.iter().map(|m| m.move_id.as_str()).collect();
+    assert!(frac_ids.contains(&"chaos_frac_lone"), "2-mod Fractured Rare must emit chaos_frac_lone: {frac_ids:?}");
+    assert!(
+        frac_ids.contains(&"greater_chaos_frac_lone"),
+        "2-mod Fractured Rare must emit greater_chaos_frac_lone: {frac_ids:?}"
+    );
+    assert!(
+        frac_ids.contains(&"desecrate_ancient_open_p"),
+        "i82 open prefix must emit desecrate_ancient_open_p: {frac_ids:?}"
+    );
+}
+
+#[test]
+fn forgemark_ranks_t7_junk_weaker_than_t2_keeper_and_suppresses_warning_on_fractured() {
+    use crate::poe2price::{Poe2PriceEstimate, Poe2PriceModFactor};
+
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture();
+
+    // Already-fractured merged-ES item must NOT emit irrelevant Forgemark merged-ES warning
+    let glyph_fractured = format!("{GLYPH_HOLD}\n--------\nFractured Item\n");
+    let p_glyph = parse_poe2_item(&glyph_fractured, &pdb).expect("parse fractured Glyph Hold");
+    let glyph_pricing = make_verdict(30.0, 30.0, None, None, V3PriceSource::LocalModel);
+    let (_, glyph_warns) = generate_candidate_moves(&p_glyph, &glyph_fractured, &pdb, &prices, &glyph_pricing);
+    assert!(
+        !glyph_warns.iter().any(|w| w.contains("Combined Hybrid %ES")),
+        "already-fractured item should not emit Forgemark merged-ES warning: {glyph_warns:?}"
+    );
+
+    // Noisy sub-1.0 factors (T2 Res = 0.82 vs T7 Life Regen = 0.88): tier tiebreak must pick T7 Life Regen first!
+    let ring_noisy = "Item Class: Rings\nRarity: Rare\nTest Ring\nGold Ring\n--------\nItem Level: 82\n--------\n{ Prefix Modifier \"Athlete's\" (Tier: 1) }\n+85(80-89) to maximum Life\n{ Suffix Modifier \"of the Polar\" (Tier: 2) }\n+42(41-45)% to Cold Resistance\n{ Suffix Modifier \"of Radiance\" (Tier: 7) }\n10% increased Light Radius\n";
+    let p_noisy = parse_poe2_item(ring_noisy, &pdb).expect("parse noisy");
+    let mut noisy_pricing = make_verdict(5.0, 5.0, None, None, V3PriceSource::LocalModel);
+    noisy_pricing.ml_estimate = Some(Poe2PriceEstimate {
+        price_div: 5.0,
+        confidence: 50,
+        mod_factors: vec![
+            Poe2PriceModFactor { text: "+85 to maximum Life".into(), factor: 2.5 },
+            Poe2PriceModFactor { text: "+42% to Cold Resistance".into(), factor: 0.82 },
+            Poe2PriceModFactor { text: "10% increased Light Radius".into(), factor: 0.88 },
+        ],
+        ..Default::default()
+    });
+    let (moves, _) = generate_candidate_moves(&p_noisy, ring_noisy, &pdb, &prices, &noisy_pricing);
+    let fg1 = moves.iter().find(|m| m.move_id == "forgemark_1x").expect("forgemark_1x");
+    assert!(
+        fg1.target_mod.to_ascii_lowercase().contains("light radius"),
+        "T7 Light Radius (0.88) must be targeted ahead of T2 Cold Res (0.82): got {}",
+        fg1.target_mod
+    );
+}
+
+#[test]
+fn finish_q20_iron_net_does_not_double_count_already_projected_fair_div() {
+    let pricing = make_verdict(2.44, 2.17, Some(2.60), None, V3PriceSource::LocalModel);
+    let candidates = vec![
+        CandidateMove {
+            move_id: "stop".into(),
+            short_name: "Sell As-Is".into(),
+            action_label: "STOP & Sell As-Is".into(),
+            badge: "STOP".into(),
+            target_slot: String::new(),
+            target_mod: String::new(),
+            cost_div: 0.0,
+            is_zero_risk: true,
+            outcomes: vec![CandidateOutcome {
+                label: "Sell".into(),
+                prob: 1.0,
+                is_hit: true,
+                synthesized_text: None,
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            }],
+            plan_steps: vec![],
+            top_mod_odds: vec![],
+        },
+        CandidateMove {
+            move_id: "finish_q20_iron".into(),
+            short_name: "Q20 + Iron Runes".into(),
+            action_label: "Finish: Q20 + Greater Iron Runes".into(),
+            badge: "FINISH".into(),
+            target_slot: "Header".into(),
+            target_mod: "Q20 + Iron".into(),
+            cost_div: 0.16,
+            is_zero_risk: true,
+            outcomes: vec![CandidateOutcome {
+                label: "Q20 + Iron".into(),
+                prob: 1.0,
+                is_hit: true,
+                synthesized_text: Some("PROJECTED_Q20_TEXT".into()),
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            }],
+            plan_steps: vec![],
+            top_mod_odds: vec![],
+        },
+    ];
+    let ranked = evaluate_candidates_with_evaluator(&candidates, &pricing, 0.05, |_| vec![Some(2.60)]);
+    let fin = ranked.iter().find(|m| m.move_id == "finish_q20_iron").expect("finish_q20_iron");
+    // 2.60 - 0.16 (cost) - 2.17 (as_is baseline) = +0.27d (NOT 2.44 - 2.44 = 0.00d!)
+    assert!(
+        (fin.net_div - 0.27).abs() < 0.01,
+        "finish_q20_iron net_div should be +0.27d against as_is_ml_div, got {}",
+        fin.net_div
     );
 }

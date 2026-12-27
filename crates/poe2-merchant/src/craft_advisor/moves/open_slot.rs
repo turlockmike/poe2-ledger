@@ -1,7 +1,7 @@
 //! Moves that fill a free slot and cannot touch the mods the item has: bones and Greater Exalted Orbs.
 
 use super::prices::{require_price_div, round_4dp};
-use super::rules::slot_bone_name;
+use super::rules::{slot_ancient_bone_name, slot_bone_name};
 use super::{CandidateMove, MoveContext, Side, format_top_odds_line, short_mod_snippet};
 use crate::craft_advisor::pool_eval::{ExactPoolEval, evaluate_lord_pool_move};
 use poe2_craft_solver::WELL_CHOICES;
@@ -63,6 +63,20 @@ pub(super) fn desecrate(ctx: &MoveContext, warnings: &mut Vec<String>) -> Vec<Ca
             moves.extend(best_lord(ctx, &slot, bone_div, omen_div, warnings));
         }
         moves.extend(plain_bone(ctx, &slot));
+        // Also evaluate Ancient bone (`min_ilvl 40`, Family Retention) when item ilvl >= 40 and priced.
+        if ctx.parsed.ilvl >= 40
+            && let Some(anc_bone) = slot_ancient_bone_name(ctx.category)
+            && let Some(anc_div) = ctx.prices.price_div(anc_bone)
+        {
+            let anc_slot = BoneSlot {
+                side,
+                slot: side.next_slot(),
+                bone: anc_bone,
+                omen,
+                cost_div: anc_div + omen_div,
+            };
+            moves.extend(ancient_bone(ctx, &anc_slot));
+        }
     }
     moves
 }
@@ -180,6 +194,33 @@ fn plain_bone(ctx: &MoveContext, slot: &BoneSlot) -> Option<CandidateMove> {
         badge: "DESECRATE".to_string(),
         target_slot: slot.slot.clone(),
         target_mod: format!("Open {} ({} mods)", side.title, ev.pool_size),
+        cost_div: round_4dp(slot.cost_div),
+        is_zero_risk: true,
+        outcomes: ev.outcomes,
+        plan_steps,
+        top_mod_odds: ev.top_mod_odds,
+    })
+}
+
+/// An Ancient bone (`min_ilvl 40` with Family Retention): higher-tier floor on `ilvl >= 40` open slots.
+fn ancient_bone(ctx: &MoveContext, slot: &BoneSlot) -> Option<CandidateMove> {
+    let (side, bone) = (slot.side, slot.bone);
+    let ev = ctx.best_at_well_min_ilvl(side.key, 40, None, "Unveil")?;
+    let mut plan_steps = vec![
+        format!("Apply {bone} (min ilvl 40) into open {} (0% risk to existing mods)", slot.slot),
+        "Unveil best of 3 options at Well of Souls".to_string(),
+    ];
+    plan_steps.extend(format_top_odds_line(&ev));
+    Some(CandidateMove {
+        move_id: format!("desecrate_ancient_open_{}", side.letter.to_ascii_lowercase()),
+        short_name: if side.is_prefix() { bone.to_string() } else { format!("{bone} (S)") },
+        action_label: match slot.omen {
+            Some(omen) => format!("{omen} + {bone} (Open {}, min ilvl 40)", side.title),
+            None => format!("{bone} (0 Omen — Open {}, min ilvl 40)", side.title),
+        },
+        badge: "DESECRATE".to_string(),
+        target_slot: slot.slot.clone(),
+        target_mod: format!("Open {} ({} mods, min i40)", side.title, ev.pool_size),
         cost_div: round_4dp(slot.cost_div),
         is_zero_risk: true,
         outcomes: ev.outcomes,

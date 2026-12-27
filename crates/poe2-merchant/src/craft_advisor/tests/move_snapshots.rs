@@ -26,6 +26,8 @@ const MOVE_IDS: &[&str] = &[
     "desecrate_ulaman_open_s",
     "desecrate_open_p",
     "desecrate_open_s",
+    "desecrate_ancient_open_p",
+    "desecrate_ancient_open_s",
     "exalt_open_p",
     "exalt_open_s",
     "cycle_2frac_p",
@@ -35,7 +37,13 @@ const MOVE_IDS: &[&str] = &[
     "forgemark_perfect_1x",
     "bloodvial_1x",
     "forgemark_plus_bloodvial",
+    "chaos_frac_lone",
+    "greater_chaos_frac_lone",
     "whittle_greater_chaos",
+    "magic_transmute",
+    "magic_augment",
+    "magic_greater_essence",
+    "magic_regal",
 ];
 
 /// An item in the game's Ctrl+Alt+C format. Each mod is `(side and tags, tier, text)`.
@@ -95,6 +103,17 @@ fn items() -> Vec<(&'static str, String)> {
         ("ring_corrupted", item("Rings", "Rare", "Gold Ring", "", &[LIFE, FIRE], "--------\nCorrupted\n")),
         ("ring_unique", item("Rings", "Unique", "Gold Ring", "", &[], "+25 to maximum Life\n")),
         ("ring_magic", item("Rings", "Magic", "Gold Ring", "", &[LIFE], "")),
+        (
+            "ring_fractured_lone_mod",
+            item(
+                "Rings",
+                "Rare",
+                "Gold Ring",
+                "",
+                &[("Fractured Prefix", 1, LIFE.2), ("Suffix", 6, "10% increased Light Radius")],
+                "--------\nFractured Item\n",
+            ),
+        ),
         ("gloves_normal", item("Gloves", "Normal", "Sirenscale Gloves", GLOVES, &[], "")),
     ]);
     out

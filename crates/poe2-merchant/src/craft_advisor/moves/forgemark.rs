@@ -201,9 +201,14 @@ fn weak_mods(ctx: &MoveContext) -> (Vec<(usize, f64)>, bool) {
         .filter(|&i| !mods[i].fractured && !mods[i].crafted && !may_be_two_mods(i))
         .map(|i| (i, ctx.mod_factor(i)))
         .collect();
+    // Bucket noisy factors in 0.15-wide bands so tiny sub-1.0 model jitter (e.g. 0.82 vs 0.88)
+    // never ranks a strong T2/T3 mod weaker than a T6/T7 junk mod.
     ranked.sort_by(|&(a, fa), &(b, fb)| {
-        fa.total_cmp(&fb)
+        let ba = (fa / 0.15).floor() as i32;
+        let bb = (fb / 0.15).floor() as i32;
+        ba.cmp(&bb)
             .then_with(|| mods[b].tier.cmp(&mods[a].tier))
+            .then_with(|| fa.total_cmp(&fb))
             .then_with(|| mods[a].ilvl.cmp(&mods[b].ilvl))
     });
     let replaceable = ranked.len();
