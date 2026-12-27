@@ -1118,7 +1118,7 @@ pub(crate) fn compute_unveil_exempt_rects(
         center_unveil_crop_box(client_box)
     };
 
-    let card_local = poe2_win::overlay::win::compute_unveil_card_rect(
+    let card_local = poe2_win::overlay::compute_unveil_card_rect(
         ucard,
         client_box.width as f32,
         client_box.height as f32,
@@ -2265,9 +2265,9 @@ Item Level: 82
                 .unwrap_or("")
                 .contains("[F9] Live Comps")
         );
-        let (badge_lbl, badge_col) = poe2_win::overlay::win::format_hud_market_badge(craft);
+        let (badge_lbl, badge_col) = poe2_win::overlay::format_hud_market_badge(craft);
         assert_eq!(badge_lbl, "Local · c82");
         assert_eq!(badge_col, "#7dd3fc");
-        assert!(!poe2_win::overlay::win::is_hud_market_live_fresh(craft));
+        assert!(!poe2_win::overlay::is_hud_market_live_fresh(craft));
     }
 }
