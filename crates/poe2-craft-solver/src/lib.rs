@@ -13,12 +13,6 @@ pub mod solver;
 pub mod state;
 pub mod unveil;
 
-#[cfg(test)]
-#[path = "../tests/golden/mod.rs"]
-mod golden;
-#[cfg(test)]
-mod golden_tests;
-
 pub use base_items::{
     BaseItemSpec, BaseItemsDb, TOP_TIER_BASE_RATIO, base_items_db, base_tier_ratio_for_meta,
     extract_canonical_base, extract_canonical_base_for_class, init_base_items_from_file,
@@ -82,3 +76,9 @@ pub fn fmt_craft_net_div(net_div: f64) -> String {
         format!("{net_div:+.2}d")
     }
 }
+
+#[cfg(test)]
+#[path = "../tests/golden/mod.rs"]
+mod golden;
+#[cfg(test)]
+mod golden_tests;
