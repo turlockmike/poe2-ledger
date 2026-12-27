@@ -2,14 +2,15 @@
 //! becomes one random mod of the same side (`FORGEMARK_REVEAL`).
 
 use super::prices::{require_price_div, round_4dp};
-use super::rules::{slot_forgemark_name, slot_num_label};
+use super::rules::{slot_forgemark_name, slot_perfect_forgemark_name, slot_num_label};
 use super::{
     CandidateMove, CandidateOutcome, MoveContext, OutcomeAlgebra, format_top_odds_line,
     is_combined_hybrid_es_trap, short_mod_snippet,
 };
-use crate::craft_advisor::pool_eval::ExactPoolEval;
+use crate::craft_advisor::pool_eval::{ExactPoolEval, evaluate_bloodmark_pool_move};
 use crate::craft_advisor::synth::remove_two_mods_and_add;
 use poe2_craft_solver::estimates::FORGEMARK_REVEAL;
+use poe2_craft_solver::state::{CAT_ARMOUR, CAT_JEWEL, CAT_JEWELLERY, CAT_WEAPON, SLOT_BELT};
 
 /// A mod to mark, and what its reveal can bring.
 struct Mark {
@@ -22,13 +23,44 @@ struct Mark {
 
 impl Mark {
     fn new(ctx: &MoveContext, (idx, factor): (usize, f64)) -> Option<Self> {
+        Self::with_min_ilvl(ctx, (idx, factor), 35)
+    }
+
+    fn with_min_ilvl(ctx: &MoveContext, (idx, factor): (usize, f64), min_ilvl: u8) -> Option<Self> {
         let target = &ctx.parsed.mods[idx];
         Some(Self {
             idx,
             factor,
             slot: slot_num_label(ctx.parsed, idx),
             snippet: short_mod_snippet(&target.text),
-            reveal: ctx.draw_one(&target.side, Some((idx, factor)), true, "Reveal")?,
+            reveal: ctx.draw_one_min_ilvl(&target.side, min_ilvl, Some((idx, factor)), true, "Reveal")?,
+        })
+    }
+
+    fn bloodvial(
+        ctx: &MoveContext,
+        (idx, factor): (usize, f64),
+        bloodmark_tag: &str,
+    ) -> Option<Self> {
+        let target = &ctx.parsed.mods[idx];
+        Some(Self {
+            idx,
+            factor,
+            slot: slot_num_label(ctx.parsed, idx),
+            snippet: short_mod_snippet(&target.text),
+            reveal: evaluate_bloodmark_pool_move(
+                ctx.parsed,
+                ctx.item_text,
+                &target.side,
+                bloodmark_tag,
+                idx,
+                factor,
+                "Reveal",
+                ctx.pdb,
+                ctx.model,
+                ctx.overrides,
+                ctx.root_div,
+            )?,
         })
     }
 
@@ -42,6 +74,46 @@ impl Mark {
         let miss = self.reveal.outcomes.iter().find(|o| !o.is_hit);
         miss.and_then(|o| o.label.strip_prefix("Miss ")).unwrap_or("")
     }
+}
+
+fn slot_bloodvials(ctx: &MoveContext) -> Vec<(&'static str, &'static str)> {
+    // Derived strictly from PoE2 1.0.1 ConquerorsCurrencyTypes.datc64 + poe2db_1_0.json tags.
+    let Some(slot_db) = ctx.pdb.slot_db(&ctx.parsed.slot_key) else {
+        return Vec::new();
+    };
+    if slot_db.bloodmark.is_empty() {
+        return Vec::new();
+    }
+    let has_tag = |tag: &str| {
+        slot_db
+            .bloodmark
+            .iter()
+            .any(|b| b.tags.iter().any(|t| t.eq_ignore_ascii_case(tag)))
+    };
+    let mut out: Vec<(&'static str, &'static str)> = Vec::new();
+    match ctx.category {
+        CAT_ARMOUR => out.push(("Bloodvial of Eldra", "conquerors_ezomyte_mod")),
+        CAT_JEWELLERY => {
+            if ctx.slot_id == SLOT_BELT {
+                out.push(("Bloodvial of Sevira", "conquerors_vampire_mod"));
+            } else {
+                if has_tag("conquerors_maraketh_mod") {
+                    out.push(("Bloodvial of Rithva", "conquerors_maraketh_mod"));
+                }
+                if has_tag("conquerors_vampire_mod") {
+                    out.push(("Bloodvial of Sevira", "conquerors_vampire_mod"));
+                }
+            }
+        }
+        CAT_WEAPON => {
+            if !ctx.parsed.slot_key.eq_ignore_ascii_case("Claw") {
+                out.push(("Bloodvial of Komaki", "conquerors_karui_mod"));
+            }
+        }
+        CAT_JEWEL => out.push(("Bloodstone of Sevira", "conquerors_vampire_jewel_mod")),
+        _ => {}
+    }
+    out
 }
 
 pub(super) fn one_or_two(ctx: &MoveContext, warnings: &mut Vec<String>) -> Vec<CandidateMove> {
@@ -63,8 +135,59 @@ pub(super) fn one_or_two(ctx: &MoveContext, warnings: &mut Vec<String>) -> Vec<C
     };
     let second = weak.get(1).and_then(|&target| Mark::new(ctx, target));
     let two = second.and_then(|second| two_marks(ctx, currency, unit_div, &first, &second));
+
+    // Also evaluate the Perfect Forgemark (min_ilvl 50: Undying Hide / Eternal Gold / Sovereign Iron)
+    // on the weakest target when priced, so high-equity bases (e.g. double T1/T2 ES 3S chests) can
+    // weigh its tighter tier pool against its higher cost.
+    let perfect = slot_perfect_forgemark_name(ctx.slot_id, ctx.prices).and_then(|perf_name| {
+        let perf_div = ctx.prices.price_div(perf_name)?;
+        let perf_mark = Mark::with_min_ilvl(ctx, weakest, 50)?;
+        let mut mv = one_mark(perf_name, perf_div, perf_mark);
+        mv.move_id = "forgemark_perfect_1x".to_string();
+        Some(mv)
+    });
+
+    // Data-driven Bloodvial candidates (`poe2db_1_0.json` bloodmark table) on the weakest eligible
+    // mod, plus stacking `Hide + Bloodvial` on two distinct weak mods before a single Reveal.
+    let mut blood_moves: Vec<CandidateMove> = Vec::new();
+    let mut best_blood: Option<(&'static str, f64, Mark)> = None;
+    for (bv_name, bv_tag) in slot_bloodvials(ctx) {
+        let Some(bv_div) = ctx.prices.price_div(bv_name) else {
+            continue;
+        };
+        for &target in &weak {
+            let Some(mark) = Mark::bloodvial(ctx, target, bv_tag) else {
+                continue;
+            };
+            let net = mark.reveal.local_ev_div - bv_div;
+            let is_better = best_blood
+                .as_ref()
+                .is_none_or(|(_, best_cost, best_m)| net > best_m.reveal.local_ev_div - *best_cost);
+            if is_better {
+                best_blood = Some((bv_name, bv_div, mark));
+            }
+            break; // weakest matching-side mod per Bloodvial
+        }
+    }
+    if let Some((bv_name, bv_div, bv_mark)) = best_blood {
+        let partner = weak.iter().copied().find(|&(i, _)| i != bv_mark.idx);
+        if let Some(other_target) = partner
+            && let Some(other_mark) = Mark::new(ctx, other_target)
+            && let Some(combo) =
+                mixed_two_marks(ctx, currency, unit_div, &other_mark, bv_name, bv_div, &bv_mark)
+        {
+            blood_moves.push(combo);
+        }
+        let mut mv = one_mark(bv_name, bv_div, bv_mark);
+        mv.move_id = "bloodvial_1x".to_string();
+        mv.badge = "BLOOD".to_string();
+        blood_moves.push(mv);
+    }
+
     let mut moves = vec![one_mark(currency, unit_div, first)];
     moves.extend(two);
+    moves.extend(perfect);
+    moves.extend(blood_moves);
     moves
 }
 
@@ -76,6 +199,7 @@ fn weak_mods(ctx: &MoveContext) -> (Vec<(usize, f64)>, bool) {
     let may_be_two_mods = |i: usize| {
         merged_es && mods[i].side == "prefix" && mods[i].text.to_ascii_lowercase().contains("increased energy shield")
     };
+    let has_protected_es = (0..mods.len()).any(may_be_two_mods);
     let mut ranked: Vec<(usize, f64)> = (0..mods.len())
         .filter(|&i| !mods[i].fractured && !mods[i].crafted && !may_be_two_mods(i))
         .map(|i| (i, ctx.mod_factor(i)))
@@ -90,7 +214,7 @@ fn weak_mods(ctx: &MoveContext) -> (Vec<(usize, f64)>, bool) {
         let tier = mods[i].tier;
         f <= 1.25 && (tier == 0 || tier >= 2 || f <= 1.05)
     });
-    let has_keeper = replaceable > ranked.len() || mods.iter().any(|m| m.crafted);
+    let has_keeper = replaceable > ranked.len() || has_protected_es || mods.iter().any(|m| m.crafted);
     (ranked, has_keeper)
 }
 
@@ -145,6 +269,52 @@ fn two_marks(ctx: &MoveContext, currency: &str, unit_div: f64, a: &Mark, b: &Mar
         plan_steps: vec![
             format!("Apply 1st {currency} onto {slot_a} (DO NOT reveal yet!)"),
             format!("Apply 2nd {currency} onto {slot_b} before clicking Reveal"),
+            "Click Reveal once to unveil & fracture both simultaneously".to_string(),
+            format!(
+                "Estimated odds: assumes {}, and counts the two reveals as independent",
+                FORGEMARK_REVEAL.name
+            ),
+        ],
+        top_mod_odds: a.reveal.top_mod_odds.clone(),
+    })
+}
+
+/// Stack a Forgemark on `a` and a Bloodvial on `b` before clicking Reveal once.
+fn mixed_two_marks(
+    ctx: &MoveContext,
+    cur_a: &str,
+    cost_a: f64,
+    a: &Mark,
+    cur_b: &str,
+    cost_b: f64,
+    b: &Mark,
+) -> Option<CandidateMove> {
+    let mods = &ctx.parsed.mods;
+    let top_a = a.reveal.top_mod_odds.first()?.mod_text.as_str();
+    let same_side = mods[a.idx].side.eq_ignore_ascii_case(&mods[b.idx].side);
+    let mut options_b = b.reveal.top_mod_odds.iter().map(|o| o.mod_text.as_str());
+    let top_b = options_b.find(|t| !same_side || !t.eq_ignore_ascii_case(top_a))?;
+    if top_a.is_empty() || top_b.is_empty() {
+        return None;
+    }
+    let outcomes = two_mark_outcomes(ctx, a, b, top_a, top_b);
+    if outcomes.is_empty() {
+        return None;
+    }
+    let (slot_a, slot_b) = (&a.slot, &b.slot);
+    Some(CandidateMove {
+        move_id: "forgemark_plus_bloodvial".to_string(),
+        short_name: format!("{cur_a} + {cur_b}"),
+        action_label: format!("Stack {cur_a} ({slot_a}) + {cur_b} ({slot_b}) before Single Reveal"),
+        badge: "HIDE".to_string(),
+        target_slot: format!("{slot_a}+{slot_b}"),
+        target_mod: format!("{} + {}", a.snippet, b.snippet),
+        cost_div: round_4dp(cost_a + cost_b),
+        is_zero_risk: false,
+        outcomes,
+        plan_steps: vec![
+            format!("Apply {cur_a} onto {slot_a} ({}) — DO NOT reveal yet!", a.snippet),
+            format!("Stack {cur_b} onto {slot_b} ({}) before clicking Reveal", b.snippet),
             "Click Reveal once to unveil & fracture both simultaneously".to_string(),
             format!(
                 "Estimated odds: assumes {}, and counts the two reveals as independent",

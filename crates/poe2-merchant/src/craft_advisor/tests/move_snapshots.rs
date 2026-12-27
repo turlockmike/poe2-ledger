@@ -32,6 +32,9 @@ const MOVE_IDS: &[&str] = &[
     "cycle_2frac_s",
     "forgemark_1x",
     "forgemark_2x",
+    "forgemark_perfect_1x",
+    "bloodvial_1x",
+    "forgemark_plus_bloodvial",
     "whittle_greater_chaos",
 ];
 

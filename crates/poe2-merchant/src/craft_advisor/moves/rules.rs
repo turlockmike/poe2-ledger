@@ -247,6 +247,27 @@ pub(super) fn slot_forgemark_name(slot_id: u8, prices: &SolverPrices) -> &'stati
     }
 }
 
+pub(super) fn slot_perfect_forgemark_name(slot_id: u8, prices: &SolverPrices) -> Option<&'static str> {
+    match slot_category(slot_id) {
+        CAT_ARMOUR => Some("Undying Hide"),
+        CAT_JEWELLERY => {
+            if slot_id == SLOT_BELT {
+                let hide = prices
+                    .price_chaos("Undying Hide")
+                    .unwrap_or(f64::INFINITY);
+                let gold = prices
+                    .price_chaos("Eternal Gold")
+                    .unwrap_or(f64::INFINITY);
+                Some(if hide <= gold { "Undying Hide" } else { "Eternal Gold" })
+            } else {
+                Some("Eternal Gold")
+            }
+        }
+        CAT_WEAPON | CAT_QUIVER => Some("Sovereign Iron"),
+        _ => None,
+    }
+}
+
 pub(super) fn slot_num_label(parsed: &ParsedItem, mod_idx: usize) -> String {
     let Some(target) = parsed.mods.get(mod_idx) else {
         return String::new();

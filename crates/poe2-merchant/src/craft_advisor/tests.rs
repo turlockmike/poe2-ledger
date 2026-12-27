@@ -167,6 +167,10 @@ fn test_poe2db() -> Poe2Db {
         ],
         "desecrated_prefix": [],
         "desecrated_suffix": [],
+        "bloodmark": [
+          {"gen":"suffix","ilvl":65,"weight":1,"weight_known":false,"family":"CorruptedBlood","tags":["conquerors_ezomyte_mod"],"str":"Corrupted Blood cannot be inflicted on you"},
+          {"gen":"suffix","ilvl":65,"weight":1,"weight_known":false,"family":"MaximumEnergyShieldAsPercentageOfLife","tags":["conquerors_ezomyte_mod"],"str":"Gain (5—10)% of maximum Life as Extra maximum Energy Shield"}
+        ],
         "perfect_essence": [
           {"gen":"suffix","ilvl":45,"name":"Essence of Hysteria","family":"CriticalStrikeMultiplier","is_alloy":false,"str":"(25—29)% increased Critical Damage Bonus"},
           {"gen":"suffix","ilvl":1,"name":"Essence of Horror","family":"SoulCore","is_alloy":false,"str":"60% increased effect of Socketed Augment Items"},
@@ -2706,4 +2710,116 @@ Desecrated Prefix
     let ev = evaluate_recipe_offline_math(&catalog.recipes[0], 0.0, 0.0, &orb_prices);
     assert_eq!(ev.expected_profit_div, 0.0);
     assert_eq!(ev.roi_pct, 0.0);
+}
+
+#[test]
+fn rift_cloak_keeps_merged_es_protected_and_offers_hide_undying_and_eldra() {
+    let rift_cloak = "\
+Item Class: Body Armours
+Rarity: Rare
+Rift Cloak
+Vile Robe
+--------
+Energy Shield: 484 (augmented)
+--------
+Requires: Level 65, 116 (augmented) Int
+--------
+Sockets: S S S
+--------
+Item Level: 80
+--------
+{ Prefix Modifier \"Vigorous\" (Tier: 3) — Life }
++186(180-199) to maximum Life
+{ Prefix Modifier \"Divine\" (Tier: 1) — Energy Shield }
++30(26-30) to maximum Energy Shield
+41(39-42)% increased Energy Shield
+{ Prefix Modifier \"Unassailable\" (Tier: 2) — Energy Shield }
+100(92-100)% increased Energy Shield
+{ Suffix Modifier \"of Ardour\" (Tier: 2) — Energy Shield }
+23(20-23)% increased Energy Shield Recharge Rate
+{ Suffix Modifier \"of the Volcano\" (Tier: 3) — Elemental, Fire, Resistance }
++33(31-35)% to Fire Resistance
+{ Suffix Modifier \"of the Hydra\" (Tier: 7) — Life }
+6.5(6.1-9) Life Regeneration per second";
+
+    let json = r#"{
+        "Body Armour (INT)": {
+            "prefix": [
+                {"family": "BaseLocalDefences", "tiers": [
+                    {"ilvl": 79, "weight": 1000, "str": "+(91—96) to maximum Energy Shield"},
+                    {"ilvl": 65, "weight": 1000, "str": "+(74—80) to maximum Energy Shield"},
+                    {"ilvl": 44, "weight": 1000, "str": "+(51—57) to maximum Energy Shield"}
+                ]},
+                {"family": "DefencesPercent", "tiers": [
+                    {"ilvl": 75, "weight": 1000, "str": "(101—110)% increased Energy Shield"}
+                ]},
+                {"family": "BaseLocalDefencesAndDefencePercent", "tiers": [
+                    {"ilvl": 78, "weight": 1000, "str": "+(26—30) to maximum Energy Shield\n(39—42)% increased Energy Shield"}
+                ]},
+                {"family": "IncreasedLife", "tiers": [
+                    {"ilvl": 54, "weight": 1000, "str": "+(180—199) to maximum Life"}
+                ]},
+                {"family": "BaseSpirit", "tiers": [
+                    {"ilvl": 78, "weight": 100, "str": "+(57—61) to Spirit"}
+                ]}
+            ],
+            "suffix": [
+                {"family": "Intelligence", "tiers": [
+                    {"ilvl": 74, "weight": 1000, "str": "+(31—33) to Intelligence"}
+                ]},
+                {"family": "ChaosResistance", "tiers": [
+                    {"ilvl": 75, "weight": 500, "str": "+(24—27)% to Chaos Resistance"}
+                ]},
+                {"family": "LifeRegeneration", "tiers": [
+                    {"ilvl": 28, "weight": 1000, "str": "(6.1—9) Life Regeneration per second"}
+                ]}
+            ],
+            "bloodmark": [
+                {"gen": "suffix", "ilvl": 65, "weight": 1, "weight_known": false, "family": "CorruptedBlood", "tags": ["conquerors_ezomyte_mod"], "str": "Corrupted Blood cannot be inflicted on you"},
+                {"gen": "suffix", "ilvl": 65, "weight": 1, "weight_known": false, "family": "MaximumEnergyShieldAsPercentageOfLife", "tags": ["conquerors_ezomyte_mod"], "str": "Gain (5—10)% of maximum Life as Extra maximum Energy Shield"}
+            ]
+        }
+    }"#;
+    let pdb = Poe2Db::load_from_str(json).expect("load body armour test db");
+    let mut prices = SolverPrices::test_fixture();
+    prices.insert("Incurable Hide", 6.1);
+    prices.insert("Undying Hide", 110.0);
+    prices.insert("Bloodvial of Eldra", 17.0);
+
+    let parsed = parse_poe2_item(rift_cloak, &pdb).expect("parse Rift Cloak");
+    let pricing = make_verdict(2.0, 1.5, None, None, V3PriceSource::LiveCompsAndMl);
+    let (moves, warnings) = generate_candidate_moves(&parsed, rift_cloak, &pdb, &prices, &pricing);
+    let ids: Vec<&str> = moves.iter().map(|m| m.move_id.as_str()).collect();
+
+    assert!(
+        warnings.iter().any(|w| w.contains("Combined Hybrid %ES")),
+        "must still warn about merged %ES line: {warnings:?}"
+    );
+    assert!(ids.contains(&"forgemark_1x"), "must offer 1x Incurable Hide on non-merged weak mod: {ids:?}");
+    assert!(ids.contains(&"forgemark_2x"), "must offer 2x Incurable Hide on non-merged weak mods: {ids:?}");
+    assert!(ids.contains(&"forgemark_perfect_1x"), "must offer Undying Hide on weakest mod: {ids:?}");
+    assert!(ids.contains(&"bloodvial_1x"), "must offer Bloodvial of Eldra on weak suffix: {ids:?}");
+    assert!(
+        ids.contains(&"forgemark_plus_bloodvial"),
+        "must offer Hide + Bloodvial stack before single Reveal: {ids:?}"
+    );
+    for mv in &moves {
+        if mv.move_id.starts_with("forgemark") || mv.move_id.starts_with("bloodvial") {
+            assert!(
+                !mv.target_mod.to_ascii_lowercase().contains("increased energy shield"),
+                "forgemark/bloodvial must NEVER target merged %ES prefix: {} -> {}",
+                mv.move_id,
+                mv.target_mod
+            );
+        }
+    }
+
+    // Also verify clean exceptional 3S Vile Robe pins exact_base_type + min_sockets in LiveCompQueryInput
+    let lc = crate::brief::live_comp_input_from_parsed(&parsed, "Conquerors of Wraeclast");
+    assert_eq!(lc.min_sockets, Some(3), "3S Vile Robe must pin min_sockets=3");
+    assert_eq!(
+        lc.exact_base_type.as_deref(),
+        Some("Vile Robe"),
+        "clean 3S top-tier Vile Robe must pin exact_base_type so it never comps against low-tier robes"
+    );
 }

@@ -10,7 +10,7 @@
 use crate::craft_advisor::moves::{CandidateOutcome, OutcomeAlgebra};
 use crate::craft_advisor::synth::remove_mod_and_add;
 use crate::local_model::{LocalFactorModel, ModelOverridesFile, normalize_mod_key_and_roll};
-use poe2_craft_solver::estimates::{FORGEMARK_REVEAL, SIDE_BY_WEIGHT};
+use poe2_craft_solver::estimates::{BLOODMARK_WEIGHTS, FORGEMARK_REVEAL, SIDE_BY_WEIGHT};
 use poe2_craft_solver::poe2db::PooledTier;
 use poe2_craft_solver::{Draw, DrawMod, Estimate, ParsedItem, Poe2Db, WELL_CHOICES, state_from_parsed};
 use serde::{Deserialize, Serialize};
@@ -411,6 +411,94 @@ pub fn evaluate_normal_pool_move(
         |_| removed_factor,
         mark_fractured,
         mark_desecrated,
+        verb_label,
+        root_unified_div.max(base_div),
+    )
+}
+
+/// Evaluate a Bloodvial / Bloodstone Forgemark (`Bloodvial of Eldra` / `Rithva` / `Sevira` /
+/// `Komaki` / `Bloodstone of Sevira`) directly from `poe2db_1_0.json`'s `bloodmark` table for
+/// `parsed.slot_key`, filtering by `bloodmark_tag` (when non-empty), `side`, `ilvl`, and held
+/// families. Zero hardcoded mod lists; labels `FORGEMARK_REVEAL` + `BLOODMARK_WEIGHTS` when weights
+/// are unknown.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_bloodmark_pool_move(
+    parsed: &ParsedItem,
+    item_text: &str,
+    side: &str,
+    bloodmark_tag: &str,
+    replacing_idx: usize,
+    removed_factor: f64,
+    verb_label: &str,
+    pdb: &Poe2Db,
+    model: &LocalFactorModel,
+    overrides: &ModelOverridesFile,
+    root_unified_div: f64,
+) -> Option<ExactPoolEval> {
+    let slot_db = pdb.slot_db(&parsed.slot_key)?;
+    if slot_db.bloodmark.is_empty() {
+        return None;
+    }
+    let held = held_groups(parsed, Some(replacing_idx), pdb);
+    let ilvl = parsed.ilvl.max(1);
+    let base_div = value_without(root_unified_div, Some(replacing_idx), removed_factor);
+    let mut any_unknown_weight = false;
+    let pool: Vec<ScoredPoolMod> = slot_db
+        .bloodmark
+        .iter()
+        .filter(|bm| {
+            bm.side.eq_ignore_ascii_case(side)
+                && bm.ilvl <= ilvl
+                && (bloodmark_tag.is_empty()
+                    || bm.tags.is_empty()
+                    || bm.tags.iter().any(|t| t.eq_ignore_ascii_case(bloodmark_tag)))
+                && (bm.family.is_empty() || !held.contains(&bm.family))
+        })
+        .filter_map(|bm| {
+            let text = render_poe2db_midroll_text(&bm.text);
+            if text.is_empty() {
+                return None;
+            }
+            if !bm.weight_known {
+                any_unknown_weight = true;
+            }
+            let w = if bm.weight_known && bm.weight > 0 {
+                f64::from(bm.weight)
+            } else {
+                1.0
+            };
+            Some(ScoredPoolMod {
+                est_value_div: estimate_mod_value_div(parsed, &text, 1, base_div, model, overrides),
+                text,
+                family: bm.family.clone(),
+                tier: 1,
+                ilvl: bm.ilvl,
+                weight: w,
+                weight_known: bm.weight_known,
+                is_lord: false,
+                is_desecrated: false,
+                replaces: Some(replacing_idx),
+            })
+        })
+        .collect();
+    let pool_size = pool.len();
+    if pool_size == 0 {
+        return None;
+    }
+    let (dist, _draw) = best_drawn(pool, 1);
+    let mut estimates: Vec<&'static Estimate> = vec![&FORGEMARK_REVEAL];
+    if any_unknown_weight {
+        estimates.push(&BLOODMARK_WEIGHTS);
+    }
+    summarize_pool_move(
+        parsed,
+        item_text,
+        &dist,
+        pool_size,
+        estimates,
+        |_| removed_factor,
+        true,
+        false,
         verb_label,
         root_unified_div.max(base_div),
     )

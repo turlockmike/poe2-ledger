@@ -167,6 +167,17 @@
     odds 0.416700 +57 to maximum Mana worth 18.7594
     odds 0.333300 Adds 22 to 34 Fire damage to Attacks worth 18.7594
     odds 0.111100 Minions deal 23% increased Damage worth 18.7594
+  forgemark_perfect_1x | HIDE | 1x Eternal Gold | Eternal Gold on P2 (+24 to Accuracy Rating) | P2 | +24 to Accuracy Rating | 5.3333d | risky
+    hit  0.138889 Reveal +44 to maximum Energy Shield | -[+24 to Accuracy Rating] +[+44 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    hit  0.416667 Mid +57 to maximum Mana | -[+24 to Accuracy Rating] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
+    miss 0.444444 Miss Adds 22 to 34 Fire damage to Attacks | removes x0.8000 | -[+24 to Accuracy Rating] +[Adds 22 to 34 Fire damage to Attacks (fractured)] +[--------] +[Fractured Item]
+    step Apply Eternal Gold targeting P2 (+24 to Accuracy Rating) — 0% risk to kept mods
+    step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
+    step Estimated odds from the poe2db pool (4 mods; assumes one mod per Forgemark): +44 to maximum Energy Shield (13.9%) · +57 to maximum Mana (41.7%) · Adds 22 to 34 Fire damage to Attacks (33.3%) · Minions deal 23% increased Damage (11.1%)
+    odds 0.138900 +44 to maximum Energy Shield worth 112.5000
+    odds 0.416700 +57 to maximum Mana worth 18.7594
+    odds 0.333300 Adds 22 to 34 Fire damage to Attacks worth 18.7594
+    odds 0.111100 Minions deal 23% increased Damage worth 18.7594
 == storm_whorl, cheap
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
@@ -315,6 +326,32 @@
     step Estimated odds: assumes one mod per Forgemark, and counts the two reveals as independent
     odds 0.761900 +27 to maximum Mana worth 18.7594
     odds 0.238100 87% increased Energy Shield worth 18.7594
+  forgemark_perfect_1x | HIDE | 1x Undying Hide | Undying Hide on P2 (25% increased Energy Shield) | P2 | 25% increased Energy Shield | 3.4933d | risky
+    hit  0.761905 Reveal +27 to maximum Mana | -[Energy Shield: 170 (augmented)] -[25% increased Energy Shield] +[Energy Shield: 135 (augmented)] +[+27 to maximum Mana (fractured)] +[--------] +[Fractured Item]
+    miss 0.238095 Miss 87% increased Energy Shield | removes x0.8000 | -[Energy Shield: 170 (augmented)] -[25% increased Energy Shield] +[Energy Shield: 252 (augmented)] +[87% increased Energy Shield (fractured)] +[--------] +[Fractured Item]
+    step Apply Undying Hide targeting P2 (25% increased Energy Shield) — 0% risk to kept mods
+    step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
+    step Estimated odds from the poe2db pool (2 mods; assumes one mod per Forgemark): +27 to maximum Mana (76.2%) · 87% increased Energy Shield (23.8%)
+    odds 0.761900 +27 to maximum Mana worth 18.7594
+    odds 0.238100 87% increased Energy Shield worth 18.7594
+  forgemark_plus_bloodvial | HIDE | Incurable Hide + Bloodvial of Eldra | Stack Incurable Hide (P2) + Bloodvial of Eldra (S1) before Single Reveal | P2+S1 | 25% increased Energy Shield + +38% to Fire Resistance | 0.6000d | risky
+    hit  0.380952 Both hit (+27 to maximum Mana + Corrupted Blood cannot be inflicted on you) | -[Energy Shield: 170 (augmented)] -[25% increased Energy Shield] -[+38% to Fire Resistance] +[Energy Shield: 135 (augmented)] +[+27 to maximum Mana (fractured)] +[Corrupted Blood cannot be inflicted on you (fractured)] +[--------] +[Fractured Item]
+    hit  0.500000 1 of 2 hit (+27 to maximum Mana + miss S1) | -[Energy Shield: 170 (augmented)] -[25% increased Energy Shield] -[+38% to Fire Resistance] +[Energy Shield: 135 (augmented)] +[+27 to maximum Mana (fractured)] +[Gain 7% of maximum Life as Extra maximu... (fractured)] +[--------] +[Fractured Item]
+    miss 0.119048 Miss both reveals | removes x0.8000 | item unchanged
+    step Apply Incurable Hide onto P2 (25% increased Energy Shield) — DO NOT reveal yet!
+    step Stack Bloodvial of Eldra onto S1 (+38% to Fire Resistance) before clicking Reveal
+    step Click Reveal once to unveil & fracture both simultaneously
+    step Estimated odds: assumes one mod per Forgemark, and counts the two reveals as independent
+    odds 0.761900 +27 to maximum Mana worth 18.7594
+    odds 0.238100 87% increased Energy Shield worth 18.7594
+  bloodvial_1x | BLOOD | 1x Bloodvial of Eldra | Bloodvial of Eldra on S1 (+38% to Fire Resistance) | S1 | +38% to Fire Resistance | 0.2489d | risky
+    hit  0.500000 Reveal Corrupted Blood cannot be inflicted on you | -[+38% to Fire Resistance] +[Corrupted Blood cannot be inflicted on you (fractured)] +[--------] +[Fractured Item]
+    miss 0.500000 Miss Gain 7% of maximum Life as Extra maximu... | removes x1.0000 | -[+38% to Fire Resistance] +[Gain 7% of maximum Life as Extra maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    step Apply Bloodvial of Eldra targeting S1 (+38% to Fire Resistance) — 0% risk to kept mods
+    step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
+    step Estimated odds from the poe2db pool (2 mods; assumes one mod per Forgemark, equal Bloodmark weights): Corrupted Blood cannot be inflicted on you (50.0%) · Gain 7% of maximum Life as Extra maximu... (50.0%)
+    odds 0.500000 Corrupted Blood cannot be inflicted on you worth 15.0075
+    odds 0.500000 Gain 7% of maximum Life as Extra maximum Energy Shield worth 15.0075
   whittle_greater_chaos | WHITTLE | Whittle + Gr. Chaos | Omen of Whittling + Greater Chaos on S3 (ilvl 35: 14% reduced Ignite Duration on you) | S3 | 14% reduced Ignite Duration on you | 2.8289d | risky
     hit  0.360000 Whittle hit 14% reduced Ignite Duration on you |
     hit  0.200000 Mid +38% to Lightning Resistance | -[14% reduced Ignite Duration on you] +[+38% to Lightning Resistance]
@@ -480,6 +517,32 @@
     step Estimated odds: assumes one mod per Forgemark, and counts the two reveals as independent
     odds 0.761900 +27 to maximum Mana worth 18.7594
     odds 0.238100 87% increased Energy Shield worth 18.7594
+  forgemark_perfect_1x | HIDE | 1x Undying Hide | Undying Hide on P2 (78% increased Energy Shield) | P2 | 78% increased Energy Shield | 3.4933d | risky
+    hit  0.761905 Reveal +27 to maximum Mana | -[Energy Shield: 195 (augmented)] -[78% increased Energy Shield] +[Energy Shield: 136 (augmented)] +[+27 to maximum Mana (fractured)] +[--------] +[Fractured Item]
+    miss 0.238095 Miss 87% increased Energy Shield | removes x0.8000 | -[Energy Shield: 195 (augmented)] -[78% increased Energy Shield] +[Energy Shield: 254 (augmented)] +[87% increased Energy Shield (fractured)] +[--------] +[Fractured Item]
+    step Apply Undying Hide targeting P2 (78% increased Energy Shield) — 0% risk to kept mods
+    step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
+    step Estimated odds from the poe2db pool (2 mods; assumes one mod per Forgemark): +27 to maximum Mana (76.2%) · 87% increased Energy Shield (23.8%)
+    odds 0.761900 +27 to maximum Mana worth 18.7594
+    odds 0.238100 87% increased Energy Shield worth 18.7594
+  forgemark_plus_bloodvial | HIDE | Incurable Hide + Bloodvial of Eldra | Stack Incurable Hide (P2) + Bloodvial of Eldra (S1) before Single Reveal | P2+S1 | 78% increased Energy Shield + +40% to Fire Resistance | 0.6000d | risky
+    hit  0.380952 Both hit (+27 to maximum Mana + Corrupted Blood cannot be inflicted on you) | -[Energy Shield: 195 (augmented)] -[78% increased Energy Shield] -[+40% to Fire Resistance] +[Energy Shield: 136 (augmented)] +[+27 to maximum Mana (fractured)] +[Corrupted Blood cannot be inflicted on you (fractured)] +[--------] +[Fractured Item]
+    hit  0.500000 1 of 2 hit (+27 to maximum Mana + miss S1) | -[Energy Shield: 195 (augmented)] -[78% increased Energy Shield] -[+40% to Fire Resistance] +[Energy Shield: 136 (augmented)] +[+27 to maximum Mana (fractured)] +[Gain 7% of maximum Life as Extra maximu... (fractured)] +[--------] +[Fractured Item]
+    miss 0.119048 Miss both reveals | removes x0.8000 | item unchanged
+    step Apply Incurable Hide onto P2 (78% increased Energy Shield) — DO NOT reveal yet!
+    step Stack Bloodvial of Eldra onto S1 (+40% to Fire Resistance) before clicking Reveal
+    step Click Reveal once to unveil & fracture both simultaneously
+    step Estimated odds: assumes one mod per Forgemark, and counts the two reveals as independent
+    odds 0.761900 +27 to maximum Mana worth 18.7594
+    odds 0.238100 87% increased Energy Shield worth 18.7594
+  bloodvial_1x | BLOOD | 1x Bloodvial of Eldra | Bloodvial of Eldra on S1 (+40% to Fire Resistance) | S1 | +40% to Fire Resistance | 0.2489d | risky
+    hit  0.500000 Reveal Corrupted Blood cannot be inflicted on you | -[+40% to Fire Resistance] +[Corrupted Blood cannot be inflicted on you (fractured)] +[--------] +[Fractured Item]
+    miss 0.500000 Miss Gain 7% of maximum Life as Extra maximu... | removes x1.0000 | -[+40% to Fire Resistance] +[Gain 7% of maximum Life as Extra maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    step Apply Bloodvial of Eldra targeting S1 (+40% to Fire Resistance) — 0% risk to kept mods
+    step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
+    step Estimated odds from the poe2db pool (2 mods; assumes one mod per Forgemark, equal Bloodmark weights): Corrupted Blood cannot be inflicted on you (50.0%) · Gain 7% of maximum Life as Extra maximu... (50.0%)
+    odds 0.500000 Corrupted Blood cannot be inflicted on you worth 15.0075
+    odds 0.500000 Gain 7% of maximum Life as Extra maximum Energy Shield worth 15.0075
 == gale_hold, cheap
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
@@ -593,6 +656,41 @@
     odds 0.151500 +38% to Cold Resistance worth 15.0075
     odds 0.136400 +27 to Dexterity worth 15.0075
     odds 0.136400 +27 to Intelligence worth 15.0075
+  forgemark_perfect_1x | HIDE | 1x Undying Hide | Undying Hide on S2 (+42% to Fire Resistance) | S2 | +42% to Fire Resistance | 3.4933d | risky
+    hit  0.272727 Reveal 14% reduced Ignite Duration on you | -[+42% to Fire Resistance] +[14% reduced Ignite Duration on you (fractured)] +[--------] +[Fractured Item]
+    hit  0.303030 Mid +38% to Cold Resistance | -[+42% to Fire Resistance] +[+38% to Cold Resistance (fractured)] +[--------] +[Fractured Item]
+    miss 0.424242 Miss +38% to Lightning Resistance | removes x1.0000 | -[+42% to Fire Resistance] +[+38% to Lightning Resistance (fractured)] +[--------] +[Fractured Item]
+    step Apply Undying Hide targeting S2 (+42% to Fire Resistance) — 0% risk to kept mods
+    step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
+    step Estimated odds from the poe2db pool (6 mods; assumes one mod per Forgemark): 14% reduced Ignite Duration on you (27.3%) · +38% to Fire Resistance (15.2%) · +38% to Lightning Resistance (15.2%) · +38% to Cold Resistance (15.2%)
+    odds 0.272700 14% reduced Ignite Duration on you worth 15.0075
+    odds 0.151500 +38% to Fire Resistance worth 15.0075
+    odds 0.151500 +38% to Lightning Resistance worth 15.0075
+    odds 0.151500 +38% to Cold Resistance worth 15.0075
+    odds 0.136400 +27 to Dexterity worth 15.0075
+    odds 0.136400 +27 to Intelligence worth 15.0075
+  forgemark_plus_bloodvial | HIDE | Incurable Hide + Bloodvial of Eldra | Stack Incurable Hide (S3) + Bloodvial of Eldra (S2) before Single Reveal | S3+S2 | +24% to Chaos Resistance + +42% to Fire Resistance | 0.6000d | risky
+    hit  0.233333 Both hit (14% reduced Ignite Duration on you + Corrupted Blood cannot be inflicted on you) | -[+42% to Fire Resistance] -[+24% to Chaos Resistance] +[14% reduced Ignite Duration on you (fractured)] +[Corrupted Blood cannot be inflicted on you (fractured)] +[--------] +[Fractured Item]
+    hit  0.500000 1 of 2 hit (miss S3 + Corrupted Blood cannot be inflicted on you) | -[+42% to Fire Resistance] -[+24% to Chaos Resistance] +[+38% to Lightning Resistance (fractured)] +[Corrupted Blood cannot be inflicted on you (fractured)] +[--------] +[Fractured Item]
+    miss 0.266667 Miss both reveals | removes x1.0000 | item unchanged
+    step Apply Incurable Hide onto S3 (+24% to Chaos Resistance) — DO NOT reveal yet!
+    step Stack Bloodvial of Eldra onto S2 (+42% to Fire Resistance) before clicking Reveal
+    step Click Reveal once to unveil & fracture both simultaneously
+    step Estimated odds: assumes one mod per Forgemark, and counts the two reveals as independent
+    odds 0.300000 14% reduced Ignite Duration on you worth 15.0075
+    odds 0.166700 +38% to Lightning Resistance worth 15.0075
+    odds 0.166700 +38% to Cold Resistance worth 15.0075
+    odds 0.150000 +27 to Intelligence worth 15.0075
+    odds 0.150000 +27 to Dexterity worth 15.0075
+    odds 0.066700 +24% to Chaos Resistance worth 15.0075
+  bloodvial_1x | BLOOD | 1x Bloodvial of Eldra | Bloodvial of Eldra on S2 (+42% to Fire Resistance) | S2 | +42% to Fire Resistance | 0.2489d | risky
+    hit  0.500000 Reveal Corrupted Blood cannot be inflicted on you | -[+42% to Fire Resistance] +[Corrupted Blood cannot be inflicted on you (fractured)] +[--------] +[Fractured Item]
+    miss 0.500000 Miss Gain 7% of maximum Life as Extra maximu... | removes x1.0000 | -[+42% to Fire Resistance] +[Gain 7% of maximum Life as Extra maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    step Apply Bloodvial of Eldra targeting S2 (+42% to Fire Resistance) — 0% risk to kept mods
+    step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
+    step Estimated odds from the poe2db pool (2 mods; assumes one mod per Forgemark, equal Bloodmark weights): Corrupted Blood cannot be inflicted on you (50.0%) · Gain 7% of maximum Life as Extra maximu... (50.0%)
+    odds 0.500000 Corrupted Blood cannot be inflicted on you worth 15.0075
+    odds 0.500000 Gain 7% of maximum Life as Extra maximum Energy Shield worth 15.0075
   warning Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
 == glyph_hold, learned
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
@@ -624,6 +722,27 @@
     odds 0.151500 +38% to Cold Resistance worth 15.0075
     odds 0.136400 +27 to Dexterity worth 15.0075
     odds 0.136400 +27 to Intelligence worth 15.0075
+  forgemark_perfect_1x | HIDE | 1x Undying Hide | Undying Hide on S2 (+42% to Fire Resistance) | S2 | +42% to Fire Resistance | 3.4933d | risky
+    hit  0.272727 Reveal 14% reduced Ignite Duration on you | -[+42% to Fire Resistance] +[14% reduced Ignite Duration on you (fractured)] +[--------] +[Fractured Item]
+    hit  0.303030 Mid +38% to Cold Resistance | -[+42% to Fire Resistance] +[+38% to Cold Resistance (fractured)] +[--------] +[Fractured Item]
+    miss 0.424242 Miss +38% to Lightning Resistance | removes x1.0000 | -[+42% to Fire Resistance] +[+38% to Lightning Resistance (fractured)] +[--------] +[Fractured Item]
+    step Apply Undying Hide targeting S2 (+42% to Fire Resistance) — 0% risk to kept mods
+    step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
+    step Estimated odds from the poe2db pool (6 mods; assumes one mod per Forgemark): 14% reduced Ignite Duration on you (27.3%) · +38% to Fire Resistance (15.2%) · +38% to Lightning Resistance (15.2%) · +38% to Cold Resistance (15.2%)
+    odds 0.272700 14% reduced Ignite Duration on you worth 15.0075
+    odds 0.151500 +38% to Fire Resistance worth 15.0075
+    odds 0.151500 +38% to Lightning Resistance worth 15.0075
+    odds 0.151500 +38% to Cold Resistance worth 15.0075
+    odds 0.136400 +27 to Dexterity worth 15.0075
+    odds 0.136400 +27 to Intelligence worth 15.0075
+  bloodvial_1x | BLOOD | 1x Bloodvial of Eldra | Bloodvial of Eldra on S2 (+42% to Fire Resistance) | S2 | +42% to Fire Resistance | 0.2489d | risky
+    hit  0.500000 Reveal Corrupted Blood cannot be inflicted on you | -[+42% to Fire Resistance] +[Corrupted Blood cannot be inflicted on you (fractured)] +[--------] +[Fractured Item]
+    miss 0.500000 Miss Gain 7% of maximum Life as Extra maximu... | removes x1.0000 | -[+42% to Fire Resistance] +[Gain 7% of maximum Life as Extra maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    step Apply Bloodvial of Eldra targeting S2 (+42% to Fire Resistance) — 0% risk to kept mods
+    step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
+    step Estimated odds from the poe2db pool (2 mods; assumes one mod per Forgemark, equal Bloodmark weights): Corrupted Blood cannot be inflicted on you (50.0%) · Gain 7% of maximum Life as Extra maximu... (50.0%)
+    odds 0.500000 Corrupted Blood cannot be inflicted on you worth 15.0075
+    odds 0.500000 Gain 7% of maximum Life as Extra maximum Energy Shield worth 15.0075
   warning Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
 == glyph_hold, cheap
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
@@ -669,6 +788,41 @@
     odds 0.151500 +38% to Cold Resistance worth 1.0005
     odds 0.136400 +27 to Dexterity worth 1.0005
     odds 0.136400 +27 to Intelligence worth 1.0005
+  forgemark_perfect_1x | HIDE | 1x Undying Hide | Undying Hide on S2 (+42% to Fire Resistance) | S2 | +42% to Fire Resistance | 3.4933d | risky
+    hit  0.272727 Reveal 14% reduced Ignite Duration on you | -[+42% to Fire Resistance] +[14% reduced Ignite Duration on you (fractured)] +[--------] +[Fractured Item]
+    hit  0.303030 Mid +38% to Cold Resistance | -[+42% to Fire Resistance] +[+38% to Cold Resistance (fractured)] +[--------] +[Fractured Item]
+    miss 0.424242 Miss +38% to Lightning Resistance | removes x1.0000 | -[+42% to Fire Resistance] +[+38% to Lightning Resistance (fractured)] +[--------] +[Fractured Item]
+    step Apply Undying Hide targeting S2 (+42% to Fire Resistance) — 0% risk to kept mods
+    step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
+    step Estimated odds from the poe2db pool (6 mods; assumes one mod per Forgemark): 14% reduced Ignite Duration on you (27.3%) · +38% to Fire Resistance (15.2%) · +38% to Lightning Resistance (15.2%) · +38% to Cold Resistance (15.2%)
+    odds 0.272700 14% reduced Ignite Duration on you worth 1.0005
+    odds 0.151500 +38% to Fire Resistance worth 1.0005
+    odds 0.151500 +38% to Lightning Resistance worth 1.0005
+    odds 0.151500 +38% to Cold Resistance worth 1.0005
+    odds 0.136400 +27 to Dexterity worth 1.0005
+    odds 0.136400 +27 to Intelligence worth 1.0005
+  forgemark_plus_bloodvial | HIDE | Incurable Hide + Bloodvial of Eldra | Stack Incurable Hide (S3) + Bloodvial of Eldra (S2) before Single Reveal | S3+S2 | +24% to Chaos Resistance + +42% to Fire Resistance | 0.6000d | risky
+    hit  0.233333 Both hit (14% reduced Ignite Duration on you + Corrupted Blood cannot be inflicted on you) | -[+42% to Fire Resistance] -[+24% to Chaos Resistance] +[14% reduced Ignite Duration on you (fractured)] +[Corrupted Blood cannot be inflicted on you (fractured)] +[--------] +[Fractured Item]
+    hit  0.500000 1 of 2 hit (miss S3 + Corrupted Blood cannot be inflicted on you) | -[+42% to Fire Resistance] -[+24% to Chaos Resistance] +[+38% to Lightning Resistance (fractured)] +[Corrupted Blood cannot be inflicted on you (fractured)] +[--------] +[Fractured Item]
+    miss 0.266667 Miss both reveals | removes x1.0000 | item unchanged
+    step Apply Incurable Hide onto S3 (+24% to Chaos Resistance) — DO NOT reveal yet!
+    step Stack Bloodvial of Eldra onto S2 (+42% to Fire Resistance) before clicking Reveal
+    step Click Reveal once to unveil & fracture both simultaneously
+    step Estimated odds: assumes one mod per Forgemark, and counts the two reveals as independent
+    odds 0.300000 14% reduced Ignite Duration on you worth 1.0005
+    odds 0.166700 +38% to Lightning Resistance worth 1.0005
+    odds 0.166700 +38% to Cold Resistance worth 1.0005
+    odds 0.150000 +27 to Intelligence worth 1.0005
+    odds 0.150000 +27 to Dexterity worth 1.0005
+    odds 0.066700 +24% to Chaos Resistance worth 1.0005
+  bloodvial_1x | BLOOD | 1x Bloodvial of Eldra | Bloodvial of Eldra on S2 (+42% to Fire Resistance) | S2 | +42% to Fire Resistance | 0.2489d | risky
+    hit  0.500000 Reveal Corrupted Blood cannot be inflicted on you | -[+42% to Fire Resistance] +[Corrupted Blood cannot be inflicted on you (fractured)] +[--------] +[Fractured Item]
+    miss 0.500000 Miss Gain 7% of maximum Life as Extra maximu... | removes x1.0000 | -[+42% to Fire Resistance] +[Gain 7% of maximum Life as Extra maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    step Apply Bloodvial of Eldra targeting S2 (+42% to Fire Resistance) — 0% risk to kept mods
+    step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
+    step Estimated odds from the poe2db pool (2 mods; assumes one mod per Forgemark, equal Bloodmark weights): Corrupted Blood cannot be inflicted on you (50.0%) · Gain 7% of maximum Life as Extra maximu... (50.0%)
+    odds 0.500000 Corrupted Blood cannot be inflicted on you worth 1.0005
+    odds 0.500000 Gain 7% of maximum Life as Extra maximum Energy Shield worth 1.0005
   warning Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
 == glyph_hold, no prices
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
@@ -700,7 +854,7 @@
   without blazing flux: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without bloodbound essence: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without bloodstone of sevira: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
-  without bloodvial of eldra: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without bloodvial of eldra: -[forgemark_plus_bloodvial bloodvial_1x] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without bloodvial of komaki: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without bloodvial of rithva: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without bloodvial of sevira: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
@@ -734,7 +888,7 @@
   without greater orb of augmentation: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without greater orb of transmutation: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without greater regal orb: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
-  without incurable hide: -[forgemark_1x forgemark_2x] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once. | Live price missing for Incurable Hide — dependent move skipped
+  without incurable hide: -[forgemark_1x forgemark_2x forgemark_perfect_1x forgemark_plus_bloodvial bloodvial_1x] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once. | Live price missing for Incurable Hide — dependent move skipped
   without masterwork rune: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without necrotic catalyst: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without neural catalyst: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
@@ -794,7 +948,7 @@
   without sovereign alloy: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without sovereign iron: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without tul's catalyst: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
-  without undying hide: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without undying hide: -[forgemark_perfect_1x] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without uul-netol's catalyst: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without vermilion gold: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without void flux: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
@@ -908,6 +1062,14 @@
     step Estimated odds: assumes one mod per Forgemark, and counts the two reveals as independent
     odds 0.363600 +85 to maximum Life worth 56.2500
     odds 0.636400 +70 to Accuracy Rating worth 18.7594
+  forgemark_perfect_1x | HIDE | 1x Eternal Gold | Eternal Gold on P2 (+74 to Accuracy Rating) | P2 | +74 to Accuracy Rating | 5.3333d | risky
+    hit  0.363636 Reveal +85 to maximum Life | -[+74 to Accuracy Rating] +[+85 to maximum Life (fractured)] +[--------] +[Fractured Item]
+    hit  0.636364 Mid +70 to Accuracy Rating | -[+74 to Accuracy Rating] +[+70 to Accuracy Rating (fractured)] +[--------] +[Fractured Item]
+    step Apply Eternal Gold targeting P2 (+74 to Accuracy Rating) — 0% risk to kept mods
+    step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
+    step Estimated odds from the poe2db pool (2 mods; assumes one mod per Forgemark): +85 to maximum Life (36.4%) · +70 to Accuracy Rating (63.6%)
+    odds 0.363600 +85 to maximum Life worth 56.2500
+    odds 0.636400 +70 to Accuracy Rating worth 18.7594
 == grim_collar, cheap
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
@@ -997,6 +1159,14 @@
     step Apply 2nd Auric Gold onto S1 before clicking Reveal
     step Click Reveal once to unveil & fracture both simultaneously
     step Estimated odds: assumes one mod per Forgemark, and counts the two reveals as independent
+    odds 0.363600 +85 to maximum Life worth 56.2500
+    odds 0.636400 +70 to Accuracy Rating worth 18.7594
+  forgemark_perfect_1x | HIDE | 1x Eternal Gold | Eternal Gold on P2 (+66 to maximum Life) | P2 | +66 to maximum Life | 5.3333d | risky
+    hit  0.363636 Reveal +85 to maximum Life | -[+66 to maximum Life] +[+85 to maximum Life (fractured)] +[--------] +[Fractured Item]
+    hit  0.636364 Mid +70 to Accuracy Rating | -[+66 to maximum Life] +[+70 to Accuracy Rating (fractured)] +[--------] +[Fractured Item]
+    step Apply Eternal Gold targeting P2 (+66 to maximum Life) — 0% risk to kept mods
+    step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
+    step Estimated odds from the poe2db pool (2 mods; assumes one mod per Forgemark): +85 to maximum Life (36.4%) · +70 to Accuracy Rating (63.6%)
     odds 0.363600 +85 to maximum Life worth 56.2500
     odds 0.636400 +70 to Accuracy Rating worth 18.7594
 == horror_heart, cheap
@@ -1157,6 +1327,17 @@
     step Apply 2nd Auric Gold onto S2 before clicking Reveal
     step Click Reveal once to unveil & fracture both simultaneously
     step Estimated odds: assumes one mod per Forgemark, and counts the two reveals as independent
+    odds 0.138900 +44 to maximum Energy Shield worth 112.5000
+    odds 0.416700 +57 to maximum Mana worth 18.7594
+    odds 0.333300 Adds 22 to 34 Fire damage to Attacks worth 18.7594
+    odds 0.111100 Minions deal 23% increased Damage worth 18.7594
+  forgemark_perfect_1x | HIDE | 1x Eternal Gold | Eternal Gold on P2 (+42 to maximum Energy Shield) | P2 | +42 to maximum Energy Shield | 5.3333d | risky
+    hit  0.138889 Reveal +44 to maximum Energy Shield | -[+42 to maximum Energy Shield] +[+44 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    hit  0.416667 Mid +57 to maximum Mana | -[+42 to maximum Energy Shield] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
+    miss 0.444444 Miss Adds 22 to 34 Fire damage to Attacks | removes x0.8000 | -[+42 to maximum Energy Shield] +[Adds 22 to 34 Fire damage to Attacks (fractured)] +[--------] +[Fractured Item]
+    step Apply Eternal Gold targeting P2 (+42 to maximum Energy Shield) — 0% risk to kept mods
+    step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
+    step Estimated odds from the poe2db pool (4 mods; assumes one mod per Forgemark): +44 to maximum Energy Shield (13.9%) · +57 to maximum Mana (41.7%) · Adds 22 to 34 Fire damage to Attacks (33.3%) · Minions deal 23% increased Damage (11.1%)
     odds 0.138900 +44 to maximum Energy Shield worth 112.5000
     odds 0.416700 +57 to maximum Mana worth 18.7594
     odds 0.333300 Adds 22 to 34 Fire damage to Attacks worth 18.7594
@@ -1420,6 +1601,17 @@
     step Apply 2nd Auric Gold onto S2 before clicking Reveal
     step Click Reveal once to unveil & fracture both simultaneously
     step Estimated odds: assumes one mod per Forgemark, and counts the two reveals as independent
+    odds 0.138900 +44 to maximum Energy Shield worth 112.5000
+    odds 0.416700 +57 to maximum Mana worth 18.7594
+    odds 0.333300 Adds 22 to 34 Fire damage to Attacks worth 18.7594
+    odds 0.111100 Minions deal 23% increased Damage worth 18.7594
+  forgemark_perfect_1x | HIDE | 1x Eternal Gold | Eternal Gold on P2 (+45 to maximum Energy Shield) | P2 | +45 to maximum Energy Shield | 5.3333d | risky
+    hit  0.138889 Reveal +44 to maximum Energy Shield | -[+45 to maximum Energy Shield] +[+44 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    hit  0.416667 Mid +57 to maximum Mana | -[+45 to maximum Energy Shield] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
+    miss 0.444444 Miss Adds 22 to 34 Fire damage to Attacks | removes x0.8000 | -[+45 to maximum Energy Shield] +[Adds 22 to 34 Fire damage to Attacks (fractured)] +[--------] +[Fractured Item]
+    step Apply Eternal Gold targeting P2 (+45 to maximum Energy Shield) — 0% risk to kept mods
+    step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
+    step Estimated odds from the poe2db pool (4 mods; assumes one mod per Forgemark): +44 to maximum Energy Shield (13.9%) · +57 to maximum Mana (41.7%) · Adds 22 to 34 Fire damage to Attacks (33.3%) · Minions deal 23% increased Damage (11.1%)
     odds 0.138900 +44 to maximum Energy Shield worth 112.5000
     odds 0.416700 +57 to maximum Mana worth 18.7594
     odds 0.333300 Adds 22 to 34 Fire damage to Attacks worth 18.7594
@@ -1792,6 +1984,16 @@
     odds 0.714300 10% increased Light Radius worth 18.7594
     odds 0.160700 +15% to all Elemental Resistances worth 18.7594
     odds 0.125000 +24% to Chaos Resistance worth 18.7594
+  forgemark_perfect_1x | HIDE | 1x Eternal Gold | Eternal Gold on S1 (+38% to Fire Resistance) | S1 | +38% to Fire Resistance | 5.3333d | risky
+    hit  0.714286 Reveal 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Cold Resistance] +[10% increased Light Radius (fractured)] +[--------] +[Fractured Item]
+    hit  0.160714 Mid +15% to all Elemental Resistances | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Cold Resistance] +[+15% to all Elemental Resistances (fractured)] +[--------] +[Fractured Item]
+    miss 0.125000 Miss +24% to Chaos Resistance | removes x0.8000 | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Cold Resistance] +[+24% to Chaos Resistance (fractured)] +[--------] +[Fractured Item]
+    step Apply Eternal Gold targeting S1 (+38% to Fire Resistance) — 0% risk to kept mods
+    step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
+    step Estimated odds from the poe2db pool (3 mods; assumes one mod per Forgemark): 10% increased Light Radius (71.4%) · +15% to all Elemental Resistances (16.1%) · +24% to Chaos Resistance (12.5%)
+    odds 0.714300 10% increased Light Radius worth 18.7594
+    odds 0.160700 +15% to all Elemental Resistances worth 18.7594
+    odds 0.125000 +24% to Chaos Resistance worth 18.7594
 == ring_two_resistances, cheap
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
@@ -1983,6 +2185,17 @@
     step Apply 2nd Auric Gold onto S1 before clicking Reveal
     step Click Reveal once to unveil & fracture both simultaneously
     step Estimated odds: assumes one mod per Forgemark, and counts the two reveals as independent
+    odds 0.526300 10% increased Light Radius worth 18.7594
+    odds 0.263200 +43% to Cold Resistance worth 18.7594
+    odds 0.118400 +15% to all Elemental Resistances worth 18.7594
+    odds 0.092100 +24% to Chaos Resistance worth 18.7594
+  forgemark_perfect_1x | HIDE | 1x Eternal Gold | Eternal Gold on S2 (+38% to Cold Resistance) | S2 | +38% to Cold Resistance | 5.3333d | risky
+    hit  0.526316 Reveal 10% increased Light Radius | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+27 to Intelligence] +[10% increased Light Radius (fractured)] +[--------] +[Fractured Item]
+    hit  0.263158 Mid +43% to Cold Resistance | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+27 to Intelligence] +[+43% to Cold Resistance (fractured)] +[--------] +[Fractured Item]
+    miss 0.210526 Miss +15% to all Elemental Resistances | removes x0.8000 | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+27 to Intelligence] +[+15% to all Elemental Resistances (fractured)] +[--------] +[Fractured Item]
+    step Apply Eternal Gold targeting S2 (+38% to Cold Resistance) — 0% risk to kept mods
+    step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
+    step Estimated odds from the poe2db pool (4 mods; assumes one mod per Forgemark): 10% increased Light Radius (52.6%) · +43% to Cold Resistance (26.3%) · +15% to all Elemental Resistances (11.8%) · +24% to Chaos Resistance (9.2%)
     odds 0.526300 10% increased Light Radius worth 18.7594
     odds 0.263200 +43% to Cold Resistance worth 18.7594
     odds 0.118400 +15% to all Elemental Resistances worth 18.7594
@@ -2379,6 +2592,17 @@
     odds 0.263200 +43% to Cold Resistance worth 18.7594
     odds 0.118400 +15% to all Elemental Resistances worth 18.7594
     odds 0.092100 +24% to Chaos Resistance worth 18.7594
+  forgemark_perfect_1x | HIDE | 1x Eternal Gold | Eternal Gold on S1 (4% increased Skill Speed) | S1 | 4% increased Skill Speed | 5.3333d | risky
+    hit  0.526316 Reveal 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[10% increased Light Radius (fractured)] +[--------] +[Fractured Item]
+    hit  0.263158 Mid +43% to Cold Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[+43% to Cold Resistance (fractured)] +[--------] +[Fractured Item]
+    miss 0.210526 Miss +15% to all Elemental Resistances | removes x0.8000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[+15% to all Elemental Resistances (fractured)] +[--------] +[Fractured Item]
+    step Apply Eternal Gold targeting S1 (4% increased Skill Speed) — 0% risk to kept mods
+    step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
+    step Estimated odds from the poe2db pool (4 mods; assumes one mod per Forgemark): 10% increased Light Radius (52.6%) · +43% to Cold Resistance (26.3%) · +15% to all Elemental Resistances (11.8%) · +24% to Chaos Resistance (9.2%)
+    odds 0.526300 10% increased Light Radius worth 18.7594
+    odds 0.263200 +43% to Cold Resistance worth 18.7594
+    odds 0.118400 +15% to all Elemental Resistances worth 18.7594
+    odds 0.092100 +24% to Chaos Resistance worth 18.7594
   whittle_greater_chaos | WHITTLE | Whittle + Gr. Chaos | Omen of Whittling + Greater Chaos on S1 (ilvl 65: 4% increased Skill Speed) | S1 | 4% increased Skill Speed | 2.8289d | risky
     hit  0.067568 Whittle hit +44 to maximum Energy Shield | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[+44 to maximum Energy Shield]
     hit  0.331081 Mid 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[10% increased Light Radius]
@@ -2553,6 +2777,14 @@
     hit  0.869565 Reveal +38% to Fire Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance (fractured)] +[--------] +[Fractured Item]
     miss 0.130435 Miss +3 to Level of all Minion Skills | removes x0.8000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+3 to Level of all Minion Skills (fractured)] +[--------] +[Fractured Item]
     step Apply Auric Gold targeting S1 (+38% to Fire Resistance) — 0% risk to kept mods
+    step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
+    step Estimated odds from the poe2db pool (2 mods; assumes one mod per Forgemark): +38% to Fire Resistance (87.0%) · +3 to Level of all Minion Skills (13.0%)
+    odds 0.869600 +38% to Fire Resistance worth 18.7594
+    odds 0.130400 +3 to Level of all Minion Skills worth 18.7594
+  forgemark_perfect_1x | HIDE | 1x Eternal Gold | Eternal Gold on S1 (+38% to Fire Resistance) | S1 | +38% to Fire Resistance | 5.3333d | risky
+    hit  0.869565 Reveal +38% to Fire Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance (fractured)] +[--------] +[Fractured Item]
+    miss 0.130435 Miss +3 to Level of all Minion Skills | removes x0.8000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+3 to Level of all Minion Skills (fractured)] +[--------] +[Fractured Item]
+    step Apply Eternal Gold targeting S1 (+38% to Fire Resistance) — 0% risk to kept mods
     step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
     step Estimated odds from the poe2db pool (2 mods; assumes one mod per Forgemark): +38% to Fire Resistance (87.0%) · +3 to Level of all Minion Skills (13.0%)
     odds 0.869600 +38% to Fire Resistance worth 18.7594
@@ -2919,6 +3151,27 @@
     odds 0.150000 +27 to Intelligence worth 18.7594
     odds 0.150000 +27 to Dexterity worth 18.7594
     odds 0.066700 +24% to Chaos Resistance worth 18.7594
+  forgemark_perfect_1x | HIDE | 1x Undying Hide | Undying Hide on S1 (+38% to Fire Resistance) | S1 | +38% to Fire Resistance | 3.4933d | risky
+    hit  0.300000 Reveal 14% reduced Ignite Duration on you | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Energy Shield] +[+38% to Cold Resistance] +[14% reduced Ignite Duration on you (fractured)] +[--------] +[Fractured Item]
+    hit  0.166667 Mid +38% to Fire Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Energy Shield] +[+38% to Cold Resistance] +[+38% to Fire Resistance (fractured)] +[--------] +[Fractured Item]
+    miss 0.533333 Miss +38% to Lightning Resistance | removes x0.8000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Energy Shield] +[+38% to Cold Resistance] +[+38% to Lightning Resistance (fractured)] +[--------] +[Fractured Item]
+    step Apply Undying Hide targeting S1 (+38% to Fire Resistance) — 0% risk to kept mods
+    step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
+    step Estimated odds from the poe2db pool (6 mods; assumes one mod per Forgemark): 14% reduced Ignite Duration on you (30.0%) · +38% to Lightning Resistance (16.7%) · +38% to Fire Resistance (16.7%) · +27 to Intelligence (15.0%)
+    odds 0.300000 14% reduced Ignite Duration on you worth 18.7594
+    odds 0.166700 +38% to Lightning Resistance worth 18.7594
+    odds 0.166700 +38% to Fire Resistance worth 18.7594
+    odds 0.150000 +27 to Intelligence worth 18.7594
+    odds 0.150000 +27 to Dexterity worth 18.7594
+    odds 0.066700 +24% to Chaos Resistance worth 18.7594
+  bloodvial_1x | BLOOD | 1x Bloodvial of Eldra | Bloodvial of Eldra on S1 (+38% to Fire Resistance) | S1 | +38% to Fire Resistance | 0.2489d | risky
+    hit  0.500000 Reveal Corrupted Blood cannot be inflicted on you | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Energy Shield] +[+38% to Cold Resistance] +[Corrupted Blood cannot be inflicted on you (fractured)] +[--------] +[Fractured Item]
+    miss 0.500000 Miss Gain 7% of maximum Life as Extra maximu... | removes x0.8000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Energy Shield] +[+38% to Cold Resistance] +[Gain 7% of maximum Life as Extra maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    step Apply Bloodvial of Eldra targeting S1 (+38% to Fire Resistance) — 0% risk to kept mods
+    step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
+    step Estimated odds from the poe2db pool (2 mods; assumes one mod per Forgemark, equal Bloodmark weights): Corrupted Blood cannot be inflicted on you (50.0%) · Gain 7% of maximum Life as Extra maximu... (50.0%)
+    odds 0.500000 Corrupted Blood cannot be inflicted on you worth 18.7594
+    odds 0.500000 Gain 7% of maximum Life as Extra maximum Energy Shield worth 18.7594
 == gloves_tied_lowest_mods, cheap
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged

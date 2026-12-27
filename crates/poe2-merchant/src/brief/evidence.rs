@@ -293,11 +293,21 @@ pub fn live_comp_input_from_parsed(parsed: &ParsedItem, league: &str) -> LiveCom
     } else {
         None
     };
+    let is_exceptional_armour_base = !parsed.corrupted
+        && cat == poe2_craft_solver::CAT_ARMOUR
+        && ((meta.slot_id == poe2_craft_solver::state::SLOT_BODY && parsed.sockets >= 3)
+            || (meta.slot_id != poe2_craft_solver::state::SLOT_BODY && parsed.sockets >= 2))
+        && poe2_craft_solver::is_top_tier_base(&meta);
     let exact_base_type = crate::live_comps::CHASE_IMPLICIT_BASES
         .iter()
         .copied()
         .find(|b| b.eq_ignore_ascii_case(parsed.base_type.trim()))
-        .map(String::from);
+        .map(String::from)
+        .or_else(|| {
+            is_exceptional_armour_base
+                .then(|| parsed.base_type.trim().to_string())
+                .filter(|s| !s.is_empty())
+        });
     let is_desecrated = parsed.mods.iter().any(|m| m.desecrated);
     let has_horror = root.has_horror()
         || parsed

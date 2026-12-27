@@ -232,7 +232,20 @@ impl<'a> MoveContext<'a> {
         fractured: bool,
         verb: &str,
     ) -> Option<ExactPoolEval> {
-        self.pool_move(side, 35, 1, false, replacing, fractured, verb)
+        self.draw_one_min_ilvl(side, 35, replacing, fractured, verb)
+    }
+
+    /// One mod drawn by weight from `min_ilvl` up (e.g. `35` for Greater Forgemarks, `50` for
+    /// Perfect Forgemarks), in a free slot or in place of `replacing`.
+    fn draw_one_min_ilvl(
+        &self,
+        side: &str,
+        min_ilvl: u8,
+        replacing: Option<(usize, f64)>,
+        fractured: bool,
+        verb: &str,
+    ) -> Option<ExactPoolEval> {
+        self.pool_move(side, min_ilvl, 1, false, replacing, fractured, verb)
     }
 
     /// The best mod the Well of Souls offers, in a free slot or in place of the mod `replacing`.
