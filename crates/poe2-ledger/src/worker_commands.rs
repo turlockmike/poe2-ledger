@@ -1244,3 +1244,533 @@ pub(crate) fn drain_web_commands(
     }
     DrainOutcome::Continue { trigger_diag }
 }
+
+#[cfg(test)]
+mod tests {
+    //! Characterization tests for [`drain_web_commands`].
+    //!
+    //! Every single-flight flag that guards a network job is pre-armed, and the Trade2 client
+    //! carries no session cookie, so no test here can reach poe.ninja, Trade2 or the PoE site.
+    //! Never add `AngeLogin`, `AngeLogout`, `RefreshAngeSales` or `Open*Folder` cases: those act
+    //! on the real Windows credential store, browser and Explorer.
+    use super::*;
+    use crate::build_worker::BuildReq;
+    use crate::craft_lab_worker::{CraftLabReq, CraftLabSnapshot};
+    use crate::web::{SettingsUpdatePayload, ThemeUpdatePayload};
+    use poe2_core::state::Settings;
+
+    const LEAGUE: &str = "Standard";
+
+    struct Rig {
+        dir: PathBuf,
+        engine: OverlayEngine,
+        league: String,
+        auto_detect_league: bool,
+        available_leagues: Vec<String>,
+        settings_path: PathBuf,
+        ocr: WinRtOcr,
+        keys: KeyEdgeTracker,
+        hud: Option<CompositionHud>,
+        hud_visible: bool,
+        enabled: bool,
+        last_price_refresh: Instant,
+        last_snap_sync: Instant,
+        next_craft_req_id: u64,
+        hud_pob2_upgrade_enabled: bool,
+        last_item_sim: Option<poe2_core::pob2_bridge::ItemSimOutcome>,
+        build_tx: mpsc::Sender<BuildReq>,
+        build_rx: mpsc::Receiver<BuildReq>,
+        craft_tx: mpsc::Sender<CraftLabReq>,
+        craft_rx: mpsc::Receiver<CraftLabReq>,
+        tasks: AsyncSyncTasks,
+        snap: Arc<Mutex<CompanionSnapshot>>,
+        _price_rx: mpsc::Receiver<PriceBook>,
+    }
+
+    impl Rig {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "poe2_drain_cmds_{tag}_{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(league_state_dir(&dir, LEAGUE)).unwrap();
+            let data_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../data");
+            let settings = Settings {
+                league: Some(LEAGUE.into()),
+                ..Default::default()
+            };
+            let engine = OverlayEngine::load(&data_dir, &dir, settings, None).unwrap();
+            let snap = Arc::new(Mutex::new(CompanionSnapshot::default()));
+            let (price_tx, price_rx) = mpsc::channel();
+            let (build_tx, build_rx) = mpsc::channel();
+            let (craft_tx, craft_rx) = mpsc::channel();
+            let armed = || Arc::new(AtomicBool::new(true));
+            let tasks = AsyncSyncTasks {
+                ninja: Arc::new(NinjaClient::new(dir.join("ninja"))),
+                trade: Arc::new(TradeClient::with_state_dir(&dir)),
+                state_dir: dir.clone(),
+                data_dir,
+                web_snap: Arc::clone(&snap),
+                price_tx,
+                price_fetch_in_flight: armed(),
+                pending_price_fetch: None,
+                craft_stash_scan_in_flight: armed(),
+                merchant_refresh_in_flight: armed(),
+                ange_login_in_flight: armed(),
+                ange_refresh_in_flight: armed(),
+                ange_manually_signed_out: armed(),
+                ange_last_auto_refresh: Arc::new(Mutex::new(Some(Instant::now()))),
+                trades_scan_in_flight: armed(),
+                trade2_sync_in_flight: armed(),
+            };
+            let settings_path = dir.join("settings.json");
+            Self {
+                dir,
+                engine,
+                league: LEAGUE.into(),
+                auto_detect_league: true,
+                available_leagues: vec![LEAGUE.into()],
+                settings_path,
+                ocr: WinRtOcr::new("en"),
+                keys: KeyEdgeTracker::new(ScanKey::Tilde),
+                hud: None,
+                hud_visible: true,
+                enabled: true,
+                last_price_refresh: Instant::now(),
+                last_snap_sync: Instant::now(),
+                next_craft_req_id: 0,
+                hud_pob2_upgrade_enabled: false,
+                last_item_sim: None,
+                build_tx,
+                build_rx,
+                craft_tx,
+                craft_rx,
+                tasks,
+                snap,
+                _price_rx: price_rx,
+            }
+        }
+
+        /// Queue `cmds`, drain them once, and return the outcome.
+        fn drain(&mut self, cmds: Vec<WebCmd>) -> DrainOutcome {
+            let (tx, rx) = mpsc::channel();
+            for c in cmds {
+                tx.send(c).unwrap();
+            }
+            self.last_snap_sync = Instant::now();
+            drain_web_commands(
+                &rx,
+                WebCmdCtx {
+                    engine: &mut self.engine,
+                    league: &mut self.league,
+                    auto_detect_league: &mut self.auto_detect_league,
+                    available_leagues: &mut self.available_leagues,
+                    pob2_exe: &None,
+                    build_xml: &None,
+                    settings_path: &self.settings_path,
+                    ocr: &self.ocr,
+                    keys: &mut self.keys,
+                    hud: &mut self.hud,
+                    hud_visible: &mut self.hud_visible,
+                    enabled: &mut self.enabled,
+                    last_price_refresh: &mut self.last_price_refresh,
+                    last_snap_sync: &mut self.last_snap_sync,
+                    next_craft_req_id: &mut self.next_craft_req_id,
+                    hud_pob2_upgrade_enabled: &mut self.hud_pob2_upgrade_enabled,
+                    last_item_sim: &self.last_item_sim,
+                    build_req_tx: &self.build_tx,
+                    craft_req_tx: &self.craft_tx,
+                    tasks: &mut self.tasks,
+                },
+            )
+        }
+
+        /// Drain and require the worker to keep running; returns `trigger_diag`.
+        fn run(&mut self, cmds: Vec<WebCmd>) -> bool {
+            match self.drain(cmds) {
+                DrainOutcome::Continue { trigger_diag } => trigger_diag,
+                DrainOutcome::Quit => panic!("unexpected quit"),
+            }
+        }
+
+        /// True when the last drain back-dated `last_snap_sync` to force an immediate resync.
+        fn forced_resync(&self) -> bool {
+            self.last_snap_sync.elapsed() >= Duration::from_secs(5)
+        }
+
+        fn build_reqs(&self) -> Vec<String> {
+            self.build_rx.try_iter().map(|r| format!("{r:?}")).collect()
+        }
+
+        fn craft_reqs(&self) -> Vec<String> {
+            self.craft_rx.try_iter().map(|r| format!("{r:?}")).collect()
+        }
+
+        fn write_cooldown(&self, secs: u64) {
+            let until = chrono::Utc::now().timestamp_millis() as u64 + secs * 1000;
+            std::fs::write(
+                poe2_merchant::trade2_rate_limit_path(&league_state_dir(&self.dir, LEAGUE)),
+                serde_json::json!({ "retry_after_epoch_ms": until }).to_string(),
+            )
+            .unwrap();
+        }
+
+        fn with_active_scene(&mut self) {
+            self.engine.last_scene = Some(poe2_core::models::HudScene {
+                screen: poe2_core::models::PixelBox::new(0, 0, 2560, 1440),
+                scale: 1.0,
+                crop_left: 0,
+                labels: Vec::new(),
+                summary_lines: Vec::new(),
+                summary_anchor: None,
+                cutouts: Vec::new(),
+                filter_badges: Vec::new(),
+                upgrade_card: None,
+                unveil_card: None,
+                expedition_card: None,
+                theme: self.engine.settings.theme.clone(),
+            });
+        }
+    }
+
+    impl Drop for Rig {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    fn settings_payload(league: &str) -> SettingsUpdatePayload {
+        serde_json::from_value(serde_json::json!({
+            "league": league,
+            "language": "en",
+            "scanKey": "F2",
+            "autoStash": false,
+            "autoMapRuns": false,
+            "enableRareCheck": true,
+            "tradeInPerson": true,
+            "startMinimized": true,
+            "glanceIntervalMs": 1,
+            "autoIntervalMs": 60_000,
+            "priceRefreshMinutes": 500,
+            "pob2Exe": "engine.exe",
+            "pob2BuildXml": null,
+            "bagSkipLeftCols": 11,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn empty_queue_changes_nothing() {
+        let mut r = Rig::new("empty");
+        assert!(!r.run(vec![]));
+        assert!(!r.forced_resync());
+    }
+
+    #[test]
+    fn screenshot_sets_the_diag_trigger_and_later_commands_keep_it() {
+        let mut r = Rig::new("diag");
+        assert!(r.run(vec![WebCmd::TakeScreenshot, WebCmd::RefreshLocalBuilds]));
+        assert!(r.forced_resync());
+        assert_eq!(r.build_reqs(), ["RefreshLocalBuilds"]);
+    }
+
+    #[test]
+    fn toggle_off_clears_the_scene_and_toggle_on_leaves_it() {
+        let mut r = Rig::new("toggle");
+        r.with_active_scene();
+        r.run(vec![WebCmd::ToggleHud]);
+        assert!(!r.enabled && !r.hud_visible && !r.engine.has_active_scene());
+
+        r.with_active_scene();
+        r.hud_visible = true;
+        r.run(vec![WebCmd::ToggleHud]);
+        assert!(r.enabled && r.hud_visible && r.engine.has_active_scene());
+    }
+
+    #[test]
+    fn theme_update_clamps_the_floor_saves_and_clears_the_hud() {
+        let mut r = Rig::new("theme");
+        r.with_active_scene();
+        let theme = r.engine.settings.theme.clone();
+        r.run(vec![WebCmd::UpdateTheme(ThemeUpdatePayload {
+            theme,
+            floor_div: -3.0,
+        })]);
+        assert_eq!(r.engine.settings.floor_value, 0.0);
+        assert_eq!(r.engine.settings.floor_unit, "div");
+        assert!(!r.hud_visible && !r.engine.has_active_scene());
+        assert!(r.settings_path.is_file());
+    }
+
+    #[test]
+    fn refresh_prices_queues_a_forced_fetch_while_one_is_running() {
+        let mut r = Rig::new("prices");
+        r.last_price_refresh = Instant::now() - Duration::from_secs(60);
+        r.run(vec![WebCmd::RefreshPrices]);
+        assert_eq!(r.tasks.pending_price_fetch, Some((true, LEAGUE.into())));
+        assert!(r.last_price_refresh.elapsed() < Duration::from_secs(30));
+    }
+
+    #[test]
+    fn settings_update_for_the_same_league_clamps_and_saves_without_a_price_fetch() {
+        let mut r = Rig::new("settings_same");
+        r.with_active_scene();
+        r.run(vec![WebCmd::UpdateSettings(settings_payload(LEAGUE))]);
+        let s = &r.engine.settings;
+        assert!(!r.auto_detect_league);
+        assert_eq!((s.scan_key.as_str(), r.keys.scan_key()), ("F2", ScanKey::F2));
+        assert_eq!(s.glance_interval_seconds, 0.04);
+        assert_eq!(s.auto_interval_seconds, 2.0);
+        assert_eq!(s.price_refresh_minutes, 60);
+        assert_eq!(s.bag_skip_left_cols, 6);
+        assert_eq!(s.league.as_deref(), Some(LEAGUE));
+        assert!(r.tasks.pending_price_fetch.is_none());
+        assert!(!r.engine.has_active_scene());
+        assert!(r.settings_path.is_file());
+        assert!(r.craft_reqs().is_empty(), "no optional min-net given, league unchanged");
+        let build = r.build_reqs();
+        assert_eq!(build.len(), 1);
+        assert!(build[0].starts_with("Configure { pob2_exe: Some(\"engine.exe\"), build_xml: None"));
+    }
+
+    #[test]
+    fn settings_update_forwards_only_valid_changed_min_net() {
+        let mut r = Rig::new("settings_net");
+        let before = r.engine.settings.min_craft_net_div;
+        for bad in [-1.0, f64::NAN, f64::INFINITY] {
+            let mut p = settings_payload(LEAGUE);
+            p.min_craft_net_div = Some(bad);
+            p.craft_stash_min_gain_div = Some(bad);
+            r.run(vec![WebCmd::UpdateSettings(p)]);
+        }
+        assert_eq!(r.engine.settings.min_craft_net_div, before);
+        assert!(r.craft_reqs().is_empty());
+
+        let mut p = settings_payload(LEAGUE);
+        p.min_craft_net_div = Some(before + 1.5);
+        p.craft_stash_min_gain_div = Some(0.75);
+        // Sent twice: only the first one is a change.
+        r.run(vec![
+            WebCmd::UpdateSettings(p.clone()),
+            WebCmd::UpdateSettings(p),
+        ]);
+        assert_eq!(r.engine.settings.craft_stash_min_gain_div, 0.75);
+        assert_eq!(r.craft_reqs(), [format!("SetMinCraftNet({:?})", before + 1.5)]);
+    }
+
+    #[test]
+    fn settings_update_for_a_new_league_switches_and_queues_its_prices() {
+        let mut r = Rig::new("settings_league");
+        r.run(vec![WebCmd::UpdateSettings(settings_payload("Hardcore"))]);
+        assert_eq!(r.league, "Hardcore");
+        assert_eq!(r.engine.state.league, "Hardcore");
+        assert_eq!(r.available_leagues, ["Standard", "Hardcore"]);
+        assert_eq!(r.tasks.pending_price_fetch, Some((false, "Hardcore".into())));
+        let craft = r.craft_reqs();
+        assert_eq!(craft.len(), 2);
+        assert_eq!(craft[0], "SetLeague(\"Hardcore\")");
+        assert!(craft[1].starts_with("SetPriceBook("));
+    }
+
+    #[test]
+    fn build_commands_are_forwarded_in_order() {
+        let mut r = Rig::new("build");
+        r.run(vec![
+            WebCmd::EquipLastSimItem, // nothing simulated yet: no request
+            WebCmd::LoadBuildFile(PathBuf::from("b.xml")),
+            WebCmd::LoadBuildCode { code: "abc".into(), name: None },
+            WebCmd::UndoBuildSwap,
+            WebCmd::UndoAllBuildSwaps,
+            WebCmd::SaveBuildXml,
+            WebCmd::ReloadBuildFromDisk,
+            WebCmd::OpenWeightedTrade { slot: "Ring 1".into(), max_price: Some(2.0) },
+            WebCmd::OAuthConnect,
+            WebCmd::OAuthDisconnect,
+            WebCmd::OAuthRefreshCharacters,
+            WebCmd::OAuthImportCharacter("Hero".into()),
+        ]);
+        assert_eq!(r.engine.settings.pob2_build_xml.as_deref(), Some("b.xml"));
+        assert_eq!(
+            r.build_reqs(),
+            [
+                "LoadFile(\"b.xml\")",
+                "LoadCode { code: \"abc\", name: None }",
+                "UndoLastSwap",
+                "UndoAllSwaps",
+                "SaveBuildXml",
+                "ReloadFromDisk",
+                "WeightedTrade { slot: \"Ring 1\", league: \"Standard\", max_price: Some(2.0) }",
+                "OAuthConnect",
+                "OAuthDisconnect",
+                "OAuthRefreshCharacters",
+                "OAuthImportCharacter(\"Hero\")",
+            ]
+        );
+    }
+
+    #[test]
+    fn craft_solve_ids_increase_and_skip_zero_on_wrap() {
+        let mut r = Rig::new("craft");
+        r.next_craft_req_id = u64::MAX - 1;
+        r.run(vec![
+            WebCmd::SolveCraftText { text: "a".into() },
+            WebCmd::SolveCraftText { text: "b".into() },
+            WebCmd::FetchCraftLiveComps { no_cache: true },
+            WebCmd::RefreshCraftRecipes { no_cache: true },
+        ]);
+        assert_eq!(r.next_craft_req_id, 1);
+        assert_eq!(
+            r.craft_reqs(),
+            [
+                format!(
+                    "SolveText {{ req_id: {}, item_text: \"a\", auto_triggered: false }}",
+                    u64::MAX
+                ),
+                "SolveText { req_id: 1, item_text: \"b\", auto_triggered: false }".into(),
+                "FetchLiveComps { no_cache: true }".into(),
+                "RefreshRecipes { no_cache: true }".into(),
+            ]
+        );
+        assert!(r.forced_resync());
+    }
+
+    #[test]
+    fn long_cooldown_blocks_trade2_jobs_and_does_not_force_a_resync() {
+        let mut r = Rig::new("cooldown");
+        r.write_cooldown(630);
+        r.snap.lock().unwrap().craft_lab = Some(CraftLabSnapshot::default());
+
+        r.run(vec![
+            WebCmd::RefreshCraftRecipes { no_cache: true },
+            WebCmd::RefreshMerchantSheet { force: true },
+            WebCmd::ScanCraftStash { force: true },
+        ]);
+        assert!(!r.forced_resync(), "`continue` arms must skip the snapshot back-dating");
+        assert!(r.craft_reqs().is_empty());
+        {
+            let s = r.snap.lock().unwrap();
+            assert!(s.trade2_cooldown_secs > poe2_merchant::LONG_COOLDOWN_THRESHOLD_SECS);
+            for status in [&s.merchant_status, &s.craft_stash_status] {
+                let txt = status.as_deref().unwrap();
+                assert!(txt.starts_with("Trade2 cooling down (10m "), "{txt}");
+                assert!(txt.ends_with(") — showing cached sheet"), "{txt}");
+            }
+            let lab = s.craft_lab.as_ref().unwrap();
+            assert_eq!(lab.seq, 1);
+            assert!(lab.recipes_error.as_deref().unwrap().ends_with("retry after cooldown"));
+        }
+
+        // Cached recipes are still allowed while cooling down.
+        r.run(vec![WebCmd::RefreshCraftRecipes { no_cache: false }]);
+        assert!(r.forced_resync());
+        assert_eq!(r.craft_reqs(), ["RefreshRecipes { no_cache: false }"]);
+
+        r.snap.lock().unwrap().merchant_status = None;
+        r.run(vec![WebCmd::RefreshLiveMerchantTabs]);
+        assert!(!r.forced_resync());
+        assert!(r.snap.lock().unwrap().merchant_status.is_some());
+    }
+
+    #[test]
+    fn busy_trade2_gate_reports_waiting_unless_the_same_job_is_running() {
+        let mut r = Rig::new("gate");
+        let all = || {
+            vec![
+                WebCmd::RefreshMerchantSheet { force: false },
+                WebCmd::RefreshLiveMerchantTabs,
+                WebCmd::ScanCraftStash { force: false },
+            ]
+        };
+        // Same job already running: silent.
+        r.run(all());
+        assert!(!r.forced_resync());
+        {
+            let s = r.snap.lock().unwrap();
+            assert!(s.merchant_status.is_none() && s.craft_stash_status.is_none());
+        }
+        // Another job holds the gate: say so. The gate stays held.
+        r.tasks.merchant_refresh_in_flight.store(false, Ordering::Release);
+        r.tasks.craft_stash_scan_in_flight.store(false, Ordering::Release);
+        r.run(all());
+        assert!(!r.forced_resync());
+        let s = r.snap.lock().unwrap();
+        let waiting = Some("Waiting — another Trade2 sync is in progress");
+        assert_eq!(s.merchant_status.as_deref(), waiting);
+        assert_eq!(s.craft_stash_status.as_deref(), waiting);
+        assert!(!s.merchant_refreshing && !s.craft_stash_scanning);
+        assert!(r.tasks.trade2_sync_in_flight.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn trade2_gate_is_released_when_the_job_flag_is_already_set() {
+        let mut r = Rig::new("release");
+        for cmd in [
+            WebCmd::RefreshMerchantSheet { force: false },
+            WebCmd::RefreshLiveMerchantTabs,
+            WebCmd::ScanCraftStash { force: false },
+        ] {
+            // Gate free but the job's own flag set: must back out without starting a scan.
+            r.tasks.trade2_sync_in_flight.store(false, Ordering::Release);
+            r.run(vec![cmd]);
+            assert!(!r.tasks.trade2_sync_in_flight.load(Ordering::Acquire));
+            assert!(r.forced_resync());
+        }
+        let s = r.snap.lock().unwrap();
+        assert!(!s.merchant_refreshing && !s.craft_stash_scanning);
+    }
+
+    #[test]
+    fn client_log_scan_reads_the_attached_log_and_clears_its_flag() {
+        let mut r = Rig::new("trades");
+        r.run(vec![WebCmd::ScanClientLogTrades]);
+        assert!(!r.snap.lock().unwrap().trades_scanning, "single flight: already running");
+
+        let log = r.dir.join("Client.txt");
+        std::fs::write(&log, "nothing to see here\n").unwrap();
+        r.engine.client_log = Some(poe2_core::client_log::ClientLogTailer::new(log));
+        r.tasks.trades_scan_in_flight.store(false, Ordering::Release);
+        r.run(vec![WebCmd::ScanClientLogTrades]);
+        assert!(r.forced_resync());
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while r.tasks.trades_scan_in_flight.load(Ordering::Acquire) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let s = r.snap.lock().unwrap();
+        assert!(!r.tasks.trades_scan_in_flight.load(Ordering::Acquire));
+        assert!(!s.trades_scanning);
+        assert_eq!(s.trades_seq, 1);
+        assert_eq!(
+            s.trades_status.as_deref(),
+            Some("Scanned Client.txt: 0 matched, +0 new (0 total)")
+        );
+    }
+
+    #[test]
+    fn hud_mode_and_filter_commands_update_live_state() {
+        let mut r = Rig::new("filters");
+        let mut cfg = r.engine.filter_config.clone();
+        cfg.enabled = true;
+        r.with_active_scene();
+        r.run(vec![WebCmd::SetHudPob2Mode(true), WebCmd::UpdateItemFilters(cfg)]);
+        assert!(r.hud_pob2_upgrade_enabled);
+        assert!(r.engine.filter_config.enabled);
+
+        r.with_active_scene();
+        r.run(vec![WebCmd::SetHudPob2Mode(false), WebCmd::ClearFilterPins]);
+        assert!(!r.hud_pob2_upgrade_enabled);
+        assert!(!r.engine.has_active_scene());
+    }
+
+    #[test]
+    fn quit_shuts_both_workers_down_and_drops_the_rest_of_the_queue() {
+        let mut r = Rig::new("quit");
+        let out = r.drain(vec![WebCmd::Quit, WebCmd::ToggleHud]);
+        assert!(matches!(out, DrainOutcome::Quit));
+        assert_eq!(r.build_reqs(), ["Shutdown"]);
+        assert_eq!(r.craft_reqs(), ["Shutdown"]);
+        assert!(r.enabled, "commands after Quit must not run");
+        assert!(r.hud_visible, "Quit does not touch the visible flag");
+        assert!(!r.forced_resync());
+    }
+}
