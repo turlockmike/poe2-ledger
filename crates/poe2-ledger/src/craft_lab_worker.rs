@@ -906,9 +906,6 @@ fn run_craft_lab_worker(
                         snap.live_comps_loading = true;
                     }
                     push_snapshot(&mut snap, &evt_tx);
-                    if let Some(rec) = pending_hist_rec {
-                        write_history(rec);
-                    }
                     // Auto-escalate to Stage B Live Trade2 Comps when our native local model
                     // has low confidence, high-value stakes (>=8d), or no slot coverage yet —
                     // updating the HUD in place and teaching `local_factor_model.json` automatically!
@@ -935,6 +932,13 @@ fn run_craft_lab_worker(
                                     trimmed,
                                     true,
                                 );
+                                let final_hist_rec = build_history_record_v3(
+                                    &league,
+                                    &live_report,
+                                    trimmed,
+                                    prices.effective_cpd(),
+                                    prices.effective_epd(),
+                                );
                                 snap.last_req_id = req_id;
                                 snap.last_raw_text = Some(trimmed.to_string());
                                 snap.last_error = None;
@@ -943,6 +947,7 @@ fn run_craft_lab_worker(
                                 snap.live_comps_loading = false;
                                 snap.advisor_report = Some(live_report);
                                 push_snapshot(&mut snap, &evt_tx);
+                                write_history(final_hist_rec);
                             }
                             Err(err) => {
                                 tracing::debug!(
@@ -952,8 +957,13 @@ fn run_craft_lab_worker(
                                 );
                                 snap.live_comps_loading = false;
                                 push_snapshot(&mut snap, &evt_tx);
+                                if let Some(rec) = pending_hist_rec {
+                                    write_history(rec);
+                                }
                             }
                         }
+                    } else if let Some(rec) = pending_hist_rec {
+                        write_history(rec);
                     }
                 } else {
                     if let Some(rec) = pending_hist_rec {

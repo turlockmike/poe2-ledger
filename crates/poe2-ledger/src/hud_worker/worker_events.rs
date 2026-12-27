@@ -8,7 +8,7 @@ use crate::craft_lab_worker::{CraftLabEvt, CraftLabSnapshot};
 use crate::hud_cards::{
     build_instant_price_card, build_unique_price_hud_card, build_v3_advisor_hud_card,
     load_craft_prices_cached, load_market_comps_cached, load_poe2db_cached,
-    mark_hud_card_live_comps_failed,
+    mark_hud_card_fetching_live_comps, mark_hud_card_live_comps_failed,
 };
 use poe2_core::models::HudUpgradeCard;
 use poe2_core::pob2_bridge::ItemSimOutcome;
@@ -334,14 +334,23 @@ impl HudWorker<'_> {
                 .pending_craft
                 .as_ref()
                 .is_some_and(|p| p.req_id == craft_snap.last_req_id);
-        if matches_pending
-            && let Some(PendingCraftCard {
-                raw_text: raw_txt,
-                x: cx,
-                y: cy,
-                started: ctrl_c_started,
-                ..
-            }) = self.copy.pending_craft.take()
+        let pending = if !matches_pending {
+            None
+        } else if craft_snap.live_comps_loading {
+            // Keep pending_craft alive while auto Stage B Live Trade2 Comps is still in flight
+            // so the follow-up snapshot upgrades the visible HUD card in place automatically
+            // (instead of dropping Frame 2 and forcing a second Ctrl+C!).
+            self.copy.pending_craft.clone()
+        } else {
+            self.copy.pending_craft.take()
+        };
+        if let Some(PendingCraftCard {
+            raw_text: raw_txt,
+            x: cx,
+            y: cy,
+            started: ctrl_c_started,
+            ..
+        }) = pending
         {
             let cpd = positive_or(
                 craft_snap.chaos_per_div,
@@ -360,7 +369,11 @@ impl HudWorker<'_> {
             if craft_snap.last_raw_text.as_deref() == Some(raw_txt.as_str())
                 && let Some(ref report) = craft_snap.advisor_report
             {
-                let card = build_v3_advisor_hud_card(report, &raw_txt, poe2db, cpd, epd, cx, cy);
+                let mut card =
+                    build_v3_advisor_hud_card(report, &raw_txt, poe2db, cpd, epd, cx, cy);
+                if craft_snap.live_comps_loading {
+                    mark_hud_card_fetching_live_comps(&mut card);
+                }
                 let parsed = parse_clipboard_item(&raw_txt);
                 let outcome = poe2_core::pob2_bridge::ItemSimOutcome {
                     card: card.clone(),

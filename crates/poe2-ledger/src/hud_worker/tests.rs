@@ -790,6 +790,51 @@ fn only_the_finished_matching_solve_draws_the_craft_card() {
 }
 
 #[test]
+fn auto_live_comps_escalation_redraws_hud_in_place_without_second_ctrl_c() {
+    with_worker("auto_live_comps", |w, e| {
+        w.copy.pending_craft = Some(pending_card(7));
+        let mut stage_a = crate::craft_lab_worker::CraftLabSnapshot {
+            last_req_id: 7,
+            solving: false,
+            live_comps_loading: true,
+            last_raw_text: Some(RARE_GLOVES.into()),
+            advisor_report: Some(poe2_merchant::craft_advisor::CraftAdvisorReport {
+                slot_key: "Gloves (INT)".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        e.craft_tx
+            .send(CraftLabEvt::Snapshot(Box::new(stage_a.clone())))
+            .unwrap();
+        w.drain_craft_events(&front_tick());
+        assert_eq!(e.draws(), 1, "Stage A must draw immediately");
+        assert!(
+            w.copy.pending_craft.is_some(),
+            "pending_craft must stay alive while auto live_comps_loading is true"
+        );
+        assert_eq!(
+            w.copy
+                .shown
+                .as_ref()
+                .and_then(|s| s.card.price_detail.as_deref()),
+            Some("Fetching Live Trade2 Comps…")
+        );
+
+        stage_a.live_comps_loading = false;
+        e.craft_tx
+            .send(CraftLabEvt::Snapshot(Box::new(stage_a)))
+            .unwrap();
+        w.drain_craft_events(&front_tick());
+        assert_eq!(e.draws(), 2, "Stage B live comps must redraw in place");
+        assert!(
+            w.copy.pending_craft.is_none(),
+            "pending_craft must clear once live_comps_loading finishes"
+        );
+    });
+}
+
+#[test]
 fn a_solve_finished_in_the_background_reaches_the_companion_but_not_the_screen() {
     with_worker("solve_bg", |w, e| {
         let mut tick = front_tick();
