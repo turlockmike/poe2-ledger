@@ -750,7 +750,9 @@ fn apply_alchemy(
         for _ in 0..np {
             nxt.clear();
             for &(p0, s0) in &cur {
-                pools.prefix_outcomes(0, s0.prefix_blocked_mask_for(meta.slot_id), false, pbuf);
+                let (held, n) = pools.blocked_group_ids(&s0, meta, 0);
+                let mask = s0.prefix_blocked_mask_for(meta.slot_id);
+                pools.prefix_outcomes_with_groups(0, mask, &held[..n], false, pbuf);
                 for &(dp, tok) in pbuf.iter() {
                     add_trans(&mut nxt, p0 * dp, s0.with_added(tok));
                 }
@@ -761,7 +763,8 @@ fn apply_alchemy(
         for _ in 0..ns {
             nxt.clear();
             for &(p0, s0) in &cur {
-                pools.suffix_outcomes(0, s0.suffix_blocked_mask(), false, pbuf);
+                let (held, n) = pools.blocked_group_ids(&s0, meta, 1);
+                pools.suffix_outcomes_with_groups(0, s0.suffix_blocked_mask(), &held[..n], false, pbuf);
                 for &(dp, tok) in pbuf.iter() {
                     add_trans(&mut nxt, p0 * dp, s0.with_added(tok));
                 }

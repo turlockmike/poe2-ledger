@@ -626,14 +626,19 @@ impl ModPools {
             return (out, 0);
         }
         let strip_frac = !(FLG_FRAC as u64);
+        let mut root_used = [false; 6];
         for i in 0..(st.len as usize) {
             let m = st.mods[i];
             if mod_side(m) != side || (mod_flags(m) & (FLG_VEILED | FLG_FM_VEILED)) != 0 {
                 continue;
             }
             let m_key = m & strip_frac;
-            for &(rm, h) in &meta.root_mod_fam_hashes {
-                if h != 0 && (rm & strip_frac) == m_key {
+            let mut is_root = false;
+            // Equal tokens can be different mods (T1 Fire and T1 Cold), so each root mod answers for one.
+            for (&(rm, h), used) in meta.root_mod_fam_hashes.iter().zip(&mut root_used) {
+                if !*used && h != 0 && (rm & strip_frac) == m_key {
+                    *used = true;
+                    is_root = true;
                     if let Ok(pos) = table.binary_search_by_key(&h, |&(k, _)| k) {
                         let gid = table[pos].1;
                         if gid != 0 && !out[..cnt].contains(&gid) && cnt < 6 {
@@ -644,8 +649,33 @@ impl ModPools {
                     break;
                 }
             }
+            if !is_root
+                && cnt < 6
+                && let Some(gid) = self.rolled_group_id(side, m_key, &out[..cnt])
+            {
+                out[cnt] = gid;
+                cnt += 1;
+            }
         }
         (out, cnt)
+    }
+
+    /// The group of a mod added after the item was read. Its token is a pool entry's; when several groups
+    /// share that token, take the heaviest one not in `taken`.
+    fn rolled_group_id(&self, side: u8, tok: u64, taken: &[u16]) -> Option<u16> {
+        let slices = if side == 0 {
+            [&self.p0, &self.p35, &self.p40, &self.p44, &self.p50, &self.p70]
+        } else {
+            [&self.s0, &self.s35, &self.s40, &self.s44, &self.s50, &self.s70]
+        };
+        let plain = |m: u64| m & !u64::from(FLG_FRAC | FLG_DESEC);
+        slices.into_iter().find_map(|entries| {
+            entries
+                .iter()
+                .filter(|e| plain(e.mod_u64) == plain(tok) && e.group_id != 0 && !taken.contains(&e.group_id))
+                .max_by(|a, b| a.weight.total_cmp(&b.weight))
+                .map(|e| e.group_id)
+        })
     }
 
     #[inline]
@@ -761,28 +791,6 @@ impl ModPools {
                 }
             }
         }
-    }
-
-    #[inline]
-    pub(crate) fn prefix_outcomes(
-        &self,
-        min_i: u8,
-        blocked_mask: u64,
-        fractured: bool,
-        out: &mut Vec<(f64, u64)>,
-    ) {
-        self.side_outcomes_with_groups(0, min_i, blocked_mask, &[], fractured, 0, out);
-    }
-
-    #[inline]
-    pub(crate) fn suffix_outcomes(
-        &self,
-        min_i: u8,
-        blocked_mask: u64,
-        fractured: bool,
-        out: &mut Vec<(f64, u64)>,
-    ) {
-        self.side_outcomes_with_groups(1, min_i, blocked_mask, &[], fractured, 0, out);
     }
 
     #[inline]
