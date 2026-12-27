@@ -37,9 +37,9 @@ jobs:
       - name: Clippy and tests
         shell: pwsh
         run: |
-          cargo clippy --workspace --all-targets -- -D warnings
+          cargo clippy --profile fast --workspace --all-targets -- -D warnings
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo test --workspace --release
+          cargo test --workspace --profile fast
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
       - name: Build & Package Windows x64 portable zip
