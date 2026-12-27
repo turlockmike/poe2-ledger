@@ -711,6 +711,9 @@ mod tests {
             include_str!("hud_worker/worker_events.rs"),
             include_str!("hud_worker/scans.rs"),
             include_str!("worker_commands.rs"),
+            include_str!("worker_commands/ange.rs"),
+            include_str!("worker_commands/trade_jobs.rs"),
+            include_str!("worker_commands/trades_scan.rs"),
             include_str!("hud_cards.rs"),
         ];
         let mut capture_sites = 0usize;
