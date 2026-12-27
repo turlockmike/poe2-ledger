@@ -1164,7 +1164,6 @@ pub(crate) fn evaluate_trade_stash_entries_v3_at(
     let mut next_meta: HashMap<String, CraftStashVerdictMeta> = HashMap::with_capacity(entries.len());
 
     let cpd = prices.effective_cpd();
-    let _epd = prices.effective_epd();
     let total_entries = entries.len();
     let mut results: Vec<Option<CraftStashItem>> = vec![None; total_entries];
     let mut unsolved_groups: Vec<UnsolvedGroup<'_>> = Vec::new();

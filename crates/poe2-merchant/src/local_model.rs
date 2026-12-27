@@ -768,7 +768,7 @@ fn parse_live_surface_dps_token(token: &str) -> Option<f64> {
         return None;
     }
     let rest = t[i..].trim_start();
-    if rest.len() >= 3 && rest[..3].eq_ignore_ascii_case("dps") {
+    if rest.get(..3).is_some_and(|p| p.eq_ignore_ascii_case("dps")) {
         let after = rest.as_bytes().get(3).copied();
         if after.is_none() || after == Some(b' ') || after == Some(b'(') {
             return t[..i].parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0);
@@ -3856,5 +3856,9 @@ Item Level: 82
         assert_eq!(parse_live_surface_dps_token("454 DPS (326 pDPS)"), Some(454.0));
         assert_eq!(parse_live_surface_dps_token("610 DPS"), Some(610.0));
         assert_eq!(parse_live_surface_dps_token("i82"), None);
+        // Non-English text straight after the number must not split a character (used to panic).
+        assert_eq!(parse_live_surface_dps_token("12 aéé text"), None);
+        assert_eq!(parse_live_surface_dps_token("12–€"), None);
+        assert_eq!(parse_live_surface_dps_token("5 d€"), None);
     }
 }

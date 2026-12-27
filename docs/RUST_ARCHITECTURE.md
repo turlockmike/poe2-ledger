@@ -32,7 +32,7 @@ For verified PoE2 1.0 (*Conquerors of Wraeclast*) crafting laws, currency `min_i
 | `poe2-cv` | `crates/poe2-cv` | Safe Rust (`opt-level = 3`) | 2D image ops, connected components, resize/filtering, and `rustfft` 2D FFT normalized cross-correlation. |
 | `poe2-craft-solver` | `crates/poe2-craft-solver` | `#![forbid(unsafe_code)]` (`opt-level = 3`) | Zero-UI, zero-OS PoE2 1.0 crafting parser & rules engine: verbatim clipboard parser, `poe2db_1_0.json` & `base_items_1_0.json` loaders, orb/omen legality gates, `SolverPrices`, and Well of Souls / Reforging Bench OCR parser. |
 | `poe2-craft-sim` | `crates/poe2-craft-sim` | Safe Rust (`opt-level = 3`) | Headless PoE2 1.0 crafting probability & simulation math: single-step odds/confidence intervals, `ilvl` sweetspot dilution sweeps, absorbing Markov chains `(I - Q)`, and Monte Carlo batch profit funnels. |
-| `poe2-merchant` | `crates/poe2-merchant` | `#![forbid(unsafe_code)]` (`opt-level = 3`) | V3 Unified Live Pricer (`v3_pricer.rs`), Self-Learning Local Factor Model (`local_model.rs`), Concrete-Outcome Craft Advisor (`craft_advisor/`), 10-slot Declarative Recipe Scanner (`recipes.rs`), live Trade2 comps (`live_comps/`), `poe2price` bridge, and atomic sidecars (`RepriceSheet`, `CraftStashSheet`, `CraftPlaybook`, `CraftHistoryRecord`, Ange sales/history, trade logs). |
+| `poe2-merchant` | `crates/poe2-merchant` | `#![forbid(unsafe_code)]` (`opt-level = 3`) | V3 Unified Live Pricer (`v3_pricer.rs`), Self-Learning Local Factor Model (`local_model.rs`), Concrete-Outcome Craft Advisor (`craft_advisor/`), 10-slot Declarative Recipe Scanner (`recipes.rs`), live Trade2 comps (`live_comps/`), item-text normalizer (`poe2price.rs`), and atomic sidecars (`RepriceSheet`, `CraftStashSheet`, `CraftPlaybook`, `CraftHistoryRecord`, Ange sales/history, trade logs). |
 | `poe2-core` | `crates/poe2-core` | Safe Rust (`opt-level = 3`) | Platform-independent vision, stash + stack-digit OCR, Expedition Remnants & Rune Chain, Island Rumours, Waystones & Tablets, `poe.ninja` + Trade2 (`securable`) clients, `Client.txt` tailer, `state.json` / `runs.jsonl` ledger, `reprice.rs`, `craft_stash.rs`, `pob2_bridge.rs`, and rare clipboard parser. |
 | `poe2-win` | `crates/poe2-win` | Windows FFI (`windows 0.62`) | Native Win32/WinRT OS layer: game window discovery, GDI (`CreateDIBSection`) capture, DirectComposition + Direct2D/DirectWrite click-through HUD (`WDA_EXCLUDEFROMCAPTURE`), WinRT `Windows.Media.Ocr`, non-invasive key polling, Windows Credential Manager, and isolated PoE sign-in. |
 | `poe2-ledger` | `crates/poe2-ledger` | Windows desktop binary | Standalone `poe2-crafting-bench.exe`: GGG-policy-compliant manual-trigger (`~`) click-through overlay, native GPUI (`gpui 0.2.2`) Companion UI, Win32 System Tray thread, loopback HTTP API (`127.0.0.1:47821`), and dedicated background workers. |
@@ -79,9 +79,9 @@ poe2-merchant/src/
 ├── lib.rs                 Public facade & re-exports
 ├── paths.rs               Per-league %LOCALAPPDATA%\poe2-ledger\leagues\<slug>\ path resolvers
 ├── rate_limit.rs          Cross-process lockfile (trade2_rate_limit.lock + .json) pacing & X-Rate-Limit parser
-├── v3_pricer.rs           Stage A/B Unified Live Pricer (Local Factor Model -> poe2price -m -> gated live comps)
+├── v3_pricer.rs           Stage A/B Unified Live Pricer (Local Factor Model -> gated live comps)
 ├── local_model.rs         Self-learning per-slot Local Factor Model + hand-tunable model_overrides.json
-├── poe2price.rs           Normalized Ctrl+Alt+C + Q20/Iron projection + mtime-cached poe2price -m batch runner
+├── poe2price.rs           Normalized Ctrl+Alt+C + Q20/Iron projection (pure text, no external program)
 ├── unique_rolls.rs        Unique explicit roll-percentile analyzer & high-roll Trade2 comp gating
 ├── recipes.rs             10-slot Declarative Recipe Scanner (craft_recipes.json) & PoE2 1.0 legality validator
 ├── craft_advisor/
@@ -222,4 +222,4 @@ Durable user/event data and ephemeral derived caches live in separate files unde
 - `craft_history.jsonl` / `trades.jsonl` — Durable append-only crafting and trade journals.
 - `reprice_done.json` / `craft_stash_done.json` — Durable user completion sidecars decoupled from ephemeral `reprice_sheet.json` / `craft_stash_sheet.json` derived views.
 - `trade2_rate_limit.lock` / `trade2_rate_limit.json` — Cross-process GGG Trade2 rate-limit pacing state.
-- `local_factor_model.json` / `model_overrides.json` / `model_observations.jsonl` / `poe2price_cache.json` / `live_comps_cache.json` — Local per-league V3 pricing & self-learning model files (excluded from git; never committed to `data/`).
+- `local_factor_model.json` / `model_overrides.json` / `model_observations.jsonl` / `live_comps_cache.json` — Local per-league V3 pricing & self-learning model files (excluded from git; never committed to `data/`).
