@@ -15,7 +15,10 @@ use poe2_craft_solver::estimates::{
     catalyst_weight_multiplier,
 };
 use poe2_craft_solver::poe2db::PooledTier;
-use poe2_craft_solver::{Draw, DrawMod, Estimate, ParsedItem, Poe2Db, WELL_CHOICES, state_from_parsed};
+use poe2_craft_solver::{
+    Draw, DrawMod, Estimate, ParsedItem, Poe2Db, WELL_CHOICES, projected_defences,
+    state_from_parsed,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -209,74 +212,76 @@ pub(crate) fn estimate_mod_value_div(
     }
 
     // If this mod alters local Armour/ES/EV on an armour piece OR local Weapon DPS on an attack
-    // weapon AND the local model has a learned header curve, apply the relative header multiplier
-    // derived from PoE2's local stat formula.
+    // weapon AND the local model has a learned header curve, apply the EXACT PoE2 projected
+    // defence header multiplier (Q20 + Iron Runes + Horror, matching Stage C apples-to-apples!).
     let low = midroll_text.to_ascii_lowercase();
     let is_local_def = !low.contains("minions")
         && !low.contains("from equipped")
         && !low.contains("recharge")
+        && !low.contains("delay")
+        && !low.contains("applies to")
         && (low.contains("energy shield")
             || low.contains("evasion rating")
+            || low.contains("evasion")
             || low.contains("armour"));
-    if is_local_def {
-        let (_, meta) = state_from_parsed(parsed);
-        let (_, roll_v) = normalize_mod_key_and_roll(midroll_text);
-        if parsed.energy_shield > 0 && low.contains("energy shield") {
-            let est_new_es = if low.contains("increased") {
-                (parsed.energy_shield as f64) * (1.0 + roll_v * 0.0045)
-            } else {
-                (parsed.energy_shield as f64) + roll_v * (1.0 + (meta.base_es.max(1) as f64).min(200.0) * 0.005)
-            };
-            if let (Some(old_m), Some(new_m)) = (
-                model.lookup_learned_mod_mult(
-                    overrides,
-                    &parsed.slot_key,
-                    "Energy Shield: #",
-                    parsed.energy_shield as f64,
-                ),
-                model.lookup_learned_mod_mult(
-                    overrides,
-                    &parsed.slot_key,
-                    "Energy Shield: #",
-                    est_new_es,
-                ),
-            ) && old_m > 1e-4
-            {
-                let ratio = (new_m / old_m).clamp(0.8, 12.0);
-                total_mult *= ratio;
-                any_learned = true;
+    if is_local_def && (parsed.energy_shield > 0 || parsed.armour > 0 || parsed.evasion > 0) {
+        let (st, meta) = state_from_parsed(parsed);
+        let (old_es, old_ev, old_ar) = projected_defences(&st, &meta, false);
+        let mut meta2 = meta;
+        for part in midroll_text.split(" + ") {
+            let p_low = part.trim().to_ascii_lowercase();
+            let (_, rv) = normalize_mod_key_and_roll(part);
+            if !rv.is_finite() || rv <= 0.0 {
+                continue;
+            }
+            let r = rv.round() as i32;
+            if p_low.contains("to maximum energy shield") && !p_low.contains("increased") {
+                meta2.extra_flat_es += r;
+            } else if p_low.contains("to armour") && !p_low.contains("increased") {
+                meta2.extra_flat_ar += r;
+            } else if p_low.contains("to evasion rating") && !p_low.contains("increased") {
+                meta2.extra_flat_ev += r;
+            } else if p_low.contains("increased") {
+                if p_low.contains("energy shield")
+                    && !p_low.contains("recharge")
+                    && !p_low.contains("delay")
+                {
+                    meta2.extra_inc_es += r;
+                }
+                if p_low.contains("armour") && !p_low.contains("break") {
+                    meta2.extra_inc_ar += r;
+                }
+                if p_low.contains("evasion") {
+                    meta2.extra_inc_ev += r;
+                }
             }
         }
-        if parsed.armour > 0 && low.contains("armour") && !low.contains("applies to") {
-            let est_new_ar = if low.contains("increased") {
-                (parsed.armour as f64) * (1.0 + roll_v * 0.0045)
-            } else {
-                (parsed.armour as f64) + roll_v * 1.5
-            };
-            if let (Some(old_m), Some(new_m)) = (
-                model.lookup_learned_mod_mult(overrides, &parsed.slot_key, "Armour: #", parsed.armour as f64),
-                model.lookup_learned_mod_mult(overrides, &parsed.slot_key, "Armour: #", est_new_ar),
-            ) && old_m > 1e-4
+        let (new_es, new_ev, new_ar) = projected_defences(&st, &meta2, false);
+        let mut apply_def_ratio = |old_v: i32, new_v: i32, header_key: &str| {
+            if old_v > 0 && new_v > old_v
+                && let (Some(old_m), Some(new_m)) = (
+                    model.lookup_learned_mod_mult(
+                        overrides,
+                        &parsed.slot_key,
+                        header_key,
+                        f64::from(old_v),
+                    ),
+                    model.lookup_learned_mod_mult(
+                        overrides,
+                        &parsed.slot_key,
+                        header_key,
+                        f64::from(new_v),
+                    ),
+                )
+                && old_m > 1e-4
             {
-                total_mult *= (new_m / old_m).clamp(0.8, 12.0);
+                total_mult *= (new_m / old_m).clamp(0.8, 16.0);
                 any_learned = true;
             }
-        }
-        if parsed.evasion > 0 && low.contains("evasion") {
-            let est_new_ev = if low.contains("increased") {
-                (parsed.evasion as f64) * (1.0 + roll_v * 0.0045)
-            } else {
-                (parsed.evasion as f64) + roll_v * 1.5
-            };
-            if let (Some(old_m), Some(new_m)) = (
-                model.lookup_learned_mod_mult(overrides, &parsed.slot_key, "Evasion Rating: #", parsed.evasion as f64),
-                model.lookup_learned_mod_mult(overrides, &parsed.slot_key, "Evasion Rating: #", est_new_ev),
-            ) && old_m > 1e-4
-            {
-                total_mult *= (new_m / old_m).clamp(0.8, 12.0);
-                any_learned = true;
-            }
-        }
+        };
+        apply_def_ratio(old_es, new_es, "Energy Shield: #");
+        apply_def_ratio(old_ar, new_ar, "Armour: #");
+        apply_def_ratio(old_ev, new_ev, "Evasion Rating: #");
     } else if parsed.total_dps.is_finite()
         && parsed.total_dps > 0.0
         && !low.contains("to attacks")
@@ -980,29 +985,42 @@ fn partition_pool_buckets(
                 miss_slice.push(item.clone());
             }
         }
-        // When all hits clear `hit_thresh` (`mid_slice` is empty) and `top_slice` spans a
-        // meaningful value spread (`>20%`), split `top_slice` by its pure-value geometric midpoint
-        // so jackpots and solid hits are priced separately without ever dumping hits into `Miss`.
-        if mid_slice.is_empty() && top_slice.len() >= 2 {
-            let mut top_max = 0.0_f64;
-            let mut top_min = f64::INFINITY;
-            for (e, _) in ref_dist {
-                if e.est_value_div >= hit_thresh {
-                    top_max = top_max.max(e.est_value_div);
-                    top_min = top_min.min(e.est_value_div);
+        // Split `top_slice` at its pure-value geometric midpoint whenever `mid_slice` is empty and
+        // `top_slice` spans `>20%`, OR whenever `top_slice` swallows a large heterogeneous mass
+        // (`>45%` of `ref_dist` spanning `>60%` value spread) so true jackpots and solid hits are
+        // priced separately without averaging heterogeneous outcomes into a single bucket!
+        let ref_top_mass: f64 = ref_dist
+            .iter()
+            .filter(|(e, _)| e.est_value_div >= hit_thresh)
+            .map(|(_, p)| *p)
+            .sum();
+        let mut top_max = 0.0_f64;
+        let mut top_min = f64::INFINITY;
+        for (e, _) in ref_dist {
+            if e.est_value_div >= hit_thresh {
+                top_max = top_max.max(e.est_value_div);
+                top_min = top_min.min(e.est_value_div);
+            }
+        }
+        let wide_top = (mid_slice.is_empty() && top_max > top_min * 1.20)
+            || (ref_top_mass > 0.45 && top_max > top_min * 1.60);
+        if wide_top && top_slice.len() >= 2 {
+            let split_v = (top_max * top_min).sqrt();
+            let mut new_top = Vec::with_capacity(top_slice.len());
+            let mut demoted_mid = Vec::new();
+            for item in top_slice {
+                if item.0.est_value_div >= split_v {
+                    new_top.push(item);
+                } else {
+                    demoted_mid.push(item);
                 }
             }
-            if top_max > top_min * 1.20 {
-                let split_v = (top_max * top_min).sqrt();
-                let mut new_top = Vec::with_capacity(top_slice.len());
-                for item in top_slice {
-                    if item.0.est_value_div >= split_v {
-                        new_top.push(item);
-                    } else {
-                        mid_slice.push(item);
-                    }
-                }
+            if !new_top.is_empty() && !demoted_mid.is_empty() {
                 top_slice = new_top;
+                demoted_mid.extend(mid_slice);
+                mid_slice = demoted_mid;
+            } else {
+                top_slice = if !new_top.is_empty() { new_top } else { demoted_mid };
             }
         } else if top_slice.is_empty() && mid_slice.len() >= 2 {
             let mut mid_max = 0.0_f64;
@@ -1369,6 +1387,11 @@ fn finalize_family_odds(by_key: HashMap<String, ModOddsEntry>, limit: usize) -> 
 /// `min_ilvl` (e.g. plain `Greater/Perfect Regal Orb` on a Magic item, or `Transmute`/`Augment`
 /// on a Normal/0-mod Magic base), weighting sides by their eligible `poe2db` pool weight and
 /// labeling `SIDE_BY_WEIGHT` whenever both sides are open.
+///
+/// When both sides are open and non-empty, summarizes Prefix and Suffix pools separately (scaled
+/// by exact `w_p / (w_p + w_s)` and `w_s / (w_p + w_s)`) so Prefix hits (`(P+1, S)`) and Suffix
+/// hits (`(P, S+1)`) always preserve their distinct crafting states and Policy Iteration follow-ups
+/// without bucket-representative lottery flips between orb grades.
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate_combined_single_draw(
     parsed: &ParsedItem,
@@ -1383,11 +1406,8 @@ pub fn evaluate_combined_single_draw(
     root_unified_div: f64,
 ) -> Option<ExactPoolEval> {
     let base_div = root_unified_div.max(0.01);
-    let mut pool = Vec::new();
-    let mut has_p = false;
-    let mut has_s = false;
-    if allow_prefix {
-        let p = build_scored_pool(
+    let pool_p = if allow_prefix {
+        build_scored_pool(
             parsed,
             "prefix",
             min_ilvl,
@@ -1397,12 +1417,12 @@ pub fn evaluate_combined_single_draw(
             model,
             overrides,
             base_div,
-        );
-        has_p = !p.is_empty();
-        pool.extend(p);
-    }
-    if allow_suffix {
-        let s = build_scored_pool(
+        )
+    } else {
+        Vec::new()
+    };
+    let pool_s = if allow_suffix {
+        build_scored_pool(
             parsed,
             "suffix",
             min_ilvl,
@@ -1412,25 +1432,53 @@ pub fn evaluate_combined_single_draw(
             model,
             overrides,
             base_div,
-        );
-        has_s = !s.is_empty();
-        pool.extend(s);
-    }
-    let pool_size = pool.len();
-    if pool_size == 0 {
+        )
+    } else {
+        Vec::new()
+    };
+    if pool_p.is_empty() && pool_s.is_empty() {
         return None;
     }
-    let (dist, draw) = best_drawn(pool, 1);
-    let mut estimates: Vec<&'static Estimate> = draw.estimates().to_vec();
-    if has_p && has_s && !estimates.contains(&&SIDE_BY_WEIGHT) {
-        estimates.push(&SIDE_BY_WEIGHT);
+    if pool_p.is_empty() || pool_s.is_empty() {
+        let pool = if !pool_p.is_empty() { pool_p } else { pool_s };
+        let pool_size = pool.len();
+        let (dist, draw) = best_drawn(pool, 1);
+        return summarize_pool_move(
+            parsed,
+            item_text,
+            &dist,
+            pool_size,
+            draw.estimates().to_vec(),
+            |_| 1.0,
+            false,
+            false,
+            verb_label,
+            base_div,
+            base_div,
+            None,
+        );
     }
-    summarize_pool_move(
+
+    let w_p: f64 = pool_p.iter().map(|m| m.weight.max(0.0)).sum();
+    let w_s: f64 = pool_s.iter().map(|m| m.weight.max(0.0)).sum();
+    let w_tot = w_p + w_s;
+    if w_tot <= 1e-12 {
+        return None;
+    }
+    let p_p = w_p / w_tot;
+    let p_s = w_s / w_tot;
+
+    let size_p = pool_p.len();
+    let size_s = pool_s.len();
+    let (dist_p, draw_p) = best_drawn(pool_p, 1);
+    let (dist_s, draw_s) = best_drawn(pool_s, 1);
+
+    let ev_p = summarize_pool_move(
         parsed,
         item_text,
-        &dist,
-        pool_size,
-        estimates,
+        &dist_p,
+        size_p,
+        draw_p.estimates().to_vec(),
         |_| 1.0,
         false,
         false,
@@ -1438,7 +1486,68 @@ pub fn evaluate_combined_single_draw(
         base_div,
         base_div,
         None,
-    )
+    )?;
+    let ev_s = summarize_pool_move(
+        parsed,
+        item_text,
+        &dist_s,
+        size_s,
+        draw_s.estimates().to_vec(),
+        |_| 1.0,
+        false,
+        false,
+        verb_label,
+        base_div,
+        base_div,
+        None,
+    )?;
+
+    let mut estimates: Vec<&'static Estimate> = Vec::new();
+    for &e in ev_p
+        .estimates
+        .iter()
+        .chain(ev_s.estimates.iter())
+        .chain(std::iter::once(&&SIDE_BY_WEIGHT))
+    {
+        if !estimates.contains(&e) {
+            estimates.push(e);
+        }
+    }
+
+    let mut outcomes = Vec::with_capacity(ev_p.outcomes.len() + ev_s.outcomes.len());
+    for mut o in ev_p.outcomes {
+        o.prob *= p_p;
+        if o.prob > 1e-6 {
+            outcomes.push(o);
+        }
+    }
+    for mut o in ev_s.outcomes {
+        o.prob *= p_s;
+        if o.prob > 1e-6 {
+            outcomes.push(o);
+        }
+    }
+    if outcomes.is_empty() {
+        return None;
+    }
+
+    let mut combined_dist: Vec<(ScoredPoolMod, f64)> =
+        Vec::with_capacity(dist_p.len() + dist_s.len());
+    combined_dist.extend(dist_p.into_iter().map(|(m, p)| (m, p * p_p)));
+    combined_dist.extend(dist_s.into_iter().map(|(m, p)| (m, p * p_s)));
+    combined_dist.sort_by(|a, b| compare_scored_mods_desc(&a.0, &b.0));
+
+    let local_ev_div = round_4dp(p_p * ev_p.local_ev_div + p_s * ev_s.local_ev_div);
+    let top_mod_odds = summarize_top_mod_odds(&combined_dist, 6);
+
+    Some(ExactPoolEval {
+        pool_size: size_p + size_s,
+        local_ev_div,
+        top_mod_odds,
+        outcomes,
+        estimates,
+        ..ExactPoolEval::default()
+    })
 }
 
 struct AlchemySideSummary {

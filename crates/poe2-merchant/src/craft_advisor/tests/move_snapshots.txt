@@ -108,8 +108,8 @@
     step Apply Void Flux to convert an explicit Elemental Resistance to same-tier Chaos Resistance
     step Buyer can Void Flux for ~0.14d; one-way (locks out CI/Ele-Res buyers)
   desecrate_full_p | DESECRATE | Sinistral Necro + Preserved Collarbone | Omen of Sinistral Necromancy + Preserved Collarbone (Full Prefix -> replaces 1 of 2 unfractured Prefixes) | RAND_P | 1 of 2 unfractured Prefixes | 0.4485d | risky
-    hit  0.799764 Full-Side Unveil +85 to maximum Life | -[+68 to maximum Energy Shield] +[+85 to maximum Life (desecrated)]
-    hit  0.150199 Mid +70 to Accuracy Rating | -[+42 to Spirit] +[+70 to Accuracy Rating (desecrated)]
+    hit  0.349801 Full-Side Unveil +85 to maximum Life | -[+42 to Spirit] +[+85 to maximum Life (desecrated)]
+    hit  0.600163 Mid +85 to maximum Life | -[+68 to maximum Energy Shield] +[+85 to maximum Life (desecrated)]
     miss 0.050036 Miss +70 to Accuracy Rating | removes x1.6000 | -[+68 to maximum Energy Shield] +[+70 to Accuracy Rating (desecrated)]
     step Activate Omen of Sinistral Necromancy + apply Preserved Collarbone (replaces 1 of 2 unfractured Prefixes with veiled Prefix)
     step Unveil best of 3 options at Well of Souls
@@ -119,8 +119,8 @@
     odds 0.008800 +45 to Spirit worth 18.7594
     odds 0.006400 42% increased Energy Shield from Equipped Body Armour (lord) worth 18.7594
   desecrate_ancient_full_p | DESECRATE | Sinistral Necro + Ancient Collarbone | Omen of Sinistral Necromancy + Ancient Collarbone (Full Prefix, min ilvl 40 -> replaces 1 of 2 unfractured Prefixes) | RAND_P | 1 of 2 unfractured Prefixes | 2.1418d | risky
-    hit  0.799764 Full-Side Unveil +85 to maximum Life | -[+68 to maximum Energy Shield] +[+85 to maximum Life (desecrated)]
-    hit  0.150199 Mid +70 to Accuracy Rating | -[+42 to Spirit] +[+70 to Accuracy Rating (desecrated)]
+    hit  0.349801 Full-Side Unveil +85 to maximum Life | -[+42 to Spirit] +[+85 to maximum Life (desecrated)]
+    hit  0.600163 Mid +85 to maximum Life | -[+68 to maximum Energy Shield] +[+85 to maximum Life (desecrated)]
     miss 0.050036 Miss +70 to Accuracy Rating | removes x1.6000 | -[+68 to maximum Energy Shield] +[+70 to Accuracy Rating (desecrated)]
     step Activate Omen of Sinistral Necromancy + apply Ancient Collarbone (min ilvl 40; replaces 1 of 2 unfractured Prefixes with veiled Prefix)
     step Unveil best of 3 options at Well of Souls
@@ -130,8 +130,8 @@
     odds 0.008800 +45 to Spirit worth 18.7594
     odds 0.006400 42% increased Energy Shield from Equipped Body Armour (lord) worth 18.7594
   desecrate_echoes_full_p | DESECRATE | Sinistral Necro + Echoes + Preserved Collarbone | Omen of Sinistral Necromancy + Preserved Collarbone + Omen of Abyssal Echoes (Full Prefix -> replaces 1 of 2 unfractured Prefixes) | RAND_P | 1 of 2 unfractured Prefixes | 3.2485d | risky
-    hit  0.949873 Full-Side Echo Unveil +85 to maximum Life | -[+68 to maximum Energy Shield] +[+85 to maximum Life (desecrated)]
-    hit  0.045120 Mid +70 to Accuracy Rating | -[+42 to Spirit] +[+70 to Accuracy Rating (desecrated)]
+    hit  0.454880 Full-Side Echo Unveil +85 to maximum Life | -[+42 to Spirit] +[+85 to maximum Life (desecrated)]
+    hit  0.540112 Mid +85 to maximum Life | -[+68 to maximum Energy Shield] +[+85 to maximum Life (desecrated)]
     miss 0.005007 Miss +70 to Accuracy Rating | removes x1.6000 | -[+68 to maximum Energy Shield] +[+70 to Accuracy Rating (desecrated)]
     step Activate Omen of Sinistral Necromancy + apply Preserved Collarbone (replaces 1 of 2 unfractured Prefixes with veiled Prefix)
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
@@ -141,8 +141,8 @@
     odds 0.000300 +45 to Spirit worth 18.7594
     odds 0.000000 42% increased Energy Shield from Equipped Body Armour (lord) worth 18.7594
   desecrate_ancient_echoes_full_p | DESECRATE | Sinistral Necro + Echoes + Ancient Collarbone | Omen of Sinistral Necromancy + Ancient Collarbone + Omen of Abyssal Echoes (Full Prefix, min ilvl 40 -> replaces 1 of 2 unfractured Prefixes) | RAND_P | 1 of 2 unfractured Prefixes | 4.9418d | risky
-    hit  0.949873 Full-Side Echo Unveil +85 to maximum Life | -[+68 to maximum Energy Shield] +[+85 to maximum Life (desecrated)]
-    hit  0.045120 Mid +70 to Accuracy Rating | -[+42 to Spirit] +[+70 to Accuracy Rating (desecrated)]
+    hit  0.454880 Full-Side Echo Unveil +85 to maximum Life | -[+42 to Spirit] +[+85 to maximum Life (desecrated)]
+    hit  0.540112 Mid +85 to maximum Life | -[+68 to maximum Energy Shield] +[+85 to maximum Life (desecrated)]
     miss 0.005007 Miss +70 to Accuracy Rating | removes x1.6000 | -[+68 to maximum Energy Shield] +[+70 to Accuracy Rating (desecrated)]
     step Activate Omen of Sinistral Necromancy + apply Ancient Collarbone (min ilvl 40; replaces 1 of 2 unfractured Prefixes with veiled Prefix)
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
@@ -1198,7 +1198,7 @@
   desecrate_full_s | DESECRATE | Dextral Necro + Preserved Rib | Omen of Dextral Necromancy + Preserved Rib (Full Suffix -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 0.1551d | risky
     hit  0.227960 Full-Side Unveil +38% to Fire Resistance | -[+38% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
     hit  0.105374 Mid +38% to Lightning Resistance | -[+38% to Fire Resistance] +[+38% to Lightning Resistance (desecrated)]
-    miss 0.666667 Miss +38% to Cold Resistance | removes x2.4000 | -[+34% to Cold Resistance] +[+38% to Cold Resistance (desecrated)]
+    miss 0.666667 Miss 14% reduced Ignite Duration on you | removes x1.2000 | -[14% reduced Ignite Duration on you] +[14% reduced Ignite Duration on you (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Preserved Rib (replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Unveil best of 3 options at Well of Souls
     step Exact poe2db pool (5 mods): +38% to Fire Resistance (22.8%) · +38% to Lightning Resistance (22.3%) · +27 to Dexterity (4.2%) · 14% reduced Ignite Duration on you (27.9%)
@@ -1210,7 +1210,7 @@
   desecrate_ancient_full_s | DESECRATE | Dextral Necro + Ancient Rib | Omen of Dextral Necromancy + Ancient Rib (Full Suffix, min ilvl 40 -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 1.7351d | risky
     hit  0.227960 Full-Side Unveil +38% to Fire Resistance | -[+38% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
     hit  0.105374 Mid +38% to Lightning Resistance | -[+38% to Fire Resistance] +[+38% to Lightning Resistance (desecrated)]
-    miss 0.666667 Miss +38% to Cold Resistance | removes x2.4000 | -[+34% to Cold Resistance] +[+38% to Cold Resistance (desecrated)]
+    miss 0.666667 Miss 14% reduced Ignite Duration on you | removes x1.2000 | -[14% reduced Ignite Duration on you] +[14% reduced Ignite Duration on you (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Ancient Rib (min ilvl 40; replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Unveil best of 3 options at Well of Souls
     step Exact poe2db pool (5 mods): +38% to Fire Resistance (22.8%) · +38% to Lightning Resistance (22.3%) · +27 to Dexterity (4.2%) · 14% reduced Ignite Duration on you (27.9%)
@@ -1567,24 +1567,24 @@
     hit  0.166667 Mid +38% to Cold Resistance | +[+38% to Cold Resistance]
     miss 0.533333 Miss +38% to Lightning Resistance | removes x1.0000 | +[+38% to Lightning Resistance]
     step Slam Greater Exalted Orb into open S2 (min ilvl 35)
-    step Exact poe2db pool (6 mods): 14% reduced Ignite Duration on you (30.0%) · +38% to Lightning Resistance (16.7%) · +38% to Cold Resistance (16.7%) · +27 to Intelligence (15.0%)
+    step Exact poe2db pool (6 mods): 14% reduced Ignite Duration on you (30.0%) · +38% to Cold Resistance (16.7%) · +38% to Lightning Resistance (16.7%) · +27 to Dexterity (15.0%)
     odds 0.300000 14% reduced Ignite Duration on you worth 15.0075
-    odds 0.166700 +38% to Lightning Resistance worth 15.0075
     odds 0.166700 +38% to Cold Resistance worth 15.0075
-    odds 0.150000 +27 to Intelligence worth 15.0075
+    odds 0.166700 +38% to Lightning Resistance worth 15.0075
     odds 0.150000 +27 to Dexterity worth 15.0075
+    odds 0.150000 +27 to Intelligence worth 15.0075
     odds 0.066700 +24% to Chaos Resistance worth 15.0075
   perfect_exalt_open_s | EXALT | Perfect Exalt (S) | Perfect Exalted Orb (0 Omen — S2, min ilvl 50) | S2 | Open Suffix (6 mods, min i50) | 1.6222d | zero risk
     hit  0.300000 Perf Exalt 14% reduced Ignite Duration on you | +[14% reduced Ignite Duration on you]
     hit  0.166667 Mid +38% to Cold Resistance | +[+38% to Cold Resistance]
     miss 0.533333 Miss +38% to Lightning Resistance | removes x1.0000 | +[+38% to Lightning Resistance]
     step Slam Perfect Exalted Orb into open S2 (min ilvl 50)
-    step Exact poe2db pool (6 mods): 14% reduced Ignite Duration on you (30.0%) · +38% to Lightning Resistance (16.7%) · +38% to Cold Resistance (16.7%) · +27 to Intelligence (15.0%)
+    step Exact poe2db pool (6 mods): 14% reduced Ignite Duration on you (30.0%) · +38% to Cold Resistance (16.7%) · +38% to Lightning Resistance (16.7%) · +27 to Dexterity (15.0%)
     odds 0.300000 14% reduced Ignite Duration on you worth 15.0075
-    odds 0.166700 +38% to Lightning Resistance worth 15.0075
     odds 0.166700 +38% to Cold Resistance worth 15.0075
-    odds 0.150000 +27 to Intelligence worth 15.0075
+    odds 0.166700 +38% to Lightning Resistance worth 15.0075
     odds 0.150000 +27 to Dexterity worth 15.0075
+    odds 0.150000 +27 to Intelligence worth 15.0075
     odds 0.066700 +24% to Chaos Resistance worth 15.0075
   greater_exaltation_2s | EXALT | Gr. Exaltation + Gr. Exalt (2S) | Omen of Greater Exaltation + Greater Exalted Orb (2S: S2+S3) | S2+S3 | 2 Open Suffixes (6 mods, min i35) | 0.1142d | zero risk
     hit  0.131429 2x Exalt (14% reduced Ignite Duration on you + +38% to Cold Resistance) | +[14% reduced Ignite Duration on you] +[+38% to Cold Resistance]
@@ -1661,8 +1661,8 @@
     odds 0.142900 +38% to Cold Resistance worth 15.0075
     odds 0.142900 +38% to Fire Resistance worth 15.0075
     odds 0.142900 +38% to Lightning Resistance worth 15.0075
-    odds 0.128600 +27 to Intelligence worth 15.0075
     odds 0.128600 +27 to Dexterity worth 15.0075
+    odds 0.128600 +27 to Intelligence worth 15.0075
   whittle_dextral_perfect_chaos | WHITTLE | Whittle + Dextral + Perf. Chaos | Omen of Whittling + Omen of Dextral Erasure + Perfect Chaos Orb on S1 (ilvl 72: +40% to Fire Resistance) | S1 | +40% to Fire Resistance | 7.7689d | risky
     hit  0.257143 Perf Whittle hit 14% reduced Ignite Duration on you | -[+40% to Fire Resistance] +[14% reduced Ignite Duration on you]
     hit  0.285714 Mid +38% to Cold Resistance | -[+40% to Fire Resistance] +[+38% to Cold Resistance]
@@ -1674,8 +1674,8 @@
     odds 0.142900 +38% to Cold Resistance worth 15.0075
     odds 0.142900 +38% to Fire Resistance worth 15.0075
     odds 0.142900 +38% to Lightning Resistance worth 15.0075
-    odds 0.128600 +27 to Intelligence worth 15.0075
     odds 0.128600 +27 to Dexterity worth 15.0075
+    odds 0.128600 +27 to Intelligence worth 15.0075
   annul_sinistral | ANNUL | Sinistral Annul | Omen of Sinistral Annulment + Orb of Annulment (Prefix) | RAND_P | Removes 1 of 3 unfractured Prefixes | 3.9867d | risky
     hit  0.333333 Annul removes +82 to maximum Energy Shield (keeps 78% increased Energy Shield + +38 to maximum Life) | -[Energy Shield: 195 (augmented)] -[+82 to maximum Energy Shield] +[Energy Shield: 96 (augmented)]
     hit  0.333333 Annul removes 78% increased Energy Shield (keeps +82 to maximum Energy Shield + +38 to maximum Life) | -[Energy Shield: 195 (augmented)] -[78% increased Energy Shield] +[Energy Shield: 136 (augmented)]
@@ -1815,24 +1815,24 @@
     hit  0.166667 Mid +38% to Cold Resistance | +[+38% to Cold Resistance]
     miss 0.533333 Miss +38% to Lightning Resistance | removes x1.0000 | +[+38% to Lightning Resistance]
     step Slam Greater Exalted Orb into open S2 (min ilvl 35)
-    step Exact poe2db pool (6 mods): 14% reduced Ignite Duration on you (30.0%) · +38% to Lightning Resistance (16.7%) · +38% to Cold Resistance (16.7%) · +27 to Intelligence (15.0%)
+    step Exact poe2db pool (6 mods): 14% reduced Ignite Duration on you (30.0%) · +38% to Cold Resistance (16.7%) · +38% to Lightning Resistance (16.7%) · +27 to Dexterity (15.0%)
     odds 0.300000 14% reduced Ignite Duration on you worth 15.0075
-    odds 0.166700 +38% to Lightning Resistance worth 15.0075
     odds 0.166700 +38% to Cold Resistance worth 15.0075
-    odds 0.150000 +27 to Intelligence worth 15.0075
+    odds 0.166700 +38% to Lightning Resistance worth 15.0075
     odds 0.150000 +27 to Dexterity worth 15.0075
+    odds 0.150000 +27 to Intelligence worth 15.0075
     odds 0.066700 +24% to Chaos Resistance worth 15.0075
   perfect_exalt_open_s | EXALT | Perfect Exalt (S) | Perfect Exalted Orb (0 Omen — S2, min ilvl 50) | S2 | Open Suffix (6 mods, min i50) | 1.6222d | zero risk
     hit  0.300000 Perf Exalt 14% reduced Ignite Duration on you | +[14% reduced Ignite Duration on you]
     hit  0.166667 Mid +38% to Cold Resistance | +[+38% to Cold Resistance]
     miss 0.533333 Miss +38% to Lightning Resistance | removes x1.0000 | +[+38% to Lightning Resistance]
     step Slam Perfect Exalted Orb into open S2 (min ilvl 50)
-    step Exact poe2db pool (6 mods): 14% reduced Ignite Duration on you (30.0%) · +38% to Lightning Resistance (16.7%) · +38% to Cold Resistance (16.7%) · +27 to Intelligence (15.0%)
+    step Exact poe2db pool (6 mods): 14% reduced Ignite Duration on you (30.0%) · +38% to Cold Resistance (16.7%) · +38% to Lightning Resistance (16.7%) · +27 to Dexterity (15.0%)
     odds 0.300000 14% reduced Ignite Duration on you worth 15.0075
-    odds 0.166700 +38% to Lightning Resistance worth 15.0075
     odds 0.166700 +38% to Cold Resistance worth 15.0075
-    odds 0.150000 +27 to Intelligence worth 15.0075
+    odds 0.166700 +38% to Lightning Resistance worth 15.0075
     odds 0.150000 +27 to Dexterity worth 15.0075
+    odds 0.150000 +27 to Intelligence worth 15.0075
     odds 0.066700 +24% to Chaos Resistance worth 15.0075
   greater_exaltation_2s | EXALT | Gr. Exaltation + Gr. Exalt (2S) | Omen of Greater Exaltation + Greater Exalted Orb (2S: S2+S3) | S2+S3 | 2 Open Suffixes (6 mods, min i35) | 0.1142d | zero risk
     hit  0.131429 2x Exalt (14% reduced Ignite Duration on you + +38% to Cold Resistance) | +[14% reduced Ignite Duration on you] +[+38% to Cold Resistance]
@@ -1918,8 +1918,8 @@
     odds 0.142900 +38% to Cold Resistance worth 15.0075
     odds 0.142900 +38% to Fire Resistance worth 15.0075
     odds 0.142900 +38% to Lightning Resistance worth 15.0075
-    odds 0.128600 +27 to Intelligence worth 15.0075
     odds 0.128600 +27 to Dexterity worth 15.0075
+    odds 0.128600 +27 to Intelligence worth 15.0075
   whittle_dextral_perfect_chaos | WHITTLE | Whittle + Dextral + Perf. Chaos | Omen of Whittling + Omen of Dextral Erasure + Perfect Chaos Orb on S1 (ilvl 72: +40% to Fire Resistance) | S1 | +40% to Fire Resistance | 7.7689d | risky
     hit  0.257143 Perf Whittle hit 14% reduced Ignite Duration on you | -[+40% to Fire Resistance] +[14% reduced Ignite Duration on you]
     hit  0.285714 Mid +38% to Cold Resistance | -[+40% to Fire Resistance] +[+38% to Cold Resistance]
@@ -1931,8 +1931,8 @@
     odds 0.142900 +38% to Cold Resistance worth 15.0075
     odds 0.142900 +38% to Fire Resistance worth 15.0075
     odds 0.142900 +38% to Lightning Resistance worth 15.0075
-    odds 0.128600 +27 to Intelligence worth 15.0075
     odds 0.128600 +27 to Dexterity worth 15.0075
+    odds 0.128600 +27 to Intelligence worth 15.0075
   annul_sinistral | ANNUL | Sinistral Annul | Omen of Sinistral Annulment + Orb of Annulment (Prefix) | RAND_P | Removes 1 of 3 unfractured Prefixes | 3.9867d | risky
     hit  0.333333 Annul removes +82 to maximum Energy Shield (keeps 78% increased Energy Shield + +38 to maximum Life) | like outcome 1, x0.8000 / x1.1000 | -[Energy Shield: 195 (augmented)] -[+82 to maximum Energy Shield] +[Energy Shield: 96 (augmented)]
     hit  0.333333 Annul removes 78% increased Energy Shield (keeps +82 to maximum Energy Shield + +38 to maximum Life) | -[Energy Shield: 195 (augmented)] -[78% increased Energy Shield] +[Energy Shield: 136 (augmented)]
@@ -2048,24 +2048,24 @@
     hit  0.166667 Mid +38% to Cold Resistance | +[+38% to Cold Resistance]
     miss 0.533333 Miss +38% to Lightning Resistance | removes x1.0000 | +[+38% to Lightning Resistance]
     step Slam Greater Exalted Orb into open S2 (min ilvl 35)
-    step Exact poe2db pool (6 mods): 14% reduced Ignite Duration on you (30.0%) · +38% to Lightning Resistance (16.7%) · +38% to Cold Resistance (16.7%) · +27 to Intelligence (15.0%)
+    step Exact poe2db pool (6 mods): 14% reduced Ignite Duration on you (30.0%) · +38% to Cold Resistance (16.7%) · +38% to Lightning Resistance (16.7%) · +27 to Dexterity (15.0%)
     odds 0.300000 14% reduced Ignite Duration on you worth 1.0005
-    odds 0.166700 +38% to Lightning Resistance worth 1.0005
     odds 0.166700 +38% to Cold Resistance worth 1.0005
-    odds 0.150000 +27 to Intelligence worth 1.0005
+    odds 0.166700 +38% to Lightning Resistance worth 1.0005
     odds 0.150000 +27 to Dexterity worth 1.0005
+    odds 0.150000 +27 to Intelligence worth 1.0005
     odds 0.066700 +24% to Chaos Resistance worth 1.0005
   perfect_exalt_open_s | EXALT | Perfect Exalt (S) | Perfect Exalted Orb (0 Omen — S2, min ilvl 50) | S2 | Open Suffix (6 mods, min i50) | 1.6222d | zero risk
     hit  0.300000 Perf Exalt 14% reduced Ignite Duration on you | +[14% reduced Ignite Duration on you]
     hit  0.166667 Mid +38% to Cold Resistance | +[+38% to Cold Resistance]
     miss 0.533333 Miss +38% to Lightning Resistance | removes x1.0000 | +[+38% to Lightning Resistance]
     step Slam Perfect Exalted Orb into open S2 (min ilvl 50)
-    step Exact poe2db pool (6 mods): 14% reduced Ignite Duration on you (30.0%) · +38% to Lightning Resistance (16.7%) · +38% to Cold Resistance (16.7%) · +27 to Intelligence (15.0%)
+    step Exact poe2db pool (6 mods): 14% reduced Ignite Duration on you (30.0%) · +38% to Cold Resistance (16.7%) · +38% to Lightning Resistance (16.7%) · +27 to Dexterity (15.0%)
     odds 0.300000 14% reduced Ignite Duration on you worth 1.0005
-    odds 0.166700 +38% to Lightning Resistance worth 1.0005
     odds 0.166700 +38% to Cold Resistance worth 1.0005
-    odds 0.150000 +27 to Intelligence worth 1.0005
+    odds 0.166700 +38% to Lightning Resistance worth 1.0005
     odds 0.150000 +27 to Dexterity worth 1.0005
+    odds 0.150000 +27 to Intelligence worth 1.0005
     odds 0.066700 +24% to Chaos Resistance worth 1.0005
   greater_exaltation_2s | EXALT | Gr. Exaltation + Gr. Exalt (2S) | Omen of Greater Exaltation + Greater Exalted Orb (2S: S2+S3) | S2+S3 | 2 Open Suffixes (6 mods, min i35) | 0.1142d | zero risk
     hit  0.131429 2x Exalt (14% reduced Ignite Duration on you + +38% to Cold Resistance) | +[14% reduced Ignite Duration on you] +[+38% to Cold Resistance]
@@ -2343,11 +2343,11 @@
     miss 0.424242 Miss +38% to Lightning Resistance | removes x1.0000 | -[+42% to Fire Resistance] +[+38% to Lightning Resistance (fractured)] +[--------] +[Fractured Item]
     step Apply Incurable Hide targeting S2 (+42% to Fire Resistance) — 0% risk to kept mods
     step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
-    step Estimated odds from the poe2db pool (6 mods; assumes one mod per Forgemark): 14% reduced Ignite Duration on you (27.3%) · +38% to Fire Resistance (15.2%) · +38% to Lightning Resistance (15.2%) · +38% to Cold Resistance (15.2%)
+    step Estimated odds from the poe2db pool (6 mods; assumes one mod per Forgemark): 14% reduced Ignite Duration on you (27.3%) · +38% to Cold Resistance (15.2%) · +38% to Fire Resistance (15.2%) · +38% to Lightning Resistance (15.2%)
     odds 0.272700 14% reduced Ignite Duration on you worth 15.0075
+    odds 0.151500 +38% to Cold Resistance worth 15.0075
     odds 0.151500 +38% to Fire Resistance worth 15.0075
     odds 0.151500 +38% to Lightning Resistance worth 15.0075
-    odds 0.151500 +38% to Cold Resistance worth 15.0075
     odds 0.136400 +27 to Dexterity worth 15.0075
     odds 0.136400 +27 to Intelligence worth 15.0075
   forgemark_2x | HIDE | 2x Incurable Hide | 2x Stacked Incurable Hide on S2 + P1 before Single Reveal | S2+P1 | +42% to Fire Resistance + +84 to maximum Energy Shield | 0.7022d | risky
@@ -2361,9 +2361,9 @@
     step Click Reveal once to unveil & fracture both simultaneously
     step Estimated odds: assumes one mod per Forgemark, and counts the two reveals as independent
     odds 0.272700 14% reduced Ignite Duration on you worth 15.0075
+    odds 0.151500 +38% to Cold Resistance worth 15.0075
     odds 0.151500 +38% to Fire Resistance worth 15.0075
     odds 0.151500 +38% to Lightning Resistance worth 15.0075
-    odds 0.151500 +38% to Cold Resistance worth 15.0075
     odds 0.136400 +27 to Dexterity worth 15.0075
     odds 0.136400 +27 to Intelligence worth 15.0075
   forgemark_perfect_1x | HIDE | 1x Undying Hide | Undying Hide on S2 (+42% to Fire Resistance) | S2 | +42% to Fire Resistance | 3.4933d | risky
@@ -2372,11 +2372,11 @@
     miss 0.424242 Miss +38% to Lightning Resistance | removes x1.0000 | -[+42% to Fire Resistance] +[+38% to Lightning Resistance (fractured)] +[--------] +[Fractured Item]
     step Apply Undying Hide targeting S2 (+42% to Fire Resistance) — 0% risk to kept mods
     step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
-    step Estimated odds from the poe2db pool (6 mods; assumes one mod per Forgemark): 14% reduced Ignite Duration on you (27.3%) · +38% to Fire Resistance (15.2%) · +38% to Lightning Resistance (15.2%) · +38% to Cold Resistance (15.2%)
+    step Estimated odds from the poe2db pool (6 mods; assumes one mod per Forgemark): 14% reduced Ignite Duration on you (27.3%) · +38% to Cold Resistance (15.2%) · +38% to Fire Resistance (15.2%) · +38% to Lightning Resistance (15.2%)
     odds 0.272700 14% reduced Ignite Duration on you worth 15.0075
+    odds 0.151500 +38% to Cold Resistance worth 15.0075
     odds 0.151500 +38% to Fire Resistance worth 15.0075
     odds 0.151500 +38% to Lightning Resistance worth 15.0075
-    odds 0.151500 +38% to Cold Resistance worth 15.0075
     odds 0.136400 +27 to Dexterity worth 15.0075
     odds 0.136400 +27 to Intelligence worth 15.0075
   forgemark_plus_bloodvial | HIDE | Incurable Hide + Bloodvial of Eldra | Stack Incurable Hide (P1) + Bloodvial of Eldra (S2) before Single Reveal | P1+S2 | +84 to maximum Energy Shield + +42% to Fire Resistance | 0.6000d | risky
@@ -3050,8 +3050,8 @@
     step Apply Essence of the Breach directly (3/3 Prefixes full -> 0 Omen needed)
     step Apply ~17x Necrotic Catalyst to reach Q34% (Q34% Necrotic Catalyst)
   desecrate_full_p | DESECRATE | Sinistral Necro + Preserved Collarbone | Omen of Sinistral Necromancy + Preserved Collarbone (Full Prefix -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 1 of 3 unfractured Prefixes | 0.4485d | risky
-    hit  0.948994 Full-Side Unveil +85 to maximum Life | -[+45 to Spirit] +[+85 to maximum Life (desecrated)]
-    hit  0.033358 Mid +70 to Accuracy Rating | -[+74 to Accuracy Rating] +[+70 to Accuracy Rating (desecrated)]
+    hit  0.617794 Full-Side Unveil +85 to maximum Life | -[+45 to Spirit] +[+85 to maximum Life (desecrated)]
+    hit  0.364558 Mid +85 to maximum Life | -[42% increased maximum Energy Shield] +[+85 to maximum Life (desecrated)]
     miss 0.017648 Miss +45 to Spirit | removes x1.1000 | -[+45 to Spirit] +[+45 to Spirit (desecrated)]
     step Activate Omen of Sinistral Necromancy + apply Preserved Collarbone (replaces 1 of 3 unfractured Prefixes with veiled Prefix)
     step Unveil best of 3 options at Well of Souls
@@ -3061,8 +3061,8 @@
     odds 0.006400 42% increased Energy Shield from Equipped Body Armour (lord) worth 18.7594
     odds 0.013400 +45 to Spirit worth 13.6432
   desecrate_ancient_full_p | DESECRATE | Sinistral Necro + Ancient Collarbone | Omen of Sinistral Necromancy + Ancient Collarbone (Full Prefix, min ilvl 40 -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 1 of 3 unfractured Prefixes | 2.1418d | risky
-    hit  0.948994 Full-Side Unveil +85 to maximum Life | -[+45 to Spirit] +[+85 to maximum Life (desecrated)]
-    hit  0.033358 Mid +70 to Accuracy Rating | -[+74 to Accuracy Rating] +[+70 to Accuracy Rating (desecrated)]
+    hit  0.617794 Full-Side Unveil +85 to maximum Life | -[+45 to Spirit] +[+85 to maximum Life (desecrated)]
+    hit  0.364558 Mid +85 to maximum Life | -[42% increased maximum Energy Shield] +[+85 to maximum Life (desecrated)]
     miss 0.017648 Miss +45 to Spirit | removes x1.1000 | -[+45 to Spirit] +[+45 to Spirit (desecrated)]
     step Activate Omen of Sinistral Necromancy + apply Ancient Collarbone (min ilvl 40; replaces 1 of 3 unfractured Prefixes with veiled Prefix)
     step Unveil best of 3 options at Well of Souls
@@ -3072,8 +3072,8 @@
     odds 0.006400 42% increased Energy Shield from Equipped Body Armour (lord) worth 18.7594
     odds 0.013400 +45 to Spirit worth 13.6432
   desecrate_echoes_full_p | DESECRATE | Sinistral Necro + Echoes + Preserved Collarbone | Omen of Sinistral Necromancy + Preserved Collarbone + Omen of Abyssal Echoes (Full Prefix -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 1 of 3 unfractured Prefixes | 3.2485d | risky
-    hit  0.995926 Full-Side Echo Unveil +85 to maximum Life | -[+45 to Spirit] +[+85 to maximum Life (desecrated)]
-    hit  0.003338 Mid +70 to Accuracy Rating | -[+74 to Accuracy Rating] +[+70 to Accuracy Rating (desecrated)]
+    hit  0.662606 Full-Side Echo Unveil +85 to maximum Life | -[+45 to Spirit] +[+85 to maximum Life (desecrated)]
+    hit  0.336658 Mid +85 to maximum Life | -[42% increased maximum Energy Shield] +[+85 to maximum Life (desecrated)]
     miss 0.000736 Miss +45 to Spirit | removes x1.1000 | -[+45 to Spirit] +[+45 to Spirit (desecrated)]
     step Activate Omen of Sinistral Necromancy + apply Preserved Collarbone (replaces 1 of 3 unfractured Prefixes with veiled Prefix)
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
@@ -3083,8 +3083,8 @@
     odds 0.000000 42% increased Energy Shield from Equipped Body Armour (lord) worth 18.7594
     odds 0.000700 +45 to Spirit worth 13.6432
   desecrate_ancient_echoes_full_p | DESECRATE | Sinistral Necro + Echoes + Ancient Collarbone | Omen of Sinistral Necromancy + Ancient Collarbone + Omen of Abyssal Echoes (Full Prefix, min ilvl 40 -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 1 of 3 unfractured Prefixes | 4.9418d | risky
-    hit  0.995926 Full-Side Echo Unveil +85 to maximum Life | -[+45 to Spirit] +[+85 to maximum Life (desecrated)]
-    hit  0.003338 Mid +70 to Accuracy Rating | -[+74 to Accuracy Rating] +[+70 to Accuracy Rating (desecrated)]
+    hit  0.662606 Full-Side Echo Unveil +85 to maximum Life | -[+45 to Spirit] +[+85 to maximum Life (desecrated)]
+    hit  0.336658 Mid +85 to maximum Life | -[42% increased maximum Energy Shield] +[+85 to maximum Life (desecrated)]
     miss 0.000736 Miss +45 to Spirit | removes x1.1000 | -[+45 to Spirit] +[+45 to Spirit (desecrated)]
     step Activate Omen of Sinistral Necromancy + apply Ancient Collarbone (min ilvl 40; replaces 1 of 3 unfractured Prefixes with veiled Prefix)
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
@@ -9579,7 +9579,7 @@
     odds 0.137800 +55 to maximum Energy Shield worth 15.0075
     odds 0.137800 87% increased Energy Shield worth 15.0075
     odds 0.083300 +38% to Lightning Resistance worth 15.0075
-    odds 0.075000 +27 to Intelligence worth 15.0075
+    odds 0.075000 +27 to Dexterity worth 15.0075
   whittle_perfect_chaos | WHITTLE | Whittle + Perf. Chaos | Omen of Whittling + Perfect Chaos on P1 or S3 (ilvl 35: +55 to maximum Mana or 14% reduced Ignite Duration on you, min ilvl 50) | P1 or S3 | +55 to maximum Mana or 14% reduced Ignite Duration on you | 4.1778d | risky
     hit  0.150000 Perf Whittle hit 14% reduced Ignite Duration on you | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Fractured Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Fractured Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+55 to maximum Mana] +[+38% to Fire Resistance (fractured)] +[+38% to Cold Resistance (fractured)] +[14% reduced Ignite Duration on you]
     hit  0.307692 Mid +27 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Fractured Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Fractured Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+38% to Fire Resistance (fractured)] +[+38% to Cold Resistance (fractured)] +[14% reduced Ignite Duration on you] +[+27 to maximum Mana]
@@ -9592,7 +9592,7 @@
     odds 0.137800 +55 to maximum Energy Shield worth 15.0075
     odds 0.137800 87% increased Energy Shield worth 15.0075
     odds 0.083300 +38% to Lightning Resistance worth 15.0075
-    odds 0.075000 +27 to Intelligence worth 15.0075
+    odds 0.075000 +27 to Dexterity worth 15.0075
   whittle_sinistral_greater_chaos | WHITTLE | Whittle + Sinistral + Gr. Chaos | Omen of Whittling + Omen of Sinistral Erasure + Greater Chaos Orb on P1 (ilvl 35: +55 to maximum Mana) | P1 | +55 to maximum Mana | 5.5178d | risky
     hit  0.615385 Whittle hit +27 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Fractured Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Fractured Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+38% to Fire Resistance (fractured)] +[+38% to Cold Resistance (fractured)] +[14% reduced Ignite Duration on you] +[+27 to maximum Mana]
     hit  0.192308 Mid +55 to maximum Energy Shield | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Fractured Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Fractured Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 109 (augmented)] +[+38% to Fire Resistance (fractured)] +[+38% to Cold Resistance (fractured)] +[14% reduced Ignite Duration on you] +[+55 to maximum Energy Shield]
@@ -9619,11 +9619,11 @@
     miss 0.533333 Miss +27 to Dexterity | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Fractured Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Fractured Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+55 to maximum Mana] +[+38% to Fire Resistance (fractured)] +[+38% to Cold Resistance (fractured)] +[+27 to Dexterity]
     step Activate Omen of Whittling + Omen of Dextral Erasure (targets S3: ilvl 35 14% reduced Ignite Duration on you, skipping opposite ilvl 35)
     step Apply Greater Chaos Orb (min ilvl 35)
-    step Estimated odds from the poe2db pool (7 mods; assumes side by weight): 14% reduced Ignite Duration on you (30.0%) · +38% to Lightning Resistance (16.7%) · +27 to Intelligence (15.0%) · +27 to Dexterity (15.0%)
+    step Estimated odds from the poe2db pool (7 mods; assumes side by weight): 14% reduced Ignite Duration on you (30.0%) · +38% to Lightning Resistance (16.7%) · +27 to Dexterity (15.0%) · +27 to Intelligence (15.0%)
     odds 0.300000 14% reduced Ignite Duration on you worth 15.0075
     odds 0.166700 +38% to Lightning Resistance worth 15.0075
-    odds 0.150000 +27 to Intelligence worth 15.0075
     odds 0.150000 +27 to Dexterity worth 15.0075
+    odds 0.150000 +27 to Intelligence worth 15.0075
     odds 0.083300 +55 to maximum Energy Shield worth 15.0075
     odds 0.083300 87% increased Energy Shield worth 15.0075
   whittle_dextral_perfect_chaos | WHITTLE | Whittle + Dextral + Perf. Chaos | Omen of Whittling + Omen of Dextral Erasure + Perfect Chaos Orb on S3 (ilvl 35: 14% reduced Ignite Duration on you) | S3 | 14% reduced Ignite Duration on you | 7.7689d | risky
@@ -9632,11 +9632,11 @@
     miss 0.533333 Miss +27 to Dexterity | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Fractured Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Fractured Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+55 to maximum Mana] +[+38% to Fire Resistance (fractured)] +[+38% to Cold Resistance (fractured)] +[+27 to Dexterity]
     step Activate Omen of Whittling + Omen of Dextral Erasure (targets S3: ilvl 35 14% reduced Ignite Duration on you, skipping opposite ilvl 35)
     step Apply Perfect Chaos Orb (min ilvl 50)
-    step Estimated odds from the poe2db pool (7 mods; assumes side by weight): 14% reduced Ignite Duration on you (30.0%) · +38% to Lightning Resistance (16.7%) · +27 to Intelligence (15.0%) · +27 to Dexterity (15.0%)
+    step Estimated odds from the poe2db pool (7 mods; assumes side by weight): 14% reduced Ignite Duration on you (30.0%) · +38% to Lightning Resistance (16.7%) · +27 to Dexterity (15.0%) · +27 to Intelligence (15.0%)
     odds 0.300000 14% reduced Ignite Duration on you worth 15.0075
     odds 0.166700 +38% to Lightning Resistance worth 15.0075
-    odds 0.150000 +27 to Intelligence worth 15.0075
     odds 0.150000 +27 to Dexterity worth 15.0075
+    odds 0.150000 +27 to Intelligence worth 15.0075
     odds 0.083300 +55 to maximum Energy Shield worth 15.0075
     odds 0.083300 87% increased Energy Shield worth 15.0075
   annul_dextral | ANNUL | Dextral Annul | Omen of Dextral Annulment + Orb of Annulment (Suffix) | S3 | Removes 1 of 1 unfractured Suffix | 4.9689d | zero risk
@@ -10167,30 +10167,30 @@
     odds 0.111100 +27 to Intelligence worth 15.0075
     odds 0.061700 +38% to Cold Resistance worth 15.0075
   whittle_sinistral_greater_chaos | WHITTLE | Whittle + Sinistral + Gr. Chaos | Omen of Whittling + Omen of Sinistral Erasure + Greater Chaos Orb on P1 (ilvl 78: +55 to maximum Energy Shield) | P1 | +55 to maximum Energy Shield | 5.5178d | risky
-    hit  0.236842 Whittle hit 14% reduced Ignite Duration on you | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[Energy Shield: 54 (augmented)] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[14% reduced Ignite Duration on you]
-    hit  0.342105 Mid +27 to maximum Mana | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[Energy Shield: 54 (augmented)] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to maximum Mana]
-    miss 0.421053 Miss +27 to Dexterity | removes x1.0000 | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[Energy Shield: 54 (augmented)] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Dexterity]
+    hit  0.236842 Whittle hit 14% reduced Ignite Duration on you | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[Energy Shield: 54] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[14% reduced Ignite Duration on you]
+    hit  0.342105 Mid +27 to maximum Mana | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[Energy Shield: 54] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to maximum Mana]
+    miss 0.421053 Miss +27 to Dexterity | removes x1.0000 | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[Energy Shield: 54] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Dexterity]
     step Activate Omen of Whittling + Omen of Sinistral Erasure (targets P1: ilvl 78 +55 to maximum Energy Shield, skipping opposite ilvl 72)
     step Apply Greater Chaos Orb (min ilvl 35)
-    step Estimated odds from the poe2db pool (8 mods; assumes side by weight): 14% reduced Ignite Duration on you (23.7%) · +27 to maximum Mana (21.1%) · +38% to Lightning Resistance (13.2%) · +27 to Intelligence (11.8%)
+    step Estimated odds from the poe2db pool (8 mods; assumes side by weight): 14% reduced Ignite Duration on you (23.7%) · +27 to maximum Mana (21.1%) · +38% to Lightning Resistance (13.2%) · +27 to Dexterity (11.8%)
     odds 0.236800 14% reduced Ignite Duration on you worth 15.0075
     odds 0.210500 +27 to maximum Mana worth 15.0075
     odds 0.131600 +38% to Lightning Resistance worth 15.0075
-    odds 0.118400 +27 to Intelligence worth 15.0075
     odds 0.118400 +27 to Dexterity worth 15.0075
+    odds 0.118400 +27 to Intelligence worth 15.0075
     odds 0.065800 +55 to maximum Energy Shield worth 15.0075
   whittle_sinistral_perfect_chaos | WHITTLE | Whittle + Sinistral + Perf. Chaos | Omen of Whittling + Omen of Sinistral Erasure + Perfect Chaos Orb on P1 (ilvl 78: +55 to maximum Energy Shield) | P1 | +55 to maximum Energy Shield | 6.8667d | risky
-    hit  0.236842 Perf Whittle hit 14% reduced Ignite Duration on you | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[Energy Shield: 54 (augmented)] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[14% reduced Ignite Duration on you]
-    hit  0.342105 Mid +27 to maximum Mana | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[Energy Shield: 54 (augmented)] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to maximum Mana]
-    miss 0.421053 Miss +27 to Dexterity | removes x1.0000 | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[Energy Shield: 54 (augmented)] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Dexterity]
+    hit  0.236842 Perf Whittle hit 14% reduced Ignite Duration on you | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[Energy Shield: 54] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[14% reduced Ignite Duration on you]
+    hit  0.342105 Mid +27 to maximum Mana | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[Energy Shield: 54] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to maximum Mana]
+    miss 0.421053 Miss +27 to Dexterity | removes x1.0000 | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[Energy Shield: 54] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Dexterity]
     step Activate Omen of Whittling + Omen of Sinistral Erasure (targets P1: ilvl 78 +55 to maximum Energy Shield, skipping opposite ilvl 72)
     step Apply Perfect Chaos Orb (min ilvl 50)
-    step Estimated odds from the poe2db pool (8 mods; assumes side by weight): 14% reduced Ignite Duration on you (23.7%) · +27 to maximum Mana (21.1%) · +38% to Lightning Resistance (13.2%) · +27 to Intelligence (11.8%)
+    step Estimated odds from the poe2db pool (8 mods; assumes side by weight): 14% reduced Ignite Duration on you (23.7%) · +27 to maximum Mana (21.1%) · +38% to Lightning Resistance (13.2%) · +27 to Dexterity (11.8%)
     odds 0.236800 14% reduced Ignite Duration on you worth 15.0075
     odds 0.210500 +27 to maximum Mana worth 15.0075
     odds 0.131600 +38% to Lightning Resistance worth 15.0075
-    odds 0.118400 +27 to Intelligence worth 15.0075
     odds 0.118400 +27 to Dexterity worth 15.0075
+    odds 0.118400 +27 to Intelligence worth 15.0075
     odds 0.065800 +55 to maximum Energy Shield worth 15.0075
 == gloves_tied_lowest_mods, learned
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
@@ -10219,7 +10219,7 @@
     step Activate Omen of Sinistral Crystallisation so Horror removes a Prefix and fills open Suffix (0% risk to Suffixes)
     step Quality to Q20% and socket 2x Greater Iron Runes (58% ES/AR/EV)
   essence_perfect_p | ALLOY | Sinistral Cryst + Prismatic Alloy | Omen of Sinistral Crystallisation + Prismatic Alloy | P1 | Removes 1 of 1 unfractured Prefix -> Damage Penetrates 12% Elemental Resista... | 0.2844d | zero risk
-    hit  1.000000 Deletes +55 to maximum Energy Shield -> Damage Penetrates 12% Elemental Resista... | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[Energy Shield: 54 (augmented)] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[Damage Penetrates 12% Elemental Resistances (crafted)]
+    hit  1.000000 Deletes +55 to maximum Energy Shield -> Damage Penetrates 12% Elemental Resista... | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[Energy Shield: 54] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[Damage Penetrates 12% Elemental Resistances (crafted)]
     step Activate Omen of Sinistral Crystallisation + apply Prismatic Alloy (removes Prefix only)
     step Stamps { Crafted } Damage Penetrates 12% Elemental Resista... (consumes Crafted mod cap)
   essence_perfect_s | ESSENCE | Dextral Cryst + Hysteria | Omen of Dextral Crystallisation + Essence of Hysteria | RAND_S | Removes 1 of 2 unfractured Suffixes -> 27% increased Critical Damage Bonus | 0.5511d | risky
@@ -10233,7 +10233,7 @@
     step Activate Omen of Dextral Crystallisation + apply Prismatic Alloy (removes Suffix at 0% risk to Prefixes)
     step Stamps { Crafted } Damage Penetrates 12% Elemental Resista... (consumes Crafted mod cap)
   essence_cross_s | ESSENCE | Sinistral Cryst + Hysteria (Cross) | Omen of Sinistral Crystallisation + Essence of Hysteria (Cross-Side: removes Prefix, fills open Suffix) | P1 | Removes 1 of 1 unfractured Prefix -> 27% increased Critical Damage Bonus | 0.3867d | zero risk
-    hit  1.000000 Deletes +55 to maximum Energy Shield -> 27% increased Critical Damage Bonus | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[Energy Shield: 54 (augmented)] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[27% increased Critical Damage Bonus (crafted)]
+    hit  1.000000 Deletes +55 to maximum Energy Shield -> 27% increased Critical Damage Bonus | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[Energy Shield: 54] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[27% increased Critical Damage Bonus (crafted)]
     step Activate Omen of Sinistral Crystallisation + apply Essence of Hysteria (removes Prefix at 0% risk to Suffixes)
     step Stamps { Crafted } 27% increased Critical Damage Bonus (consumes Crafted mod cap)
   desecrate_open_p | DESECRATE | Sinistral Necro + Preserved Rib | Omen of Sinistral Necromancy + Preserved Rib (Open Prefix) | P2 | Open Prefix (2 mods) | 0.4418d | zero risk
@@ -10382,28 +10382,28 @@
     miss 0.533333 Miss +38% to Lightning Resistance | removes x0.8000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Energy Shield] +[+38% to Cold Resistance] +[+38% to Lightning Resistance (fractured)] +[--------] +[Fractured Item]
     step Apply Incurable Hide targeting S1 (+38% to Fire Resistance) — 0% risk to kept mods
     step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
-    step Estimated odds from the poe2db pool (6 mods; assumes one mod per Forgemark): 14% reduced Ignite Duration on you (30.0%) · +38% to Lightning Resistance (16.7%) · +38% to Fire Resistance (16.7%) · +27 to Intelligence (15.0%)
+    step Estimated odds from the poe2db pool (6 mods; assumes one mod per Forgemark): 14% reduced Ignite Duration on you (30.0%) · +38% to Fire Resistance (16.7%) · +38% to Lightning Resistance (16.7%) · +27 to Dexterity (15.0%)
     odds 0.300000 14% reduced Ignite Duration on you worth 18.7594
-    odds 0.166700 +38% to Lightning Resistance worth 18.7594
     odds 0.166700 +38% to Fire Resistance worth 18.7594
-    odds 0.150000 +27 to Intelligence worth 18.7594
+    odds 0.166700 +38% to Lightning Resistance worth 18.7594
     odds 0.150000 +27 to Dexterity worth 18.7594
+    odds 0.150000 +27 to Intelligence worth 18.7594
     odds 0.066700 +24% to Chaos Resistance worth 18.7594
   forgemark_2x | HIDE | 2x Incurable Hide | 2x Stacked Incurable Hide on S1 + P1 before Single Reveal | S1+P1 | +38% to Fire Resistance + +55 to maximum Energy Shield | 0.7022d | risky
     hit  0.057692 Both hit (14% reduced Ignite Duration on you + +55 to maximum Energy Shield) | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[Energy Shield: 109 (augmented)] +[+38% to Cold Resistance] +[14% reduced Ignite Duration on you (fractured)] +[+55 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
-    hit  0.242308 1 of 2 hit (14% reduced Ignite Duration on you + +27 to maximum Mana) | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[Energy Shield: 54 (augmented)] +[+38% to Cold Resistance] +[14% reduced Ignite Duration on you (fractured)] +[+27 to maximum Mana (fractured)] +[--------] +[Fractured Item]
+    hit  0.242308 1 of 2 hit (14% reduced Ignite Duration on you + +27 to maximum Mana) | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[Energy Shield: 54] +[+38% to Cold Resistance] +[14% reduced Ignite Duration on you (fractured)] +[+27 to maximum Mana (fractured)] +[--------] +[Fractured Item]
     hit  0.134615 1 of 2 hit (+38% to Lightning Resistance + +55 to maximum Energy Shield) | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[Energy Shield: 109 (augmented)] +[+38% to Cold Resistance] +[+38% to Lightning Resistance (fractured)] +[+55 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
-    hit  0.134615 Mid (+38% to Fire Resistance + miss P1) | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[Energy Shield: 54 (augmented)] +[+38% to Cold Resistance] +[+38% to Fire Resistance (fractured)] +[+27 to maximum Mana (fractured)] +[--------] +[Fractured Item]
+    hit  0.134615 Mid (+38% to Fire Resistance + miss P1) | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[Energy Shield: 54] +[+38% to Cold Resistance] +[+38% to Fire Resistance (fractured)] +[+27 to maximum Mana (fractured)] +[--------] +[Fractured Item]
     miss 0.430769 Miss both reveals | removes x0.8800 | item unchanged
     step Apply 1st Incurable Hide onto S1 (DO NOT reveal yet!)
     step Apply 2nd Incurable Hide onto P1 before clicking Reveal
     step Click Reveal once to unveil & fracture both simultaneously
     step Estimated odds: assumes one mod per Forgemark, and counts the two reveals as independent
     odds 0.300000 14% reduced Ignite Duration on you worth 18.7594
-    odds 0.166700 +38% to Lightning Resistance worth 18.7594
     odds 0.166700 +38% to Fire Resistance worth 18.7594
-    odds 0.150000 +27 to Intelligence worth 18.7594
+    odds 0.166700 +38% to Lightning Resistance worth 18.7594
     odds 0.150000 +27 to Dexterity worth 18.7594
+    odds 0.150000 +27 to Intelligence worth 18.7594
     odds 0.066700 +24% to Chaos Resistance worth 18.7594
   forgemark_perfect_1x | HIDE | 1x Undying Hide | Undying Hide on S1 (+38% to Fire Resistance) | S1 | +38% to Fire Resistance | 3.4933d | risky
     hit  0.300000 Reveal 14% reduced Ignite Duration on you | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Energy Shield] +[+38% to Cold Resistance] +[14% reduced Ignite Duration on you (fractured)] +[--------] +[Fractured Item]
@@ -10411,17 +10411,17 @@
     miss 0.533333 Miss +38% to Lightning Resistance | removes x0.8000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Energy Shield] +[+38% to Cold Resistance] +[+38% to Lightning Resistance (fractured)] +[--------] +[Fractured Item]
     step Apply Undying Hide targeting S1 (+38% to Fire Resistance) — 0% risk to kept mods
     step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
-    step Estimated odds from the poe2db pool (6 mods; assumes one mod per Forgemark): 14% reduced Ignite Duration on you (30.0%) · +38% to Lightning Resistance (16.7%) · +38% to Fire Resistance (16.7%) · +27 to Intelligence (15.0%)
+    step Estimated odds from the poe2db pool (6 mods; assumes one mod per Forgemark): 14% reduced Ignite Duration on you (30.0%) · +38% to Fire Resistance (16.7%) · +38% to Lightning Resistance (16.7%) · +27 to Dexterity (15.0%)
     odds 0.300000 14% reduced Ignite Duration on you worth 18.7594
-    odds 0.166700 +38% to Lightning Resistance worth 18.7594
     odds 0.166700 +38% to Fire Resistance worth 18.7594
-    odds 0.150000 +27 to Intelligence worth 18.7594
+    odds 0.166700 +38% to Lightning Resistance worth 18.7594
     odds 0.150000 +27 to Dexterity worth 18.7594
+    odds 0.150000 +27 to Intelligence worth 18.7594
     odds 0.066700 +24% to Chaos Resistance worth 18.7594
   forgemark_plus_bloodvial | HIDE | Incurable Hide + Bloodvial of Eldra | Stack Incurable Hide (P1) + Bloodvial of Eldra (S1) before Single Reveal | P1+S1 | +55 to maximum Energy Shield + +38% to Fire Resistance | 0.6000d | risky
     hit  0.096154 Both hit (+55 to maximum Energy Shield + Corrupted Blood cannot be inflicted on you) | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[Energy Shield: 109 (augmented)] +[+38% to Cold Resistance] +[+55 to maximum Energy Shield (fractured)] +[Corrupted Blood cannot be inflicted on you (fractured)] +[--------] +[Fractured Item]
     hit  0.096154 1 of 2 hit (+55 to maximum Energy Shield + Gain 7% of maximum Life as Extra maximu...) | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[Energy Shield: 109 (augmented)] +[+38% to Cold Resistance] +[+55 to maximum Energy Shield (fractured)] +[Gain 7% of maximum Life as Extra maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
-    hit  0.403846 1 of 2 hit (+27 to maximum Mana + Corrupted Blood cannot be inflicted on you) | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[Energy Shield: 54 (augmented)] +[+38% to Cold Resistance] +[+27 to maximum Mana (fractured)] +[Corrupted Blood cannot be inflicted on you (fractured)] +[--------] +[Fractured Item]
+    hit  0.403846 1 of 2 hit (+27 to maximum Mana + Corrupted Blood cannot be inflicted on you) | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[Energy Shield: 54] +[+38% to Cold Resistance] +[+27 to maximum Mana (fractured)] +[Corrupted Blood cannot be inflicted on you (fractured)] +[--------] +[Fractured Item]
     miss 0.403846 Miss both reveals | removes x0.8800 | item unchanged
     step Apply Incurable Hide onto P1 (+55 to maximum Energy Shield) — DO NOT reveal yet!
     step Stack Bloodvial of Eldra onto S1 (+38% to Fire Resistance) before clicking Reveal
@@ -10440,7 +10440,7 @@
     odds 0.500000 Gain 7% of maximum Life as Extra maximum Energy Shield worth 18.7594
   whittle_sinistral_greater_chaos | WHITTLE | Whittle + Sinistral + Gr. Chaos | Omen of Whittling + Omen of Sinistral Erasure + Greater Chaos Orb on P1 (ilvl 78: +55 to maximum Energy Shield) | P1 | +55 to maximum Energy Shield | 5.5178d | risky
     hit  0.065789 Whittle hit +55 to maximum Energy Shield | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[Energy Shield: 109 (augmented)] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+55 to maximum Energy Shield]
-    miss 0.934211 Miss 14% reduced Ignite Duration on you | removes x1.1000 | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[Energy Shield: 54 (augmented)] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[14% reduced Ignite Duration on you]
+    miss 0.934211 Miss 14% reduced Ignite Duration on you | removes x1.1000 | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[Energy Shield: 54] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[14% reduced Ignite Duration on you]
     step Activate Omen of Whittling + Omen of Sinistral Erasure (targets P1: ilvl 78 +55 to maximum Energy Shield, skipping opposite ilvl 72)
     step Apply Greater Chaos Orb (min ilvl 35)
     step Estimated odds from the poe2db pool (8 mods; assumes side by weight): +55 to maximum Energy Shield (6.6%) · 14% reduced Ignite Duration on you (23.7%) · +27 to maximum Mana (21.1%) · +38% to Lightning Resistance (13.2%)
@@ -10452,7 +10452,7 @@
     odds 0.118400 +27 to Intelligence worth 13.6432
   whittle_sinistral_perfect_chaos | WHITTLE | Whittle + Sinistral + Perf. Chaos | Omen of Whittling + Omen of Sinistral Erasure + Perfect Chaos Orb on P1 (ilvl 78: +55 to maximum Energy Shield) | P1 | +55 to maximum Energy Shield | 6.8667d | risky
     hit  0.065789 Perf Whittle hit +55 to maximum Energy Shield | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[Energy Shield: 109 (augmented)] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+55 to maximum Energy Shield]
-    miss 0.934211 Miss 14% reduced Ignite Duration on you | removes x1.1000 | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[Energy Shield: 54 (augmented)] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[14% reduced Ignite Duration on you]
+    miss 0.934211 Miss 14% reduced Ignite Duration on you | removes x1.1000 | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[Energy Shield: 54] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[14% reduced Ignite Duration on you]
     step Activate Omen of Whittling + Omen of Sinistral Erasure (targets P1: ilvl 78 +55 to maximum Energy Shield, skipping opposite ilvl 72)
     step Apply Perfect Chaos Orb (min ilvl 50)
     step Estimated odds from the poe2db pool (8 mods; assumes side by weight): +55 to maximum Energy Shield (6.6%) · 14% reduced Ignite Duration on you (23.7%) · +27 to maximum Mana (21.1%) · +38% to Lightning Resistance (13.2%)
@@ -11747,9 +11747,12 @@
     step Apply Greater Essence of Opulence to upgrade Magic -> Rare with guaranteed 16% increased Rarity of Items found
     step Consumes the 1/1 Crafted mod slot (0% risk to existing Magic mods)
   magic_regal | REGAL | Perf. Regal | Perfect Regal Orb (Magic -> Rare, min ilvl 50) | P/S+ | Magic -> Rare (8 mods) | 0.1489d | zero risk
+    hit  0.202703 Regal +57 to maximum Mana | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[+57 to maximum Mana]
+    hit  0.162162 Mid Adds 22 to 34 Fire damage to Attacks | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks]
+    miss 0.121622 Miss +44 to maximum Energy Shield | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[+44 to maximum Energy Shield]
     hit  0.270270 Regal 10% increased Light Radius | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[10% increased Light Radius]
-    hit  0.202703 Mid +57 to maximum Mana | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[+57 to maximum Mana]
-    miss 0.527027 Miss Adds 22 to 34 Fire damage to Attacks | removes x1.0000 | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks]
+    hit  0.135135 Mid +43% to Cold Resistance | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[+43% to Cold Resistance]
+    miss 0.108108 Miss +15% to all Elemental Resistances | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[+15% to all Elemental Resistances]
     step Apply Perfect Regal Orb (Magic -> Rare, min ilvl 50 with Family Retention)
     step Estimated odds from the poe2db pool (8 mods; assumes side by weight): 10% increased Light Radius (27.0%) · +57 to maximum Mana (20.3%) · Adds 22 to 34 Fire damage to Attacks (16.2%) · +43% to Cold Resistance (13.5%)
     odds 0.270300 10% increased Light Radius worth 15.0075
@@ -11759,9 +11762,12 @@
     odds 0.067600 +44 to maximum Energy Shield worth 15.0075
     odds 0.060800 +15% to all Elemental Resistances worth 15.0075
   magic_regal_greater | REGAL | Gr. Regal | Greater Regal Orb (Magic -> Rare, min ilvl 35) | P/S+ | Magic -> Rare (8 mods) | 0.0111d | zero risk
+    hit  0.202703 Regal +57 to maximum Mana | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[+57 to maximum Mana]
+    hit  0.162162 Mid Adds 22 to 34 Fire damage to Attacks | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks]
+    miss 0.121622 Miss +44 to maximum Energy Shield | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[+44 to maximum Energy Shield]
     hit  0.270270 Regal 10% increased Light Radius | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[10% increased Light Radius]
-    hit  0.202703 Mid +57 to maximum Mana | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[+57 to maximum Mana]
-    miss 0.527027 Miss Adds 22 to 34 Fire damage to Attacks | removes x1.0000 | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks]
+    hit  0.135135 Mid +43% to Cold Resistance | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[+43% to Cold Resistance]
+    miss 0.108108 Miss +15% to all Elemental Resistances | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[+15% to all Elemental Resistances]
     step Apply Greater Regal Orb (Magic -> Rare, min ilvl 35 with Family Retention)
     step Estimated odds from the poe2db pool (8 mods; assumes side by weight): 10% increased Light Radius (27.0%) · +57 to maximum Mana (20.3%) · Adds 22 to 34 Fire damage to Attacks (16.2%) · +43% to Cold Resistance (13.5%)
     odds 0.270300 10% increased Light Radius worth 15.0075
@@ -11770,6 +11776,18 @@
     odds 0.135100 +43% to Cold Resistance worth 15.0075
     odds 0.067600 +44 to maximum Energy Shield worth 15.0075
     odds 0.060800 +15% to all Elemental Resistances worth 15.0075
+  magic_alchemy | ALCHEMY | Orb of Alchemy | Orb of Alchemy (Magic -> 4-mod Rare) | 2P/2S | Magic -> 4-mod Rare (10 mods) | 0.0067d | risky
+    hit  0.928552 Alchemy (+57 to maximum Mana + +84 to maximum Life +2 more) | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+57 to maximum Mana] +[+84 to maximum Life] +[10% increased Light Radius] +[+43% to Cold Resistance]
+    hit  0.067753 Mid (Adds 22 to 34 Fire damage to Attacks + +84 to maximum Life +2 more) | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[Adds 22 to 34 Fire damage to Attacks] +[+84 to maximum Life] +[+43% to Cold Resistance] +[+15% to all Elemental Resistances]
+    miss 0.003694 Miss (+84 to maximum Life + +44 to maximum Energy Shield +2 more) | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+84 to maximum Life] +[+44 to maximum Energy Shield] +[+15% to all Elemental Resistances] +[+24% to Chaos Resistance]
+    step Apply Orb of Alchemy (Magic -> 4-mod Rare, preserves any Fractured mods)
+    step Estimated odds from the poe2db pool (10 mods; assumes side by weight): 10% increased Light Radius (83.8%) · +43% to Cold Resistance (61.8%) · +84 to maximum Life (58.3%) · +57 to maximum Mana (55.8%)
+    odds 0.838400 10% increased Light Radius worth 15.0075
+    odds 0.617600 +43% to Cold Resistance worth 15.0075
+    odds 0.583100 +84 to maximum Life worth 15.0075
+    odds 0.557900 +57 to maximum Mana worth 15.0075
+    odds 0.470700 Adds 22 to 34 Fire damage to Attacks worth 15.0075
+    odds 0.304300 +15% to all Elemental Resistances worth 15.0075
 == ring_magic, learned
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
@@ -11826,7 +11844,10 @@
     step Consumes the 1/1 Crafted mod slot (0% risk to existing Magic mods)
   magic_regal | REGAL | Perf. Regal | Perfect Regal Orb (Magic -> Rare, min ilvl 50) | P/S+ | Magic -> Rare (8 mods) | 0.1489d | zero risk
     hit  0.067568 Regal +44 to maximum Energy Shield | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[+44 to maximum Energy Shield]
-    miss 0.932432 Miss 10% increased Light Radius | removes x1.0000 | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[10% increased Light Radius]
+    miss 0.418919 Miss +57 to maximum Mana | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[+57 to maximum Mana]
+    hit  0.270270 Regal 10% increased Light Radius | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[10% increased Light Radius]
+    hit  0.135135 Mid +43% to Cold Resistance | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[+43% to Cold Resistance]
+    miss 0.108108 Miss +15% to all Elemental Resistances | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[+15% to all Elemental Resistances]
     step Apply Perfect Regal Orb (Magic -> Rare, min ilvl 50 with Family Retention)
     step Estimated odds from the poe2db pool (8 mods; assumes side by weight): +44 to maximum Energy Shield (6.8%) · 10% increased Light Radius (27.0%) · +57 to maximum Mana (20.3%) · Adds 22 to 34 Fire damage to Attacks (16.2%)
     odds 0.067600 +44 to maximum Energy Shield worth 90.0000
@@ -11837,7 +11858,10 @@
     odds 0.060800 +15% to all Elemental Resistances worth 15.0075
   magic_regal_greater | REGAL | Gr. Regal | Greater Regal Orb (Magic -> Rare, min ilvl 35) | P/S+ | Magic -> Rare (8 mods) | 0.0111d | zero risk
     hit  0.067568 Regal +44 to maximum Energy Shield | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[+44 to maximum Energy Shield]
-    miss 0.932432 Miss 10% increased Light Radius | removes x1.0000 | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[10% increased Light Radius]
+    miss 0.418919 Miss +57 to maximum Mana | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[+57 to maximum Mana]
+    hit  0.270270 Regal 10% increased Light Radius | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[10% increased Light Radius]
+    hit  0.135135 Mid +43% to Cold Resistance | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[+43% to Cold Resistance]
+    miss 0.108108 Miss +15% to all Elemental Resistances | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[+15% to all Elemental Resistances]
     step Apply Greater Regal Orb (Magic -> Rare, min ilvl 35 with Family Retention)
     step Estimated odds from the poe2db pool (8 mods; assumes side by weight): +44 to maximum Energy Shield (6.8%) · 10% increased Light Radius (27.0%) · +57 to maximum Mana (20.3%) · Adds 22 to 34 Fire damage to Attacks (16.2%)
     odds 0.067600 +44 to maximum Energy Shield worth 90.0000
@@ -11846,6 +11870,18 @@
     odds 0.162200 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.135100 +43% to Cold Resistance worth 15.0075
     odds 0.060800 +15% to all Elemental Resistances worth 15.0075
+  magic_alchemy | ALCHEMY | Orb of Alchemy | Orb of Alchemy (Magic -> 4-mod Rare) | 2P/2S | Magic -> 4-mod Rare (10 mods) | 0.0067d | risky
+    hit  0.873084 Alchemy (+64 to maximum Life + +57 to maximum Mana +2 more) | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+64 to maximum Life] +[+57 to maximum Mana] +[10% increased Light Radius] +[+43% to Cold Resistance]
+    hit  0.120146 Mid (+64 to maximum Life + +57 to maximum Mana +2 more) | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+64 to maximum Life] +[+57 to maximum Mana] +[+43% to Cold Resistance] +[+15% to all Elemental Resistances]
+    miss 0.006770 Miss (+57 to maximum Mana + Adds 22 to 34 Fire damage to Attacks +2 more) | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+57 to maximum Mana] +[Adds 22 to 34 Fire damage to Attacks] +[+15% to all Elemental Resistances] +[+24% to Chaos Resistance]
+    step Apply Orb of Alchemy (Magic -> 4-mod Rare, preserves any Fractured mods)
+    step Estimated odds from the poe2db pool (10 mods; assumes side by weight): +44 to maximum Energy Shield (21.5%) · +84 to maximum Life (58.3%) · 10% increased Light Radius (83.8%) · +43% to Cold Resistance (61.8%)
+    odds 0.214700 +44 to maximum Energy Shield worth 90.0000
+    odds 0.583100 +84 to maximum Life worth 45.0000
+    odds 0.838400 10% increased Light Radius worth 15.0075
+    odds 0.617600 +43% to Cold Resistance worth 15.0075
+    odds 0.557900 +57 to maximum Mana worth 15.0075
+    odds 0.470700 Adds 22 to 34 Fire damage to Attacks worth 15.0075
 == ring_magic, cheap
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
@@ -11901,9 +11937,12 @@
     step Apply Greater Essence of Opulence to upgrade Magic -> Rare with guaranteed 16% increased Rarity of Items found
     step Consumes the 1/1 Crafted mod slot (0% risk to existing Magic mods)
   magic_regal | REGAL | Perf. Regal | Perfect Regal Orb (Magic -> Rare, min ilvl 50) | P/S+ | Magic -> Rare (8 mods) | 0.1489d | zero risk
+    hit  0.202703 Regal +57 to maximum Mana | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[+57 to maximum Mana]
+    hit  0.162162 Mid Adds 22 to 34 Fire damage to Attacks | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks]
+    miss 0.121622 Miss +44 to maximum Energy Shield | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[+44 to maximum Energy Shield]
     hit  0.270270 Regal 10% increased Light Radius | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[10% increased Light Radius]
-    hit  0.202703 Mid +57 to maximum Mana | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[+57 to maximum Mana]
-    miss 0.527027 Miss Adds 22 to 34 Fire damage to Attacks | removes x1.0000 | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks]
+    hit  0.135135 Mid +43% to Cold Resistance | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[+43% to Cold Resistance]
+    miss 0.108108 Miss +15% to all Elemental Resistances | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[+15% to all Elemental Resistances]
     step Apply Perfect Regal Orb (Magic -> Rare, min ilvl 50 with Family Retention)
     step Estimated odds from the poe2db pool (8 mods; assumes side by weight): 10% increased Light Radius (27.0%) · +57 to maximum Mana (20.3%) · Adds 22 to 34 Fire damage to Attacks (16.2%) · +43% to Cold Resistance (13.5%)
     odds 0.270300 10% increased Light Radius worth 1.0005
@@ -11913,9 +11952,12 @@
     odds 0.067600 +44 to maximum Energy Shield worth 1.0005
     odds 0.060800 +15% to all Elemental Resistances worth 1.0005
   magic_regal_greater | REGAL | Gr. Regal | Greater Regal Orb (Magic -> Rare, min ilvl 35) | P/S+ | Magic -> Rare (8 mods) | 0.0111d | zero risk
+    hit  0.202703 Regal +57 to maximum Mana | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[+57 to maximum Mana]
+    hit  0.162162 Mid Adds 22 to 34 Fire damage to Attacks | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks]
+    miss 0.121622 Miss +44 to maximum Energy Shield | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[+44 to maximum Energy Shield]
     hit  0.270270 Regal 10% increased Light Radius | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[10% increased Light Radius]
-    hit  0.202703 Mid +57 to maximum Mana | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[+57 to maximum Mana]
-    miss 0.527027 Miss Adds 22 to 34 Fire damage to Attacks | removes x1.0000 | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks]
+    hit  0.135135 Mid +43% to Cold Resistance | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[+43% to Cold Resistance]
+    miss 0.108108 Miss +15% to all Elemental Resistances | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[+15% to all Elemental Resistances]
     step Apply Greater Regal Orb (Magic -> Rare, min ilvl 35 with Family Retention)
     step Estimated odds from the poe2db pool (8 mods; assumes side by weight): 10% increased Light Radius (27.0%) · +57 to maximum Mana (20.3%) · Adds 22 to 34 Fire damage to Attacks (16.2%) · +43% to Cold Resistance (13.5%)
     odds 0.270300 10% increased Light Radius worth 1.0005
@@ -11924,6 +11966,18 @@
     odds 0.135100 +43% to Cold Resistance worth 1.0005
     odds 0.067600 +44 to maximum Energy Shield worth 1.0005
     odds 0.060800 +15% to all Elemental Resistances worth 1.0005
+  magic_alchemy | ALCHEMY | Orb of Alchemy | Orb of Alchemy (Magic -> 4-mod Rare) | 2P/2S | Magic -> 4-mod Rare (10 mods) | 0.0067d | risky
+    hit  0.928552 Alchemy (+57 to maximum Mana + +84 to maximum Life +2 more) | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+57 to maximum Mana] +[+84 to maximum Life] +[10% increased Light Radius] +[+43% to Cold Resistance]
+    hit  0.067753 Mid (Adds 22 to 34 Fire damage to Attacks + +84 to maximum Life +2 more) | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[Adds 22 to 34 Fire damage to Attacks] +[+84 to maximum Life] +[+43% to Cold Resistance] +[+15% to all Elemental Resistances]
+    miss 0.003694 Miss (+84 to maximum Life + +44 to maximum Energy Shield +2 more) | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+84 to maximum Life] +[+44 to maximum Energy Shield] +[+15% to all Elemental Resistances] +[+24% to Chaos Resistance]
+    step Apply Orb of Alchemy (Magic -> 4-mod Rare, preserves any Fractured mods)
+    step Estimated odds from the poe2db pool (10 mods; assumes side by weight): 10% increased Light Radius (83.8%) · +43% to Cold Resistance (61.8%) · +84 to maximum Life (58.3%) · +57 to maximum Mana (55.8%)
+    odds 0.838400 10% increased Light Radius worth 1.0005
+    odds 0.617600 +43% to Cold Resistance worth 1.0005
+    odds 0.583100 +84 to maximum Life worth 1.0005
+    odds 0.557900 +57 to maximum Mana worth 1.0005
+    odds 0.470700 Adds 22 to 34 Fire damage to Attacks worth 1.0005
+    odds 0.304300 +15% to all Elemental Resistances worth 1.0005
 == ring_magic, no prices
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
@@ -11936,6 +11990,7 @@
   without greater essence of opulence: -[magic_greater_essence] +[] 
   without greater orb of augmentation: -[magic_augment_greater magic_annul_augment_greater] +[] 
   without greater regal orb: -[magic_regal_greater] +[] 
+  without orb of alchemy: -[magic_alchemy] +[] 
   without orb of annulment: -[magic_annul_augment magic_annul_augment_greater] +[] 
   without perfect orb of augmentation: -[magic_augment magic_annul_augment] +[] 
   without perfect regal orb: -[magic_regal] +[] 
@@ -12995,27 +13050,35 @@
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
   magic_transmute | MAGIC | Perf. Transmute | Perfect Orb of Transmutation (min ilvl 70, Normal -> Magic) | P1/S1 | Normal -> Magic (10 mods) | 0.0533d | risky
+    hit  0.166667 Transmute +27 to maximum Mana | -[Rarity: Normal] +[Rarity: Magic] +[+27 to maximum Mana]
+    hit  0.052083 Mid +55 to maximum Energy Shield | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Magic] +[Energy Shield: 54] +[+55 to maximum Energy Shield]
+    miss 0.052083 Miss 87% increased Energy Shield | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Magic] +[Energy Shield: 54] +[87% increased Energy Shield]
     hit  0.187500 Transmute 14% reduced Ignite Duration on you | -[Rarity: Normal] +[Rarity: Magic] +[14% reduced Ignite Duration on you]
-    miss 0.812500 Miss +24% to Chaos Resistance | -[Rarity: Normal] +[Rarity: Magic] +[+24% to Chaos Resistance]
+    hit  0.208333 Mid +38% to Cold Resistance | -[Rarity: Normal] +[Rarity: Magic] +[+38% to Cold Resistance]
+    miss 0.333333 Miss +38% to Lightning Resistance | -[Rarity: Normal] +[Rarity: Magic] +[+38% to Lightning Resistance]
     step Apply Perfect Orb of Transmutation (min ilvl 70 with Family Retention)
-    step Estimated odds (10 mods; assumes side by weight): 14% reduced Ignite Duration on you (18.8%) · +27 to maximum Mana (16.7%) · +38% to Cold Resistance (10.4%) · +38% to Fire Resistance (10.4%)
+    step Estimated odds from the poe2db pool (10 mods; assumes side by weight): 14% reduced Ignite Duration on you (18.8%) · +27 to maximum Mana (16.7%) · +38% to Cold Resistance (10.4%) · +38% to Fire Resistance (10.4%)
     odds 0.187500 14% reduced Ignite Duration on you worth 15.0075
     odds 0.166700 +27 to maximum Mana worth 15.0075
     odds 0.104200 +38% to Cold Resistance worth 15.0075
     odds 0.104200 +38% to Fire Resistance worth 15.0075
     odds 0.104200 +38% to Lightning Resistance worth 15.0075
-    odds 0.093700 +27 to Dexterity worth 15.0075
+    odds 0.093800 +27 to Dexterity worth 15.0075
   magic_transmute_greater | MAGIC | Gr. Transmute | Greater Orb of Transmutation (min ilvl 44, Normal -> Magic) | P1/S1 | Normal -> Magic (10 mods) | 0.0022d | risky
+    hit  0.166667 Transmute +27 to maximum Mana | -[Rarity: Normal] +[Rarity: Magic] +[+27 to maximum Mana]
+    hit  0.052083 Mid +55 to maximum Energy Shield | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Magic] +[Energy Shield: 54] +[+55 to maximum Energy Shield]
+    miss 0.052083 Miss 87% increased Energy Shield | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Magic] +[Energy Shield: 54] +[87% increased Energy Shield]
     hit  0.187500 Transmute 14% reduced Ignite Duration on you | -[Rarity: Normal] +[Rarity: Magic] +[14% reduced Ignite Duration on you]
-    miss 0.812500 Miss +24% to Chaos Resistance | -[Rarity: Normal] +[Rarity: Magic] +[+24% to Chaos Resistance]
+    hit  0.208333 Mid +38% to Cold Resistance | -[Rarity: Normal] +[Rarity: Magic] +[+38% to Cold Resistance]
+    miss 0.333333 Miss +38% to Lightning Resistance | -[Rarity: Normal] +[Rarity: Magic] +[+38% to Lightning Resistance]
     step Apply Greater Orb of Transmutation (min ilvl 44 with Family Retention)
-    step Estimated odds (10 mods; assumes side by weight): 14% reduced Ignite Duration on you (18.8%) · +27 to maximum Mana (16.7%) · +38% to Cold Resistance (10.4%) · +38% to Fire Resistance (10.4%)
+    step Estimated odds from the poe2db pool (10 mods; assumes side by weight): 14% reduced Ignite Duration on you (18.8%) · +27 to maximum Mana (16.7%) · +38% to Cold Resistance (10.4%) · +38% to Fire Resistance (10.4%)
     odds 0.187500 14% reduced Ignite Duration on you worth 15.0075
     odds 0.166700 +27 to maximum Mana worth 15.0075
     odds 0.104200 +38% to Cold Resistance worth 15.0075
     odds 0.104200 +38% to Fire Resistance worth 15.0075
     odds 0.104200 +38% to Lightning Resistance worth 15.0075
-    odds 0.093700 +27 to Dexterity worth 15.0075
+    odds 0.093800 +27 to Dexterity worth 15.0075
   magic_alchemy | ALCHEMY | Orb of Alchemy | Orb of Alchemy (Normal -> 4-mod Rare) | 2P/2S | Normal -> 4-mod Rare (10 mods) | 0.0067d | risky
     hit  0.952122 Alchemy (+27 to maximum Mana + 87% increased Energy Shield +2 more) | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Rare] +[Energy Shield: 101 (augmented)] +[+27 to maximum Mana] +[87% increased Energy Shield] +[+38% to Cold Resistance] +[+38% to Lightning Resistance]
     hit  0.047878 Mid (+55 to maximum Energy Shield + 87% increased Energy Shield +2 more) | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Rare] +[Energy Shield: 204 (augmented)] +[+55 to maximum Energy Shield] +[87% increased Energy Shield] +[+38% to Cold Resistance] +[+38% to Lightning Resistance]
@@ -13032,10 +13095,13 @@
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
   magic_transmute | MAGIC | Perf. Transmute | Perfect Orb of Transmutation (min ilvl 70, Normal -> Magic) | P1/S1 | Normal -> Magic (10 mods) | 0.0533d | risky
-    hit  0.052083 Transmute +55 to maximum Energy Shield | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Magic] +[Energy Shield: 54 (augmented)] +[+55 to maximum Energy Shield]
-    miss 0.947917 Miss +24% to Chaos Resistance | -[Rarity: Normal] +[Rarity: Magic] +[+24% to Chaos Resistance]
+    hit  0.052083 Transmute +55 to maximum Energy Shield | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Magic] +[Energy Shield: 54] +[+55 to maximum Energy Shield]
+    miss 0.218750 Miss +27 to maximum Mana | -[Rarity: Normal] +[Rarity: Magic] +[+27 to maximum Mana]
+    hit  0.187500 Transmute 14% reduced Ignite Duration on you | -[Rarity: Normal] +[Rarity: Magic] +[14% reduced Ignite Duration on you]
+    hit  0.208333 Mid +38% to Cold Resistance | -[Rarity: Normal] +[Rarity: Magic] +[+38% to Cold Resistance]
+    miss 0.333333 Miss +38% to Lightning Resistance | -[Rarity: Normal] +[Rarity: Magic] +[+38% to Lightning Resistance]
     step Apply Perfect Orb of Transmutation (min ilvl 70 with Family Retention)
-    step Estimated odds (10 mods; assumes side by weight): +55 to maximum Energy Shield (5.2%) · 14% reduced Ignite Duration on you (18.8%) · +27 to maximum Mana (16.7%) · +38% to Cold Resistance (10.4%)
+    step Estimated odds from the poe2db pool (10 mods; assumes side by weight): +55 to maximum Energy Shield (5.2%) · 14% reduced Ignite Duration on you (18.8%) · +27 to maximum Mana (16.7%) · +38% to Cold Resistance (10.4%)
     odds 0.052100 +55 to maximum Energy Shield worth 90.0000
     odds 0.187500 14% reduced Ignite Duration on you worth 15.0075
     odds 0.166700 +27 to maximum Mana worth 15.0075
@@ -13043,10 +13109,13 @@
     odds 0.104200 +38% to Fire Resistance worth 15.0075
     odds 0.104200 +38% to Lightning Resistance worth 15.0075
   magic_transmute_greater | MAGIC | Gr. Transmute | Greater Orb of Transmutation (min ilvl 44, Normal -> Magic) | P1/S1 | Normal -> Magic (10 mods) | 0.0022d | risky
-    hit  0.052083 Transmute +55 to maximum Energy Shield | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Magic] +[Energy Shield: 54 (augmented)] +[+55 to maximum Energy Shield]
-    miss 0.947917 Miss +24% to Chaos Resistance | -[Rarity: Normal] +[Rarity: Magic] +[+24% to Chaos Resistance]
+    hit  0.052083 Transmute +55 to maximum Energy Shield | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Magic] +[Energy Shield: 54] +[+55 to maximum Energy Shield]
+    miss 0.218750 Miss +27 to maximum Mana | -[Rarity: Normal] +[Rarity: Magic] +[+27 to maximum Mana]
+    hit  0.187500 Transmute 14% reduced Ignite Duration on you | -[Rarity: Normal] +[Rarity: Magic] +[14% reduced Ignite Duration on you]
+    hit  0.208333 Mid +38% to Cold Resistance | -[Rarity: Normal] +[Rarity: Magic] +[+38% to Cold Resistance]
+    miss 0.333333 Miss +38% to Lightning Resistance | -[Rarity: Normal] +[Rarity: Magic] +[+38% to Lightning Resistance]
     step Apply Greater Orb of Transmutation (min ilvl 44 with Family Retention)
-    step Estimated odds (10 mods; assumes side by weight): +55 to maximum Energy Shield (5.2%) · 14% reduced Ignite Duration on you (18.8%) · +27 to maximum Mana (16.7%) · +38% to Cold Resistance (10.4%)
+    step Estimated odds from the poe2db pool (10 mods; assumes side by weight): +55 to maximum Energy Shield (5.2%) · 14% reduced Ignite Duration on you (18.8%) · +27 to maximum Mana (16.7%) · +38% to Cold Resistance (10.4%)
     odds 0.052100 +55 to maximum Energy Shield worth 90.0000
     odds 0.187500 14% reduced Ignite Duration on you worth 15.0075
     odds 0.166700 +27 to maximum Mana worth 15.0075
@@ -13070,27 +13139,35 @@
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
   magic_transmute | MAGIC | Perf. Transmute | Perfect Orb of Transmutation (min ilvl 70, Normal -> Magic) | P1/S1 | Normal -> Magic (10 mods) | 0.0533d | risky
+    hit  0.166667 Transmute +27 to maximum Mana | -[Rarity: Normal] +[Rarity: Magic] +[+27 to maximum Mana]
+    hit  0.052083 Mid +55 to maximum Energy Shield | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Magic] +[Energy Shield: 54] +[+55 to maximum Energy Shield]
+    miss 0.052083 Miss 87% increased Energy Shield | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Magic] +[Energy Shield: 54] +[87% increased Energy Shield]
     hit  0.187500 Transmute 14% reduced Ignite Duration on you | -[Rarity: Normal] +[Rarity: Magic] +[14% reduced Ignite Duration on you]
-    miss 0.812500 Miss +24% to Chaos Resistance | -[Rarity: Normal] +[Rarity: Magic] +[+24% to Chaos Resistance]
+    hit  0.208333 Mid +38% to Cold Resistance | -[Rarity: Normal] +[Rarity: Magic] +[+38% to Cold Resistance]
+    miss 0.333333 Miss +38% to Lightning Resistance | -[Rarity: Normal] +[Rarity: Magic] +[+38% to Lightning Resistance]
     step Apply Perfect Orb of Transmutation (min ilvl 70 with Family Retention)
-    step Estimated odds (10 mods; assumes side by weight): 14% reduced Ignite Duration on you (18.8%) · +27 to maximum Mana (16.7%) · +38% to Cold Resistance (10.4%) · +38% to Fire Resistance (10.4%)
+    step Estimated odds from the poe2db pool (10 mods; assumes side by weight): 14% reduced Ignite Duration on you (18.8%) · +27 to maximum Mana (16.7%) · +38% to Cold Resistance (10.4%) · +38% to Fire Resistance (10.4%)
     odds 0.187500 14% reduced Ignite Duration on you worth 1.0005
     odds 0.166700 +27 to maximum Mana worth 1.0005
     odds 0.104200 +38% to Cold Resistance worth 1.0005
     odds 0.104200 +38% to Fire Resistance worth 1.0005
     odds 0.104200 +38% to Lightning Resistance worth 1.0005
-    odds 0.093700 +27 to Dexterity worth 1.0005
+    odds 0.093800 +27 to Dexterity worth 1.0005
   magic_transmute_greater | MAGIC | Gr. Transmute | Greater Orb of Transmutation (min ilvl 44, Normal -> Magic) | P1/S1 | Normal -> Magic (10 mods) | 0.0022d | risky
+    hit  0.166667 Transmute +27 to maximum Mana | -[Rarity: Normal] +[Rarity: Magic] +[+27 to maximum Mana]
+    hit  0.052083 Mid +55 to maximum Energy Shield | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Magic] +[Energy Shield: 54] +[+55 to maximum Energy Shield]
+    miss 0.052083 Miss 87% increased Energy Shield | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Magic] +[Energy Shield: 54] +[87% increased Energy Shield]
     hit  0.187500 Transmute 14% reduced Ignite Duration on you | -[Rarity: Normal] +[Rarity: Magic] +[14% reduced Ignite Duration on you]
-    miss 0.812500 Miss +24% to Chaos Resistance | -[Rarity: Normal] +[Rarity: Magic] +[+24% to Chaos Resistance]
+    hit  0.208333 Mid +38% to Cold Resistance | -[Rarity: Normal] +[Rarity: Magic] +[+38% to Cold Resistance]
+    miss 0.333333 Miss +38% to Lightning Resistance | -[Rarity: Normal] +[Rarity: Magic] +[+38% to Lightning Resistance]
     step Apply Greater Orb of Transmutation (min ilvl 44 with Family Retention)
-    step Estimated odds (10 mods; assumes side by weight): 14% reduced Ignite Duration on you (18.8%) · +27 to maximum Mana (16.7%) · +38% to Cold Resistance (10.4%) · +38% to Fire Resistance (10.4%)
+    step Estimated odds from the poe2db pool (10 mods; assumes side by weight): 14% reduced Ignite Duration on you (18.8%) · +27 to maximum Mana (16.7%) · +38% to Cold Resistance (10.4%) · +38% to Fire Resistance (10.4%)
     odds 0.187500 14% reduced Ignite Duration on you worth 1.0005
     odds 0.166700 +27 to maximum Mana worth 1.0005
     odds 0.104200 +38% to Cold Resistance worth 1.0005
     odds 0.104200 +38% to Fire Resistance worth 1.0005
     odds 0.104200 +38% to Lightning Resistance worth 1.0005
-    odds 0.093700 +27 to Dexterity worth 1.0005
+    odds 0.093800 +27 to Dexterity worth 1.0005
   magic_alchemy | ALCHEMY | Orb of Alchemy | Orb of Alchemy (Normal -> 4-mod Rare) | 2P/2S | Normal -> 4-mod Rare (10 mods) | 0.0067d | risky
     hit  0.952122 Alchemy (+27 to maximum Mana + 87% increased Energy Shield +2 more) | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Rare] +[Energy Shield: 101 (augmented)] +[+27 to maximum Mana] +[87% increased Energy Shield] +[+38% to Cold Resistance] +[+38% to Lightning Resistance]
     hit  0.047878 Mid (+55 to maximum Energy Shield + 87% increased Energy Shield +2 more) | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Rare] +[Energy Shield: 204 (augmented)] +[+55 to maximum Energy Shield] +[87% increased Energy Shield] +[+38% to Cold Resistance] +[+38% to Lightning Resistance]
@@ -13195,13 +13272,13 @@
     odds 0.529400 14% reduced Ignite Duration on you worth 15.0075
     odds 0.470600 +27 to maximum Mana worth 15.0075
   whittle_sinistral_greater_chaos | WHITTLE | Whittle + Sinistral + Gr. Chaos | Omen of Whittling + Omen of Sinistral Erasure + Greater Chaos Orb on P1 (ilvl 78: +55 to maximum Energy Shield) | P1 | +55 to maximum Energy Shield | 5.5178d | risky
-    hit  1.000000 Whittle hit +27 to maximum Mana | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 54 (augmented)] +[14% reduced Ignite Duration on you] +[+27 to maximum Mana]
+    hit  1.000000 Whittle hit +27 to maximum Mana | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 54] +[14% reduced Ignite Duration on you] +[+27 to maximum Mana]
     step Activate Omen of Whittling + Omen of Sinistral Erasure (targets P1: ilvl 78 +55 to maximum Energy Shield, skipping opposite ilvl 35)
     step Apply Greater Chaos Orb (min ilvl 35)
     step Estimated odds from the poe2db pool (1 mods; assumes side by weight): +27 to maximum Mana (100.0%)
     odds 1.000000 +27 to maximum Mana worth 15.0075
   whittle_sinistral_perfect_chaos | WHITTLE | Whittle + Sinistral + Perf. Chaos | Omen of Whittling + Omen of Sinistral Erasure + Perfect Chaos Orb on P1 (ilvl 78: +55 to maximum Energy Shield) | P1 | +55 to maximum Energy Shield | 6.8667d | risky
-    hit  1.000000 Perf Whittle hit +27 to maximum Mana | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 54 (augmented)] +[14% reduced Ignite Duration on you] +[+27 to maximum Mana]
+    hit  1.000000 Perf Whittle hit +27 to maximum Mana | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 54] +[14% reduced Ignite Duration on you] +[+27 to maximum Mana]
     step Activate Omen of Whittling + Omen of Sinistral Erasure (targets P1: ilvl 78 +55 to maximum Energy Shield, skipping opposite ilvl 35)
     step Apply Perfect Chaos Orb (min ilvl 50)
     step Estimated odds from the poe2db pool (1 mods; assumes side by weight): +27 to maximum Mana (100.0%)
@@ -13219,7 +13296,7 @@
     step Apply Armourer's Scraps / Whetstones to Q20%
     step Socket 1x Perfect Iron Rune (20% ea) to hit defence breakpoint and list
   essence_perfect_p | ALLOY | Sinistral Cryst + Prismatic Alloy | Omen of Sinistral Crystallisation + Prismatic Alloy | P1 | Removes 1 of 1 unfractured Prefix -> Damage Penetrates 12% Elemental Resista... | 0.2844d | zero risk
-    hit  1.000000 Deletes +55 to maximum Energy Shield -> Damage Penetrates 12% Elemental Resista... | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 54 (augmented)] +[14% reduced Ignite Duration on you] +[Damage Penetrates 12% Elemental Resistances (crafted)]
+    hit  1.000000 Deletes +55 to maximum Energy Shield -> Damage Penetrates 12% Elemental Resista... | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 54] +[14% reduced Ignite Duration on you] +[Damage Penetrates 12% Elemental Resistances (crafted)]
     step Activate Omen of Sinistral Crystallisation + apply Prismatic Alloy (removes Prefix only)
     step Stamps { Crafted } Damage Penetrates 12% Elemental Resista... (consumes Crafted mod cap)
   essence_perfect_s | ESSENCE | Dextral Cryst + Hysteria | Omen of Dextral Crystallisation + Essence of Hysteria | S1 | Removes 1 of 1 unfractured Suffix -> 27% increased Critical Damage Bonus | 0.5511d | zero risk
@@ -13231,7 +13308,7 @@
     step Activate Omen of Dextral Crystallisation + apply Prismatic Alloy (removes Suffix at 0% risk to Prefixes)
     step Stamps { Crafted } Damage Penetrates 12% Elemental Resista... (consumes Crafted mod cap)
   essence_cross_s | ESSENCE | Sinistral Cryst + Hysteria (Cross) | Omen of Sinistral Crystallisation + Essence of Hysteria (Cross-Side: removes Prefix, fills open Suffix) | P1 | Removes 1 of 1 unfractured Prefix -> 27% increased Critical Damage Bonus | 0.3867d | zero risk
-    hit  1.000000 Deletes +55 to maximum Energy Shield -> 27% increased Critical Damage Bonus | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 54 (augmented)] +[14% reduced Ignite Duration on you] +[27% increased Critical Damage Bonus (crafted)]
+    hit  1.000000 Deletes +55 to maximum Energy Shield -> 27% increased Critical Damage Bonus | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 54] +[14% reduced Ignite Duration on you] +[27% increased Critical Damage Bonus (crafted)]
     step Activate Omen of Sinistral Crystallisation + apply Essence of Hysteria (removes Prefix at 0% risk to Suffixes)
     step Stamps { Crafted } 27% increased Critical Damage Bonus (consumes Crafted mod cap)
   desecrate_open_p | DESECRATE | Sinistral Necro + Preserved Rib | Omen of Sinistral Necromancy + Preserved Rib (Open Prefix) | P2 | Open Prefix (1 mods) | 0.4418d | zero risk
@@ -13285,13 +13362,13 @@
     odds 0.529400 14% reduced Ignite Duration on you worth 18.7594
     odds 0.470600 +27 to maximum Mana worth 18.7594
   whittle_sinistral_greater_chaos | WHITTLE | Whittle + Sinistral + Gr. Chaos | Omen of Whittling + Omen of Sinistral Erasure + Greater Chaos Orb on P1 (ilvl 78: +55 to maximum Energy Shield) | P1 | +55 to maximum Energy Shield | 5.5178d | risky
-    hit  1.000000 Whittle hit +27 to maximum Mana | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 54 (augmented)] +[14% reduced Ignite Duration on you] +[+27 to maximum Mana]
+    hit  1.000000 Whittle hit +27 to maximum Mana | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 54] +[14% reduced Ignite Duration on you] +[+27 to maximum Mana]
     step Activate Omen of Whittling + Omen of Sinistral Erasure (targets P1: ilvl 78 +55 to maximum Energy Shield, skipping opposite ilvl 35)
     step Apply Greater Chaos Orb (min ilvl 35)
     step Estimated odds from the poe2db pool (1 mods; assumes side by weight): +27 to maximum Mana (100.0%)
     odds 1.000000 +27 to maximum Mana worth 13.6432
   whittle_sinistral_perfect_chaos | WHITTLE | Whittle + Sinistral + Perf. Chaos | Omen of Whittling + Omen of Sinistral Erasure + Perfect Chaos Orb on P1 (ilvl 78: +55 to maximum Energy Shield) | P1 | +55 to maximum Energy Shield | 6.8667d | risky
-    hit  1.000000 Perf Whittle hit +27 to maximum Mana | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 54 (augmented)] +[14% reduced Ignite Duration on you] +[+27 to maximum Mana]
+    hit  1.000000 Perf Whittle hit +27 to maximum Mana | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 54] +[14% reduced Ignite Duration on you] +[+27 to maximum Mana]
     step Activate Omen of Whittling + Omen of Sinistral Erasure (targets P1: ilvl 78 +55 to maximum Energy Shield, skipping opposite ilvl 35)
     step Apply Perfect Chaos Orb (min ilvl 50)
     step Estimated odds from the poe2db pool (1 mods; assumes side by weight): +27 to maximum Mana (100.0%)
@@ -13618,10 +13695,10 @@
     miss 0.428571 Miss +27 to Dexterity | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+55 to maximum Energy Shield] +[+38% to Fire Resistance] +[14% reduced Ignite Duration on you] +[+27 to Dexterity]
     step Activate Omen of Whittling + Omen of Sinistral Erasure (targets P2: ilvl 35 +25 to maximum Mana, skipping opposite ilvl 35)
     step Apply Greater Chaos Orb (min ilvl 35)
-    step Estimated odds from the poe2db pool (7 mods; assumes side by weight): +27 to maximum Mana (25.4%) · +38% to Lightning Resistance (15.9%) · +38% to Cold Resistance (15.9%) · +27 to Dexterity (14.3%)
+    step Estimated odds from the poe2db pool (7 mods; assumes side by weight): +27 to maximum Mana (25.4%) · +38% to Cold Resistance (15.9%) · +38% to Lightning Resistance (15.9%) · +27 to Dexterity (14.3%)
     odds 0.254000 +27 to maximum Mana worth 15.0075
-    odds 0.158700 +38% to Lightning Resistance worth 15.0075
     odds 0.158700 +38% to Cold Resistance worth 15.0075
+    odds 0.158700 +38% to Lightning Resistance worth 15.0075
     odds 0.142900 +27 to Dexterity worth 15.0075
     odds 0.142900 +27 to Intelligence worth 15.0075
     odds 0.079400 87% increased Energy Shield worth 15.0075
@@ -13631,10 +13708,10 @@
     miss 0.428571 Miss +27 to Dexterity | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+55 to maximum Energy Shield] +[+38% to Fire Resistance] +[14% reduced Ignite Duration on you] +[+27 to Dexterity]
     step Activate Omen of Whittling + Omen of Sinistral Erasure (targets P2: ilvl 35 +25 to maximum Mana, skipping opposite ilvl 35)
     step Apply Perfect Chaos Orb (min ilvl 50)
-    step Estimated odds from the poe2db pool (7 mods; assumes side by weight): +27 to maximum Mana (25.4%) · +38% to Lightning Resistance (15.9%) · +38% to Cold Resistance (15.9%) · +27 to Dexterity (14.3%)
+    step Estimated odds from the poe2db pool (7 mods; assumes side by weight): +27 to maximum Mana (25.4%) · +38% to Cold Resistance (15.9%) · +38% to Lightning Resistance (15.9%) · +27 to Dexterity (14.3%)
     odds 0.254000 +27 to maximum Mana worth 15.0075
-    odds 0.158700 +38% to Lightning Resistance worth 15.0075
     odds 0.158700 +38% to Cold Resistance worth 15.0075
+    odds 0.158700 +38% to Lightning Resistance worth 15.0075
     odds 0.142900 +27 to Dexterity worth 15.0075
     odds 0.142900 +27 to Intelligence worth 15.0075
     odds 0.079400 87% increased Energy Shield worth 15.0075
@@ -13698,7 +13775,7 @@
     step Activate Omen of Sinistral Crystallisation so Horror removes a Prefix and fills open Suffix (0% risk to Suffixes)
     step Quality to Q20% and socket 2x Greater Iron Runes (58% ES/AR/EV)
   essence_perfect_p | ALLOY | Sinistral Cryst + Prismatic Alloy | Omen of Sinistral Crystallisation + Prismatic Alloy | RAND_P | Removes 1 of 2 unfractured Prefixes -> Damage Penetrates 12% Elemental Resista... | 0.2844d | risky
-    hit  0.500000 Deletes +55 to maximum Energy Shield (keeps +25 to maximum Mana) -> Damage Penetrates 12% Elemental Resista... | like outcome 1, x0.8000 / x1.1000 | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 54 (augmented)] +[+25 to maximum Mana] +[+38% to Fire Resistance] +[14% reduced Ignite Duration on you] +[Damage Penetrates 12% Elemental Resistances (crafted)]
+    hit  0.500000 Deletes +55 to maximum Energy Shield (keeps +25 to maximum Mana) -> Damage Penetrates 12% Elemental Resista... | like outcome 1, x0.8000 / x1.1000 | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 54] +[+25 to maximum Mana] +[+38% to Fire Resistance] +[14% reduced Ignite Duration on you] +[Damage Penetrates 12% Elemental Resistances (crafted)]
     hit  0.500000 Deletes +25 to maximum Mana (keeps +55 to maximum Energy Shield) -> Damage Penetrates 12% Elemental Resista... | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+55 to maximum Energy Shield] +[+38% to Fire Resistance] +[14% reduced Ignite Duration on you] +[Damage Penetrates 12% Elemental Resistances (crafted)]
     step Activate Omen of Sinistral Crystallisation + apply Prismatic Alloy (removes Prefix only)
     step Stamps { Crafted } Damage Penetrates 12% Elemental Resista... (consumes Crafted mod cap)
@@ -13713,7 +13790,7 @@
     step Activate Omen of Dextral Crystallisation + apply Prismatic Alloy (removes Suffix at 0% risk to Prefixes)
     step Stamps { Crafted } Damage Penetrates 12% Elemental Resista... (consumes Crafted mod cap)
   essence_cross_s | ESSENCE | Sinistral Cryst + Hysteria (Cross) | Omen of Sinistral Crystallisation + Essence of Hysteria (Cross-Side: removes Prefix, fills open Suffix) | RAND_P | Removes 1 of 2 unfractured Prefixes -> 27% increased Critical Damage Bonus | 0.3867d | risky
-    hit  0.500000 Deletes +55 to maximum Energy Shield (keeps +25 to maximum Mana) -> 27% increased Critical Damage Bonus | like outcome 1, x0.8000 / x1.1000 | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 54 (augmented)] +[+25 to maximum Mana] +[+38% to Fire Resistance] +[14% reduced Ignite Duration on you] +[27% increased Critical Damage Bonus (crafted)]
+    hit  0.500000 Deletes +55 to maximum Energy Shield (keeps +25 to maximum Mana) -> 27% increased Critical Damage Bonus | like outcome 1, x0.8000 / x1.1000 | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 54] +[+25 to maximum Mana] +[+38% to Fire Resistance] +[14% reduced Ignite Duration on you] +[27% increased Critical Damage Bonus (crafted)]
     hit  0.500000 Deletes +25 to maximum Mana (keeps +55 to maximum Energy Shield) -> 27% increased Critical Damage Bonus | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+55 to maximum Energy Shield] +[+38% to Fire Resistance] +[14% reduced Ignite Duration on you] +[27% increased Critical Damage Bonus (crafted)]
     step Activate Omen of Sinistral Crystallisation + apply Essence of Hysteria (removes Prefix at 0% risk to Suffixes)
     step Stamps { Crafted } 27% increased Critical Damage Bonus (consumes Crafted mod cap)
@@ -13914,10 +13991,10 @@
     miss 0.428571 Miss +27 to Dexterity | removes x0.8000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+55 to maximum Energy Shield] +[+38% to Fire Resistance] +[14% reduced Ignite Duration on you] +[+27 to Dexterity]
     step Activate Omen of Whittling + Omen of Sinistral Erasure (targets P2: ilvl 35 +25 to maximum Mana, skipping opposite ilvl 35)
     step Apply Greater Chaos Orb (min ilvl 35)
-    step Estimated odds from the poe2db pool (7 mods; assumes side by weight): +27 to maximum Mana (25.4%) · +38% to Lightning Resistance (15.9%) · +38% to Cold Resistance (15.9%) · +27 to Dexterity (14.3%)
+    step Estimated odds from the poe2db pool (7 mods; assumes side by weight): +27 to maximum Mana (25.4%) · +38% to Cold Resistance (15.9%) · +38% to Lightning Resistance (15.9%) · +27 to Dexterity (14.3%)
     odds 0.254000 +27 to maximum Mana worth 18.7594
-    odds 0.158700 +38% to Lightning Resistance worth 18.7594
     odds 0.158700 +38% to Cold Resistance worth 18.7594
+    odds 0.158700 +38% to Lightning Resistance worth 18.7594
     odds 0.142900 +27 to Dexterity worth 18.7594
     odds 0.142900 +27 to Intelligence worth 18.7594
     odds 0.079400 87% increased Energy Shield worth 18.7594
@@ -13927,10 +14004,10 @@
     miss 0.428571 Miss +27 to Dexterity | removes x0.8000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+55 to maximum Energy Shield] +[+38% to Fire Resistance] +[14% reduced Ignite Duration on you] +[+27 to Dexterity]
     step Activate Omen of Whittling + Omen of Sinistral Erasure (targets P2: ilvl 35 +25 to maximum Mana, skipping opposite ilvl 35)
     step Apply Perfect Chaos Orb (min ilvl 50)
-    step Estimated odds from the poe2db pool (7 mods; assumes side by weight): +27 to maximum Mana (25.4%) · +38% to Lightning Resistance (15.9%) · +38% to Cold Resistance (15.9%) · +27 to Dexterity (14.3%)
+    step Estimated odds from the poe2db pool (7 mods; assumes side by weight): +27 to maximum Mana (25.4%) · +38% to Cold Resistance (15.9%) · +38% to Lightning Resistance (15.9%) · +27 to Dexterity (14.3%)
     odds 0.254000 +27 to maximum Mana worth 18.7594
-    odds 0.158700 +38% to Lightning Resistance worth 18.7594
     odds 0.158700 +38% to Cold Resistance worth 18.7594
+    odds 0.158700 +38% to Lightning Resistance worth 18.7594
     odds 0.142900 +27 to Dexterity worth 18.7594
     odds 0.142900 +27 to Intelligence worth 18.7594
     odds 0.079400 87% increased Energy Shield worth 18.7594
@@ -14312,10 +14389,10 @@
     hit  0.384615 Mid +38% to Fire Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[+38% to Fire Resistance]
     miss 0.423077 Miss +27 to Dexterity | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[+27 to Dexterity]
     step Slam Greater Exalted Orb into open S3 (min ilvl 35)
-    step Exact poe2db pool (6 mods): +38% to Lightning Resistance (19.2%) · +38% to Cold Resistance (19.2%) · +38% to Fire Resistance (19.2%) · +27 to Dexterity (17.3%)
-    odds 0.192300 +38% to Lightning Resistance worth 15.0075
+    step Exact poe2db pool (6 mods): +38% to Cold Resistance (19.2%) · +38% to Fire Resistance (19.2%) · +38% to Lightning Resistance (19.2%) · +27 to Dexterity (17.3%)
     odds 0.192300 +38% to Cold Resistance worth 15.0075
     odds 0.192300 +38% to Fire Resistance worth 15.0075
+    odds 0.192300 +38% to Lightning Resistance worth 15.0075
     odds 0.173100 +27 to Dexterity worth 15.0075
     odds 0.173100 +27 to Intelligence worth 15.0075
     odds 0.076900 +24% to Chaos Resistance worth 15.0075
@@ -14324,10 +14401,10 @@
     hit  0.384615 Mid +38% to Fire Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[+38% to Fire Resistance]
     miss 0.423077 Miss +27 to Dexterity | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[+27 to Dexterity]
     step Slam Perfect Exalted Orb into open S3 (min ilvl 50)
-    step Exact poe2db pool (6 mods): +38% to Lightning Resistance (19.2%) · +38% to Cold Resistance (19.2%) · +38% to Fire Resistance (19.2%) · +27 to Dexterity (17.3%)
-    odds 0.192300 +38% to Lightning Resistance worth 15.0075
+    step Exact poe2db pool (6 mods): +38% to Cold Resistance (19.2%) · +38% to Fire Resistance (19.2%) · +38% to Lightning Resistance (19.2%) · +27 to Dexterity (17.3%)
     odds 0.192300 +38% to Cold Resistance worth 15.0075
     odds 0.192300 +38% to Fire Resistance worth 15.0075
+    odds 0.192300 +38% to Lightning Resistance worth 15.0075
     odds 0.173100 +27 to Dexterity worth 15.0075
     odds 0.173100 +27 to Intelligence worth 15.0075
     odds 0.076900 +24% to Chaos Resistance worth 15.0075
@@ -14335,22 +14412,22 @@
     hit  0.192308 Both hit (87% increased Energy Shield + +38% to Cold Resistance) | -[Energy Shield: 280 (augmented)] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 251 (augmented)] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[87% increased Energy Shield] +[+38% to Cold Resistance]
     hit  0.807692 1 of 2 hit (87% increased Energy Shield + +27 to Dexterity) | -[Energy Shield: 280 (augmented)] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 251 (augmented)] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[87% increased Energy Shield] +[+27 to Dexterity]
     step Activate Omen of Greater Exaltation + Greater Exalted Orb (adds 2 mods into P3+S3, min ilvl 35)
-    step Exact poe2db pool (7 mods): 87% increased Energy Shield (100.0%) · +38% to Lightning Resistance (19.2%) · +38% to Cold Resistance (19.2%) · +38% to Fire Resistance (19.2%)
+    step Exact poe2db pool (7 mods): 87% increased Energy Shield (100.0%) · +38% to Cold Resistance (19.2%) · +38% to Fire Resistance (19.2%) · +38% to Lightning Resistance (19.2%)
     odds 1.000000 87% increased Energy Shield worth 15.0075
-    odds 0.192300 +38% to Lightning Resistance worth 15.0075
     odds 0.192300 +38% to Cold Resistance worth 15.0075
     odds 0.192300 +38% to Fire Resistance worth 15.0075
+    odds 0.192300 +38% to Lightning Resistance worth 15.0075
     odds 0.173100 +27 to Dexterity worth 15.0075
     odds 0.173100 +27 to Intelligence worth 15.0075
   perfect_greater_exaltation_ps | EXALT | Gr. Exaltation + Perf. Exalt (P+S) | Omen of Greater Exaltation + Perfect Exalted Orb (P+S: P3+S3) | P3+S3 | 1P + 1S (7 mods, min i50) | 1.6609d | zero risk
     hit  0.192308 Both hit (87% increased Energy Shield + +38% to Cold Resistance) | -[Energy Shield: 280 (augmented)] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 251 (augmented)] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[87% increased Energy Shield] +[+38% to Cold Resistance]
     hit  0.807692 1 of 2 hit (87% increased Energy Shield + +27 to Dexterity) | -[Energy Shield: 280 (augmented)] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 251 (augmented)] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[87% increased Energy Shield] +[+27 to Dexterity]
     step Activate Omen of Greater Exaltation + Perfect Exalted Orb (adds 2 mods into P3+S3, min ilvl 50)
-    step Exact poe2db pool (7 mods): 87% increased Energy Shield (100.0%) · +38% to Lightning Resistance (19.2%) · +38% to Cold Resistance (19.2%) · +38% to Fire Resistance (19.2%)
+    step Exact poe2db pool (7 mods): 87% increased Energy Shield (100.0%) · +38% to Cold Resistance (19.2%) · +38% to Fire Resistance (19.2%) · +38% to Lightning Resistance (19.2%)
     odds 1.000000 87% increased Energy Shield worth 15.0075
-    odds 0.192300 +38% to Lightning Resistance worth 15.0075
     odds 0.192300 +38% to Cold Resistance worth 15.0075
     odds 0.192300 +38% to Fire Resistance worth 15.0075
+    odds 0.192300 +38% to Lightning Resistance worth 15.0075
     odds 0.173100 +27 to Dexterity worth 15.0075
     odds 0.173100 +27 to Intelligence worth 15.0075
   forgemark_1x | HIDE | 1x Incurable Hide | Incurable Hide on P2 (+25 to maximum Mana) | P2 | +25 to maximum Mana | 0.3511d | risky
@@ -14406,11 +14483,11 @@
     miss 0.506849 Miss +38% to Lightning Resistance | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+58 to maximum Energy Shield] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[+38% to Lightning Resistance]
     step Activate Omen of Whittling + Omen of Sinistral Erasure (targets P2: ilvl 35 +25 to maximum Mana, skipping opposite ilvl 1)
     step Apply Greater Chaos Orb (min ilvl 35)
-    step Estimated odds from the poe2db pool (8 mods; assumes side by weight): +27 to maximum Mana (21.9%) · +38% to Lightning Resistance (13.7%) · +38% to Cold Resistance (13.7%) · +38% to Fire Resistance (13.7%)
+    step Estimated odds from the poe2db pool (8 mods; assumes side by weight): +27 to maximum Mana (21.9%) · +38% to Cold Resistance (13.7%) · +38% to Fire Resistance (13.7%) · +38% to Lightning Resistance (13.7%)
     odds 0.219200 +27 to maximum Mana worth 15.0075
-    odds 0.137000 +38% to Lightning Resistance worth 15.0075
     odds 0.137000 +38% to Cold Resistance worth 15.0075
     odds 0.137000 +38% to Fire Resistance worth 15.0075
+    odds 0.137000 +38% to Lightning Resistance worth 15.0075
     odds 0.123300 +27 to Dexterity worth 15.0075
     odds 0.123300 +27 to Intelligence worth 15.0075
   whittle_sinistral_perfect_chaos | WHITTLE | Whittle + Sinistral + Perf. Chaos | Omen of Whittling + Omen of Sinistral Erasure + Perfect Chaos Orb on P2 (ilvl 35: +25 to maximum Mana) | P2 | +25 to maximum Mana | 6.8667d | risky
@@ -14419,11 +14496,11 @@
     miss 0.506849 Miss +38% to Lightning Resistance | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+58 to maximum Energy Shield] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[+38% to Lightning Resistance]
     step Activate Omen of Whittling + Omen of Sinistral Erasure (targets P2: ilvl 35 +25 to maximum Mana, skipping opposite ilvl 1)
     step Apply Perfect Chaos Orb (min ilvl 50)
-    step Estimated odds from the poe2db pool (8 mods; assumes side by weight): +27 to maximum Mana (21.9%) · +38% to Lightning Resistance (13.7%) · +38% to Cold Resistance (13.7%) · +38% to Fire Resistance (13.7%)
+    step Estimated odds from the poe2db pool (8 mods; assumes side by weight): +27 to maximum Mana (21.9%) · +38% to Cold Resistance (13.7%) · +38% to Fire Resistance (13.7%) · +38% to Lightning Resistance (13.7%)
     odds 0.219200 +27 to maximum Mana worth 15.0075
-    odds 0.137000 +38% to Lightning Resistance worth 15.0075
     odds 0.137000 +38% to Cold Resistance worth 15.0075
     odds 0.137000 +38% to Fire Resistance worth 15.0075
+    odds 0.137000 +38% to Lightning Resistance worth 15.0075
     odds 0.123300 +27 to Dexterity worth 15.0075
     odds 0.123300 +27 to Intelligence worth 15.0075
   annul_dextral | ANNUL | Dextral Annul | Omen of Dextral Annulment + Orb of Annulment (Suffix) | RAND_S | Removes 1 of 2 unfractured Suffixes | 4.9689d | risky
@@ -14528,10 +14605,10 @@
     hit  0.384615 Mid +38% to Fire Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[+38% to Fire Resistance]
     miss 0.423077 Miss +27 to Dexterity | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[+27 to Dexterity]
     step Slam Greater Exalted Orb into open S3 (min ilvl 35)
-    step Exact poe2db pool (6 mods): +38% to Lightning Resistance (19.2%) · +38% to Cold Resistance (19.2%) · +38% to Fire Resistance (19.2%) · +27 to Dexterity (17.3%)
-    odds 0.192300 +38% to Lightning Resistance worth 15.0075
+    step Exact poe2db pool (6 mods): +38% to Cold Resistance (19.2%) · +38% to Fire Resistance (19.2%) · +38% to Lightning Resistance (19.2%) · +27 to Dexterity (17.3%)
     odds 0.192300 +38% to Cold Resistance worth 15.0075
     odds 0.192300 +38% to Fire Resistance worth 15.0075
+    odds 0.192300 +38% to Lightning Resistance worth 15.0075
     odds 0.173100 +27 to Dexterity worth 15.0075
     odds 0.173100 +27 to Intelligence worth 15.0075
     odds 0.076900 +24% to Chaos Resistance worth 15.0075
@@ -14540,10 +14617,10 @@
     hit  0.384615 Mid +38% to Fire Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[+38% to Fire Resistance]
     miss 0.423077 Miss +27 to Dexterity | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[+27 to Dexterity]
     step Slam Perfect Exalted Orb into open S3 (min ilvl 50)
-    step Exact poe2db pool (6 mods): +38% to Lightning Resistance (19.2%) · +38% to Cold Resistance (19.2%) · +38% to Fire Resistance (19.2%) · +27 to Dexterity (17.3%)
-    odds 0.192300 +38% to Lightning Resistance worth 15.0075
+    step Exact poe2db pool (6 mods): +38% to Cold Resistance (19.2%) · +38% to Fire Resistance (19.2%) · +38% to Lightning Resistance (19.2%) · +27 to Dexterity (17.3%)
     odds 0.192300 +38% to Cold Resistance worth 15.0075
     odds 0.192300 +38% to Fire Resistance worth 15.0075
+    odds 0.192300 +38% to Lightning Resistance worth 15.0075
     odds 0.173100 +27 to Dexterity worth 15.0075
     odds 0.173100 +27 to Intelligence worth 15.0075
     odds 0.076900 +24% to Chaos Resistance worth 15.0075
@@ -14551,22 +14628,22 @@
     hit  0.192308 Both hit (87% increased Energy Shield + +38% to Cold Resistance) | -[Energy Shield: 280 (augmented)] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 251 (augmented)] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[87% increased Energy Shield] +[+38% to Cold Resistance]
     hit  0.807692 1 of 2 hit (87% increased Energy Shield + +27 to Dexterity) | -[Energy Shield: 280 (augmented)] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 251 (augmented)] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[87% increased Energy Shield] +[+27 to Dexterity]
     step Activate Omen of Greater Exaltation + Greater Exalted Orb (adds 2 mods into P3+S3, min ilvl 35)
-    step Exact poe2db pool (7 mods): 87% increased Energy Shield (100.0%) · +38% to Lightning Resistance (19.2%) · +38% to Cold Resistance (19.2%) · +38% to Fire Resistance (19.2%)
+    step Exact poe2db pool (7 mods): 87% increased Energy Shield (100.0%) · +38% to Cold Resistance (19.2%) · +38% to Fire Resistance (19.2%) · +38% to Lightning Resistance (19.2%)
     odds 1.000000 87% increased Energy Shield worth 15.0075
-    odds 0.192300 +38% to Lightning Resistance worth 15.0075
     odds 0.192300 +38% to Cold Resistance worth 15.0075
     odds 0.192300 +38% to Fire Resistance worth 15.0075
+    odds 0.192300 +38% to Lightning Resistance worth 15.0075
     odds 0.173100 +27 to Dexterity worth 15.0075
     odds 0.173100 +27 to Intelligence worth 15.0075
   perfect_greater_exaltation_ps | EXALT | Gr. Exaltation + Perf. Exalt (P+S) | Omen of Greater Exaltation + Perfect Exalted Orb (P+S: P3+S3) | P3+S3 | 1P + 1S (7 mods, min i50) | 1.6609d | zero risk
     hit  0.192308 Both hit (87% increased Energy Shield + +38% to Cold Resistance) | -[Energy Shield: 280 (augmented)] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 251 (augmented)] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[87% increased Energy Shield] +[+38% to Cold Resistance]
     hit  0.807692 1 of 2 hit (87% increased Energy Shield + +27 to Dexterity) | -[Energy Shield: 280 (augmented)] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 251 (augmented)] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[87% increased Energy Shield] +[+27 to Dexterity]
     step Activate Omen of Greater Exaltation + Perfect Exalted Orb (adds 2 mods into P3+S3, min ilvl 50)
-    step Exact poe2db pool (7 mods): 87% increased Energy Shield (100.0%) · +38% to Lightning Resistance (19.2%) · +38% to Cold Resistance (19.2%) · +38% to Fire Resistance (19.2%)
+    step Exact poe2db pool (7 mods): 87% increased Energy Shield (100.0%) · +38% to Cold Resistance (19.2%) · +38% to Fire Resistance (19.2%) · +38% to Lightning Resistance (19.2%)
     odds 1.000000 87% increased Energy Shield worth 15.0075
-    odds 0.192300 +38% to Lightning Resistance worth 15.0075
     odds 0.192300 +38% to Cold Resistance worth 15.0075
     odds 0.192300 +38% to Fire Resistance worth 15.0075
+    odds 0.192300 +38% to Lightning Resistance worth 15.0075
     odds 0.173100 +27 to Dexterity worth 15.0075
     odds 0.173100 +27 to Intelligence worth 15.0075
   forgemark_1x | HIDE | 1x Incurable Hide | Incurable Hide on P2 (+25 to maximum Mana) | P2 | +25 to maximum Mana | 0.3511d | risky
@@ -14622,11 +14699,11 @@
     miss 0.506849 Miss +38% to Lightning Resistance | removes x0.8000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+58 to maximum Energy Shield] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[+38% to Lightning Resistance]
     step Activate Omen of Whittling + Omen of Sinistral Erasure (targets P2: ilvl 35 +25 to maximum Mana, skipping opposite ilvl 1)
     step Apply Greater Chaos Orb (min ilvl 35)
-    step Estimated odds from the poe2db pool (8 mods; assumes side by weight): +27 to maximum Mana (21.9%) · +38% to Lightning Resistance (13.7%) · +38% to Cold Resistance (13.7%) · +38% to Fire Resistance (13.7%)
+    step Estimated odds from the poe2db pool (8 mods; assumes side by weight): +27 to maximum Mana (21.9%) · +38% to Cold Resistance (13.7%) · +38% to Fire Resistance (13.7%) · +38% to Lightning Resistance (13.7%)
     odds 0.219200 +27 to maximum Mana worth 18.7594
-    odds 0.137000 +38% to Lightning Resistance worth 18.7594
     odds 0.137000 +38% to Cold Resistance worth 18.7594
     odds 0.137000 +38% to Fire Resistance worth 18.7594
+    odds 0.137000 +38% to Lightning Resistance worth 18.7594
     odds 0.123300 +27 to Dexterity worth 18.7594
     odds 0.123300 +27 to Intelligence worth 18.7594
   whittle_sinistral_perfect_chaos | WHITTLE | Whittle + Sinistral + Perf. Chaos | Omen of Whittling + Omen of Sinistral Erasure + Perfect Chaos Orb on P2 (ilvl 35: +25 to maximum Mana) | P2 | +25 to maximum Mana | 6.8667d | risky
@@ -14635,11 +14712,11 @@
     miss 0.506849 Miss +38% to Lightning Resistance | removes x0.8000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+58 to maximum Energy Shield] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[+38% to Lightning Resistance]
     step Activate Omen of Whittling + Omen of Sinistral Erasure (targets P2: ilvl 35 +25 to maximum Mana, skipping opposite ilvl 1)
     step Apply Perfect Chaos Orb (min ilvl 50)
-    step Estimated odds from the poe2db pool (8 mods; assumes side by weight): +27 to maximum Mana (21.9%) · +38% to Lightning Resistance (13.7%) · +38% to Cold Resistance (13.7%) · +38% to Fire Resistance (13.7%)
+    step Estimated odds from the poe2db pool (8 mods; assumes side by weight): +27 to maximum Mana (21.9%) · +38% to Cold Resistance (13.7%) · +38% to Fire Resistance (13.7%) · +38% to Lightning Resistance (13.7%)
     odds 0.219200 +27 to maximum Mana worth 18.7594
-    odds 0.137000 +38% to Lightning Resistance worth 18.7594
     odds 0.137000 +38% to Cold Resistance worth 18.7594
     odds 0.137000 +38% to Fire Resistance worth 18.7594
+    odds 0.137000 +38% to Lightning Resistance worth 18.7594
     odds 0.123300 +27 to Dexterity worth 18.7594
     odds 0.123300 +27 to Intelligence worth 18.7594
   annul_dextral | ANNUL | Dextral Annul | Omen of Dextral Annulment + Orb of Annulment (Suffix) | RAND_S | Removes 1 of 2 unfractured Suffixes | 4.9689d | risky
@@ -14740,10 +14817,10 @@
     hit  0.384615 Mid +38% to Fire Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[+38% to Fire Resistance]
     miss 0.423077 Miss +27 to Dexterity | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[+27 to Dexterity]
     step Slam Greater Exalted Orb into open S3 (min ilvl 35)
-    step Exact poe2db pool (6 mods): +38% to Lightning Resistance (19.2%) · +38% to Cold Resistance (19.2%) · +38% to Fire Resistance (19.2%) · +27 to Dexterity (17.3%)
-    odds 0.192300 +38% to Lightning Resistance worth 1.0005
+    step Exact poe2db pool (6 mods): +38% to Cold Resistance (19.2%) · +38% to Fire Resistance (19.2%) · +38% to Lightning Resistance (19.2%) · +27 to Dexterity (17.3%)
     odds 0.192300 +38% to Cold Resistance worth 1.0005
     odds 0.192300 +38% to Fire Resistance worth 1.0005
+    odds 0.192300 +38% to Lightning Resistance worth 1.0005
     odds 0.173100 +27 to Dexterity worth 1.0005
     odds 0.173100 +27 to Intelligence worth 1.0005
     odds 0.076900 +24% to Chaos Resistance worth 1.0005
@@ -14752,10 +14829,10 @@
     hit  0.384615 Mid +38% to Fire Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[+38% to Fire Resistance]
     miss 0.423077 Miss +27 to Dexterity | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[+27 to Dexterity]
     step Slam Perfect Exalted Orb into open S3 (min ilvl 50)
-    step Exact poe2db pool (6 mods): +38% to Lightning Resistance (19.2%) · +38% to Cold Resistance (19.2%) · +38% to Fire Resistance (19.2%) · +27 to Dexterity (17.3%)
-    odds 0.192300 +38% to Lightning Resistance worth 1.0005
+    step Exact poe2db pool (6 mods): +38% to Cold Resistance (19.2%) · +38% to Fire Resistance (19.2%) · +38% to Lightning Resistance (19.2%) · +27 to Dexterity (17.3%)
     odds 0.192300 +38% to Cold Resistance worth 1.0005
     odds 0.192300 +38% to Fire Resistance worth 1.0005
+    odds 0.192300 +38% to Lightning Resistance worth 1.0005
     odds 0.173100 +27 to Dexterity worth 1.0005
     odds 0.173100 +27 to Intelligence worth 1.0005
     odds 0.076900 +24% to Chaos Resistance worth 1.0005
@@ -14763,22 +14840,22 @@
     hit  0.192308 Both hit (87% increased Energy Shield + +38% to Cold Resistance) | -[Energy Shield: 280 (augmented)] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 251 (augmented)] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[87% increased Energy Shield] +[+38% to Cold Resistance]
     hit  0.807692 1 of 2 hit (87% increased Energy Shield + +27 to Dexterity) | -[Energy Shield: 280 (augmented)] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 251 (augmented)] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[87% increased Energy Shield] +[+27 to Dexterity]
     step Activate Omen of Greater Exaltation + Greater Exalted Orb (adds 2 mods into P3+S3, min ilvl 35)
-    step Exact poe2db pool (7 mods): 87% increased Energy Shield (100.0%) · +38% to Lightning Resistance (19.2%) · +38% to Cold Resistance (19.2%) · +38% to Fire Resistance (19.2%)
+    step Exact poe2db pool (7 mods): 87% increased Energy Shield (100.0%) · +38% to Cold Resistance (19.2%) · +38% to Fire Resistance (19.2%) · +38% to Lightning Resistance (19.2%)
     odds 1.000000 87% increased Energy Shield worth 1.0005
-    odds 0.192300 +38% to Lightning Resistance worth 1.0005
     odds 0.192300 +38% to Cold Resistance worth 1.0005
     odds 0.192300 +38% to Fire Resistance worth 1.0005
+    odds 0.192300 +38% to Lightning Resistance worth 1.0005
     odds 0.173100 +27 to Dexterity worth 1.0005
     odds 0.173100 +27 to Intelligence worth 1.0005
   perfect_greater_exaltation_ps | EXALT | Gr. Exaltation + Perf. Exalt (P+S) | Omen of Greater Exaltation + Perfect Exalted Orb (P+S: P3+S3) | P3+S3 | 1P + 1S (7 mods, min i50) | 1.6609d | zero risk
     hit  0.192308 Both hit (87% increased Energy Shield + +38% to Cold Resistance) | -[Energy Shield: 280 (augmented)] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 251 (augmented)] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[87% increased Energy Shield] +[+38% to Cold Resistance]
     hit  0.807692 1 of 2 hit (87% increased Energy Shield + +27 to Dexterity) | -[Energy Shield: 280 (augmented)] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 251 (augmented)] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[87% increased Energy Shield] +[+27 to Dexterity]
     step Activate Omen of Greater Exaltation + Perfect Exalted Orb (adds 2 mods into P3+S3, min ilvl 50)
-    step Exact poe2db pool (7 mods): 87% increased Energy Shield (100.0%) · +38% to Lightning Resistance (19.2%) · +38% to Cold Resistance (19.2%) · +38% to Fire Resistance (19.2%)
+    step Exact poe2db pool (7 mods): 87% increased Energy Shield (100.0%) · +38% to Cold Resistance (19.2%) · +38% to Fire Resistance (19.2%) · +38% to Lightning Resistance (19.2%)
     odds 1.000000 87% increased Energy Shield worth 1.0005
-    odds 0.192300 +38% to Lightning Resistance worth 1.0005
     odds 0.192300 +38% to Cold Resistance worth 1.0005
     odds 0.192300 +38% to Fire Resistance worth 1.0005
+    odds 0.192300 +38% to Lightning Resistance worth 1.0005
     odds 0.173100 +27 to Dexterity worth 1.0005
     odds 0.173100 +27 to Intelligence worth 1.0005
   forgemark_1x | HIDE | 1x Incurable Hide | Incurable Hide on P2 (+25 to maximum Mana) | P2 | +25 to maximum Mana | 0.3511d | risky

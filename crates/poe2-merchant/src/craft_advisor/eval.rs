@@ -154,7 +154,11 @@ pub fn canonical_state_hash(item_text: &str) -> String {
             sorted.sort_unstable();
             out_sections.push(sorted.join("\n"));
         } else {
-            out_sections.push(sec.join("\n"));
+            let cleaned: Vec<&str> = sec
+                .into_iter()
+                .map(|l| l.strip_suffix(" (augmented)").unwrap_or(l))
+                .collect();
+            out_sections.push(cleaned.join("\n"));
         }
     }
     hash_item_text(&out_sections.join("\n--------\n"))
@@ -743,10 +747,14 @@ fn build_policy_action(
     if (has_mid || has_miss) && resolved_v0.len() >= 2 {
         let mut running_cap = resolved_v0[0];
         for (idx, out) in cand.outcomes.iter().enumerate() {
-            if idx > 0 && (out.label.starts_with("Mid ") || out.label.starts_with("Miss ")) {
-                if resolved_v0[idx] > running_cap {
-                    resolved_v0[idx] = running_cap;
+            if out.label.starts_with("Mid ") || out.label.starts_with("Miss ") {
+                if idx > 0 {
+                    if resolved_v0[idx] > running_cap {
+                        resolved_v0[idx] = running_cap;
+                    }
+                    running_cap = resolved_v0[idx];
                 }
+            } else {
                 running_cap = resolved_v0[idx];
             }
         }
@@ -915,7 +923,7 @@ where
         } else {
             0.0
         };
-        if p < 0.01 || out.fixed_value_div.is_some() {
+        if p < 0.002 || out.fixed_value_div.is_some() {
             return true;
         }
         let Some(ref txt) = out.synthesized_text else {
@@ -1554,10 +1562,14 @@ pub fn score_candidates_with_policy_and_cycles(
         if !is_stop && !is_placeholder_unveil && (has_mid || has_miss) && resolved_vals.len() >= 2 {
             let mut running_cap = resolved_vals[0];
             for (idx, out) in cand.outcomes.iter().enumerate() {
-                if idx > 0 && (out.label.starts_with("Mid ") || out.label.starts_with("Miss ")) {
-                    if resolved_vals[idx] > running_cap {
-                        resolved_vals[idx] = running_cap;
+                if out.label.starts_with("Mid ") || out.label.starts_with("Miss ") {
+                    if idx > 0 {
+                        if resolved_vals[idx] > running_cap {
+                            resolved_vals[idx] = running_cap;
+                        }
+                        running_cap = resolved_vals[idx];
                     }
+                } else {
                     running_cap = resolved_vals[idx];
                 }
             }

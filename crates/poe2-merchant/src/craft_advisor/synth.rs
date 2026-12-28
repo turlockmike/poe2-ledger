@@ -25,20 +25,46 @@ pub const ASTRIDS_CREATIVITY_RUNE_LINE: &str = "Can have 1 additional Crafted Mo
 /// Rewrite the `Rarity: ...` header line of a synthesized item (e.g. `Normal` -> `Magic` or
 /// `Magic` -> `Rare`) so downstream pricing evaluates the upgraded rarity accurately.
 pub fn set_item_rarity(text: &str, new_rarity: &str) -> String {
-    let mut replaced = false;
-    let lines: Vec<String> = text
-        .lines()
-        .map(|l| {
-            let trimmed = l.trim_end_matches('\r');
-            if !replaced && trimmed.starts_with("Rarity:") {
-                replaced = true;
-                format!("Rarity: {new_rarity}")
-            } else {
-                trimmed.to_string()
-            }
-        })
-        .collect();
-    lines.join("\n")
+    set_item_rarity_and_base(text, new_rarity, "")
+}
+
+/// Rewrite `Rarity: ...` AND, when upgrading a Normal/Magic item whose header carries an affixed
+/// Magic title (e.g. `Vaal Gloves of Conquest` or `Unassailable Vaal Gloves`) to `Rare`/`Magic`,
+/// normalize that single title line to the canonical `base_type` (`Vaal Gloves`) so downstream
+/// `parse_poe2_item`, `LocalFactorModel`, and `canonical_state_hash` never mistake a Magic title
+/// for an unknown base type.
+pub fn set_item_rarity_and_base(text: &str, new_rarity: &str, base_type: &str) -> String {
+    let clean_base = base_type.trim();
+    let lines: Vec<&str> = text.lines().map(|l| l.trim_end_matches('\r')).collect();
+    let first_sep = lines
+        .iter()
+        .position(|l| l.trim().starts_with("--------"))
+        .unwrap_or(lines.len());
+    let rarity_idx = lines[..first_sep]
+        .iter()
+        .position(|l| l.trim_start().starts_with("Rarity:"));
+
+    // Count non-empty lines after `Rarity:` inside the header section (1 line = Normal/Magic base
+    // or Magic affixed title; 2 lines = Rare name + base type).
+    let name_line_indices: Vec<usize> = match rarity_idx {
+        Some(ri) => ((ri + 1)..first_sep)
+            .filter(|&i| !lines[i].trim().is_empty())
+            .collect(),
+        None => Vec::new(),
+    };
+    let rewrite_single_title = !clean_base.is_empty() && name_line_indices.len() == 1;
+
+    let mut out: Vec<String> = Vec::with_capacity(lines.len());
+    for (idx, &l) in lines.iter().enumerate() {
+        if Some(idx) == rarity_idx {
+            out.push(format!("Rarity: {new_rarity}"));
+        } else if rewrite_single_title && idx == name_line_indices[0] {
+            out.push(clean_base.to_string());
+        } else {
+            out.push(l.to_string());
+        }
+    }
+    out.join("\n")
 }
 
 /// Strip `Ctrl+Alt+C` inline roll ranges like `35(29-36)%` -> `35%` or `+81(70-85)` -> `+81`.
@@ -397,25 +423,44 @@ fn refresh_armour_defence_headers(
         new_meta.base_ar = orig_meta.base_ar;
     }
 
+    let tgt_q = force_quality.unwrap_or(new_parsed.quality);
+    let tgt_rune = force_rune_pct
+        .unwrap_or(new_parsed.rune_es_inc.max(new_parsed.rune_ev_inc).max(new_parsed.rune_ar_inc));
     let (new_es, new_ev, new_ar) = compute_exact_defences(
         &new_st,
         &new_meta,
         &orig_st,
         &orig_meta,
         orig_parsed,
-        force_quality.unwrap_or(new_parsed.quality),
-        force_rune_pct.unwrap_or(new_parsed.rune_es_inc.max(new_parsed.rune_ev_inc).max(new_parsed.rune_ar_inc)),
+        tgt_q,
+        tgt_rune,
     );
+    let (n_fes, n_ies, n_fev, n_iev, n_far, n_iar) = sum_local_es_ev_ar(&new_st, &new_meta);
+    let es_aug = tgt_q > 0 || tgt_rune > 0 || n_fes > 0 || n_ies > 0;
+    let ev_aug = tgt_q > 0 || tgt_rune > 0 || n_fev > 0 || n_iev > 0;
+    let ar_aug = tgt_q > 0 || tgt_rune > 0 || n_far > 0 || n_iar > 0;
 
     let mut out_lines: Vec<String> = Vec::new();
     for line in text.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with("Energy Shield:") && new_es > 0 {
-            out_lines.push(format!("Energy Shield: {new_es} (augmented)"));
+            if es_aug {
+                out_lines.push(format!("Energy Shield: {new_es} (augmented)"));
+            } else {
+                out_lines.push(format!("Energy Shield: {new_es}"));
+            }
         } else if trimmed.starts_with("Evasion Rating:") && new_ev > 0 {
-            out_lines.push(format!("Evasion Rating: {new_ev} (augmented)"));
+            if ev_aug {
+                out_lines.push(format!("Evasion Rating: {new_ev} (augmented)"));
+            } else {
+                out_lines.push(format!("Evasion Rating: {new_ev}"));
+            }
         } else if trimmed.starts_with("Armour:") && new_ar > 0 {
-            out_lines.push(format!("Armour: {new_ar} (augmented)"));
+            if ar_aug {
+                out_lines.push(format!("Armour: {new_ar} (augmented)"));
+            } else {
+                out_lines.push(format!("Armour: {new_ar}"));
+            }
         } else {
             out_lines.push(line.to_string());
         }
@@ -688,7 +733,14 @@ pub fn remove_mod_and_add(
         ));
     }
 
-    let rebuilt = rebuild_item_with_explicit_lines(base_text, &explicit_lines, any_fractured);
+    let mut rebuilt = rebuild_item_with_explicit_lines(base_text, &explicit_lines, any_fractured);
+    // When modifying a Magic item (Augment / Annul+Augment), normalize the stale affixed Magic
+    // title (e.g. `Unassailable Vaal Gloves`) to canonical `base_type` (`Vaal Gloves`) so
+    // `parse_poe2_item::merge_plain_hybrid_mods` never mistakes a 2-mod Magic item for a 1-mod
+    // prefix-only item and force-merges its two unrelated mods into a single line!
+    if parsed.rarity.eq_ignore_ascii_case("Magic") && !parsed.base_type.trim().is_empty() {
+        rebuilt = set_item_rarity_and_base(&rebuilt, "Magic", &parsed.base_type);
+    }
     if removed_horror && !added_horror {
         let is_armour = parsed.energy_shield > 0 || parsed.evasion > 0 || parsed.armour > 0;
         if is_armour {
@@ -740,7 +792,14 @@ pub fn add_mods(base_text: &str, parsed: &ParsedItem, added: &[&str]) -> String 
         }
     }
 
-    let rebuilt = rebuild_item_with_explicit_lines(base_text, &explicit_lines, any_fractured);
+    let mut rebuilt = rebuild_item_with_explicit_lines(base_text, &explicit_lines, any_fractured);
+    // When modifying a Magic item (Augment / Annul+Augment), normalize the stale affixed Magic
+    // title (e.g. `Unassailable Vaal Gloves`) to canonical `base_type` (`Vaal Gloves`) so
+    // `parse_poe2_item::merge_plain_hybrid_mods` never mistakes a 2-mod Magic item for a 1-mod
+    // prefix-only item and force-merges its two unrelated mods into a single line!
+    if parsed.rarity.eq_ignore_ascii_case("Magic") && !parsed.base_type.trim().is_empty() {
+        rebuilt = set_item_rarity_and_base(&rebuilt, "Magic", &parsed.base_type);
+    }
     if defence_changed {
         refresh_armour_defence_headers(&rebuilt, parsed, None, None)
     } else {
@@ -804,9 +863,10 @@ pub fn strip_unfractured_mods_and_add(
         }
     }
 
-    let rebuilt = set_item_rarity(
+    let rebuilt = set_item_rarity_and_base(
         &rebuild_item_with_explicit_lines(base_text, &explicit_lines, any_fractured),
         new_rarity,
+        &parsed.base_type,
     );
     if removed_horror && !added_horror {
         let is_armour = parsed.energy_shield > 0 || parsed.evasion > 0 || parsed.armour > 0;
@@ -1056,7 +1116,14 @@ pub fn remove_two_mods_and_add(
         }
     }
 
-    let rebuilt = rebuild_item_with_explicit_lines(base_text, &explicit_lines, any_fractured);
+    let mut rebuilt = rebuild_item_with_explicit_lines(base_text, &explicit_lines, any_fractured);
+    // When modifying a Magic item (Augment / Annul+Augment), normalize the stale affixed Magic
+    // title (e.g. `Unassailable Vaal Gloves`) to canonical `base_type` (`Vaal Gloves`) so
+    // `parse_poe2_item::merge_plain_hybrid_mods` never mistakes a 2-mod Magic item for a 1-mod
+    // prefix-only item and force-merges its two unrelated mods into a single line!
+    if parsed.rarity.eq_ignore_ascii_case("Magic") && !parsed.base_type.trim().is_empty() {
+        rebuilt = set_item_rarity_and_base(&rebuilt, "Magic", &parsed.base_type);
+    }
     if defence_changed {
         refresh_armour_defence_headers(&rebuilt, parsed, None, None)
     } else {

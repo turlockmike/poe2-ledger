@@ -68,6 +68,8 @@ struct Left {
 /// Weighted draws from a fixed list of mods.
 pub struct Draw {
     rows: Vec<Row>,
+    /// Row indices grouped by kind (`ORDINARY = 0`, `DESECRATED_ONLY = 1`).
+    kind_rows: [Vec<usize>; 2],
     /// The row and weight of each mod, or `None` for a mod that cannot be drawn.
     mods: Vec<Option<(usize, f64)>>,
     /// The ways the draws can go: a chance, and the kind each draw takes while it lasts.
@@ -162,8 +164,13 @@ impl Draw {
             rows[i].conflicts =
                 (0..rows.len()).filter(|&j| i == j || shares_group(&rows[i].groups, &rows[j].groups)).collect();
         }
+        let mut kind_rows = [Vec::new(), Vec::new()];
+        for (i, row) in rows.iter().enumerate() {
+            kind_rows[row.kind].push(i);
+        }
         Self {
             rows,
+            kind_rows,
             mods,
             plans: Vec::new(),
             estimates: Vec::new(),
@@ -208,14 +215,58 @@ impl Draw {
 
     /// Chance of each mod being the best one drawn, when `mods` were given best first.
     pub fn best_of(&self) -> Vec<f64> {
+        // O(M) zero-allocation exact fast path for single draws (Exalt, Regal, Chaos, Forgemark, Transmute).
+        if self.plans.len() == 1 && self.plans[0].1.len() == 1 {
+            let wanted = self.plans[0].1[0];
+            let active_kind = if !self.kind_rows[wanted].is_empty() {
+                wanted
+            } else {
+                1 - wanted
+            };
+            let total_w: f64 = self.kind_rows[active_kind]
+                .iter()
+                .map(|&i| self.rows[i].weight)
+                .sum();
+            if total_w <= 0.0 {
+                return vec![0.0; self.mods.len()];
+            }
+            let inv_w = self.plans[0].0 / total_w;
+            return self
+                .mods
+                .iter()
+                .map(|m| {
+                    let Some((row, weight)) = *m else { return 0.0 };
+                    if self.rows[row].kind != active_kind {
+                        return 0.0;
+                    }
+                    let p = weight * inv_w;
+                    if p < 1e-12 { 0.0 } else { p.min(1.0) }
+                })
+                .collect();
+        }
+
         let mut miss: Vec<f64> = self.rows.iter().map(|r| r.weight).collect();
+        let mut left = Left::default();
+        for row in &self.rows {
+            left.rows[row.kind] += 1;
+            left.weight[row.kind] += row.weight;
+            left.miss[row.kind] += row.weight;
+        }
+        let mut gone = vec![0u32; self.rows.len()];
         let mut nothing_better = 1.0;
         self.mods
             .iter()
             .map(|m| {
                 let Some((row, weight)) = *m else { return 0.0 };
-                miss[row] = (miss[row] - weight).max(0.0);
-                let this_neither = self.miss_prob(&miss);
+                let prev = miss[row];
+                let next = (prev - weight).max(0.0);
+                miss[row] = next;
+                left.miss[self.rows[row].kind] =
+                    (left.miss[self.rows[row].kind] - (prev - next)).max(0.0);
+                if nothing_better <= 1e-15 {
+                    return 0.0;
+                }
+                let this_neither = self.miss_prob_with_buf(&miss, left, &mut gone);
                 let p = nothing_better - this_neither;
                 nothing_better = this_neither;
                 if p < 1e-12 { 0.0 } else { p }
@@ -231,10 +282,14 @@ impl Draw {
             left.weight[row.kind] += row.weight;
             left.miss[row.kind] += m;
         }
-        let mut gone = vec![0; self.rows.len()];
+        let mut gone = vec![0u32; self.rows.len()];
+        self.miss_prob_with_buf(miss, left, &mut gone)
+    }
+
+    fn miss_prob_with_buf(&self, miss: &[f64], left: Left, gone: &mut [u32]) -> f64 {
         self.plans
             .iter()
-            .map(|(chance, kinds)| chance * self.miss_rest(kinds, miss, &mut gone, left))
+            .map(|(chance, kinds)| chance * self.miss_rest(kinds, miss, gone, left))
             .sum()
     }
 
@@ -246,9 +301,13 @@ impl Draw {
         if rest.is_empty() {
             return (left.miss[kind] / left.weight[kind]).clamp(0.0, 1.0);
         }
+        if left.miss[kind] <= 0.0 {
+            return 0.0;
+        }
+        let inv_w = 1.0 / left.weight[kind];
         let mut sum = 0.0;
-        for (i, row) in self.rows.iter().enumerate() {
-            if row.kind != kind || gone[i] > 0 || miss[i] <= 0.0 {
+        for &i in &self.kind_rows[kind] {
+            if gone[i] > 0 || miss[i] <= 0.0 {
                 continue;
             }
             let mut after = left;
@@ -258,7 +317,7 @@ impl Draw {
                 after.weight[k] -= self.rows[j].weight;
                 after.miss[k] -= miss[j];
             });
-            sum += miss[i] / left.weight[kind] * self.miss_rest(rest, miss, gone, after);
+            sum += miss[i] * inv_w * self.miss_rest(rest, miss, gone, after);
             self.put_back(i, gone);
         }
         sum

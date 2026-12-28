@@ -7198,3 +7198,294 @@ Item Level: 82
         assert!(ids_om.contains(&req_id), "priced Coronation/Alchemy omen must emit {req_id}: {ids_om:?}");
     }
 }
+
+#[test]
+fn perfect_transmute_and_perfect_regal_gross_ev_dominate_greater_on_2s_vaal_gloves_i81() {
+    use crate::local_model::{
+        DecayedStat, LocalFactorModel, ModFactorCurve, ModRollKnot, SlotFactorModel,
+        save_local_factor_model_atomic,
+    };
+
+    // Self-contained multi-tier Gloves (INT) poe2db with distinct i35/i44/i50/i70/i81 tiers so
+    // Perf. Transmute (i70) vs Gr. Transmute (i44) and Perf. Regal (i50) vs Gr. Regal (i35) have
+    // genuinely different pools and are NEVER pruned as identical.
+    let gloves_db_json = r#"{
+      "Gloves (INT)": {
+        "prefix": [
+          {"family":"DefencesPercent","tags":["defences","energy_shield"],"tiers":[
+            {"ilvl":75,"weight":600,"str":"(92—100)% increased Energy Shield","name":"Unassailable"},
+            {"ilvl":46,"weight":1000,"str":"(56—67)% increased Energy Shield","name":"Dauntless"},
+            {"ilvl":33,"weight":1000,"str":"(43—55)% increased Energy Shield","name":"Resilient"}
+          ]},
+          {"family":"BaseLocalDefences","tags":["defences","energy_shield"],"tiers":[
+            {"ilvl":74,"weight":600,"str":"+(48—60) to maximum Energy Shield","name":"Blazing"},
+            {"ilvl":54,"weight":800,"str":"+(42—47) to maximum Energy Shield","name":"Pulsing"},
+            {"ilvl":38,"weight":1000,"str":"+(31—36) to maximum Energy Shield","name":"Sparking"}
+          ]},
+          {"family":"IncreasedLife","tags":["life"],"tiers":[
+            {"ilvl":72,"weight":600,"str":"+(140—159) to maximum Life","name":"Athlete's"},
+            {"ilvl":44,"weight":1000,"str":"+(80—99) to maximum Life","name":"Robust"},
+            {"ilvl":26,"weight":1000,"str":"+(40—59) to maximum Life","name":"Lively"}
+          ]},
+          {"family":"IncreasedAccuracy","tags":["attack"],"tiers":[
+            {"ilvl":70,"weight":800,"str":"+(450—550) to Accuracy Rating","name":"Deadeye's"},
+            {"ilvl":44,"weight":1200,"str":"+(180—224) to Accuracy Rating","name":"Keen"},
+            {"ilvl":26,"weight":1200,"str":"+(85—123) to Accuracy Rating","name":"Deliberate"}
+          ]}
+        ],
+        "suffix": [
+          {"family":"IncreaseSocketedGemLevel","tags":["attack"],"tiers":[
+            {"ilvl":75,"weight":100,"str":"+2 to Level of all Melee Skills","name":"of the Grandmaster"}
+          ]},
+          {"family":"ItemFoundRarityIncreaseSuffix","tags":["drop"],"tiers":[
+            {"ilvl":40,"weight":300,"str":"(15—18)% increased Rarity of Items found","name":"of Excavation"}
+          ]},
+          {"family":"ChaosResistance","tags":["chaos","resistance"],"tiers":[
+            {"ilvl":75,"weight":500,"str":"+(24—27)% to Chaos Resistance","name":"of Bameth"},
+            {"ilvl":50,"weight":800,"str":"+(16—19)% to Chaos Resistance","name":"of Exile"},
+            {"ilvl":35,"weight":1000,"str":"+(11—15)% to Chaos Resistance","name":"of the Lost"}
+          ]},
+          {"family":"LightningResistance","tags":["elemental","lightning","resistance"],"tiers":[
+            {"ilvl":71,"weight":600,"str":"+(36—40)% to Lightning Resistance","name":"of the Lightning"},
+            {"ilvl":44,"weight":1000,"str":"+(26—30)% to Lightning Resistance","name":"of the Tempest"},
+            {"ilvl":30,"weight":1000,"str":"+(16—20)% to Lightning Resistance","name":"of the Storm"}
+          ]},
+          {"family":"Intelligence","tags":["attribute"],"tiers":[
+            {"ilvl":74,"weight":600,"str":"+(31—33) to Intelligence","name":"of the Genius"},
+            {"ilvl":52,"weight":900,"str":"+(25—27) to Intelligence","name":"of the Sage"},
+            {"ilvl":35,"weight":1000,"str":"+(17—20) to Intelligence","name":"of the Student"}
+          ]},
+          {"family":"EnergyShieldRechargeRate","tags":["defences","energy_shield"],"tiers":[
+            {"ilvl":50,"weight":1000,"str":"(15—19)% increased Energy Shield Recharge Rate","name":"of Rejuvenation"},
+            {"ilvl":35,"weight":1200,"str":"(10—14)% increased Energy Shield Recharge Rate","name":"of Recovery"}
+          ]}
+        ],
+        "essence": [
+          {"gen":"suffix","ilvl":1,"name":"Greater Essence of Opulence","family":"ItemFoundRarityIncreaseSuffix","str":"(15—18)% increased Rarity of Items found"}
+        ],
+        "perfect_essence": [
+          {"gen":"suffix","ilvl":1,"name":"Essence of Horror","family":"EssenceOfHorror","str":"60% increased effect of Socketed Augment Items"}
+        ]
+      }
+    }"#;
+    let pdb = Poe2Db::load_from_str(gloves_db_json).expect("load gloves test poe2db");
+    let prices = SolverPrices::test_fixture()
+        .with_price("Perfect Orb of Transmutation", 15.0)
+        .with_price("Greater Orb of Transmutation", 0.25)
+        .with_price("Perfect Orb of Augmentation", 50.0)
+        .with_price("Greater Orb of Augmentation", 0.25)
+        .with_price("Perfect Regal Orb", 16.0)
+        .with_price("Greater Regal Orb", 1.5)
+        .with_price("Orb of Alchemy", 0.75)
+        .with_price("Greater Essence of Opulence", 22.0)
+        .with_price("Essence of Horror", 210.0)
+        .with_price("Omen of Dextral Crystallisation", 70.0)
+        .with_price("Omen of Sinistral Crystallisation", 45.0)
+        .with_price("Omen of Greater Exaltation", 4.0)
+        .with_price("Omen of Sinistral Exaltation", 20.0)
+        .with_price("Omen of Dextral Exaltation", 10.0);
+
+    // Seed a realistic Gloves (INT) LocalFactorModel (with the 225+ ES cliff, 2S, Horror, Rarity, +2 Melee, Res/Int/Life)
+    let dir = std::env::temp_dir().join(format!(
+        "poe2-perf-vs-greater-gloves-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let league = "Conquerors of Wraeclast";
+    let now_s = 1_798_480_000u64;
+    let mk_curve = |pts: &[(f64, f64)]| -> ModFactorCurve {
+        ModFactorCurve {
+            knots: pts
+                .iter()
+                .map(|&(roll, log_mult)| ModRollKnot {
+                    roll,
+                    log_mult,
+                    weight: 18.0,
+                    samples: 10,
+                    last_seen_epoch_s: now_s,
+                })
+                .collect(),
+            total_samples: 30,
+            last_seen_epoch_s: now_s,
+        }
+    };
+    let mut slot = SlotFactorModel::default();
+    let base_stat = DecayedStat {
+        value: 15.0,
+        weight: 25.0,
+        samples: 50,
+        last_seen_epoch_s: now_s,
+    };
+    slot.base_ex_by_type.insert("Vaal Gloves".into(), base_stat.clone());
+    slot.base_ex_by_type.insert("__default__".into(), base_stat);
+    slot.mods.insert(
+        "Energy Shield: #".into(),
+        mk_curve(&[
+            (50.0, 0.0),
+            (75.0, 0.0),
+            (100.0, 0.25),
+            (150.0, 0.65),
+            (200.0, 0.95),
+            (225.0, 1.80),
+            (275.0, 2.00),
+            (325.0, 2.15),
+        ]),
+    );
+    slot.mods.insert("Rune Sockets: #".into(), mk_curve(&[(2.0, 2.20)]));
+    slot.mods.insert("Item Rarity: Normal".into(), mk_curve(&[(1.0, -0.35)]));
+    slot.mods.insert(
+        "#% increased effect of Socketed Augment Items".into(),
+        mk_curve(&[(60.0, 1.32)]),
+    );
+    slot.mods.insert("+# to Level of all Melee Skills".into(), mk_curve(&[(2.0, 1.65)]));
+    slot.mods.insert("#% increased Rarity of Items found".into(), mk_curve(&[(15.0, 1.00)]));
+    slot.mods.insert("+# to maximum Life".into(), mk_curve(&[(50.0, 0.45), (150.0, 0.55)]));
+    slot.mods.insert("+# to Intelligence".into(), mk_curve(&[(25.0, 0.30), (30.0, 0.50)]));
+    slot.mods.insert("+#% to Chaos Resistance".into(), mk_curve(&[(15.0, 0.34), (25.0, 0.62)]));
+    slot.mods.insert("+#% to Lightning Resistance".into(), mk_curve(&[(30.0, 0.54), (40.0, 0.68)]));
+    slot.mods.insert("#% increased Critical Hit Chance".into(), mk_curve(&[(25.0, 0.30), (35.0, 0.68)]));
+    slot.mods.insert("#% increased Attack Speed".into(), mk_curve(&[(10.0, 0.0), (15.0, 0.0)]));
+
+    let mut model = LocalFactorModel::new(league);
+    model.slots.insert("Gloves (INT)".into(), slot);
+    save_local_factor_model_atomic(&dir, &model).unwrap();
+
+    let eval_local = |texts: &[&str]| -> Vec<Option<f64>> {
+        crate::craft_advisor::price_outcome_texts_with_local_model(
+            texts,
+            league,
+            &dir,
+            250.0,
+            true,
+            true,
+            None,
+            &pdb,
+        )
+    };
+
+    // 1. Normal 2S Vaal Gloves i81: Perf. Transmute gross EV >= Gr. Transmute gross EV
+    let normal_gloves = "\
+Item Class: Gloves
+Rarity: Normal
+Vaal Gloves
+--------
+Energy Shield: 51
+--------
+Requires: Level 75, 90 Int
+--------
+Sockets: S S
+--------
+Item Level: 81
+";
+    let req_norm = CraftAdvisorRequest {
+        item_text: normal_gloves,
+        league,
+        league_dir: &dir,
+        pdb: &pdb,
+        prices: &prices,
+        allow_live_comps: false,
+        no_cache: true,
+        min_craft_net_div: 0.05,
+        poesessid: None,
+        bin_override: None,
+    };
+    let pricing_norm = make_verdict(0.27, 0.24, None, None, V3PriceSource::LocalModel);
+    let rep_norm = advise_item_v3_with_evaluator(&req_norm, pricing_norm, eval_local).unwrap();
+    let perf_t = rep_norm
+        .alternatives
+        .iter()
+        .find(|m| m.move_id == "magic_transmute")
+        .expect("Perf. Transmute present");
+    let gr_t = rep_norm
+        .alternatives
+        .iter()
+        .find(|m| m.move_id == "magic_transmute_greater")
+        .expect("Gr. Transmute present");
+    let perf_t_gross = perf_t.ev_div + perf_t.cost_div;
+    let gr_t_gross = gr_t.ev_div + gr_t.cost_div;
+    assert!(
+        perf_t_gross + 0.05 >= gr_t_gross,
+        "Perf. Transmute gross EV ({perf_t_gross:.3}d) must be >= Gr. Transmute gross EV ({gr_t_gross:.3}d)"
+    );
+
+    // 2. Magic Unassailable Vaal Gloves (T1 96% ES, 2S, i81):
+    //    - Perf. Regal gross EV >= Gr. Regal gross EV
+    //    - Regal Rare outcomes normalize Magic title (`Unassailable Vaal Gloves` -> `Vaal Gloves`)
+    //    - Augment 2-mod Magic outcomes parse as 2 distinct mods (never force-merged into 1!)
+    //    - Orb of Alchemy remains legal even with T1 96% ES (no hardcoded keeper ban!)
+    let magic_t1_es = "\
+Item Class: Gloves
+Rarity: Magic
+Unassailable Vaal Gloves
+--------
+Energy Shield: 100 (augmented)
+--------
+Requires: Level 75, 90 Int
+--------
+Sockets: S S
+--------
+Item Level: 81
+--------
+{ Prefix Modifier \"Unassailable\" (Tier: 1) — Energy Shield }
+96(92-100)% increased Energy Shield
+";
+    let req_mag = CraftAdvisorRequest {
+        item_text: magic_t1_es,
+        league,
+        league_dir: &dir,
+        pdb: &pdb,
+        prices: &prices,
+        allow_live_comps: false,
+        no_cache: true,
+        min_craft_net_div: 0.05,
+        poesessid: None,
+        bin_override: None,
+    };
+    let pricing_mag = make_verdict(0.61, 0.55, None, None, V3PriceSource::LocalModel);
+    let rep_mag = advise_item_v3_with_evaluator(&req_mag, pricing_mag, eval_local).unwrap();
+    let perf_r = rep_mag
+        .alternatives
+        .iter()
+        .find(|m| m.move_id == "magic_regal")
+        .expect("Perf. Regal present");
+    let gr_r = rep_mag
+        .alternatives
+        .iter()
+        .find(|m| m.move_id == "magic_regal_greater")
+        .expect("Gr. Regal present");
+    let perf_r_gross = perf_r.ev_div + perf_r.cost_div;
+    let gr_r_gross = gr_r.ev_div + gr_r.cost_div;
+    assert!(
+        perf_r_gross + 0.05 >= gr_r_gross,
+        "Perf. Regal gross EV ({perf_r_gross:.3}d) must be >= Gr. Regal gross EV ({gr_r_gross:.3}d)"
+    );
+    assert!(
+        rep_mag.alternatives.iter().any(|m| m.move_id == "magic_alchemy"),
+        "Orb of Alchemy must remain legal on T1 Magic items (let EV math decide)"
+    );
+    for o in &perf_r.outcomes {
+        let txt = o.synthesized_text.as_deref().unwrap();
+        let parsed_o = parse_poe2_item(txt, &pdb).expect("parse Regal outcome");
+        assert_eq!(
+            parsed_o.base_type, "Vaal Gloves",
+            "Regal Rare outcome must normalize Magic title to canonical base_type: {txt}"
+        );
+    }
+    let gr_aug = rep_mag
+        .alternatives
+        .iter()
+        .find(|m| m.move_id == "magic_augment_greater")
+        .expect("Gr. Augment S present");
+    for o in &gr_aug.outcomes {
+        let txt = o.synthesized_text.as_deref().unwrap();
+        let parsed_o = parse_poe2_item(txt, &pdb).expect("parse Augment outcome");
+        assert_eq!(
+            parsed_o.mods.len(),
+            2,
+            "2-mod Magic Augment outcome must parse as 2 distinct mods (never force-merged): {txt}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

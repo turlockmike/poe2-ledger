@@ -18,11 +18,10 @@ use super::{
     short_mod_snippet,
 };
 use crate::craft_advisor::pool_eval::{
-    Desecrated, best_drawn, build_scored_pool, evaluate_alchemy_move,
-    evaluate_combined_single_draw, evaluate_replacement_move, render_poe2db_midroll_text,
+    evaluate_alchemy_move, evaluate_combined_single_draw, evaluate_replacement_move,
+    render_poe2db_midroll_text,
 };
-use crate::craft_advisor::synth::{remove_mod_and_add, set_item_rarity};
-use poe2_craft_solver::estimates::SIDE_BY_WEIGHT;
+use crate::craft_advisor::synth::{remove_mod_and_add, set_item_rarity_and_base};
 use std::collections::HashSet;
 
 /// Emit legal, data-driven crafting moves for Normal and Magic items.
@@ -59,17 +58,11 @@ pub(super) fn normal_or_magic_with_mode(
 
     // Any Magic item: offer the best data-driven Greater Essence (Magic -> Rare, deterministic!),
     // Dual-Grade Regal (combined P+S pool + optional Coronation Omens), and Patch 0.5/1.0 Alchemy
-    // when the Magic item does not hold a strong unfractured keeper.
+    // (100% legal on any uncorrupted Magic item; let Policy Iteration & EV math decide whether to
+    // keep an existing Magic mod vs rerolling with Alchemy — zero hardcoded keeper gates!).
     moves.extend(best_greater_essence(ctx));
     moves.extend(regal_grades(ctx, mode));
-    let has_strong_unfrac_keeper = parsed
-        .mods
-        .iter()
-        .enumerate()
-        .any(|(i, m)| !m.fractured && (m.tier == 1 || ctx.mod_factor(i) >= 1.25));
-    if !has_strong_unfrac_keeper {
-        moves.extend(alchemy_moves(ctx, mode));
-    }
+    moves.extend(alchemy_moves(ctx, mode));
     moves
 }
 
@@ -113,127 +106,44 @@ fn transmute_one(
     short_name: &str,
 ) -> Option<CandidateMove> {
     let cost_div = round_4dp(ctx.prices.price_div(orb_name)?);
-    let mut pool = build_scored_pool(
+    let mut ev = evaluate_combined_single_draw(
         ctx.parsed,
-        "prefix",
+        ctx.item_text,
+        true,
+        true,
         min_ilvl,
-        Desecrated::None,
-        None,
+        "Transmute",
         ctx.pdb,
         ctx.model,
         ctx.overrides,
         ctx.root_div,
-    );
-    pool.extend(build_scored_pool(
-        ctx.parsed,
-        "suffix",
-        min_ilvl,
-        Desecrated::None,
-        None,
-        ctx.pdb,
-        ctx.model,
-        ctx.overrides,
-        ctx.root_div,
-    ));
-    if pool.is_empty() {
-        return None;
-    }
-    let (dist, _draw) = best_drawn(pool, 1);
-    let top_n = dist.len().min(6);
-    let top_mod_odds: Vec<_> = dist
-        .iter()
-        .take(top_n)
-        .map(|(m, p)| crate::craft_advisor::pool_eval::ModOddsEntry {
-            mod_text: m.text.clone(),
-            prob: round_4dp(*p),
-            est_value_div: round_4dp(m.est_value_div),
-            is_lord: false,
-        })
-        .collect();
-    let (best, best_p) = dist.first()?;
-    let mut hit_mass = 0.0f64;
-    let mut hit_count = 0usize;
-    for (m, p) in &dist {
-        if hit_count == 0 || (m.est_value_div >= ctx.root_div * 1.15 && hit_mass + p <= 0.25) {
-            hit_mass += p;
-            hit_count += 1;
-        } else {
-            break;
+    )?;
+    for o in &mut ev.outcomes {
+        o.algebra = None;
+        if let Some(ref txt) = o.synthesized_text {
+            o.synthesized_text = Some(set_item_rarity_and_base(
+                txt,
+                "Magic",
+                &ctx.parsed.base_type,
+            ));
         }
     }
-    let hit_p = hit_mass.max(*best_p).clamp(0.0001, 1.0);
-    let miss_p = (1.0 - hit_p).max(0.0);
-    let hit_text = set_item_rarity(
-        &remove_mod_and_add(
-            ctx.item_text,
-            ctx.parsed,
-            None,
-            Some(&best.text),
-            false,
-            false,
-            false,
-        ),
-        "Magic",
-    );
-    let mut outcomes = vec![CandidateOutcome {
-        label: format!("Transmute {}", short_mod_snippet(&best.text)),
-        prob: hit_p,
-        is_hit: true,
-        synthesized_text: Some(hit_text),
-        extra_cost_div: 0.0,
-        fixed_value_div: None,
-        algebra: None,
-    }];
-    if miss_p > 1e-4
-        && let Some((worst, _)) = dist.last()
-    {
-        let miss_text = set_item_rarity(
-            &remove_mod_and_add(
-                ctx.item_text,
-                ctx.parsed,
-                None,
-                Some(&worst.text),
-                false,
-                false,
-                false,
-            ),
-            "Magic",
-        );
-        outcomes.push(CandidateOutcome {
-            label: format!("Miss {}", short_mod_snippet(&worst.text)),
-            prob: miss_p,
-            is_hit: false,
-            synthesized_text: Some(miss_text),
-            extra_cost_div: 0.0,
-            fixed_value_div: None,
-            algebra: None,
-        });
-    }
-    let top_parts: Vec<String> = top_mod_odds
-        .iter()
-        .take(4)
-        .map(|o| format!("{} ({:.1}%)", short_mod_snippet(&o.mod_text), o.prob * 100.0))
-        .collect();
+    let mut plan_steps = vec![format!(
+        "Apply {orb_name} (min ilvl {min_ilvl} with Family Retention)"
+    )];
+    plan_steps.extend(format_top_odds_line(&ev));
     Some(CandidateMove {
         move_id: move_id.to_string(),
         short_name: short_name.to_string(),
         action_label: format!("{orb_name} (min ilvl {min_ilvl}, Normal -> Magic)"),
         badge: "MAGIC".to_string(),
         target_slot: "P1/S1".to_string(),
-        target_mod: format!("Normal -> Magic ({} mods)", dist.len()),
+        target_mod: format!("Normal -> Magic ({} mods)", ev.pool_size),
         cost_div,
         is_zero_risk: false,
-        outcomes,
-        plan_steps: vec![
-            format!("Apply {orb_name} (min ilvl {min_ilvl} with Family Retention)"),
-            format!(
-                "Estimated odds ({} mods; assumes {}): {}",
-                dist.len(),
-                SIDE_BY_WEIGHT.name,
-                top_parts.join(" · ")
-            ),
-        ],
-        top_mod_odds,
+        outcomes: ev.outcomes,
+        plan_steps,
+        top_mod_odds: ev.top_mod_odds,
     })
 }
 
@@ -271,101 +181,22 @@ fn augment_one(
 
     // 0-mod Magic (e.g. immediately after Annul on 1-mod Magic): both sides open -> combined pool.
     if p_open && s_open {
-        let mut pool = build_scored_pool(
+        let ev = evaluate_combined_single_draw(
             ctx.parsed,
-            "prefix",
-            min_ilvl,
-            Desecrated::None,
-            None,
-            ctx.pdb,
-            ctx.model,
-            ctx.overrides,
-            ctx.root_div,
-        );
-        pool.extend(build_scored_pool(
-            ctx.parsed,
-            "suffix",
-            min_ilvl,
-            Desecrated::None,
-            None,
-            ctx.pdb,
-            ctx.model,
-            ctx.overrides,
-            ctx.root_div,
-        ));
-        if pool.is_empty() {
-            return None;
-        }
-        let (dist, _draw) = best_drawn(pool, 1);
-        let top_n = dist.len().min(6);
-        let top_mod_odds: Vec<_> = dist
-            .iter()
-            .take(top_n)
-            .map(|(m, p)| crate::craft_advisor::pool_eval::ModOddsEntry {
-                mod_text: m.text.clone(),
-                prob: round_4dp(*p),
-                est_value_div: round_4dp(m.est_value_div),
-                is_lord: false,
-            })
-            .collect();
-        let (best, best_p) = dist.first()?;
-        let mut hit_mass = 0.0f64;
-        let mut hit_count = 0usize;
-        for (m, p) in &dist {
-            if hit_count == 0 || (m.est_value_div >= ctx.root_div * 1.15 && hit_mass + p <= 0.25) {
-                hit_mass += p;
-                hit_count += 1;
-            } else {
-                break;
-            }
-        }
-        let hit_p = hit_mass.max(*best_p).clamp(0.0001, 1.0);
-        let miss_p = (1.0 - hit_p).max(0.0);
-        let hit_text = remove_mod_and_add(
             ctx.item_text,
-            ctx.parsed,
-            None,
-            Some(&best.text),
-            false,
-            false,
-            false,
-        );
-        let mut outcomes = vec![CandidateOutcome {
-            label: format!("Augment {}", short_mod_snippet(&best.text)),
-            prob: hit_p,
-            is_hit: true,
-            synthesized_text: Some(hit_text),
-            extra_cost_div: 0.0,
-            fixed_value_div: None,
-            algebra: None,
-        }];
-        if miss_p > 1e-4
-            && let Some((worst, _)) = dist.last()
-        {
-            let miss_text = remove_mod_and_add(
-                ctx.item_text,
-                ctx.parsed,
-                None,
-                Some(&worst.text),
-                false,
-                false,
-                false,
-            );
-            outcomes.push(CandidateOutcome {
-                label: format!("Miss {}", short_mod_snippet(&worst.text)),
-                prob: miss_p,
-                is_hit: false,
-                synthesized_text: Some(miss_text),
-                extra_cost_div: 0.0,
-                fixed_value_div: None,
-                algebra: None,
-            });
-        }
-        let top_parts: Vec<String> = top_mod_odds
-            .iter()
-            .take(4)
-            .map(|o| format!("{} ({:.1}%)", short_mod_snippet(&o.mod_text), o.prob * 100.0))
-            .collect();
+            true,
+            true,
+            min_ilvl,
+            "Augment",
+            ctx.pdb,
+            ctx.model,
+            ctx.overrides,
+            ctx.root_div,
+        )?;
+        let mut plan_steps = vec![format!(
+            "Apply {orb_name} into open P1/S1 (min ilvl {min_ilvl} with Family Retention)"
+        )];
+        plan_steps.extend(format_top_odds_line(&ev));
         return Some(CandidateMove {
             move_id: move_id.to_string(),
             short_name: if min_ilvl >= 70 {
@@ -376,20 +207,12 @@ fn augment_one(
             action_label: format!("{orb_name} into open P1/S1 (min ilvl {min_ilvl})"),
             badge: "MAGIC".to_string(),
             target_slot: "P1/S1".to_string(),
-            target_mod: format!("0-mod Magic ({} mods)", dist.len()),
+            target_mod: format!("0-mod Magic ({} mods)", ev.pool_size),
             cost_div,
             is_zero_risk: true,
-            outcomes,
-            plan_steps: vec![
-                format!("Apply {orb_name} into open P1/S1 (min ilvl {min_ilvl} with Family Retention)"),
-                format!(
-                    "Estimated odds ({} mods; assumes {}): {}",
-                    dist.len(),
-                    SIDE_BY_WEIGHT.name,
-                    top_parts.join(" · ")
-                ),
-            ],
-            top_mod_odds,
+            outcomes: ev.outcomes,
+            plan_steps,
+            top_mod_odds: ev.top_mod_odds,
         });
     }
 
@@ -592,7 +415,7 @@ fn best_greater_essence(ctx: &MoveContext) -> Option<CandidateMove> {
             false,
             false,
         );
-        let upgraded = set_item_rarity(&upgraded_raw, "Rare");
+        let upgraded = set_item_rarity_and_base(&upgraded_raw, "Rare", &ctx.parsed.base_type);
         let Ok(up_parsed) = poe2_craft_solver::parse_poe2_item(&upgraded, ctx.pdb) else {
             continue;
         };
@@ -760,8 +583,13 @@ fn regal_one(
         ctx.root_div,
     )?;
     for o in &mut ev.outcomes {
+        o.algebra = None;
         if let Some(ref txt) = o.synthesized_text {
-            o.synthesized_text = Some(set_item_rarity(txt, "Rare"));
+            o.synthesized_text = Some(set_item_rarity_and_base(
+                txt,
+                "Rare",
+                &ctx.parsed.base_type,
+            ));
         }
     }
     let target_slot = match (allow_p, allow_s) {

@@ -39,6 +39,15 @@ pub struct ModTier {
     pub text: String,
     #[serde(default)]
     pub name: String,
+    /// Precomputed normalized template (`normalize_mod_template(&text)`), built once on load.
+    #[serde(skip)]
+    pub(crate) norm_text: String,
+    /// Precomputed subladder tier rank (`1..=15`), built once on load.
+    #[serde(skip)]
+    pub(crate) tier_rank: u8,
+    /// Precomputed primary `(lo, hi)` roll range (`parse_tier_first_range(&text)`), built once on load.
+    #[serde(skip)]
+    pub(crate) first_range: Option<(f64, f64)>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -67,6 +76,8 @@ pub struct DesecratedMod {
     pub text: String,
     #[serde(default)]
     pub family: String,
+    #[serde(skip)]
+    pub(crate) norm_text: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -85,6 +96,8 @@ pub struct BloodmarkMod {
     pub tags: Vec<String>,
     #[serde(rename = "str", default)]
     pub text: String,
+    #[serde(skip)]
+    pub(crate) norm_text: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -103,6 +116,8 @@ pub struct EssenceMod {
     pub tags: Vec<String>,
     #[serde(rename = "str", default)]
     pub text: String,
+    #[serde(skip)]
+    pub(crate) norm_text: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -117,6 +132,8 @@ pub struct BreachMod {
     pub family: String,
     #[serde(rename = "str", default)]
     pub text: String,
+    #[serde(skip)]
+    pub(crate) norm_text: String,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -137,6 +154,88 @@ pub struct SlotModDb {
     pub perfect_essence: Vec<EssenceMod>,
     #[serde(default)]
     pub breach: Vec<BreachMod>,
+    /// Precomputed set of multi-line/hybrid normalized templates in this slot for O(1) rejection
+    /// in `match_hybrid_pair_template` and `match_hybrid_triple_template`.
+    #[serde(skip)]
+    pub(crate) hybrid_templates: HashSet<String>,
+    /// Precomputed O(1) template index mapping `norm_text -> Vec<(fam_idx, tier_idx)>` for prefix/suffix.
+    #[serde(skip)]
+    pub(crate) prefix_by_norm: HashMap<String, Vec<(usize, usize)>>,
+    #[serde(skip)]
+    pub(crate) suffix_by_norm: HashMap<String, Vec<(usize, usize)>>,
+}
+
+impl SlotModDb {
+    /// Precompute normalized templates, tier ranks, and the multi-line hybrid template set once on
+    /// load so hot-path parsing & lookup never re-allocates or re-sorts static `poe2db` tables.
+    pub(crate) fn build_caches(&mut self) {
+        self.hybrid_templates.clear();
+        self.prefix_by_norm.clear();
+        self.suffix_by_norm.clear();
+        for (is_prefix, fams) in [(true, &mut self.prefix), (false, &mut self.suffix)] {
+            let norm_idx = if is_prefix {
+                &mut self.prefix_by_norm
+            } else {
+                &mut self.suffix_by_norm
+            };
+            for (fam_idx, fam) in fams.iter_mut().enumerate() {
+                let mut subladders: BTreeMap<String, Vec<usize>> = BTreeMap::new();
+                for (idx, t) in fam.tiers.iter_mut().enumerate() {
+                    t.norm_text = normalize_mod_template(&t.text);
+                    t.first_range = parse_tier_first_range(&t.text);
+                    if !t.norm_text.is_empty() {
+                        norm_idx
+                            .entry(t.norm_text.clone())
+                            .or_default()
+                            .push((fam_idx, idx));
+                        if t.text.contains('\n') || t.text.contains(" + ") {
+                            self.hybrid_templates.insert(t.norm_text.clone());
+                        }
+                    }
+                    subladders
+                        .entry(mod_subladder_key(&t.text))
+                        .or_default()
+                        .push(idx);
+                }
+                for mut idxs in subladders.into_values() {
+                    idxs.sort_by(|&a, &b| {
+                        let ta = &fam.tiers[a];
+                        let tb = &fam.tiers[b];
+                        tb.ilvl
+                            .cmp(&ta.ilvl)
+                            .then_with(|| tb.weight.cmp(&ta.weight))
+                            .then_with(|| ta.text.cmp(&tb.text))
+                            .then_with(|| ta.name.cmp(&tb.name))
+                    });
+                    for (rank, idx) in idxs.into_iter().enumerate() {
+                        fam.tiers[idx].tier_rank = (rank + 1).min(15) as u8;
+                    }
+                }
+            }
+        }
+        for d in self
+            .desecrated_prefix
+            .iter_mut()
+            .chain(self.desecrated_suffix.iter_mut())
+        {
+            d.norm_text = normalize_mod_template(&d.text);
+            if !d.norm_text.is_empty() && (d.text.contains('\n') || d.text.contains(" + ")) {
+                self.hybrid_templates.insert(d.norm_text.clone());
+            }
+        }
+        for bm in &mut self.bloodmark {
+            bm.norm_text = normalize_mod_template(&bm.text);
+        }
+        for e in self.essence.iter_mut().chain(self.perfect_essence.iter_mut()) {
+            e.norm_text = normalize_mod_template(&e.text);
+            if !e.norm_text.is_empty() && (e.text.contains('\n') || e.text.contains(" + ")) {
+                self.hybrid_templates.insert(e.norm_text.clone());
+            }
+        }
+        for br in &mut self.breach {
+            br.norm_text = normalize_mod_template(&br.text);
+        }
+    }
 }
 
 /// Strip trailing PoE2 modifier tags (`(implicit)`, `(crafted)`, `(fractured)`, `(desecrated)`,
@@ -520,7 +619,8 @@ impl<'de> Deserialize<'de> for Poe2DbTop {
                         let _ = map.next_value::<serde::de::IgnoredAny>()?;
                         continue;
                     }
-                    let slot_db: SlotModDb = map.next_value()?;
+                    let mut slot_db: SlotModDb = map.next_value()?;
+                    slot_db.build_caches();
                     if !slot_db.bloodmark.is_empty()
                         || !slot_db.essence.is_empty()
                         || !slot_db.perfect_essence.is_empty()
@@ -771,10 +871,14 @@ impl Poe2Db {
         let target_tmpl = normalize_mod_template(text);
         let rev_tmpl = reverse_two_part_hybrid(text).map(|r| normalize_mod_template(&r));
         let rolled_val = extract_mod_rolled_value(text);
-        let matches_tmpl = |cand_text: &str| -> bool {
-            let norm = normalize_mod_template(cand_text);
-            !norm.is_empty()
-                && (norm == target_tmpl || rev_tmpl.as_deref().is_some_and(|rt| norm == rt))
+        let matches_norm = |cached_norm: &str, cand_text: &str| -> bool {
+            if !cached_norm.is_empty() {
+                cached_norm == target_tmpl || rev_tmpl.as_deref().is_some_and(|rt| cached_norm == rt)
+            } else {
+                let norm = normalize_mod_template(cand_text);
+                !norm.is_empty()
+                    && (norm == target_tmpl || rev_tmpl.as_deref().is_some_and(|rt| norm == rt))
+            }
         };
 
         if let Some(slot) = self.slots.get(slot_key) {
@@ -798,7 +902,7 @@ impl Poe2Db {
             if is_desecrated && !target_tmpl.is_empty() {
                 for pool in [desec_primary, desec_other] {
                     for d in pool {
-                        if matches_tmpl(&d.text) {
+                        if matches_norm(&d.norm_text, &d.text) {
                             return (d.family.clone(), d.ilvl, 1);
                         }
                     }
@@ -810,13 +914,27 @@ impl Poe2Db {
             if !name.is_empty() {
                 let mut name_only_hit: Option<(String, u8, u8)> = None;
                 for fam in fams {
-                    for (tier, t) in sorted_tiers_with_rank(fam) {
-                        if t.name.eq_ignore_ascii_case(name) {
-                            if !target_tmpl.is_empty() && matches_tmpl(&t.text) {
-                                return (fam.family.clone(), t.ilvl, tier);
+                    let cached_ranks = fam.tiers.iter().all(|t| t.tier_rank > 0);
+                    if cached_ranks {
+                        for t in &fam.tiers {
+                            if t.name.eq_ignore_ascii_case(name) {
+                                if !target_tmpl.is_empty() && matches_norm(&t.norm_text, &t.text) {
+                                    return (fam.family.clone(), t.ilvl, t.tier_rank);
+                                }
+                                if name_only_hit.as_ref().is_none_or(|b| t.ilvl > b.1) {
+                                    name_only_hit = Some((fam.family.clone(), t.ilvl, t.tier_rank));
+                                }
                             }
-                            if name_only_hit.is_none() {
-                                name_only_hit = Some((fam.family.clone(), t.ilvl, tier));
+                        }
+                    } else {
+                        for (tier, t) in sorted_tiers_with_rank(fam) {
+                            if t.name.eq_ignore_ascii_case(name) {
+                                if !target_tmpl.is_empty() && matches_norm(&t.norm_text, &t.text) {
+                                    return (fam.family.clone(), t.ilvl, tier);
+                                }
+                                if name_only_hit.is_none() {
+                                    name_only_hit = Some((fam.family.clone(), t.ilvl, tier));
+                                }
                             }
                         }
                     }
@@ -827,17 +945,26 @@ impl Poe2Db {
             }
 
             if !target_tmpl.is_empty() {
-                // 2) Template + rolled-value match in primary prefix/suffix pools
-                if let Some((fam, ilvl, tier, _dist)) =
-                    match_template_in_families_with_tier(fams, &target_tmpl, rev_tmpl.as_deref(), rolled_val)
-                {
+                // 2) Template + rolled-value match in primary prefix/suffix pools (O(1) indexed when cached)
+                let norm_index = if side == "prefix" {
+                    &slot.prefix_by_norm
+                } else {
+                    &slot.suffix_by_norm
+                };
+                if let Some((fam, ilvl, tier, _dist)) = match_template_in_families_indexed(
+                    fams,
+                    norm_index,
+                    &target_tmpl,
+                    rev_tmpl.as_deref(),
+                    rolled_val,
+                ) {
                     return (fam, ilvl, tier);
                 }
                 // 3) Desecrated mod pool fallback (when plain Ctrl+C omitted `(desecrated)`)
                 if !is_desecrated {
                     for pool in [desec_primary, desec_other] {
                         for d in pool {
-                            if matches_tmpl(&d.text) {
+                            if matches_norm(&d.norm_text, &d.text) {
                                 return (d.family.clone(), d.ilvl, 1);
                             }
                         }
@@ -845,17 +972,17 @@ impl Poe2Db {
                 }
                 // 4) Perfect Essence / Essence / Bloodmark / Breach pools
                 for e in slot.perfect_essence.iter().chain(slot.essence.iter()) {
-                    if matches_tmpl(&e.text) {
+                    if matches_norm(&e.norm_text, &e.text) {
                         return (e.family.clone(), e.ilvl, 1);
                     }
                 }
                 for bm in &slot.bloodmark {
-                    if matches_tmpl(&bm.text) {
+                    if matches_norm(&bm.norm_text, &bm.text) {
                         return (bm.family.clone(), bm.ilvl, 1);
                     }
                 }
                 for br in &slot.breach {
-                    if matches_tmpl(&br.text) {
+                    if matches_norm(&br.norm_text, &br.text) {
                         return (br.family.clone(), br.ilvl, 1);
                     }
                 }
@@ -879,7 +1006,7 @@ impl Poe2Db {
                     }
                     for pool in [&slot.desecrated_prefix, &slot.desecrated_suffix] {
                         for d in pool {
-                            if matches_tmpl(&d.text) {
+                            if matches_norm(&d.norm_text, &d.text) {
                                 return (d.family.clone(), d.ilvl, 1);
                             }
                         }
@@ -995,10 +1122,14 @@ impl Poe2Db {
         }
         let rev_tmpl = reverse_two_part_hybrid(text).map(|r| normalize_mod_template(&r));
         let rolled_val = extract_mod_rolled_value(text);
-        let matches_tmpl = |cand_text: &str| -> bool {
-            let norm = normalize_mod_template(cand_text);
-            !norm.is_empty()
-                && (norm == target_tmpl || rev_tmpl.as_deref().is_some_and(|rt| norm == rt))
+        let matches_norm = |cached_norm: &str, cand_text: &str| -> bool {
+            if !cached_norm.is_empty() {
+                cached_norm == target_tmpl || rev_tmpl.as_deref().is_some_and(|rt| cached_norm == rt)
+            } else {
+                let norm = normalize_mod_template(cand_text);
+                !norm.is_empty()
+                    && (norm == target_tmpl || rev_tmpl.as_deref().is_some_and(|rt| norm == rt))
+            }
         };
 
         type SideHit = (String, u8, u8, f64);
@@ -1013,20 +1144,26 @@ impl Poe2Db {
 
             if is_desecrated {
                 for d in desec {
-                    if matches_tmpl(&d.text) {
+                    if matches_norm(&d.norm_text, &d.text) {
                         return Some((d.family.clone(), d.ilvl, 1, 0.0));
                     }
                 }
             }
             if is_crafted {
                 for e in slot.perfect_essence.iter().chain(slot.essence.iter()) {
-                    if e.side.eq_ignore_ascii_case(side_str) && matches_tmpl(&e.text) {
+                    if e.side.eq_ignore_ascii_case(side_str) && matches_norm(&e.norm_text, &e.text) {
                         return Some((e.family.clone(), e.ilvl, 1, 0.0));
                     }
                 }
             }
-            if let Some(hit) = match_template_in_families_with_tier(
+            let norm_index = if want_prefix {
+                &slot.prefix_by_norm
+            } else {
+                &slot.suffix_by_norm
+            };
+            if let Some(hit) = match_template_in_families_indexed(
                 fams,
+                norm_index,
                 &target_tmpl,
                 rev_tmpl.as_deref(),
                 rolled_val,
@@ -1035,25 +1172,25 @@ impl Poe2Db {
             }
             if !is_desecrated {
                 for d in desec {
-                    if matches_tmpl(&d.text) {
+                    if matches_norm(&d.norm_text, &d.text) {
                         return Some((d.family.clone(), d.ilvl, 1, 0.0));
                     }
                 }
             }
             if !is_crafted {
                 for e in slot.perfect_essence.iter().chain(slot.essence.iter()) {
-                    if e.side.eq_ignore_ascii_case(side_str) && matches_tmpl(&e.text) {
+                    if e.side.eq_ignore_ascii_case(side_str) && matches_norm(&e.norm_text, &e.text) {
                         return Some((e.family.clone(), e.ilvl, 1, 0.0));
                     }
                 }
             }
             for bm in &slot.bloodmark {
-                if bm.side.eq_ignore_ascii_case(side_str) && matches_tmpl(&bm.text) {
+                if bm.side.eq_ignore_ascii_case(side_str) && matches_norm(&bm.norm_text, &bm.text) {
                     return Some((bm.family.clone(), bm.ilvl, 1, 0.0));
                 }
             }
             for br in &slot.breach {
-                if br.side.eq_ignore_ascii_case(side_str) && matches_tmpl(&br.text) {
+                if br.side.eq_ignore_ascii_case(side_str) && matches_norm(&br.norm_text, &br.text) {
                     return Some((br.family.clone(), br.ilvl, 1, 0.0));
                 }
             }
@@ -1104,6 +1241,12 @@ impl Poe2Db {
         if norm_ab.is_empty() {
             return None;
         }
+        if !slot.hybrid_templates.is_empty()
+            && !slot.hybrid_templates.contains(&norm_ab)
+            && !slot.hybrid_templates.contains(&norm_ba)
+        {
+            return None;
+        }
         let val_a = extract_mod_rolled_value(a);
         let val_b = extract_mod_rolled_value(b);
 
@@ -1128,8 +1271,13 @@ impl Poe2Db {
             let mut matched_tmpl = false;
             for fam in fams {
                 for t in &fam.tiers {
-                    let nt = normalize_mod_template(&t.text);
-                    if nt != norm_ab && nt != norm_ba {
+                    let matches = if !t.norm_text.is_empty() {
+                        t.norm_text == norm_ab || t.norm_text == norm_ba
+                    } else {
+                        let nt = normalize_mod_template(&t.text);
+                        nt == norm_ab || nt == norm_ba
+                    };
+                    if !matches {
                         continue;
                     }
                     matched_tmpl = true;
@@ -1149,8 +1297,13 @@ impl Poe2Db {
         }
         let mut matched_desec: Option<&'static str> = None;
         for d in &slot.desecrated_prefix {
-            let nt = normalize_mod_template(&d.text);
-            if nt == norm_ab || nt == norm_ba {
+            let matches = if !d.norm_text.is_empty() {
+                d.norm_text == norm_ab || d.norm_text == norm_ba
+            } else {
+                let nt = normalize_mod_template(&d.text);
+                nt == norm_ab || nt == norm_ba
+            };
+            if matches {
                 if fits_template_ranges(&d.text) {
                     return Some(("prefix", true));
                 }
@@ -1158,8 +1311,13 @@ impl Poe2Db {
             }
         }
         for d in &slot.desecrated_suffix {
-            let nt = normalize_mod_template(&d.text);
-            if nt == norm_ab || nt == norm_ba {
+            let matches = if !d.norm_text.is_empty() {
+                d.norm_text == norm_ab || d.norm_text == norm_ba
+            } else {
+                let nt = normalize_mod_template(&d.text);
+                nt == norm_ab || nt == norm_ba
+            };
+            if matches {
                 if fits_template_ranges(&d.text) {
                     return Some(("suffix", true));
                 }
@@ -1170,8 +1328,13 @@ impl Poe2Db {
             return Some((side, false));
         }
         for e in slot.perfect_essence.iter().chain(slot.essence.iter()) {
-            let nt = normalize_mod_template(&e.text);
-            if nt == norm_ab || nt == norm_ba {
+            let matches = if !e.norm_text.is_empty() {
+                e.norm_text == norm_ab || e.norm_text == norm_ba
+            } else {
+                let nt = normalize_mod_template(&e.text);
+                nt == norm_ab || nt == norm_ba
+            };
+            if matches {
                 let s = if e.side.eq_ignore_ascii_case("prefix") {
                     "prefix"
                 } else {
@@ -1204,6 +1367,9 @@ impl Poe2Db {
         if norm_abc.is_empty() {
             return None;
         }
+        if !slot.hybrid_templates.is_empty() && !slot.hybrid_templates.contains(&norm_abc) {
+            return None;
+        }
         let val_a = extract_mod_rolled_value(a);
         let val_b = extract_mod_rolled_value(b);
         let val_c = extract_mod_rolled_value(c);
@@ -1224,7 +1390,12 @@ impl Poe2Db {
             let mut matched_tmpl = false;
             for fam in fams {
                 for t in &fam.tiers {
-                    if normalize_mod_template(&t.text) != norm_abc {
+                    let matches = if !t.norm_text.is_empty() {
+                        t.norm_text == norm_abc
+                    } else {
+                        normalize_mod_template(&t.text) == norm_abc
+                    };
+                    if !matches {
                         continue;
                     }
                     matched_tmpl = true;
@@ -2254,25 +2425,30 @@ fn parse_tier_first_range(text: &str) -> Option<(f64, f64)> {
     (val > 0.0).then_some((val, val))
 }
 
-/// Match a normalized modifier template + rolled `f64` value against a list of `poe2db` [`ModFamily`]
-/// entries, returning `(family, ilvl, tier, distance)` for the tier whose range contains `rolled_val`
-/// (or closest tier).
-pub(crate) fn match_template_in_families_with_tier(
+/// O(1) indexed wrapper over [`match_template_in_families_with_tier`] when `norm_index` has been
+/// precomputed by [`SlotModDb::build_caches`], falling back to full scan if the index is empty.
+fn match_template_in_families_indexed(
     fams: &[ModFamily],
+    norm_index: &HashMap<String, Vec<(usize, usize)>>,
     target_tmpl: &str,
     rev_tmpl: Option<&str>,
     rolled_val: f64,
 ) -> Option<(String, u8, u8, f64)> {
+    if norm_index.is_empty() {
+        return match_template_in_families_with_tier(fams, target_tmpl, rev_tmpl, rolled_val);
+    }
     let mut best_exact: Option<(String, u8, u8)> = None;
     let mut best_close: Option<(f64, String, u8, u8)> = None;
-    for fam in fams {
-        for (tier, t) in sorted_tiers_with_rank(fam) {
-            let norm = normalize_mod_template(&t.text);
-            if norm != target_tmpl && rev_tmpl.is_none_or(|rt| norm != rt) {
-                continue;
-            }
+    let mut visit_key = |key: &str| {
+        let Some(hits) = norm_index.get(key) else {
+            return;
+        };
+        for &(fam_idx, tier_idx) in hits {
+            let fam = &fams[fam_idx];
+            let t = &fam.tiers[tier_idx];
+            let tier = t.tier_rank.max(1);
             if rolled_val > 0.0
-                && let Some((lo, hi)) = parse_tier_first_range(&t.text)
+                && let Some((lo, hi)) = t.first_range.or_else(|| parse_tier_first_range(&t.text))
             {
                 if rolled_val >= lo - 1e-6 && rolled_val <= hi + 1e-6 {
                     if best_exact.as_ref().is_none_or(|b| t.ilvl > b.1) {
@@ -2285,14 +2461,81 @@ pub(crate) fn match_template_in_families_with_tier(
                 } else {
                     rolled_val - hi
                 };
-                if best_close
-                    .as_ref()
-                    .is_none_or(|b| dist < b.0 - 1e-9 || ((dist - b.0).abs() <= 1e-9 && t.ilvl > b.2))
-                {
+                if best_close.as_ref().is_none_or(|b| {
+                    dist < b.0 - 1e-9 || ((dist - b.0).abs() <= 1e-9 && t.ilvl > b.2)
+                }) {
                     best_close = Some((dist, fam.family.clone(), t.ilvl, tier));
                 }
             } else if best_close.as_ref().is_none_or(|b| t.ilvl > b.2) {
                 best_close = Some((1e9, fam.family.clone(), t.ilvl, tier));
+            }
+        }
+    };
+    visit_key(target_tmpl);
+    if let Some(rt) = rev_tmpl
+        && rt != target_tmpl
+    {
+        visit_key(rt);
+    }
+    best_exact
+        .map(|(f, i, tr)| (f, i, tr, 0.0))
+        .or_else(|| best_close.map(|(d, f, i, tr)| (f, i, tr, d)))
+}
+
+/// Match a normalized modifier template + rolled `f64` value against a list of `poe2db` [`ModFamily`]
+/// entries, returning `(family, ilvl, tier, distance)` for the tier whose range contains `rolled_val`
+/// (or closest tier).
+pub(crate) fn match_template_in_families_with_tier(
+    fams: &[ModFamily],
+    target_tmpl: &str,
+    rev_tmpl: Option<&str>,
+    rolled_val: f64,
+) -> Option<(String, u8, u8, f64)> {
+    let mut best_exact: Option<(String, u8, u8)> = None;
+    let mut best_close: Option<(f64, String, u8, u8)> = None;
+    let mut check_tier = |fam_name: &str, tier: u8, t: &ModTier| {
+        let matches = if !t.norm_text.is_empty() {
+            t.norm_text == target_tmpl || rev_tmpl.is_some_and(|rt| t.norm_text == rt)
+        } else {
+            let norm = normalize_mod_template(&t.text);
+            norm == target_tmpl || rev_tmpl.is_some_and(|rt| norm == rt)
+        };
+        if !matches {
+            return;
+        }
+        if rolled_val > 0.0
+            && let Some((lo, hi)) = parse_tier_first_range(&t.text)
+        {
+            if rolled_val >= lo - 1e-6 && rolled_val <= hi + 1e-6 {
+                if best_exact.as_ref().is_none_or(|b| t.ilvl > b.1) {
+                    best_exact = Some((fam_name.to_string(), t.ilvl, tier));
+                }
+                return;
+            }
+            let dist = if rolled_val < lo {
+                lo - rolled_val
+            } else {
+                rolled_val - hi
+            };
+            if best_close
+                .as_ref()
+                .is_none_or(|b| dist < b.0 - 1e-9 || ((dist - b.0).abs() <= 1e-9 && t.ilvl > b.2))
+            {
+                best_close = Some((dist, fam_name.to_string(), t.ilvl, tier));
+            }
+        } else if best_close.as_ref().is_none_or(|b| t.ilvl > b.2) {
+            best_close = Some((1e9, fam_name.to_string(), t.ilvl, tier));
+        }
+    };
+    for fam in fams {
+        let cached = fam.tiers.iter().all(|t| t.tier_rank > 0);
+        if cached {
+            for t in &fam.tiers {
+                check_tier(&fam.family, t.tier_rank, t);
+            }
+        } else {
+            for (tier, t) in sorted_tiers_with_rank(fam) {
+                check_tier(&fam.family, tier, t);
             }
         }
     }
