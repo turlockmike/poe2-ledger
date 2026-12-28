@@ -3684,3 +3684,524 @@ Adds 22 to 34 Fire damage to Attacks
         cat_s.short_name
     );
 }
+
+#[test]
+fn omen_of_greater_exaltation_plain_1p1s_perfect_and_catalysed_quality_consumption() {
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture()
+        .with_price("Omen of Catalysing Exaltation", 2.25)
+        .with_price("Omen of Greater Exaltation", 0.90)
+        .with_price("Omen of Sinistral Exaltation", 0.90)
+        .with_price("Omen of Dextral Exaltation", 1.70)
+        .with_price("Greater Exalted Orb", 1.70)
+        .with_price("Perfect Exalted Orb", 36.50)
+        .with_price("Flesh Catalyst", 0.30)
+        .with_price("Carapace Catalyst", 0.30)
+        .with_price("Reaver Catalyst", 0.30)
+        .with_price("Neural Catalyst", 0.30)
+        .with_price("Xoph's Catalyst", 0.30)
+        .with_price("Tul's Catalyst", 0.30)
+        .with_price("Chayula's Catalyst", 0.30);
+
+    let mut overrides = ModelOverridesFile::default();
+    let ring_ov = overrides.mod_mult_overrides.entry("Ring".into()).or_default();
+    ring_ov.insert("+# to maximum Energy Shield".into(), 6.0);
+    ring_ov.insert("+#% to Chaos Resistance".into(), 5.0);
+
+    // 1. Deterministic 1P+1S open Ring (2P + 2S held -> P3 + S3 open, 0 side omen!)
+    let ring_1p1s = "\
+Item Class: Rings
+Rarity: Rare
+Twin Band
+Gold Ring
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Athlete's\" (Tier: 1) — Life }
++84(80-89) to maximum Life
+{ Prefix Modifier \"Sapphire\" (Tier: 1) — Mana }
++58(50-65) to maximum Mana
+{ Suffix Modifier \"of the Polar\" (Tier: 1) — Cold, Resistance }
++43(41-45)% to Cold Resistance
+{ Suffix Modifier \"of Radiance\" (Tier: 1) }
+10% increased Light Radius";
+
+    let parsed_1p1s = parse_poe2_item(ring_1p1s, &pdb).expect("parse 1P1S ring");
+    let verdict_1p1s = make_verdict(8.0, 7.2, None, None, V3PriceSource::LocalModel);
+    let (moves_1p1s, _) = generate_candidate_moves_with_model(
+        &parsed_1p1s,
+        ring_1p1s,
+        &pdb,
+        &prices,
+        &verdict_1p1s,
+        &LocalFactorModel::default(),
+        &overrides,
+    );
+
+    let ge_ps = moves_1p1s
+        .iter()
+        .find(|m| m.move_id == "greater_exaltation_ps")
+        .expect("expected deterministic 1P+1S Greater Exaltation move");
+    let pge_ps = moves_1p1s
+        .iter()
+        .find(|m| m.move_id == "perfect_greater_exaltation_ps")
+        .expect("expected deterministic 1P+1S Perfect Greater Exaltation move");
+    assert!(
+        !moves_1p1s
+            .iter()
+            .any(|m| m.move_id.ends_with("_sin_2p") || m.move_id.ends_with("_dex_2s")),
+        "1P+1S ring must NOT emit 2P Sinistral or 2S Dextral Greater Exaltation moves"
+    );
+    let expected_ge_cost = (0.90 + 1.70) / 22.5;
+    assert!(
+        (ge_ps.cost_div - expected_ge_cost).abs() < 0.001,
+        "1P+1S Greater Exaltation charges 0 side omen (expected {expected_ge_cost:.4}d, got {:.4}d)",
+        ge_ps.cost_div
+    );
+    let expected_pge_cost = (0.90 + 36.50) / 22.5;
+    assert!(
+        (pge_ps.cost_div - expected_pge_cost).abs() < 0.001,
+        "1P+1S Perfect Greater Exaltation cost mismatch: got {:.4}d",
+        pge_ps.cost_div
+    );
+    let prob_sum: f64 = ge_ps.outcomes.iter().map(|o| o.prob).sum();
+    assert!(
+        (prob_sum - 1.0).abs() < 1e-6,
+        "1P+1S Greater Exaltation probabilities must sum to 1.0, got {prob_sum}"
+    );
+    assert!(
+        ge_ps.outcomes.len() >= 2 && ge_ps.outcomes.len() <= 5,
+        "expected compact 2..=5 bucketed outcomes, got {}",
+        ge_ps.outcomes.len()
+    );
+    // Verify each outcome actually adds 2 new mods (4 -> 6 mods total)
+    for out in &ge_ps.outcomes {
+        let txt = out.synthesized_text.as_deref().expect("synthesized text");
+        let p_out = parse_poe2_item(txt, &pdb).expect("parse 2-mod exalt outcome");
+        assert_eq!(
+            p_out.mods.len(),
+            6,
+            "1P+1S Greater Exaltation outcome '{}' must add exactly 2 mods (4 -> 6), got {}",
+            out.label,
+            p_out.mods.len()
+        );
+    }
+
+    // 2. Stacked Catalysing Exaltation + Greater Exaltation on Q0 Ring (1x quality charge boosts BOTH mods)
+    let cge_ps = moves_1p1s
+        .iter()
+        .find(|m| m.move_id == "catalysed_greater_exaltation_ps")
+        .expect("expected stacked Catalysing + Greater Exaltation on 1P+1S ring");
+    assert!(
+        cge_ps.short_name.contains("Cat.") && cge_ps.short_name.contains("Gr. Exaltation"),
+        "stacked short_name must name catalyst + Gr. Exaltation, got: {}",
+        cge_ps.short_name
+    );
+    assert!(
+        cge_ps.target_mod.contains("x2 mods"),
+        "target_mod must note 2-mod boost from 1x quality consumption: {}",
+        cge_ps.target_mod
+    );
+
+    // 3. Pre-catalyzed Q20% (Life Modifiers) Ring: stacked Catalysing + Greater Exaltation must
+    //    consume existing Q20% quality honestly (strip Q20 -> Q0% or pay +20x Flesh Catalyst restore)
+    let ring_q20 = "\
+Item Class: Rings
+Rarity: Rare
+Catalysed Band
+Gold Ring
+--------
+Quality (Life Modifiers): +20% (augmented)
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Athlete's\" (Tier: 1) — Life — 20% Increased }
++84(80-89) to maximum Life
+{ Prefix Modifier \"Sapphire\" (Tier: 1) — Mana }
++58(50-65) to maximum Mana
+{ Suffix Modifier \"of the Polar\" (Tier: 1) — Cold, Resistance }
++43(41-45)% to Cold Resistance
+{ Suffix Modifier \"of Radiance\" (Tier: 1) }
+10% increased Light Radius";
+    let parsed_q20 = parse_poe2_item(ring_q20, &pdb).expect("parse Q20 ring");
+    let (moves_q20, _) = generate_candidate_moves_with_model(
+        &parsed_q20,
+        ring_q20,
+        &pdb,
+        &prices,
+        &verdict_1p1s,
+        &LocalFactorModel::default(),
+        &overrides,
+    );
+    let cge_q20 = moves_q20
+        .iter()
+        .find(|m| m.move_id == "catalysed_greater_exaltation_ps")
+        .expect("expected stacked Catalysing + Greater Exaltation on Q20 ring");
+    let restores_q = cge_q20.target_mod.contains("+re-apply");
+    if restores_q {
+        assert!(
+            cge_q20
+                .plan_steps
+                .iter()
+                .any(|s| s.contains("Re-apply ~20x Flesh Catalyst")),
+            "restore branch must include re-apply step: {:?}",
+            cge_q20.plan_steps
+        );
+    } else {
+        for out in &cge_q20.outcomes {
+            let txt = out.synthesized_text.as_deref().expect("Q0 outcome text");
+            assert!(
+                !txt.contains("Quality (Life Modifiers)"),
+                "non-restored branch must strip consumed Q20% quality:\n{txt}"
+            );
+            assert!(
+                out.algebra.is_none(),
+                "non-restored Q0% branch must not use algebraic root reuse"
+            );
+        }
+    }
+}
+
+#[test]
+fn unrevealed_desecrated_real_unveil_vs_echoes_ev_and_legal_pre_unveil_crafts() {
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture()
+        .with_price("Omen of Abyssal Echoes", 45.0) // 2.0d
+        .with_price("Omen of Greater Exaltation", 0.90)
+        .with_price("Omen of Catalysing Exaltation", 2.25)
+        .with_price("Auric Gold", 35.0);
+
+    let mut overrides = ModelOverridesFile::default();
+    let ring_ov = overrides.mod_mult_overrides.entry("Ring".into()).or_default();
+    ring_ov.insert("+# to maximum Energy Shield".into(), 6.0);
+    ring_ov.insert("+#% to Chaos Resistance".into(), 5.0);
+
+    // Rare Ring: P1 = T1 Life (keeper), P2 = Desecrated Prefix (unrevealed!), S1 = Light Radius (weak).
+    // Open slots: 1P (P3) + 2S (S2, S3) -> legal pre-unveil Exalt / Greater Exaltation / Forgemark on S1!
+    let veiled_ring = "\
+Item Class: Rings
+Rarity: Rare
+Dusk Loop
+Gold Ring
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Athlete's\" (Tier: 1) — Life }
++84(80-89) to maximum Life
+{ Prefix Modifier \"Veiled\" }
+Desecrated Prefix
+{ Suffix Modifier \"of Radiance\" (Tier: 6) }
+10% increased Light Radius";
+
+    let parsed = parse_poe2_item(veiled_ring, &pdb).expect("parse veiled ring");
+    let mut pricing = make_verdict(5.0, 4.5, None, None, V3PriceSource::LocalModel);
+    pricing.ml_estimate = Some(crate::poe2price::Poe2PriceEstimate {
+        price_div: 5.0,
+        confidence: 70,
+        mod_factors: vec![
+            crate::poe2price::Poe2PriceModFactor {
+                factor: 2.2,
+                text: "+84 to maximum Life".into(),
+            },
+            crate::poe2price::Poe2PriceModFactor {
+                factor: 0.95,
+                text: "10% increased Light Radius".into(),
+            },
+        ],
+        ..Default::default()
+    });
+
+    let (moves, _) = generate_candidate_moves_with_model(
+        &parsed,
+        veiled_ring,
+        &pdb,
+        &prices,
+        &pricing,
+        &LocalFactorModel::default(),
+        &overrides,
+    );
+
+    // 1. Both plain Unveil (1x3, 0d) and Echoes Unveil (2x3, 2.0d) are emitted with real outcomes
+    let uv_plain = moves
+        .iter()
+        .find(|m| m.move_id == "unveil_required")
+        .expect("plain unveil_required");
+    let uv_echo = moves
+        .iter()
+        .find(|m| m.move_id == "unveil_echoes")
+        .expect("Omen of Abyssal Echoes unveil_echoes");
+    assert_eq!(uv_plain.badge, "UNVEIL");
+    assert_eq!(uv_echo.badge, "UNVEIL");
+    assert!((uv_plain.cost_div - 0.0).abs() < 1e-9);
+    assert!((uv_echo.cost_div - 2.0).abs() < 0.01);
+    assert!(
+        uv_echo.outcomes[0].prob > uv_plain.outcomes[0].prob,
+        "2x3 Echoes top-hit prob ({:.3}) must exceed 1x3 plain ({:.3})",
+        uv_echo.outcomes[0].prob,
+        uv_plain.outcomes[0].prob
+    );
+    // Unveil outcomes must replace the `Desecrated Prefix` placeholder
+    for out in &uv_plain.outcomes {
+        let txt = out.synthesized_text.as_deref().expect("real unveil text");
+        assert!(
+            !txt.contains("Desecrated Prefix"),
+            "unveil outcome must replace placeholder:\n{txt}"
+        );
+    }
+
+    // 2. Legal pre-unveil moves are NOT blocked, while Desecrate/Omen of Light ARE blocked
+    assert!(moves.iter().any(|m| m.move_id == "exalt_open_p"));
+    assert!(moves.iter().any(|m| m.move_id == "exalt_open_s"));
+    assert!(moves.iter().any(|m| m.move_id == "greater_exaltation_mixed"));
+    assert!(moves.iter().any(|m| m.move_id == "greater_exaltation_dex_2s"));
+    assert!(
+        !moves
+            .iter()
+            .any(|m| m.move_id.starts_with("desecrate_") || m.move_id == "omen_of_light"),
+        "already-veiled item must NOT emit Desecrate or Omen of Light"
+    );
+
+    // Forgemark IS legal on S1 (`10% increased Light Radius`) and must NEVER target `Desecrated Prefix`!
+    let fm = moves
+        .iter()
+        .find(|m| m.move_id == "forgemark_1x")
+        .expect("forgemark_1x should target non-veiled weak S1");
+    assert!(
+        fm.target_mod.to_ascii_lowercase().contains("light radius"),
+        "Forgemark must target non-veiled Light Radius, got: {}",
+        fm.target_mod
+    );
+    assert!(
+        !fm.target_mod.to_ascii_lowercase().contains("desecrated"),
+        "Forgemark must NEVER target an unrevealed Desecrated mod!"
+    );
+
+    // 3. Evaluate & rerank: Echoes wins when top ES unveil jackpot makes 2x3 > 1x3, and STOP
+    //    NEVER beats UNVEIL even under a huge min_craft_net_div!
+    let ranked = evaluate_candidates_with_evaluator(&moves, &pricing, 0.25, |texts| {
+        texts
+            .iter()
+            .map(|t| {
+                if t.contains("maximum Energy Shield (desecrated)") {
+                    Some(30.0)
+                } else {
+                    Some(5.2)
+                }
+            })
+            .collect()
+    });
+    assert_eq!(
+        ranked[0].move_id, "unveil_echoes",
+        "Echoes unveil should win when 2x3 jackpot EV beats 1x3 + 2.0d cost, got {:?}",
+        ranked[0]
+    );
+    let stop_pos = ranked.iter().position(|m| m.move_id == "stop").expect("stop");
+    let plain_pos = ranked
+        .iter()
+        .position(|m| m.move_id == "unveil_required")
+        .expect("unveil_required");
+    assert!(plain_pos < stop_pos, "free UNVEIL must always rank ahead of STOP");
+
+    // Even with a huge hurdle (50d), rerank_advisor_moves must keep free UNVEIL ahead of STOP!
+    let reranked_high_hurdle = rerank_advisor_moves(&ranked, 5.0, 50.0);
+    assert_eq!(
+        reranked_high_hurdle[0].badge, "UNVEIL",
+        "STOP must NEVER beat UNVEIL even at high min_craft_net_div, got {:?}",
+        reranked_high_hurdle[0]
+    );
+}
+
+#[test]
+fn perfect_iron_rune_breakpoint_upgrade_and_armour_evasion_labels() {
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture()
+        .with_price("Perfect Iron Rune", 20.47)
+        .with_price("Greater Iron Rune", 0.81);
+    let verdict = make_verdict(8.0, 7.2, None, None, V3PriceSource::LocalModel);
+
+    // 1. Q20 2S Armour Gloves already filled with 2x Greater Iron Runes (36%) ->
+    //    `finish_q20_iron` NOT emitted; `finish_q20_perfect_iron` IS emitted with `AR` label!
+    let armour_gloves_q20_greater = "\
+Item Class: Gloves
+Rarity: Rare
+Iron Fist
+Ornate Mitts
+--------
+Quality: +20% (augmented)
+Armour: 486 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+36% increased Armour, Evasion and Energy Shield (rune)
+--------
++80 to Armour
+85% increased Armour
++38% to Fire Resistance";
+    let parsed_ar = parse_poe2_item(armour_gloves_q20_greater, &pdb).expect("parse AR gloves");
+    let (moves_ar, _) = generate_candidate_moves_with_model(
+        &parsed_ar,
+        armour_gloves_q20_greater,
+        &pdb,
+        &prices,
+        &verdict,
+        &LocalFactorModel::default(),
+        &ModelOverridesFile::default(),
+    );
+    assert!(
+        !moves_ar.iter().any(|m| m.move_id == "finish_q20_iron"),
+        "already-Q20 Greater-Iron gloves must not emit finish_q20_iron"
+    );
+    let perf_ar = moves_ar
+        .iter()
+        .find(|m| m.move_id == "finish_q20_perfect_iron")
+        .expect("Q20 Greater-Iron AR gloves must emit finish_q20_perfect_iron upgrade");
+    assert_eq!(perf_ar.short_name, "Perf. Iron Runes");
+    assert!(
+        perf_ar.action_label.contains("AR)"),
+        "Armour base finishing label must show AR, got: {}",
+        perf_ar.action_label
+    );
+    let expected_2_perf_cost = (2.0 * 20.47) / 22.5;
+    assert!(
+        (perf_ar.cost_div - expected_2_perf_cost).abs() < 0.01,
+        "2x Perfect Iron Rune upgrade cost should be ~{expected_2_perf_cost:.4}d, got {:.4}d",
+        perf_ar.cost_div
+    );
+    let perf_txt = perf_ar.outcomes[0]
+        .synthesized_text
+        .as_deref()
+        .expect("synthesized Perfect Iron text");
+    assert!(
+        perf_txt.contains("40% increased Armour, Evasion and Energy Shield (rune)"),
+        "2x Greater (36%) must upgrade to 2x Perfect (40%):\n{perf_txt}"
+    );
+    // Crossing a valuable AR breakpoint (+4.0d value jump vs ~1.82d cost) beats STOP!
+    let ranked_ar = evaluate_candidates_with_evaluator(&moves_ar, &verdict, 0.25, |texts| {
+        texts
+            .iter()
+            .map(|t| {
+                if t.contains("40% increased Armour, Evasion and Energy Shield (rune)") {
+                    Some(12.0)
+                } else {
+                    Some(8.0)
+                }
+            })
+            .collect()
+    });
+    assert_eq!(
+        ranked_ar[0].move_id, "finish_q20_perfect_iron",
+        "Perfect Iron Rune breakpoint jump must beat STOP, got {:?}",
+        ranked_ar[0]
+    );
+
+    // 2. Q0 2S Evasion Boots -> BOTH Greater & Perfect Iron finishing show `EV` labels!
+    let evasion_boots_q0 = "\
+Item Class: Boots
+Rarity: Rare
+Wind Stride
+Lizardscale Boots
+--------
+Evasion Rating: 240 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
++60 to Evasion Rating
+75% increased Evasion Rating
+35% increased Movement Speed";
+    let parsed_ev = parse_poe2_item(evasion_boots_q0, &pdb).expect("parse EV boots");
+    let (moves_ev, _) = generate_candidate_moves_with_model(
+        &parsed_ev,
+        evasion_boots_q0,
+        &pdb,
+        &prices,
+        &verdict,
+        &LocalFactorModel::default(),
+        &ModelOverridesFile::default(),
+    );
+    let gr_ev = moves_ev
+        .iter()
+        .find(|m| m.move_id == "finish_q20_iron")
+        .expect("Q0 EV boots must emit finish_q20_iron");
+    let pf_ev = moves_ev
+        .iter()
+        .find(|m| m.move_id == "finish_q20_perfect_iron")
+        .expect("Q0 EV boots must emit finish_q20_perfect_iron");
+    assert!(
+        gr_ev.action_label.contains("EV)"),
+        "Evasion Greater Iron label must show EV, got: {}",
+        gr_ev.action_label
+    );
+    assert!(
+        pf_ev.action_label.contains("EV)"),
+        "Evasion Perfect Iron label must show EV, got: {}",
+        pf_ev.action_label
+    );
+
+    // 3. Q20 2S Horror ES Gloves with 2x Greater Iron Runes (56%) -> upgrades to 64% (32% ea)!
+    let horror_gloves = "\
+Item Class: Gloves
+Rarity: Rare
+Dread Grasp
+Sirenscale Gloves
+--------
+Quality: +20% (augmented)
+Energy Shield: 310 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+56% increased Armour, Evasion and Energy Shield (rune)
+--------
++55 to maximum Energy Shield
+85% increased Energy Shield
+60% increased effect of Socketed Augment Items (crafted)";
+    let parsed_h = parse_poe2_item(horror_gloves, &pdb).expect("parse Horror gloves");
+    let (moves_h, _) = generate_candidate_moves_with_model(
+        &parsed_h,
+        horror_gloves,
+        &pdb,
+        &prices,
+        &verdict,
+        &LocalFactorModel::default(),
+        &ModelOverridesFile::default(),
+    );
+    let pf_h = moves_h
+        .iter()
+        .find(|m| m.move_id == "finish_q20_perfect_iron")
+        .expect("Q20 Horror Greater-Iron gloves must emit Perfect Iron upgrade");
+    let pf_h_txt = pf_h.outcomes[0].synthesized_text.as_deref().expect("Horror perf txt");
+    assert!(
+        pf_h_txt.contains("64% increased Armour, Evasion and Energy Shield (rune)"),
+        "Horror 2x Perfect Iron Runes must project 64% (32% ea):\n{pf_h_txt}"
+    );
+    assert!(
+        pf_h.action_label.contains("ES)"),
+        "ES Horror gloves label must show ES, got: {}",
+        pf_h.action_label
+    );
+
+    // 4. Already Q20 + 2x Perfect Iron Runes (40%) must NOT emit finish_q20_perfect_iron!
+    let already_perfect = armour_gloves_q20_greater.replace(
+        "36% increased Armour, Evasion and Energy Shield (rune)",
+        "40% increased Armour, Evasion and Energy Shield (rune)",
+    );
+    let parsed_done = parse_poe2_item(&already_perfect, &pdb).expect("parse already perfect");
+    let (moves_done, _) = generate_candidate_moves_with_model(
+        &parsed_done,
+        &already_perfect,
+        &pdb,
+        &prices,
+        &verdict,
+        &LocalFactorModel::default(),
+        &ModelOverridesFile::default(),
+    );
+    assert!(
+        !moves_done.iter().any(|m| m.move_id == "finish_q20_perfect_iron"),
+        "already-Perfect Iron Rune item must NOT re-emit finish_q20_perfect_iron"
+    );
+}

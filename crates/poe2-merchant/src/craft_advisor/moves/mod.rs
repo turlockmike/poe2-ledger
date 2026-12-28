@@ -375,20 +375,37 @@ pub fn generate_candidate_moves_with_model(
 
     let ctx = MoveContext::new(parsed, item_text, pdb, prices, pricing, local_model, overrides);
 
-    // A veiled mod has to be revealed before anything else.
-    if ctx.has_veiled {
-        moves.push(finish::reveal_first(&ctx));
-        warnings.push("Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.".to_string());
-    }
     let is_fractured = parsed.fractured_item || parsed.mods.iter().any(|m| m.fractured);
     if !is_fractured && parsed.ilvl >= 65 && is_combined_hybrid_es_trap(parsed) {
         warnings.push("Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.".to_string());
     }
-    moves.extend(finish::quality_and_iron_runes(&ctx));
-    moves.extend(finish::catalyse(&ctx, &mut warnings));
+
     if ctx.has_veiled {
+        let pending_forgemark = rules::has_pending_forgemark_or_bloodmark(item_text);
+        if pending_forgemark {
+            moves.push(finish::reveal_first(&ctx));
+            warnings.push("Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.".to_string());
+            moves.extend(finish::quality_and_iron_runes(&ctx));
+            return (moves, warnings);
+        }
+        // Unrevealed Desecrated Prefix/Suffix: evaluate REAL Well of Souls (1x3) & Abyssal Echoes
+        // (2x3) unveil EV AND allow legal pre-unveil moves (open-slot Exalt / Greater Exaltation /
+        // Catalysing Exaltation and Forgemark on OTHER non-veiled mods).
+        moves.extend(finish::unveil_desecrated(&ctx));
+        warnings.push("Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.".to_string());
+        moves.extend(finish::quality_and_iron_runes(&ctx));
+        if ctx.is_rare && !pdb.is_empty() {
+            moves.extend(open_slot::greater_exalt(&ctx, &mut warnings));
+            moves.extend(open_slot::greater_exaltation(&ctx, &mut warnings));
+            moves.extend(open_slot::catalysed_exalt(&ctx, &mut warnings));
+            moves.extend(open_slot::catalysed_greater_exaltation(&ctx, &mut warnings));
+            moves.extend(forgemark::one_or_two(&ctx, &mut warnings));
+        }
         return (moves, warnings);
     }
+
+    moves.extend(finish::quality_and_iron_runes(&ctx));
+    moves.extend(finish::catalyse(&ctx, &mut warnings));
     if !ctx.is_rare {
         moves.extend(magic::normal_or_magic(&ctx, &mut warnings));
         return (moves, warnings);
@@ -410,7 +427,9 @@ pub fn generate_candidate_moves_with_model(
     moves.extend(open_slot::full_side_desecrate(&ctx, &mut warnings));
     moves.extend(open_slot::omen_of_light(&ctx, &mut warnings));
     moves.extend(open_slot::greater_exalt(&ctx, &mut warnings));
+    moves.extend(open_slot::greater_exaltation(&ctx, &mut warnings));
     moves.extend(open_slot::catalysed_exalt(&ctx, &mut warnings));
+    moves.extend(open_slot::catalysed_greater_exaltation(&ctx, &mut warnings));
     moves.extend(cycle::two_fractured_sides(&ctx, &mut warnings));
     moves.extend(forgemark::one_or_two(&ctx, &mut warnings));
     moves.extend(chaos::fractured_lone_mod_chaos(&ctx, &mut warnings));

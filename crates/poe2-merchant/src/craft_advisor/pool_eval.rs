@@ -8,7 +8,7 @@
 #![forbid(unsafe_code)]
 
 use crate::craft_advisor::moves::{CandidateOutcome, OutcomeAlgebra};
-use crate::craft_advisor::synth::remove_mod_and_add;
+use crate::craft_advisor::synth::{add_two_mods, remove_mod_and_add};
 use crate::local_model::{LocalFactorModel, ModelOverridesFile, normalize_mod_key_and_roll};
 use poe2_craft_solver::estimates::{
     BLOODMARK_WEIGHTS, CATALYST_WEIGHT, FORGEMARK_REVEAL, SIDE_BY_WEIGHT,
@@ -804,33 +804,14 @@ pub fn evaluate_replacement_move(
     )
 }
 
-/// Boil exact odds (best mods first) down to top mods and at most three outcomes to price.
-#[allow(clippy::too_many_arguments)]
-fn summarize_pool_move(
-    parsed: &ParsedItem,
-    item_text: &str,
+type ScoredModSlice = Vec<(ScoredPoolMod, f64)>;
+
+/// Partition exact single-draw odds (best-first) into 3 probability-bounded quantiles
+/// (`Top`, `Mid`, `Miss`) so a single jackpot outlier never inflates EV across broad pool mass.
+fn partition_pool_buckets(
     dist: &[(ScoredPoolMod, f64)],
-    pool_size: usize,
-    estimates: Vec<&'static Estimate>,
-    removed_factor_of: impl Fn(Option<usize>) -> f64,
-    mark_fractured: bool,
-    mark_desecrated: bool,
-    verb_label: &str,
     ref_div: f64,
-) -> Option<ExactPoolEval> {
-    if dist.is_empty() {
-        return None;
-    }
-    let local_ev_div: f64 = dist.iter().map(|(e, p)| e.est_value_div * p).sum();
-
-    // Top-6 exact individual mod odds (deduplicated by family for clean display, summing tier probs)
-    let top_mod_odds = summarize_top_mod_odds(dist, 6);
-
-    // Partition exact distribution into 3 tight, probability-bounded quantiles anchored to Stage C:
-    //   1. Top Hit: strictly above `ref_div * 1.15`, capped at <= 25% cumulative mass (so a single
-    //      jackpot exemplar can NEVER be multiplied by 60%–100% of a broad pool!)
-    //   2. Mid:     entries >= `ref_div * 0.98`, capped at <= 35% cumulative mass
-    //   3. Miss:    remaining pool mass (priced algebraically via `RemoveModFactor`)
+) -> (ScoredModSlice, ScoredModSlice, ScoredModSlice) {
     let hit_thresh = ref_div * 1.15;
     let mid_thresh = ref_div * 0.98;
 
@@ -844,7 +825,7 @@ fn summarize_pool_move(
 
     if unlearned_flat {
         // Cold-start slot (no learned curves yet): split by exact cumulative probability quantiles
-        // so Stage C `poe2price -m` anchors real top + mid `poe2db` mods while keeping miss algebraic.
+        // so Stage C anchors real top + mid `poe2db` mods while keeping miss algebraic.
         let mut acc = 0.0_f64;
         for item in dist {
             if acc < 0.15 {
@@ -879,6 +860,832 @@ fn summarize_pool_move(
             top_slice = mid_slice.drain(..split_at).collect();
         }
     }
+
+    (top_slice, mid_slice, miss_slice)
+}
+
+/// Side-targeting mode for `Omen of Greater Exaltation` (adds 2 modifiers with one Exalted Orb).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TwoModSideMode {
+    /// Both modifiers land on Prefix (`p_open >= 2 && s_open == 0`, or with `Sinistral Exaltation`).
+    TwoPrefix,
+    /// Both modifiers land on Suffix (`s_open >= 2 && p_open == 0`, or with `Dextral Exaltation`).
+    TwoSuffix,
+    /// Deterministic 1 Prefix + 1 Suffix (`p_open == 1 && s_open == 1`, 0 side omen).
+    OnePrefixOneSuffix,
+    /// Mixed open slots without side omen (`p_open >= 1 && s_open >= 1 && p_open + s_open >= 3`).
+    Mixed { p_open: u8, s_open: u8 },
+}
+
+fn pool_family_key(m: &ScoredPoolMod) -> String {
+    if !m.family.is_empty() {
+        m.family.to_ascii_lowercase()
+    } else {
+        m.text.to_ascii_lowercase()
+    }
+}
+
+/// Pick two representative modifiers `(mod_a, mod_b)` from `(slice_a, slice_b)` whose families are
+/// strictly distinct (falling back across `fallback` if `slice_b` only shares `mod_a`'s family).
+fn distinct_bucket_pair(
+    slice_a: &[(ScoredPoolMod, f64)],
+    slice_b: &[(ScoredPoolMod, f64)],
+    fallback: &[(ScoredPoolMod, f64)],
+) -> Option<(String, String)> {
+    let rep_a = representative_bucket_entry(slice_a)?;
+    let key_a = pool_family_key(rep_a);
+    let filt_b: Vec<(ScoredPoolMod, f64)> = slice_b
+        .iter()
+        .filter(|(m, _)| pool_family_key(m) != key_a)
+        .cloned()
+        .collect();
+    if let Some(rep_b) = representative_bucket_entry(&filt_b) {
+        return Some((rep_a.text.clone(), rep_b.text.clone()));
+    }
+    let filt_fb: Vec<(ScoredPoolMod, f64)> = fallback
+        .iter()
+        .filter(|(m, _)| pool_family_key(m) != key_a)
+        .cloned()
+        .collect();
+    let rep_b = representative_bucket_entry(&filt_fb)?;
+    Some((rep_a.text.clone(), rep_b.text.clone()))
+}
+
+struct SameSideTwoModEval {
+    pool_size: usize,
+    expected_rem_w: f64,
+    local_ev_div: f64,
+    family_odds: Vec<(String, ModOddsEntry)>,
+    both_top: (f64, Option<(String, String)>),
+    top_mid: (f64, Option<(String, String)>),
+    top_miss: (f64, Option<(String, String)>),
+    mid_only: (f64, Option<(String, String)>),
+    miss_both: (f64, Option<(String, String)>),
+    estimates: Vec<&'static Estimate>,
+}
+
+fn eval_same_side_two_mod(
+    pool: Vec<ScoredPoolMod>,
+    base_div: f64,
+) -> Option<SameSideTwoModEval> {
+    let pool_size = pool.len();
+    if pool_size < 2 {
+        return None;
+    }
+    let (dist, draw) = best_drawn(pool, 1);
+    if dist.is_empty() {
+        return None;
+    }
+    let (top_slice, mid_slice, miss_slice) = partition_pool_buckets(&dist, base_div);
+
+    struct FamAgg {
+        key: String,
+        w: f64,
+        wb: [f64; 3],
+        wm: f64,
+        best_text: String,
+        best_val: f64,
+        is_lord: bool,
+    }
+
+    let mut fam_map: HashMap<String, usize> = HashMap::new();
+    let mut fams: Vec<FamAgg> = Vec::new();
+    let mut add_slice = |slice: &[(ScoredPoolMod, f64)], bucket: usize| {
+        for (m, _) in slice {
+            let w = m.weight.max(0.0);
+            if w <= 0.0 {
+                continue;
+            }
+            let key = pool_family_key(m);
+            let mult = (m.est_value_div / base_div).clamp(0.15, 40.0);
+            if let Some(&idx) = fam_map.get(&key) {
+                let agg = &mut fams[idx];
+                agg.w += w;
+                agg.wb[bucket] += w;
+                agg.wm += w * mult;
+                if m.est_value_div > agg.best_val {
+                    agg.best_val = m.est_value_div;
+                    agg.best_text = m.text.clone();
+                }
+            } else {
+                let idx = fams.len();
+                fam_map.insert(key.clone(), idx);
+                let mut wb = [0.0_f64; 3];
+                wb[bucket] = w;
+                fams.push(FamAgg {
+                    key,
+                    w,
+                    wb,
+                    wm: w * mult,
+                    best_text: m.text.clone(),
+                    best_val: m.est_value_div,
+                    is_lord: m.is_lord,
+                });
+            }
+        }
+    };
+    add_slice(&top_slice, 0);
+    add_slice(&mid_slice, 1);
+    add_slice(&miss_slice, 2);
+
+    if fams.len() < 2 {
+        return None;
+    }
+    let total_w: f64 = fams.iter().map(|f| f.w).sum();
+    if total_w <= 1e-12 {
+        return None;
+    }
+    let mut wb_total = [0.0_f64; 3];
+    let mut s_wm = 0.0_f64;
+    let mut s_ratio = 0.0_f64;
+    let mut expected_rem_w = 0.0_f64;
+    for f in &fams {
+        for b in 0..3 {
+            wb_total[b] += f.wb[b];
+        }
+        s_wm += f.wm;
+        let rem = (total_w - f.w).max(0.0);
+        expected_rem_w += (f.w / total_w) * rem;
+        if rem > 1e-12 {
+            s_ratio += f.w / rem;
+        }
+    }
+
+    let mut pb = [[0.0_f64; 3]; 3];
+    let mut exp_mult_prod = 0.0_f64;
+    let mut family_odds: Vec<(String, ModOddsEntry)> = Vec::with_capacity(fams.len());
+    for f in &fams {
+        let rem = total_w - f.w;
+        if rem <= 1e-12 {
+            continue;
+        }
+        let p1 = f.w / total_w;
+        let m1 = f.wm / f.w;
+        let cond_m2 = (s_wm - f.wm) / rem;
+        exp_mult_prod += p1 * (m1 * cond_m2).clamp(0.15, 60.0);
+        for b1 in 0..3 {
+            if f.wb[b1] <= 0.0 {
+                continue;
+            }
+            let p_b1 = f.wb[b1] / total_w;
+            for b2 in 0..3 {
+                let rem_b2 = (wb_total[b2] - f.wb[b2]).max(0.0);
+                pb[b1][b2] += p_b1 * (rem_b2 / rem);
+            }
+        }
+        let p_hit_two = (p1 * (1.0 + (s_ratio - f.w / rem).max(0.0))).clamp(0.0, 1.0);
+        family_odds.push((
+            f.key.clone(),
+            ModOddsEntry {
+                mod_text: f.best_text.clone(),
+                prob: p_hit_two,
+                est_value_div: f.best_val,
+                is_lord: f.is_lord,
+            },
+        ));
+    }
+
+    let p_both_top = pb[0][0];
+    let p_top_mid = pb[0][1] + pb[1][0];
+    let p_top_miss = pb[0][2] + pb[2][0];
+    let p_mid_both = pb[1][1];
+    let p_mid_miss = pb[1][2] + pb[2][1];
+    let p_mid_only = p_mid_both + p_mid_miss;
+    let p_miss_both = pb[2][2];
+
+    let rep_both_top = distinct_bucket_pair(&top_slice, &top_slice, &dist);
+    let rep_top_mid = distinct_bucket_pair(&top_slice, &mid_slice, &dist);
+    let rep_top_miss = distinct_bucket_pair(&top_slice, &miss_slice, &dist);
+    let rep_mid_only = if p_mid_both >= p_mid_miss {
+        distinct_bucket_pair(&mid_slice, &mid_slice, &dist)
+            .or_else(|| distinct_bucket_pair(&mid_slice, &miss_slice, &dist))
+    } else {
+        distinct_bucket_pair(&mid_slice, &miss_slice, &dist)
+            .or_else(|| distinct_bucket_pair(&mid_slice, &mid_slice, &dist))
+    };
+    let rep_miss_both = distinct_bucket_pair(&miss_slice, &miss_slice, &dist);
+
+    Some(SameSideTwoModEval {
+        pool_size,
+        expected_rem_w,
+        local_ev_div: base_div * exp_mult_prod.max(0.15),
+        family_odds,
+        both_top: (p_both_top, rep_both_top),
+        top_mid: (p_top_mid, rep_top_mid),
+        top_miss: (p_top_miss, rep_top_miss),
+        mid_only: (p_mid_only, rep_mid_only),
+        miss_both: (p_miss_both, rep_miss_both),
+        estimates: draw.estimates().to_vec(),
+    })
+}
+
+struct SingleSideSummary {
+    pool_size: usize,
+    total_w: f64,
+    exp_mult: f64,
+    p_top: f64,
+    p_mid: f64,
+    p_miss: f64,
+    top_slice: Vec<(ScoredPoolMod, f64)>,
+    mid_slice: Vec<(ScoredPoolMod, f64)>,
+    miss_slice: Vec<(ScoredPoolMod, f64)>,
+    dist: Vec<(ScoredPoolMod, f64)>,
+    family_odds: Vec<(String, ModOddsEntry)>,
+    estimates: Vec<&'static Estimate>,
+}
+
+fn summarize_single_side_for_pair(
+    pool: Vec<ScoredPoolMod>,
+    base_div: f64,
+) -> Option<SingleSideSummary> {
+    let pool_size = pool.len();
+    if pool_size == 0 {
+        return None;
+    }
+    let total_w: f64 = pool.iter().map(|m| m.weight.max(0.0)).sum();
+    if total_w <= 1e-12 {
+        return None;
+    }
+    let (dist, draw) = best_drawn(pool, 1);
+    if dist.is_empty() {
+        return None;
+    }
+    let exp_mult: f64 = dist
+        .iter()
+        .map(|(m, p)| (m.est_value_div / base_div).clamp(0.15, 40.0) * p)
+        .sum();
+    let (top_slice, mid_slice, miss_slice) = partition_pool_buckets(&dist, base_div);
+    let p_top: f64 = top_slice.iter().map(|(_, p)| *p).sum();
+    let p_mid: f64 = mid_slice.iter().map(|(_, p)| *p).sum();
+    let p_miss: f64 = miss_slice.iter().map(|(_, p)| *p).sum();
+    let mut by_fam: HashMap<String, ModOddsEntry> = HashMap::new();
+    for (m, p) in &dist {
+        let key = pool_family_key(m);
+        by_fam
+            .entry(key)
+            .and_modify(|acc| {
+                acc.prob += *p;
+                if m.est_value_div > acc.est_value_div {
+                    acc.mod_text = m.text.clone();
+                    acc.est_value_div = m.est_value_div;
+                }
+            })
+            .or_insert_with(|| ModOddsEntry {
+                mod_text: m.text.clone(),
+                prob: *p,
+                est_value_div: m.est_value_div,
+                is_lord: m.is_lord,
+            });
+    }
+    Some(SingleSideSummary {
+        pool_size,
+        total_w,
+        exp_mult: exp_mult.max(0.15),
+        p_top,
+        p_mid,
+        p_miss,
+        top_slice,
+        mid_slice,
+        miss_slice,
+        dist,
+        family_odds: by_fam.into_iter().collect(),
+        estimates: draw.estimates().to_vec(),
+    })
+}
+
+fn push_weighted_family_odds(
+    acc: &mut HashMap<String, ModOddsEntry>,
+    entries: &[(String, ModOddsEntry)],
+    branch_w: f64,
+) {
+    if branch_w <= 1e-9 {
+        return;
+    }
+    for (key, entry) in entries {
+        acc.entry(key.clone())
+            .and_modify(|cur| {
+                cur.prob += entry.prob * branch_w;
+                if entry.est_value_div > cur.est_value_div {
+                    cur.mod_text = entry.mod_text.clone();
+                    cur.est_value_div = entry.est_value_div;
+                }
+            })
+            .or_insert_with(|| ModOddsEntry {
+                mod_text: entry.mod_text.clone(),
+                prob: entry.prob * branch_w,
+                est_value_div: entry.est_value_div,
+                is_lord: entry.is_lord,
+            });
+    }
+}
+
+fn finalize_family_odds(by_key: HashMap<String, ModOddsEntry>, limit: usize) -> Vec<ModOddsEntry> {
+    let mut list: Vec<ModOddsEntry> = by_key.into_values().collect();
+    list.sort_by(|a, b| {
+        b.est_value_div
+            .total_cmp(&a.est_value_div)
+            .then_with(|| b.prob.total_cmp(&a.prob))
+            .then_with(|| a.mod_text.cmp(&b.mod_text))
+    });
+    for e in &mut list {
+        e.prob = round_4dp(e.prob.clamp(0.0, 1.0));
+        e.est_value_div = round_4dp(e.est_value_div);
+    }
+    list.truncate(limit);
+    list
+}
+
+/// Evaluate `Omen of Greater Exaltation` + `Greater/Perfect Exalted Orb` (optionally stacked with
+/// `Omen of Catalysing Exaltation`) using exact without-replacement family probabilities and
+/// deterministic 5-bucket `Top/Mid/Miss` product math (zero EV inflation).
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_greater_exaltation_move(
+    parsed: &ParsedItem,
+    item_text: &str,
+    side_mode: TwoModSideMode,
+    min_ilvl: u8,
+    catalyst: Option<(u16, u8)>,
+    verb_label: &str,
+    pdb: &Poe2Db,
+    model: &LocalFactorModel,
+    overrides: &ModelOverridesFile,
+    root_unified_div: f64,
+) -> Option<ExactPoolEval> {
+    let base_div = root_unified_div.max(0.01);
+    let build_side = |side: &str| -> (Vec<ScoredPoolMod>, usize) {
+        let mut pool = build_scored_pool(
+            parsed,
+            side,
+            min_ilvl,
+            Desecrated::None,
+            None,
+            pdb,
+            model,
+            overrides,
+            base_div,
+        );
+        let mut matched = 0usize;
+        if let Some((tag_bit, quality)) = catalyst {
+            let boost = catalyst_weight_multiplier(quality);
+            for m in &mut pool {
+                if (m.catalyst_mask & tag_bit) != 0 {
+                    m.weight *= boost;
+                    matched += 1;
+                }
+            }
+        }
+        (pool, matched)
+    };
+
+    let mut estimates: Vec<&'static Estimate> = Vec::new();
+    let mut push_est = |e: &'static Estimate| {
+        if !estimates.contains(&e) {
+            estimates.push(e);
+        }
+    };
+    if catalyst.is_some() {
+        push_est(&CATALYST_WEIGHT);
+    }
+
+    let make_outcome = |label: String, prob: f64, is_hit: bool, pair: &(String, String), algebraic_miss: bool| {
+        CandidateOutcome {
+            label,
+            prob,
+            is_hit,
+            synthesized_text: Some(add_two_mods(item_text, parsed, &pair.0, &pair.1)),
+            extra_cost_div: 0.0,
+            fixed_value_div: None,
+            algebra: algebraic_miss.then_some(OutcomeAlgebra::RemoveModFactor {
+                removed_factor: 1.0,
+            }),
+        }
+    };
+
+    match side_mode {
+        TwoModSideMode::TwoPrefix | TwoModSideMode::TwoSuffix => {
+            let side = if side_mode == TwoModSideMode::TwoPrefix { "prefix" } else { "suffix" };
+            let (pool, matched) = build_side(side);
+            if catalyst.is_some() && matched == 0 {
+                return None;
+            }
+            let ev = eval_same_side_two_mod(pool, base_div)?;
+            for &e in &ev.estimates {
+                push_est(e);
+            }
+            let mut odds_map: HashMap<String, ModOddsEntry> = HashMap::new();
+            push_weighted_family_odds(&mut odds_map, &ev.family_odds, 1.0);
+            let top_mod_odds = finalize_family_odds(odds_map, 6);
+
+            let mut outcomes: Vec<CandidateOutcome> = Vec::with_capacity(5);
+            if ev.both_top.0 > 1e-4
+                && let Some(ref pair) = ev.both_top.1
+            {
+                outcomes.push(make_outcome(
+                    format!("Both hit ({} + {})", short_snippet(&pair.0), short_snippet(&pair.1)),
+                    ev.both_top.0,
+                    true,
+                    pair,
+                    false,
+                ));
+            }
+            if ev.top_mid.0 > 1e-4
+                && let Some(ref pair) = ev.top_mid.1
+            {
+                outcomes.push(make_outcome(
+                    format!("{verb_label} ({} + {})", short_snippet(&pair.0), short_snippet(&pair.1)),
+                    ev.top_mid.0,
+                    true,
+                    pair,
+                    false,
+                ));
+            }
+            if ev.top_miss.0 > 1e-4
+                && let Some(ref pair) = ev.top_miss.1
+            {
+                outcomes.push(make_outcome(
+                    format!("1 of 2 hit ({} + {})", short_snippet(&pair.0), short_snippet(&pair.1)),
+                    ev.top_miss.0,
+                    true,
+                    pair,
+                    false,
+                ));
+            }
+            if ev.mid_only.0 > 1e-4
+                && let Some(ref pair) = ev.mid_only.1
+            {
+                outcomes.push(make_outcome(
+                    format!("Mid ({} + {})", short_snippet(&pair.0), short_snippet(&pair.1)),
+                    ev.mid_only.0,
+                    true,
+                    pair,
+                    false,
+                ));
+            }
+            if ev.miss_both.0 > 1e-4
+                && let Some(ref pair) = ev.miss_both.1
+            {
+                outcomes.push(make_outcome(
+                    format!("Miss both ({} + {})", short_snippet(&pair.0), short_snippet(&pair.1)),
+                    ev.miss_both.0,
+                    false,
+                    pair,
+                    true,
+                ));
+            }
+            if outcomes.is_empty() {
+                return None;
+            }
+            Some(ExactPoolEval {
+                pool_size: ev.pool_size,
+                local_ev_div: round_4dp(ev.local_ev_div),
+                top_mod_odds,
+                outcomes,
+                estimates,
+                ..ExactPoolEval::default()
+            })
+        }
+        TwoModSideMode::OnePrefixOneSuffix => {
+            let (pool_p, match_p) = build_side("prefix");
+            let (pool_s, match_s) = build_side("suffix");
+            if catalyst.is_some() && match_p + match_s == 0 {
+                return None;
+            }
+            let sp = summarize_single_side_for_pair(pool_p, base_div)?;
+            let ss = summarize_single_side_for_pair(pool_s, base_div)?;
+            for &e in sp.estimates.iter().chain(ss.estimates.iter()) {
+                push_est(e);
+            }
+            let p_both_top = sp.p_top * ss.p_top;
+            let p_top_p = sp.p_top * (ss.p_mid + ss.p_miss);
+            let p_top_s = (sp.p_mid + sp.p_miss) * ss.p_top;
+            let p_mid_both = sp.p_mid * ss.p_mid;
+            let p_mid_p = sp.p_mid * ss.p_miss;
+            let p_mid_s = sp.p_miss * ss.p_mid;
+            let p_mid_only = p_mid_both + p_mid_p + p_mid_s;
+            let p_miss_both = (sp.p_miss * ss.p_miss).max(0.0);
+
+            let pair_both_top = distinct_bucket_pair(&sp.top_slice, &ss.top_slice, &ss.dist);
+            let s_non_top = if ss.p_mid >= ss.p_miss { &ss.mid_slice } else { &ss.miss_slice };
+            let pair_top_p = distinct_bucket_pair(&sp.top_slice, s_non_top, &ss.dist);
+            let p_non_top = if sp.p_mid >= sp.p_miss { &sp.mid_slice } else { &sp.miss_slice };
+            let pair_top_s = distinct_bucket_pair(p_non_top, &ss.top_slice, &ss.dist);
+            let pair_mid = if p_mid_both >= p_mid_p && p_mid_both >= p_mid_s {
+                distinct_bucket_pair(&sp.mid_slice, &ss.mid_slice, &ss.dist)
+            } else if p_mid_p >= p_mid_s {
+                distinct_bucket_pair(&sp.mid_slice, &ss.miss_slice, &ss.dist)
+            } else {
+                distinct_bucket_pair(&sp.miss_slice, &ss.mid_slice, &ss.dist)
+            };
+            let pair_miss = distinct_bucket_pair(&sp.miss_slice, &ss.miss_slice, &ss.dist);
+
+            let mut outcomes: Vec<CandidateOutcome> = Vec::with_capacity(5);
+            if p_both_top > 1e-4
+                && let Some(ref pair) = pair_both_top
+            {
+                outcomes.push(make_outcome(
+                    format!("Both hit ({} + {})", short_snippet(&pair.0), short_snippet(&pair.1)),
+                    p_both_top,
+                    true,
+                    pair,
+                    false,
+                ));
+            }
+            if p_top_p > 1e-4
+                && let Some(ref pair) = pair_top_p
+            {
+                outcomes.push(make_outcome(
+                    format!("1 of 2 hit ({} + {})", short_snippet(&pair.0), short_snippet(&pair.1)),
+                    p_top_p,
+                    true,
+                    pair,
+                    false,
+                ));
+            }
+            if p_top_s > 1e-4
+                && let Some(ref pair) = pair_top_s
+            {
+                outcomes.push(make_outcome(
+                    format!("1 of 2 hit ({} + {})", short_snippet(&pair.0), short_snippet(&pair.1)),
+                    p_top_s,
+                    true,
+                    pair,
+                    false,
+                ));
+            }
+            if p_mid_only > 1e-4
+                && let Some(ref pair) = pair_mid
+            {
+                outcomes.push(make_outcome(
+                    format!("Mid ({} + {})", short_snippet(&pair.0), short_snippet(&pair.1)),
+                    p_mid_only,
+                    true,
+                    pair,
+                    false,
+                ));
+            }
+            if p_miss_both > 1e-4
+                && let Some(ref pair) = pair_miss
+            {
+                outcomes.push(make_outcome(
+                    format!("Miss both ({} + {})", short_snippet(&pair.0), short_snippet(&pair.1)),
+                    p_miss_both,
+                    false,
+                    pair,
+                    true,
+                ));
+            }
+            if outcomes.is_empty() {
+                return None;
+            }
+            let mut odds_map: HashMap<String, ModOddsEntry> = HashMap::new();
+            push_weighted_family_odds(&mut odds_map, &sp.family_odds, 1.0);
+            push_weighted_family_odds(&mut odds_map, &ss.family_odds, 1.0);
+            let local_ev_div = base_div * (sp.exp_mult * ss.exp_mult).clamp(0.15, 60.0);
+            Some(ExactPoolEval {
+                pool_size: sp.pool_size + ss.pool_size,
+                local_ev_div: round_4dp(local_ev_div),
+                top_mod_odds: finalize_family_odds(odds_map, 6),
+                outcomes,
+                estimates,
+                ..ExactPoolEval::default()
+            })
+        }
+        TwoModSideMode::Mixed { p_open, s_open } => {
+            let (pool_p, match_p) = build_side("prefix");
+            let (pool_s, match_s) = build_side("suffix");
+            if catalyst.is_some() && match_p + match_s == 0 {
+                return None;
+            }
+            let sp = summarize_single_side_for_pair(pool_p.clone(), base_div)?;
+            let ss = summarize_single_side_for_pair(pool_s.clone(), base_div)?;
+            let ev_2p = if p_open >= 2 { eval_same_side_two_mod(pool_p, base_div) } else { None };
+            let ev_2s = if s_open >= 2 { eval_same_side_two_mod(pool_s, base_div) } else { None };
+
+            let w_p = sp.total_w;
+            let w_s = ss.total_w;
+            let w_tot = w_p + w_s;
+            if w_tot <= 1e-12 {
+                return None;
+            }
+            let p_2p = if let Some(ref e2p) = ev_2p {
+                let w_p_rem = e2p.expected_rem_w;
+                if w_p_rem > 1e-12 {
+                    (w_p / w_tot) * (w_p_rem / (w_p_rem + w_s))
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+            let p_2s = if let Some(ref e2s) = ev_2s {
+                let w_s_rem = e2s.expected_rem_w;
+                if w_s_rem > 1e-12 {
+                    (w_s / w_tot) * (w_s_rem / (w_p + w_s_rem))
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+            let p_1p1s = (1.0 - p_2p - p_2s).max(0.0);
+            let active_branches = usize::from(p_2p > 1e-6)
+                + usize::from(p_2s > 1e-6)
+                + usize::from(p_1p1s > 1e-6);
+            if active_branches > 1 {
+                push_est(&SIDE_BY_WEIGHT);
+            }
+            for &e in sp.estimates.iter().chain(ss.estimates.iter()) {
+                push_est(e);
+            }
+
+            // 1P+1S sub-branch buckets
+            let q11_both = sp.p_top * ss.p_top;
+            let q11_top_p = sp.p_top * (ss.p_mid + ss.p_miss);
+            let q11_top_s = (sp.p_mid + sp.p_miss) * ss.p_top;
+            let q11_mid_both = sp.p_mid * ss.p_mid;
+            let q11_mid_p = sp.p_mid * ss.p_miss;
+            let q11_mid_s = sp.p_miss * ss.p_mid;
+            let q11_mid = q11_mid_both + q11_mid_p + q11_mid_s;
+            let q11_miss = (sp.p_miss * ss.p_miss).max(0.0);
+
+            let pair_11_both = distinct_bucket_pair(&sp.top_slice, &ss.top_slice, &ss.dist);
+            let s_non_top = if ss.p_mid >= ss.p_miss { &ss.mid_slice } else { &ss.miss_slice };
+            let pair_11_top_p = distinct_bucket_pair(&sp.top_slice, s_non_top, &ss.dist);
+            let p_non_top = if sp.p_mid >= sp.p_miss { &sp.mid_slice } else { &sp.miss_slice };
+            let pair_11_top_s = distinct_bucket_pair(p_non_top, &ss.top_slice, &ss.dist);
+            let pair_11_mid = if q11_mid_both >= q11_mid_p && q11_mid_both >= q11_mid_s {
+                distinct_bucket_pair(&sp.mid_slice, &ss.mid_slice, &ss.dist)
+            } else if q11_mid_p >= q11_mid_s {
+                distinct_bucket_pair(&sp.mid_slice, &ss.miss_slice, &ss.dist)
+            } else {
+                distinct_bucket_pair(&sp.miss_slice, &ss.mid_slice, &ss.dist)
+            };
+            let pair_11_miss = distinct_bucket_pair(&sp.miss_slice, &ss.miss_slice, &ss.dist);
+
+            let pick_dominant = |cands: [(f64, Option<(String, String)>); 3]| -> (f64, Option<(String, String)>) {
+                let mut total = 0.0_f64;
+                let mut best_w = -1.0_f64;
+                let mut best_pair: Option<(String, String)> = None;
+                for (w, pair) in cands {
+                    total += w;
+                    if w > best_w && pair.is_some() {
+                        best_w = w;
+                        best_pair = pair;
+                    }
+                }
+                (total, best_pair)
+            };
+
+            let e2p_one_pair = ev_2p.as_ref().and_then(|e| {
+                if e.top_mid.0 >= e.top_miss.0 {
+                    e.top_mid.1.clone().or_else(|| e.top_miss.1.clone())
+                } else {
+                    e.top_miss.1.clone().or_else(|| e.top_mid.1.clone())
+                }
+            });
+            let e2s_one_pair = ev_2s.as_ref().and_then(|e| {
+                if e.top_mid.0 >= e.top_miss.0 {
+                    e.top_mid.1.clone().or_else(|| e.top_miss.1.clone())
+                } else {
+                    e.top_miss.1.clone().or_else(|| e.top_mid.1.clone())
+                }
+            });
+
+            let b_both = pick_dominant([
+                (p_1p1s * q11_both, pair_11_both),
+                (p_2p * ev_2p.as_ref().map_or(0.0, |e| e.both_top.0), ev_2p.as_ref().and_then(|e| e.both_top.1.clone())),
+                (p_2s * ev_2s.as_ref().map_or(0.0, |e| e.both_top.0), ev_2s.as_ref().and_then(|e| e.both_top.1.clone())),
+            ]);
+            let b_one_p = pick_dominant([
+                (p_1p1s * q11_top_p, pair_11_top_p),
+                (p_2p * ev_2p.as_ref().map_or(0.0, |e| e.top_mid.0 + e.top_miss.0), e2p_one_pair),
+                (0.0, None),
+            ]);
+            let b_one_s = pick_dominant([
+                (p_1p1s * q11_top_s, pair_11_top_s),
+                (p_2s * ev_2s.as_ref().map_or(0.0, |e| e.top_mid.0 + e.top_miss.0), e2s_one_pair),
+                (0.0, None),
+            ]);
+            let b_mid = pick_dominant([
+                (p_1p1s * q11_mid, pair_11_mid),
+                (p_2p * ev_2p.as_ref().map_or(0.0, |e| e.mid_only.0), ev_2p.as_ref().and_then(|e| e.mid_only.1.clone())),
+                (p_2s * ev_2s.as_ref().map_or(0.0, |e| e.mid_only.0), ev_2s.as_ref().and_then(|e| e.mid_only.1.clone())),
+            ]);
+            let b_miss = pick_dominant([
+                (p_1p1s * q11_miss, pair_11_miss),
+                (p_2p * ev_2p.as_ref().map_or(0.0, |e| e.miss_both.0), ev_2p.as_ref().and_then(|e| e.miss_both.1.clone())),
+                (p_2s * ev_2s.as_ref().map_or(0.0, |e| e.miss_both.0), ev_2s.as_ref().and_then(|e| e.miss_both.1.clone())),
+            ]);
+
+            let mut outcomes: Vec<CandidateOutcome> = Vec::with_capacity(5);
+            if b_both.0 > 1e-4
+                && let Some(ref pair) = b_both.1
+            {
+                outcomes.push(make_outcome(
+                    format!("Both hit ({} + {})", short_snippet(&pair.0), short_snippet(&pair.1)),
+                    b_both.0,
+                    true,
+                    pair,
+                    false,
+                ));
+            }
+            if b_one_p.0 > 1e-4
+                && let Some(ref pair) = b_one_p.1
+            {
+                outcomes.push(make_outcome(
+                    format!("1 of 2 hit ({} + {})", short_snippet(&pair.0), short_snippet(&pair.1)),
+                    b_one_p.0,
+                    true,
+                    pair,
+                    false,
+                ));
+            }
+            if b_one_s.0 > 1e-4
+                && let Some(ref pair) = b_one_s.1
+            {
+                outcomes.push(make_outcome(
+                    format!("1 of 2 hit ({} + {})", short_snippet(&pair.0), short_snippet(&pair.1)),
+                    b_one_s.0,
+                    true,
+                    pair,
+                    false,
+                ));
+            }
+            if b_mid.0 > 1e-4
+                && let Some(ref pair) = b_mid.1
+            {
+                outcomes.push(make_outcome(
+                    format!("Mid ({} + {})", short_snippet(&pair.0), short_snippet(&pair.1)),
+                    b_mid.0,
+                    true,
+                    pair,
+                    false,
+                ));
+            }
+            if b_miss.0 > 1e-4
+                && let Some(ref pair) = b_miss.1
+            {
+                outcomes.push(make_outcome(
+                    format!("Miss both ({} + {})", short_snippet(&pair.0), short_snippet(&pair.1)),
+                    b_miss.0,
+                    false,
+                    pair,
+                    true,
+                ));
+            }
+            if outcomes.is_empty() {
+                return None;
+            }
+
+            let mut odds_map: HashMap<String, ModOddsEntry> = HashMap::new();
+            push_weighted_family_odds(&mut odds_map, &sp.family_odds, p_1p1s);
+            push_weighted_family_odds(&mut odds_map, &ss.family_odds, p_1p1s);
+            if let Some(ref e2p) = ev_2p {
+                push_weighted_family_odds(&mut odds_map, &e2p.family_odds, p_2p);
+            }
+            if let Some(ref e2s) = ev_2s {
+                push_weighted_family_odds(&mut odds_map, &e2s.family_odds, p_2s);
+            }
+            let ev_11 = base_div * (sp.exp_mult * ss.exp_mult).clamp(0.15, 60.0);
+            let local_ev_div = p_1p1s * ev_11
+                + p_2p * ev_2p.as_ref().map_or(ev_11, |e| e.local_ev_div)
+                + p_2s * ev_2s.as_ref().map_or(ev_11, |e| e.local_ev_div);
+
+            Some(ExactPoolEval {
+                pool_size: sp.pool_size + ss.pool_size,
+                local_ev_div: round_4dp(local_ev_div),
+                top_mod_odds: finalize_family_odds(odds_map, 6),
+                outcomes,
+                estimates,
+                ..ExactPoolEval::default()
+            })
+        }
+    }
+}
+
+/// Boil exact odds (best mods first) down to top mods and at most three outcomes to price.
+#[allow(clippy::too_many_arguments)]
+fn summarize_pool_move(
+    parsed: &ParsedItem,
+    item_text: &str,
+    dist: &[(ScoredPoolMod, f64)],
+    pool_size: usize,
+    estimates: Vec<&'static Estimate>,
+    removed_factor_of: impl Fn(Option<usize>) -> f64,
+    mark_fractured: bool,
+    mark_desecrated: bool,
+    verb_label: &str,
+    ref_div: f64,
+) -> Option<ExactPoolEval> {
+    if dist.is_empty() {
+        return None;
+    }
+    let local_ev_div: f64 = dist.iter().map(|(e, p)| e.est_value_div * p).sum();
+
+    // Top-6 exact individual mod odds (deduplicated by family for clean display, summing tier probs)
+    let top_mod_odds = summarize_top_mod_odds(dist, 6);
+
+    let (top_slice, mid_slice, miss_slice) = partition_pool_buckets(dist, ref_div);
 
     let mut outcomes: Vec<CandidateOutcome> = Vec::with_capacity(3);
     let mut top_mod_text: Option<String> = None;

@@ -292,6 +292,7 @@ pub fn resolve_move_icon_stack(
         push_omen("Omen of Sinistral Exaltation");
     }
     if low.contains("greater exaltation")
+        || low.contains("gr. exaltation")
         || kind_low == "exalt_p2"
         || kind_low == "exalt_s2"
         || low.contains("2× greater exalt")
@@ -354,7 +355,8 @@ pub fn resolve_move_icon_stack(
 
     // 2. Detect Currency / Essence / Alloy / Forgemark / Bone / Flux / Orb component
     let has_greater_exalt_orb = low.contains("greater exalted")
-        || low.matches("greater exalt").count() > low.matches("greater exaltation").count();
+        || low.matches("greater exalt").count() > low.matches("greater exaltation").count()
+        || low.matches("gr. exalt").count() > low.matches("gr. exaltation").count();
 
     let currency = if let Some(ess_idx) = low.find("perfect essence of ") {
         let tail = &combined[ess_idx..];
@@ -473,7 +475,7 @@ pub fn resolve_move_icon_stack(
         Some("Greater Chaos Orb".to_string())
     } else if low.contains("chaos") || low.contains("whittling") || low.contains("erasure") {
         Some("Chaos Orb".to_string())
-    } else if low.contains("perfect exalt") {
+    } else if low.contains("perfect exalt") || low.contains("perf. exalt") {
         Some("Perfect Exalted Orb".to_string())
     } else if has_greater_exalt_orb {
         Some("Greater Exalted Orb".to_string())
@@ -505,6 +507,10 @@ pub fn resolve_move_icon_stack(
         Some("Vaal Orb".to_string())
     } else if low.contains("divine") {
         Some("Divine Orb".to_string())
+    } else if low.contains("perfect iron rune") || low.contains("perf. iron") {
+        Some("Perfect Iron Rune".to_string())
+    } else if low.contains("greater iron rune") {
+        Some("Greater Iron Rune".to_string())
     } else if low.contains("iron rune") {
         Some("Iron Rune".to_string())
     } else {
@@ -799,5 +805,57 @@ mod tests {
         let (o_bi, c_bi) = resolve_move_icon_stack("Socket Bat Idol", "Bat Idol", "SOCKET");
         assert!(o_bi.is_empty());
         assert_eq!(c_bi.as_deref(), Some("Bat Idol"));
+
+        // Omen of Greater Exaltation (plain, side-omen, and stacked Catalysing Exaltation)
+        let (o_ge1, c_ge1) = resolve_move_icon_stack(
+            "Omen of Greater Exaltation + Perfect Exalted Orb (P+S: P3+S3)",
+            "Gr. Exaltation + Perf. Exalt (P+S)",
+            "EXALT",
+        );
+        assert_eq!(o_ge1, vec!["Omen of Greater Exaltation"]);
+        assert_eq!(c_ge1.as_deref(), Some("Perfect Exalted Orb"));
+
+        let (o_ge2, c_ge2) = resolve_move_icon_stack(
+            "Omen of Sinistral Exaltation + Omen of Greater Exaltation + Greater Exalted Orb (2P: P2+P3)",
+            "Sinistral + Gr. Exaltation (2P)",
+            "EXALT",
+        );
+        assert_eq!(
+            o_ge2,
+            vec!["Omen of Sinistral Exaltation", "Omen of Greater Exaltation"]
+        );
+        assert_eq!(c_ge2.as_deref(), Some("Greater Exalted Orb"));
+
+        let (o_ge3, c_ge3) = resolve_move_icon_stack(
+            "Q20% Xoph's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exaltation + Perfect Exalted Orb (S2+S3)",
+            "Dextral + Xoph's Cat. + Gr. Exaltation + Perf. Exalt",
+            "EXALT",
+        );
+        assert_eq!(
+            o_ge3,
+            vec![
+                "Omen of Dextral Exaltation",
+                "Omen of Greater Exaltation",
+                "Omen of Catalysing Exaltation",
+            ]
+        );
+        assert_eq!(c_ge3.as_deref(), Some("Perfect Exalted Orb"));
+
+        // Perfect Iron Rune vs Greater Iron Rune finishing icon resolution
+        let (o_pi, c_pi) = resolve_move_icon_stack(
+            "Finish: Perfect Iron Runes (680 -> 700 AR)",
+            "Perf. Iron Runes",
+            "FINISH",
+        );
+        assert!(o_pi.is_empty());
+        assert_eq!(c_pi.as_deref(), Some("Perfect Iron Rune"));
+
+        let (o_gi, c_gi) = resolve_move_icon_stack(
+            "Finish: Q20 + Greater Iron Runes (170 -> 261 ES)",
+            "Q20 + Iron Runes",
+            "FINISH",
+        );
+        assert!(o_gi.is_empty());
+        assert_eq!(c_gi.as_deref(), Some("Greater Iron Rune"));
     }
 }

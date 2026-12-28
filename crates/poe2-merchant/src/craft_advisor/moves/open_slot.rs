@@ -2,11 +2,14 @@
 //! Abyssal Echoes, Full-Side Necromancy, and Omen of Light — 100% derived from PoE2 1.0 rules & `poe2db_1_0.json`.
 
 use super::prices::{require_price_div, round_4dp};
-use super::rules::{has_max_quality_mod, slot_ancient_bone_name, slot_bone_name, slot_num_label};
+use super::rules::{
+    has_max_quality_mod, is_unrevealed_mod, slot_ancient_bone_name, slot_bone_name, slot_num_label,
+};
 use super::{CandidateMove, MoveContext, Side, format_top_odds_line, short_mod_snippet};
 use crate::craft_advisor::pool_eval::{
-    ExactPoolEval, evaluate_catalysed_exalt_move, evaluate_full_side_desecrate_move,
-    evaluate_lord_pool_move, evaluate_well_with_echoes_move,
+    ExactPoolEval, TwoModSideMode, evaluate_catalysed_exalt_move,
+    evaluate_full_side_desecrate_move, evaluate_greater_exaltation_move, evaluate_lord_pool_move,
+    evaluate_well_with_echoes_move,
 };
 use crate::craft_advisor::synth::{
     catalyst_name_for_quality_kind, clear_catalyst_quality, detect_existing_catalyst_kind,
@@ -54,7 +57,7 @@ impl BoneSlot<'_> {
 pub(super) fn desecrate(ctx: &MoveContext, warnings: &mut Vec<String>) -> Vec<CandidateMove> {
     let mut moves = Vec::new();
     let no_room = ctx.sides().iter().all(|(side, _)| side.open_slots() == 0);
-    if no_room || ctx.parsed.mods.iter().any(|m| m.desecrated) {
+    if no_room || ctx.has_veiled || ctx.parsed.mods.iter().any(|m| m.desecrated) {
         return moves;
     }
     let bone = slot_bone_name(ctx.category);
@@ -386,6 +389,542 @@ pub(super) fn greater_exalt(ctx: &MoveContext, warnings: &mut Vec<String>) -> Ve
     moves
 }
 
+/// Shared PoE2 1.0 jewellery Catalyst quality context for `Omen of Catalysing Exaltation`
+/// (single-mod AND stacked `Omen of Greater Exaltation` 2-mod slams):
+/// tracks `prev_q`, `target_q`, prior catalyst kind/unit price, and the Q0%-stripped item state
+/// when `prev_q > 0` so both moves evaluate Branch A (leave Q0%) vs Branch B (restore prior Q)
+/// identically with zero duplicated logic.
+struct JewelleryQualityContext {
+    prev_q: u8,
+    target_q: u8,
+    existing_cat_name: Option<&'static str>,
+    prev_cat_unit_div: Option<(&'static str, f64)>,
+    q0_state: Option<(String, ParsedItem, f64)>,
+}
+
+impl JewelleryQualityContext {
+    fn from_ctx(ctx: &MoveContext) -> Self {
+        let is_breach = ctx.parsed.base_type.to_ascii_lowercase().contains("breach ring");
+        let has_mq20 = has_max_quality_mod(ctx.parsed);
+        let max_q: u8 = if is_breach && has_mq20 {
+            60
+        } else if is_breach || has_mq20 {
+            40
+        } else {
+            20
+        };
+        let prev_q = ctx.parsed.quality;
+        let target_q = prev_q.max(20).min(max_q);
+        let existing_kind = detect_existing_catalyst_kind(ctx.item_text);
+        let existing_cat_name: Option<&'static str> = existing_kind
+            .as_deref()
+            .and_then(catalyst_name_for_quality_kind);
+        let prev_cat_unit_div: Option<(&'static str, f64)> = existing_cat_name
+            .and_then(|name| ctx.prices.price_div(name).map(|unit| (name, unit)));
+
+        let q0_state: Option<(String, ParsedItem, f64)> = if prev_q > 0 {
+            let q0_text = clear_catalyst_quality(ctx.item_text, ctx.parsed);
+            let mut q0_parsed = parse_poe2_item(&q0_text, ctx.pdb).unwrap_or_else(|_| {
+                let mut fallback = ctx.parsed.clone();
+                fallback.quality = 0;
+                for m in &mut fallback.mods {
+                    m.quality_inc_pct = 0;
+                }
+                fallback
+            });
+            if q0_parsed.mods.len() == ctx.parsed.mods.len() {
+                for (qm, cm) in q0_parsed.mods.iter_mut().zip(ctx.parsed.mods.iter()) {
+                    if qm.family.is_empty() && !cm.family.is_empty() {
+                        qm.family = cm.family.clone();
+                    }
+                    if qm.tier == 0 {
+                        qm.tier = cm.tier;
+                    }
+                    if qm.ilvl == 0 {
+                        qm.ilvl = cm.ilvl;
+                    }
+                }
+            }
+            let epd = ctx.prices.effective_epd();
+            let q0_pred = ctx
+                .model
+                .predict_item_local(
+                    ctx.overrides,
+                    &q0_parsed.slot_key,
+                    &q0_parsed.base_type,
+                    &q0_text,
+                    &q0_parsed,
+                    epd,
+                )
+                .price_div;
+            let cur_pred = ctx
+                .model
+                .predict_item_local(
+                    ctx.overrides,
+                    &ctx.parsed.slot_key,
+                    &ctx.parsed.base_type,
+                    ctx.item_text,
+                    ctx.parsed,
+                    epd,
+                )
+                .price_div;
+            let q0_root_div = if q0_pred > 0.0 && cur_pred > 0.0 {
+                ctx.root_div * (q0_pred / cur_pred).clamp(0.1, 1.0)
+            } else {
+                ctx.root_div
+            };
+            Some((q0_text, q0_parsed, q0_root_div))
+        } else {
+            None
+        };
+
+        Self {
+            prev_q,
+            target_q,
+            existing_cat_name,
+            prev_cat_unit_div,
+            q0_state,
+        }
+    }
+
+    fn input_catalysts(&self, cat_name: &str) -> u8 {
+        if self.existing_cat_name == Some(cat_name) {
+            self.target_q.saturating_sub(self.prev_q)
+        } else {
+            self.target_q
+        }
+    }
+
+    fn apply_step_text(&self, cat_name: &str, input_cats: u8) -> String {
+        if input_cats == 0 {
+            format!("Use existing Q{}% {cat_name} (consumed to Q0% on slam)", self.target_q)
+        } else if self.existing_cat_name == Some(cat_name) {
+            format!(
+                "Apply ~{input_cats}x {cat_name} to top up to Q{}% (consumed to Q0% on slam)",
+                self.target_q
+            )
+        } else if self.prev_q > 0 {
+            format!(
+                "Apply ~{input_cats}x {cat_name} to Q{}% (overwrites existing Q{}%, consumed to Q0% on slam)",
+                self.target_q, self.prev_q
+            )
+        } else {
+            format!("Apply ~{}x {cat_name} to Q{}% (consumed on slam)", self.target_q, self.target_q)
+        }
+    }
+}
+
+/// Legal side-targeting configurations for `Omen of Greater Exaltation` (`p_open + s_open >= 2`).
+struct TwoModConfig {
+    mode: TwoModSideMode,
+    side_omen: Option<&'static str>,
+    side_omen_div: f64,
+    id_suffix: &'static str,
+    target_slot: String,
+    mode_tag: &'static str,
+    side_desc: &'static str,
+}
+
+fn legal_two_mod_configs(ctx: &MoveContext) -> Vec<TwoModConfig> {
+    let p_open = ctx.prefixes.open_slots();
+    let s_open = ctx.suffixes.open_slots();
+    if p_open + s_open < 2 {
+        return Vec::new();
+    }
+    let p_cnt = ctx.prefixes.count();
+    let s_cnt = ctx.suffixes.count();
+    let mut configs = Vec::with_capacity(3);
+
+    // 1. Plain (0 side omen)
+    if p_open >= 2 && s_open == 0 {
+        configs.push(TwoModConfig {
+            mode: TwoModSideMode::TwoPrefix,
+            side_omen: None,
+            side_omen_div: 0.0,
+            id_suffix: "2p",
+            target_slot: format!("P{}+P{}", p_cnt + 1, p_cnt + 2),
+            mode_tag: "2P",
+            side_desc: "2 Open Prefixes",
+        });
+    } else if s_open >= 2 && p_open == 0 {
+        configs.push(TwoModConfig {
+            mode: TwoModSideMode::TwoSuffix,
+            side_omen: None,
+            side_omen_div: 0.0,
+            id_suffix: "2s",
+            target_slot: format!("S{}+S{}", s_cnt + 1, s_cnt + 2),
+            mode_tag: "2S",
+            side_desc: "2 Open Suffixes",
+        });
+    } else if p_open == 1 && s_open == 1 {
+        configs.push(TwoModConfig {
+            mode: TwoModSideMode::OnePrefixOneSuffix,
+            side_omen: None,
+            side_omen_div: 0.0,
+            id_suffix: "ps",
+            target_slot: format!("{}+{}", ctx.prefixes.next_slot(), ctx.suffixes.next_slot()),
+            mode_tag: "P+S",
+            side_desc: "1P + 1S",
+        });
+    } else {
+        configs.push(TwoModConfig {
+            mode: TwoModSideMode::Mixed { p_open, s_open },
+            side_omen: None,
+            side_omen_div: 0.0,
+            id_suffix: "mixed",
+            target_slot: format!("{p_open}P/{s_open}S"),
+            mode_tag: "2x",
+            side_desc: "2 Open Slots",
+        });
+    }
+
+    // 2. Forced 2P via `Omen of Sinistral Exaltation` when both sides have open slots & p_open >= 2
+    if p_open >= 2
+        && s_open >= 1
+        && let Some(omen_div) = ctx.prices.price_div("Omen of Sinistral Exaltation")
+    {
+        configs.push(TwoModConfig {
+            mode: TwoModSideMode::TwoPrefix,
+            side_omen: Some("Omen of Sinistral Exaltation"),
+            side_omen_div: omen_div,
+            id_suffix: "sin_2p",
+            target_slot: format!("P{}+P{}", p_cnt + 1, p_cnt + 2),
+            mode_tag: "2P",
+            side_desc: "2 Open Prefixes",
+        });
+    }
+
+    // 3. Forced 2S via `Omen of Dextral Exaltation` when both sides have open slots & s_open >= 2
+    if s_open >= 2
+        && p_open >= 1
+        && let Some(omen_div) = ctx.prices.price_div("Omen of Dextral Exaltation")
+    {
+        configs.push(TwoModConfig {
+            mode: TwoModSideMode::TwoSuffix,
+            side_omen: Some("Omen of Dextral Exaltation"),
+            side_omen_div: omen_div,
+            id_suffix: "dex_2s",
+            target_slot: format!("S{}+S{}", s_cnt + 1, s_cnt + 2),
+            mode_tag: "2S",
+            side_desc: "2 Open Suffixes",
+        });
+    }
+
+    configs
+}
+
+/// `Omen of Greater Exaltation` + `Greater/Perfect Exalted Orb` (adds TWO modifiers in one slam)
+/// on any Rare item with `p_open + s_open >= 2` and `ilvl >= 35` (`>= 50` for Perfect).
+pub(super) fn greater_exaltation(ctx: &MoveContext, _warnings: &mut Vec<String>) -> Vec<CandidateMove> {
+    let mut moves = Vec::new();
+    if ctx.parsed.ilvl < 35 {
+        return moves;
+    }
+    let configs = legal_two_mod_configs(ctx);
+    if configs.is_empty() {
+        return moves;
+    }
+    let Some(ge_omen_div) = ctx.prices.price_div("Omen of Greater Exaltation") else {
+        return moves;
+    };
+    let greater_div = ctx.prices.price_div("Greater Exalted Orb");
+    let perfect_div = if ctx.parsed.ilvl >= 50 {
+        ctx.prices.price_div("Perfect Exalted Orb")
+    } else {
+        None
+    };
+    if greater_div.is_none() && perfect_div.is_none() {
+        return moves;
+    }
+
+    for cfg in &configs {
+        let side_short = match cfg.side_omen {
+            Some("Omen of Sinistral Exaltation") => Some("Sinistral"),
+            Some("Omen of Dextral Exaltation") => Some("Dextral"),
+            _ => None,
+        };
+        for (orb_name, min_ilvl, orb_div_opt, id_pfx, verb, is_perfect) in [
+            ("Greater Exalted Orb", 35u8, greater_div, "greater_exaltation", "2x Exalt", false),
+            (
+                "Perfect Exalted Orb",
+                50u8,
+                perfect_div,
+                "perfect_greater_exaltation",
+                "2x Perf Exalt",
+                true,
+            ),
+        ] {
+            let Some(orb_div) = orb_div_opt else {
+                continue;
+            };
+            let Some(ev) = evaluate_greater_exaltation_move(
+                ctx.parsed,
+                ctx.item_text,
+                cfg.mode,
+                min_ilvl,
+                None,
+                verb,
+                ctx.pdb,
+                ctx.model,
+                ctx.overrides,
+                ctx.root_div,
+            ) else {
+                continue;
+            };
+            let short_name = match (side_short, is_perfect) {
+                (Some(ss), false) => format!("{ss} + Gr. Exaltation ({})", cfg.mode_tag),
+                (Some(ss), true) => format!("{ss} + Gr. Exaltation + Perf. Exalt"),
+                (None, false) => format!("Gr. Exaltation + Gr. Exalt ({})", cfg.mode_tag),
+                (None, true) => format!("Gr. Exaltation + Perf. Exalt ({})", cfg.mode_tag),
+            };
+            let action_label = match cfg.side_omen {
+                Some(so) => format!(
+                    "{so} + Omen of Greater Exaltation + {orb_name} ({}: {})",
+                    cfg.mode_tag, cfg.target_slot
+                ),
+                None => format!(
+                    "Omen of Greater Exaltation + {orb_name} ({}: {})",
+                    cfg.mode_tag, cfg.target_slot
+                ),
+            };
+            let mut plan_steps = vec![match cfg.side_omen {
+                Some(so) => format!(
+                    "Activate {so} + Omen of Greater Exaltation + {orb_name} (adds 2 mods into {}, min ilvl {min_ilvl})",
+                    cfg.target_slot
+                ),
+                None => format!(
+                    "Activate Omen of Greater Exaltation + {orb_name} (adds 2 mods into {}, min ilvl {min_ilvl})",
+                    cfg.target_slot
+                ),
+            }];
+            plan_steps.extend(format_top_odds_line(&ev));
+            moves.push(CandidateMove {
+                move_id: format!("{id_pfx}_{}", cfg.id_suffix),
+                short_name,
+                action_label,
+                badge: "EXALT".to_string(),
+                target_slot: cfg.target_slot.clone(),
+                target_mod: format!("{} ({} mods, min i{min_ilvl})", cfg.side_desc, ev.pool_size),
+                cost_div: round_4dp(ge_omen_div + cfg.side_omen_div + orb_div),
+                is_zero_risk: true,
+                outcomes: ev.outcomes,
+                plan_steps,
+                top_mod_odds: ev.top_mod_odds,
+            });
+        }
+    }
+    moves
+}
+
+/// Stacked `Omen of Catalysing Exaltation + Omen of Greater Exaltation + Greater/Perfect Exalted Orb`
+/// on Rings & Amulets with `p_open + s_open >= 2`: consumes Jewellery Quality ONCE (`1x` catalyst
+/// charge) and boosts BOTH added modifiers with `catalyst_weight_multiplier(target_q)`, reusing the
+/// exact Q0%-strip vs restore-prior-quality math from [`catalysed_exalt`].
+pub(super) fn catalysed_greater_exaltation(
+    ctx: &MoveContext,
+    _warnings: &mut Vec<String>,
+) -> Vec<CandidateMove> {
+    let mut moves = Vec::new();
+    if !matches!(ctx.slot_id, SLOT_RING | SLOT_AMULET) || ctx.parsed.ilvl < 35 {
+        return moves;
+    }
+    let configs = legal_two_mod_configs(ctx);
+    if configs.is_empty() {
+        return moves;
+    }
+    let Some(cat_omen_div) = ctx.prices.price_div("Omen of Catalysing Exaltation") else {
+        return moves;
+    };
+    let Some(ge_omen_div) = ctx.prices.price_div("Omen of Greater Exaltation") else {
+        return moves;
+    };
+    let greater_div = ctx.prices.price_div("Greater Exalted Orb");
+    let perfect_div = if ctx.parsed.ilvl >= 50 {
+        ctx.prices.price_div("Perfect Exalted Orb")
+    } else {
+        None
+    };
+    if greater_div.is_none() && perfect_div.is_none() {
+        return moves;
+    }
+
+    let jq = JewelleryQualityContext::from_ctx(ctx);
+
+    for cfg in &configs {
+        let side_short = match cfg.side_omen {
+            Some("Omen of Sinistral Exaltation") => Some("Sinistral"),
+            Some("Omen of Dextral Exaltation") => Some("Dextral"),
+            _ => None,
+        };
+        let mut best: Option<(f64, CandidateMove)> = None;
+        for &(tag_bit, cat_name) in CATALYST_SPECS {
+            let Some(cat_unit_div) = ctx.prices.price_div(cat_name) else {
+                continue;
+            };
+            let input_cats = jq.input_catalysts(cat_name);
+            let cat_cost = f64::from(input_cats) * cat_unit_div;
+            let cat_short = cat_name.strip_suffix(" Catalyst").unwrap_or(cat_name);
+
+            for (orb_name, min_ilvl, orb_div_opt, is_perfect) in [
+                ("Greater Exalted Orb", 35u8, greater_div, false),
+                ("Perfect Exalted Orb", 50u8, perfect_div, true),
+            ] {
+                let Some(orb_div) = orb_div_opt else {
+                    continue;
+                };
+                let base_cost =
+                    round_4dp(cat_cost + cat_omen_div + ge_omen_div + cfg.side_omen_div + orb_div);
+
+                let (ev, cost_div, net_div, is_zero_risk, restored_prev): (
+                    ExactPoolEval,
+                    f64,
+                    f64,
+                    bool,
+                    Option<&'static str>,
+                ) = if let Some((ref q0_text, ref q0_parsed, q0_root_div)) = jq.q0_state {
+                    let Some(mut ev_a) = evaluate_greater_exaltation_move(
+                        q0_parsed,
+                        q0_text,
+                        cfg.mode,
+                        min_ilvl,
+                        Some((tag_bit, jq.target_q)),
+                        "Cat 2x Exalt",
+                        ctx.pdb,
+                        ctx.model,
+                        ctx.overrides,
+                        q0_root_div,
+                    ) else {
+                        continue;
+                    };
+                    for out in &mut ev_a.outcomes {
+                        out.algebra = None;
+                    }
+                    let net_a = ev_a.local_ev_div - base_cost;
+
+                    let branch_b = jq.prev_cat_unit_div.and_then(|(prev_cat, prev_unit_div)| {
+                        let ev_b = evaluate_greater_exaltation_move(
+                            ctx.parsed,
+                            ctx.item_text,
+                            cfg.mode,
+                            min_ilvl,
+                            Some((tag_bit, jq.target_q)),
+                            "Cat 2x Exalt",
+                            ctx.pdb,
+                            ctx.model,
+                            ctx.overrides,
+                            ctx.root_div,
+                        )?;
+                        let restored_cost =
+                            round_4dp(base_cost + f64::from(jq.prev_q) * prev_unit_div);
+                        let net_b = ev_b.local_ev_div - restored_cost;
+                        Some((ev_b, restored_cost, net_b, prev_cat))
+                    });
+
+                    if let Some((ev_b, restored_cost, net_b, prev_cat)) = branch_b
+                        && net_b > net_a
+                    {
+                        (ev_b, restored_cost, net_b, true, Some(prev_cat))
+                    } else {
+                        (ev_a, base_cost, net_a, false, None)
+                    }
+                } else {
+                    let Some(ev_0) = evaluate_greater_exaltation_move(
+                        ctx.parsed,
+                        ctx.item_text,
+                        cfg.mode,
+                        min_ilvl,
+                        Some((tag_bit, jq.target_q)),
+                        "Cat 2x Exalt",
+                        ctx.pdb,
+                        ctx.model,
+                        ctx.overrides,
+                        ctx.root_div,
+                    ) else {
+                        continue;
+                    };
+                    let net_0 = ev_0.local_ev_div - base_cost;
+                    (ev_0, base_cost, net_0, true, None)
+                };
+
+                if best.as_ref().is_none_or(|(bnet, _)| net_div > *bnet) {
+                    let mut plan_steps = vec![
+                        jq.apply_step_text(cat_name, input_cats),
+                        match cfg.side_omen {
+                            Some(so) => format!(
+                                "Activate {so} + Omen of Catalysing Exaltation + Omen of Greater Exaltation + {orb_name} (boosts BOTH mods in {})",
+                                cfg.target_slot
+                            ),
+                            None => format!(
+                                "Activate Omen of Catalysing Exaltation + Omen of Greater Exaltation + {orb_name} (boosts BOTH mods in {})",
+                                cfg.target_slot
+                            ),
+                        },
+                    ];
+                    if let Some(prev_cat) = restored_prev {
+                        plan_steps.push(format!(
+                            "Re-apply ~{}x {prev_cat} to restore Q{}% after slam",
+                            jq.prev_q, jq.prev_q
+                        ));
+                    } else if jq.prev_q > 0 {
+                        plan_steps.push(format!(
+                            "Existing Q{}% quality is consumed to Q0% on slam (not re-applied)",
+                            jq.prev_q
+                        ));
+                    }
+                    plan_steps.extend(format_top_odds_line(&ev));
+                    let action_label = match cfg.side_omen {
+                        Some(so) => format!(
+                            "Q{}% {cat_name} + {so} + Catalysing Exaltation + Greater Exaltation + {orb_name} ({})",
+                            jq.target_q, cfg.target_slot
+                        ),
+                        None => format!(
+                            "Q{}% {cat_name} + Catalysing Exaltation + Greater Exaltation + {orb_name} ({})",
+                            jq.target_q, cfg.target_slot
+                        ),
+                    };
+                    let orb_tag = if is_perfect { " + Perf. Exalt" } else { "" };
+                    let short_name = match side_short {
+                        Some(ss) => {
+                            format!("{ss} + {cat_short} Cat. + Gr. Exaltation{orb_tag}")
+                        }
+                        None => format!("{cat_short} Cat. + Gr. Exaltation{orb_tag}"),
+                    };
+                    let target_mod = match restored_prev {
+                        Some(prev_cat) => {
+                            let prev_short = prev_cat.strip_suffix(" Catalyst").unwrap_or(prev_cat);
+                            format!(
+                                "Q{}% {cat_name} x2 mods (1x Q, +re-apply {prev_short})",
+                                jq.target_q
+                            )
+                        }
+                        None => format!("Q{}% {cat_name} x2 mods (consumes Q once)", jq.target_q),
+                    };
+                    best = Some((
+                        net_div,
+                        CandidateMove {
+                            move_id: format!("catalysed_greater_exaltation_{}", cfg.id_suffix),
+                            short_name,
+                            action_label,
+                            badge: "EXALT".to_string(),
+                            target_slot: cfg.target_slot.clone(),
+                            target_mod,
+                            cost_div,
+                            is_zero_risk,
+                            outcomes: ev.outcomes,
+                            plan_steps,
+                            top_mod_odds: ev.top_mod_odds,
+                        },
+                    ));
+                }
+            }
+        }
+        if let Some((_, mv)) = best {
+            moves.push(mv);
+        }
+    }
+    moves
+}
+
 /// Data-driven `Omen of Catalysing Exaltation` on Rings & Amulets with an open slot: picks the
 /// highest net-EV catalyst from `CATALYST_SPECS` using `poe2db_1_0.json` `catalyst_mask` tags +
 /// live `SolverPrices` (`CATALYST_WEIGHT` estimate). Zero hardcoded mod lists!
@@ -415,79 +954,7 @@ pub(super) fn catalysed_exalt(ctx: &MoveContext, warnings: &mut Vec<String>) -> 
         return moves;
     }
 
-    let is_breach = ctx.parsed.base_type.to_ascii_lowercase().contains("breach ring");
-    let has_mq20 = has_max_quality_mod(ctx.parsed);
-    let max_q: u8 = if is_breach && has_mq20 {
-        60
-    } else if is_breach || has_mq20 {
-        40
-    } else {
-        20
-    };
-    let prev_q = ctx.parsed.quality;
-    let target_q = prev_q.max(20).min(max_q);
-    let existing_kind = detect_existing_catalyst_kind(ctx.item_text);
-    let existing_cat_name: Option<&'static str> = existing_kind
-        .as_deref()
-        .and_then(catalyst_name_for_quality_kind);
-    let prev_cat_unit_div: Option<(&'static str, f64)> = existing_cat_name
-        .and_then(|name| ctx.prices.price_div(name).map(|unit| (name, unit)));
-
-    let q0_state: Option<(String, ParsedItem, f64)> = if prev_q > 0 {
-        let q0_text = clear_catalyst_quality(ctx.item_text, ctx.parsed);
-        let mut q0_parsed = parse_poe2_item(&q0_text, ctx.pdb).unwrap_or_else(|_| {
-            let mut fallback = ctx.parsed.clone();
-            fallback.quality = 0;
-            for m in &mut fallback.mods {
-                m.quality_inc_pct = 0;
-            }
-            fallback
-        });
-        if q0_parsed.mods.len() == ctx.parsed.mods.len() {
-            for (qm, cm) in q0_parsed.mods.iter_mut().zip(ctx.parsed.mods.iter()) {
-                if qm.family.is_empty() && !cm.family.is_empty() {
-                    qm.family = cm.family.clone();
-                }
-                if qm.tier == 0 {
-                    qm.tier = cm.tier;
-                }
-                if qm.ilvl == 0 {
-                    qm.ilvl = cm.ilvl;
-                }
-            }
-        }
-        let epd = ctx.prices.effective_epd();
-        let q0_pred = ctx
-            .model
-            .predict_item_local(
-                ctx.overrides,
-                &q0_parsed.slot_key,
-                &q0_parsed.base_type,
-                &q0_text,
-                &q0_parsed,
-                epd,
-            )
-            .price_div;
-        let cur_pred = ctx
-            .model
-            .predict_item_local(
-                ctx.overrides,
-                &ctx.parsed.slot_key,
-                &ctx.parsed.base_type,
-                ctx.item_text,
-                ctx.parsed,
-                epd,
-            )
-            .price_div;
-        let q0_root_div = if q0_pred > 0.0 && cur_pred > 0.0 {
-            ctx.root_div * (q0_pred / cur_pred).clamp(0.1, 1.0)
-        } else {
-            ctx.root_div
-        };
-        Some((q0_text, q0_parsed, q0_root_div))
-    } else {
-        None
-    };
+    let jq = JewelleryQualityContext::from_ctx(ctx);
 
     for (side, other) in ctx.sides() {
         if side.open_slots() == 0 {
@@ -511,11 +978,7 @@ pub(super) fn catalysed_exalt(ctx: &MoveContext, warnings: &mut Vec<String>) -> 
                 continue;
             };
             // Same catalyst kind only charges the missing quality delta; switching kinds resets to 0%.
-            let input_cats = if existing_cat_name == Some(cat_name) {
-                target_q.saturating_sub(prev_q)
-            } else {
-                target_q
-            };
+            let input_cats = jq.input_catalysts(cat_name);
             let cat_cost = f64::from(input_cats) * cat_unit_div;
             let cat_short = cat_name.strip_suffix(" Catalyst").unwrap_or(cat_name);
             for (orb_name, min_ilvl, orb_div_opt, short_orb) in [
@@ -533,14 +996,14 @@ pub(super) fn catalysed_exalt(ctx: &MoveContext, warnings: &mut Vec<String>) -> 
                     f64,
                     bool,
                     Option<&'static str>,
-                ) = if let Some((ref q0_text, ref q0_parsed, q0_root_div)) = q0_state {
+                ) = if let Some((ref q0_text, ref q0_parsed, q0_root_div)) = jq.q0_state {
                     let Some(mut ev_a) = evaluate_catalysed_exalt_move(
                         q0_parsed,
                         q0_text,
                         side.key,
                         min_ilvl,
                         tag_bit,
-                        target_q,
+                        jq.target_q,
                         "Cat Exalt",
                         ctx.pdb,
                         ctx.model,
@@ -556,21 +1019,22 @@ pub(super) fn catalysed_exalt(ctx: &MoveContext, warnings: &mut Vec<String>) -> 
                     }
                     let net_a = ev_a.local_ev_div - base_cost;
 
-                    let branch_b = prev_cat_unit_div.and_then(|(prev_cat, prev_unit_div)| {
+                    let branch_b = jq.prev_cat_unit_div.and_then(|(prev_cat, prev_unit_div)| {
                         let ev_b = evaluate_catalysed_exalt_move(
                             ctx.parsed,
                             ctx.item_text,
                             side.key,
                             min_ilvl,
                             tag_bit,
-                            target_q,
+                            jq.target_q,
                             "Cat Exalt",
                             ctx.pdb,
                             ctx.model,
                             ctx.overrides,
                             ctx.root_div,
                         )?;
-                        let restored_cost = round_4dp(base_cost + f64::from(prev_q) * prev_unit_div);
+                        let restored_cost =
+                            round_4dp(base_cost + f64::from(jq.prev_q) * prev_unit_div);
                         let net_b = ev_b.local_ev_div - restored_cost;
                         Some((ev_b, restored_cost, net_b, prev_cat))
                     });
@@ -589,7 +1053,7 @@ pub(super) fn catalysed_exalt(ctx: &MoveContext, warnings: &mut Vec<String>) -> 
                         side.key,
                         min_ilvl,
                         tag_bit,
-                        target_q,
+                        jq.target_q,
                         "Cat Exalt",
                         ctx.pdb,
                         ctx.model,
@@ -603,17 +1067,8 @@ pub(super) fn catalysed_exalt(ctx: &MoveContext, warnings: &mut Vec<String>) -> 
                 };
 
                 if best.as_ref().is_none_or(|(bnet, _)| net_div > *bnet) {
-                    let step_apply = if input_cats == 0 {
-                        format!("Use existing Q{target_q}% {cat_name} (consumed to Q0% on slam)")
-                    } else if existing_cat_name == Some(cat_name) {
-                        format!("Apply ~{input_cats}x {cat_name} to top up to Q{target_q}% (consumed to Q0% on slam)")
-                    } else if prev_q > 0 {
-                        format!("Apply ~{input_cats}x {cat_name} to Q{target_q}% (overwrites existing Q{prev_q}%, consumed to Q0% on slam)")
-                    } else {
-                        format!("Apply ~{target_q}x {cat_name} to Q{target_q}% (consumed on slam)")
-                    };
                     let mut plan_steps = vec![
-                        step_apply,
+                        jq.apply_step_text(cat_name, input_cats),
                         match side_omen {
                             Some(so) => format!(
                                 "Activate {so} + Omen of Catalysing Exaltation + {orb_name} into open {slot}"
@@ -625,20 +1080,24 @@ pub(super) fn catalysed_exalt(ctx: &MoveContext, warnings: &mut Vec<String>) -> 
                     ];
                     if let Some(prev_cat) = restored_prev {
                         plan_steps.push(format!(
-                            "Re-apply ~{prev_q}x {prev_cat} to restore Q{prev_q}% after slam"
+                            "Re-apply ~{}x {prev_cat} to restore Q{}% after slam",
+                            jq.prev_q, jq.prev_q
                         ));
-                    } else if prev_q > 0 {
+                    } else if jq.prev_q > 0 {
                         plan_steps.push(format!(
-                            "Existing Q{prev_q}% quality is consumed to Q0% on slam (not re-applied)"
+                            "Existing Q{}% quality is consumed to Q0% on slam (not re-applied)",
+                            jq.prev_q
                         ));
                     }
                     plan_steps.extend(format_top_odds_line(&ev));
                     let action_label = match side_omen {
                         Some(so) => format!(
-                            "Q{target_q}% {cat_name} + {so} + Catalysing Exaltation + {orb_name} ({slot})"
+                            "Q{}% {cat_name} + {so} + Catalysing Exaltation + {orb_name} ({slot})",
+                            jq.target_q
                         ),
                         None => format!(
-                            "Q{target_q}% {cat_name} + Catalysing Exaltation + {orb_name} ({slot})"
+                            "Q{}% {cat_name} + Catalysing Exaltation + {orb_name} ({slot})",
+                            jq.target_q
                         ),
                     };
                     let short_name = match side_omen {
@@ -648,9 +1107,12 @@ pub(super) fn catalysed_exalt(ctx: &MoveContext, warnings: &mut Vec<String>) -> 
                     let target_mod = match restored_prev {
                         Some(prev_cat) => {
                             let prev_short = prev_cat.strip_suffix(" Catalyst").unwrap_or(prev_cat);
-                            format!("Q{target_q}% {cat_name} (consumes Q, +re-apply {prev_short})")
+                            format!(
+                                "Q{}% {cat_name} (consumes Q, +re-apply {prev_short})",
+                                jq.target_q
+                            )
                         }
-                        None => format!("Q{target_q}% {cat_name} (consumes Q)"),
+                        None => format!("Q{}% {cat_name} (consumes Q)", jq.target_q),
                     };
                     let mv = CandidateMove {
                         move_id: format!("catalysed_exalt_open_{}", side.letter.to_ascii_lowercase()),
@@ -681,7 +1143,7 @@ pub(super) fn catalysed_exalt(ctx: &MoveContext, warnings: &mut Vec<String>) -> 
 /// are Fractured!).
 pub(super) fn full_side_desecrate(ctx: &MoveContext, warnings: &mut Vec<String>) -> Vec<CandidateMove> {
     let mut moves = Vec::new();
-    if ctx.parsed.mods.iter().any(|m| m.desecrated) {
+    if ctx.has_veiled || ctx.parsed.mods.iter().any(|m| m.desecrated) {
         return moves;
     }
     let bone = slot_bone_name(ctx.category);
@@ -770,7 +1232,7 @@ pub(super) fn omen_of_light(ctx: &MoveContext, _warnings: &mut Vec<String>) -> V
         .parsed
         .mods
         .iter()
-        .position(|m| m.desecrated && !m.fractured)
+        .position(|m| m.desecrated && !m.fractured && !is_unrevealed_mod(m))
     else {
         return moves;
     };

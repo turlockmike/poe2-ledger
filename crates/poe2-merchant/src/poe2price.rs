@@ -607,6 +607,27 @@ pub fn project_unfinished_defences_for_poe2price(
     item_text: &str,
     parsed: &poe2_craft_solver::ParsedItem,
 ) -> Option<String> {
+    project_defences_for_poe2price_inner(item_text, parsed, false).map(|(txt, _)| txt)
+}
+
+/// Project an armour/offhand/weapon item to `Q20 + Perfect Iron Runes` (`20%` per socket, or `32%`
+/// with `Essence of Horror`), including upgrading existing `Greater Iron Rune` sockets on already
+/// `Q20` items while never overwriting non-Iron augments (`Amanamu's Gaze`, Idols, Soul Cores).
+///
+/// Returns `Some((projected_text, perfect_runes_needed))` when at least one socket can receive or
+/// upgrade to a `Perfect Iron Rune` and header defences/DPS strictly increase.
+pub fn project_perfect_iron_defences_for_poe2price(
+    item_text: &str,
+    parsed: &poe2_craft_solver::ParsedItem,
+) -> Option<(String, u8)> {
+    project_defences_for_poe2price_inner(item_text, parsed, true)
+}
+
+fn project_defences_for_poe2price_inner(
+    item_text: &str,
+    parsed: &poe2_craft_solver::ParsedItem,
+    perfect_runes: bool,
+) -> Option<(String, u8)> {
     if parsed.corrupted || parsed.rarity.eq_ignore_ascii_case("Unique") {
         return None;
     }
@@ -628,10 +649,11 @@ pub fn project_unfinished_defences_for_poe2price(
     }
 
     let needs_quality = parsed.quality < 20;
-    let has_jewel_socket_rune = parsed.runes.iter().any(|r| {
-        let low = r.to_ascii_lowercase();
-        low.contains("destroys all augment sockets") || low.contains("create a jewel socket")
-    });
+    let has_jewel_socket_rune = parsed.has_jewel_socket_rune
+        || parsed.runes.iter().any(|r| {
+            let low = r.to_ascii_lowercase();
+            low.contains("destroys all augment sockets") || low.contains("create a jewel socket")
+        });
     let eff_iron_sockets = if has_jewel_socket_rune {
         0
     } else {
@@ -643,8 +665,8 @@ pub fn project_unfinished_defences_for_poe2price(
         .iter()
         .filter(|r| !r.trim().to_ascii_lowercase().starts_with("bonded:"))
         .count() as u8;
-    // Any already-socketed augment (Iron Rune, Soul Core, Idol, Gaze) occupies its socket and
-    // must NEVER be treated as an empty unfinished socket to overwrite with Greater Iron Runes.
+    // Any already-socketed non-Iron augment (Soul Core, Idol, Gaze) occupies its socket and
+    // must NEVER be treated as an empty socket to overwrite with Iron Runes.
     let occupied_sockets = parsed
         .filled_rune_sockets
         .max(parsed.filled_iron_rune_sockets)
@@ -652,15 +674,62 @@ pub fn project_unfinished_defences_for_poe2price(
         .saturating_sub(meta.astrids_rune_sockets)
         .min(eff_iron_sockets);
     let empty_def_sockets = eff_iron_sockets.saturating_sub(occupied_sockets);
-    if !needs_quality && empty_def_sockets == 0 {
-        return None;
+    let existing_iron_sockets = parsed.filled_iron_rune_sockets.min(occupied_sockets);
+
+    let has_horror = !is_atk_weapon && root.has_horror();
+    let greater_per_rune = poe2_craft_solver::iron_rune_pct_per_socket(false, has_horror, false);
+    let per_rune = poe2_craft_solver::iron_rune_pct_per_socket(false, has_horror, perfect_runes);
+    let existing_rune_pct = if is_atk_weapon {
+        parsed.rune_phys_inc
+    } else {
+        parsed
+            .rune_es_inc
+            .max(parsed.rune_ev_inc)
+            .max(parsed.rune_ar_inc)
+    };
+
+    let runes_needed: u8 = if perfect_runes {
+        if eff_iron_sockets == 0 {
+            return None;
+        }
+        let upgrade_sockets = if existing_iron_sockets == 0 {
+            0
+        } else {
+            let max_existing_perf = i32::from(existing_iron_sockets) * per_rune;
+            if existing_rune_pct >= max_existing_perf {
+                0
+            } else if existing_iron_sockets == 1 || per_rune <= greater_per_rune {
+                existing_iron_sockets
+            } else {
+                let step = per_rune - greater_per_rune;
+                let base_greater = i32::from(existing_iron_sockets) * greater_per_rune;
+                let already_perf = ((existing_rune_pct - base_greater).max(0) / step)
+                    .min(i32::from(existing_iron_sockets)) as u8;
+                existing_iron_sockets.saturating_sub(already_perf)
+            }
+        };
+        let total = empty_def_sockets.saturating_add(upgrade_sockets);
+        if total == 0 {
+            return None;
+        }
+        total
+    } else {
+        if !needs_quality && empty_def_sockets == 0 {
+            return None;
+        }
+        empty_def_sockets
+    };
+
+    let iron_sockets_after = existing_iron_sockets
+        .saturating_add(empty_def_sockets)
+        .min(eff_iron_sockets);
+    let mut proj_meta = meta;
+    if iron_sockets_after < eff_iron_sockets {
+        proj_meta.sockets = iron_sockets_after.saturating_add(root.eff_astrids_rune_sockets(&meta));
     }
-
-    let (proj_a, proj_b, proj_c) = poe2_craft_solver::projected_defences(&root, &meta, false);
+    let (proj_a, proj_b, proj_c) = poe2_craft_solver::projected_defences(&root, &proj_meta, perfect_runes);
     let norm = normalize_ctrl_alt_c_for_poe2price(item_text);
-
-    let per_rune =
-        poe2_craft_solver::iron_rune_pct_per_socket(false, !is_atk_weapon && root.has_horror(), false);
+    let replace_iron_rune = runes_needed > 0;
 
     if has_armour_def {
         let proj_es = if parsed.energy_shield > 0 || meta.base_es > 0 {
@@ -685,12 +754,12 @@ pub fn project_unfinished_defences_for_poe2price(
             return None;
         }
 
-        let target_rune_pct = if empty_def_sockets > 0 {
-            let existing_rune_pct = parsed
-                .rune_es_inc
-                .max(parsed.rune_ev_inc)
-                .max(parsed.rune_ar_inc);
-            existing_rune_pct + (empty_def_sockets as i32) * per_rune
+        let target_rune_pct = if replace_iron_rune {
+            if perfect_runes {
+                i32::from(iron_sockets_after) * per_rune
+            } else {
+                existing_rune_pct + i32::from(empty_def_sockets) * per_rune
+            }
         } else {
             0
         };
@@ -711,7 +780,7 @@ pub fn project_unfinished_defences_for_poe2price(
         let mut out_lines: Vec<String> = Vec::with_capacity(raw_lines.len() + 4);
         let mut inserted_quality = !needs_quality || has_quality_line;
         let mut inserted_sockets = meta.sockets <= parsed.sockets || has_sockets_line;
-        let mut inserted_rune = empty_def_sockets == 0 || has_iron_rune_line;
+        let mut inserted_rune = !replace_iron_rune || has_iron_rune_line;
         let mut after_ilvl_section = false;
 
         for line in raw_lines {
@@ -764,7 +833,7 @@ pub fn project_unfinished_defences_for_poe2price(
                 after_ilvl_section = false;
                 continue;
             }
-            if empty_def_sockets > 0 && has_iron_rune_line {
+            if replace_iron_rune && has_iron_rune_line {
                 let low = trimmed.to_ascii_lowercase();
                 if low.contains("(rune)") && low.contains("armour, evasion and energy shield") {
                     out_lines.push(format!(
@@ -781,10 +850,10 @@ pub fn project_unfinished_defences_for_poe2price(
                 "{target_rune_pct}% increased Armour, Evasion and Energy Shield (rune)"
             ));
         }
-        return Some(out_lines.join("\n"));
+        return Some((out_lines.join("\n"), runes_needed));
     }
 
-    // Attack weapon with unfinished quality or empty phys rune sockets
+    // Attack weapon with unfinished quality or empty/upgradable phys rune sockets
     let proj_dps = proj_a;
     let proj_pdps = proj_b;
     if proj_dps <= parsed.total_dps.round() as i32 || parsed.phys_dps <= 0.0 {
@@ -795,8 +864,12 @@ pub fn project_unfinished_defences_for_poe2price(
         return None;
     }
 
-    let target_rune_pct = if empty_def_sockets > 0 {
-        parsed.rune_phys_inc + (empty_def_sockets as i32) * per_rune
+    let target_rune_pct = if replace_iron_rune {
+        if perfect_runes {
+            i32::from(iron_sockets_after) * per_rune
+        } else {
+            parsed.rune_phys_inc + i32::from(empty_def_sockets) * per_rune
+        }
     } else {
         0
     };
@@ -815,7 +888,7 @@ pub fn project_unfinished_defences_for_poe2price(
     let mut out_lines: Vec<String> = Vec::with_capacity(raw_lines.len() + 4);
     let mut inserted_quality = !needs_quality || has_quality_line;
     let mut inserted_sockets = meta.sockets <= parsed.sockets || has_sockets_line;
-    let mut inserted_rune = empty_def_sockets == 0 || has_phys_rune_line;
+    let mut inserted_rune = !replace_iron_rune || has_phys_rune_line;
     let mut after_ilvl_section = false;
 
     for line in raw_lines {
@@ -858,7 +931,7 @@ pub fn project_unfinished_defences_for_poe2price(
             after_ilvl_section = false;
             continue;
         }
-        if empty_def_sockets > 0 && has_phys_rune_line {
+        if replace_iron_rune && has_phys_rune_line {
             let low = trimmed.to_ascii_lowercase();
             if low.contains("(rune)") && low.contains("increased physical damage") {
                 out_lines.push(format!(
@@ -875,7 +948,7 @@ pub fn project_unfinished_defences_for_poe2price(
             "{target_rune_pct}% increased Physical Damage (rune)"
         ));
     }
-    Some(out_lines.join("\n"))
+    Some((out_lines.join("\n"), runes_needed))
 }
 
 

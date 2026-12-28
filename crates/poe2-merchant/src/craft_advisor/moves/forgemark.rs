@@ -2,7 +2,9 @@
 //! becomes one random mod of the same side (`FORGEMARK_REVEAL`).
 
 use super::prices::{require_price_div, round_4dp};
-use super::rules::{slot_forgemark_name, slot_perfect_forgemark_name, slot_num_label};
+use super::rules::{
+    is_unrevealed_mod, slot_forgemark_name, slot_num_label, slot_perfect_forgemark_name,
+};
 use super::{
     CandidateMove, CandidateOutcome, MoveContext, OutcomeAlgebra, format_top_odds_line,
     is_combined_hybrid_es_trap, short_mod_snippet,
@@ -221,7 +223,12 @@ fn weak_mods(ctx: &MoveContext) -> (Vec<(usize, f64)>, bool) {
     };
     let has_protected_es = (0..mods.len()).any(may_be_two_mods);
     let mut ranked: Vec<(usize, f64, bool)> = (0..mods.len())
-        .filter(|&i| !mods[i].fractured && !mods[i].crafted && !may_be_two_mods(i))
+        .filter(|&i| {
+            !mods[i].fractured
+                && !mods[i].crafted
+                && !is_unrevealed_mod(&mods[i])
+                && !may_be_two_mods(i)
+        })
         .map(|i| {
             let (f, seen) = ctx.mod_factor_with_seen(i);
             (i, f, seen)

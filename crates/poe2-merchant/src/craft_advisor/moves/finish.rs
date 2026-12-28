@@ -1,13 +1,22 @@
 //! Moves without chance: sell the item, reveal a hidden mod, or finish it with quality and runes.
 
 use super::prices::{require_price_div, round_4dp};
-use super::rules::{detect_jewellery_catalyst_plan, has_max_quality_mod};
-use super::{CandidateMove, CandidateOutcome, MoveContext};
+use super::rules::{
+    detect_jewellery_catalyst_plan, has_max_quality_mod, has_pending_forgemark_or_bloodmark,
+    is_unrevealed_desecrated_mod, slot_num_label,
+};
+use super::{CandidateMove, CandidateOutcome, MoveContext, format_top_odds_line};
+use crate::craft_advisor::pool_eval::evaluate_well_with_echoes_move;
 use crate::craft_advisor::synth::{
     catalyst_name_for_quality_kind, detect_existing_catalyst_kind, set_catalyst_quality,
 };
-use crate::poe2price::project_unfinished_defences_for_poe2price;
-use poe2_craft_solver::compute_finishing_cost;
+use crate::poe2price::{
+    project_perfect_iron_defences_for_poe2price, project_unfinished_defences_for_poe2price,
+};
+use poe2_craft_solver::state::{
+    PERFECT_IRON_RUNE_HORROR_PCT, PERFECT_IRON_RUNE_PCT, is_attack_weapon_slot,
+};
+use poe2_craft_solver::{ParsedItem, compute_finishing_cost, projected_defences};
 
 /// The baseline every other move is compared with.
 pub(super) fn sell_as_is() -> CandidateMove {
@@ -26,10 +35,9 @@ pub(super) fn sell_as_is() -> CandidateMove {
     }
 }
 
-/// Reveal the item's veiled mod or Forgemark.
+/// Reveal the item's veiled mod or Forgemark (placeholder when pool is absent or pending Forgemark).
 pub(super) fn reveal_first(ctx: &MoveContext) -> CandidateMove {
-    let text = ctx.item_text.to_ascii_lowercase();
-    let (short_name, action_label, step) = if text.contains("forgemark") || text.contains("bloodmark") {
+    let (short_name, action_label, step) = if has_pending_forgemark_or_bloodmark(ctx.item_text) {
         (
             "Reveal Forgemark",
             "Reveal Forgemark at Reforging Bench",
@@ -57,42 +65,262 @@ pub(super) fn reveal_first(ctx: &MoveContext) -> CandidateMove {
     }
 }
 
-/// Q20 and Greater Iron Runes, only if quality or a socket is still open and it pays.
-pub(super) fn quality_and_iron_runes(ctx: &MoveContext) -> Option<CandidateMove> {
-    let (parsed, pricing) = (ctx.parsed, ctx.pricing);
-    let finished = project_unfinished_defences_for_poe2price(ctx.item_text, parsed)?;
-    let cost = compute_finishing_cost(&ctx.meta, ctx.prices).total_div;
-    if !cost.is_finite() || cost <= 0.0 {
-        return None;
+/// Find `(veiled_side, veiled_mod_idx)` for an unrevealed Desecrated Prefix / Suffix.
+fn find_unrevealed_desecrated(ctx: &MoveContext) -> Option<(&'static str, Option<usize>)> {
+    if let Some((idx, m)) = ctx
+        .parsed
+        .mods
+        .iter()
+        .enumerate()
+        .find(|(_, m)| is_unrevealed_desecrated_mod(m))
+    {
+        let side = if m.side.eq_ignore_ascii_case("suffix") {
+            "suffix"
+        } else {
+            "prefix"
+        };
+        return Some((side, Some(idx)));
     }
-    let cost_div = round_4dp(cost);
-    let pays = pricing.projected_ml_div.is_none_or(|ml| ml > pricing.as_is_ml_div + cost_div);
-    if !pays && pricing.as_is_ml_div > 0.0 {
-        return None;
+    let mut after_ilvl = false;
+    for raw in ctx.item_text.lines() {
+        let t = raw.trim();
+        if t.starts_with("Item Level:") {
+            after_ilvl = true;
+            continue;
+        }
+        if !after_ilvl {
+            continue;
+        }
+        let low = t.to_ascii_lowercase();
+        if low.contains("desecrated suffix") || low.contains("veiled suffix") {
+            return Some(("suffix", None));
+        }
+        if low.contains("desecrated prefix") || low.contains("veiled prefix") {
+            return Some(("prefix", None));
+        }
     }
-    let observed = parsed.energy_shield.max(parsed.evasion).max(parsed.armour);
-    let projected_es = pricing.projected_es.unwrap_or(observed);
-    let label = if projected_es > parsed.energy_shield && parsed.energy_shield > 0 {
-        format!("Q20 + Greater Iron Runes ({} -> {projected_es} ES)", parsed.energy_shield)
-    } else {
-        "Q20 + Greater Iron Runes".to_string()
+    None
+}
+
+/// Evaluate real expected value for unveiling an unrevealed `Desecrated Prefix` / `Desecrated Suffix`:
+/// 1. Plain **`Unveil at Well of Souls (1x3)`** (`cost_div = 0.0`, `move_id = "unveil_required"`).
+/// 2. **`Omen of Abyssal Echoes + Unveil (2x3)`** (`cost_div = echo_div`, `move_id = "unveil_echoes"`)
+///    when `Omen of Abyssal Echoes` is priced in `SolverPrices`.
+///
+/// Falls back to [`reveal_first`] when `poe2db_1_0.json` is not loaded or the veiled side pool is empty.
+pub(super) fn unveil_desecrated(ctx: &MoveContext) -> Vec<CandidateMove> {
+    if ctx.pdb.is_empty() {
+        return vec![reveal_first(ctx)];
+    }
+    let Some((side_key, veiled_idx)) = find_unrevealed_desecrated(ctx) else {
+        return vec![reveal_first(ctx)];
     };
-    Some(CandidateMove {
-        move_id: "finish_q20_iron".to_string(),
-        short_name: "Q20 + Iron Runes".to_string(),
-        action_label: format!("Finish: {label}"),
-        badge: "FINISH".to_string(),
-        target_slot: "Header".to_string(),
-        target_mod: label.clone(),
-        cost_div,
+    let side_title = if side_key == "prefix" { "Prefix" } else { "Suffix" };
+    let target_slot = veiled_idx
+        .map(|i| slot_num_label(ctx.parsed, i))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Veiled".to_string());
+    let replacing = veiled_idx.map(|i| (i, 1.0));
+
+    let Some(ev_plain) = ctx.best_at_well(side_key, replacing, "Unveil") else {
+        return vec![reveal_first(ctx)];
+    };
+
+    let mut plain_steps = vec![
+        "Open Well of Souls and press F8 to rank the 3 unveil options".to_string(),
+    ];
+    plain_steps.extend(format_top_odds_line(&ev_plain));
+
+    let mut moves = vec![CandidateMove {
+        move_id: "unveil_required".to_string(),
+        short_name: "Unveil at Well (1x3)".to_string(),
+        action_label: format!("Unveil at Well of Souls (1x3 {side_title} — press F8 to rank)"),
+        badge: "UNVEIL".to_string(),
+        target_slot: target_slot.clone(),
+        target_mod: format!("Unrevealed {side_title} ({} mods)", ev_plain.pool_size),
+        cost_div: 0.0,
         is_zero_risk: true,
-        outcomes: vec![CandidateOutcome::certain(label, Some(finished))],
-        plan_steps: vec![
-            "Apply Armourer's Scraps / Whetstones to Q20%".to_string(),
-            "Socket Greater Iron Runes into empty sockets and list".to_string(),
-        ],
-        top_mod_odds: Vec::new(),
-    })
+        outcomes: ev_plain.outcomes,
+        plan_steps: plain_steps,
+        top_mod_odds: ev_plain.top_mod_odds,
+    }];
+
+    if let Some(echo_div) = ctx.prices.price_div("Omen of Abyssal Echoes")
+        && let Some(ev_echo) = evaluate_well_with_echoes_move(
+            ctx.parsed,
+            ctx.item_text,
+            side_key,
+            0,
+            veiled_idx,
+            1.0,
+            "Echo Unveil",
+            ctx.pdb,
+            ctx.model,
+            ctx.overrides,
+            ctx.root_div,
+        )
+    {
+        let mut echo_steps = vec![
+            "Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (always consumed on reveal)"
+                .to_string(),
+            "Open Well of Souls and press F8 to rank choices (reroll if all 3 miss)".to_string(),
+        ];
+        echo_steps.extend(format_top_odds_line(&ev_echo));
+        moves.push(CandidateMove {
+            move_id: "unveil_echoes".to_string(),
+            short_name: "Echoes + Unveil (2x3)".to_string(),
+            action_label: format!(
+                "Omen of Abyssal Echoes + Unveil at Well of Souls (2x3 {side_title})"
+            ),
+            badge: "UNVEIL".to_string(),
+            target_slot,
+            target_mod: format!("Unrevealed {side_title} (2x3 Echoes, {} mods)", ev_echo.pool_size),
+            cost_div: round_4dp(echo_div),
+            is_zero_risk: true,
+            outcomes: ev_echo.outcomes,
+            plan_steps: echo_steps,
+            top_mod_odds: ev_echo.top_mod_odds,
+        });
+    }
+
+    moves
+}
+
+/// Format concrete header defence gains (`AR`, `EV`, `ES`) for any armour base (pure or hybrid).
+fn format_defence_delta_label(
+    parsed: &ParsedItem,
+    proj_es: i32,
+    proj_ev: i32,
+    proj_ar: i32,
+) -> Option<String> {
+    let mut parts: Vec<String> = Vec::with_capacity(3);
+    if parsed.armour > 0 && proj_ar > parsed.armour {
+        parts.push(format!("{} -> {proj_ar} AR", parsed.armour));
+    }
+    if parsed.evasion > 0 && proj_ev > parsed.evasion {
+        parts.push(format!("{} -> {proj_ev} EV", parsed.evasion));
+    }
+    if parsed.energy_shield > 0 && proj_es > parsed.energy_shield {
+        parts.push(format!("{} -> {proj_es} ES", parsed.energy_shield));
+    }
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(", "))
+    }
+}
+
+/// Q20 + Greater Iron Runes (`18%` / `28%` Horror) AND Q20 + Perfect Iron Runes (`20%` / `32%`
+/// Horror, including upgrading existing Greater Iron Runes on Q20 armour for ES / AR / EV breakpoints).
+pub(super) fn quality_and_iron_runes(ctx: &MoveContext) -> Vec<CandidateMove> {
+    let mut moves: Vec<CandidateMove> = Vec::new();
+    let (parsed, pricing) = (ctx.parsed, ctx.pricing);
+    let is_atk_weapon = is_attack_weapon_slot(ctx.meta.slot_id);
+
+    // 1. Q20 + Greater Iron Runes (unfinished Q<20 or empty defence sockets)
+    if let Some(finished) = project_unfinished_defences_for_poe2price(ctx.item_text, parsed) {
+        let fin = compute_finishing_cost(&ctx.meta, ctx.prices);
+        let cost = fin.total_div;
+        if cost.is_finite() && cost > 0.0 {
+            let cost_div = round_4dp(cost);
+            let pays =
+                pricing.projected_ml_div.is_none_or(|ml| ml > pricing.as_is_ml_div + cost_div);
+            if pays || pricing.as_is_ml_div <= 0.0 {
+                let (raw_es, proj_ev, proj_ar) = if is_atk_weapon {
+                    (0, 0, 0)
+                } else {
+                    projected_defences(&ctx.state, &ctx.meta, false)
+                };
+                let proj_es = if parsed.energy_shield > 0 {
+                    pricing.projected_es.unwrap_or(raw_es).max(raw_es)
+                } else {
+                    raw_es
+                };
+                let label = match format_defence_delta_label(parsed, proj_es, proj_ev, proj_ar) {
+                    Some(delta) => format!("Q20 + Greater Iron Runes ({delta})"),
+                    None => "Q20 + Greater Iron Runes".to_string(),
+                };
+                moves.push(CandidateMove {
+                    move_id: "finish_q20_iron".to_string(),
+                    short_name: "Q20 + Iron Runes".to_string(),
+                    action_label: format!("Finish: {label}"),
+                    badge: "FINISH".to_string(),
+                    target_slot: "Header".to_string(),
+                    target_mod: label.clone(),
+                    cost_div,
+                    is_zero_risk: true,
+                    outcomes: vec![CandidateOutcome::certain(label, Some(finished))],
+                    plan_steps: vec![
+                        "Apply Armourer's Scraps / Whetstones to Q20%".to_string(),
+                        "Socket Greater Iron Runes into empty sockets and list".to_string(),
+                    ],
+                    top_mod_odds: Vec::new(),
+                });
+            }
+        }
+    }
+
+    // 2. Q20 + Perfect Iron Runes (`20%` or `32%` Horror per socket), including upgrading existing
+    //    Greater Iron Runes on already-Q20 Rare armour/weapons to hit high ES / AR / EV breakpoints.
+    if ctx.is_rare
+        && let Some(perf_rune_div) = ctx.prices.price_div("Perfect Iron Rune")
+        && let Some((finished_perf, runes_needed)) =
+            project_perfect_iron_defences_for_poe2price(ctx.item_text, parsed)
+    {
+        let fin = compute_finishing_cost(&ctx.meta, ctx.prices);
+        let perf_cost = fin.quality_cost_div
+            + fin.socket_cost_div
+            + f64::from(runes_needed) * perf_rune_div;
+        if perf_cost.is_finite() && perf_cost > 0.0 {
+            let cost_div = round_4dp(perf_cost);
+            let (proj_es, proj_ev, proj_ar) = if is_atk_weapon {
+                (0, 0, 0)
+            } else {
+                projected_defences(&ctx.state, &ctx.meta, true)
+            };
+            let per_rune = if !is_atk_weapon && ctx.state.has_horror() {
+                PERFECT_IRON_RUNE_HORROR_PCT
+            } else {
+                PERFECT_IRON_RUNE_PCT
+            };
+            let needs_q = parsed.quality < 20;
+            let prefix = if needs_q {
+                "Q20 + Perfect Iron Runes"
+            } else {
+                "Perfect Iron Runes"
+            };
+            let label = match format_defence_delta_label(parsed, proj_es, proj_ev, proj_ar) {
+                Some(delta) => format!("{prefix} ({delta})"),
+                None => prefix.to_string(),
+            };
+            let mut plan_steps = Vec::with_capacity(2);
+            if needs_q {
+                plan_steps.push("Apply Armourer's Scraps / Whetstones to Q20%".to_string());
+            }
+            plan_steps.push(format!(
+                "Socket {runes_needed}x Perfect Iron Rune ({per_rune}% ea) to hit defence breakpoint and list"
+            ));
+            moves.push(CandidateMove {
+                move_id: "finish_q20_perfect_iron".to_string(),
+                short_name: if needs_q {
+                    "Q20 + Perf. Iron".to_string()
+                } else {
+                    "Perf. Iron Runes".to_string()
+                },
+                action_label: format!("Finish: {label}"),
+                badge: "FINISH".to_string(),
+                target_slot: "Header".to_string(),
+                target_mod: label.clone(),
+                cost_div,
+                is_zero_risk: true,
+                outcomes: vec![CandidateOutcome::certain(label, Some(finished_perf))],
+                plan_steps,
+                top_mod_odds: Vec::new(),
+            });
+        }
+    }
+
+    moves
 }
 
 /// Raise a Ring or Amulet to full quality with the Catalyst that fits its mods.

@@ -341,6 +341,7 @@ pub fn score_candidates_with_batch_prices_checked(
         mv: AdvisorMove,
         is_stop: bool,
         is_unveil: bool,
+        is_placeholder_unveil: bool,
         passes_guard: bool,
     }
 
@@ -349,10 +350,13 @@ pub fn score_candidates_with_batch_prices_checked(
 
     for (cand_idx, cand) in candidates.iter().enumerate() {
         let is_stop = cand.move_id == "stop" || cand.badge.eq_ignore_ascii_case("STOP");
-        let is_unveil =
-            cand.move_id == "unveil_required" || cand.badge.eq_ignore_ascii_case("UNVEIL");
+        let is_unveil = cand.move_id == "unveil_required"
+            || cand.move_id == "unveil_echoes"
+            || cand.badge.eq_ignore_ascii_case("UNVEIL");
+        let is_free_unveil = is_unveil && cand.cost_div <= 1e-9;
+        let has_real_outcomes = cand.outcomes.iter().any(|o| o.synthesized_text.is_some());
         if !is_stop
-            && !is_unveil
+            && !is_free_unveil
             && !collected
                 .included_candidates
                 .get(cand_idx)
@@ -418,16 +422,24 @@ pub fn score_candidates_with_batch_prices_checked(
             };
             gross_vals.push(gross);
         }
-        if missing_outcome_price && !is_stop && !is_unveil {
+        if missing_outcome_price && !is_stop && !is_free_unveil {
             dropped_unpriced += 1;
             continue;
         }
+        // A free unveil (`unveil_required`) without priced outcomes (e.g. `Reveal Forgemark`,
+        // offline/empty batch, or `no pool`) stays pinned as a placeholder UNVEIL move.
+        let is_placeholder_unveil = is_free_unveil && (!has_real_outcomes || missing_outcome_price);
+        let use_real_unveil_ev = is_unveil && !is_placeholder_unveil;
 
         // Pass 2: derive sibling RelativeToAnchor outcomes in 0.001ms & enforce bucket
         // monotonicity (Miss <= Mid <= Hit) so an unlearned jackpot inside Mid or an algebraic
         // Miss can never exceed the Hit exemplar and explode EV.
         let mut resolved_vals: Vec<f64> = Vec::with_capacity(cand.outcomes.len());
         for (out_idx, out) in cand.outcomes.iter().enumerate() {
+            if is_placeholder_unveil {
+                resolved_vals.push(round_4dp(root_unified));
+                continue;
+            }
             let gross = match out.algebra {
                 Some(OutcomeAlgebra::RelativeToAnchor {
                     anchor_outcome_idx,
@@ -462,7 +474,7 @@ pub fn score_candidates_with_batch_prices_checked(
 
         let has_mid = cand.outcomes.iter().any(|o| o.label.starts_with("Mid "));
         let has_miss = cand.outcomes.iter().any(|o| o.label.starts_with("Miss "));
-        if !is_stop && !is_unveil && (has_mid || has_miss) && resolved_vals.len() >= 2 {
+        if !is_stop && !is_placeholder_unveil && (has_mid || has_miss) && resolved_vals.len() >= 2 {
             let mut running_cap = resolved_vals[0];
             for (idx, out) in cand.outcomes.iter().enumerate() {
                 if idx > 0 && (out.label.starts_with("Mid ") || out.label.starts_with("Miss ")) {
@@ -486,7 +498,7 @@ pub fn score_candidates_with_batch_prices_checked(
             let loss = (root_unified - val).max(0.0);
             expected_downside += p * loss;
 
-            let branch_is_hit = if is_stop {
+            let branch_is_hit = if is_stop || is_placeholder_unveil {
                 true
             } else {
                 out.is_hit && val >= root_unified * 0.90
@@ -504,15 +516,20 @@ pub fn score_candidates_with_batch_prices_checked(
                 prob: round_4dp(p),
                 value_div: val,
                 is_hit: branch_is_hit,
-                synthesized_text: out.synthesized_text.clone(),
+                synthesized_text: if is_placeholder_unveil {
+                    None
+                } else {
+                    out.synthesized_text.clone()
+                },
             });
         }
 
         let cost_div = round_4dp(cand.cost_div.max(0.0));
-        // For `finish_q20_iron`, `pricing.fair_div` already reflects the projected post-Q20/Iron
-        // value minus finishing cost; compare against the unprojected `as_is_ml_div` baseline so
-        // finishing cost is never double-counted against an already-projected root.
-        let move_baseline = if cand.move_id == "finish_q20_iron"
+        // For `finish_q20_iron` and `finish_q20_perfect_iron`, `pricing.fair_div` already reflects
+        // the projected post-Q20/Greater-Iron value minus finishing cost; compare against the
+        // unprojected `as_is_ml_div` baseline so finishing cost is never double-counted.
+        let move_baseline = if (cand.move_id == "finish_q20_iron"
+            || cand.move_id == "finish_q20_perfect_iron")
             && pricing.projected_ml_div.is_some()
             && pricing.as_is_ml_div.is_finite()
             && pricing.as_is_ml_div > 0.0
@@ -521,32 +538,32 @@ pub fn score_candidates_with_batch_prices_checked(
         } else {
             root_unified
         };
-        let ev_div = if is_stop || is_unveil {
+        let ev_div = if is_stop || is_placeholder_unveil {
             round_4dp(root_unified)
         } else {
             round_4dp(gross_ev - cost_div)
         };
-        let net_div = if is_stop || is_unveil {
+        let net_div = if is_stop || is_placeholder_unveil {
             0.0
         } else {
             round_4dp(ev_div - move_baseline)
         };
-        let expected_downside_div = if is_stop || is_unveil {
+        let expected_downside_div = if is_stop || is_placeholder_unveil {
             0.0
         } else {
             round_4dp(expected_downside)
         };
 
-        let required_net = if is_stop || is_unveil {
+        let required_net = if is_stop || is_free_unveil {
             0.0
         } else if cand.is_zero_risk || expected_downside_div <= 1e-6 {
             base_hurdle
         } else {
             base_hurdle.max(0.10 * expected_downside_div)
         };
-        let passes_guard = is_stop || is_unveil || net_div >= required_net - 1e-9;
+        let passes_guard = is_stop || is_free_unveil || net_div >= required_net - 1e-9;
 
-        let transparent_summary = if is_unveil {
+        let transparent_summary = if is_placeholder_unveil {
             cand.action_label.clone()
         } else {
             build_transparent_summary(
@@ -583,39 +600,48 @@ pub fn score_candidates_with_batch_prices_checked(
                 top_mod_odds: cand.top_mod_odds.clone(),
             },
             is_stop,
-            is_unveil,
+            is_unveil: is_unveil && !use_real_unveil_ev,
+            is_placeholder_unveil,
             passes_guard,
         });
     }
 
-    // 4. Rank: UNVEIL (when unrevealed veil present) > passing positive crafts > STOP (or VENDOR) > rejected
-    let mut unveil_opt: Option<AdvisorMove> = None;
+    // 4. Rank: pinned placeholder UNVEIL (Forgemark / unpriced) > passing crafts & real-EV UNVEIL
+    //    (free UNVEIL ALWAYS beats STOP & Sell As-Is!) > STOP (or VENDOR) > rejected.
+    let mut pinned_unveil_opt: Option<AdvisorMove> = None;
     let mut passing: Vec<AdvisorMove> = Vec::new();
     let mut stop_opt: Option<AdvisorMove> = None;
     let mut rejected: Vec<AdvisorMove> = Vec::new();
+    let mut has_any_unveil = false;
 
     for sm in scored {
-        if sm.is_unveil {
-            unveil_opt = Some(sm.mv);
+        let mv_is_unveil = sm.mv.move_id == "unveil_required"
+            || sm.mv.move_id == "unveil_echoes"
+            || sm.mv.badge.eq_ignore_ascii_case("UNVEIL");
+        if mv_is_unveil {
+            has_any_unveil = true;
+        }
+        if sm.is_placeholder_unveil || sm.is_unveil {
+            pinned_unveil_opt = Some(sm.mv);
         } else if sm.is_stop {
             stop_opt = Some(sm.mv);
-        } else if sm.passes_guard && sm.mv.net_div > 0.0 {
+        } else if (mv_is_unveil && sm.mv.cost_div <= 1e-9) || (sm.passes_guard && sm.mv.net_div > 0.0) {
             passing.push(sm.mv);
         } else {
             rejected.push(sm.mv);
         }
     }
 
-    passing.sort_by(|a, b| {
+    let cmp_ranked = |a: &AdvisorMove, b: &AdvisorMove| {
+        let a_uv = a.badge.eq_ignore_ascii_case("UNVEIL");
+        let b_uv = b.badge.eq_ignore_ascii_case("UNVEIL");
         b.net_div
             .total_cmp(&a.net_div)
+            .then_with(|| b_uv.cmp(&a_uv))
             .then_with(|| a.cost_div.total_cmp(&b.cost_div))
-    });
-    rejected.sort_by(|a, b| {
-        b.net_div
-            .total_cmp(&a.net_div)
-            .then_with(|| a.cost_div.total_cmp(&b.cost_div))
-    });
+    };
+    passing.sort_by(cmp_ranked);
+    rejected.sort_by(cmp_ranked);
 
     let mut stop_mv = stop_opt.unwrap_or_else(|| AdvisorMove {
         move_id: "stop".to_string(),
@@ -629,7 +655,7 @@ pub fn score_candidates_with_batch_prices_checked(
     });
 
     // Promote STOP -> Vendor for Gold when < 0.08d, no positive craft, and NOT waiting on unveil
-    if unveil_opt.is_none() && passing.is_empty() && root_unified < 0.08 {
+    if !has_any_unveil && passing.is_empty() && root_unified < 0.08 {
         stop_mv.move_id = "vendor".to_string();
         stop_mv.short_name = "Vendor for Gold".to_string();
         stop_mv.action_label = "Vendor for Gold (<0.08d, no +EV craft)".to_string();
@@ -643,7 +669,7 @@ pub fn score_candidates_with_batch_prices_checked(
     }
 
     let mut ordered = Vec::with_capacity(passing.len() + rejected.len() + 2);
-    if let Some(uv) = unveil_opt {
+    if let Some(uv) = pinned_unveil_opt {
         ordered.push(uv);
     }
     ordered.extend(passing);
@@ -689,21 +715,43 @@ pub fn rerank_advisor_moves(
     } else {
         0.05
     };
-    let mut unveil_opt: Option<AdvisorMove> = None;
+    let mut pinned_unveil_opt: Option<AdvisorMove> = None;
     let mut passing: Vec<AdvisorMove> = Vec::new();
     let mut stop_opt: Option<AdvisorMove> = None;
     let mut rejected: Vec<AdvisorMove> = Vec::new();
+    let mut has_unveil = false;
 
     for mv in moves {
-        let is_unveil =
-            mv.move_id == "unveil_required" || mv.badge.eq_ignore_ascii_case("UNVEIL");
+        let is_unveil = mv.move_id == "unveil_required"
+            || mv.move_id == "unveil_echoes"
+            || mv.badge.eq_ignore_ascii_case("UNVEIL");
         let is_stop = mv.move_id == "stop"
             || mv.move_id == "vendor"
             || mv.badge.eq_ignore_ascii_case("STOP")
             || mv.badge.eq_ignore_ascii_case("VENDOR")
             || mv.badge.eq_ignore_ascii_case("CHECK");
         if is_unveil {
-            unveil_opt = Some(mv.clone());
+            has_unveil = true;
+            let is_free = mv.cost_div <= 1e-9;
+            let is_placeholder = is_free && mv.outcomes.iter().all(|o| o.synthesized_text.is_none());
+            if is_placeholder {
+                pinned_unveil_opt = Some(mv.clone());
+            } else if is_free {
+                // Free real-EV UNVEIL always beats STOP & Sell As-Is, while competing by net_div
+                // with paid Echoes UNVEIL and legal pre-unveil crafts.
+                passing.push(mv.clone());
+            } else {
+                let required_net = if mv.expected_downside_div <= 1e-6 {
+                    base_hurdle
+                } else {
+                    base_hurdle.max(0.10 * mv.expected_downside_div)
+                };
+                if mv.net_div >= required_net - 1e-9 && mv.net_div > 0.0 {
+                    passing.push(mv.clone());
+                } else {
+                    rejected.push(mv.clone());
+                }
+            }
         } else if is_stop {
             stop_opt = Some(mv.clone());
         } else {
@@ -720,21 +768,20 @@ pub fn rerank_advisor_moves(
         }
     }
 
-    passing.sort_by(|a, b| {
+    let cmp_ranked = |a: &AdvisorMove, b: &AdvisorMove| {
+        let a_uv = a.badge.eq_ignore_ascii_case("UNVEIL");
+        let b_uv = b.badge.eq_ignore_ascii_case("UNVEIL");
         b.net_div
             .total_cmp(&a.net_div)
+            .then_with(|| b_uv.cmp(&a_uv))
             .then_with(|| a.cost_div.total_cmp(&b.cost_div))
-    });
-    rejected.sort_by(|a, b| {
-        b.net_div
-            .total_cmp(&a.net_div)
-            .then_with(|| a.cost_div.total_cmp(&b.cost_div))
-    });
+    };
+    passing.sort_by(cmp_ranked);
+    rejected.sort_by(cmp_ranked);
 
-    let has_unveil = unveil_opt.is_some();
     let has_passing = !passing.is_empty();
     let mut ordered = Vec::with_capacity(moves.len());
-    if let Some(uv) = unveil_opt {
+    if let Some(uv) = pinned_unveil_opt {
         ordered.push(uv);
     }
     ordered.extend(passing);

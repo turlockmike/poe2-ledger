@@ -147,10 +147,11 @@ fn format_mod_lines(
 
     let mut suffix_tags = String::new();
     let low = base_clean.to_ascii_lowercase();
+    let is_unrevealed_placeholder = low.trim().starts_with("desecrated ");
     if fractured && !low.contains("(fractured)") {
         suffix_tags.push_str(" (fractured)");
     }
-    if desecrated && !low.contains("(desecrated)") {
+    if desecrated && !is_unrevealed_placeholder && !low.contains("(desecrated)") {
         suffix_tags.push_str(" (desecrated)");
     }
     if crafted && !low.contains("(crafted)") {
@@ -609,6 +610,49 @@ pub fn remove_mod_and_add(
             mark_fractured,
             mark_desecrated,
         ));
+    }
+
+    let rebuilt = rebuild_item_with_explicit_lines(base_text, &explicit_lines, any_fractured);
+    if defence_changed {
+        refresh_armour_defence_headers(&rebuilt, parsed, None, None)
+    } else {
+        rebuilt
+    }
+}
+
+/// Atomically append TWO new explicit modifiers (`add_mod_a`, `add_mod_b`) to an item in ONE pass
+/// (e.g. `Omen of Greater Exaltation + Exalted Orb`), preserving all existing modifiers, tags,
+/// headers, and footers, and refreshing local armour defences if either mod touches ES/EV/AR.
+pub fn add_two_mods(
+    base_text: &str,
+    parsed: &ParsedItem,
+    add_mod_a: &str,
+    add_mod_b: &str,
+) -> String {
+    let mut explicit_lines: Vec<String> = Vec::with_capacity(parsed.mods.len() + 4);
+    let mut any_fractured = parsed.fractured_item;
+    let mut defence_changed = false;
+
+    for m in &parsed.mods {
+        if m.fractured {
+            any_fractured = true;
+        }
+        explicit_lines.extend(format_mod_lines(
+            &m.text,
+            m.quality_inc_pct,
+            m.crafted,
+            m.fractured,
+            m.desecrated,
+        ));
+    }
+
+    for added in [add_mod_a, add_mod_b] {
+        if !added.trim().is_empty() {
+            if mod_touches_local_defence(added) {
+                defence_changed = true;
+            }
+            explicit_lines.extend(format_mod_lines(added, 0, false, false, false));
+        }
     }
 
     let rebuilt = rebuild_item_with_explicit_lines(base_text, &explicit_lines, any_fractured);

@@ -598,6 +598,30 @@ fn is_unscalable_value_line(low: &str) -> bool {
     )
 }
 
+/// True when `line` is a standalone PoE2 unrevealed veil / Forgemark / Bloodmark placeholder line
+/// (which must not be concatenated onto a preceding `{ ... }` modifier block).
+fn is_standalone_veil_placeholder(line: &str) -> bool {
+    let low = line.trim().to_ascii_lowercase();
+    if low.is_empty() || low.starts_with('{') {
+        return false;
+    }
+    matches!(
+        low.as_str(),
+        "desecrated prefix"
+            | "desecrated suffix"
+            | "desecrated modifier"
+            | "veiled prefix"
+            | "veiled suffix"
+            | "veiled modifier"
+            | "unrevealed desecrated prefix"
+            | "unrevealed desecrated suffix"
+            | "forgemarked prefix"
+            | "forgemarked suffix"
+            | "forgemarked modifier"
+    ) || low.contains("forgemarked ")
+        || low.starts_with("bloodmarked")
+}
+
 /// True when `line` is a built-in non-explicit item granted skill property such as
 /// `Grants Skill: Level 18 Shrapnel Trap`, `Grants Skill: Level 20 Skeletal Warriors`,
 /// `Grants Skill: Level 18 Malice`, `Grants Skill: Level 18 Heart of Ice`,
@@ -2337,7 +2361,13 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
     // Parse Ctrl+Alt+C advanced modifier blocks
     let mut idx = 0usize;
     let mut saw_advanced_headers = false;
+    let mut seen_ilvl_adv = false;
     while idx < lines.len() {
+        if lines[idx].starts_with("Item Level:") {
+            seen_ilvl_adv = true;
+            idx += 1;
+            continue;
+        }
         if let Some((
             mut fractured,
             mut desecrated,
@@ -2367,6 +2397,7 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
                     || nxt_low.contains("(enchant)")
                     || nxt_low.contains("(implicit)")
                     || is_non_explicit_granted_skill(nxt)
+                    || (!stat_lines.is_empty() && is_standalone_veil_placeholder(nxt))
                     || nxt == "Fractured Item"
                     || nxt == "Forgemarked"
                     || nxt == "Corrupted"
@@ -2431,6 +2462,10 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
                     stat_txt = format!("Veiled {side_cap}");
                 }
             }
+            let stat_low = stat_txt.to_ascii_lowercase();
+            if stat_low.starts_with("desecrated ") {
+                desecrated = true;
+            }
             let (fam, mut ilvl, db_tier) =
                 pdb.lookup_mod_meta_with_tier(&it.slot_key, &side, &name, &stat_txt, desecrated);
             if tier == 0 && db_tier > 0 {
@@ -2454,6 +2489,30 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
                 quality_inc_pct,
             });
             idx = j;
+        } else if seen_ilvl_adv && saw_advanced_headers && is_standalone_veil_placeholder(lines[idx])
+        {
+            let raw_veil = lines[idx].trim();
+            let low_v = raw_veil.to_ascii_lowercase();
+            let side = if low_v.contains("suffix") {
+                "suffix".to_string()
+            } else {
+                "prefix".to_string()
+            };
+            let desec = low_v.contains("desecrated");
+            it.mods.push(ParsedMod {
+                side,
+                name: String::new(),
+                tier: 0,
+                text: raw_veil.to_string(),
+                fractured: false,
+                desecrated: desec,
+                crafted: false,
+                family: String::new(),
+                ilvl: if desec { 65 } else { 0 },
+                is_good: false,
+                quality_inc_pct: 0,
+            });
+            idx += 1;
         } else {
             idx += 1;
         }
@@ -2521,9 +2580,12 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
                 continue;
             }
             last_skipped_line = None;
-            let (clean_txt, fractured, desecrated, crafted) = strip_inline_mod_tags(ln);
+            let (clean_txt, fractured, mut desecrated, crafted) = strip_inline_mod_tags(ln);
             if clean_txt.is_empty() || is_non_explicit_granted_skill(&clean_txt) {
                 continue;
+            }
+            if clean_txt.to_ascii_lowercase().starts_with("desecrated ") {
+                desecrated = true;
             }
             // Join wrapped single-clause continuation lines onto the previous explicit modifier
             // instead of misparsing them as a bogus extra Prefix/Suffix slot.

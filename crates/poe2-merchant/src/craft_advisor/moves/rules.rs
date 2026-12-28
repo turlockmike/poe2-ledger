@@ -69,6 +69,58 @@ pub fn is_combined_hybrid_es_trap(parsed: &ParsedItem) -> bool {
     total_explicit_pct_es > threshold
 }
 
+/// True when a parsed modifier is an unrevealed Desecrated Prefix/Suffix placeholder
+/// (not a revealed Desecrated modifier and not a Forgemark/Bloodmark veil).
+pub(super) fn is_unrevealed_desecrated_mod(m: &ParsedMod) -> bool {
+    let low = m.text.to_ascii_lowercase();
+    let name_low = m.name.to_ascii_lowercase();
+    if low.contains("forgemark") || low.contains("bloodmark") {
+        return false;
+    }
+    low.contains("desecrated prefix")
+        || low.contains("desecrated suffix")
+        || low.contains("desecrated modifier")
+        || low.contains("veiled prefix")
+        || low.contains("veiled suffix")
+        || low.contains("veiled modifier")
+        || low.contains("unrevealed desecrated")
+        || name_low == "veiled"
+        || name_low == "of the veil"
+}
+
+/// True when a parsed modifier is ANY unrevealed veil (Desecrated, Forgemark, or Bloodmark).
+/// Forgemarks and Bloodvials must NEVER target an unrevealed modifier.
+pub(super) fn is_unrevealed_mod(m: &ParsedMod) -> bool {
+    if is_unrevealed_desecrated_mod(m) {
+        return true;
+    }
+    let low = m.text.to_ascii_lowercase();
+    low.contains("forgemark")
+        || low.contains("bloodmarked")
+        || low.contains("unrevealed")
+}
+
+/// True when the item's post-`Item Level:` modifier text contains a pending Forgemark or Bloodmark
+/// veil (which must be revealed at the Reforging Bench before further crafting).
+pub(super) fn has_pending_forgemark_or_bloodmark(item_text: &str) -> bool {
+    let mut after_ilvl = false;
+    for raw in item_text.lines() {
+        let t = raw.trim();
+        if t.starts_with("Item Level:") {
+            after_ilvl = true;
+            continue;
+        }
+        if !after_ilvl || t.is_empty() {
+            continue;
+        }
+        let low = t.to_ascii_lowercase();
+        if low.contains("forgemark") || low.contains("bloodmark") {
+            return true;
+        }
+    }
+    false
+}
+
 /// Game-rule check for Void Flux eligibility: explicit non-fractured, non-crafted, non-desecrated
 /// single Elemental Resistance suffix.
 pub(super) fn is_single_ele_res_suffix(m: &ParsedMod) -> bool {
