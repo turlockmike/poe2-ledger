@@ -32,6 +32,9 @@ pub const REPRICE_DONE_FILENAME: &str = "reprice_done.json";
 /// Canonical filename for per-league craft playbooks.
 pub const PLAYBOOK_FILENAME: &str = "morning_craft_playbook.json";
 
+/// Canonical filename for per-league pinned playbook favorite strategy IDs.
+pub const PLAYBOOK_FAVORITES_FILENAME: &str = "playbook_favorites.json";
+
 /// Canonical filename for per-league append-only Craft Lab solve history.
 pub const CRAFT_HISTORY_FILENAME: &str = "craft_history.jsonl";
 

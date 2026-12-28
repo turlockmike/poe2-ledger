@@ -1,9 +1,11 @@
 //! Canonical `morning_craft_playbook.json` model, verdict classification,
 //! filtering/sorting helpers, and mtime-cached loader.
 
-use crate::paths::resolve_playbook_path;
+use crate::paths::{PLAYBOOK_FAVORITES_FILENAME, league_dir_under, resolve_playbook_path};
+use crate::sheet::atomic_write_bytes;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Deserializer, Serialize};
+use std::collections::HashSet;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
@@ -80,6 +82,8 @@ impl fmt::Display for StrategyVerdict {
 pub enum PlaybookFilter {
     #[default]
     All,
+    /// Pinned favorite strategies (`playbook_favorites.json`).
+    Favorites,
     Go,
     Watch,
     Trap,
@@ -102,7 +106,7 @@ impl PlaybookFilter {
             Self::Watch => verdict == StrategyVerdict::Watch,
             Self::Trap => verdict == StrategyVerdict::Trap,
             Self::Actionable => verdict != StrategyVerdict::Trap,
-            Self::HighEnd | Self::Profit | Self::Rescue => false,
+            Self::Favorites | Self::HighEnd | Self::Profit | Self::Rescue => false,
         }
     }
 }
@@ -207,6 +211,12 @@ pub struct PlaybookStrategy {
     #[serde(default)]
     pub buy_url: String,
     #[serde(default)]
+    pub buy_label: String,
+    #[serde(default)]
+    pub buy_url_alt: String,
+    #[serde(default)]
+    pub buy_label_alt: String,
+    #[serde(default)]
     pub exit_url: String,
     #[serde(default)]
     pub nocraft_url: String,
@@ -224,10 +234,20 @@ impl PlaybookStrategy {
     /// `high_end` / `profit` / `rescue` and legacy verdict filters).
     pub fn matches_filter(&self, filter: PlaybookFilter) -> bool {
         match filter {
+            PlaybookFilter::Favorites => false,
             PlaybookFilter::HighEnd => self.category.eq_ignore_ascii_case("high_end"),
             PlaybookFilter::Profit => self.category.eq_ignore_ascii_case("profit"),
             PlaybookFilter::Rescue => self.category.eq_ignore_ascii_case("rescue"),
             other => other.matches(self.parsed_verdict()),
+        }
+    }
+
+    /// Returns `true` if this strategy passes `filter`, including [`PlaybookFilter::Favorites`]
+    /// when `is_favorite` is `true`.
+    pub fn matches_filter_with_favorites(&self, filter: PlaybookFilter, is_favorite: bool) -> bool {
+        match filter {
+            PlaybookFilter::Favorites => is_favorite,
+            other => self.matches_filter(other),
         }
     }
 
@@ -427,6 +447,90 @@ pub fn sort_strategies(list: &mut [&PlaybookStrategy], sort: PlaybookSort) {
     }
 }
 
+/// Resolve per-league `playbook_favorites.json` path:
+/// `<state_dir>/leagues/<league_slug>/playbook_favorites.json`.
+pub fn resolve_playbook_favorites_path(state_dir: &Path, league: &str) -> PathBuf {
+    league_dir_under(state_dir, league).join(PLAYBOOK_FAVORITES_FILENAME)
+}
+
+fn dedup_favorite_ids(ids: &[String]) -> Vec<String> {
+    let mut seen = HashSet::with_capacity(ids.len());
+    let mut out = Vec::with_capacity(ids.len());
+    for raw in ids {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+/// Load ordered pinned playbook strategy IDs for `league`.
+///
+/// Returns an empty `Vec` if the file is missing or corrupt, and deduplicates IDs while
+/// preserving exact user-pinned order.
+pub fn load_playbook_favorites(state_dir: &Path, league: &str) -> Vec<String> {
+    let path = resolve_playbook_favorites_path(state_dir, league);
+    let Ok(raw) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    let Ok(parsed) = serde_json::from_str::<Vec<String>>(&raw) else {
+        return Vec::new();
+    };
+    dedup_favorite_ids(&parsed)
+}
+
+/// Atomically persist ordered pinned playbook strategy IDs to `playbook_favorites.json`.
+pub fn save_playbook_favorites(
+    state_dir: &Path,
+    league: &str,
+    favorites: &[String],
+) -> Result<()> {
+    let path = resolve_playbook_favorites_path(state_dir, league);
+    let deduped = dedup_favorite_ids(favorites);
+    let bytes = serde_json::to_vec_pretty(&deduped)
+        .context("failed to serialize playbook favorites JSON")?;
+    atomic_write_bytes(&path, &bytes)
+}
+
+/// Order `strategies` so pinned favorites always come first in exact `favorites` order
+/// (`Some(0)`, `Some(1)`, ...), followed by unpinned strategies in their original order (`None`).
+///
+/// Returns `(orig_idx, strat, pin_rank)` tuples.
+pub fn order_strategies_with_favorites<'a>(
+    strategies: &'a [PlaybookStrategy],
+    favorites: &[String],
+) -> Vec<(usize, &'a PlaybookStrategy, Option<usize>)> {
+    let mut pinned: Vec<(usize, &'a PlaybookStrategy)> = Vec::new();
+    let mut is_pinned = vec![false; strategies.len()];
+    let mut seen_favs = HashSet::with_capacity(favorites.len());
+
+    for fav in favorites {
+        let needle = fav.trim();
+        if needle.is_empty() || !seen_favs.insert(needle) {
+            continue;
+        }
+        for (orig_idx, strat) in strategies.iter().enumerate() {
+            if !is_pinned[orig_idx] && strat.effective_id(orig_idx) == needle {
+                is_pinned[orig_idx] = true;
+                pinned.push((orig_idx, strat));
+                break;
+            }
+        }
+    }
+
+    let mut out = Vec::with_capacity(strategies.len());
+    for (pin_rank, (orig_idx, strat)) in pinned.into_iter().enumerate() {
+        out.push((orig_idx, strat, Some(pin_rank)));
+    }
+    for (orig_idx, strat) in strategies.iter().enumerate() {
+        if !is_pinned[orig_idx] {
+            out.push((orig_idx, strat, None));
+        }
+    }
+    out
+}
+
 /// Mtime-cached loader for `morning_craft_playbook.json`.
 ///
 /// Throttles filesystem `stat` calls by `poll_cooldown` and only re-reads and re-parses
@@ -604,5 +708,123 @@ mod tests {
         assert_eq!(pb.filter(PlaybookFilter::Go).len(), 3);
         assert_eq!(pb.filter(PlaybookFilter::Trap).len(), 1);
         assert_eq!(pb.filter(PlaybookFilter::Actionable).len(), 3);
+        assert!(pb.filter(PlaybookFilter::Favorites).is_empty());
+        assert!(pb.strategies[0].matches_filter_with_favorites(PlaybookFilter::Favorites, true));
+        assert!(!pb.strategies[0].matches_filter_with_favorites(PlaybookFilter::Favorites, false));
+    }
+
+    #[test]
+    fn playbook_favorites_roundtrip_dedup_and_corrupt_handling() {
+        let dir = std::env::temp_dir().join(format!(
+            "poe2-merchant-pb-fav-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let league = "Test League";
+
+        let expected_path = resolve_playbook_favorites_path(&dir, league);
+        assert!(expected_path.ends_with(
+            Path::new("leagues")
+                .join("test_league")
+                .join("playbook_favorites.json")
+        ));
+
+        // Missing file returns empty
+        assert!(load_playbook_favorites(&dir, league).is_empty());
+
+        // Save deduplicates while preserving exact pin order and skipping empty entries
+        let raw_favs = vec![
+            "strat_beta".to_string(),
+            " ".to_string(),
+            "strat_alpha".to_string(),
+            "strat_beta".to_string(),
+            "  strat_gamma  ".to_string(),
+        ];
+        save_playbook_favorites(&dir, league, &raw_favs).expect("save favorites");
+        let loaded = load_playbook_favorites(&dir, league);
+        assert_eq!(loaded, vec!["strat_beta", "strat_alpha", "strat_gamma"]);
+
+        // External file with duplicates still deduplicates on load preserving order
+        std::fs::write(
+            &expected_path,
+            r#"["strat_gamma", "strat_alpha", "strat_gamma", "", "strat_beta"]"#,
+        )
+        .expect("write manual favorites");
+        assert_eq!(
+            load_playbook_favorites(&dir, league),
+            vec!["strat_gamma", "strat_alpha", "strat_beta"]
+        );
+
+        // Corrupt JSON gracefully returns empty vec
+        std::fs::write(&expected_path, "{not valid json").expect("write corrupt favorites");
+        assert!(load_playbook_favorites(&dir, league).is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn order_strategies_with_favorites_preserves_exact_pin_order() {
+        let mk = |id: &str| PlaybookStrategy {
+            id: id.into(),
+            title: id.into(),
+            ..PlaybookStrategy::default()
+        };
+        let strategies = vec![mk("s_0"), mk("s_1"), mk("s_2"), mk("s_3")];
+        let favorites = vec![
+            "stale_missing".to_string(),
+            "s_3".to_string(),
+            "s_1".to_string(),
+            "s_3".to_string(),
+        ];
+
+        let ordered = order_strategies_with_favorites(&strategies, &favorites);
+        let summary: Vec<(usize, &str, Option<usize>)> = ordered
+            .iter()
+            .map(|(orig_idx, s, rank)| (*orig_idx, s.id.as_str(), *rank))
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (3, "s_3", Some(0)),
+                (1, "s_1", Some(1)),
+                (0, "s_0", None),
+                (2, "s_2", None),
+            ]
+        );
+    }
+
+    #[test]
+    fn strategy_optional_buy_label_and_alt_url_backwards_compatible() {
+        let legacy_json = r#"{
+            "strategies": [
+                {
+                    "id": "legacy_strat",
+                    "title": "Legacy Strategy",
+                    "buy_url": "https://example.invalid/base"
+                },
+                {
+                    "id": "dual_buy_strat",
+                    "title": "Dual Buy Strategy",
+                    "buy_url": "https://example.invalid/snipes",
+                    "buy_label": "Buy Snipes ↗",
+                    "buy_url_alt": "https://example.invalid/whites",
+                    "buy_label_alt": "Buy 25c Whites ↗"
+                }
+            ]
+        }"#;
+        let pb = CraftPlaybook::parse_json(legacy_json).expect("parse playbook");
+        assert_eq!(pb.strategies.len(), 2);
+
+        let legacy = &pb.strategies[0];
+        assert_eq!(legacy.buy_url, "https://example.invalid/base");
+        assert!(legacy.buy_label.is_empty());
+        assert!(legacy.buy_url_alt.is_empty());
+        assert!(legacy.buy_label_alt.is_empty());
+
+        let dual = &pb.strategies[1];
+        assert_eq!(dual.buy_url, "https://example.invalid/snipes");
+        assert_eq!(dual.buy_label, "Buy Snipes ↗");
+        assert_eq!(dual.buy_url_alt, "https://example.invalid/whites");
+        assert_eq!(dual.buy_label_alt, "Buy 25c Whites ↗");
     }
 }

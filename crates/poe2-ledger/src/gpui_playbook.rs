@@ -9,13 +9,17 @@
 
 use crate::gpui_app::LedgerApp;
 use crate::gpui_primitives::{
-    AMBER, BLUE, BORDER, CARD_BOT, CARD_TOP, GOLD, GOLD_HI, GREEN, MUTED, RECESS_BG, RED_BRIGHT,
-    TEXT, TEXT_SOFT, poe_card, poe_seg, seg_btn, shortcut_hint_strip, status_pill, trade_link_btn,
+    AMBER, BLUE, BORDER, CARD_BOT, CARD_TOP, GOLD, GOLD_DARK, GOLD_HI, GREEN, MUTED, RECESS_BG,
+    RED_BRIGHT, TEXT, TEXT_SOFT, poe_card, poe_seg, seg_btn, shortcut_hint_strip, status_pill,
+    trade_link_btn,
 };
 use gpui::{
-    Context, Div, FontWeight, div, linear_color_stop, linear_gradient, prelude::*, px, rgb, rgba,
+    Context, Div, FontWeight, MouseButton, div, linear_color_stop, linear_gradient, prelude::*, px,
+    rgb, rgba,
 };
-use poe2_merchant::{PlaybookFilter, PlaybookStrategy, StrategyVerdict};
+use poe2_merchant::{
+    PlaybookFilter, PlaybookStrategy, StrategyVerdict, order_strategies_with_favorites,
+};
 
 pub(crate) fn render_playbook_view(app: &mut LedgerApp, cx: &mut Context<LedgerApp>) -> Div {
     let strategies: Vec<PlaybookStrategy> = app.merchant_ui.strategies().to_vec();
@@ -26,6 +30,13 @@ pub(crate) fn render_playbook_view(app: &mut LedgerApp, cx: &mut Context<LedgerA
                 .text_color(rgb(MUTED))
                 .child("No craft playbook loaded."),
         );
+    }
+
+    let favorites: Vec<String> = app.merchant_ui.playbook_favorites.clone();
+    let ordered = order_strategies_with_favorites(&strategies, &favorites);
+    let fav_cnt = ordered.iter().filter(|(_, _, rank)| rank.is_some()).count();
+    if app.merchant_ui.playbook_filter == PlaybookFilter::Favorites && fav_cnt == 0 {
+        app.merchant_ui.playbook_filter = PlaybookFilter::All;
     }
 
     let filter = app.merchant_ui.playbook_filter;
@@ -48,24 +59,37 @@ pub(crate) fn render_playbook_view(app: &mut LedgerApp, cx: &mut Context<LedgerA
         .count();
     let has_style_cats = he_cnt > 0 || pr_cnt > 0 || re_cnt > 0;
 
-    let filtered: Vec<&PlaybookStrategy> = strategies
-        .iter()
-        .filter(|s| s.matches_filter(filter))
+    let filtered: Vec<(usize, &PlaybookStrategy, Option<usize>)> = ordered
+        .into_iter()
+        .filter(|(_, s, pin_rank)| s.matches_filter_with_favorites(filter, pin_rank.is_some()))
         .collect();
 
-    let seg_buttons = if has_style_cats {
-        poe_seg()
-            .child(
-                seg_btn(
-                    "pb-f-all",
-                    &format!("All ({total_cnt})"),
-                    filter == PlaybookFilter::All,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.merchant_ui.playbook_filter = PlaybookFilter::All;
-                    cx.notify();
-                })),
+    let mut seg_buttons = poe_seg().child(
+        seg_btn(
+            "pb-f-all",
+            &format!("All ({total_cnt})"),
+            filter == PlaybookFilter::All,
+        )
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.merchant_ui.playbook_filter = PlaybookFilter::All;
+            cx.notify();
+        })),
+    );
+    if fav_cnt > 0 {
+        seg_buttons = seg_buttons.child(
+            seg_btn(
+                "pb-f-fav",
+                &format!("★ Favorites ({fav_cnt})"),
+                filter == PlaybookFilter::Favorites,
             )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.merchant_ui.playbook_filter = PlaybookFilter::Favorites;
+                cx.notify();
+            })),
+        );
+    }
+    if has_style_cats {
+        seg_buttons = seg_buttons
             .child(
                 seg_btn(
                     "pb-f-highend",
@@ -98,20 +122,9 @@ pub(crate) fn render_playbook_view(app: &mut LedgerApp, cx: &mut Context<LedgerA
                     this.merchant_ui.playbook_filter = PlaybookFilter::Rescue;
                     cx.notify();
                 })),
-            )
+            );
     } else {
-        poe_seg()
-            .child(
-                seg_btn(
-                    "pb-f-all",
-                    &format!("All ({total_cnt})"),
-                    filter == PlaybookFilter::All,
-                )
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.merchant_ui.playbook_filter = PlaybookFilter::All;
-                    cx.notify();
-                })),
-            )
+        seg_buttons = seg_buttons
             .child(
                 seg_btn(
                     "pb-f-go",
@@ -133,8 +146,8 @@ pub(crate) fn render_playbook_view(app: &mut LedgerApp, cx: &mut Context<LedgerA
                     this.merchant_ui.playbook_filter = PlaybookFilter::Trap;
                     cx.notify();
                 })),
-            )
-    };
+            );
+    }
 
     let filter_bar = div()
         .w_full()
@@ -146,9 +159,10 @@ pub(crate) fn render_playbook_view(app: &mut LedgerApp, cx: &mut Context<LedgerA
         .child(seg_buttons);
 
     let mut cards = div().w_full().min_w_0().flex().flex_col().gap(px(10.0));
-    for (idx, strat) in filtered.iter().enumerate() {
-        let key_id = strat.effective_id(idx);
+    for (orig_idx, strat, pin_rank) in filtered {
+        let key_id = strat.effective_id(orig_idx);
         let is_expanded = expanded_id.as_deref() == Some(key_id.as_str());
+        let is_pinned = pin_rank.is_some();
         let (badge_lbl, v_col, v_bdr) = playbook_badge_style(strat);
 
         let ev_str = strat
@@ -161,6 +175,19 @@ pub(crate) fn render_playbook_view(app: &mut LedgerApp, cx: &mut Context<LedgerA
             _ => MUTED,
         };
         let toggle_key = key_id.clone();
+        let pin_key = key_id.clone();
+        let pin_title = if strat.title.trim().is_empty() {
+            key_id.clone()
+        } else {
+            strat.title.trim().to_string()
+        };
+        let card_border = if is_expanded {
+            GOLD
+        } else if is_pinned {
+            0xc9a050
+        } else {
+            v_bdr
+        };
 
         let mut card = div()
             .w_full()
@@ -172,42 +199,92 @@ pub(crate) fn render_playbook_view(app: &mut LedgerApp, cx: &mut Context<LedgerA
                 linear_color_stop(rgb(CARD_BOT), 1.0),
             ))
             .border_1()
-            .border_color(rgb(if is_expanded { GOLD } else { v_bdr }))
+            .border_color(rgb(card_border))
             .rounded(px(6.0))
             .flex()
             .flex_col();
 
         card = card.child(
             div()
-                .id(("pb-card-hdr", idx))
                 .w_full()
                 .min_w_0()
                 .px(px(14.0))
                 .pt(px(12.0))
                 .pb(px(10.0))
-                .cursor_pointer()
                 .flex()
-                .flex_col()
-                .gap(px(6.0))
+                .items_center()
+                .gap(px(8.0))
                 .hover(|s| s.bg(rgba(0xffffff05)))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.merchant_ui.expanded_strategy_id.as_deref() == Some(toggle_key.as_str())
-                    {
-                        this.merchant_ui.expanded_strategy_id = None;
-                    } else {
-                        this.merchant_ui.expanded_strategy_id = Some(toggle_key.clone());
-                    }
-                    cx.notify();
-                }))
                 .child(
                     div()
-                        .w_full()
+                        .id(("pb-pin-btn", orig_idx))
+                        .w(px(26.0))
+                        .h(px(26.0))
+                        .flex_shrink_0()
+                        .rounded(px(4.0))
+                        .cursor_pointer()
+                        .border_1()
+                        .bg(rgb(if is_pinned { GOLD_DARK } else { 0x171410 }))
+                        .border_color(rgb(if is_pinned { GOLD } else { BORDER }))
+                        .hover(|s| s.border_color(rgb(GOLD)).text_color(rgb(GOLD_HI)))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(13.5))
+                        .text_color(rgb(if is_pinned { GOLD_HI } else { MUTED }))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            let state_dir = this.state_dir.clone();
+                            let league = this.snap.league.clone();
+                            match this.merchant_ui.toggle_playbook_favorite(
+                                &state_dir,
+                                &league,
+                                &pin_key,
+                            ) {
+                                Ok(true) => {
+                                    this.show_toast(
+                                        format!("Pinned {pin_title} to Favorites"),
+                                        GOLD,
+                                    );
+                                }
+                                Ok(false) => {
+                                    this.show_toast(format!("Unpinned {pin_title}"), MUTED);
+                                }
+                                Err(e) => {
+                                    this.show_toast(
+                                        format!("Failed to save playbook favorite: {e}"),
+                                        RED_BRIGHT,
+                                    );
+                                }
+                            }
+                            cx.notify();
+                        }))
+                        .child(if is_pinned { "★" } else { "☆" }),
+                )
+                .child(
+                    div()
+                        .id(("pb-card-hdr", orig_idx))
+                        .flex_1()
                         .min_w_0()
+                        .cursor_pointer()
                         .flex()
                         .flex_wrap()
                         .items_center()
                         .justify_between()
                         .gap(px(10.0))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if this.merchant_ui.expanded_strategy_id.as_deref()
+                                == Some(toggle_key.as_str())
+                            {
+                                this.merchant_ui.expanded_strategy_id = None;
+                            } else {
+                                this.merchant_ui.expanded_strategy_id = Some(toggle_key.clone());
+                            }
+                            cx.notify();
+                        }))
                         .child(
                             div()
                                 .flex_1()
@@ -215,6 +292,23 @@ pub(crate) fn render_playbook_view(app: &mut LedgerApp, cx: &mut Context<LedgerA
                                 .flex()
                                 .items_center()
                                 .gap(px(8.0))
+                                .when_some(pin_rank, |d, rank| {
+                                    d.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .px(px(6.5))
+                                            .py(px(2.0))
+                                            .rounded(px(4.0))
+                                            .bg(rgb(GOLD_DARK))
+                                            .border_1()
+                                            .border_color(rgb(GOLD))
+                                            .font_family("Consolas")
+                                            .text_size(px(11.0))
+                                            .font_weight(FontWeight::BOLD)
+                                            .text_color(rgb(GOLD_HI))
+                                            .child(format!("★ #{}", rank + 1)),
+                                    )
+                                })
                                 .child(
                                     div()
                                         .flex_shrink_0()
@@ -276,11 +370,22 @@ pub(crate) fn render_playbook_view(app: &mut LedgerApp, cx: &mut Context<LedgerA
         );
 
         let buy_url = strat.buy_url.trim().to_string();
+        let buy_label = if strat.buy_label.trim().is_empty() {
+            "Buy Base ↗".to_string()
+        } else {
+            strat.buy_label.trim().to_string()
+        };
+        let buy_url_alt = strat.buy_url_alt.trim().to_string();
+        let buy_label_alt = if strat.buy_label_alt.trim().is_empty() {
+            "Buy Alt ↗".to_string()
+        } else {
+            strat.buy_label_alt.trim().to_string()
+        };
         let exit_url = strat.exit_url.trim().to_string();
         let has_metrics = !strat.roi_pct.is_empty()
             || !strat.cost_per_attempt.is_empty()
             || !strat.bankroll_rec.is_empty();
-        let has_links = !buy_url.is_empty() || !exit_url.is_empty();
+        let has_links = !buy_url.is_empty() || !buy_url_alt.is_empty() || !exit_url.is_empty();
         if has_metrics || has_links {
             let mut metric_row = div()
                 .w_full()
@@ -322,20 +427,45 @@ pub(crate) fn render_playbook_view(app: &mut LedgerApp, cx: &mut Context<LedgerA
                     .gap(px(8.0));
                 if !buy_url.is_empty() {
                     let url = buy_url.clone();
+                    let toast_lbl = buy_label.trim_end_matches('↗').trim().to_string();
                     links_right = links_right.child(
-                        trade_link_btn(("pb-buy-url", idx), "Buy Base ↗", GOLD_HI, 0x261e12, GOLD)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let _ = crate::build_worker::open_url_in_browser(&url);
-                                this.show_toast("Opened Buy Base Trade2 search", GOLD);
-                                cx.notify();
-                            })),
+                        trade_link_btn(
+                            ("pb-buy-url", orig_idx),
+                            &buy_label,
+                            GOLD_HI,
+                            0x261e12,
+                            GOLD,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let _ = crate::build_worker::open_url_in_browser(&url);
+                            this.show_toast(format!("Opened {toast_lbl} Trade2 search"), GOLD);
+                            cx.notify();
+                        })),
+                    );
+                }
+                if !buy_url_alt.is_empty() {
+                    let url = buy_url_alt.clone();
+                    let toast_lbl = buy_label_alt.trim_end_matches('↗').trim().to_string();
+                    links_right = links_right.child(
+                        trade_link_btn(
+                            ("pb-buy-alt-url", orig_idx),
+                            &buy_label_alt,
+                            AMBER,
+                            0x261d10,
+                            0x8a6424,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let _ = crate::build_worker::open_url_in_browser(&url);
+                            this.show_toast(format!("Opened {toast_lbl} Trade2 search"), AMBER);
+                            cx.notify();
+                        })),
                     );
                 }
                 if !exit_url.is_empty() {
                     let url = exit_url.clone();
                     links_right = links_right.child(
                         trade_link_btn(
-                            ("pb-exit-url", idx),
+                            ("pb-exit-url", orig_idx),
                             "Exit Comps ↗",
                             GREEN,
                             0x132417,

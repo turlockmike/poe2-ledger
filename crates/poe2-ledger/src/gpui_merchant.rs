@@ -27,7 +27,8 @@ use gpui::{
 };
 use poe2_merchant::{
     AngeSalesCache, AngeSalesSnapshot, MerchantCache, PlaybookFilter, PlaybookStrategy,
-    RepriceAction, RepriceItem, RepriceSheet, coord_compact, tile_rect_in_canvas,
+    RepriceAction, RepriceItem, RepriceSheet, coord_compact, load_playbook_favorites,
+    order_strategies_with_favorites, save_playbook_favorites, tile_rect_in_canvas,
 };
 use std::collections::HashSet;
 use std::path::Path;
@@ -77,6 +78,8 @@ pub struct MerchantUiState {
     pub overflow_open: bool,
     pub playbook_filter: PlaybookFilter,
     pub expanded_strategy_id: Option<String>,
+    pub playbook_favorites: Vec<String>,
+    playbook_favorites_loaded_league: Option<String>,
     pub craft_stash: crate::gpui_craft_stash::CraftStashUiState,
     last_seen_refresh_seq: u64,
     last_seen_ange_seq: u64,
@@ -107,6 +110,52 @@ impl MerchantUiState {
             self.cache
                 .reconcile_selection(&mut self.selected_tab, &mut self.selected_item_id);
         }
+
+        let league_key = league.trim();
+        if force
+            || seq_changed
+            || status.league_changed
+            || self.playbook_favorites_loaded_league.as_deref() != Some(league_key)
+        {
+            self.playbook_favorites = load_playbook_favorites(state_dir, league);
+            self.playbook_favorites_loaded_league = Some(league_key.to_string());
+            if self.playbook_filter == PlaybookFilter::Favorites
+                && self.playbook_favorites.is_empty()
+            {
+                self.playbook_filter = PlaybookFilter::All;
+            }
+        }
+    }
+
+    /// Toggle strategy `id` in `playbook_favorites` and persist atomically to
+    /// `playbook_favorites.json`. Returns `Ok(true)` if pinned, `Ok(false)` if unpinned.
+    pub fn toggle_playbook_favorite(
+        &mut self,
+        state_dir: &Path,
+        league: &str,
+        id: &str,
+    ) -> anyhow::Result<bool> {
+        let needle = id.trim();
+        let mut next = self.playbook_favorites.clone();
+        let now_pinned = if let Some(pos) = next.iter().position(|x| x == needle) {
+            next.remove(pos);
+            false
+        } else if !needle.is_empty() {
+            next.push(needle.to_string());
+            true
+        } else {
+            false
+        };
+        save_playbook_favorites(state_dir, league, &next)?;
+        self.playbook_favorites = next;
+        self.playbook_favorites_loaded_league = Some(league.trim().to_string());
+        if !now_pinned
+            && self.playbook_filter == PlaybookFilter::Favorites
+            && self.playbook_favorites.is_empty()
+        {
+            self.playbook_filter = PlaybookFilter::All;
+        }
+        Ok(now_pinned)
     }
 
     pub fn ensure_ange_loaded(
@@ -445,27 +494,33 @@ impl LedgerApp {
             MerchantSubTab::CraftPlaybook => {
                 let filter = self.merchant_ui.playbook_filter;
                 let expanded = self.merchant_ui.expanded_strategy_id.as_deref();
-                let url = self
-                    .merchant_ui
-                    .strategies()
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, s)| s.matches_filter(filter))
-                    .find(|(idx, s)| expanded.is_some_and(|e| s.effective_id(*idx) == e))
-                    .or_else(|| {
-                        self.merchant_ui
-                            .strategies()
-                            .iter()
-                            .enumerate()
-                            .find(|(_, s)| s.matches_filter(filter))
+                let ordered = order_strategies_with_favorites(
+                    self.merchant_ui.strategies(),
+                    &self.merchant_ui.playbook_favorites,
+                );
+                let visible: Vec<(usize, &PlaybookStrategy)> = ordered
+                    .into_iter()
+                    .filter(|(_, s, pin_rank)| {
+                        s.matches_filter_with_favorites(filter, pin_rank.is_some())
                     })
+                    .map(|(orig_idx, s, _)| (orig_idx, s))
+                    .collect();
+                let url = visible
+                    .iter()
+                    .find(|(orig_idx, s)| {
+                        expanded.is_some_and(|e| s.effective_id(*orig_idx) == e)
+                    })
+                    .or_else(|| visible.first())
                     .and_then(|(_, s)| {
                         let exit = s.exit_url.trim();
                         let buy = s.buy_url.trim();
+                        let buy_alt = s.buy_url_alt.trim();
                         if !exit.is_empty() {
                             Some(exit.to_string())
                         } else if !buy.is_empty() {
                             Some(buy.to_string())
+                        } else if !buy_alt.is_empty() {
+                            Some(buy_alt.to_string())
                         } else {
                             None
                         }
@@ -1942,5 +1997,57 @@ mod tests {
             format_compact_1x1_tile_lines(&hold, false),
             ("1c".into(), None)
         );
+    }
+
+    #[test]
+    fn merchant_ui_playbook_favorites_toggle_persists_and_reloads_per_league() {
+        let tmp = std::env::temp_dir().join(format!(
+            "poe2-merch-ui-pbfav-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        let mut ui = MerchantUiState::default();
+        ui.ensure_loaded(&tmp, "League Alpha", 0, false);
+        assert!(ui.playbook_favorites.is_empty());
+
+        // Pin two strategies in order
+        assert!(
+            ui.toggle_playbook_favorite(&tmp, "League Alpha", "strat_two")
+                .expect("pin strat_two")
+        );
+        assert!(
+            ui.toggle_playbook_favorite(&tmp, "League Alpha", "strat_one")
+                .expect("pin strat_one")
+        );
+        assert_eq!(ui.playbook_favorites, vec!["strat_two", "strat_one"]);
+
+        // Fresh UI reloads exact pin order from disk
+        let mut ui2 = MerchantUiState::default();
+        ui2.ensure_loaded(&tmp, "League Alpha", 0, false);
+        assert_eq!(ui2.playbook_favorites, vec!["strat_two", "strat_one"]);
+
+        // Switching league isolates favorites per league
+        ui2.playbook_filter = PlaybookFilter::Favorites;
+        ui2.ensure_loaded(&tmp, "League Beta", 0, false);
+        assert!(ui2.playbook_favorites.is_empty());
+        assert_eq!(ui2.playbook_filter, PlaybookFilter::All);
+
+        // Unpinning last favorite resets Favorites filter back to All
+        ui2.ensure_loaded(&tmp, "League Alpha", 0, false);
+        ui2.playbook_filter = PlaybookFilter::Favorites;
+        assert!(
+            !ui2.toggle_playbook_favorite(&tmp, "League Alpha", "strat_two")
+                .expect("unpin strat_two")
+        );
+        assert_eq!(ui2.playbook_filter, PlaybookFilter::Favorites);
+        assert!(
+            !ui2.toggle_playbook_favorite(&tmp, "League Alpha", "strat_one")
+                .expect("unpin strat_one")
+        );
+        assert!(ui2.playbook_favorites.is_empty());
+        assert_eq!(ui2.playbook_filter, PlaybookFilter::All);
+
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

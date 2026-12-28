@@ -110,7 +110,8 @@ pub use paths::{
     CRAFT_STASH_SHEET_FILENAME, ENV_LEGACY_DATA_DIR, ENV_PRIMARY_DATA_DIR, LEGACY_APP_DIR_NAME,
     LIVE_COMPS_CACHE_FILENAME, LIVE_COMPS_INGESTED_FILENAME, LOCAL_FACTOR_MODEL_FILENAME,
     MERCHANT_SALES_FILENAME, MODEL_OBSERVATIONS_FILENAME, MODEL_OVERRIDES_FILENAME,
-    PLAYBOOK_FILENAME, POE2PRICE_CACHE_FILENAME, PRIMARY_APP_DIR_NAME, RATE_HISTORY_FILENAME,
+    PLAYBOOK_FAVORITES_FILENAME, PLAYBOOK_FILENAME, POE2PRICE_CACHE_FILENAME, PRIMARY_APP_DIR_NAME,
+    RATE_HISTORY_FILENAME,
     REPRICE_DONE_FILENAME, REPRICE_SHEET_FILENAME, TRADE2_GLOBAL_PENALTY_FILENAME,
     TRADE2_RATE_LIMIT_FILENAME, TRADES_EXPORT_CSV_FILENAME, TRADES_FILENAME,
     ange_history_rate_limit_path, ange_sales_path, ange_sales_path_under, craft_history_path,
@@ -136,7 +137,8 @@ pub use local_model::{
 pub use playbook::{
     CraftPlaybook, DEFAULT_PLAYBOOK_POLL_COOLDOWN, PlaybookCache, PlaybookCounts, PlaybookFilter,
     PlaybookSort, PlaybookStrategy, SUPPORTED_PLAYBOOK_SCHEMA_VERSION, StrategyVerdict,
-    sort_strategies,
+    load_playbook_favorites, order_strategies_with_favorites, resolve_playbook_favorites_path,
+    save_playbook_favorites, sort_strategies,
 };
 pub use poe2price::{
     POE2PRICE_SCHEMA_VERSION, Poe2PriceEstimate, Poe2PriceModFactor, compact_poe2price_mod_label,
