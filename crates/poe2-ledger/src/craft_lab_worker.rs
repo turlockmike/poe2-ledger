@@ -12,7 +12,7 @@ use poe2_core::state::league_state_dir;
 use poe2_craft_solver::{Poe2Db, SolverPrices};
 use poe2_merchant::craft_advisor::{
     CraftAdvisorReport, CraftAdvisorRequest, advise_item_v3, advise_item_v3_with_preview,
-    rerank_advisor_moves,
+    rerank_advisor_moves_with_policy,
 };
 use poe2_merchant::history::{
     CRAFT_HISTORY_SCHEMA_VERSION, CraftHistoryAlt, CraftHistoryRecord, append_history_record,
@@ -23,7 +23,7 @@ use poe2_merchant::paths::craft_history_path;
 use poe2_merchant::recipes::{
     RECIPES_SCHEMA_VERSION, RecipeEvalSheet, evaluate_recipe_live, load_recipe_catalog,
 };
-use poe2_merchant::v3_pricer::V3PriceSource;
+use poe2_merchant::v3_pricer::{V3PriceSource, is_exceptional_uncorrupted_item};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -295,8 +295,14 @@ pub fn apply_min_craft_net_to_advisor_report(
     report: &mut CraftAdvisorReport,
     min_craft_net_div: f64,
 ) {
-    report.alternatives =
-        rerank_advisor_moves(&report.alternatives, report.pricing.fair_div, min_craft_net_div);
+    let allow_vendor =
+        !is_exceptional_uncorrupted_item(&report.slot_key, report.sockets, report.is_corrupted);
+    report.alternatives = rerank_advisor_moves_with_policy(
+        &report.alternatives,
+        report.pricing.fair_div,
+        min_craft_net_div,
+        allow_vendor,
+    );
     if let Some(first) = report.alternatives.first() {
         report.verdict = first.clone();
     }

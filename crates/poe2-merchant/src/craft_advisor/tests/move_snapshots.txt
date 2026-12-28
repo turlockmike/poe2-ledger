@@ -8508,6 +8508,19 @@
     odds 0.263200 +43% to Cold Resistance worth 15.0075
     odds 0.118400 +15% to all Elemental Resistances worth 15.0075
     odds 0.092100 +24% to Chaos Resistance worth 15.0075
+  magic_annul_augment | ANNUL | Annul + Perf. Aug | Orb of Annulment + Perfect Orb of Augmentation (reroll P1, stays Magic, min ilvl 70) | P1 | Reroll +82 to maximum Life (9 mods) | 0.4120d | risky
+    hit  0.250000 Annul+Aug 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[10% increased Light Radius]
+    hit  0.337500 Mid +57 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+57 to maximum Mana]
+    miss 0.412500 Miss +43% to Cold Resistance | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+43% to Cold Resistance]
+    step Apply Orb of Annulment (100% removes P1: +82 to maximum Life -> 0-mod Magic)
+    step Apply Perfect Orb of Augmentation (min ilvl 70 with Family Retention, stays Magic)
+    step Estimated odds from the poe2db pool (9 mods; assumes side by weight): 10% increased Light Radius (25.0%) · +57 to maximum Mana (18.8%) · Adds 22 to 34 Fire damage to Attacks (15.0%) · +43% to Cold Resistance (12.5%)
+    odds 0.250000 10% increased Light Radius worth 15.0075
+    odds 0.187500 +57 to maximum Mana worth 15.0075
+    odds 0.150000 Adds 22 to 34 Fire damage to Attacks worth 15.0075
+    odds 0.125000 +43% to Cold Resistance worth 15.0075
+    odds 0.075000 +84 to maximum Life worth 15.0075
+    odds 0.062500 +44 to maximum Energy Shield worth 15.0075
   magic_greater_essence | ESSENCE | Gr. Opulence | Greater Essence of Opulence -> guaranteed 16% increased Rarity of Items found (Magic -> Rare) | S1 | 16% increased Rarity of Items found | 0.1644d | zero risk
     hit  1.000000 Guaranteed 16% increased Rarity of Items found (Magic -> Rare) | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[16% increased Rarity of Items found (crafted)]
     step Apply Greater Essence of Opulence to upgrade Magic -> Rare with guaranteed 16% increased Rarity of Items found
@@ -8536,6 +8549,19 @@
     odds 0.263200 +43% to Cold Resistance worth 15.0075
     odds 0.118400 +15% to all Elemental Resistances worth 15.0075
     odds 0.092100 +24% to Chaos Resistance worth 15.0075
+  magic_annul_augment | ANNUL | Annul + Perf. Aug | Orb of Annulment + Perfect Orb of Augmentation (reroll P1, stays Magic, min ilvl 70) | P1 | Reroll +82 to maximum Life (9 mods) | 0.4120d | risky
+    hit  0.062500 Annul+Aug +44 to maximum Energy Shield | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+44 to maximum Energy Shield]
+    hit  0.075000 Mid +84 to maximum Life | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+84 to maximum Life]
+    miss 0.862500 Miss 10% increased Light Radius | removes x1.1000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[10% increased Light Radius]
+    step Apply Orb of Annulment (100% removes P1: +82 to maximum Life -> 0-mod Magic)
+    step Apply Perfect Orb of Augmentation (min ilvl 70 with Family Retention, stays Magic)
+    step Estimated odds from the poe2db pool (9 mods; assumes side by weight): +44 to maximum Energy Shield (6.2%) · +84 to maximum Life (7.5%) · 10% increased Light Radius (25.0%) · +57 to maximum Mana (18.8%)
+    odds 0.062500 +44 to maximum Energy Shield worth 81.8182
+    odds 0.075000 +84 to maximum Life worth 40.9091
+    odds 0.250000 10% increased Light Radius worth 13.6432
+    odds 0.187500 +57 to maximum Mana worth 13.6432
+    odds 0.150000 Adds 22 to 34 Fire damage to Attacks worth 13.6432
+    odds 0.125000 +43% to Cold Resistance worth 13.6432
   magic_greater_essence | ESSENCE | Gr. Opulence | Greater Essence of Opulence -> guaranteed 16% increased Rarity of Items found (Magic -> Rare) | S1 | 16% increased Rarity of Items found | 0.1644d | zero risk
     hit  1.000000 Guaranteed 16% increased Rarity of Items found (Magic -> Rare) | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[16% increased Rarity of Items found (crafted)]
     step Apply Greater Essence of Opulence to upgrade Magic -> Rare with guaranteed 16% increased Rarity of Items found
@@ -8563,6 +8589,19 @@
     odds 0.263200 +43% to Cold Resistance worth 1.0005
     odds 0.118400 +15% to all Elemental Resistances worth 1.0005
     odds 0.092100 +24% to Chaos Resistance worth 1.0005
+  magic_annul_augment | ANNUL | Annul + Perf. Aug | Orb of Annulment + Perfect Orb of Augmentation (reroll P1, stays Magic, min ilvl 70) | P1 | Reroll +82 to maximum Life (9 mods) | 0.4120d | risky
+    hit  0.250000 Annul+Aug 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[10% increased Light Radius]
+    hit  0.337500 Mid +57 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+57 to maximum Mana]
+    miss 0.412500 Miss +43% to Cold Resistance | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+43% to Cold Resistance]
+    step Apply Orb of Annulment (100% removes P1: +82 to maximum Life -> 0-mod Magic)
+    step Apply Perfect Orb of Augmentation (min ilvl 70 with Family Retention, stays Magic)
+    step Estimated odds from the poe2db pool (9 mods; assumes side by weight): 10% increased Light Radius (25.0%) · +57 to maximum Mana (18.8%) · Adds 22 to 34 Fire damage to Attacks (15.0%) · +43% to Cold Resistance (12.5%)
+    odds 0.250000 10% increased Light Radius worth 1.0005
+    odds 0.187500 +57 to maximum Mana worth 1.0005
+    odds 0.150000 Adds 22 to 34 Fire damage to Attacks worth 1.0005
+    odds 0.125000 +43% to Cold Resistance worth 1.0005
+    odds 0.075000 +84 to maximum Life worth 1.0005
+    odds 0.062500 +44 to maximum Energy Shield worth 1.0005
   magic_greater_essence | ESSENCE | Gr. Opulence | Greater Essence of Opulence -> guaranteed 16% increased Rarity of Items found (Magic -> Rare) | S1 | 16% increased Rarity of Items found | 0.1644d | zero risk
     hit  1.000000 Guaranteed 16% increased Rarity of Items found (Magic -> Rare) | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[16% increased Rarity of Items found (crafted)]
     step Apply Greater Essence of Opulence to upgrade Magic -> Rare with guaranteed 16% increased Rarity of Items found
@@ -8587,6 +8626,7 @@
     step List item directly at fair/fast Trade2 price
 == ring_magic, one price missing
   without greater essence of opulence: -[magic_greater_essence] +[] 
+  without orb of annulment: -[magic_annul_augment] +[] 
 == ring_fractured_lone_mod, base
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged

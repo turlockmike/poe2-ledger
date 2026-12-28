@@ -4638,3 +4638,415 @@ Item Level: 82
         fin_perf_0s.cost_div
     );
 }
+
+fn helmet_int_test_poe2db() -> Poe2Db {
+    let raw = r#"{
+      "Helmet (INT)": {
+        "prefix": [
+          {"family":"LocalEnergyShield","tags":["defences"],"tiers":[
+            {"ilvl":75,"weight":500,"str":"+(75—85) to maximum Energy Shield","name":"Resplendent"},
+            {"ilvl":1,"weight":1200,"str":"+(10—15) to maximum Energy Shield","name":"Shining"}
+          ]},
+          {"family":"LocalIncreasedEnergyShieldPercent","tags":["defences"],"tiers":[
+            {"ilvl":75,"weight":500,"str":"(92—100)% increased Energy Shield","name":"Unfaltering"},
+            {"ilvl":1,"weight":1200,"str":"(15—25)% increased Energy Shield","name":"Protective"}
+          ]},
+          {"family":"IncreasedLife","tags":["life"],"tiers":[
+            {"ilvl":60,"weight":1000,"str":"+(70—79) to maximum Life","name":"Athlete's"},
+            {"ilvl":1,"weight":1500,"str":"+(10—15) to maximum Life","name":"Hale"}
+          ]}
+        ],
+        "suffix": [
+          {"family":"IncreaseSocketedGemLevel","tags":["minion","gem"],"tiers":[
+            {"ilvl":41,"weight":250,"str":"+2 to Level of all Minion Skills","name":"of the Necromancer"}
+          ]},
+          {"family":"ChaosResistance","tags":["chaos","resistance"],"tiers":[
+            {"ilvl":75,"weight":400,"str":"+(23—25)% to Chaos Resistance","name":"of Expulsion"}
+          ]},
+          {"family":"LightRadius","tags":[],"tiers":[
+            {"ilvl":1,"weight":1600,"str":"10% increased Light Radius","name":"of Radiance"}
+          ]}
+        ],
+        "essence": [
+          {"gen":"suffix","ilvl":40,"name":"Greater Essence of Opulence","family":"ItemFoundRarityIncrease","tags":["drop"],"str":"(15—18)% increased Rarity of Items found"}
+        ]
+      }
+    }"#;
+    Poe2Db::load_from_str(raw).expect("parse helmet_int_test_poe2db")
+}
+
+#[test]
+fn exceptional_2s_ancestral_tiara_normal_and_magic_never_vendor_for_gold_and_warns_f9() {
+    use crate::local_model::{LocalFactorModel, save_local_factor_model_atomic};
+    use crate::poe2price::{Poe2PriceEstimate, Poe2PriceModFactor};
+    use crate::v3_pricer::{V3PriceRequest, stage_a_price_item_v3};
+
+    let pdb = helmet_int_test_poe2db();
+    let prices = SolverPrices::test_fixture();
+
+    let tiara_normal = "\
+Item Class: Helmets
+Rarity: Normal
+Exceptional Ancestral Tiara
+--------
+Energy Shield: 92
+--------
+Sockets: S S
+--------
+Item Level: 81";
+
+    let tiara_magic = "\
+Item Class: Helmets
+Rarity: Magic
+Hale Exceptional Ancestral Tiara of Radiance
+--------
+Energy Shield: 92
+--------
+Sockets: S S
+--------
+Item Level: 81
+--------
+{ Prefix Modifier \"Hale\" (Tier: 8) }
++12(10-15) to maximum Life
+{ Suffix Modifier \"of Radiance\" (Tier: 4) }
+10% increased Light Radius";
+
+    let dir = std::env::temp_dir().join(format!(
+        "poe2-exceptional-tiara-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // Train a low-price Rare-only LocalFactorModel on Helmet (INT) that predicts ~0.04d on a blank base.
+    let league = "Conquerors of Wraeclast";
+    let mut model = LocalFactorModel::new(league);
+    let t0 = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(1_750_000_000)
+        .saturating_sub(300);
+    let rare_floor_est = Poe2PriceEstimate {
+        price_ex: 10.0, // 0.04d at 250 ex/div
+        price_div: 0.04,
+        confidence: 85,
+        mod_factors: vec![
+            Poe2PriceModFactor {
+                factor: 1.0,
+                text: "Energy Shield: 92".into(),
+            },
+            Poe2PriceModFactor {
+                factor: 1.0,
+                text: "Rune Sockets: 2".into(),
+            },
+        ],
+        ..Default::default()
+    };
+    for i in 0..6u64 {
+        model.observe_poe2price("Helmet (INT)", "Ancestral Tiara", &rare_floor_est, t0 + i * 10);
+    }
+    save_local_factor_model_atomic(&dir, &model).unwrap();
+
+    for (label, text) in [("Normal", tiara_normal), ("Magic", tiara_magic)] {
+        // 1. Stage A V3 pricer must NEVER classify an uncorrupted 2S Exceptional base as Vendor,
+        //    and must flag PriceReliability::Low when local-only on Normal/Magic.
+        let mut preq = V3PriceRequest::new(text, league, dir.clone(), 22.5, 250.0);
+        preq.allow_live_comps = false;
+        preq.offline = true;
+        let stage_a = stage_a_price_item_v3(&preq).expect("stage_a price");
+        assert_ne!(
+            stage_a.preliminary_verdict.source,
+            V3PriceSource::Vendor,
+            "{label} 2S Exceptional Ancestral Tiara must NEVER get V3PriceSource::Vendor"
+        );
+        assert_eq!(
+            stage_a.preliminary_verdict.reliability,
+            PriceReliability::Low,
+            "{label} 2S Exceptional base without live comps must have PriceReliability::Low"
+        );
+
+        // 2. Full Craft Advisor report at 0.04d (even if caller passes V3PriceSource::Vendor)
+        //    must NEVER promote to VENDOR, must keep vendor_for_gold == false, and must warn [F9].
+        let req = CraftAdvisorRequest {
+            item_text: text,
+            league,
+            league_dir: &dir,
+            pdb: &pdb,
+            prices: &prices,
+            allow_live_comps: false,
+            no_cache: true,
+            min_craft_net_div: 0.25,
+            poesessid: None,
+            bin_override: None,
+        };
+        let low_pricing = make_verdict(0.04, 0.03, None, None, V3PriceSource::Vendor);
+        let report = advise_item_v3_with_evaluator(&req, low_pricing, |texts| {
+            vec![Some(0.04); texts.len()]
+        })
+        .expect("advise exceptional tiara");
+
+        assert!(
+            !report.is_vendor_for_gold(),
+            "{label} 2S Exceptional Tiara must have vendor_for_gold == false"
+        );
+        assert_ne!(
+            report.verdict.badge, "VENDOR",
+            "{label} 2S Exceptional Tiara verdict badge must NEVER be VENDOR"
+        );
+        assert_ne!(
+            report.verdict.move_id, "vendor",
+            "{label} 2S Exceptional Tiara verdict move_id must NEVER be vendor"
+        );
+        assert_ne!(
+            report.pricing.source,
+            V3PriceSource::Vendor,
+            "{label} 2S Exceptional Tiara pricing.source must NEVER be Vendor"
+        );
+        assert_eq!(
+            report.pricing.reliability,
+            PriceReliability::Low,
+            "{label} 2S Exceptional Tiara without live comps must report Low reliability"
+        );
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("Exceptional") && w.contains("[F9]")),
+            "{label} 2S i81 Exceptional Tiara with <0.50d local estimate must warn to check [F9]; warnings={:?}",
+            report.warnings
+        );
+
+        // 3. Re-ranking with allow_vendor = false (as Craft Lab UI does) must never flip to VENDOR.
+        let reranked = rerank_advisor_moves_with_policy(
+            &report.alternatives,
+            report.pricing.fair_div,
+            5.0,
+            false,
+        );
+        assert!(
+            reranked.iter().all(|m| !m.badge.eq_ignore_ascii_case("VENDOR")),
+            "{label} reranked moves must never promote Exceptional base to VENDOR"
+        );
+    }
+
+    // 4. Sanity check: a normal-socket (1S) i81 Helmet at 0.04d STILL promotes to VENDOR cleanly.
+    let plain_1s_helmet = tiara_normal.replace("Sockets: S S", "Sockets: S");
+    let req_1s = CraftAdvisorRequest {
+        item_text: &plain_1s_helmet,
+        league,
+        league_dir: &dir,
+        pdb: &pdb,
+        prices: &prices,
+        allow_live_comps: false,
+        no_cache: true,
+        min_craft_net_div: 0.25,
+        poesessid: None,
+        bin_override: None,
+    };
+    let rep_1s = advise_item_v3_with_evaluator(
+        &req_1s,
+        make_verdict(0.04, 0.03, None, None, V3PriceSource::LocalModel),
+        |texts| vec![Some(0.04); texts.len()],
+    )
+    .expect("advise 1S helmet");
+    assert_eq!(rep_1s.verdict.badge, "VENDOR");
+    assert!(rep_1s.is_vendor_for_gold());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn magic_annul_and_perfect_augment_evaluated_on_1mod_and_2mod_and_beats_greater_essence_on_bad_2s_tiara()
+{
+    let pdb = helmet_int_test_poe2db();
+    let prices = SolverPrices::test_fixture();
+
+    let tiara_1mod = "\
+Item Class: Helmets
+Rarity: Magic
+Hale Exceptional Ancestral Tiara
+--------
+Energy Shield: 92
+--------
+Sockets: S S
+--------
+Item Level: 81
+--------
+{ Prefix Modifier \"Hale\" (Tier: 8) }
++12(10-15) to maximum Life";
+
+    let tiara_2mod = "\
+Item Class: Helmets
+Rarity: Magic
+Hale Exceptional Ancestral Tiara of Radiance
+--------
+Energy Shield: 92
+--------
+Sockets: S S
+--------
+Item Level: 81
+--------
+{ Prefix Modifier \"Hale\" (Tier: 8) }
++12(10-15) to maximum Life
+{ Suffix Modifier \"of Radiance\" (Tier: 4) }
+10% increased Light Radius";
+
+    // Learned overrides: T1 ES and +2 Minion Skills drive high value on Helmet (INT).
+    let mut overrides = ModelOverridesFile::default();
+    let helm_mults = overrides
+        .mod_mult_overrides
+        .entry("Helmet (INT)".into())
+        .or_default();
+    helm_mults.insert("+# to maximum Energy Shield".into(), 3.2);
+    helm_mults.insert("#% increased Energy Shield".into(), 3.0);
+    helm_mults.insert("+# to Level of all Minion Skills".into(), 3.5);
+    helm_mults.insert("+#% to Chaos Resistance".into(), 1.8);
+
+    let pricing = make_verdict(7.5, 7.0, None, None, V3PriceSource::LocalModel);
+
+    // 1. 1-mod Magic: emits Orb of Annulment + Perfect Orb of Augmentation (100% removes P1 -> 0-mod Magic -> P+S pool)
+    let parsed_1 = parse_poe2_item(tiara_1mod, &pdb).expect("parse 1-mod tiara");
+    let (moves_1, _) = generate_candidate_moves_with_model(
+        &parsed_1,
+        tiara_1mod,
+        &pdb,
+        &prices,
+        &pricing,
+        &LocalFactorModel::default(),
+        &overrides,
+    );
+    let annul_1 = moves_1
+        .iter()
+        .find(|m| m.move_id == "magic_annul_augment")
+        .expect("1-mod Magic must emit magic_annul_augment");
+    assert_eq!(annul_1.badge, "ANNUL");
+    let expected_cost =
+        (prices.price_chaos("Orb of Annulment").unwrap()
+            + prices.price_chaos("Perfect Orb of Augmentation").unwrap())
+            / prices.effective_cpd();
+    assert!(
+        (annul_1.cost_div - expected_cost).abs() < 0.002,
+        "cost must equal Annul + Perf Aug ({expected_cost:.4}d), got {:.4}d",
+        annul_1.cost_div
+    );
+    assert!(
+        annul_1
+            .outcomes
+            .iter()
+            .filter_map(|o| o.synthesized_text.as_deref())
+            .all(|txt| txt.contains("Rarity: Magic")),
+        "1-mod Annul+Aug outcomes must stay Rarity: Magic"
+    );
+    // Combined P+S pool on 1-mod Magic: must contain both Prefix (ES) and Suffix (+2 Minion) odds!
+    assert!(
+        annul_1
+            .top_mod_odds
+            .iter()
+            .any(|o| o.mod_text.contains("Energy Shield"))
+            && annul_1
+                .top_mod_odds
+                .iter()
+                .any(|o| o.mod_text.contains("Minion Skills")),
+        "1-mod Annul+Aug must draw from both Prefix and Suffix pools, got {:?}",
+        annul_1.top_mod_odds
+    );
+
+    // 2. 2-mod Magic (`1P/1S`): emits 50/50 Annul + Perfect Augment staying Magic with exact 1P/1S cap!
+    let parsed_2 = parse_poe2_item(tiara_2mod, &pdb).expect("parse 2-mod tiara");
+    let (moves_2, _) = generate_candidate_moves_with_model(
+        &parsed_2,
+        tiara_2mod,
+        &pdb,
+        &prices,
+        &pricing,
+        &LocalFactorModel::default(),
+        &overrides,
+    );
+    let annul_2 = moves_2
+        .iter()
+        .find(|m| m.move_id == "magic_annul_augment")
+        .expect("2-mod Magic must emit magic_annul_augment");
+    assert_eq!(annul_2.target_slot, "P1/S1");
+    assert!(
+        annul_2
+            .outcomes
+            .iter()
+            .filter_map(|o| o.synthesized_text.as_deref())
+            .all(|txt| {
+                let p = parse_poe2_item(txt, &pdb).expect("parse outcome");
+                let np = p.mods.iter().filter(|m| m.side == "prefix").count();
+                let ns = p.mods.iter().filter(|m| m.side == "suffix").count();
+                p.rarity == "Magic" && np <= 1 && ns <= 1
+            }),
+        "every 2-mod Annul+Aug outcome must stay Rarity: Magic with at most 1P and 1S!"
+    );
+
+    // 3. On a 2S Exceptional Magic base with a weak prefix + suffix, Annul + Perf Aug (staying
+    //    Magic and rolling T1 ES / +2 Minion) must beat Greater Essence (which locks bad mods into Rare).
+    let dir = std::env::temp_dir().join(format!(
+        "poe2-magic-annul-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    crate::local_model::save_model_overrides_atomic(&dir, &overrides).unwrap();
+
+    let req = CraftAdvisorRequest {
+        item_text: tiara_2mod,
+        league: "Conquerors of Wraeclast",
+        league_dir: &dir,
+        pdb: &pdb,
+        prices: &prices,
+        allow_live_comps: false,
+        no_cache: true,
+        min_craft_net_div: 0.25,
+        poesessid: None,
+        bin_override: None,
+    };
+    let report = advise_item_v3_with_evaluator(&req, pricing, |texts| {
+        texts
+            .iter()
+            .map(|t| {
+                if t.contains("Rarity: Magic")
+                    && (t.contains("maximum Energy Shield")
+                        || t.contains("increased Energy Shield")
+                        || t.contains("Minion Skills"))
+                {
+                    Some(18.0) // High-value Magic T1 roll on 2S Exceptional base
+                } else if t.contains("Rarity: Magic") && t.contains("Chaos Resistance") {
+                    Some(10.5)
+                } else if t.contains("Rarity: Rare") {
+                    // Turning a 2S Exceptional base Rare with +12 Life + 10% Light Radius loses base flexibility
+                    Some(6.5)
+                } else {
+                    Some(7.5)
+                }
+            })
+            .collect()
+    })
+    .expect("advise 2-mod magic tiara");
+
+    assert_eq!(
+        report.verdict.move_id, "magic_annul_augment",
+        "Annul + Perf. Aug must beat Greater Essence & Regal on bad 2S Exceptional Magic base; alternatives={:?}",
+        report
+            .alternatives
+            .iter()
+            .map(|m| (&m.move_id, m.ev_div, m.net_div))
+            .collect::<Vec<_>>()
+    );
+    let gr_ess_ev = report
+        .alternatives
+        .iter()
+        .find(|m| m.move_id == "magic_greater_essence")
+        .map(|m| m.ev_div)
+        .expect("Greater Essence should still be evaluated as an alternative");
+    assert!(
+        report.verdict.ev_div > gr_ess_ev,
+        "magic_annul_augment EV ({:.2}d) must exceed Greater Essence EV ({:.2}d)",
+        report.verdict.ev_div,
+        gr_ess_ev
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

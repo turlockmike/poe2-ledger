@@ -51,6 +51,7 @@ const MOVE_IDS: &[&str] = &[
     "whittle_greater_chaos",
     "magic_transmute",
     "magic_augment",
+    "magic_annul_augment",
     "magic_greater_essence",
     "magic_regal",
 ];

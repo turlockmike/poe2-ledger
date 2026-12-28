@@ -764,8 +764,8 @@ pub fn replacement_odds(
     overrides: &ModelOverridesFile,
     root_unified_div: f64,
 ) -> (Vec<(ScoredPoolMod, f64)>, Vec<&'static Estimate>) {
-    let (_, meta) = state_from_parsed(parsed);
-    let (max_p, max_s) = meta.max_ps();
+    let (st, meta) = state_from_parsed(parsed);
+    let (max_p, max_s) = st.max_ps_for(&meta);
     let mut dist = Vec::new();
     let mut estimates: Vec<&'static Estimate> = Vec::new();
     for &(idx, factor) in removals {

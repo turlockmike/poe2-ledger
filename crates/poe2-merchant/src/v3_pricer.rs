@@ -200,6 +200,18 @@ fn has_high_plus_skill_mod(parsed: &ParsedItem) -> bool {
     false
 }
 
+/// PoE2 1.0 pure game rule: an uncorrupted item whose rune socket count strictly exceeds
+/// its slot's normal `Artificer's Orb` cap (`2S` Helmet/Gloves/Boots/Focus/Shield/1H,
+/// `3S` Body Armour/2H Weapon) is an Exceptional `+1` socket crafting base.
+pub fn is_exceptional_uncorrupted_item(slot_key: &str, sockets: u8, corrupted: bool) -> bool {
+    !corrupted && sockets > poe2_craft_solver::normal_max_sockets(slot_key)
+}
+
+/// Convenience wrapper for [`is_exceptional_uncorrupted_item`] on a [`ParsedItem`].
+pub fn is_exceptional_uncorrupted(parsed: &ParsedItem) -> bool {
+    is_exceptional_uncorrupted_item(&parsed.slot_key, parsed.sockets, parsed.corrupted)
+}
+
 /// Decide whether an item warrants an automatic Stage B Live Trade2 comp lookup.
 ///
 /// Returns `true` when ANY of the following holds:
@@ -598,10 +610,19 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
     let eff_ml_high = chosen_ml.as_ref().map_or(0.0, |e| e.high_div);
     let eff_ml_conf = chosen_ml.as_ref().map_or(0, |e| e.confidence);
 
-    let (fair_div, fast_div, mut source, reliability) =
+    let is_exceptional = is_exceptional_uncorrupted(&parsed);
+    let (fair_div, fast_div, mut source, mut reliability) =
         reconcile_v3_price(eff_ml_div, eff_ml_low, eff_ml_high, eff_ml_conf, None, false);
-    if used_local_model && source == V3PriceSource::MlPrior {
+    if used_local_model
+        && (source == V3PriceSource::MlPrior
+            || (is_exceptional && source == V3PriceSource::Vendor))
+    {
         source = V3PriceSource::LocalModel;
+    } else if is_exceptional && source == V3PriceSource::Vendor {
+        source = V3PriceSource::MlPrior;
+    }
+    if is_exceptional && !parsed.rarity.eq_ignore_ascii_case("Rare") {
+        reliability = PriceReliability::Low;
     }
 
     let preliminary_verdict = V3PriceVerdict {
@@ -771,8 +792,10 @@ pub fn finish_stage_b_live_comps(
         None
     };
 
+    let is_exceptional = is_exceptional_uncorrupted(&parsed);
+    let has_live_comps = live_comps.as_ref().is_some_and(|lc| lc.comp_count > 0);
     let was_local_model = preliminary_verdict.source == V3PriceSource::LocalModel;
-    let (fair_div, fast_div, mut source, reliability) = reconcile_v3_price(
+    let (fair_div, fast_div, mut source, mut reliability) = reconcile_v3_price(
         eff_ml_div,
         eff_ml_low,
         eff_ml_high,
@@ -780,8 +803,16 @@ pub fn finish_stage_b_live_comps(
         live_comps.as_ref(),
         false,
     );
-    if was_local_model && source == V3PriceSource::MlPrior {
+    if was_local_model
+        && (source == V3PriceSource::MlPrior
+            || (is_exceptional && source == V3PriceSource::Vendor))
+    {
         source = V3PriceSource::LocalModel;
+    } else if is_exceptional && source == V3PriceSource::Vendor {
+        source = V3PriceSource::MlPrior;
+    }
+    if is_exceptional && !has_live_comps && !parsed.rarity.eq_ignore_ascii_case("Rare") {
+        reliability = PriceReliability::Low;
     }
 
     // Online teacher update from fresh high/moderate-reliability live Trade2 comps

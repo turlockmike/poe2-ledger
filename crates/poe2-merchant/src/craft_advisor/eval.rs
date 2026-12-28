@@ -258,19 +258,42 @@ pub fn evaluate_candidates_with_evaluator<F>(
     candidates: &[CandidateMove],
     pricing: &V3PriceVerdict,
     min_craft_net_div: f64,
+    batch_eval: F,
+) -> Vec<AdvisorMove>
+where
+    F: FnMut(&[&str]) -> Vec<Option<f64>>,
+{
+    evaluate_candidates_with_evaluator_and_policy(
+        candidates,
+        pricing,
+        min_craft_net_div,
+        true,
+        batch_eval,
+    )
+}
+
+/// Deterministic testable evaluator with explicit `allow_vendor` policy (set `false` on
+/// uncorrupted Exceptional `+1` socket bases so they are never promoted to `Vendor for Gold`).
+pub fn evaluate_candidates_with_evaluator_and_policy<F>(
+    candidates: &[CandidateMove],
+    pricing: &V3PriceVerdict,
+    min_craft_net_div: f64,
+    allow_vendor: bool,
     mut batch_eval: F,
 ) -> Vec<AdvisorMove>
 where
     F: FnMut(&[&str]) -> Vec<Option<f64>>,
 {
     if pricing.source == V3PriceSource::Unavailable {
-        return score_candidates_with_batch_prices(
+        return score_candidates_with_batch_prices_checked_with_policy(
             candidates,
             pricing,
             min_craft_net_div,
             &CollectedOutcomes::default(),
             &[],
-        );
+            allow_vendor,
+        )
+        .0;
     }
 
     // 1. Collect & deduplicate unique synthesized outcome texts (capped cleanly to <= 8)
@@ -285,13 +308,15 @@ where
     };
 
     // 3. Ratio-anchor + rank moves using the reconciled pricing verdict
-    score_candidates_with_batch_prices(
+    score_candidates_with_batch_prices_checked_with_policy(
         candidates,
         pricing,
         min_craft_net_div,
         &collected,
         &batch_prices,
+        allow_vendor,
     )
+    .0
 }
 
 /// Pure `<1ms` ratio-anchoring, downside-hurdle, and ranking pass over pre-collected candidate
@@ -303,6 +328,27 @@ pub fn score_candidates_with_batch_prices_checked(
     min_craft_net_div: f64,
     collected: &CollectedOutcomes,
     batch_prices: &[Option<f64>],
+) -> (Vec<AdvisorMove>, usize) {
+    score_candidates_with_batch_prices_checked_with_policy(
+        candidates,
+        pricing,
+        min_craft_net_div,
+        collected,
+        batch_prices,
+        true,
+    )
+}
+
+/// Pure `<1ms` ratio-anchoring, downside-hurdle, and ranking pass with explicit `allow_vendor`
+/// policy (set `false` on uncorrupted Exceptional `+1` socket bases so they are never promoted
+/// to `Vendor for Gold`).
+pub fn score_candidates_with_batch_prices_checked_with_policy(
+    candidates: &[CandidateMove],
+    pricing: &V3PriceVerdict,
+    min_craft_net_div: f64,
+    collected: &CollectedOutcomes,
+    batch_prices: &[Option<f64>],
+    allow_vendor: bool,
 ) -> (Vec<AdvisorMove>, usize) {
     if pricing.source == V3PriceSource::Unavailable {
         return (
@@ -661,8 +707,9 @@ pub fn score_candidates_with_batch_prices_checked(
         ..Default::default()
     });
 
-    // Promote STOP -> Vendor for Gold when < 0.08d, no positive craft, and NOT waiting on unveil
-    if !has_any_unveil && passing.is_empty() && root_unified < 0.08 {
+    // Promote STOP -> Vendor for Gold when < 0.08d, no positive craft, NOT waiting on unveil,
+    // and allowed by pure game-rule vendor policy (never on uncorrupted Exceptional +1 socket bases).
+    if allow_vendor && !has_any_unveil && passing.is_empty() && root_unified < 0.08 {
         stop_mv.move_id = "vendor".to_string();
         stop_mv.short_name = "Vendor for Gold".to_string();
         stop_mv.action_label = "Vendor for Gold (<0.08d, no +EV craft)".to_string();
@@ -713,6 +760,17 @@ pub fn rerank_advisor_moves(
     moves: &[AdvisorMove],
     root_unified: f64,
     min_craft_net_div: f64,
+) -> Vec<AdvisorMove> {
+    rerank_advisor_moves_with_policy(moves, root_unified, min_craft_net_div, true)
+}
+
+/// Canonical single-source-of-truth re-ranker with explicit `allow_vendor` policy (set `false`
+/// on uncorrupted Exceptional `+1` socket bases so UI hurdle toggles never promote them to `VENDOR`).
+pub fn rerank_advisor_moves_with_policy(
+    moves: &[AdvisorMove],
+    root_unified: f64,
+    min_craft_net_div: f64,
+    allow_vendor: bool,
 ) -> Vec<AdvisorMove> {
     if moves.is_empty() {
         return Vec::new();
@@ -787,7 +845,7 @@ pub fn rerank_advisor_moves(
     if let Some(mut stop_mv) = stop_opt {
         let is_check = stop_mv.badge.eq_ignore_ascii_case("CHECK");
         if !is_check {
-            if !has_unveil && !has_passing && root_unified < 0.08 {
+            if allow_vendor && !has_unveil && !has_passing && root_unified < 0.08 {
                 stop_mv.move_id = "vendor".to_string();
                 stop_mv.short_name = "Vendor for Gold".to_string();
                 stop_mv.action_label = "Vendor for Gold (<0.08d, no +EV craft)".to_string();

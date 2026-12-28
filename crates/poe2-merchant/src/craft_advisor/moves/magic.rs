@@ -1,13 +1,15 @@
 //! Data-driven Normal and Magic base crafting moves (`Perfect Transmutation`, `Perfect Augmentation`,
-//! `Greater Essence` Magic->Rare from `poe2db_1_0.json`, and `Perfect Regal Orb`).
+//! `Orb of Annulment` + `Perfect Augmentation` stay-Magic reroll, `Greater Essence` Magic->Rare
+//! from `poe2db_1_0.json`, and `Perfect Regal Orb`).
 //!
 //! Zero hardcoded slot/mod lists or essence names: every pool and essence option is derived directly
 //! from `poe2db_1_0.json`, live prices, and the learned `LocalFactorModel`.
 
 use super::prices::round_4dp;
+use super::rules::slot_num_label;
 use super::{CandidateMove, CandidateOutcome, MoveContext, format_top_odds_line, short_mod_snippet};
 use crate::craft_advisor::pool_eval::{
-    Desecrated, best_drawn, build_scored_pool, render_poe2db_midroll_text,
+    Desecrated, best_drawn, build_scored_pool, evaluate_replacement_move, render_poe2db_midroll_text,
 };
 use crate::craft_advisor::synth::{remove_mod_and_add, set_item_rarity};
 use poe2_craft_solver::estimates::SIDE_BY_WEIGHT;
@@ -33,10 +35,16 @@ pub(super) fn normal_or_magic(ctx: &MoveContext, _warnings: &mut Vec<String>) ->
         return moves;
     }
 
-    // 1-mod Magic: offer Perfect/Greater Augmentation on the open side.
+    // 0-mod or 1-mod Magic: offer Perfect/Greater Augmentation on open side(s).
     if parsed.mods.len() < 2
         && let Some(mv) = augment(ctx)
     {
+        moves.push(mv);
+    }
+
+    // 1-mod or 2-mod Magic with >= 1 unfractured mod: offer Orb of Annulment + Perfect/Greater
+    // Augmentation to reroll weak Magic mods while keeping the base Magic (exact poe2db pool!).
+    if let Some(mv) = annul_and_augment(ctx) {
         moves.push(mv);
     }
 
@@ -179,13 +187,11 @@ fn transmute(ctx: &MoveContext) -> Option<CandidateMove> {
 }
 
 fn augment(ctx: &MoveContext) -> Option<CandidateMove> {
-    let open_side = if ctx.prefixes.count() == 0 {
-        &ctx.prefixes
-    } else if ctx.suffixes.count() == 0 {
-        &ctx.suffixes
-    } else {
+    let p_open = ctx.prefixes.count() == 0;
+    let s_open = ctx.suffixes.count() == 0;
+    if !p_open && !s_open {
         return None;
-    };
+    }
     let (orb_name, min_ilvl) = if ctx.prices.price_div("Perfect Orb of Augmentation").is_some() {
         ("Perfect Orb of Augmentation", 70u8)
     } else if ctx.prices.price_div("Greater Orb of Augmentation").is_some() {
@@ -194,6 +200,132 @@ fn augment(ctx: &MoveContext) -> Option<CandidateMove> {
         return None;
     };
     let cost_div = round_4dp(ctx.prices.price_div(orb_name)?);
+
+    // 0-mod Magic (e.g. immediately after Annul on 1-mod Magic): both sides open -> combined pool.
+    if p_open && s_open {
+        let mut pool = build_scored_pool(
+            ctx.parsed,
+            "prefix",
+            min_ilvl,
+            Desecrated::None,
+            None,
+            ctx.pdb,
+            ctx.model,
+            ctx.overrides,
+            ctx.root_div,
+        );
+        pool.extend(build_scored_pool(
+            ctx.parsed,
+            "suffix",
+            min_ilvl,
+            Desecrated::None,
+            None,
+            ctx.pdb,
+            ctx.model,
+            ctx.overrides,
+            ctx.root_div,
+        ));
+        if pool.is_empty() {
+            return None;
+        }
+        let (dist, _draw) = best_drawn(pool, 1);
+        let top_n = dist.len().min(6);
+        let top_mod_odds: Vec<_> = dist
+            .iter()
+            .take(top_n)
+            .map(|(m, p)| crate::craft_advisor::pool_eval::ModOddsEntry {
+                mod_text: m.text.clone(),
+                prob: round_4dp(*p),
+                est_value_div: round_4dp(m.est_value_div),
+                is_lord: false,
+            })
+            .collect();
+        let (best, best_p) = dist.first()?;
+        let mut hit_mass = 0.0f64;
+        let mut hit_count = 0usize;
+        for (m, p) in &dist {
+            if hit_count == 0 || (m.est_value_div >= ctx.root_div * 1.15 && hit_mass + p <= 0.25) {
+                hit_mass += p;
+                hit_count += 1;
+            } else {
+                break;
+            }
+        }
+        let hit_p = hit_mass.max(*best_p).clamp(0.0001, 1.0);
+        let miss_p = (1.0 - hit_p).max(0.0);
+        let hit_text = remove_mod_and_add(
+            ctx.item_text,
+            ctx.parsed,
+            None,
+            Some(&best.text),
+            false,
+            false,
+            false,
+        );
+        let mut outcomes = vec![CandidateOutcome {
+            label: format!("Augment {}", short_mod_snippet(&best.text)),
+            prob: hit_p,
+            is_hit: true,
+            synthesized_text: Some(hit_text),
+            extra_cost_div: 0.0,
+            fixed_value_div: None,
+            algebra: None,
+        }];
+        if miss_p > 1e-4
+            && let Some((worst, _)) = dist.last()
+        {
+            let miss_text = remove_mod_and_add(
+                ctx.item_text,
+                ctx.parsed,
+                None,
+                Some(&worst.text),
+                false,
+                false,
+                false,
+            );
+            outcomes.push(CandidateOutcome {
+                label: format!("Miss {}", short_mod_snippet(&worst.text)),
+                prob: miss_p,
+                is_hit: false,
+                synthesized_text: Some(miss_text),
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            });
+        }
+        let top_parts: Vec<String> = top_mod_odds
+            .iter()
+            .take(4)
+            .map(|o| format!("{} ({:.1}%)", short_mod_snippet(&o.mod_text), o.prob * 100.0))
+            .collect();
+        return Some(CandidateMove {
+            move_id: "magic_augment".to_string(),
+            short_name: if min_ilvl >= 70 {
+                "Perf. Augment".to_string()
+            } else {
+                "Gr. Augment".to_string()
+            },
+            action_label: format!("{orb_name} into open P1/S1 (min ilvl {min_ilvl})"),
+            badge: "MAGIC".to_string(),
+            target_slot: "P1/S1".to_string(),
+            target_mod: format!("0-mod Magic ({} mods)", dist.len()),
+            cost_div,
+            is_zero_risk: true,
+            outcomes,
+            plan_steps: vec![
+                format!("Apply {orb_name} into open P1/S1 (min ilvl {min_ilvl} with Family Retention)"),
+                format!(
+                    "Estimated odds ({} mods; assumes {}): {}",
+                    dist.len(),
+                    SIDE_BY_WEIGHT.name,
+                    top_parts.join(" · ")
+                ),
+            ],
+            top_mod_odds,
+        });
+    }
+
+    let open_side = if p_open { &ctx.prefixes } else { &ctx.suffixes };
     let ev = ctx.draw_one_min_ilvl(open_side.key, min_ilvl, None, false, "Augment")?;
     let slot = open_side.next_slot();
     let mut plan_steps = vec![format!(
@@ -213,6 +345,98 @@ fn augment(ctx: &MoveContext) -> Option<CandidateMove> {
         target_mod: format!("Open {} ({} mods)", open_side.title, ev.pool_size),
         cost_div,
         is_zero_risk: true,
+        outcomes: ev.outcomes,
+        plan_steps,
+        top_mod_odds: ev.top_mod_odds,
+    })
+}
+
+/// Evaluate `Orb of Annulment` + `Perfect/Greater Orb of Augmentation` on any uncorrupted Magic
+/// item with `>= 1` unfractured modifier (`1P/0S`, `0P/1S`, or `1P/1S`), keeping the base Magic:
+/// - `1` unfractured mod: Annul removes it (`100%`) -> `0`-mod Magic (or keeps the 1 fractured
+///   mod on 2-mod Magic), then Augment (`min_ilvl 70/44`, Family Retention) rolls a fresh mod.
+/// - `2` unfractured mods (`1P/1S`): Annul removes `P1` (`50%`) or `S1` (`50%`) -> `1`-mod Magic,
+///   then Augment (`min_ilvl 70/44`, Family Retention) rolls a fresh mod into the newly opened side.
+fn annul_and_augment(ctx: &MoveContext) -> Option<CandidateMove> {
+    let unfrac: Vec<(usize, f64)> = ctx
+        .parsed
+        .mods
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| !m.fractured)
+        .map(|(i, _)| (i, ctx.mod_factor(i)))
+        .collect();
+    if unfrac.is_empty() {
+        return None;
+    }
+    let annul_div = ctx.prices.price_div("Orb of Annulment")?;
+    let (aug_name, min_ilvl, aug_short) =
+        if ctx.prices.price_div("Perfect Orb of Augmentation").is_some() {
+            ("Perfect Orb of Augmentation", 70u8, "Perf. Aug")
+        } else if ctx.prices.price_div("Greater Orb of Augmentation").is_some() {
+            ("Greater Orb of Augmentation", 44u8, "Gr. Aug")
+        } else {
+            return None;
+        };
+    let aug_div = ctx.prices.price_div(aug_name)?;
+    let cost_div = round_4dp(annul_div + aug_div);
+
+    let ev = evaluate_replacement_move(
+        ctx.parsed,
+        ctx.item_text,
+        &unfrac,
+        min_ilvl,
+        "Annul+Aug",
+        ctx.pdb,
+        ctx.model,
+        ctx.overrides,
+        ctx.root_div,
+    )?;
+
+    let (target_slot, target_mod, action_label, annul_step, aug_step) = if unfrac.len() == 1 {
+        let idx = unfrac[0].0;
+        let slot = slot_num_label(ctx.parsed, idx);
+        let snippet = short_mod_snippet(&ctx.parsed.mods[idx].text);
+        let annul_step = if ctx.parsed.mods.len() >= 2 {
+            format!(
+                "Apply Orb of Annulment (100% removes unfractured {slot}: {snippet}, 0% risk to Fractured mod)"
+            )
+        } else {
+            format!("Apply Orb of Annulment (100% removes {slot}: {snippet} -> 0-mod Magic)")
+        };
+        let aug_step =
+            format!("Apply {aug_name} (min ilvl {min_ilvl} with Family Retention, stays Magic)");
+        (
+            slot.clone(),
+            format!("Reroll {snippet} ({} mods)", ev.pool_size),
+            format!("Orb of Annulment + {aug_name} (reroll {slot}, stays Magic, min ilvl {min_ilvl})"),
+            annul_step,
+            aug_step,
+        )
+    } else {
+        (
+            "P1/S1".to_string(),
+            format!("50/50 Annul + {aug_short} ({} mods)", ev.pool_size),
+            format!("Orb of Annulment + {aug_name} (50/50 P1/S1, stays Magic, min ilvl {min_ilvl})"),
+            "Apply Orb of Annulment (50% removes P1 / 50% removes S1, stays Magic)".to_string(),
+            format!(
+                "Apply {aug_name} into newly opened side (min ilvl {min_ilvl} with Family Retention)"
+            ),
+        )
+    };
+
+    let mut plan_steps = vec![annul_step, aug_step];
+    plan_steps.extend(format_top_odds_line(&ev));
+
+    Some(CandidateMove {
+        move_id: "magic_annul_augment".to_string(),
+        short_name: format!("Annul + {aug_short}"),
+        action_label,
+        badge: "ANNUL".to_string(),
+        target_slot,
+        target_mod,
+        cost_div,
+        is_zero_risk: false,
         outcomes: ev.outcomes,
         plan_steps,
         top_mod_odds: ev.top_mod_odds,

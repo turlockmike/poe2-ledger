@@ -38,8 +38,10 @@ use std::time::Instant;
 
 pub use eval::{
     CollectedOutcomes, MAX_ADVISOR_UNIQUE_OUTCOMES, collect_unique_outcome_texts,
-    evaluate_candidates, evaluate_candidates_with_evaluator, price_outcome_texts_with_local_model,
-    rerank_advisor_moves, score_candidates_with_batch_prices,
+    evaluate_candidates, evaluate_candidates_with_evaluator,
+    evaluate_candidates_with_evaluator_and_policy, price_outcome_texts_with_local_model,
+    rerank_advisor_moves, rerank_advisor_moves_with_policy, score_candidates_with_batch_prices,
+    score_candidates_with_batch_prices_checked_with_policy,
 };
 pub use moves::{
     CandidateMove, CandidateOutcome, OutcomeAlgebra, generate_candidate_moves,
@@ -132,6 +134,14 @@ pub struct CraftAdvisorReport {
     pub alternatives: Vec<AdvisorMove>,
     pub warnings: Vec<String>,
     pub elapsed_ms: u64,
+}
+
+impl CraftAdvisorReport {
+    /// True when the item was classified as `Vendor for Gold` by pricing or move ranking.
+    pub fn is_vendor_for_gold(&self) -> bool {
+        self.pricing.source == V3PriceSource::Vendor
+            || self.verdict.badge.eq_ignore_ascii_case("VENDOR")
+    }
 }
 
 /// Run the Concrete-Outcome Craft Advisor end-to-end on a pasted PoE2 item with progressive
@@ -256,13 +266,16 @@ where
     let pricing = pricing_res?;
 
     // 5. Pure ratio-anchoring + move ranking (<1ms) against final reconciled V3PriceVerdict
-    let (mut alternatives, dropped_unpriced) = eval::score_candidates_with_batch_prices_checked(
-        &candidates,
-        &pricing,
-        req.min_craft_net_div,
-        &collected,
-        &batch_prices,
-    );
+    let allow_vendor = !crate::v3_pricer::is_exceptional_uncorrupted(&parsed);
+    let (mut alternatives, dropped_unpriced) =
+        eval::score_candidates_with_batch_prices_checked_with_policy(
+            &candidates,
+            &pricing,
+            req.min_craft_net_div,
+            &collected,
+            &batch_prices,
+            allow_vendor,
+        );
     if dropped_unpriced > 0 {
         warnings.push(format!(
             "Skipped {dropped_unpriced} craft move(s): ML pricer rate-limited or unavailable — retry shortly"
@@ -299,7 +312,7 @@ pub fn advise_item_v3(req: &CraftAdvisorRequest<'_>) -> Result<CraftAdvisorRepor
 /// and an offline batch price evaluator closure without spawning `poe2price.exe`.
 pub fn advise_item_v3_with_evaluator<F>(
     req: &CraftAdvisorRequest<'_>,
-    pricing: V3PriceVerdict,
+    mut pricing: V3PriceVerdict,
     batch_eval: F,
 ) -> Result<CraftAdvisorReport>
 where
@@ -308,6 +321,20 @@ where
     let t0 = Instant::now();
     let parsed = parse_poe2_item(req.item_text, req.pdb)
         .map_err(|e| anyhow!("Failed to parse PoE2 item: {e}"))?;
+    let is_exceptional = crate::v3_pricer::is_exceptional_uncorrupted(&parsed);
+    if is_exceptional {
+        if pricing.source == V3PriceSource::Vendor {
+            pricing.source = V3PriceSource::LocalModel;
+        }
+        if !parsed.rarity.eq_ignore_ascii_case("Rare")
+            && pricing
+                .live_comps
+                .as_ref()
+                .is_none_or(|lc| lc.comp_count == 0)
+        {
+            pricing.reliability = crate::live_comps::PriceReliability::Low;
+        }
+    }
     let local_model = load_local_factor_model_cached(req.league_dir, req.league);
     let model_overrides = load_model_overrides_cached(req.league_dir);
     let (candidates, warnings) = moves::generate_candidate_moves_with_model(
@@ -319,10 +346,11 @@ where
         &local_model,
         &model_overrides,
     );
-    let alternatives = eval::evaluate_candidates_with_evaluator(
+    let alternatives = eval::evaluate_candidates_with_evaluator_and_policy(
         &candidates,
         &pricing,
         req.min_craft_net_div,
+        !is_exceptional,
         batch_eval,
     );
 
@@ -369,6 +397,23 @@ fn assemble_report(
         transparent_summary: format!("Sell As-Is ({:.2}d)", pricing.fair_div),
         ..Default::default()
     });
+
+    let is_preview =
+        verdict.move_id == "preview" || verdict.badge.eq_ignore_ascii_case("PREVIEW");
+    if !is_preview
+        && crate::v3_pricer::is_exceptional_uncorrupted(parsed)
+        && parsed.ilvl >= 80
+        && pricing.fair_div < 0.50
+    {
+        let normal_max = poe2_craft_solver::normal_max_sockets(&parsed.slot_key);
+        let msg = format!(
+            "Exceptional +1 socket base ({}S > {}S normal max, i{}) — local estimate ({:.2}d) may undervalue raw crafting bases; press [F9] Live Comps to check market floor.",
+            parsed.sockets, normal_max, parsed.ilvl, pricing.fair_div
+        );
+        if !warnings.iter().any(|w| w == &msg) {
+            warnings.push(msg);
+        }
+    }
 
     CraftAdvisorReport {
         item_name: if parsed.name.trim().is_empty() {

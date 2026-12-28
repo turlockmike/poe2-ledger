@@ -1310,12 +1310,14 @@ impl LocalFactorModel {
                 seen_count += 1;
             } else if !is_redundant_hdr {
                 // Neutral header features (Quality / Rune Sockets) are omitted by poe2price when
-                // ~1.0x, so only penalize core affixes and defence header stats when unseen.
+                // ~1.0x, so only penalize core affixes, defence/DPS headers, and unseen non-Rare
+                // item rarities (Normal/Magic bases lack Rare-trained floor coverage).
                 if !is_header
                     || mod_key.starts_with("Energy Shield:")
                     || mod_key.starts_with("Armour:")
                     || mod_key.starts_with("Evasion Rating:")
                     || mod_key.starts_with("Weapon DPS:")
+                    || mod_key.starts_with("Item Rarity:")
                 {
                     total_weight_den += feat_weight;
                     unseen_mods.push(mod_key.clone());
@@ -2468,7 +2470,7 @@ fn parsed_item_from_trade2_json(item: &serde_json::Value, slot_key: &str) -> Opt
     }
 
     let mut lines: Vec<String> = vec![
-        "Rarity: Rare".to_string(),
+        format!("Rarity: {rarity}"),
         canonical.to_string(),
         "--------".to_string(),
     ];
@@ -2541,7 +2543,10 @@ fn parsed_item_from_trade2_json(item: &serde_json::Value, slot_key: &str) -> Opt
         }
     }
 
-    if parsed.mods.is_empty() && parsed.implicits.is_empty() {
+    if parsed.mods.is_empty()
+        && parsed.implicits.is_empty()
+        && parsed.sockets <= normal_max_sockets(&parsed.slot_key)
+    {
         return None;
     }
     Some((lines.join("\n"), parsed))

@@ -898,15 +898,19 @@ pub fn classify_v3_advisor_item_with_min_net(
             None
         };
 
+    let is_exceptional_base = !report.is_corrupted
+        && report.sockets > poe2_craft_solver::normal_max_sockets(&report.slot_key);
     let verdict = if is_vendor_kind
-        || (report.pricing.source == V3PriceSource::Vendor && (is_stop || net_gain_d < eff_min_net - 1e-9))
-        || (opt_ev_d < junk_floor_d && as_is_d < junk_floor_d)
-        || (is_stop && as_is_d < junk_floor_d)
+        || (report.pricing.source == V3PriceSource::Vendor
+            && (is_stop || net_gain_d < eff_min_net - 1e-9))
+        || (!is_exceptional_base
+            && ((opt_ev_d < junk_floor_d && as_is_d < junk_floor_d)
+                || (is_stop && as_is_d < junk_floor_d)))
     {
         CraftVerdict::Junk
     } else if !is_stop && !is_vendor_kind && net_gain_d >= eff_min_net - 1e-9 {
         CraftVerdict::Craft
-    } else if as_is_d >= junk_floor_d {
+    } else if is_exceptional_base || as_is_d >= junk_floor_d {
         CraftVerdict::Sell
     } else {
         CraftVerdict::Junk

@@ -857,5 +857,14 @@ mod tests {
         );
         assert!(o_gi.is_empty());
         assert_eq!(c_gi.as_deref(), Some("Greater Iron Rune"));
+
+        // Magic Orb of Annulment + Perfect Orb of Augmentation icon resolution
+        let (o_an, c_an) = resolve_move_icon_stack(
+            "Orb of Annulment + Perfect Orb of Augmentation (50/50 P1/S1, stays Magic, min ilvl 70)",
+            "Annul + Perf. Aug",
+            "ANNUL",
+        );
+        assert!(o_an.is_empty());
+        assert_eq!(c_an.as_deref(), Some("Orb of Annulment"));
     }
 }
