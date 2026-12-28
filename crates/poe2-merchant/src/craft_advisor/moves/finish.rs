@@ -13,6 +13,7 @@ use crate::craft_advisor::synth::{
 use crate::poe2price::{
     project_perfect_iron_defences_for_poe2price, project_unfinished_defences_for_poe2price,
 };
+use poe2_craft_solver::estimates::expected_catalysts_for_quality;
 use poe2_craft_solver::state::{
     PERFECT_IRON_RUNE_HORROR_PCT, PERFECT_IRON_RUNE_PCT, is_attack_weapon_slot,
 };
@@ -356,7 +357,7 @@ pub(super) fn catalyse(ctx: &MoveContext, warnings: &mut Vec<String>) -> Option<
         return None;
     }
     let unit_div = require_price_div(ctx.prices, catalyst, warnings)?;
-    // Switching catalyst kinds resets existing quality to 0%, so budget all `target_q` catalysts.
+    // Switching catalyst kinds resets existing quality to 0%, so budget all `target_q` quality.
     let missing_q = if same_kind {
         target_q.saturating_sub(parsed.quality)
     } else {
@@ -365,6 +366,7 @@ pub(super) fn catalyse(ctx: &MoveContext, warnings: &mut Vec<String>) -> Option<
     if missing_q == 0 {
         return None;
     }
+    let cat_count = expected_catalysts_for_quality(missing_q, parsed.ilvl);
     let finished = set_catalyst_quality(ctx.item_text, parsed, target_q, kind);
     let cat_short = catalyst.strip_suffix(" Catalyst").unwrap_or(catalyst);
     Some(CandidateMove {
@@ -374,11 +376,11 @@ pub(super) fn catalyse(ctx: &MoveContext, warnings: &mut Vec<String>) -> Option<
         badge: "FINISH".to_string(),
         target_slot: "Quality".to_string(),
         target_mod: label.clone(),
-        cost_div: round_4dp(f64::from(missing_q) * unit_div),
+        cost_div: round_4dp(f64::from(cat_count) * unit_div),
         is_zero_risk: true,
         outcomes: vec![CandidateOutcome::certain(label, Some(finished))],
         plan_steps: vec![
-            format!("Apply ~{missing_q}x {catalyst} to reach Q{target_q}%"),
+            format!("Apply ~{cat_count}x {catalyst} to reach Q{target_q}%"),
             "List catalyzed finished item on Trade2".to_string(),
         ],
         top_mod_odds: Vec::new(),

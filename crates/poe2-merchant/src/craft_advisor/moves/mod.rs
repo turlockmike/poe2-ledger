@@ -28,7 +28,7 @@ mod rules;
 pub use factors::lookup_mod_factor;
 pub use rules::is_combined_hybrid_es_trap;
 #[cfg(test)]
-pub(crate) use rules::whittling_targets;
+pub(crate) use rules::whittling_targets_on_side;
 
 use crate::craft_advisor::pool_eval::{ExactPoolEval, ModOddsEntry, evaluate_normal_pool_move};
 use crate::local_model::{LocalFactorModel, ModelOverridesFile};
@@ -460,13 +460,16 @@ pub fn generate_candidate_moves_with_mode(
         moves.extend(finish::catalyse(&ctx, &mut warnings));
     }
     if !ctx.is_rare {
-        moves.extend(magic::normal_or_magic(&ctx, &mut warnings));
+        moves.extend(magic::normal_or_magic_with_mode(&ctx, mode, &mut warnings));
+        if ctx.parsed.rarity.eq_ignore_ascii_case("Magic") && !pdb.is_empty() {
+            moves.extend(forgemark::one_or_two_with_mode(&ctx, mode, &mut warnings));
+        }
         return (moves, warnings);
     }
 
     moves.extend(flux::void_flux(&ctx, &mut warnings));
-    moves.extend(essences::breach(&ctx, &mut warnings));
-    moves.extend(essences::horror(&ctx, &mut warnings));
+    moves.extend(essences::breach_with_mode(&ctx, mode, &mut warnings));
+    moves.extend(essences::horror_with_mode(&ctx, mode, &mut warnings));
 
     // All remaining moves draw from the real mod pools.
     if pdb.is_empty() {
@@ -476,6 +479,8 @@ pub fn generate_candidate_moves_with_mode(
         );
         return (moves, warnings);
     }
+    moves.extend(essences::perfect_essences_and_alloys_with_mode(&ctx, mode, &mut warnings));
+    moves.extend(essences::socket_astrid(&ctx, mode, &mut warnings));
     moves.extend(open_slot::desecrate_with_mode(&ctx, mode, &mut warnings));
     moves.extend(open_slot::full_side_desecrate_with_mode(&ctx, mode, &mut warnings));
     moves.extend(open_slot::omen_of_light(&ctx, &mut warnings));
@@ -487,7 +492,9 @@ pub fn generate_candidate_moves_with_mode(
     }
     moves.extend(cycle::two_fractured_sides(&ctx, &mut warnings));
     moves.extend(forgemark::one_or_two_with_mode(&ctx, mode, &mut warnings));
-    moves.extend(chaos::fractured_lone_mod_chaos(&ctx, &mut warnings));
-    moves.extend(chaos::whittle(&ctx, &mut warnings));
+    moves.extend(chaos::fractured_lone_mod_chaos_with_mode(&ctx, mode, &mut warnings));
+    moves.extend(chaos::whittle_with_mode(&ctx, mode, &mut warnings));
+    moves.extend(chaos::annul_rare_with_mode(&ctx, mode, &mut warnings));
+    moves.extend(chaos::fracturing_orb(&ctx, mode, &mut warnings));
     (moves, warnings)
 }

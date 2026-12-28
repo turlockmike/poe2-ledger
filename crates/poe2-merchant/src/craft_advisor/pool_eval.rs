@@ -8,7 +8,7 @@
 #![forbid(unsafe_code)]
 
 use crate::craft_advisor::moves::{CandidateOutcome, OutcomeAlgebra};
-use crate::craft_advisor::synth::{add_two_mods, remove_mod_and_add};
+use crate::craft_advisor::synth::{add_two_mods, remove_mod_and_add, strip_unfractured_mods_and_add};
 use crate::local_model::{LocalFactorModel, ModelOverridesFile, normalize_mod_key_and_roll};
 use poe2_craft_solver::estimates::{
     BLOODMARK_WEIGHTS, CATALYST_WEIGHT, FORGEMARK_REVEAL, SIDE_BY_WEIGHT,
@@ -180,7 +180,7 @@ pub fn held_groups(
 /// (`base_div`) using ONLY learned data from `LocalFactorModel` + `ModelOverridesFile` (plus
 /// PoE2 local defence header scaling when `Energy Shield: #` / `Armour: #` / `Evasion Rating: #`
 /// curves exist). Zero hardcoded mod tables!
-fn estimate_mod_value_div(
+pub(crate) fn estimate_mod_value_div(
     parsed: &ParsedItem,
     midroll_text: &str,
     tier: u8,
@@ -1363,6 +1363,454 @@ fn finalize_family_odds(by_key: HashMap<String, ModOddsEntry>, limit: usize) -> 
     }
     list.truncate(limit);
     list
+}
+
+/// Evaluate a single random draw across all open sides (`allow_prefix`, `allow_suffix`) at
+/// `min_ilvl` (e.g. plain `Greater/Perfect Regal Orb` on a Magic item, or `Transmute`/`Augment`
+/// on a Normal/0-mod Magic base), weighting sides by their eligible `poe2db` pool weight and
+/// labeling `SIDE_BY_WEIGHT` whenever both sides are open.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_combined_single_draw(
+    parsed: &ParsedItem,
+    item_text: &str,
+    allow_prefix: bool,
+    allow_suffix: bool,
+    min_ilvl: u8,
+    verb_label: &str,
+    pdb: &Poe2Db,
+    model: &LocalFactorModel,
+    overrides: &ModelOverridesFile,
+    root_unified_div: f64,
+) -> Option<ExactPoolEval> {
+    let base_div = root_unified_div.max(0.01);
+    let mut pool = Vec::new();
+    let mut has_p = false;
+    let mut has_s = false;
+    if allow_prefix {
+        let p = build_scored_pool(
+            parsed,
+            "prefix",
+            min_ilvl,
+            Desecrated::None,
+            None,
+            pdb,
+            model,
+            overrides,
+            base_div,
+        );
+        has_p = !p.is_empty();
+        pool.extend(p);
+    }
+    if allow_suffix {
+        let s = build_scored_pool(
+            parsed,
+            "suffix",
+            min_ilvl,
+            Desecrated::None,
+            None,
+            pdb,
+            model,
+            overrides,
+            base_div,
+        );
+        has_s = !s.is_empty();
+        pool.extend(s);
+    }
+    let pool_size = pool.len();
+    if pool_size == 0 {
+        return None;
+    }
+    let (dist, draw) = best_drawn(pool, 1);
+    let mut estimates: Vec<&'static Estimate> = draw.estimates().to_vec();
+    if has_p && has_s && !estimates.contains(&&SIDE_BY_WEIGHT) {
+        estimates.push(&SIDE_BY_WEIGHT);
+    }
+    summarize_pool_move(
+        parsed,
+        item_text,
+        &dist,
+        pool_size,
+        estimates,
+        |_| 1.0,
+        false,
+        false,
+        verb_label,
+        base_div,
+        base_div,
+        None,
+    )
+}
+
+struct AlchemySideSummary {
+    pool_size: usize,
+    exp_mult: f64,
+    p_top: f64,
+    p_mid: f64,
+    p_miss: f64,
+    rep_top: Vec<String>,
+    rep_mid: Vec<String>,
+    rep_miss: Vec<String>,
+    family_odds: Vec<(String, ModOddsEntry)>,
+    estimates: Vec<&'static Estimate>,
+}
+
+fn extend_with_distinct_third(
+    pair: Option<(String, String)>,
+    preferred: &[(ScoredPoolMod, f64)],
+    fallback: &[(ScoredPoolMod, f64)],
+) -> Vec<String> {
+    let Some((a, b)) = pair else {
+        return Vec::new();
+    };
+    let mut out = vec![a.clone(), b.clone()];
+    let find_fam = |txt: &str| -> String {
+        fallback
+            .iter()
+            .find(|(m, _)| m.text == txt)
+            .map(|(m, _)| pool_family_key(m))
+            .unwrap_or_else(|| txt.to_ascii_lowercase())
+    };
+    let fa = find_fam(&a);
+    let fb = find_fam(&b);
+    let pick_from = |slice: &[(ScoredPoolMod, f64)]| -> Option<String> {
+        let filt: Vec<(ScoredPoolMod, f64)> = slice
+            .iter()
+            .filter(|(m, _)| {
+                let k = pool_family_key(m);
+                k != fa && k != fb
+            })
+            .cloned()
+            .collect();
+        representative_bucket_entry(&filt).map(|m| m.text.clone())
+    };
+    if let Some(c) = pick_from(preferred).or_else(|| pick_from(fallback)) {
+        out.push(c);
+    }
+    out
+}
+
+fn summarize_alchemy_side(
+    pool: Vec<ScoredPoolMod>,
+    add_count: u8,
+    base_div: f64,
+) -> Option<AlchemySideSummary> {
+    if add_count == 0 {
+        return Some(AlchemySideSummary {
+            pool_size: 0,
+            exp_mult: 1.0,
+            p_top: 0.0,
+            p_mid: 0.0,
+            p_miss: 1.0,
+            rep_top: Vec::new(),
+            rep_mid: Vec::new(),
+            rep_miss: Vec::new(),
+            family_odds: Vec::new(),
+            estimates: Vec::new(),
+        });
+    }
+    let sp = summarize_single_side_for_pair(pool.clone(), base_div)?;
+    if add_count == 1 {
+        let pick_one = |s: &[(ScoredPoolMod, f64)]| -> Vec<String> {
+            representative_bucket_entry(s)
+                .or_else(|| representative_bucket_entry(&sp.dist))
+                .map(|m| vec![m.text.clone()])
+                .unwrap_or_default()
+        };
+        return Some(AlchemySideSummary {
+            pool_size: sp.pool_size,
+            exp_mult: sp.exp_mult,
+            p_top: sp.p_top,
+            p_mid: sp.p_mid,
+            p_miss: sp.p_miss,
+            rep_top: pick_one(&sp.top_slice),
+            rep_mid: pick_one(&sp.mid_slice),
+            rep_miss: pick_one(&sp.miss_slice),
+            family_odds: sp.family_odds,
+            estimates: sp.estimates,
+        });
+    }
+
+    let Some(e2) = eval_same_side_two_mod(pool, base_div) else {
+        // Fallback when pool has only 1 distinct family
+        let pick_one = |s: &[(ScoredPoolMod, f64)]| -> Vec<String> {
+            representative_bucket_entry(s)
+                .or_else(|| representative_bucket_entry(&sp.dist))
+                .map(|m| vec![m.text.clone()])
+                .unwrap_or_default()
+        };
+        return Some(AlchemySideSummary {
+            pool_size: sp.pool_size,
+            exp_mult: sp.exp_mult,
+            p_top: sp.p_top,
+            p_mid: sp.p_mid,
+            p_miss: sp.p_miss,
+            rep_top: pick_one(&sp.top_slice),
+            rep_mid: pick_one(&sp.mid_slice),
+            rep_miss: pick_one(&sp.miss_slice),
+            family_odds: sp.family_odds,
+            estimates: sp.estimates,
+        });
+    };
+
+    let pair_to_vec = |p: Option<(String, String)>| -> Vec<String> {
+        p.map(|(a, b)| vec![a, b]).unwrap_or_default()
+    };
+    let best_top_pair = [e2.both_top.clone(), e2.top_mid.clone(), e2.top_miss.clone()]
+        .into_iter()
+        .filter(|(_, p)| p.is_some())
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .and_then(|(_, p)| p)
+        .or_else(|| e2.mid_only.1.clone())
+        .or_else(|| e2.miss_both.1.clone());
+    let mid_pair = e2.mid_only.1.clone().or_else(|| e2.miss_both.1.clone());
+    let miss_pair = e2.miss_both.1.clone().or_else(|| e2.mid_only.1.clone());
+
+    let p2_top = (e2.both_top.0 + e2.top_mid.0 + e2.top_miss.0).clamp(0.0, 1.0);
+    let p2_miss = e2.miss_both.0.clamp(0.0, 1.0);
+    let p2_mid = (1.0 - p2_top - p2_miss).max(0.0);
+
+    if add_count == 2 {
+        return Some(AlchemySideSummary {
+            pool_size: e2.pool_size,
+            exp_mult: (e2.local_ev_div / base_div).clamp(0.15, 60.0),
+            p_top: p2_top,
+            p_mid: p2_mid,
+            p_miss: p2_miss,
+            rep_top: pair_to_vec(best_top_pair),
+            rep_mid: pair_to_vec(mid_pair),
+            rep_miss: pair_to_vec(miss_pair),
+            family_odds: e2.family_odds,
+            estimates: e2.estimates,
+        });
+    }
+
+    // 3 mods on one side (e.g. `Omen of Sinistral / Dextral Alchemy`): combine exact 2-mod draw
+    // with 3rd distinct-family draw for 3 compact outcomes.
+    let p3_top = (1.0 - (1.0 - p2_top) * (1.0 - sp.p_top)).clamp(0.0, 1.0);
+    let p3_miss = (p2_miss * sp.p_miss).clamp(0.0, 1.0);
+    let p3_mid = (1.0 - p3_top - p3_miss).max(0.0);
+    let exp_mult = ((e2.local_ev_div / base_div) * sp.exp_mult).clamp(0.15, 60.0);
+    Some(AlchemySideSummary {
+        pool_size: e2.pool_size,
+        exp_mult,
+        p_top: p3_top,
+        p_mid: p3_mid,
+        p_miss: p3_miss,
+        rep_top: extend_with_distinct_third(best_top_pair, &sp.mid_slice, &sp.dist),
+        rep_mid: extend_with_distinct_third(mid_pair, &sp.miss_slice, &sp.dist),
+        rep_miss: extend_with_distinct_third(miss_pair, &sp.miss_slice, &sp.dist),
+        family_odds: e2.family_odds,
+        estimates: e2.estimates,
+    })
+}
+
+/// Evaluate Patch 0.5/1.0 `Orb of Alchemy` (and optional `Omen of Sinistral / Dextral Alchemy`)
+/// on a Normal or Magic item: strips all unfractured modifiers, upgrades to `Rarity: Rare` with
+/// 4 modifiers (`2P + 2S` plain, or max Prefixes/Suffixes with Alchemy Omen), and collapses to
+/// 3 compact outcomes (`Top`, `Mid`, `Miss`) synthesized via [`strip_unfractured_mods_and_add`].
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_alchemy_move(
+    parsed: &ParsedItem,
+    item_text: &str,
+    omen_side: Option<&str>,
+    verb_label: &str,
+    pdb: &Poe2Db,
+    model: &LocalFactorModel,
+    overrides: &ModelOverridesFile,
+    root_unified_div: f64,
+) -> Option<ExactPoolEval> {
+    let base_div = root_unified_div.max(0.01);
+    let mut stripped = parsed.clone();
+    stripped.mods.retain(|m| m.fractured);
+    stripped.rarity = "Rare".to_string();
+
+    let (max_p, max_s) = stripped.max_prefix_suffix_caps();
+    let frac_p = stripped.mods.iter().filter(|m| m.side == "prefix").count() as u8;
+    let frac_s = stripped.mods.iter().filter(|m| m.side == "suffix").count() as u8;
+    let open_p = max_p.saturating_sub(frac_p);
+    let open_s = max_s.saturating_sub(frac_s);
+
+    let (add_p, add_s) = match omen_side {
+        Some(s) if s.eq_ignore_ascii_case("prefix") => {
+            let ap = open_p;
+            let as_ = 4u8.saturating_sub(frac_p + frac_s + ap).min(open_s);
+            (ap, as_)
+        }
+        Some(s) if s.eq_ignore_ascii_case("suffix") => {
+            let as_ = open_s;
+            let ap = 4u8.saturating_sub(frac_p + frac_s + as_).min(open_p);
+            (ap, as_)
+        }
+        _ => {
+            let mut ap = 2u8.saturating_sub(frac_p).min(open_p);
+            let mut as_ = 2u8.saturating_sub(frac_s).min(open_s);
+            while frac_p + frac_s + ap + as_ < 4 && (ap < open_p || as_ < open_s) {
+                if ap < open_p && ap <= as_ {
+                    ap += 1;
+                } else if as_ < open_s {
+                    as_ += 1;
+                } else {
+                    ap += 1;
+                }
+            }
+            (ap, as_)
+        }
+    };
+    if add_p == 0 && add_s == 0 {
+        return None;
+    }
+
+    let pool_p = if add_p > 0 {
+        build_scored_pool(
+            &stripped,
+            "prefix",
+            0,
+            Desecrated::None,
+            None,
+            pdb,
+            model,
+            overrides,
+            base_div,
+        )
+    } else {
+        Vec::new()
+    };
+    let pool_s = if add_s > 0 {
+        build_scored_pool(
+            &stripped,
+            "suffix",
+            0,
+            Desecrated::None,
+            None,
+            pdb,
+            model,
+            overrides,
+            base_div,
+        )
+    } else {
+        Vec::new()
+    };
+
+    let sp = summarize_alchemy_side(pool_p, add_p, base_div)?;
+    let ss = summarize_alchemy_side(pool_s, add_s, base_div)?;
+
+    let mut estimates: Vec<&'static Estimate> = Vec::new();
+    let mut push_est = |e: &'static Estimate| {
+        if !estimates.contains(&e) {
+            estimates.push(e);
+        }
+    };
+    if omen_side.is_none() {
+        push_est(&SIDE_BY_WEIGHT);
+    }
+    for &e in sp.estimates.iter().chain(ss.estimates.iter()) {
+        push_est(e);
+    }
+
+    let p_top = (1.0 - (1.0 - sp.p_top) * (1.0 - ss.p_top)).clamp(0.0, 1.0);
+    let p_miss = (sp.p_miss * ss.p_miss).clamp(0.0, 1.0);
+    let p_mid = (1.0 - p_top - p_miss).max(0.0);
+
+    let combine = |p_mods: &[String], s_mods: &[String]| -> Vec<String> {
+        let mut all = Vec::with_capacity(p_mods.len() + s_mods.len());
+        all.extend(p_mods.iter().cloned());
+        all.extend(s_mods.iter().cloned());
+        all
+    };
+    let make_label = |prefix: &str, mods: &[String]| -> String {
+        let shown: Vec<String> = mods.iter().take(2).map(|m| short_snippet(m)).collect();
+        if mods.len() > 2 {
+            format!("{prefix} ({} +{} more)", shown.join(" + "), mods.len() - 2)
+        } else if !shown.is_empty() {
+            format!("{prefix} ({})", shown.join(" + "))
+        } else {
+            prefix.to_string()
+        }
+    };
+    let synth_rare = |mods: &[String]| -> String {
+        let refs: Vec<&str> = mods.iter().map(String::as_str).collect();
+        strip_unfractured_mods_and_add(item_text, parsed, &refs, "Rare")
+    };
+
+    // Representative Top combo: if prefix Top dominates, pair P_top with S_mid/miss (or S_top if both likely).
+    let top_mods = if sp.p_top > 0.0 && ss.p_top > 0.0 {
+        if sp.p_top * ss.p_top >= (sp.p_top * (1.0 - ss.p_top)).max((1.0 - sp.p_top) * ss.p_top) {
+            combine(&sp.rep_top, &ss.rep_top)
+        } else if sp.p_top >= ss.p_top {
+            let s_other = if ss.p_mid >= ss.p_miss { &ss.rep_mid } else { &ss.rep_miss };
+            combine(&sp.rep_top, s_other)
+        } else {
+            let p_other = if sp.p_mid >= sp.p_miss { &sp.rep_mid } else { &sp.rep_miss };
+            combine(p_other, &ss.rep_top)
+        }
+    } else if sp.p_top > 0.0 {
+        let s_other = if ss.p_mid >= ss.p_miss { &ss.rep_mid } else { &ss.rep_miss };
+        combine(&sp.rep_top, s_other)
+    } else {
+        let p_other = if sp.p_mid >= sp.p_miss { &sp.rep_mid } else { &sp.rep_miss };
+        combine(p_other, &ss.rep_top)
+    };
+    let mid_mods = if sp.p_mid * ss.p_mid >= (sp.p_mid * ss.p_miss).max(sp.p_miss * ss.p_mid) {
+        combine(&sp.rep_mid, &ss.rep_mid)
+    } else if sp.p_mid * ss.p_miss >= sp.p_miss * ss.p_mid {
+        combine(&sp.rep_mid, &ss.rep_miss)
+    } else {
+        combine(&sp.rep_miss, &ss.rep_mid)
+    };
+    let miss_mods = combine(&sp.rep_miss, &ss.rep_miss);
+
+    let mut outcomes: Vec<CandidateOutcome> = Vec::with_capacity(3);
+    if p_top > 1e-4 && !top_mods.is_empty() {
+        outcomes.push(CandidateOutcome {
+            label: make_label(verb_label, &top_mods),
+            prob: p_top,
+            is_hit: true,
+            synthesized_text: Some(synth_rare(&top_mods)),
+            extra_cost_div: 0.0,
+            fixed_value_div: None,
+            algebra: None,
+        });
+    }
+    if p_mid > 1e-4 && !mid_mods.is_empty() {
+        outcomes.push(CandidateOutcome {
+            label: make_label("Mid", &mid_mods),
+            prob: p_mid,
+            is_hit: true,
+            synthesized_text: Some(synth_rare(&mid_mods)),
+            extra_cost_div: 0.0,
+            fixed_value_div: None,
+            algebra: None,
+        });
+    }
+    if p_miss > 1e-4 && !miss_mods.is_empty() {
+        outcomes.push(CandidateOutcome {
+            label: make_label("Miss", &miss_mods),
+            prob: p_miss,
+            is_hit: false,
+            synthesized_text: Some(synth_rare(&miss_mods)),
+            extra_cost_div: 0.0,
+            fixed_value_div: None,
+            algebra: None,
+        });
+    }
+    if outcomes.is_empty() {
+        return None;
+    }
+
+    let mut odds_map: HashMap<String, ModOddsEntry> = HashMap::new();
+    push_weighted_family_odds(&mut odds_map, &sp.family_odds, 1.0);
+    push_weighted_family_odds(&mut odds_map, &ss.family_odds, 1.0);
+    let top_mod_odds = finalize_family_odds(odds_map, 6);
+    let local_ev_div = round_4dp(base_div * (sp.exp_mult * ss.exp_mult).clamp(0.15, 60.0));
+
+    Some(ExactPoolEval {
+        pool_size: sp.pool_size + ss.pool_size,
+        local_ev_div,
+        top_mod_odds,
+        outcomes,
+        estimates,
+        ..ExactPoolEval::default()
+    })
 }
 
 /// Evaluate `Omen of Greater Exaltation` + `Greater/Perfect Exalted Orb` (optionally stacked with

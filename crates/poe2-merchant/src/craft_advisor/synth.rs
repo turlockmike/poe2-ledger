@@ -19,6 +19,9 @@ pub const HORROR_MOD_TEXT: &str = "60% increased effect of Socketed Augment Item
 /// Canonical modifier text for `Essence of the Breach` on Amulets & Rings.
 pub const BREACH_MAX_QUALITY_MOD_TEXT: &str = "+20% to Maximum Quality";
 
+/// Canonical rune modifier line for `Astrid's Creativity` (consumes 1 rune socket, raises Crafted cap to 2).
+pub const ASTRIDS_CREATIVITY_RUNE_LINE: &str = "Can have 1 additional Crafted Modifier (rune)";
+
 /// Rewrite the `Rarity: ...` header line of a synthesized item (e.g. `Normal` -> `Magic` or
 /// `Magic` -> `Rare`) so downstream pricing evaluates the upgraded rarity accurately.
 pub fn set_item_rarity(text: &str, new_rarity: &str) -> String {
@@ -575,6 +578,32 @@ fn is_defence_rune_line(line: &str) -> bool {
         && !low.contains("applies to")
 }
 
+fn is_weapon_phys_rune_line(line: &str) -> bool {
+    let low = line.trim().to_ascii_lowercase();
+    low.contains("(rune)")
+        && low.contains("% increased physical damage")
+        && !low.contains("minions")
+        && !low.contains("attacks")
+        && !low.contains("spells")
+}
+
+fn replace_first_int_in_line(line: &str, new_val: i32) -> String {
+    let bytes = line.as_bytes();
+    let mut start = 0usize;
+    while start < bytes.len() && !bytes[start].is_ascii_digit() {
+        start += 1;
+    }
+    let mut end = start;
+    while end < bytes.len() && bytes[end].is_ascii_digit() {
+        end += 1;
+    }
+    let mut replaced = String::with_capacity(line.len());
+    replaced.push_str(&line[..start]);
+    replaced.push_str(&new_val.to_string());
+    replaced.push_str(&line[end..]);
+    replaced
+}
+
 /// Scale down any Horror-boosted armour defence `(rune)` line by `/ 1.60` (`round(pct / 1.60)`)
 /// when `Essence of Horror` is removed from an item, returning `(updated_text, Some(total_pct))`.
 fn unboost_horror_defence_runes(text: &str) -> (String, Option<i32>) {
@@ -589,21 +618,7 @@ fn unboost_horror_defence_runes(text: &str) -> (String, Option<i32>) {
             let unboosted = (f64::from(pct) / 1.60).round().max(1.0) as i32;
             total_unboosted += unboosted;
             changed = true;
-            // Replace the first integer token on this rune line with `unboosted`.
-            let bytes = line.as_bytes();
-            let mut start = 0usize;
-            while start < bytes.len() && !bytes[start].is_ascii_digit() {
-                start += 1;
-            }
-            let mut end = start;
-            while end < bytes.len() && bytes[end].is_ascii_digit() {
-                end += 1;
-            }
-            let mut replaced = String::with_capacity(line.len());
-            replaced.push_str(&line[..start]);
-            replaced.push_str(&unboosted.to_string());
-            replaced.push_str(&line[end..]);
-            out_lines.push(replaced);
+            out_lines.push(replace_first_int_in_line(line, unboosted));
         } else {
             out_lines.push(line.to_string());
         }
@@ -695,16 +710,11 @@ pub fn remove_mod_and_add(
     }
 }
 
-/// Atomically append TWO new explicit modifiers (`add_mod_a`, `add_mod_b`) to an item in ONE pass
-/// (e.g. `Omen of Greater Exaltation + Exalted Orb`), preserving all existing modifiers, tags,
-/// headers, and footers, and refreshing local armour defences if either mod touches ES/EV/AR.
-pub fn add_two_mods(
-    base_text: &str,
-    parsed: &ParsedItem,
-    add_mod_a: &str,
-    add_mod_b: &str,
-) -> String {
-    let mut explicit_lines: Vec<String> = Vec::with_capacity(parsed.mods.len() + 4);
+/// Atomically append `1..=4` (or any slice of) new explicit modifiers to an item in ONE pass,
+/// preserving all existing modifiers, tags, headers, and footers, and refreshing local armour
+/// defences if any added modifier touches ES/EV/AR.
+pub fn add_mods(base_text: &str, parsed: &ParsedItem, added: &[&str]) -> String {
+    let mut explicit_lines: Vec<String> = Vec::with_capacity(parsed.mods.len() + added.len() + 2);
     let mut any_fractured = parsed.fractured_item;
     let mut defence_changed = false;
 
@@ -721,12 +731,12 @@ pub fn add_two_mods(
         ));
     }
 
-    for added in [add_mod_a, add_mod_b] {
-        if !added.trim().is_empty() {
-            if mod_touches_local_defence(added) {
+    for &line in added {
+        if !line.trim().is_empty() {
+            if mod_touches_local_defence(line) {
                 defence_changed = true;
             }
-            explicit_lines.extend(format_mod_lines(added, 0, false, false, false));
+            explicit_lines.extend(format_mod_lines(line, 0, false, false, false));
         }
     }
 
@@ -736,6 +746,264 @@ pub fn add_two_mods(
     } else {
         rebuilt
     }
+}
+
+/// Atomically append TWO new explicit modifiers (`add_mod_a`, `add_mod_b`) to an item in ONE pass
+/// (e.g. `Omen of Greater Exaltation + Exalted Orb`), preserving all existing modifiers, tags,
+/// headers, and footers, and refreshing local armour defences if either mod touches ES/EV/AR.
+pub fn add_two_mods(
+    base_text: &str,
+    parsed: &ParsedItem,
+    add_mod_a: &str,
+    add_mod_b: &str,
+) -> String {
+    add_mods(base_text, parsed, &[add_mod_a, add_mod_b])
+}
+
+/// Strip all unfractured explicit modifiers from `parsed` (preserving any Fractured modifiers),
+/// append `added`, set rarity to `new_rarity` (e.g. Patch 0.5/1.0 `Orb of Alchemy` on Normal or
+/// Magic items), and refresh local armour defence headers when local defences changed.
+pub fn strip_unfractured_mods_and_add(
+    base_text: &str,
+    parsed: &ParsedItem,
+    added: &[&str],
+    new_rarity: &str,
+) -> String {
+    let mut explicit_lines: Vec<String> = Vec::with_capacity(parsed.mods.len() + added.len() + 2);
+    let mut any_fractured = parsed.fractured_item;
+    let mut defence_changed = false;
+    let mut removed_horror = false;
+
+    for m in &parsed.mods {
+        if m.fractured {
+            any_fractured = true;
+            explicit_lines.extend(format_mod_lines(
+                &m.text,
+                m.quality_inc_pct,
+                m.crafted,
+                m.fractured,
+                m.desecrated,
+            ));
+        } else {
+            if mod_touches_local_defence(&m.text) {
+                defence_changed = true;
+            }
+            if is_horror_augment_mod(&m.text) {
+                removed_horror = true;
+            }
+        }
+    }
+
+    let added_horror = added.iter().any(|l| is_horror_augment_mod(l));
+    for &line in added {
+        if !line.trim().is_empty() {
+            if mod_touches_local_defence(line) {
+                defence_changed = true;
+            }
+            explicit_lines.extend(format_mod_lines(line, 0, false, false, false));
+        }
+    }
+
+    let rebuilt = set_item_rarity(
+        &rebuild_item_with_explicit_lines(base_text, &explicit_lines, any_fractured),
+        new_rarity,
+    );
+    if removed_horror && !added_horror {
+        let is_armour = parsed.energy_shield > 0 || parsed.evasion > 0 || parsed.armour > 0;
+        if is_armour {
+            let (unboosted_text, unboosted_rune_pct) = unboost_horror_defence_runes(&rebuilt);
+            if let Some(rune_pct) = unboosted_rune_pct {
+                return refresh_armour_defence_headers(
+                    &unboosted_text,
+                    parsed,
+                    None,
+                    Some(rune_pct),
+                );
+            }
+        }
+    }
+    if defence_changed {
+        refresh_armour_defence_headers(&rebuilt, parsed, None, None)
+    } else {
+        rebuilt
+    }
+}
+
+/// Apply `Fracturing Orb` to existing explicit modifier `mod_idx`: preserves exact modifier order,
+/// `quality_inc_pct`, `crafted`, and `desecrated` flags, flips `fractured = true` ONLY on
+/// `idx == mod_idx`, and ensures the `Fractured Item` footer is present.
+pub fn fracture_existing_mod(base_text: &str, parsed: &ParsedItem, mod_idx: usize) -> String {
+    let mut explicit_lines: Vec<String> = Vec::with_capacity(parsed.mods.len() + 2);
+    for (idx, m) in parsed.mods.iter().enumerate() {
+        let is_frac = m.fractured || idx == mod_idx;
+        explicit_lines.extend(format_mod_lines(
+            &m.text,
+            m.quality_inc_pct,
+            m.crafted,
+            is_frac,
+            m.desecrated,
+        ));
+    }
+    rebuild_item_with_explicit_lines(base_text, &explicit_lines, true)
+}
+
+/// Socket `Astrid's Creativity` permanently into 1 rune socket: inserts
+/// `"Can have 1 additional Crafted Modifier (rune)"` into the rune section, deducts 1 Iron Rune
+/// (`18%` Greater / `20%` Perfect, scaled `x1.60` when `Essence of Horror` is present) from any
+/// existing armour defence or weapon physical `(rune)` line, and refreshes local headers so Stage C
+/// prices the `(sockets - 1)` Iron Rune ceiling accurately.
+pub fn socket_astrids_creativity(base_text: &str, parsed: &ParsedItem) -> String {
+    let norm = normalize_ctrl_alt_c_for_poe2price(base_text);
+    let sections = split_sections(&norm);
+    let ilvl_sec_idx = sections
+        .iter()
+        .position(|sec| sec.iter().any(|l| l.trim().starts_with("Item Level:")));
+
+    let has_horror = parsed.mods.iter().any(|m| is_horror_augment_mod(&m.text));
+    let iron_step = |pct: i32, apply_horror: bool| -> i32 {
+        let s = i32::from(parsed.sockets.max(1));
+        if apply_horror {
+            if pct >= s * 31 {
+                32
+            } else {
+                (18.0_f64 * 1.60).round() as i32
+            }
+        } else if pct >= s * 20 {
+            20
+        } else {
+            18
+        }
+    };
+
+    let mut out_sections: Vec<Vec<String>> = Vec::with_capacity(sections.len() + 1);
+    let mut inserted_astrid = false;
+    let mut reduced_def_rune_pct: Option<i32> = None;
+    let mut reduced_phys_rune: Option<(i32, i32)> = None;
+
+    for (sec_idx, sec) in sections.iter().enumerate() {
+        let is_post_ilvl = ilvl_sec_idx.is_some_and(|i| sec_idx > i);
+        if is_post_ilvl && is_rune_section(sec) {
+            let mut kept: Vec<String> = Vec::with_capacity(sec.len() + 1);
+            let mut has_astrid = false;
+            for l in sec {
+                let t = l.trim();
+                if t.is_empty() || (t.starts_with('{') && t.ends_with('}')) {
+                    continue;
+                }
+                if t.to_ascii_lowercase().contains("additional crafted modifier") {
+                    has_astrid = true;
+                    kept.push(l.trim_end().to_string());
+                    continue;
+                }
+                if is_defence_rune_line(t)
+                    && let Some(pct_u16) = first_int_in_mod(t)
+                    && pct_u16 > 0
+                {
+                    let pct = i32::from(pct_u16);
+                    let new_pct = (pct - iron_step(pct, has_horror)).max(0);
+                    reduced_def_rune_pct = Some(new_pct);
+                    if new_pct > 0 {
+                        kept.push(replace_first_int_in_line(t, new_pct));
+                    }
+                    continue;
+                }
+                if is_weapon_phys_rune_line(t)
+                    && let Some(pct_u16) = first_int_in_mod(t)
+                    && pct_u16 > 0
+                {
+                    let pct = i32::from(pct_u16);
+                    let new_pct = (pct - iron_step(pct, false)).max(0);
+                    reduced_phys_rune = Some((pct, new_pct));
+                    if new_pct > 0 {
+                        kept.push(replace_first_int_in_line(t, new_pct));
+                    }
+                    continue;
+                }
+                kept.push(l.trim_end().to_string());
+            }
+            if !has_astrid {
+                kept.push(ASTRIDS_CREATIVITY_RUNE_LINE.to_string());
+            }
+            inserted_astrid = true;
+            if !kept.is_empty() {
+                out_sections.push(kept);
+            }
+        } else {
+            let kept: Vec<String> = sec
+                .iter()
+                .map(|l| l.trim_end().to_string())
+                .filter(|l| !l.trim().is_empty())
+                .collect();
+            if !kept.is_empty() {
+                out_sections.push(kept);
+            }
+            if Some(sec_idx) == ilvl_sec_idx
+                && !sections[(sec_idx + 1)..].iter().any(|s| is_rune_section(s))
+            {
+                out_sections.push(vec![ASTRIDS_CREATIVITY_RUNE_LINE.to_string()]);
+                inserted_astrid = true;
+            }
+        }
+    }
+
+    if !inserted_astrid {
+        out_sections.push(vec![ASTRIDS_CREATIVITY_RUNE_LINE.to_string()]);
+    }
+
+    let rebuilt = out_sections
+        .into_iter()
+        .map(|sec| sec.join("\n"))
+        .collect::<Vec<_>>()
+        .join("\n--------\n");
+
+    if let Some(new_def_pct) = reduced_def_rune_pct {
+        return refresh_armour_defence_headers(&rebuilt, parsed, None, Some(new_def_pct));
+    }
+    if let Some((old_phys_pct, new_phys_pct)) = reduced_phys_rune
+        && old_phys_pct != new_phys_pct
+    {
+        return scale_weapon_phys_header(&rebuilt, parsed, old_phys_pct, new_phys_pct);
+    }
+    rebuilt
+}
+
+fn scale_weapon_phys_header(
+    text: &str,
+    orig_parsed: &ParsedItem,
+    old_rune_pct: i32,
+    new_rune_pct: i32,
+) -> String {
+    let (st, _) = state_from_parsed(orig_parsed);
+    let mut explicit_phys_pct = 0i32;
+    for i in 0..usize::from(st.len) {
+        let m = st.mods[i];
+        if poe2_craft_solver::state::mod_fam(m) == poe2_craft_solver::state::FAM_PHYS_PCT {
+            explicit_phys_pct += i32::from(poe2_craft_solver::state::mod_val(m));
+        }
+    }
+    let old_mult = 1.0 + f64::from(explicit_phys_pct + old_rune_pct) * 0.01;
+    let new_mult = 1.0 + f64::from(explicit_phys_pct + new_rune_pct) * 0.01;
+    if old_mult <= 1e-6 || new_mult <= 0.0 {
+        return text.to_string();
+    }
+    let ratio = (new_mult / old_mult).clamp(0.2, 1.0);
+    let mut out_lines: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("Physical Damage:") {
+            let range_tok = rest.split_whitespace().next().unwrap_or("");
+            if let Some((lo_s, hi_s)) = range_tok.split_once('-')
+                && let (Ok(lo), Ok(hi)) = (lo_s.parse::<f64>(), hi_s.parse::<f64>())
+            {
+                let nlo = (lo * ratio).round().max(1.0) as i32;
+                let nhi = (hi * ratio).round().max(f64::from(nlo)) as i32;
+                out_lines.push(format!("Physical Damage: {nlo}-{nhi} (augmented)"));
+                continue;
+            }
+        }
+        out_lines.push(line.to_string());
+    }
+    out_lines.join("\n")
 }
 
 /// Atomically remove TWO distinct explicit modifiers (`remove_idx_a`, `remove_idx_b`) from

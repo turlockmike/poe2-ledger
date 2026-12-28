@@ -846,8 +846,13 @@ pub fn extract_model_features(item_text: &str, parsed: &ParsedItem) -> Vec<(Stri
         // scaled modifier rolls.
         push_feat("Quality: +#%".to_string(), parsed.quality as f64);
     }
-    if parsed.sockets > normal_max_sockets(&parsed.slot_key) {
-        push_feat("Rune Sockets: #".to_string(), parsed.sockets as f64);
+    let has_astrids_rune = parsed
+        .runes
+        .iter()
+        .any(|r| r.to_ascii_lowercase().contains("additional crafted modifier"));
+    let eff_sockets = parsed.sockets.saturating_sub(u8::from(has_astrids_rune));
+    if eff_sockets > normal_max_sockets(&parsed.slot_key) {
+        push_feat("Rune Sockets: #".to_string(), eff_sockets as f64);
     }
     if parsed.rarity.eq_ignore_ascii_case("normal") {
         push_feat("Item Rarity: Normal".to_string(), 1.0);
@@ -886,6 +891,11 @@ pub fn extract_model_features(item_text: &str, parsed: &ParsedItem) -> Vec<(Stri
             continue;
         }
         if has_weapon_dps_header && low.contains("increased physical damage") {
+            continue;
+        }
+        // `Astrid's Creativity` consumes 1 socket (captured via `eff_sockets` above) and its value
+        // comes strictly from the 2nd Crafted modifier it enables, not as a standalone rune mod.
+        if low.contains("additional crafted modifier") {
             continue;
         }
         let (k, r) = normalize_mod_key_and_roll(trimmed);
@@ -4604,5 +4614,59 @@ Minions deal 32% increased Damage";
             "6 divine-only high-price Bows must NOT poison Bow default_base"
         );
         assert!(!model.slots.contains_key("Bow"));
+    }
+
+    #[test]
+    fn astrids_creativity_reduces_effective_rune_sockets_feature() {
+        let pdb = poe2_craft_solver::Poe2Db::empty();
+        let plain_2s = "\
+Item Class: Gloves
+Rarity: Rare
+Test Grip
+Vaal Gloves
+--------
+Energy Shield: 260 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+95% increased Energy Shield
+";
+        let astrid_2s = "\
+Item Class: Gloves
+Rarity: Rare
+Test Grip
+Vaal Gloves
+--------
+Energy Shield: 260 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+Can have 1 additional Crafted Modifier (rune)
+--------
+95% increased Energy Shield
+";
+        let p_plain = poe2_craft_solver::parse_poe2_item(plain_2s, &pdb).expect("parse plain");
+        let p_astrid = poe2_craft_solver::parse_poe2_item(astrid_2s, &pdb).expect("parse astrid");
+        let f_plain = extract_model_features(plain_2s, &p_plain);
+        let f_astrid = extract_model_features(astrid_2s, &p_astrid);
+
+        assert!(
+            f_plain.iter().any(|(k, v)| k == "Rune Sockets: #" && (*v - 2.0).abs() < 1e-6),
+            "plain 2S gloves must carry Rune Sockets: # = 2.0, got {f_plain:?}"
+        );
+        assert!(
+            !f_astrid.iter().any(|(k, _)| k == "Rune Sockets: #"),
+            "2S gloves with Astrid's Creativity only have 1 effective augment socket (not exceptional): {f_astrid:?}"
+        );
+        assert!(
+            !f_astrid
+                .iter()
+                .any(|(k, _)| k.to_ascii_lowercase().contains("additional crafted modifier")),
+            "Astrid's rune text must not be emitted as an unseen standalone feature: {f_astrid:?}"
+        );
     }
 }

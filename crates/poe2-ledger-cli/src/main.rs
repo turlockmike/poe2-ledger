@@ -21,6 +21,7 @@ mod regex_cmd;
 mod sales;
 mod session;
 mod skill_cmd;
+mod solve_cmd;
 mod trades;
 mod unveil;
 
@@ -48,6 +49,7 @@ use regex_cmd::{RegexArgs, run_regex};
 use sales::{LoginArgs, SalesArgs, run_login, run_sales};
 use session::{SessionArgs, run_session};
 use skill_cmd::render_skill_topic;
+use solve_cmd::{SolveArgs, run_solve};
 use trades::{TradesArgs, run_trades};
 use unveil::{UnveilArgs, run_unveil};
 use poe2_core::engine::{FrameOutcome, NoopOcr, OverlayEngine};
@@ -222,6 +224,8 @@ enum Cmd {
     Markov(MarkovArgs),
     /// Run a deterministic Monte Carlo profit-craft batch funnel simulation and optional sensitivity sweep.
     Funnel(FunnelArgs),
+    /// Solve an exact target-spec crafting MDP (Bellman Policy Iteration + Tarjan SCC + rollouts).
+    Solve(SolveArgs),
     /// Inspect persisted Craft Lab solve history (`craft_history.jsonl`) for a league.
     History(HistoryArgs),
     /// Ultra-compact, low-token brief of the latest Ctrl+C item(s) solved by PoE2 Crafting Bench.
@@ -744,6 +748,17 @@ fn main() -> Result<()> {
         }
         Cmd::Funnel(args) => {
             let out = run_funnel(&args)?;
+            print_output(&out);
+        }
+        Cmd::Solve(args) => {
+            let lg = resolve_league(args.league.clone(), &state_dir);
+            let out = run_solve(
+                &args,
+                &lg,
+                explicit_state_dir.as_deref(),
+                &state_dir,
+                &cli.data_dir,
+            )?;
             print_output(&out);
         }
         Cmd::History(args) => {
@@ -1897,5 +1912,69 @@ mod tests {
         assert_eq!(p_val["league"], "Conquerors of Wraeclast");
         assert_eq!(p_val["returned"], 1);
         assert_eq!(p_val["items"][0]["name"], "Divine Orb");
+    }
+
+    #[test]
+    fn parse_solve_cli_flags_and_defaults() {
+        let parsed = Cli::try_parse_from([
+            "pcb",
+            "solve",
+            "--slot",
+            "Ring",
+            "--ilvl",
+            "82",
+            "--base-cost",
+            "1.5",
+            "--target",
+            "prefix:IncreasedLife:t1",
+            "--target",
+            "suffix:FireResistance|ColdResistance:t2",
+            "--market-price",
+            "12.0",
+            "--rollouts",
+            "2000",
+            "--seed",
+            "99",
+            "--three-to-one",
+            "--bailout",
+            "0.25",
+            "--partial-resale",
+            "1=2.0,2=7.5",
+            "--start-rarity",
+            "rare",
+            "--start-hits",
+            "0",
+            "--allow-fracture",
+            "--no-catalysts",
+            "--no-lord-omens",
+            "--side-split",
+            "--max-states",
+            "5000",
+            "--json",
+        ])
+        .expect("parse pcb solve");
+        match parsed.cmd.expect("subcommand") {
+            Cmd::Solve(args) => {
+                assert_eq!(args.slot.as_deref(), Some("Ring"));
+                assert_eq!(args.ilvl, Some(82));
+                assert_eq!(args.base_cost, Some(1.5));
+                assert_eq!(args.target.len(), 2);
+                assert_eq!(args.market_price, Some(12.0));
+                assert_eq!(args.rollouts, Some(2000));
+                assert_eq!(args.seed, Some(99));
+                assert!(args.three_to_one);
+                assert_eq!(args.bailout, Some(0.25));
+                assert_eq!(args.partial_resale, vec!["1=2.0", "2=7.5"]);
+                assert_eq!(args.start_rarity, Some(solve_cmd::StartRarityArg::Rare));
+                assert_eq!(args.start_hits, vec![0]);
+                assert!(args.allow_fracture);
+                assert!(args.no_catalysts);
+                assert!(args.no_lord_omens);
+                assert!(args.side_split);
+                assert_eq!(args.max_states, Some(5000));
+                assert!(args.json);
+            }
+            other => panic!("unexpected command: {other:?}"),
+        }
     }
 }

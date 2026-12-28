@@ -14,6 +14,7 @@ use crate::craft_advisor::pool_eval::{
 use crate::craft_advisor::synth::{
     catalyst_name_for_quality_kind, clear_catalyst_quality, detect_existing_catalyst_kind,
 };
+use poe2_craft_solver::estimates::expected_catalysts_for_quality;
 use poe2_craft_solver::solver::CATALYST_SPECS;
 use poe2_craft_solver::state::{CAT_JEWELLERY, CAT_QUIVER, CAT_WEAPON, SLOT_AMULET, SLOT_RING};
 use poe2_craft_solver::{ParsedItem, WELL_CHOICES, parse_poe2_item};
@@ -466,6 +467,7 @@ pub(super) fn greater_exalt_with_mode(
 /// when `prev_q > 0` so both moves evaluate Branch A (leave Q0%) vs Branch B (restore prior Q)
 /// identically with zero duplicated logic.
 struct JewelleryQualityContext {
+    ilvl: u8,
     prev_q: u8,
     target_q: u8,
     existing_cat_name: Option<&'static str>,
@@ -550,6 +552,7 @@ impl JewelleryQualityContext {
         };
 
         Self {
+            ilvl: ctx.parsed.ilvl,
             prev_q,
             target_q,
             existing_cat_name,
@@ -558,15 +561,20 @@ impl JewelleryQualityContext {
         }
     }
 
-    fn input_catalysts(&self, cat_name: &str) -> u8 {
-        if self.existing_cat_name == Some(cat_name) {
+    fn input_catalysts(&self, cat_name: &str) -> u32 {
+        let missing_q = if self.existing_cat_name == Some(cat_name) {
             self.target_q.saturating_sub(self.prev_q)
         } else {
             self.target_q
-        }
+        };
+        expected_catalysts_for_quality(missing_q, self.ilvl)
     }
 
-    fn apply_step_text(&self, cat_name: &str, input_cats: u8) -> String {
+    fn restore_prev_catalysts(&self) -> u32 {
+        expected_catalysts_for_quality(self.prev_q, self.ilvl)
+    }
+
+    fn apply_step_text(&self, cat_name: &str, input_cats: u32) -> String {
         if input_cats == 0 {
             format!("Use existing Q{}% {cat_name} (consumed to Q0% on slam)", self.target_q)
         } else if self.existing_cat_name == Some(cat_name) {
@@ -580,7 +588,7 @@ impl JewelleryQualityContext {
                 self.target_q, self.prev_q
             )
         } else {
-            format!("Apply ~{}x {cat_name} to Q{}% (consumed on slam)", self.target_q, self.target_q)
+            format!("Apply ~{input_cats}x {cat_name} to Q{}% (consumed on slam)", self.target_q)
         }
     }
 }
@@ -889,8 +897,9 @@ pub(super) fn catalysed_greater_exaltation(
                             ctx.overrides,
                             ctx.root_div,
                         )?;
-                        let restored_cost =
-                            round_4dp(base_cost + f64::from(jq.prev_q) * prev_unit_div);
+                        let restored_cost = round_4dp(
+                            base_cost + f64::from(jq.restore_prev_catalysts()) * prev_unit_div,
+                        );
                         let net_b = ev_b.local_ev_div - restored_cost;
                         Some((ev_b, restored_cost, net_b, prev_cat))
                     });
@@ -938,7 +947,8 @@ pub(super) fn catalysed_greater_exaltation(
                     if let Some(prev_cat) = restored_prev {
                         plan_steps.push(format!(
                             "Re-apply ~{}x {prev_cat} to restore Q{}% after slam",
-                            jq.prev_q, jq.prev_q
+                            jq.restore_prev_catalysts(),
+                            jq.prev_q
                         ));
                     } else if jq.prev_q > 0 {
                         plan_steps.push(format!(
@@ -1108,8 +1118,9 @@ pub(super) fn catalysed_exalt(ctx: &MoveContext, warnings: &mut Vec<String>) -> 
                             ctx.overrides,
                             ctx.root_div,
                         )?;
-                        let restored_cost =
-                            round_4dp(base_cost + f64::from(jq.prev_q) * prev_unit_div);
+                        let restored_cost = round_4dp(
+                            base_cost + f64::from(jq.restore_prev_catalysts()) * prev_unit_div,
+                        );
                         let net_b = ev_b.local_ev_div - restored_cost;
                         Some((ev_b, restored_cost, net_b, prev_cat))
                     });
@@ -1156,7 +1167,8 @@ pub(super) fn catalysed_exalt(ctx: &MoveContext, warnings: &mut Vec<String>) -> 
                     if let Some(prev_cat) = restored_prev {
                         plan_steps.push(format!(
                             "Re-apply ~{}x {prev_cat} to restore Q{}% after slam",
-                            jq.prev_q, jq.prev_q
+                            jq.restore_prev_catalysts(),
+                            jq.prev_q
                         ));
                     } else if jq.prev_q > 0 {
                         plan_steps.push(format!(

@@ -3,7 +3,8 @@
 
 use super::prices::{require_price_div, round_4dp};
 use super::rules::{
-    is_unrevealed_mod, slot_forgemark_name, slot_num_label, slot_perfect_forgemark_name,
+    is_unrevealed_mod, slot_base_forgemark_name, slot_forgemark_name, slot_num_label,
+    slot_perfect_forgemark_name,
 };
 use super::{
     CandidateMove, CandidateOutcome, MoveContext, MoveGenMode, OutcomeAlgebra, format_top_odds_line,
@@ -147,35 +148,65 @@ pub(super) fn one_or_two_with_mode(
 ) -> Vec<CandidateMove> {
     let parsed = ctx.parsed;
     let is_fractured = parsed.fractured_item || parsed.mods.iter().any(|m| m.fractured);
-    if is_fractured || (ctx.category != CAT_JEWEL && parsed.ilvl < 65) {
+    if is_fractured || parsed.mods.is_empty() {
         return Vec::new();
     }
     let (weak, has_keeper) = weak_mods(ctx);
     let Some(&weakest) = weak.first().filter(|_| has_keeper) else {
         return Vec::new();
     };
-    let currency = slot_forgemark_name(ctx.slot_id, ctx.prices);
-    let unit_div = require_price_div(ctx.prices, currency, warnings);
     let mut moves: Vec<CandidateMove> = Vec::new();
+
+    // 1. Base Forgemarks (`Scarlet Hide` / `Vermilion Gold` / `Crimson Iron`): strictly `ilvl <= 64`,
+    //    `min_ilvl = 1`, non-Jewel, single-target `1x`.
+    if ctx.category != CAT_JEWEL
+        && parsed.ilvl <= 64
+        && let Some(base_name) = slot_base_forgemark_name(ctx.slot_id, ctx.prices)
+        && let Some(base_div) = ctx.prices.price_div(base_name)
+        && let Some(base_mark) = Mark::with_min_ilvl(ctx, weakest, 1)
+    {
+        let mut mv = one_mark(base_name, base_div, base_mark);
+        mv.move_id = "forgemark_base_1x".to_string();
+        moves.push(mv);
+    }
+
+    // 2. Greater Forgemarks (`Incurable Hide` / `Auric Gold` / `Sanguine Iron` / `Raw Bloodstone`):
+    //    `ilvl >= 35` or Jewel (`min_ilvl = 1` on Jewel, `35` on gear).
+    let currency = slot_forgemark_name(ctx.slot_id, ctx.prices);
+    let greater_eligible = ctx.category == CAT_JEWEL || parsed.ilvl >= 35;
+    let unit_div = if greater_eligible {
+        if ctx.is_rare && (ctx.category == CAT_JEWEL || parsed.ilvl >= 65) {
+            require_price_div(ctx.prices, currency, warnings)
+        } else {
+            ctx.prices.price_div(currency)
+        }
+    } else {
+        None
+    };
 
     if let Some(unit_div) = unit_div
         && let Some(first) = Mark::new(ctx, weakest)
     {
-        if mode == MoveGenMode::Continuation {
+        if mode == MoveGenMode::Continuation || !ctx.is_rare {
             moves.push(one_mark(currency, unit_div, first));
-            return moves;
+            if mode == MoveGenMode::Continuation {
+                return moves;
+            }
+        } else {
+            let second = weak.get(1).and_then(|&target| Mark::new(ctx, target));
+            let two = second.and_then(|second| two_marks(ctx, currency, unit_div, &first, &second));
+            moves.push(one_mark(currency, unit_div, first));
+            moves.extend(two);
         }
-        let second = weak.get(1).and_then(|&target| Mark::new(ctx, target));
-        let two = second.and_then(|second| two_marks(ctx, currency, unit_div, &first, &second));
-        moves.push(one_mark(currency, unit_div, first));
-        moves.extend(two);
     } else if mode == MoveGenMode::Continuation {
         return moves;
     }
 
-    // Also evaluate the Perfect Forgemark (min_ilvl 50: Undying Hide / Eternal Gold / Sovereign Iron)
-    // independently of the Greater Forgemark's price availability.
-    if let Some(perf_name) = slot_perfect_forgemark_name(ctx.slot_id, ctx.prices)
+    // 3. Perfect Forgemark (`min_ilvl 50`: Undying Hide / Eternal Gold / Sovereign Iron),
+    //    `Full` mode only, `ilvl >= 50` (works on both Rare and Magic items!).
+    if mode == MoveGenMode::Full
+        && parsed.ilvl >= 50
+        && let Some(perf_name) = slot_perfect_forgemark_name(ctx.slot_id, ctx.prices)
         && let Some(perf_div) = ctx.prices.price_div(perf_name)
         && let Some(perf_mark) = Mark::with_min_ilvl(ctx, weakest, 50)
     {
@@ -184,8 +215,13 @@ pub(super) fn one_or_two_with_mode(
         moves.push(mv);
     }
 
-    // Data-driven Bloodvial candidates (`poe2db_1_0.json` bloodmark table) on the weakest eligible
-    // mod, plus stacking `Hide + Bloodvial` on two distinct weak mods before a single Reveal.
+    // Magic items only receive single-target `1x` Forgemarks (no Bloodvials or 2x stacking).
+    if !ctx.is_rare || (ctx.category != CAT_JEWEL && parsed.ilvl < 65) {
+        return moves;
+    }
+
+    // 4. Data-driven Bloodvial candidates (`poe2db_1_0.json` bloodmark table, Rare-only `ilvl >= 65`
+    //    or Jewel) on the weakest eligible mod, plus stacking `Hide + Bloodvial` before Single Reveal.
     let mut best_blood: Option<(&'static str, f64, Mark)> = None;
     for (bv_name, bv_tag) in slot_bloodvials(ctx) {
         let Some(bv_div) = ctx.prices.price_div(bv_name) else {

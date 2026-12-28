@@ -11,6 +11,7 @@
 
 pub mod eval;
 pub mod moves;
+pub mod policy_iter;
 pub mod pool_eval;
 pub mod synth;
 pub mod unveil;
@@ -39,11 +40,18 @@ use std::time::Instant;
 pub use eval::{
     BellmanContext, BranchContinuation, CollectedOutcomes, DEFAULT_BELLMAN_DEPTH,
     MAX_ADVISOR_UNIQUE_OUTCOMES, MAX_CONTINUATION_OUTCOMES, MAX_CONTINUATION_STATES,
-    collect_unique_outcome_texts, compute_branch_continuations, evaluate_candidates,
+    PolicyContinuations, RootMovePolicyEval, canonical_state_hash, collect_unique_outcome_texts,
+    compute_branch_continuations, compute_policy_continuations, evaluate_candidates,
     evaluate_candidates_with_evaluator, evaluate_candidates_with_evaluator_and_policy,
-    price_outcome_texts_with_local_model, rerank_advisor_moves, rerank_advisor_moves_with_policy,
-    score_candidates_with_batch_prices, score_candidates_with_batch_prices_checked_with_policy,
-    score_candidates_with_continuation_and_policy,
+    price_outcome_texts_with_local_model, prune_dominated_candidates, rerank_advisor_moves,
+    rerank_advisor_moves_with_policy, score_candidates_with_batch_prices,
+    score_candidates_with_batch_prices_checked_with_policy,
+    score_candidates_with_continuation_and_policy, score_candidates_with_policy_and_cycles,
+};
+pub use policy_iter::{
+    CycleSummary, MAX_PI_ITERS, MAX_POLICY_STATES, PolicyAction, PolicyChoice, PolicyEvalResult,
+    PolicyIterationResult, PolicyNode, PolicyTarget, PolicyTransition, evaluate_policy,
+    evaluate_root_action_with_cycle, run_policy_iteration, solve_linear_system, tarjan_scc,
 };
 pub use moves::{
     CandidateMove, CandidateOutcome, MoveGenMode, OutcomeAlgebra, generate_candidate_moves,
@@ -229,7 +237,7 @@ where
     // 3. Generate candidate moves (<1ms) using Stage A pricing + live learned local model & poe2db
     let local_model = load_local_factor_model_cached(req.league_dir, req.league);
     let model_overrides = load_model_overrides_cached(req.league_dir);
-    let (candidates, mut warnings) = moves::generate_candidate_moves_with_model(
+    let (raw_candidates, mut warnings) = moves::generate_candidate_moves_with_model(
         &parsed,
         req.item_text,
         req.pdb,
@@ -238,6 +246,7 @@ where
         &local_model,
         &model_overrides,
     );
+    let candidates = eval::prune_dominated_candidates(raw_candidates);
     let collected = eval::collect_unique_outcome_texts(
         &candidates,
         eval::MAX_ADVISOR_UNIQUE_OUTCOMES,
@@ -271,8 +280,8 @@ where
         });
     let pricing = pricing_res?;
 
-    // 5. Depth-2 Bellman continuation lookahead + ratio-anchoring + move ranking against final
-    //    reconciled V3PriceVerdict.
+    // 5. Induced-graph Howard Policy Iteration + Tarjan SCC cycle solver + ratio-anchoring + move
+    //    ranking against final reconciled V3PriceVerdict.
     let allow_vendor = !crate::v3_pricer::is_exceptional_uncorrupted(&parsed);
     let bellman = eval::BellmanContext {
         root_item_text: req.item_text,
@@ -282,7 +291,7 @@ where
         overrides: &model_overrides,
         depth: eval::DEFAULT_BELLMAN_DEPTH,
     };
-    let continuations = eval::compute_branch_continuations(
+    let policy_cont = eval::compute_policy_continuations(
         &candidates,
         &pricing,
         req.min_craft_net_div,
@@ -307,16 +316,15 @@ where
     } else {
         bellman.depth.max(1)
     };
-    let (mut alternatives, dropped_unpriced) =
-        eval::score_candidates_with_continuation_and_policy(
-            &candidates,
-            &pricing,
-            req.min_craft_net_div,
-            &collected,
-            &batch_prices,
-            &continuations,
-            allow_vendor,
-        );
+    let (mut alternatives, dropped_unpriced) = eval::score_candidates_with_policy_and_cycles(
+        &candidates,
+        &pricing,
+        req.min_craft_net_div,
+        &collected,
+        &batch_prices,
+        &policy_cont,
+        allow_vendor,
+    );
     if dropped_unpriced > 0 {
         warnings.push(format!(
             "Skipped {dropped_unpriced} craft move(s): ML pricer rate-limited or unavailable — retry shortly"
@@ -394,7 +402,7 @@ where
     }
     let local_model = load_local_factor_model_cached(req.league_dir, req.league);
     let model_overrides = load_model_overrides_cached(req.league_dir);
-    let (candidates, warnings) = moves::generate_candidate_moves_with_model(
+    let (raw_candidates, warnings) = moves::generate_candidate_moves_with_model(
         &parsed,
         req.item_text,
         req.pdb,
@@ -403,6 +411,7 @@ where
         &local_model,
         &model_overrides,
     );
+    let candidates = eval::prune_dominated_candidates(raw_candidates);
     let effective_depth = if pricing.source == V3PriceSource::Unavailable {
         1
     } else {
@@ -435,7 +444,7 @@ where
             overrides: &model_overrides,
             depth: effective_depth,
         };
-        let continuations = eval::compute_branch_continuations(
+        let policy_cont = eval::compute_policy_continuations(
             &candidates,
             &pricing,
             req.min_craft_net_div,
@@ -444,13 +453,13 @@ where
             &bellman,
             batch_eval,
         );
-        eval::score_candidates_with_continuation_and_policy(
+        eval::score_candidates_with_policy_and_cycles(
             &candidates,
             &pricing,
             req.min_craft_net_div,
             &collected,
             &batch_prices,
-            &continuations,
+            &policy_cont,
             !is_exceptional,
         )
         .0

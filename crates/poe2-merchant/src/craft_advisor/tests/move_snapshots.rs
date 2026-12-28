@@ -21,7 +21,14 @@ const MOVE_IDS: &[&str] = &[
     "finish_catalyse",
     "void_flux",
     "essence_breach",
+    "essence_breach_cross",
     "essence_horror",
+    "essence_horror_cross",
+    "essence_perfect_p",
+    "essence_perfect_s",
+    "essence_cross_p",
+    "essence_cross_s",
+    "socket_astrid",
     "desecrate_amanamu_open_p",
     "desecrate_kurgal_open_p",
     "desecrate_ulaman_open_p",
@@ -55,17 +62,32 @@ const MOVE_IDS: &[&str] = &[
     "cycle_2frac_s",
     "forgemark_1x",
     "forgemark_2x",
+    "forgemark_base_1x",
     "forgemark_perfect_1x",
     "bloodvial_1x",
     "forgemark_plus_bloodvial",
     "chaos_frac_lone",
     "greater_chaos_frac_lone",
+    "perfect_chaos_frac_lone",
     "whittle_greater_chaos",
+    "whittle_perfect_chaos",
+    "whittle_sinistral_greater_chaos",
+    "whittle_sinistral_perfect_chaos",
+    "whittle_dextral_greater_chaos",
+    "whittle_dextral_perfect_chaos",
+    "annul_sinistral",
+    "annul_dextral",
+    "fracturing_orb",
     "magic_transmute",
+    "magic_transmute_greater",
     "magic_augment",
+    "magic_augment_greater",
     "magic_annul_augment",
+    "magic_annul_augment_greater",
     "magic_greater_essence",
     "magic_regal",
+    "magic_regal_greater",
+    "magic_alchemy",
 ];
 
 /// An item in the game's Ctrl+Alt+C format. Each mod is `(side and tags, tier, text)`.
@@ -137,6 +159,45 @@ fn items() -> Vec<(&'static str, String)> {
             ),
         ),
         ("gloves_normal", item("Gloves", "Normal", "Sirenscale Gloves", GLOVES, &[], "")),
+        (
+            "gloves_ilvl60_base_forgemark",
+            "Item Class: Gloves\nRarity: Rare\nSnapshot Item\nSirenscale Gloves\n--------\nEnergy Shield: 95\n--------\nItem Level: 60\n--------\n\
+             { Prefix Modifier \"Snapshot\" (Tier: 1) }\n+55(50-60) to maximum Energy Shield\n\
+             { Suffix Modifier \"Snapshot\" (Tier: 5) }\n14(12-16)% reduced Ignite Duration on you\n"
+                .to_string(),
+        ),
+        (
+            "gloves_whittle_erasure",
+            item(
+                "Gloves",
+                "Rare",
+                "Sirenscale Gloves",
+                GLOVES,
+                &[
+                    ("Prefix", 1, "+55(50-60) to maximum Energy Shield"),
+                    ("Prefix", 5, "+25(20-35) to maximum Mana"),
+                    ("Suffix", 2, FIRE.2),
+                    ("Suffix", 5, "14(12-16)% reduced Ignite Duration on you"),
+                ],
+                "",
+            ),
+        ),
+        (
+            "gloves_astrid_crafted",
+            item(
+                "Gloves",
+                "Rare",
+                "Sirenscale Gloves",
+                "Quality: +20% (augmented)\nEnergy Shield: 280 (augmented)\n--------\nSockets: S S\n--------\n",
+                &[
+                    ("Prefix", 1, "+58(50-60) to maximum Energy Shield"),
+                    ("Prefix", 5, "+25(20-35) to maximum Mana"),
+                    ("Crafted Suffix", 1, "60% increased effect of Socketed Augment Items"),
+                    ("Suffix", 5, "14(12-16)% reduced Ignite Duration on you"),
+                ],
+                "",
+            ),
+        ),
     ]);
     out
 }
@@ -191,6 +252,8 @@ fn moves_for(text: &str, setup: &Setup, prices: &SolverPrices) -> (Vec<Candidate
             let mults = overrides.mod_mult_overrides.entry(slot.into()).or_default();
             mults.insert("+# to maximum Energy Shield".into(), 6.0);
             mults.insert("+# to maximum Life".into(), 3.0);
+            mults.insert("Damage Penetrates #% Elemental Resistances".into(), 3.0);
+            mults.insert("#% increased Critical Damage Bonus".into(), 3.0);
         }
     }
     let empty = SolverPrices::empty(prices.cpd, prices.ex_per_div);

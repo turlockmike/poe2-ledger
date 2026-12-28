@@ -1,7 +1,7 @@
 //! Replays the shared golden crafting cases through the pools and draws the advisor's moves use.
 
 use super::golden::{self, Case, Golden};
-use super::moves::whittling_targets;
+use super::moves::whittling_targets_on_side;
 use super::pool_eval::{
     Desecrated, ScoredPoolMod, best_drawn, best_offered, build_scored_pool, replacement_odds,
 };
@@ -23,10 +23,6 @@ const CANNOT_EXPRESS: &[(&str, &[&str])] = &[
         "no Orb of Annulment; the solver replays these",
         &["annul_skips_fractured_mods", "annul_dextral_only_suffixes", "annul_omen_of_light_only_desecrated"],
     ),
-    (
-        "Omen of Whittling is never paired with an Erasure omen; the solver replays this",
-        &["whittling_dextral_erasure_looks_at_suffixes_only"],
-    ),
 ];
 
 fn cannot_express(case: &Case) -> bool {
@@ -43,7 +39,7 @@ fn chance(case: &Case, parsed: &ParsedItem, db: &Poe2Db) -> f64 {
     if case.action.currency.ends_with("Chaos Orb") {
         // The advisor only removes with Whittling, but its replacement odds take any list of removals.
         let targets = if case.has_omen("Whittling") {
-            whittling_targets(parsed)
+            whittling_targets_on_side(parsed, case.omen_side())
         } else {
             let side = case.omen_side();
             let open = |(_, m): &(usize, &poe2_craft_solver::ParsedMod)| !m.fractured && side.is_none_or(|s| s == m.side);

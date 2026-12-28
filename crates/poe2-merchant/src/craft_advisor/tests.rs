@@ -1406,7 +1406,7 @@ fn eval_caps_unique_synthesized_outcomes_to_max_8_per_solve() {
         plan_steps: vec![],
         top_mod_odds: vec![],
     }];
-    for i in 0..72 {
+    for i in 0..104 {
         candidates.push(CandidateMove {
             move_id: format!("move_{i}"),
             short_name: format!("Move {i}"),
@@ -1431,10 +1431,10 @@ fn eval_caps_unique_synthesized_outcomes_to_max_8_per_solve() {
     }
 
     let collected = collect_unique_outcome_texts(&candidates, MAX_ADVISOR_UNIQUE_OUTCOMES);
-    assert_eq!(MAX_ADVISOR_UNIQUE_OUTCOMES, 64);
-    assert_eq!(collected.unique_texts.len(), 64);
+    assert_eq!(MAX_ADVISOR_UNIQUE_OUTCOMES, 96);
+    assert_eq!(collected.unique_texts.len(), 96);
     assert_eq!(collected.unique_texts[0], "SYNTH_OUTCOME_TEXT_0");
-    assert_eq!(collected.unique_texts[63], "SYNTH_OUTCOME_TEXT_63");
+    assert_eq!(collected.unique_texts[95], "SYNTH_OUTCOME_TEXT_95");
 
     let mut seen_batch_len = 0usize;
     let ranked = evaluate_candidates_with_evaluator(&candidates, &pricing, 0.05, |texts| {
@@ -1442,12 +1442,12 @@ fn eval_caps_unique_synthesized_outcomes_to_max_8_per_solve() {
         vec![Some(8.0); texts.len()]
     });
     assert!(
-        seen_batch_len <= 64,
-        "batch evaluator must receive at most 64 unique outcomes, got {seen_batch_len}"
+        seen_batch_len <= 96,
+        "batch evaluator must receive at most 96 unique outcomes, got {seen_batch_len}"
     );
-    assert_eq!(seen_batch_len, 64);
-    // Overflow moves (move_64..move_71) must not be fabricated at root_unified
-    assert!(!ranked.iter().any(|m| m.move_id == "move_64"));
+    assert_eq!(seen_batch_len, 96);
+    // Overflow moves (move_96..move_103) must not be fabricated at root_unified
+    assert!(!ranked.iter().any(|m| m.move_id == "move_96"));
     assert!(ranked.iter().any(|m| m.move_id == "move_63"));
 }
 
@@ -3446,20 +3446,20 @@ Minions have +25% to Critical Damage Bonus
         * 10_000.0)
         .round()
         * 0.0001;
-    let expected_restore_delta = 26.0 * nec_unit;
+    let expected_restore_cats =
+        poe2_craft_solver::estimates::expected_catalysts_for_quality(26, parsed.ilvl);
+    let expected_restore_delta = f64::from(expected_restore_cats) * nec_unit;
     assert!(
         (cat_b.cost_div - (cat_a.cost_div + expected_restore_delta)).abs() < 2e-3,
-        "Branch B cost ({:.4}d) must equal Branch A ({:.4}d) + 26x Necrotic ({:.4}d)",
+        "Branch B cost ({:.4}d) must equal Branch A ({:.4}d) + {expected_restore_cats}x Necrotic ({:.4}d)",
         cat_b.cost_div,
         cat_a.cost_div,
         expected_restore_delta
     );
+    let expected_step = format!("Re-apply ~{expected_restore_cats}x Necrotic Catalyst to restore Q26% after slam");
     assert!(
-        cat_b
-            .plan_steps
-            .iter()
-            .any(|s| s.contains("Re-apply ~26x Necrotic Catalyst to restore Q26% after slam")),
-        "Branch B must document re-applying 26x Necrotic Catalyst: {:?}",
+        cat_b.plan_steps.iter().any(|s| s.contains(&expected_step)),
+        "Branch B must document re-applying {expected_restore_cats}x Necrotic Catalyst: {:?}",
         cat_b.plan_steps
     );
     assert!(
@@ -3585,10 +3585,12 @@ Minions have +20% to Critical Damage Bonus
         .find(|m| m.move_id == "finish_catalyse")
         .expect("must emit finish_catalyse");
     assert_eq!(fin_switch.short_name, "Necrotic Catalyst Q40%");
-    let expected_full_40 = ((40.0 * nec_unit) * 10_000.0).round() * 0.0001;
+    let full_40_cats =
+        poe2_craft_solver::estimates::expected_catalysts_for_quality(40, parsed_switch.ilvl);
+    let expected_full_40 = ((f64::from(full_40_cats) * nec_unit) * 10_000.0).round() * 0.0001;
     assert!(
         (fin_switch.cost_div - expected_full_40).abs() < 1e-4,
-        "Switching from Life Modifiers to Minion Modifiers must charge full 40x ({expected_full_40:.4}d), got {:.4}d",
+        "Switching from Life Modifiers to Minion Modifiers must charge full {full_40_cats}x ({expected_full_40:.4}d), got {:.4}d",
         fin_switch.cost_div
     );
     let synth = fin_switch.outcomes[0]
@@ -3601,7 +3603,7 @@ Minions have +20% to Critical Damage Bonus
         "Switching away from Life Modifiers must unscale Life roll back to +72, got:\n{synth}"
     );
 
-    // Same-kind top-up: Q26% Minion Modifiers -> Q40% Necrotic charges only 14x!
+    // Same-kind top-up: Q26% Minion Modifiers -> Q40% Necrotic charges only the missing 14% quality!
     let minion_q26_ring = flesh_minion_ring.replace(
         "Quality (Life Modifiers): +20% (augmented)",
         "Quality (Minion Modifiers): +26% (augmented)",
@@ -3614,10 +3616,12 @@ Minions have +20% to Critical Damage Bonus
         .find(|m| m.move_id == "finish_catalyse")
         .expect("must emit finish_catalyse for top-up");
     assert_eq!(fin_same.short_name, "Necrotic Catalyst Q40%");
-    let expected_topup_14 = ((14.0 * nec_unit) * 10_000.0).round() * 0.0001;
+    let topup_14_cats =
+        poe2_craft_solver::estimates::expected_catalysts_for_quality(14, parsed_same.ilvl);
+    let expected_topup_14 = ((f64::from(topup_14_cats) * nec_unit) * 10_000.0).round() * 0.0001;
     assert!(
         (fin_same.cost_div - expected_topup_14).abs() < 1e-4,
-        "Same-kind Q26% -> Q40% top-up must charge 14x ({expected_topup_14:.4}d), got {:.4}d",
+        "Same-kind Q26% -> Q40% top-up must charge {topup_14_cats}x ({expected_topup_14:.4}d), got {:.4}d",
         fin_same.cost_div
     );
 
@@ -3839,12 +3843,12 @@ Item Level: 82
         .expect("expected stacked Catalysing + Greater Exaltation on Q20 ring");
     let restores_q = cge_q20.target_mod.contains("+re-apply");
     if restores_q {
+        let expected_restore =
+            poe2_craft_solver::estimates::expected_catalysts_for_quality(20, parsed_q20.ilvl);
+        let needle = format!("Re-apply ~{expected_restore}x Flesh Catalyst");
         assert!(
-            cge_q20
-                .plan_steps
-                .iter()
-                .any(|s| s.contains("Re-apply ~20x Flesh Catalyst")),
-            "restore branch must include re-apply step: {:?}",
+            cge_q20.plan_steps.iter().any(|s| s.contains(&needle)),
+            "restore branch must include re-apply step '{needle}': {:?}",
             cge_q20.plan_steps
         );
     } else {
@@ -5026,9 +5030,11 @@ Item Level: 81
     })
     .expect("advise 2-mod magic tiara");
 
-    assert_eq!(
-        report.verdict.move_id, "magic_annul_augment",
-        "Annul + Perf. Aug must beat Greater Essence & Regal on bad 2S Exceptional Magic base; alternatives={:?}",
+    assert!(
+        report.verdict.move_id == "magic_annul_augment"
+            || report.verdict.move_id == "magic_annul_augment_greater",
+        "Annul + Augment must beat Greater Essence & Regal on bad 2S Exceptional Magic base; verdict={}, alternatives={:?}",
+        report.verdict.move_id,
         report
             .alternatives
             .iter()
@@ -5780,7 +5786,9 @@ fn depth2_loath_fingers_3p1s_fractured_setup_discovers_horror_continuation() {
         bin_override: None,
     };
 
-    // Non-Horror 3P/2S or 3P/3S gloves are worth 10.5d-12.0d; Horror gloves jump to 22.0d (24.0d w/ Chaos Res)!
+    // Non-Horror 3P/2S or 3P/3S gloves are worth 10.5d-12.0d; Horror gloves that KEEP both ES
+    // prefixes jump to 22.0d (24.0d w/ Chaos Res), while cross-side Horror deleting an ES prefix
+    // bricks the gloves to 5.0d!
     let price_fn = |texts: &[&str]| -> Vec<Option<f64>> {
         texts
             .iter()
@@ -5788,7 +5796,11 @@ fn depth2_loath_fingers_3p1s_fractured_setup_discovers_horror_continuation() {
                 let low = t.to_ascii_lowercase();
                 let has_horror = low.contains("effect of socketed augment");
                 let has_chaos = low.contains("to chaos resistance");
-                if has_horror && has_chaos {
+                let has_both_es = low.contains("increased energy shield")
+                    && low.contains("to maximum energy shield");
+                if has_horror && !has_both_es {
+                    Some(5.0)
+                } else if has_horror && has_chaos {
                     Some(24.0)
                 } else if has_horror {
                     Some(22.0)
@@ -6094,4 +6106,1095 @@ fn full_side_desecrate_emits_ancient_bone_and_echoes_variants_on_ilvl40_plus() {
             .any(|m| m.move_id == "desecrate_ancient_echoes_open_s"),
         "ilvl 81 open-suffix item must emit desecrate_ancient_echoes_open_s"
     );
+}
+
+#[test]
+fn policy_iter_behemoth_grasp_strictly_beats_finite_depth2_and_emits_loop_step() {
+    let pdb = test_poe2db();
+    let dir = seed_gloves_bellman_dir("behemoth-pi");
+    let prices = SolverPrices::test_fixture();
+    let pricing = make_verdict(30.0, 27.0, None, None, V3PriceSource::LocalModel);
+    let req = CraftAdvisorRequest {
+        item_text: BEHEMOTH_GRASP_304,
+        league: "BellmanTest",
+        league_dir: &dir,
+        pdb: &pdb,
+        prices: &prices,
+        allow_live_comps: false,
+        no_cache: true,
+        min_craft_net_div: 0.25,
+        poesessid: None,
+        bin_override: None,
+    };
+
+    // Pricing function where any Chaos/Ele/Int Horror glove is worth 42d, baseline Horror (s0) is
+    // 30d, and non-Horror s_miss is 18d so the {s0, s_miss} geometric loop has large uplift over
+    // finite Depth-2's V_0(s0) = 30.0d clamp!
+    let price_fn = |texts: &[&str]| -> Vec<Option<f64>> {
+        texts
+            .iter()
+            .map(|t| {
+                let low = t.to_ascii_lowercase();
+                let has_horror = low.contains("effect of socketed augment");
+                let has_good = low.contains("to chaos resistance")
+                    || low.contains("to fire resistance")
+                    || low.contains("to cold resistance")
+                    || low.contains("to lightning resistance")
+                    || low.contains("to intelligence");
+                if !has_horror {
+                    Some(18.0)
+                } else if has_good {
+                    Some(42.0)
+                } else {
+                    Some(30.0)
+                }
+            })
+            .collect()
+    };
+
+    let rep = advise_item_v3_with_evaluator_depth(&req, pricing.clone(), 2, price_fn)
+        .expect("Policy Iteration Behemoth Grasp");
+    assert_eq!(
+        rep.verdict.move_id, "desecrate_full_s",
+        "Policy Iteration must pick Dextral Necro + Preserved Rib on Behemoth Grasp, got {:?}",
+        rep.verdict
+    );
+
+    // Compute exact finite Depth-2 value when return-to-root is clamped at V_0(s0) = 30.0d:
+    // At s_miss, Horror returns 50% to s0 (clamped 30.0d) and 50% to hit/good (<= 42.0d), so
+    // finite Depth-2 V_1(s_miss) <= 0.5*30.0 + 0.5*42.0 - horror_cost = 36.0 - horror_cost.
+    // Hence finite Depth-2 EV(desecrate_full_s) <= 0.5*42.0 + 0.5*(36.0 - horror_cost) - necro_cost
+    // = 39.0 - 0.5*horror_cost - necro_cost.
+    let horror_cost = prices.price_div("Essence of Horror").expect("horror price");
+    let necro_cost = rep.verdict.cost_div;
+    let finite_d2_upper = 39.0 - 0.5 * horror_cost - necro_cost;
+
+    assert!(
+        rep.verdict.ev_div > finite_d2_upper + 0.25,
+        "Howard PI + Tarjan SCC EV ({:.4}d) MUST strictly beat finite Depth-2 V_0(s0) clamp upper bound ({:.4}d)!",
+        rep.verdict.ev_div,
+        finite_d2_upper
+    );
+
+    // Verify auto-detected SCC loop step & exact expected_cycles (~1.33)
+    let loop_step = rep
+        .verdict
+        .plan_steps
+        .iter()
+        .find(|s| s.starts_with("Loop:"))
+        .unwrap_or_else(|| {
+            panic!(
+                "Behemoth Grasp verdict must emit an auto-detected 'Loop: ...' plan step, got {:?}",
+                rep.verdict.plan_steps
+            )
+        });
+    assert!(
+        loop_step.contains("Dextral Necro + Preserved Rib")
+            && loop_step.contains("Essence of Horror")
+            && loop_step.contains("cycles avg"),
+        "unexpected loop step format: {loop_step}"
+    );
+
+    // Also inspect PolicyContinuations directly to verify exact expected_cycles ~ 1.33 and convergence
+    let parsed = parse_poe2_item(BEHEMOTH_GRASP_304, &pdb).expect("parse Behemoth Grasp");
+    let local_model = crate::local_model::load_local_factor_model_cached(&dir, "BellmanTest");
+    let overrides = crate::local_model::load_model_overrides_cached(&dir);
+    let (raw_cands, _) = generate_candidate_moves_with_model(
+        &parsed,
+        BEHEMOTH_GRASP_304,
+        &pdb,
+        &prices,
+        &pricing,
+        &local_model,
+        &overrides,
+    );
+    let cands = prune_dominated_candidates(raw_cands);
+    let collected = collect_unique_outcome_texts(&cands, MAX_ADVISOR_UNIQUE_OUTCOMES);
+    let refs: Vec<&str> = collected.unique_texts.iter().map(String::as_str).collect();
+    let d1_prices = price_fn(&refs);
+    let bellman = BellmanContext {
+        root_item_text: BEHEMOTH_GRASP_304,
+        pdb: &pdb,
+        prices: &prices,
+        local_model: &local_model,
+        overrides: &overrides,
+        depth: 2,
+    };
+    let policy_out = compute_policy_continuations(
+        &cands,
+        &pricing,
+        0.25,
+        &collected,
+        &d1_prices,
+        &bellman,
+        price_fn,
+    );
+    assert!(policy_out.converged, "Howard Policy Iteration must converge");
+    let rm = policy_out
+        .root_move_evals
+        .get("desecrate_full_s")
+        .expect("desecrate_full_s must have RootMovePolicyEval");
+    let cyc = rm
+        .cycle
+        .as_ref()
+        .expect("desecrate_full_s must detect {s0, s_miss} cycle");
+    assert!(
+        (cyc.expected_cycles - (4.0 / 3.0)).abs() < 0.08,
+        "expected ~1.33 cycles on Behemoth Grasp 50/50 <-> 50/50 loop, got {:.4}",
+        cyc.expected_cycles
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pareto_dominance_pruning_drops_strictly_more_expensive_identical_distribution_moves() {
+    let mk_cand = |id: &str, badge: &str, cost: f64, is_zero_risk: bool, txt: &str| CandidateMove {
+        move_id: id.to_string(),
+        short_name: id.to_string(),
+        action_label: id.to_string(),
+        badge: badge.to_string(),
+        target_slot: "S1".to_string(),
+        target_mod: "Test".to_string(),
+        cost_div: cost,
+        is_zero_risk,
+        outcomes: vec![CandidateOutcome {
+            label: "Hit +25% Chaos".to_string(),
+            prob: 1.0,
+            is_hit: true,
+            synthesized_text: Some(txt.to_string()),
+            extra_cost_div: 0.0,
+            fixed_value_div: None,
+            algebra: None,
+        }],
+        plan_steps: vec![],
+        top_mod_odds: vec![],
+    };
+
+    let item_a = "Item Class: Rings\nRarity: Rare\nA\nGold Ring\n--------\nItem Level: 82\n--------\n+80 to maximum Life\n+25% to Chaos Resistance";
+    let item_a_reordered = "Item Class: Rings\nRarity: Rare\nA\nGold Ring\n--------\nItem Level: 82\n--------\n+25% to Chaos Resistance\n+80 to maximum Life";
+    let item_b = "Item Class: Rings\nRarity: Rare\nA\nGold Ring\n--------\nItem Level: 82\n--------\n+80 to maximum Life\n+42% to Fire Resistance";
+
+    let cands = vec![
+        // STOP and FINISH must never be pruned
+        mk_cand("stop", "STOP", 0.0, true, item_a),
+        mk_cand("finish_catalyse", "FINISH", 0.5, true, item_a),
+        // Cheaper Preserved move (0.25d) strictly dominates Ancient move (2.10d) with identical outcomes (even reordered!)
+        mk_cand("desecrate_full_s", "DESECRATE", 0.25, false, item_a),
+        mk_cand("desecrate_ancient_full_s", "DESECRATE", 2.10, false, item_a_reordered),
+        // Distinct outcome move (more expensive, 3.00d) MUST NOT be dropped!
+        mk_cand("desecrate_distinct", "DESECRATE", 3.00, false, item_b),
+        // Risky cheaper move (0.25d) must NOT prune a zero-risk move (0.40d) because risk hurdle differs
+        mk_cand("zero_risk_variant", "EXALT", 0.40, true, item_a),
+    ];
+
+    let pruned = prune_dominated_candidates(cands);
+    let ids: Vec<&str> = pruned.iter().map(|c| c.move_id.as_str()).collect();
+    assert!(ids.contains(&"stop"));
+    assert!(ids.contains(&"finish_catalyse"));
+    assert!(ids.contains(&"desecrate_full_s"));
+    assert!(
+        !ids.contains(&"desecrate_ancient_full_s"),
+        "strictly more expensive move with identical outcome distribution must be pruned: {ids:?}"
+    );
+    assert!(
+        ids.contains(&"desecrate_distinct"),
+        "move with distinct outcomes must never be pruned: {ids:?}"
+    );
+    assert!(
+        ids.contains(&"zero_risk_variant"),
+        "risky move must never prune a zero-risk move: {ids:?}"
+    );
+}
+
+#[test]
+fn exact_ilvl_aware_catalyst_gain_and_counts_match_poe2_craftsim() {
+    use poe2_craft_solver::estimates::{
+        catalyst_base_gain, catalyst_expected_gain, expected_catalysts_for_quality,
+    };
+
+    // Exact parity with poe2_craftsim.model.catalyst_expected_gain(ilvl) & odds._catalyst_fill_cost:
+    // base = round(clamp(30 * e^(-ilvl / 30) - 0.3, 1, 20)); base==1 -> 1.2 expected (20% double gain)
+    let cases: &[(u8, u8, f64, u32)] = &[
+        (1, 20, 20.0, 1),
+        (20, 15, 15.0, 2),
+        (30, 11, 11.0, 2),
+        (40, 8, 8.0, 3),
+        (60, 4, 4.0, 5),
+        (75, 2, 2.0, 10),
+        (82, 2, 2.0, 10),
+        (84, 2, 2.0, 10),
+        (85, 1, 1.2, 17),
+        (90, 1, 1.2, 17),
+        (100, 1, 1.2, 17),
+    ];
+    for &(ilvl, exp_base, exp_gain, exp_q20_count) in cases {
+        assert_eq!(catalyst_base_gain(ilvl), exp_base, "base gain mismatch at ilvl {ilvl}");
+        assert!(
+            (catalyst_expected_gain(ilvl) - exp_gain).abs() < 1e-12,
+            "expected gain mismatch at ilvl {ilvl}"
+        );
+        assert_eq!(
+            expected_catalysts_for_quality(20, ilvl),
+            exp_q20_count,
+            "Q20 catalyst count mismatch at ilvl {ilvl}"
+        );
+    }
+    assert_eq!(expected_catalysts_for_quality(0, 82), 0);
+    assert_eq!(expected_catalysts_for_quality(34, 82), 17);
+    assert_eq!(expected_catalysts_for_quality(34, 85), 29);
+    assert_eq!(expected_catalysts_for_quality(40, 82), 20);
+    assert_eq!(expected_catalysts_for_quality(40, 85), 34);
+
+    // End-to-end check on finish_catalyse across ilvl 40 vs ilvl 82 vs ilvl 85 rare rings
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture();
+    let pricing = make_verdict(15.0, 15.0, None, None, V3PriceSource::LocalModel);
+    let nec_unit = (prices
+        .price_div("Necrotic Catalyst")
+        .expect("necrotic price")
+        * 10_000.0)
+        .round()
+        * 0.0001;
+    let make_ring = |ilvl: u8| {
+        format!(
+            "Item Class: Rings\nRarity: Rare\nTest Band\nGold Ring\n--------\nItem Level: {ilvl}\n--------\n\
+             Minions have 35% increased Critical Hit Chance\nMinions have +20% to Critical Damage Bonus\n+80 to maximum Life"
+        )
+    };
+    for (ilvl, expected_cats) in [(40u8, 3u32), (82u8, 10u32), (85u8, 17u32)] {
+        let txt = make_ring(ilvl);
+        let parsed = parse_poe2_item(&txt, &pdb).expect("parse ring");
+        let (moves, _) = generate_candidate_moves(&parsed, &txt, &pdb, &prices, &pricing);
+        let fin = moves
+            .iter()
+            .find(|m| m.move_id == "finish_catalyse")
+            .expect("must emit finish_catalyse");
+        let exp_cost = ((f64::from(expected_cats) * nec_unit) * 10_000.0).round() * 0.0001;
+        assert!(
+            (fin.cost_div - exp_cost).abs() < 1e-4,
+            "ilvl {ilvl} Q20 ring must cost {expected_cats}x ({exp_cost:.4}d), got {:.4}d",
+            fin.cost_div
+        );
+        assert!(
+            fin.plan_steps
+                .iter()
+                .any(|s| s.contains(&format!("~{expected_cats}x Necrotic Catalyst"))),
+            "ilvl {ilvl} plan_steps must quote ~{expected_cats}x Necrotic Catalyst: {:?}",
+            fin.plan_steps
+        );
+    }
+}
+
+#[test]
+fn latency_regression_behemoth_loath_and_empyrean_under_50ms() {
+    let pdb = test_poe2db();
+    let dir = seed_gloves_bellman_dir("latency-reg");
+    let prices = SolverPrices::test_fixture()
+        .with_price("Incurable Hide", 7.3)
+        .with_price("Undying Hide", 130.0)
+        .with_price("Bloodvial of Eldra", 24.0);
+
+    let empyrean_claw = "\
+Item Class: Gloves
+Rarity: Rare
+Empyrean Claw
+Opulent Gloves
+--------
+Quality: +20% (augmented)
+Energy Shield: 335 (augmented)
+--------
+Requires: Level 70, 54 (augmented) Int
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+58% increased Armour, Evasion and Energy Shield (rune)
+--------
+{ Prefix Modifier \"Unassailable\" (Tier: 1) — Energy Shield }
+99(92-100)% increased Energy Shield
+{ Prefix Modifier \"Pope's\" (Tier: 1) — Life, Energy Shield }
+41(39-42)% increased Energy Shield
++42(42-49) to maximum Life
+{ Desecrated Prefix Modifier \"Pulsing\" (Tier: 2) — Energy Shield }
++43(42-47) to maximum Energy Shield
+{ Suffix Modifier \"of the Proficient\" (Tier: 1) }
+35% reduced Attribute Requirements
+{ Suffix Modifier \"of Haast\" (Tier: 1) — Elemental, Cold, Resistance }
++43(41-45)% to Cold Resistance
+{ Crafted Suffix Modifier \"of the Essence\" (Tier: 1) }
+60% increased effect of Socketed Augment Items — Unscalable Value";
+
+    let items = [
+        ("Behemoth Grasp", BEHEMOTH_GRASP_304, 30.0),
+        ("Loath Fingers", LOATH_FINGERS_186, 10.0),
+        ("Empyrean Claw", empyrean_claw, 31.1),
+    ];
+
+    // Warm up caches first
+    for &(_, txt, fair) in &items {
+        let pricing = make_verdict(fair, fair * 0.9, None, None, V3PriceSource::LocalModel);
+        let req = CraftAdvisorRequest {
+            item_text: txt,
+            league: "BellmanTest",
+            league_dir: &dir,
+            pdb: &pdb,
+            prices: &prices,
+            allow_live_comps: false,
+            no_cache: true,
+            min_craft_net_div: 0.25,
+            poesessid: None,
+            bin_override: None,
+        };
+        let _ = advise_item_v3_with_evaluator_depth(&req, pricing, 2, |texts| {
+            price_outcome_texts_with_local_model(texts, "BellmanTest", &dir, 250.0, true, true, None, &pdb)
+        });
+    }
+
+    for &(name, txt, fair) in &items {
+        let pricing = make_verdict(fair, fair * 0.9, None, None, V3PriceSource::LocalModel);
+        let req = CraftAdvisorRequest {
+            item_text: txt,
+            league: "BellmanTest",
+            league_dir: &dir,
+            pdb: &pdb,
+            prices: &prices,
+            allow_live_comps: false,
+            no_cache: true,
+            min_craft_net_div: 0.25,
+            poesessid: None,
+            bin_override: None,
+        };
+        let t0 = std::time::Instant::now();
+        let rep = advise_item_v3_with_evaluator_depth(&req, pricing, 2, |texts| {
+            price_outcome_texts_with_local_model(texts, "BellmanTest", &dir, 250.0, true, true, None, &pdb)
+        })
+        .expect("advise item");
+        let elapsed_ms = t0.elapsed().as_millis();
+        assert_eq!(rep.depth, 2);
+        #[cfg(not(debug_assertions))]
+        assert!(
+            elapsed_ms < 50,
+            "{name} Policy Iteration solve exceeded 50ms release budget: {elapsed_ms}ms"
+        );
+        #[cfg(debug_assertions)]
+        assert!(
+            elapsed_ms < 500,
+            "{name} Policy Iteration solve exceeded debug budget: {elapsed_ms}ms"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn data_driven_perfect_essences_alloys_cross_side_infinite_split_and_horror_rejects_helmet() {
+    let prices = SolverPrices::test_fixture();
+    let pricing = make_verdict(15.0, 14.0, None, None, V3PriceSource::LocalModel);
+
+    // 1. Essence of Horror is strictly Gloves & Boots ONLY (NEVER Helmet!)
+    let helmet_2s = "\
+Item Class: Helmets
+Rarity: Rare
+Mind Crown
+Ancestral Tiara
+--------
+Energy Shield: 240 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Resplendent\" (Tier: 1) }
++80 to maximum Energy Shield
+{ Suffix Modifier \"of Radiance\" (Tier: 6) }
+10% increased Light Radius";
+    let pdb_h = helmet_int_test_poe2db();
+    let p_helm = parse_poe2_item(helmet_2s, &pdb_h).expect("parse 2S helmet");
+    let (h_moves, _) = generate_candidate_moves(&p_helm, helmet_2s, &pdb_h, &prices, &pricing);
+    assert!(
+        !h_moves.iter().any(|m| m.move_id.starts_with("essence_horror")),
+        "Essence of Horror must NEVER be emitted on Helmet (Gloves/Boots only): {:?}",
+        h_moves.iter().map(|m| &m.move_id).collect::<Vec<_>>()
+    );
+
+    // 2. Data-driven Perfect Essences & Verisium Alloys + Cross-Side Crystallisation on Gloves (INT)
+    let pdb = test_poe2db();
+    let mut overrides = ModelOverridesFile::default();
+    let g_ov = overrides.mod_mult_overrides.entry("Gloves (INT)".into()).or_default();
+    g_ov.insert("Damage Penetrates #% Elemental Resistances".into(), 2.8);
+    g_ov.insert("#% increased Critical Damage Bonus".into(), 2.6);
+
+    // 2P / 2S Gloves -> open Prefix AND open Suffix -> all 4 buckets (same_p, same_s, cross_p, cross_s)!
+    let gloves_2p2s = "\
+Item Class: Gloves
+Rarity: Rare
+Storm Grip
+Sirenscale Gloves
+--------
+Energy Shield: 195 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Resplendent\" (Tier: 1) }
++58 to maximum Energy Shield
+{ Prefix Modifier \"Lapis\" (Tier: 5) }
++25 to maximum Mana
+{ Suffix Modifier \"of the Magma\" (Tier: 2) }
++38% to Fire Resistance
+{ Suffix Modifier \"of Dousing\" (Tier: 5) }
+14% reduced Ignite Duration on you";
+    let p_gloves = parse_poe2_item(gloves_2p2s, &pdb).expect("parse 2P/2S gloves");
+    let (g_moves, _) = generate_candidate_moves_with_model(
+        &p_gloves,
+        gloves_2p2s,
+        &pdb,
+        &prices,
+        &pricing,
+        &LocalFactorModel::default(),
+        &overrides,
+    );
+    let find_mv = |id: &str| g_moves.iter().find(|m| m.move_id == id);
+    let same_p = find_mv("essence_perfect_p").expect("same_p alloy");
+    let same_s = find_mv("essence_perfect_s").expect("same_s essence");
+    let cross_p = find_mv("essence_cross_p").expect("cross_p alloy");
+    let cross_s = find_mv("essence_cross_s").expect("cross_s essence");
+    assert_eq!(same_p.badge, "ALLOY", "Prismatic Alloy must get ALLOY badge");
+    assert_eq!(same_s.badge, "ESSENCE", "Essence of Hysteria must get ESSENCE badge");
+    assert!(
+        cross_p.action_label.contains("Dextral Crystallisation"),
+        "Cross-side Prefix Alloy must use Dextral Crystallisation (removes Suffix, 0% Prefix risk): {}",
+        cross_p.action_label
+    );
+    assert!(
+        cross_s.action_label.contains("Sinistral Crystallisation"),
+        "Cross-side Suffix Essence must use Sinistral Crystallisation (removes Prefix, 0% Suffix risk): {}",
+        cross_s.action_label
+    );
+    assert!(
+        g_moves.iter().any(|m| m.move_id == "essence_horror_cross"),
+        "2P/2S 2S Gloves must also emit essence_horror_cross"
+    );
+
+    // Cross-side Breach on Storm Whorl (2P/3S -> open Prefix + unfractured Suffixes)
+    let p_storm = parse_poe2_item(STORM_WHORL, &pdb).expect("parse Storm Whorl");
+    let (s_moves, _) = generate_candidate_moves(&p_storm, STORM_WHORL, &pdb, &prices, &pricing);
+    let b_cross = s_moves
+        .iter()
+        .find(|m| m.move_id == "essence_breach_cross")
+        .expect("Storm Whorl must emit essence_breach_cross");
+    assert!(b_cross.action_label.contains("Dextral Crystallisation"));
+    assert_eq!(b_cross.outcomes.len(), 3);
+
+    // 3. Perfect Essence of the Infinite: 3-way unblocked split (1/3 each), and 2-way (1/2 each)
+    //    when PercentageStrength is already held on the Amulet!
+    let inf_db = Poe2Db::load_from_str(
+        r#"{
+          "Amulet": {
+            "prefix": [{"family":"IncreasedLife","tags":["life"],"tiers":[{"ilvl":75,"weight":800,"str":"+(80—90) to maximum Life","name":"Athlete's"}]}],
+            "suffix": [
+              {"family":"PercentageStrength","tags":["attribute"],"tiers":[{"ilvl":72,"weight":300,"str":"(7—10)% increased Strength","name":"of the Titan"}]},
+              {"family":"FireResistance","tags":["fire","resistance"],"tiers":[{"ilvl":72,"weight":1000,"str":"+(36—40)% to Fire Resistance","name":"of the Magma"}]}
+            ],
+            "perfect_essence": [
+              {"gen":"suffix","ilvl":72,"name":"Perfect Essence of the Infinite","family":"PercentageStrength","is_alloy":false,"str":"(7—10)% increased Strength, Dexterity or Intelligence"},
+              {"gen":"suffix","ilvl":72,"name":"Perfect Essence of the Infinite","family":"PercentageDexterity","is_alloy":false,"str":"(7—10)% increased Strength, Dexterity or Intelligence"},
+              {"gen":"suffix","ilvl":72,"name":"Perfect Essence of the Infinite","family":"PercentageIntelligence","is_alloy":false,"str":"(7—10)% increased Strength, Dexterity or Intelligence"}
+            ]
+          }
+        }"#,
+    )
+    .expect("load infinite db");
+    let mut inf_ov = ModelOverridesFile::default();
+    let a_ov = inf_ov.mod_mult_overrides.entry("Amulet".into()).or_default();
+    a_ov.insert("#% increased Strength".into(), 2.2);
+    a_ov.insert("#% increased Dexterity".into(), 2.2);
+    a_ov.insert("#% increased Intelligence".into(), 2.2);
+
+    let amu_open = "\
+Item Class: Amulets
+Rarity: Rare
+Test Charm
+Solar Amulet
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Athlete's\" (Tier: 1) }
++85 to maximum Life
+{ Suffix Modifier \"of the Magma\" (Tier: 2) }
++38% to Fire Resistance";
+    let p_amu_open = parse_poe2_item(amu_open, &inf_db).expect("parse amu_open");
+    let (m_open, _) = generate_candidate_moves_with_model(
+        &p_amu_open,
+        amu_open,
+        &inf_db,
+        &prices,
+        &pricing,
+        &LocalFactorModel::default(),
+        &inf_ov,
+    );
+    let inf_mv = m_open
+        .iter()
+        .find(|m| m.move_id == "essence_perfect_s")
+        .expect("Infinite must emit essence_perfect_s");
+    assert_eq!(inf_mv.outcomes.len(), 3, "3 unblocked attributes x 1 suffix = 3 outcomes");
+    for o in &inf_mv.outcomes {
+        assert!((o.prob - 1.0 / 3.0).abs() < 1e-6);
+    }
+    let labels: String = inf_mv.outcomes.iter().map(|o| o.label.as_str()).collect::<Vec<_>>().join(" | ");
+    assert!(labels.contains("Strength") && labels.contains("Dexterity") && labels.contains("Intelligence"), "{labels}");
+
+    let amu_with_str = "\
+Item Class: Amulets
+Rarity: Rare
+Test Charm
+Solar Amulet
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Athlete's\" (Tier: 1) }
++85 to maximum Life
+{ Suffix Modifier \"of the Titan\" (Tier: 1) }
+9% increased Strength
+{ Suffix Modifier \"of the Magma\" (Tier: 2) }
++38% to Fire Resistance";
+    let p_amu_str = parse_poe2_item(amu_with_str, &inf_db).expect("parse amu_with_str");
+    let (m_str, _) = generate_candidate_moves_with_model(
+        &p_amu_str,
+        amu_with_str,
+        &inf_db,
+        &prices,
+        &pricing,
+        &LocalFactorModel::default(),
+        &inf_ov,
+    );
+    let inf_mv2 = m_str
+        .iter()
+        .find(|m| m.move_id == "essence_perfect_s")
+        .expect("Infinite with Strength held must still emit 2-way split");
+    assert_eq!(inf_mv2.outcomes.len(), 4, "2 unblocked attributes (Dex/Int) x 2 suffixes = 4 outcomes");
+    assert!(
+        inf_mv2.outcomes.iter().all(|o| !o.label.contains("-> 8% increased Strength")),
+        "held PercentageStrength must be excluded from Infinite split"
+    );
+}
+
+#[test]
+fn astrids_creativity_unlocks_second_perfect_essence_under_policy_iteration() {
+    let pdb = test_poe2db();
+    let dir = seed_gloves_bellman_dir("astrid-pi");
+    let mut overrides = crate::local_model::load_model_overrides_cached(&dir);
+    overrides
+        .mod_mult_overrides
+        .entry("Gloves (INT)".into())
+        .or_default()
+        .insert("Damage Penetrates #% Elemental Resistances".into(), 3.0);
+    crate::local_model::save_model_overrides_atomic(&dir, &overrides).unwrap();
+
+    let prices = SolverPrices::test_fixture();
+    let pricing = make_verdict(15.0, 14.0, None, None, V3PriceSource::LocalModel);
+
+    // 2S Gloves already holding 1 Crafted Suffix (Horror) + 1 unfractured weak Prefix -> Astrid's
+    // Creativity consumes 1 Iron Rune socket to unlock 2nd Crafted mod (Prismatic Alloy Prefix!).
+    let gloves_crafted = "\
+Item Class: Gloves
+Rarity: Rare
+Storm Clutches
+Sirenscale Gloves
+--------
+Quality: +20% (augmented)
+Energy Shield: 280 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+58% increased Armour, Evasion and Energy Shield (rune)
+--------
+{ Prefix Modifier \"Resplendent\" (Tier: 1) }
++58 to maximum Energy Shield
+{ Prefix Modifier \"Lapis\" (Tier: 5) }
++25 to maximum Mana
+{ Crafted Suffix Modifier \"of the Essence\" (Tier: 1) }
+60% increased effect of Socketed Augment Items
+{ Suffix Modifier \"of the Magma\" (Tier: 2) }
++38% to Fire Resistance";
+
+    let parsed = parse_poe2_item(gloves_crafted, &pdb).expect("parse crafted gloves");
+    let (cands, _) = generate_candidate_moves_with_model(
+        &parsed,
+        gloves_crafted,
+        &pdb,
+        &prices,
+        &pricing,
+        &crate::local_model::load_local_factor_model_cached(&dir, "BellmanTest"),
+        &overrides,
+    );
+    let astrid = cands
+        .iter()
+        .find(|m| m.move_id == "socket_astrid")
+        .expect("crafted 2S gloves with high-value 2nd Alloy must emit socket_astrid");
+    assert_eq!(astrid.badge, "ASTRID");
+    let synth_txt = astrid.outcomes[0]
+        .synthesized_text
+        .as_deref()
+        .expect("astrid synthesized_text");
+    assert!(synth_txt.contains("Can have 1 additional Crafted Modifier (rune)"));
+    assert!(
+        synth_txt.contains("29% increased Armour, Evasion and Energy Shield (rune)"),
+        "must deduct 1 Horror-scaled Iron Rune (58% -> 29%): {synth_txt}"
+    );
+    let parsed_after = parse_poe2_item(synth_txt, &pdb).expect("parse post-astrid");
+    let (st_after, meta_after) = poe2_craft_solver::state_from_parsed(&parsed_after);
+    assert_eq!(st_after.eff_crafted_mod_cap(&meta_after), 2);
+    assert_eq!(st_after.eff_astrids_rune_sockets(&meta_after), 1);
+
+    // Under Policy Iteration (depth 2), Astrid's Creativity discovers the 2nd Essence (Prismatic Alloy)
+    // on `s'` and lifts EV far above Depth-1 (which only sees the bare rune-reduced item).
+    let req = CraftAdvisorRequest {
+        item_text: gloves_crafted,
+        league: "BellmanTest",
+        league_dir: &dir,
+        pdb: &pdb,
+        prices: &prices,
+        allow_live_comps: false,
+        no_cache: true,
+        min_craft_net_div: 0.25,
+        poesessid: None,
+        bin_override: None,
+    };
+    let price_fn = |texts: &[&str]| -> Vec<Option<f64>> {
+        texts
+            .iter()
+            .map(|t| {
+                let low = t.to_ascii_lowercase();
+                if low.contains("damage penetrates") && low.contains("effect of socketed augment") {
+                    Some(36.0)
+                } else if low.contains("additional crafted modifier") {
+                    Some(13.5) // Bare Astrid loses 1 Iron Rune before applying 2nd Essence
+                } else {
+                    Some(15.0)
+                }
+            })
+            .collect()
+    };
+    let rep_d1 = advise_item_v3_with_evaluator_depth(&req, pricing.clone(), 1, price_fn).unwrap();
+    let rep_d2 = advise_item_v3_with_evaluator_depth(&req, pricing, 2, price_fn).unwrap();
+    let astrid_d1 = std::iter::once(&rep_d1.verdict)
+        .chain(rep_d1.alternatives.iter())
+        .find(|m| m.move_id == "socket_astrid")
+        .expect("d1 astrid");
+    let astrid_d2 = std::iter::once(&rep_d2.verdict)
+        .chain(rep_d2.alternatives.iter())
+        .find(|m| m.move_id == "socket_astrid")
+        .expect("d2 astrid");
+    assert!(
+        astrid_d2.ev_div > astrid_d1.ev_div + 10.0,
+        "Policy Iteration must value 2nd Essence after Astrid (d1={:.2}d vs d2={:.2}d)",
+        astrid_d1.ev_div,
+        astrid_d2.ev_div
+    );
+    assert!(
+        astrid_d2
+            .plan_steps
+            .iter()
+            .any(|s| s.starts_with("Next step:") && s.contains("Alloy")),
+        "Astrid plan_steps must surface 2nd Alloy continuation: {:?}",
+        astrid_d2.plan_steps
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn fracturing_orb_four_mod_gate_excludes_desecrated_and_policy_iter_values_post_fracture() {
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture();
+    let pricing = make_verdict(10.0, 9.0, None, None, V3PriceSource::LocalModel);
+
+    // 1. 3-mod Rare + 1 Desecrated mod = ONLY 3 fracturable mods -> MUST NOT emit fracturing_orb!
+    let ring_3_plus_desec = "\
+Item Class: Rings
+Rarity: Rare
+Test Band
+Gold Ring
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Athlete's\" (Tier: 1) }
++85 to maximum Life
+{ Prefix Modifier \"Sapphire\" (Tier: 5) }
++55 to maximum Mana
+{ Suffix Modifier \"of Radiance\" (Tier: 6) }
+10% increased Light Radius
+{ Desecrated Suffix Modifier \"of Ulaman\" (Tier: 1) }
+4% increased Skill Speed";
+    let p_desec = parse_poe2_item(ring_3_plus_desec, &pdb).expect("parse desec ring");
+    let (m_desec, _) = generate_candidate_moves(&p_desec, ring_3_plus_desec, &pdb, &prices, &pricing);
+    assert!(
+        !m_desec.iter().any(|m| m.move_id == "fracturing_orb"),
+        "Desecrated mods do NOT count toward the 4-mod Fracturing Orb gate!"
+    );
+
+    // 2. 4 non-desecrated explicit mods (1 keeper + weak mods) -> emits fracturing_orb with 1/4 uniform outcomes!
+    let ring_4mod = "\
+Item Class: Rings
+Rarity: Rare
+Test Band
+Gold Ring
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Athlete's\" (Tier: 1) }
++85 to maximum Life
+{ Prefix Modifier \"Sapphire\" (Tier: 5) }
++55 to maximum Mana
+{ Suffix Modifier \"of the Polar\" (Tier: 2) }
++42% to Cold Resistance
+{ Suffix Modifier \"of Radiance\" (Tier: 6) }
+10% increased Light Radius";
+    let p_4 = parse_poe2_item(ring_4mod, &pdb).expect("parse 4mod ring");
+    let (m_4, _) = generate_candidate_moves(&p_4, ring_4mod, &pdb, &prices, &pricing);
+    let frac = m_4
+        .iter()
+        .find(|m| m.move_id == "fracturing_orb")
+        .expect("4-mod unfractured Rare with keeper + weak mod must emit fracturing_orb");
+    assert_eq!(frac.badge, "FRACTURE");
+    assert_eq!(frac.outcomes.len(), 4);
+    for o in &frac.outcomes {
+        assert!((o.prob - 0.25).abs() < 1e-6);
+        let txt = o.synthesized_text.as_deref().expect("synth");
+        assert!(txt.contains("Fractured Item"));
+        let fp = parse_poe2_item(txt, &pdb).expect("parse fractured branch");
+        assert_eq!(fp.mods.iter().filter(|m| m.fractured).count(), 1);
+    }
+
+    // 3. Policy Iteration values post-fracture continuation when fractured T1 Life unlocks profitable crafting
+    let dir = seed_gloves_bellman_dir("frac-pi");
+    let req = CraftAdvisorRequest {
+        item_text: ring_4mod,
+        league: "BellmanTest",
+        league_dir: &dir,
+        pdb: &pdb,
+        prices: &prices,
+        allow_live_comps: false,
+        no_cache: true,
+        min_craft_net_div: 0.25,
+        poesessid: None,
+        bin_override: None,
+    };
+    let price_fn = |texts: &[&str]| -> Vec<Option<f64>> {
+        texts
+            .iter()
+            .map(|t| {
+                let has_frac_life = t.contains("+85 to maximum Life (fractured)");
+                let has_chaos_res = t.contains("to Chaos Resistance");
+                if has_frac_life && has_chaos_res {
+                    Some(45.0)
+                } else if has_frac_life {
+                    Some(18.0)
+                } else {
+                    Some(9.0)
+                }
+            })
+            .collect()
+    };
+    let rep_d1 = advise_item_v3_with_evaluator_depth(&req, pricing.clone(), 1, price_fn).unwrap();
+    let rep_d2 = advise_item_v3_with_evaluator_depth(&req, pricing, 2, price_fn).unwrap();
+    let f_d1 = std::iter::once(&rep_d1.verdict)
+        .chain(rep_d1.alternatives.iter())
+        .find(|m| m.move_id == "fracturing_orb")
+        .expect("d1 frac");
+    let f_d2 = std::iter::once(&rep_d2.verdict)
+        .chain(rep_d2.alternatives.iter())
+        .find(|m| m.move_id == "fracturing_orb")
+        .expect("d2 frac");
+    assert!(
+        f_d2.ev_div > f_d1.ev_div + 1.0,
+        "Policy Iteration must lift Fracturing Orb EV via post-fracture continuation (d1={:.2}d vs d2={:.2}d)",
+        f_d1.ev_div,
+        f_d2.ev_div
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn whittling_erasure_and_perfect_chaos_non_redundancy_and_side_isolation() {
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture();
+    let pricing = make_verdict(20.0, 18.0, None, None, V3PriceSource::LocalModel);
+
+    // Prefix lowest ilvl is 50 (Mana), Suffix lowest ilvl is 1 (Light Radius):
+    // - Plain Whittling targets Suffix (ilvl 1) -> `whittle_greater_chaos` & `whittle_perfect_chaos`
+    // - `Sinistral Erasure` IS non-redundant (`opp_ilvl 1 <= side_ilvl 50`) -> targets Prefix ilvl 50 ONLY!
+    // - `Dextral Erasure` IS redundant (`opp_ilvl 50 > side_ilvl 1`) -> MUST NOT be emitted!
+    let ring = "\
+Item Class: Rings
+Rarity: Rare
+Test Band
+Gold Ring
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Athlete's\" (Tier: 1) }
++85 to maximum Life
+{ Prefix Modifier \"Sapphire\" (Tier: 5) }
++55 to maximum Mana
+{ Suffix Modifier \"of the Polar\" (Tier: 1) }
++43% to Cold Resistance
+{ Suffix Modifier \"of Radiance\" (Tier: 6) }
+10% increased Light Radius";
+    let parsed = parse_poe2_item(ring, &pdb).expect("parse ring");
+    let (moves, _) = generate_candidate_moves(&parsed, ring, &pdb, &prices, &pricing);
+    let ids: Vec<&str> = moves.iter().map(|m| m.move_id.as_str()).collect();
+    assert!(ids.contains(&"whittle_greater_chaos"), "must emit plain whittle_greater_chaos: {ids:?}");
+    assert!(ids.contains(&"whittle_perfect_chaos"), "must emit plain whittle_perfect_chaos: {ids:?}");
+    assert!(
+        ids.contains(&"whittle_sinistral_greater_chaos")
+            && ids.contains(&"whittle_sinistral_perfect_chaos"),
+        "non-redundant Sinistral Erasure must emit Greater & Perfect Chaos: {ids:?}"
+    );
+    assert!(
+        !ids.iter().any(|id| id.starts_with("whittle_dextral_")),
+        "redundant Dextral Erasure (opp ilvl 50 > suffix ilvl 1) must NOT be emitted: {ids:?}"
+    );
+    let sin_mv = moves
+        .iter()
+        .find(|m| m.move_id == "whittle_sinistral_greater_chaos")
+        .unwrap();
+    assert_eq!(sin_mv.target_slot, "P2", "Sinistral Erasure must target lowest Prefix P2 only");
+
+    // Fractured lone-mod Chaos also emits Perfect Chaos (i50) on ilvl >= 50
+    let frac_ring = "\
+Item Class: Rings
+Rarity: Rare
+Test Band
+Gold Ring
+--------
+Item Level: 82
+--------
+{ Fractured Prefix Modifier \"Athlete's\" (Tier: 1) }
++85 to maximum Life
+{ Suffix Modifier \"of Radiance\" (Tier: 6) }
+10% increased Light Radius
+--------
+Fractured Item";
+    let p_fr = parse_poe2_item(frac_ring, &pdb).expect("parse frac ring");
+    let (m_fr, _) = generate_candidate_moves(&p_fr, frac_ring, &pdb, &prices, &pricing);
+    assert!(
+        m_fr.iter().any(|m| m.move_id == "perfect_chaos_frac_lone"),
+        "fractured lone-mod ilvl 82 Rare must emit perfect_chaos_frac_lone"
+    );
+}
+
+#[test]
+fn sinistral_dextral_annulment_and_zero_omen_when_opposite_side_empty() {
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture();
+    let pricing = make_verdict(15.0, 14.0, None, None, V3PriceSource::LocalModel);
+
+    // 1. 3P/3S Rare with weak Prefix & weak Suffix -> emits both Sinistral & Dextral Annulment with Omen!
+    let full_3p3s_gloves = "\
+Item Class: Gloves
+Rarity: Rare
+Phoenix Clutches
+Sirenscale Gloves
+--------
+Energy Shield: 170 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Resplendent\" (Tier: 1) }
++58(50-60) to maximum Energy Shield
+{ Prefix Modifier \"Unfaltering\" (Tier: 1) }
+88(80-95)% increased Energy Shield
+{ Prefix Modifier \"Lapis\" (Tier: 5) }
++25(20-35) to maximum Mana
+{ Suffix Modifier \"of the Magma\" (Tier: 2) }
++38(36-40)% to Fire Resistance
+{ Suffix Modifier \"of the Polar\" (Tier: 2) }
++38(36-40)% to Cold Resistance
+{ Suffix Modifier \"of Dousing\" (Tier: 5) }
+14(12-16)% reduced Ignite Duration on you";
+    let p_ph = parse_poe2_item(full_3p3s_gloves, &pdb).expect("parse 3P/3S gloves");
+    let (m_ph, _) = generate_candidate_moves(&p_ph, full_3p3s_gloves, &pdb, &prices, &pricing);
+    let ann_p = m_ph.iter().find(|m| m.move_id == "annul_sinistral").expect("annul_sinistral");
+    let ann_s = m_ph.iter().find(|m| m.move_id == "annul_dextral").expect("annul_dextral");
+    assert!(ann_p.action_label.contains("Omen of Sinistral Annulment"));
+    assert!(ann_s.action_label.contains("Omen of Dextral Annulment"));
+    assert!(ann_s.outcomes.iter().all(|o| o.synthesized_text.is_some()));
+
+    // 2. Opposite side has 0 unfractured mods (2 Fractured Prefixes, 3 unfractured Suffixes) ->
+    //    `annul_dextral` needs ZERO Omen (cost == Orb of Annulment only!)
+    let zero_omen_ring = "\
+Item Class: Rings
+Rarity: Rare
+Test Band
+Gold Ring
+--------
+Item Level: 82
+--------
+{ Fractured Prefix Modifier \"Athlete's\" (Tier: 1) }
++85 to maximum Life
+{ Fractured Prefix Modifier \"Blazing\" (Tier: 1) }
++45 to maximum Energy Shield
+{ Suffix Modifier \"of the Polar\" (Tier: 1) }
++43% to Cold Resistance
+{ Suffix Modifier \"of Expulsion\" (Tier: 1) }
++24% to Chaos Resistance
+{ Suffix Modifier \"of Radiance\" (Tier: 6) }
+10% increased Light Radius
+--------
+Fractured Item";
+    let p_zo = parse_poe2_item(zero_omen_ring, &pdb).expect("parse zero-omen ring");
+    let (m_zo, _) = generate_candidate_moves(&p_zo, zero_omen_ring, &pdb, &prices, &pricing);
+    let ann_zo = m_zo
+        .iter()
+        .find(|m| m.move_id == "annul_dextral")
+        .expect("must emit zero-omen annul_dextral");
+    let expected_annul = (prices.price_div("Orb of Annulment").unwrap() * 10_000.0).round() * 0.0001;
+    assert!(
+        (ann_zo.cost_div - expected_annul).abs() < 1e-4,
+        "0-Omen annul must cost Orb of Annulment only ({expected_annul:.4}d), got {:.4}d",
+        ann_zo.cost_div
+    );
+    assert!(ann_zo.action_label.contains("0 Omen"));
+}
+
+#[test]
+fn magic_item_forgemarking_and_base_forgemark_ilvl64_gate() {
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture();
+    let pricing = make_verdict(10.0, 9.0, None, None, V3PriceSource::LocalModel);
+
+    // 1. ilvl 60 Rare Gloves -> emits forgemark_base_1x (Scarlet Hide), forgemark_1x, forgemark_perfect_1x, NO Bloodvial!
+    let gloves_i60 = "\
+Item Class: Gloves
+Rarity: Rare
+Low Grip
+Sirenscale Gloves
+--------
+Energy Shield: 120 (augmented)
+--------
+Item Level: 60
+--------
+{ Prefix Modifier \"Resplendent\" (Tier: 1) }
++55 to maximum Energy Shield
+{ Suffix Modifier \"of Dousing\" (Tier: 5) }
+14% reduced Ignite Duration on you";
+    let p_i60 = parse_poe2_item(gloves_i60, &pdb).expect("parse i60 gloves");
+    let (m_i60, _) = generate_candidate_moves(&p_i60, gloves_i60, &pdb, &prices, &pricing);
+    let ids_i60: Vec<&str> = m_i60.iter().map(|m| m.move_id.as_str()).collect();
+    assert!(ids_i60.contains(&"forgemark_base_1x"), "ilvl 60 must emit Scarlet Hide: {ids_i60:?}");
+    assert!(ids_i60.contains(&"forgemark_1x"), "ilvl 60 must emit Greater Hide: {ids_i60:?}");
+    assert!(ids_i60.contains(&"forgemark_perfect_1x"), "ilvl 60 must emit Perfect Hide: {ids_i60:?}");
+    assert!(!ids_i60.contains(&"bloodvial_1x"), "ilvl < 65 must NOT emit Bloodvial: {ids_i60:?}");
+
+    // 2. ilvl 82 Rare Gloves -> MUST NOT emit forgemark_base_1x (strict ilvl <= 64 cap!)
+    let p_gale = parse_poe2_item(GALE_HOLD, &pdb).expect("parse Gale Hold");
+    let (m_gale, _) = generate_candidate_moves(&p_gale, GALE_HOLD, &pdb, &prices, &pricing);
+    assert!(
+        !m_gale.iter().any(|m| m.move_id == "forgemark_base_1x"),
+        "ilvl 82 item must NEVER emit Base Forgemark (ilvl <= 64 only)"
+    );
+
+    // 3. 2-mod Magic Ring (1 T1 keeper + 1 weak mod) -> emits single-target 1x Forgemark, NO 2x / Bloodvial!
+    let magic_ring = "\
+Item Class: Rings
+Rarity: Magic
+Gold Ring
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Athlete's\" (Tier: 1) }
++85 to maximum Life
+{ Suffix Modifier \"of Radiance\" (Tier: 6) }
+10% increased Light Radius";
+    let p_mag = parse_poe2_item(magic_ring, &pdb).expect("parse magic ring");
+    let (m_mag, _) = generate_candidate_moves(&p_mag, magic_ring, &pdb, &prices, &pricing);
+    let ids_mag: Vec<&str> = m_mag.iter().map(|m| m.move_id.as_str()).collect();
+    assert!(ids_mag.contains(&"forgemark_1x"), "Magic item must allow 1x Forgemark: {ids_mag:?}");
+    assert!(ids_mag.contains(&"forgemark_perfect_1x"), "ilvl 82 Magic item must allow 1x Perfect Forgemark: {ids_mag:?}");
+    assert!(!ids_mag.contains(&"forgemark_2x"), "Magic item must NOT emit 2x Forgemark");
+    assert!(!ids_mag.contains(&"bloodvial_1x"), "Magic item must NOT emit Bloodvial");
+}
+
+#[test]
+fn magic_dual_grade_orbs_combined_pool_regal_alchemy_and_optional_omens() {
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture();
+    let pricing = make_verdict(2.0, 1.8, None, None, V3PriceSource::LocalModel);
+
+    // 1. Normal ilvl 82 Ring -> dual-grade Transmute + Orb of Alchemy (with 0 warnings for unpriced omens!)
+    let normal_ring = "Item Class: Rings\nRarity: Normal\nGold Ring\n--------\nItem Level: 82\n";
+    let p_norm = parse_poe2_item(normal_ring, &pdb).expect("parse normal ring");
+    let (m_norm, w_norm) = generate_candidate_moves(&p_norm, normal_ring, &pdb, &prices, &pricing);
+    let ids_norm: Vec<&str> = m_norm.iter().map(|m| m.move_id.as_str()).collect();
+    assert!(ids_norm.contains(&"magic_transmute"));
+    assert!(ids_norm.contains(&"magic_transmute_greater"));
+    let alch = m_norm.iter().find(|m| m.move_id == "magic_alchemy").expect("Normal emits magic_alchemy");
+    assert_eq!(alch.badge, "ALCHEMY");
+    assert!(!alch.outcomes.is_empty() && alch.outcomes.len() <= 3);
+    for o in &alch.outcomes {
+        let txt = o.synthesized_text.as_deref().unwrap();
+        assert!(txt.contains("Rarity: Rare"), "Alchemy must upgrade to Rare: {txt}");
+        let rp = parse_poe2_item(txt, &pdb).expect("parse alch outcome");
+        assert_eq!(rp.mods.len(), 4, "Normal Alchemy must create 4-mod Rare (2P/2S): {txt}");
+    }
+    assert!(w_norm.is_empty(), "missing drop-disabled Alchemy omens must emit 0 warnings: {w_norm:?}");
+
+    // 2. Weak Magic Ring -> dual-grade Augment, Annul+Augment, combined-pool Regal (P+S!), and Magic Alchemy!
+    let magic_weak = "\
+Item Class: Rings
+Rarity: Magic
+Gold Ring
+--------
+Item Level: 82
+--------
+{ Suffix Modifier \"of Radiance\" (Tier: 6) }
+10% increased Light Radius";
+    let p_mag = parse_poe2_item(magic_weak, &pdb).expect("parse weak magic ring");
+    let (m_mag, w_mag) = generate_candidate_moves(&p_mag, magic_weak, &pdb, &prices, &pricing);
+    let ids_mag: Vec<&str> = m_mag.iter().map(|m| m.move_id.as_str()).collect();
+    for req_id in [
+        "magic_augment",
+        "magic_augment_greater",
+        "magic_annul_augment",
+        "magic_annul_augment_greater",
+        "magic_regal",
+        "magic_regal_greater",
+        "magic_alchemy",
+    ] {
+        assert!(ids_mag.contains(&req_id), "weak Magic ring must emit {req_id}: {ids_mag:?}");
+    }
+    let regal = m_mag.iter().find(|m| m.move_id == "magic_regal").unwrap();
+    assert_eq!(regal.target_slot, "P/S+", "plain Regal must use combined P+S pool");
+    assert!(
+        regal.plan_steps.iter().any(|s| s.contains("side by weight")),
+        "combined-pool Regal must label side by weight: {:?}",
+        regal.plan_steps
+    );
+    assert!(w_mag.is_empty(), "unpriced Coronation/Alchemy omens must emit 0 warnings: {w_mag:?}");
+
+    // 3. When optional Coronation & Alchemy omens ARE priced, emit them cleanly!
+    let omen_prices = prices
+        .clone()
+        .with_price("Omen of Sinistral Coronation", 1.5)
+        .with_price("Omen of Dextral Coronation", 1.5)
+        .with_price("Omen of Sinistral Alchemy", 1.0)
+        .with_price("Omen of Dextral Alchemy", 1.0);
+    let (m_om, _) = generate_candidate_moves(&p_mag, magic_weak, &pdb, &omen_prices, &pricing);
+    let ids_om: Vec<&str> = m_om.iter().map(|m| m.move_id.as_str()).collect();
+    for req_id in [
+        "magic_regal_sinistral",
+        "magic_regal_dextral",
+        "magic_alchemy_sinistral",
+        "magic_alchemy_dextral",
+    ] {
+        assert!(ids_om.contains(&req_id), "priced Coronation/Alchemy omen must emit {req_id}: {ids_om:?}");
+    }
 }

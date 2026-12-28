@@ -13,6 +13,10 @@
 use crate::craft_advisor::moves::{
     CandidateMove, MoveGenMode, OutcomeAlgebra, generate_candidate_moves_with_mode,
 };
+use crate::craft_advisor::policy_iter::{
+    CycleSummary, MAX_POLICY_STATES, PolicyAction, PolicyNode, PolicyTarget, PolicyTransition,
+    evaluate_root_action_with_cycle, run_policy_iteration,
+};
 use crate::craft_advisor::{AdvisorMove, OutcomeDetail};
 use crate::history::hash_item_text;
 use crate::local_model::{
@@ -27,24 +31,24 @@ use poe2_craft_solver::{
     Poe2Db, SolverPrices, is_attack_weapon_slot, parse_poe2_item, projected_defences,
     state_from_parsed,
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 /// Maximum unique synthesized outcome texts priced per Craft Advisor solve (prioritized by
-/// candidate move order). Native local-model scoring runs in `<0.05ms`/item, so 64 outcomes
-/// covers all legal moves cleanly in `<2ms` without silently dropping Exalt/Forgemark/Chaos.
-pub const MAX_ADVISOR_UNIQUE_OUTCOMES: usize = 64;
+/// candidate move order). Native local-model scoring runs in `<0.05ms`/item, so 96 outcomes
+/// covers all legal moves cleanly in `<3ms` without silently dropping Exalt/Forgemark/Chaos/Fracture.
+pub const MAX_ADVISOR_UNIQUE_OUTCOMES: usize = 96;
 
 /// Default Bellman lookahead depth (`2` = evaluates optimal 1-step continuation `V_1(s')` on
 /// Depth-1 branch states `s'`, resolving any return-to-root self-loops in `O(1)` at `V_0(s0)`).
 pub const DEFAULT_BELLMAN_DEPTH: u8 = 2;
 
 /// Maximum distinct Depth-1 branch states `s'` expanded for Depth-2 Bellman lookahead.
-pub const MAX_CONTINUATION_STATES: usize = 24;
+pub const MAX_CONTINUATION_STATES: usize = 48;
 
 /// Maximum distinct Depth-2 grandchild (plus unpriced Depth-1 Miss) item texts priced in the
 /// single batched lookahead call.
-pub const MAX_CONTINUATION_OUTCOMES: usize = 96;
+pub const MAX_CONTINUATION_OUTCOMES: usize = 256;
 
 /// Shared immutable inputs required for Depth-2 Bellman continuation lookahead (`V_1(s')`).
 #[derive(Clone, Copy)]
@@ -57,10 +61,10 @@ pub struct BellmanContext<'a> {
     pub depth: u8,
 }
 
-/// Optimal 1-step continuation `V_1(s')` discovered for a Depth-1 branch state `s'`.
+/// Optimal continuation `V*(s')` discovered for a Depth-1 branch state `s'`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BranchContinuation {
-    /// Post-cost continuation expected value `V_1(s')` in root-anchored Divines.
+    /// Post-cost continuation expected value `V*(s')` in root-anchored Divines.
     pub v1_div: f64,
     /// Terminal sell-as-is value `V_0(s')` in root-anchored Divines.
     pub v0_div: f64,
@@ -72,8 +76,253 @@ pub struct BranchContinuation {
     pub best_action_label: String,
     /// Direct currency cost of `m2` (Divines).
     pub best_cost_div: f64,
-    /// Expected net gain `V_1(s') - V_0(s')` (Divines).
+    /// Expected net gain `V*(s') - V_0(s')` (Divines).
     pub best_net_div: f64,
+}
+
+/// Exact fixed-point evaluation for one root move `m` evaluated under policy `pi_m`
+/// (`pi_m(s0) = m`, `pi_m(s) = pi*(s)` for `s > 0`), including any auto-detected SCC cycle back
+/// to `s0`.
+#[derive(Clone, Debug)]
+pub struct RootMovePolicyEval {
+    /// Exact fixed-point expected wealth `V^{pi_m}(s0)` in root-anchored Divines.
+    pub v_root_div: f64,
+    /// Exact state values `V^{pi_m}(s)` keyed by [`canonical_state_hash`] for continuation nodes
+    /// (and root `s0` when `m` has an absorbing 1-node self-loop).
+    pub state_values: HashMap<String, f64>,
+    /// Auto-detected cycle explanation when `s0` participates in a profitable absorbing SCC cycle.
+    pub cycle: Option<CycleSummary>,
+}
+
+/// Complete output of induced-graph Howard Policy Iteration + Tarjan SCC exact cycle solving
+/// ([`compute_policy_continuations`]).
+#[derive(Clone, Debug, Default)]
+pub struct PolicyContinuations {
+    /// Optimal non-STOP continuations `V*(s')` keyed by canonical (and normalized) state hash.
+    pub continuations: HashMap<String, BranchContinuation>,
+    /// Per-root-move (`move_id`) exact fixed-point values and SCC cycle explanations.
+    pub root_move_evals: HashMap<String, RootMovePolicyEval>,
+    /// Canonical hash of the root item `s0` (used to detect direct 1-node self-loops).
+    pub root_canon_hash: String,
+    /// Converged optimal root value `V*(s0)` in root-anchored Divines.
+    pub root_v_star: f64,
+    /// Number of Howard Policy Iteration iterations executed.
+    pub iterations: usize,
+    /// True if Howard Policy Iteration converged to a fixed point.
+    pub converged: bool,
+}
+
+/// Canonical order-insensitive state hash for PoE2 item texts used for induced MDP node identity
+/// and cycle detection (`s0 -> s_miss -> s0`).
+///
+/// Strips `Ctrl+Alt+C` headers/roll ranges, ignores `Note:` lines and trailing whitespace, and
+/// sorts explicit modifier lines lexicographically so removing a modifier and re-adding it at the
+/// end of the explicit block still hashes identically to the original state.
+pub fn canonical_state_hash(item_text: &str) -> String {
+    let norm = normalize_ctrl_alt_c_for_poe2price(item_text);
+    let mut sections: Vec<Vec<&str>> = Vec::new();
+    let mut cur: Vec<&str> = Vec::new();
+    for raw in norm.lines() {
+        let t = raw.trim();
+        if t.starts_with("--------") {
+            sections.push(cur);
+            cur = Vec::new();
+        } else if !t.is_empty() && !t.to_ascii_lowercase().starts_with("note:") {
+            cur.push(t);
+        }
+    }
+    if !cur.is_empty() {
+        sections.push(cur);
+    }
+
+    let ilvl_idx = sections
+        .iter()
+        .position(|sec| sec.iter().any(|l| l.starts_with("Item Level:")));
+
+    let mut out_sections: Vec<String> = Vec::with_capacity(sections.len());
+    for (sec_idx, sec) in sections.into_iter().enumerate() {
+        if sec.is_empty() {
+            continue;
+        }
+        let is_post_ilvl = ilvl_idx.is_some_and(|i| sec_idx > i);
+        let is_explicit_block = is_post_ilvl
+            && !is_canon_rune_section(&sec)
+            && !is_canon_implicit_or_enchant_section(&sec)
+            && !is_canon_footer_section(&sec);
+        if is_explicit_block {
+            let mut sorted = sec;
+            sorted.sort_unstable();
+            out_sections.push(sorted.join("\n"));
+        } else {
+            out_sections.push(sec.join("\n"));
+        }
+    }
+    hash_item_text(&out_sections.join("\n--------\n"))
+}
+
+fn is_canon_rune_section(lines: &[&str]) -> bool {
+    !lines.is_empty()
+        && lines.iter().all(|l| {
+            let low = l.to_ascii_lowercase();
+            low.contains("(rune)") || low.contains("bonded:")
+        })
+}
+
+fn is_canon_implicit_or_enchant_section(lines: &[&str]) -> bool {
+    !lines.is_empty()
+        && lines.iter().all(|l| {
+            let low = l.to_ascii_lowercase();
+            low.contains("(implicit)")
+                || low.contains("(enchant)")
+                || low.starts_with("grants skill: level ")
+                || low == "grants skill: raise shield"
+                || low == "grants skill: parry"
+        })
+}
+
+fn is_canon_footer_section(lines: &[&str]) -> bool {
+    !lines.is_empty()
+        && lines.iter().all(|l| {
+            matches!(
+                l.to_ascii_lowercase().as_str(),
+                "fractured item"
+                    | "corrupted"
+                    | "mirrored"
+                    | "sanctified"
+                    | "unidentified"
+                    | "desecrated"
+            )
+        })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+enum AlgebraSig {
+    None,
+    RemoveModFactor(i64),
+    RelativeToAnchor(usize, i64, i64),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+struct OutcomeSigKey {
+    canon_text_hash: Option<String>,
+    fixed_val_4dp: Option<i64>,
+    extra_cost_4dp: i64,
+    algebra: AlgebraSig,
+}
+
+type OutcomeDistSig = Vec<(OutcomeSigKey, i64)>;
+
+fn outcome_dist_signature(cand: &CandidateMove) -> Option<OutcomeDistSig> {
+    if cand.outcomes.is_empty() {
+        return None;
+    }
+    let prob_sum: f64 = cand
+        .outcomes
+        .iter()
+        .map(|o| if o.prob.is_finite() && o.prob > 0.0 { o.prob } else { 0.0 })
+        .sum();
+    if prob_sum <= 1e-9 {
+        return None;
+    }
+    let mut agg: BTreeMap<OutcomeSigKey, f64> = BTreeMap::new();
+    for out in &cand.outcomes {
+        let p = if out.prob.is_finite() && out.prob > 0.0 {
+            out.prob / prob_sum
+        } else {
+            0.0
+        };
+        if p <= 0.0 {
+            continue;
+        }
+        let algebra = match out.algebra {
+            None => AlgebraSig::None,
+            Some(OutcomeAlgebra::RemoveModFactor { removed_factor }) => {
+                AlgebraSig::RemoveModFactor((removed_factor * 10_000.0).round() as i64)
+            }
+            Some(OutcomeAlgebra::RelativeToAnchor {
+                anchor_outcome_idx,
+                anchor_removed_factor,
+                this_removed_factor,
+            }) => AlgebraSig::RelativeToAnchor(
+                anchor_outcome_idx,
+                (anchor_removed_factor * 10_000.0).round() as i64,
+                (this_removed_factor * 10_000.0).round() as i64,
+            ),
+        };
+        let key = OutcomeSigKey {
+            canon_text_hash: out.synthesized_text.as_deref().map(canonical_state_hash),
+            fixed_val_4dp: out.fixed_value_div.map(|v| (v * 10_000.0).round() as i64),
+            extra_cost_4dp: (out.extra_cost_div * 10_000.0).round() as i64,
+            algebra,
+        };
+        *agg.entry(key).or_insert(0.0) += p;
+    }
+    let sig: OutcomeDistSig = agg
+        .into_iter()
+        .map(|(k, p)| (k, (p * 10_000.0).round() as i64))
+        .filter(|(_, p4)| *p4 > 0)
+        .collect();
+    if sig.is_empty() { None } else { Some(sig) }
+}
+
+/// Pure, zero-hardcode Pareto action-dominance pruner run before Stage C outcome collection.
+///
+/// Drops any prunable move `B` (excluding `STOP`, `FINISH`, `UNVEIL`, and `Void Flux`) whenever
+/// another move `A` produces the **exact same normalized outcome distribution** (identical
+/// `(canonical_state_hash, fixed_value, extra_cost, algebra, rounded_prob)` multiset), has
+/// strictly lower currency cost (`A.cost_div < B.cost_div - 1e-6`), and is no riskier
+/// (`A.is_zero_risk >= B.is_zero_risk`). Never drops a move with distinct outcomes or lower cost.
+pub fn prune_dominated_candidates(candidates: Vec<CandidateMove>) -> Vec<CandidateMove> {
+    let n = candidates.len();
+    if n <= 1 {
+        return candidates;
+    }
+
+    let mut sigs: Vec<Option<OutcomeDistSig>> = Vec::with_capacity(n);
+    for cand in &candidates {
+        let exempt = cand.move_id == "stop"
+            || cand.badge.eq_ignore_ascii_case("STOP")
+            || cand.badge.eq_ignore_ascii_case("FINISH")
+            || cand.move_id == "unveil_required"
+            || cand.move_id == "unveil_echoes"
+            || cand.badge.eq_ignore_ascii_case("UNVEIL")
+            || is_buyer_accessible_one_way_conversion(cand);
+        if exempt {
+            sigs.push(None);
+        } else {
+            sigs.push(outcome_dist_signature(cand));
+        }
+    }
+
+    let mut dominated = vec![false; n];
+    for j in 0..n {
+        let Some(ref sig_j) = sigs[j] else {
+            continue;
+        };
+        let cost_j = candidates[j].cost_div;
+        let zr_j = candidates[j].is_zero_risk;
+        for i in 0..n {
+            if i == j {
+                continue;
+            }
+            let Some(ref sig_i) = sigs[i] else {
+                continue;
+            };
+            if sig_i == sig_j
+                && candidates[i].cost_div < cost_j - 1e-6
+                && (!zr_j || candidates[i].is_zero_risk)
+            {
+                dominated[j] = true;
+                break;
+            }
+        }
+    }
+
+    candidates
+        .into_iter()
+        .enumerate()
+        .filter_map(|(idx, cand)| (!dominated[idx]).then_some(cand))
+        .collect()
 }
 
 /// Deduplicated, budget-capped outcome batch ready for parallel `fetch_poe2price_batch` execution
@@ -357,8 +606,11 @@ where
         .0;
     }
 
-    // 1. Collect & deduplicate unique synthesized outcome texts (capped cleanly to <= 8)
-    let collected = collect_unique_outcome_texts(candidates, MAX_ADVISOR_UNIQUE_OUTCOMES);
+    // 0. Prune strictly Pareto-dominated actions before Stage C outcome collection
+    let pruned = prune_dominated_candidates(candidates.to_vec());
+
+    // 1. Collect & deduplicate unique synthesized outcome texts (capped cleanly)
+    let collected = collect_unique_outcome_texts(&pruned, MAX_ADVISOR_UNIQUE_OUTCOMES);
 
     // 2. Single parallel batch call for all unique outcomes
     let batch_prices: Vec<Option<f64>> = if collected.unique_texts.is_empty() {
@@ -370,7 +622,7 @@ where
 
     // 3. Ratio-anchor + rank moves using the reconciled pricing verdict
     score_candidates_with_batch_prices_checked_with_policy(
-        candidates,
+        &pruned,
         pricing,
         min_craft_net_div,
         &collected,
@@ -400,12 +652,160 @@ pub fn score_candidates_with_batch_prices_checked(
     )
 }
 
-/// Compute Depth-2 Bellman continuations `V_1(s') = max(V_0(s'), max_{m2} EV_1(m2 | s'))` for
-/// every unique Depth-1 branch state `s'` (including `Miss` branches with `RemoveModFactor`),
-/// pricing all unpriced `s'` + unique grandchild texts `s''` in **ONE** single `batch_eval` call.
+/// Build a [`PolicyAction`] for candidate move `cand` at state `state_v0` using root-anchored
+/// `v0_by_canon_hash`, preserving the exact Pass 1 / Pass 2 / `Mid` / `Miss` `V_0` monotonicity
+/// clamp and mapping every outcome whose canonical hash is in `hash_to_node` to a graph edge
+/// [`PolicyTarget::Node`] (and all other leaves to absorbing [`PolicyTarget::Terminal`]).
+fn build_policy_action(
+    cand: &CandidateMove,
+    state_v0: f64,
+    hash_to_node: &HashMap<String, usize>,
+    v0_by_canon_hash: &HashMap<String, f64>,
+) -> Option<PolicyAction> {
+    if cand.outcomes.is_empty() {
+        return None;
+    }
+    let prob_sum: f64 = cand
+        .outcomes
+        .iter()
+        .map(|o| if o.prob.is_finite() && o.prob > 0.0 { o.prob } else { 0.0 })
+        .sum();
+    if prob_sum <= 1e-9 {
+        return None;
+    }
+
+    // Pass 1: resolve direct gross values (enforce P0 #1: drop move if any non-algebra synthesized
+    // outcome has no price in `v0_by_canon_hash`).
+    let mut gross_vals: Vec<f64> = Vec::with_capacity(cand.outcomes.len());
+    let mut canon_hashes: Vec<Option<String>> = Vec::with_capacity(cand.outcomes.len());
+    for out in &cand.outcomes {
+        let ch_opt = out.synthesized_text.as_deref().map(canonical_state_hash);
+        let gross = if let Some(fixed) = out.fixed_value_div {
+            fixed.max(0.0)
+        } else if let Some(OutcomeAlgebra::RemoveModFactor { removed_factor }) = out.algebra {
+            let f = if removed_factor.is_finite() {
+                removed_factor.clamp(0.5, 25.0)
+            } else {
+                1.0
+            };
+            (state_v0 / f).min(state_v0 * 1.15).max(0.0)
+        } else if matches!(out.algebra, Some(OutcomeAlgebra::RelativeToAnchor { .. })) {
+            0.0
+        } else if let Some(ref ch) = ch_opt {
+            match v0_by_canon_hash.get(ch).copied() {
+                Some(v) if v.is_finite() && v >= 0.0 => v,
+                _ => return None,
+            }
+        } else {
+            state_v0
+        };
+        gross_vals.push(gross);
+        canon_hashes.push(ch_opt);
+    }
+
+    // Pass 2: resolve RelativeToAnchor + deduct extra_cost_div + enforce V_0 monotonicity clamp.
+    let mut resolved_v0: Vec<f64> = Vec::with_capacity(cand.outcomes.len());
+    for (out_idx, out) in cand.outcomes.iter().enumerate() {
+        let gross = match out.algebra {
+            Some(OutcomeAlgebra::RelativeToAnchor {
+                anchor_outcome_idx,
+                anchor_removed_factor,
+                this_removed_factor,
+            }) => {
+                let anchor_gross = gross_vals
+                    .get(anchor_outcome_idx)
+                    .copied()
+                    .unwrap_or(state_v0);
+                let af = if anchor_removed_factor.is_finite() {
+                    anchor_removed_factor.clamp(0.5, 25.0)
+                } else {
+                    1.0
+                };
+                let tf = if this_removed_factor.is_finite() {
+                    this_removed_factor.clamp(0.5, 25.0)
+                } else {
+                    1.0
+                };
+                (anchor_gross * (af / tf)).max(0.0)
+            }
+            _ => gross_vals[out_idx],
+        };
+        let raw_val = if out.fixed_value_div.is_some() || out.synthesized_text.is_none() {
+            gross.max(0.0)
+        } else {
+            (gross - out.extra_cost_div).max(0.0)
+        };
+        resolved_v0.push(round_4dp(raw_val));
+    }
+
+    let has_mid = cand.outcomes.iter().any(|o| o.label.starts_with("Mid "));
+    let has_miss = cand.outcomes.iter().any(|o| o.label.starts_with("Miss "));
+    if (has_mid || has_miss) && resolved_v0.len() >= 2 {
+        let mut running_cap = resolved_v0[0];
+        for (idx, out) in cand.outcomes.iter().enumerate() {
+            if idx > 0 && (out.label.starts_with("Mid ") || out.label.starts_with("Miss ")) {
+                if resolved_v0[idx] > running_cap {
+                    resolved_v0[idx] = running_cap;
+                }
+                running_cap = resolved_v0[idx];
+            }
+        }
+    }
+
+    let mut transitions: Vec<PolicyTransition> = Vec::with_capacity(cand.outcomes.len());
+    for (out_idx, out) in cand.outcomes.iter().enumerate() {
+        let p = if out.prob.is_finite() && out.prob > 0.0 {
+            out.prob / prob_sum
+        } else {
+            0.0
+        };
+        if p <= 0.0 {
+            continue;
+        }
+        let target = if out.fixed_value_div.is_some() {
+            PolicyTarget::Terminal(resolved_v0[out_idx])
+        } else if let Some(ref ch) = canon_hashes[out_idx]
+            && let Some(&node_idx) = hash_to_node.get(ch)
+        {
+            PolicyTarget::Node(node_idx)
+        } else {
+            PolicyTarget::Terminal(resolved_v0[out_idx])
+        };
+        let extra_cost = match target {
+            PolicyTarget::Node(_) => out.extra_cost_div.max(0.0),
+            PolicyTarget::Terminal(_) => 0.0,
+        };
+        transitions.push(PolicyTransition {
+            target,
+            prob: p,
+            extra_cost_div: extra_cost,
+        });
+    }
+
+    if transitions.is_empty() {
+        return None;
+    }
+
+    Some(PolicyAction {
+        move_id: cand.move_id.clone(),
+        short_name: cand.short_name.clone(),
+        action_label: cand.action_label.clone(),
+        cost_div: round_4dp(cand.cost_div.max(0.0)),
+        is_zero_risk: cand.is_zero_risk,
+        is_no_arb_one_way: is_buyer_accessible_one_way_conversion(cand),
+        transitions,
+    })
+}
+
+/// Build the induced finite MDP graph (`N <= MAX_POLICY_STATES`) over root `s0` + reachable
+/// Depth-1 branch states `s'`, batch-price all unpriced `s'` + unique grandchild states `s''` in
+/// **ONE** single `batch_eval` call, and solve for exact Bellman optimal values `V*(s)` and
+/// optimal deterministic policy `pi*(s)` via Howard Policy Iteration + Tarjan's SCC linear solver.
 ///
-/// Self-loops back to `s0` resolve in `O(1)` at `V_0(s0)` (`root_unified`) with zero recursion.
-pub fn compute_branch_continuations<F>(
+/// Any cycles (1-node self-loops `s0 -> s0` or multi-node SCCs such as `Behemoth Grasp`'s
+/// `Dextral Necromancy <-> Essence of Horror`) are solved analytically to their exact geometric
+/// fixed point and paired with an auto-detected [`CycleSummary`].
+pub fn compute_policy_continuations<F>(
     candidates: &[CandidateMove],
     pricing: &V3PriceVerdict,
     min_craft_net_div: f64,
@@ -413,12 +813,12 @@ pub fn compute_branch_continuations<F>(
     batch_prices: &[Option<f64>],
     bellman: &BellmanContext<'_>,
     mut batch_eval: F,
-) -> HashMap<String, BranchContinuation>
+) -> PolicyContinuations
 where
     F: FnMut(&[&str]) -> Vec<Option<f64>>,
 {
     if bellman.depth <= 1 || pricing.source == V3PriceSource::Unavailable {
-        return HashMap::new();
+        return PolicyContinuations::default();
     }
 
     let root_unified = if pricing.fair_div.is_finite() && pricing.fair_div > 0.0 {
@@ -428,37 +828,44 @@ where
     };
     let scale = compute_ratio_anchor_scale(pricing);
 
-    // 1. Seed `v0_unified_cache` with `(root_hash, root_unified)` + all priced Depth-1 outcomes.
-    let root_norm = normalize_ctrl_alt_c_for_poe2price(bellman.root_item_text);
-    let root_hash = hash_item_text(&root_norm);
-    let mut v0_unified_cache: HashMap<String, f64> =
-        HashMap::with_capacity(collected.hash_to_idx.len() + MAX_CONTINUATION_OUTCOMES + 4);
-    v0_unified_cache.insert(root_hash.clone(), root_unified);
-    for (h, &idx) in &collected.hash_to_idx {
+    // 1. Seed `v0_by_canon_hash` with `(root_canon_hash, root_unified)` + all priced Depth-1 outcomes.
+    let root_canon_hash = canonical_state_hash(bellman.root_item_text);
+    let mut v0_by_canon_hash: HashMap<String, f64> =
+        HashMap::with_capacity(collected.unique_texts.len() + MAX_CONTINUATION_OUTCOMES + 4);
+    v0_by_canon_hash.insert(root_canon_hash.clone(), root_unified);
+    for (idx, txt) in collected.unique_texts.iter().enumerate() {
         if let Some(ml_v) = batch_prices.get(idx).copied().flatten()
             && ml_v.is_finite()
             && ml_v >= 0.0
         {
-            v0_unified_cache.insert(h.clone(), (ml_v * scale).max(0.0));
+            let ch = canonical_state_hash(txt);
+            v0_by_canon_hash.insert(ch, (ml_v * scale).max(0.0));
         }
     }
 
-    // 2. Collect unique Depth-1 branch states `s'` to expand (<= MAX_CONTINUATION_STATES),
-    //    INCLUDING `Miss` branches that carry `OutcomeAlgebra::RemoveModFactor`.
+    // 2. Collect unique Depth-1 branch states `s'` to expand (<= MAX_CONTINUATION_STATES and
+    //    strictly within `MAX_POLICY_STATES - 1`), INCLUDING `Miss` branches carrying
+    //    `OutcomeAlgebra::RemoveModFactor`.
     struct ExpandedState {
-        hash: String,
+        canon_hash: String,
+        raw_norm_hash: String,
         text: String,
         est_v0: f64,
+        is_setup_child: bool,
         m2_cands: Vec<CandidateMove>,
     }
 
-    let mut queued_hashes: HashSet<String> = HashSet::with_capacity(MAX_CONTINUATION_STATES);
-    let mut states: Vec<ExpandedState> = Vec::with_capacity(MAX_CONTINUATION_STATES);
+    let max_expand = MAX_CONTINUATION_STATES.min(MAX_POLICY_STATES.saturating_sub(1));
+    let mut queued_hashes: HashSet<String> = HashSet::with_capacity(max_expand);
+    let mut states: Vec<ExpandedState> = Vec::with_capacity(max_expand);
 
+    // Pure setup moves (`FRACTURE`, `ASTRID`, `ANNUL`) have zero standalone depth-1 value until
+    // Policy Iteration evaluates their post-setup follow-ups. Expand all of their outcomes first
+    // (typically 1-6 states), then expand all remaining candidates round-robin by outcome rank so
+    // no candidate (e.g. `greater_exaltation_2s`) is starved by earlier open-slot variants.
+    let mut setup_cands: Vec<(usize, f64)> = Vec::new();
+    let mut regular_cands: Vec<(usize, f64)> = Vec::new();
     for (cand_idx, cand) in candidates.iter().enumerate() {
-        if states.len() >= MAX_CONTINUATION_STATES {
-            break;
-        }
         let is_stop = cand.move_id == "stop" || cand.badge.eq_ignore_ascii_case("STOP");
         let is_finish = cand.badge.eq_ignore_ascii_case("FINISH");
         let is_cycle = cand.badge.eq_ignore_ascii_case("CYCLE");
@@ -479,131 +886,209 @@ where
         {
             continue;
         }
-
         let prob_sum: f64 = cand
             .outcomes
             .iter()
             .map(|o| if o.prob.is_finite() && o.prob > 0.0 { o.prob } else { 0.0 })
             .sum();
         let prob_norm = if prob_sum > 1e-9 { prob_sum } else { 1.0 };
-
-        for out in &cand.outcomes {
-            if states.len() >= MAX_CONTINUATION_STATES {
-                break;
-            }
-            let p = if out.prob.is_finite() && out.prob > 0.0 {
-                out.prob / prob_norm
-            } else {
-                0.0
-            };
-            if p < 0.01 || out.fixed_value_div.is_some() {
-                continue;
-            }
-            let Some(ref txt) = out.synthesized_text else {
-                continue;
-            };
-            let norm = normalize_ctrl_alt_c_for_poe2price(txt);
-            let h = hash_item_text(&norm);
-            if h == root_hash || !queued_hashes.insert(h.clone()) {
-                continue;
-            }
-
-            let est_v0 = v0_unified_cache.get(&h).copied().unwrap_or_else(|| {
-                match out.algebra {
-                    Some(OutcomeAlgebra::RemoveModFactor { removed_factor }) => {
-                        let f = if removed_factor.is_finite() {
-                            removed_factor.clamp(0.5, 25.0)
-                        } else {
-                            1.0
-                        };
-                        (root_unified / f).min(root_unified * 1.15).max(0.01)
-                    }
-                    _ => root_unified.max(0.01),
-                }
-            });
-
-            let Ok(s1_parsed) = parse_poe2_item(txt, bellman.pdb) else {
-                continue;
-            };
-            let child_init_pricing = V3PriceVerdict {
-                fair_div: est_v0,
-                fast_div: est_v0 * 0.90,
-                as_is_ml_div: if scale > 1e-9 { est_v0 / scale } else { est_v0 },
-                projected_ml_div: None,
-                source: V3PriceSource::LocalModel,
-                ml_estimate: None,
-                live_comps: None,
-                ..V3PriceVerdict::default()
-            };
-            let (m2_cands, _) = generate_candidate_moves_with_mode(
-                &s1_parsed,
-                txt,
-                bellman.pdb,
-                bellman.prices,
-                &child_init_pricing,
-                bellman.local_model,
-                bellman.overrides,
-                MoveGenMode::Continuation,
-            );
-            if m2_cands.is_empty() {
-                continue;
-            }
-            states.push(ExpandedState {
-                hash: h,
-                text: txt.clone(),
-                est_v0,
-                m2_cands,
-            });
+        let b = &cand.badge;
+        let is_setup = b.eq_ignore_ascii_case("FRACTURE")
+            || b.eq_ignore_ascii_case("ASTRID")
+            || b.eq_ignore_ascii_case("ANNUL");
+        if is_setup {
+            setup_cands.push((cand_idx, prob_norm));
+        } else {
+            regular_cands.push((cand_idx, prob_norm));
         }
     }
 
-    if states.is_empty() {
-        return HashMap::new();
+    let mut try_expand_outcome = |cand_idx: usize, prob_norm: f64, out_pos: usize, is_setup_child: bool| -> bool {
+        if states.len() >= max_expand {
+            return false;
+        }
+        let Some(out) = candidates[cand_idx].outcomes.get(out_pos) else {
+            return true;
+        };
+        let p = if out.prob.is_finite() && out.prob > 0.0 {
+            out.prob / prob_norm
+        } else {
+            0.0
+        };
+        if p < 0.01 || out.fixed_value_div.is_some() {
+            return true;
+        }
+        let Some(ref txt) = out.synthesized_text else {
+            return true;
+        };
+        let ch = canonical_state_hash(txt);
+        if ch == root_canon_hash || !queued_hashes.insert(ch.clone()) {
+            return true;
+        }
+        let raw_norm = normalize_ctrl_alt_c_for_poe2price(txt);
+        let raw_norm_hash = hash_item_text(&raw_norm);
+
+        let est_v0 = v0_by_canon_hash.get(&ch).copied().unwrap_or_else(|| {
+            match out.algebra {
+                Some(OutcomeAlgebra::RemoveModFactor { removed_factor }) => {
+                    let f = if removed_factor.is_finite() {
+                        removed_factor.clamp(0.5, 25.0)
+                    } else {
+                        1.0
+                    };
+                    (root_unified / f).min(root_unified * 1.15).max(0.01)
+                }
+                _ => root_unified.max(0.01),
+            }
+        });
+
+        let Ok(s1_parsed) = parse_poe2_item(txt, bellman.pdb) else {
+            return true;
+        };
+        let child_init_pricing = V3PriceVerdict {
+            fair_div: est_v0,
+            fast_div: est_v0 * 0.90,
+            as_is_ml_div: if scale > 1e-9 { est_v0 / scale } else { est_v0 },
+            projected_ml_div: None,
+            source: V3PriceSource::LocalModel,
+            ml_estimate: None,
+            live_comps: None,
+            ..V3PriceVerdict::default()
+        };
+        let (raw_m2, _) = generate_candidate_moves_with_mode(
+            &s1_parsed,
+            txt,
+            bellman.pdb,
+            bellman.prices,
+            &child_init_pricing,
+            bellman.local_model,
+            bellman.overrides,
+            MoveGenMode::Continuation,
+        );
+        let m2_cands = prune_dominated_candidates(raw_m2);
+        if m2_cands.is_empty() {
+            return true;
+        }
+        states.push(ExpandedState {
+            canon_hash: ch,
+            raw_norm_hash,
+            text: txt.clone(),
+            est_v0,
+            is_setup_child,
+            m2_cands,
+        });
+        states.len() < max_expand
+    };
+
+    'expand_setup: for &(cand_idx, prob_norm) in &setup_cands {
+        for out_pos in 0..candidates[cand_idx].outcomes.len() {
+            if !try_expand_outcome(cand_idx, prob_norm, out_pos, true) {
+                break 'expand_setup;
+            }
+        }
+    }
+    let max_reg_out_len = regular_cands
+        .iter()
+        .map(|&(idx, _)| candidates[idx].outcomes.len())
+        .max()
+        .unwrap_or(0);
+    'expand_states: for out_pos in 0..max_reg_out_len {
+        for &(cand_idx, prob_norm) in &regular_cands {
+            if !try_expand_outcome(cand_idx, prob_norm, out_pos, false) {
+                break 'expand_states;
+            }
+        }
+    }
+
+    // Check if there are direct root self-loops even when no non-root states expanded.
+    let has_root_self_loop = candidates.iter().any(|c| {
+        let is_stop = c.move_id == "stop" || c.badge.eq_ignore_ascii_case("STOP");
+        let is_finish = c.badge.eq_ignore_ascii_case("FINISH");
+        !is_stop
+            && !is_finish
+            && c.outcomes.iter().any(|o| {
+                o.synthesized_text
+                    .as_deref()
+                    .is_some_and(|t| canonical_state_hash(t) == root_canon_hash)
+            })
+    });
+    if states.is_empty() && !has_root_self_loop {
+        return PolicyContinuations {
+            root_canon_hash,
+            root_v_star: round_4dp(root_unified),
+            converged: true,
+            ..Default::default()
+        };
     }
 
     // 3. Collect all unique unpriced `s'` (e.g. algebraic Miss branches) AND grandchild texts `s''`
-    //    not yet in `v0_unified_cache` (<= MAX_CONTINUATION_OUTCOMES) for ONE single batch call.
+    //    not yet in `v0_by_canon_hash` (<= MAX_CONTINUATION_OUTCOMES) for ONE single batch call.
     let mut depth2_texts: Vec<String> = Vec::new();
-    let mut depth2_hashes: Vec<String> = Vec::new();
+    let mut depth2_canon_hashes: Vec<String> = Vec::new();
     let mut depth2_seen: HashSet<String> = HashSet::new();
 
     for st in &states {
         if depth2_texts.len() >= MAX_CONTINUATION_OUTCOMES {
             break;
         }
-        if !v0_unified_cache.contains_key(&st.hash) && depth2_seen.insert(st.hash.clone()) {
-            depth2_hashes.push(st.hash.clone());
+        if !v0_by_canon_hash.contains_key(&st.canon_hash)
+            && depth2_seen.insert(st.canon_hash.clone())
+        {
+            depth2_canon_hashes.push(st.canon_hash.clone());
             depth2_texts.push(st.text.clone());
         }
     }
 
-    for st in &states {
+    // Collect grandchild outcomes: give pure setup children (`FRACTURE`, `ASTRID`, `ANNUL`) full
+    // continuation coverage first, then round-robin across remaining states by `m2_pos` so every
+    // expanded state gets its top continuations priced before any single state exhausts the budget.
+    let mut collect_m2 = |m2: &CandidateMove| -> bool {
         if depth2_texts.len() >= MAX_CONTINUATION_OUTCOMES {
-            break;
+            return false;
         }
-        for m2 in &st.m2_cands {
-            let mut needed: Vec<(String, String)> = Vec::new();
-            for out in &m2.outcomes {
-                if out.fixed_value_div.is_some() || out.algebra.is_some() {
-                    continue;
-                }
-                if let Some(ref txt) = out.synthesized_text {
-                    let norm = normalize_ctrl_alt_c_for_poe2price(txt);
-                    let h = hash_item_text(&norm);
-                    if !v0_unified_cache.contains_key(&h)
-                        && !depth2_seen.contains(&h)
-                        && !needed.iter().any(|(nh, _)| nh == &h)
-                    {
-                        needed.push((h, txt.clone()));
-                    }
+        let mut needed: Vec<(String, String)> = Vec::new();
+        for out in &m2.outcomes {
+            if out.fixed_value_div.is_some() || out.algebra.is_some() {
+                continue;
+            }
+            if let Some(ref txt) = out.synthesized_text {
+                let ch = canonical_state_hash(txt);
+                if !v0_by_canon_hash.contains_key(&ch)
+                    && !depth2_seen.contains(&ch)
+                    && !needed.iter().any(|(nh, _)| nh == &ch)
+                {
+                    needed.push((ch, txt.clone()));
                 }
             }
-            if depth2_texts.len() + needed.len() <= MAX_CONTINUATION_OUTCOMES {
-                for (h, txt) in needed {
-                    depth2_seen.insert(h.clone());
-                    depth2_hashes.push(h);
-                    depth2_texts.push(txt);
-                }
+        }
+        if depth2_texts.len() + needed.len() <= MAX_CONTINUATION_OUTCOMES {
+            for (ch, txt) in needed {
+                depth2_seen.insert(ch.clone());
+                depth2_canon_hashes.push(ch);
+                depth2_texts.push(txt);
+            }
+        }
+        depth2_texts.len() < MAX_CONTINUATION_OUTCOMES
+    };
+    'collect_setup_d2: for st in states.iter().filter(|s| s.is_setup_child) {
+        for m2 in &st.m2_cands {
+            if !collect_m2(m2) {
+                break 'collect_setup_d2;
+            }
+        }
+    }
+    let max_m2_len = states
+        .iter()
+        .filter(|s| !s.is_setup_child)
+        .map(|st| st.m2_cands.len())
+        .max()
+        .unwrap_or(0);
+    'collect_d2: for m2_pos in 0..max_m2_len {
+        for st in states.iter().filter(|s| !s.is_setup_child) {
+            if let Some(m2) = st.m2_cands.get(m2_pos)
+                && !collect_m2(m2)
+            {
+                break 'collect_d2;
             }
         }
     }
@@ -611,122 +1096,211 @@ where
     if !depth2_texts.is_empty() {
         let refs: Vec<&str> = depth2_texts.iter().map(String::as_str).collect();
         let d2_prices = batch_eval(&refs);
-        for (h, ml_opt) in depth2_hashes.into_iter().zip(d2_prices) {
+        for (ch, ml_opt) in depth2_canon_hashes.into_iter().zip(d2_prices) {
             if let Some(ml_v) = ml_opt
                 && ml_v.is_finite()
                 && ml_v >= 0.0
             {
-                v0_unified_cache.insert(h, (ml_v * scale).max(0.0));
+                v0_by_canon_hash.insert(ch, (ml_v * scale).max(0.0));
             }
         }
     }
 
-    // 4. Score each expanded state's `m2` moves strictly at depth = 1 using root-anchored
-    //    `v0_unified_cache` (so child `scale == 1.0`, zero double-scaling, zero recursion).
-    let mut continuations: HashMap<String, BranchContinuation> = HashMap::new();
-    let child_hurdle = if min_craft_net_div.is_finite() {
-        min_craft_net_div.max(0.05)
-    } else {
-        0.05
-    };
+    // 4. Construct the induced finite MDP graph: node 0 = root `s0`, nodes 1..=M = expanded `s'`.
+    let n_nodes = 1 + states.len();
+    let mut hash_to_node: HashMap<String, usize> = HashMap::with_capacity(n_nodes);
+    let mut node_canon_hashes: Vec<String> = Vec::with_capacity(n_nodes);
+    hash_to_node.insert(root_canon_hash.clone(), 0);
+    node_canon_hashes.push(root_canon_hash.clone());
+    for (idx, st) in states.iter().enumerate() {
+        hash_to_node.insert(st.canon_hash.clone(), idx + 1);
+        node_canon_hashes.push(st.canon_hash.clone());
+    }
+
+    let mut nodes: Vec<PolicyNode> = Vec::with_capacity(n_nodes);
+    let mut root_actions: Vec<PolicyAction> = Vec::new();
+    let mut root_move_id_to_action_idx: Vec<(String, usize)> = Vec::new();
+
+    for (cand_idx, cand) in candidates.iter().enumerate() {
+        let is_stop = cand.move_id == "stop" || cand.badge.eq_ignore_ascii_case("STOP");
+        let is_finish = cand.badge.eq_ignore_ascii_case("FINISH");
+        let is_cycle = cand.badge.eq_ignore_ascii_case("CYCLE");
+        let is_unveil = cand.move_id == "unveil_required"
+            || cand.move_id == "unveil_echoes"
+            || cand.badge.eq_ignore_ascii_case("UNVEIL");
+        let is_free_unveil = is_unveil && cand.cost_div <= 1e-9;
+        let has_real_outcomes = cand.outcomes.iter().any(|o| o.synthesized_text.is_some());
+        if is_stop || is_finish || is_cycle || (is_free_unveil && !has_real_outcomes) {
+            continue;
+        }
+        if !is_free_unveil
+            && !collected
+                .included_candidates
+                .get(cand_idx)
+                .copied()
+                .unwrap_or(false)
+        {
+            continue;
+        }
+        if let Some(act) =
+            build_policy_action(cand, root_unified, &hash_to_node, &v0_by_canon_hash)
+        {
+            let a_idx = root_actions.len();
+            root_move_id_to_action_idx.push((cand.move_id.clone(), a_idx));
+            root_actions.push(act);
+        }
+    }
+    nodes.push(PolicyNode {
+        v0_div: root_unified,
+        actions: root_actions,
+    });
 
     for st in &states {
-        let v0_s1 = v0_unified_cache
-            .get(&st.hash)
+        let v0_s1 = v0_by_canon_hash
+            .get(&st.canon_hash)
             .copied()
             .unwrap_or(st.est_v0);
-        let child_pricing = V3PriceVerdict {
-            fair_div: v0_s1,
-            fast_div: v0_s1 * 0.90,
-            as_is_ml_div: if scale > 1e-9 { v0_s1 / scale } else { v0_s1 },
-            projected_ml_div: None,
-            source: V3PriceSource::LocalModel,
-            ml_estimate: None,
-            live_comps: None,
-            ..V3PriceVerdict::default()
-        };
-
-        let mut child_hash_to_idx: HashMap<String, usize> = HashMap::new();
-        let mut child_batch_prices: Vec<Option<f64>> = Vec::new();
-        let mut child_included = vec![false; st.m2_cands.len()];
-
-        for (m2_idx, m2) in st.m2_cands.iter().enumerate() {
-            let mut all_available = true;
-            let mut m2_hashes: Vec<String> = Vec::new();
-            for out in &m2.outcomes {
-                if out.fixed_value_div.is_some() || out.algebra.is_some() {
-                    continue;
-                }
-                if let Some(ref txt) = out.synthesized_text {
-                    let norm = normalize_ctrl_alt_c_for_poe2price(txt);
-                    let h = hash_item_text(&norm);
-                    if !v0_unified_cache.contains_key(&h) {
-                        all_available = false;
-                        break;
-                    }
-                    m2_hashes.push(h);
-                }
+        let mut child_actions: Vec<PolicyAction> = Vec::with_capacity(st.m2_cands.len());
+        for m2 in &st.m2_cands {
+            let is_stop = m2.move_id == "stop" || m2.badge.eq_ignore_ascii_case("STOP");
+            let is_placeholder_unveil = m2.badge.eq_ignore_ascii_case("UNVEIL")
+                && m2.cost_div <= 1e-9
+                && m2.outcomes.iter().all(|o| o.synthesized_text.is_none());
+            if is_stop || is_placeholder_unveil {
+                continue;
             }
-            if all_available {
-                for h in m2_hashes {
-                    if !child_hash_to_idx.contains_key(&h) {
-                        let idx = child_batch_prices.len();
-                        child_hash_to_idx.insert(h.clone(), idx);
-                        child_batch_prices.push(v0_unified_cache.get(&h).copied());
-                    }
-                }
-                child_included[m2_idx] = true;
+            if let Some(act) = build_policy_action(m2, v0_s1, &hash_to_node, &v0_by_canon_hash) {
+                child_actions.push(act);
             }
         }
+        nodes.push(PolicyNode {
+            v0_div: v0_s1,
+            actions: child_actions,
+        });
+    }
 
-        let child_collected = CollectedOutcomes {
-            unique_texts: Vec::new(),
-            hash_to_idx: child_hash_to_idx,
-            included_candidates: child_included,
+    // 5. Run exact Howard Policy Iteration + Tarjan SCC linear solver!
+    let pi_res = run_policy_iteration(&nodes, min_craft_net_div);
+
+    // 6. Export converged continuations `V*(s')` for every expanded non-root node `s' > 0`.
+    let mut continuations: HashMap<String, BranchContinuation> = HashMap::new();
+    for (idx, st) in states.iter().enumerate() {
+        let node_idx = idx + 1;
+        let Some(a_idx) = pi_res.policy.get(node_idx).copied().flatten() else {
+            continue;
         };
-
-        let (m2_ranked, _) = score_candidates_with_batch_prices_checked_with_policy(
-            &st.m2_cands,
-            &child_pricing,
-            child_hurdle,
-            &child_collected,
-            &child_batch_prices,
-            false,
-        );
-
-        // First move before STOP is the highest-EV passing continuation move (obeying downside
-        // risk hurdle, min_craft_net_div, and Void Flux no-arbitrage).
-        if let Some(best_m2) = m2_ranked.first() {
-            let is_terminal = best_m2.move_id == "stop"
-                || best_m2.move_id == "vendor"
-                || best_m2.badge.eq_ignore_ascii_case("STOP")
-                || best_m2.badge.eq_ignore_ascii_case("VENDOR")
-                || best_m2.badge.eq_ignore_ascii_case("CHECK");
-            let is_placeholder_unveil = best_m2.badge.eq_ignore_ascii_case("UNVEIL")
-                && best_m2.cost_div <= 1e-9
-                && best_m2.outcomes.iter().all(|o| o.synthesized_text.is_none());
-            if !is_terminal
-                && !is_placeholder_unveil
-                && best_m2.ev_div.is_finite()
-                && best_m2.ev_div > v0_s1 + 0.05
-            {
-                continuations.insert(
-                    st.hash.clone(),
-                    BranchContinuation {
-                        v1_div: round_4dp(best_m2.ev_div),
-                        v0_div: round_4dp(v0_s1),
-                        best_move_id: best_m2.move_id.clone(),
-                        best_short_name: best_m2.short_name.clone(),
-                        best_action_label: best_m2.action_label.clone(),
-                        best_cost_div: best_m2.cost_div,
-                        best_net_div: round_4dp(best_m2.ev_div - v0_s1),
-                    },
-                );
+        let Some(act) = nodes[node_idx].actions.get(a_idx) else {
+            continue;
+        };
+        let v_star = pi_res.values.get(node_idx).copied().unwrap_or(0.0);
+        let v0_s1 = nodes[node_idx].v0_div;
+        if v_star.is_finite() && v_star > v0_s1 + 0.05 {
+            let bc = BranchContinuation {
+                v1_div: round_4dp(v_star),
+                v0_div: round_4dp(v0_s1),
+                best_move_id: act.move_id.clone(),
+                best_short_name: act.short_name.clone(),
+                best_action_label: act.action_label.clone(),
+                best_cost_div: act.cost_div,
+                best_net_div: round_4dp(v_star - v0_s1),
+            };
+            continuations.insert(st.canon_hash.clone(), bc.clone());
+            if st.raw_norm_hash != st.canon_hash {
+                continuations.insert(st.raw_norm_hash.clone(), bc);
             }
         }
     }
 
-    continuations
+    // 7. Evaluate every top-level root move `m` via `evaluate_root_action_with_cycle` (`pi_m`)
+    //    so each root move gets its exact fixed-point branch values AND auto-detected SCC cycle!
+    let mut root_move_evals: HashMap<String, RootMovePolicyEval> =
+        HashMap::with_capacity(root_move_id_to_action_idx.len());
+    for (move_id, a_idx) in root_move_id_to_action_idx {
+        let (ev, cycle_opt) = evaluate_root_action_with_cycle(&nodes, &pi_res.policy, a_idx);
+        let root_ok = ev.valid.first().copied().unwrap_or(false);
+        let v_root = if root_ok {
+            ev.values.first().copied().unwrap_or(root_unified)
+        } else {
+            root_unified
+        };
+        let profitable_loop = root_ok && v_root > root_unified + 0.05;
+
+        let mut state_values: HashMap<String, f64> = HashMap::new();
+        if profitable_loop && cycle_opt.is_some() {
+            state_values.insert(root_canon_hash.clone(), round_4dp(v_root));
+        }
+        for (idx, st) in states.iter().enumerate() {
+            let node_idx = idx + 1;
+            if pi_res.policy.get(node_idx).copied().flatten().is_none() {
+                continue;
+            }
+            // Use `pi_m`'s solved SCC value when `m` itself forms a profitable loop; otherwise
+            // use converged `V*(s')` (a rational player who accidentally lands back at `s0` after
+            // a suboptimal move follows `pi*(s0)`, not a losing loop!).
+            let v_node = if profitable_loop && ev.valid.get(node_idx).copied().unwrap_or(false) {
+                ev.values[node_idx]
+            } else {
+                pi_res.values[node_idx]
+            };
+            if v_node.is_finite() {
+                state_values.insert(st.canon_hash.clone(), round_4dp(v_node));
+            }
+        }
+
+        root_move_evals.insert(
+            move_id,
+            RootMovePolicyEval {
+                v_root_div: round_4dp(v_root),
+                state_values,
+                cycle: if profitable_loop { cycle_opt } else { None },
+            },
+        );
+    }
+
+    let root_v_star = round_4dp(
+        pi_res
+            .values
+            .first()
+            .copied()
+            .unwrap_or(root_unified)
+            .max(root_unified),
+    );
+
+    PolicyContinuations {
+        continuations,
+        root_move_evals,
+        root_canon_hash,
+        root_v_star,
+        iterations: pi_res.iterations,
+        converged: pi_res.converged,
+    }
+}
+
+/// Compute exact Bellman optimal continuations `V*(s')` for every unique Depth-1 branch state `s'`
+/// (delegating to [`compute_policy_continuations`] — Howard Policy Iteration + Tarjan SCC exact
+/// cycle solver).
+pub fn compute_branch_continuations<F>(
+    candidates: &[CandidateMove],
+    pricing: &V3PriceVerdict,
+    min_craft_net_div: f64,
+    collected: &CollectedOutcomes,
+    batch_prices: &[Option<f64>],
+    bellman: &BellmanContext<'_>,
+    batch_eval: F,
+) -> HashMap<String, BranchContinuation>
+where
+    F: FnMut(&[&str]) -> Vec<Option<f64>>,
+{
+    compute_policy_continuations(
+        candidates,
+        pricing,
+        min_craft_net_div,
+        collected,
+        batch_prices,
+        bellman,
+        batch_eval,
+    )
+    .continuations
 }
 
 /// Pure `<1ms` ratio-anchoring, downside-hurdle, and ranking pass with explicit `allow_vendor`
@@ -740,20 +1314,21 @@ pub fn score_candidates_with_batch_prices_checked_with_policy(
     batch_prices: &[Option<f64>],
     allow_vendor: bool,
 ) -> (Vec<AdvisorMove>, usize) {
-    let empty_cont: HashMap<String, BranchContinuation> = HashMap::new();
-    score_candidates_with_continuation_and_policy(
+    let empty_policy = PolicyContinuations::default();
+    score_candidates_with_policy_and_cycles(
         candidates,
         pricing,
         min_craft_net_div,
         collected,
         batch_prices,
-        &empty_cont,
+        &empty_policy,
         allow_vendor,
     )
 }
 
-/// Pure `<1ms` ratio-anchoring, Depth-2 Bellman continuation substitution (`V_1(s')`),
-/// downside-hurdle, and ranking pass with explicit `allow_vendor` policy.
+/// Pure `<1ms` ratio-anchoring, continuation substitution (`V*(s')`), downside-hurdle, and ranking
+/// pass with explicit `allow_vendor` policy (backwards-compatible wrapper accepting a plain
+/// `BranchContinuation` map).
 #[allow(clippy::too_many_arguments)]
 pub fn score_candidates_with_continuation_and_policy(
     candidates: &[CandidateMove],
@@ -764,6 +1339,34 @@ pub fn score_candidates_with_continuation_and_policy(
     continuations: &HashMap<String, BranchContinuation>,
     allow_vendor: bool,
 ) -> (Vec<AdvisorMove>, usize) {
+    let policy_cont = PolicyContinuations {
+        continuations: continuations.clone(),
+        ..Default::default()
+    };
+    score_candidates_with_policy_and_cycles(
+        candidates,
+        pricing,
+        min_craft_net_div,
+        collected,
+        batch_prices,
+        &policy_cont,
+        allow_vendor,
+    )
+}
+
+/// Pure `<1ms` ratio-anchoring, Howard Policy Iteration / Tarjan SCC continuation substitution
+/// (`V*(s')`), automatic SCC loop plan-step annotation, downside-hurdle, and ranking pass.
+#[allow(clippy::too_many_arguments)]
+pub fn score_candidates_with_policy_and_cycles(
+    candidates: &[CandidateMove],
+    pricing: &V3PriceVerdict,
+    min_craft_net_div: f64,
+    collected: &CollectedOutcomes,
+    batch_prices: &[Option<f64>],
+    policy_cont: &PolicyContinuations,
+    allow_vendor: bool,
+) -> (Vec<AdvisorMove>, usize) {
+    let continuations = &policy_cont.continuations;
     if pricing.source == V3PriceSource::Unavailable {
         return (
             vec![AdvisorMove {
@@ -960,30 +1563,40 @@ pub fn score_candidates_with_continuation_and_policy(
             }
         }
 
-        // Depth-2 Bellman substitution: AFTER the V_0 monotonicity clamp and BEFORE no-arbitrage /
-        // EV / downside accumulation, substitute V_1(s') whenever an optimal continuation strictly
-        // dominates V_0(s') by > 0.05d.
+        // Exact Howard Policy Iteration / Tarjan SCC continuation substitution: AFTER the V_0
+        // monotonicity clamp and BEFORE no-arbitrage / EV / downside accumulation, substitute
+        // exact converged `V*(s')` (or `V^{pi_m}(s')` for cyclic root moves) whenever it strictly
+        // dominates `V_0(s')` by > 0.05d.
+        let rm_eval_opt = policy_cont.root_move_evals.get(&cand.move_id);
         let allow_continuation = !is_stop
             && !is_placeholder_unveil
-            && !continuations.is_empty()
+            && (!continuations.is_empty() || rm_eval_opt.is_some())
             && !cand.badge.eq_ignore_ascii_case("FINISH")
             && !cand.badge.eq_ignore_ascii_case("CYCLE");
-        let mut applied_conts: Vec<Option<&BranchContinuation>> = vec![None; cand.outcomes.len()];
+        let mut applied_conts: Vec<Option<(&BranchContinuation, f64)>> =
+            vec![None; cand.outcomes.len()];
         if allow_continuation {
             for (out_idx, out) in cand.outcomes.iter().enumerate() {
                 if out.fixed_value_div.is_some() {
                     continue;
                 }
                 if let Some(ref txt) = out.synthesized_text {
-                    let norm = normalize_ctrl_alt_c_for_poe2price(txt);
-                    let h = hash_item_text(&norm);
-                    if let Some(cont) = continuations.get(&h) {
-                        let cont_val = round_4dp((cont.v1_div - out.extra_cost_div).max(0.0));
-                        if cont.v1_div > resolved_vals[out_idx] + 0.05
+                    let ch = canonical_state_hash(txt);
+                    let raw_h = hash_item_text(&normalize_ctrl_alt_c_for_poe2price(txt));
+                    let cont_opt = continuations.get(&ch).or_else(|| continuations.get(&raw_h));
+                    let exact_v_opt = rm_eval_opt
+                        .and_then(|rm| rm.state_values.get(&ch).copied())
+                        .or_else(|| cont_opt.map(|c| c.v1_div));
+
+                    if let Some(exact_v) = exact_v_opt {
+                        let cont_val = round_4dp((exact_v - out.extra_cost_div).max(0.0));
+                        if exact_v > resolved_vals[out_idx] + 0.05
                             && cont_val > resolved_vals[out_idx] + 0.05
                         {
                             resolved_vals[out_idx] = cont_val;
-                            applied_conts[out_idx] = Some(cont);
+                            if let Some(cont) = cont_opt {
+                                applied_conts[out_idx] = Some((cont, round_4dp(exact_v)));
+                            }
                         }
                     }
                 }
@@ -1051,7 +1664,7 @@ pub fn score_candidates_with_continuation_and_policy(
             }
 
             let label = match cont_opt {
-                Some(cont) => format!("{} -> {}", out.label, cont.best_short_name),
+                Some((cont, _)) => format!("{} -> {}", out.label, cont.best_short_name),
                 None => out.label.clone(),
             };
 
@@ -1074,41 +1687,47 @@ pub fn score_candidates_with_continuation_and_policy(
                 && applied_conts.iter().all(Option::is_some)
                 && applied_conts
                     .first()
-                    .and_then(|c| c.map(|b| b.best_move_id.as_str()))
+                    .and_then(|c| c.map(|(b, _)| b.best_move_id.as_str()))
                     .is_some_and(|first_id| {
                         applied_conts
                             .iter()
-                            .all(|c| c.is_some_and(|b| b.best_move_id == first_id))
+                            .all(|c| c.is_some_and(|(b, _)| b.best_move_id == first_id))
                     });
             if all_share_dominant {
-                if let Some(Some(cont)) = applied_conts.first() {
+                if let Some(Some((cont, exact_v))) = applied_conts.first() {
                     plan_steps.push(format!(
                         "Next step: {} (~{:.2}d -> {:.2}d)",
-                        cont.best_action_label, cont.best_cost_div, cont.v1_div
+                        cont.best_action_label, cont.best_cost_div, exact_v
                     ));
                 }
             } else {
                 let mut seen_hit_ids: HashSet<&str> = HashSet::new();
                 let mut seen_miss_ids: HashSet<&str> = HashSet::new();
                 for (out_idx, cont_opt) in applied_conts.iter().enumerate() {
-                    let Some(cont) = cont_opt else {
+                    let Some((cont, exact_v)) = cont_opt else {
                         continue;
                     };
                     if cand.outcomes[out_idx].is_hit {
                         if seen_hit_ids.insert(cont.best_move_id.as_str()) {
                             plan_steps.push(format!(
                                 "Next step: {} (~{:.2}d -> {:.2}d)",
-                                cont.best_action_label, cont.best_cost_div, cont.v1_div
+                                cont.best_action_label, cont.best_cost_div, exact_v
                             ));
                         }
                     } else if seen_miss_ids.insert(cont.best_move_id.as_str()) {
                         plan_steps.push(format!(
                             "On miss: Recover with {} (~{:.2}d -> {:.2}d)",
-                            cont.best_action_label, cont.best_cost_div, cont.v1_div
+                            cont.best_action_label, cont.best_cost_div, exact_v
                         ));
                     }
                 }
             }
+        }
+        if !no_arb_capped
+            && allow_continuation
+            && let Some(cyc) = rm_eval_opt.and_then(|rm| rm.cycle.as_ref())
+        {
+            plan_steps.push(cyc.description.clone());
         }
 
         // For `finish_q20_iron`, `pricing.fair_div` already reflects the projected post-Q20/
@@ -1445,7 +2064,7 @@ fn build_transparent_summary(
     } else {
         0.0
     };
-    let hit_word = if matches!(cand.move_id.as_str(), "essence_breach" | "essence_horror") {
+    let hit_word = if cand.move_id.starts_with("essence_") || cand.move_id == "fracturing_orb" {
         "keep"
     } else {
         "hit"

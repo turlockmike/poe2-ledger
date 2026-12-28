@@ -1,0 +1,3408 @@
+//! Pure-Rust exact target-spec Bellman MDP crafting optimizer (`poe2-craft-sim`).
+//!
+//! Solves a finite-state single-craft target specification as an exact Stochastic Shortest Path
+//! Markov Decision Process using **Howard Policy Iteration + iterative Tarjan SCC decomposition +
+//! dense Gaussian elimination** ([`crate::markov::solve_linear_system`]), verified by an exact
+//! post-solve Bellman optimality residual and deterministic seeded Monte Carlo rollouts.
+//!
+//! Every modifier pool, family exclusion (`shares_group`), currency legality gate, Well of Souls
+//! reveal (`Draw::well`), Abyssal Lord Omen rule, Catalyst weight multiplier, Essence `Crafted`
+//! 1/1 cap, and `Fracturing Orb` `>= 4` non-desecrated gate is derived strictly from
+//! [`poe2_craft_solver::Poe2Db`] and [`poe2_craft_solver::SolverPrices`] with zero hardcoded
+//! fallback prices or per-slot mod shortcuts.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::fmt;
+
+use poe2_craft_solver::estimates::{
+    BONE_PREFIX_CHANCE, BONE_SIDE, CATALYST_BASE_QUALITY, CATALYST_GAIN, CATALYST_WEIGHT,
+    Estimate, HIDDEN_ORDINARY_WEIGHTS, SIDE_BY_WEIGHT, SIDE_SPLIT, catalyst_weight_multiplier,
+    expected_catalysts_for_quality,
+};
+use poe2_craft_solver::orbs::ABYSSAL_LORD_OMENS;
+use poe2_craft_solver::poe2db::{EssenceMod, Poe2Db, PooledTier};
+use poe2_craft_solver::solver::{CATALYST_SPECS, SolverPrices};
+use poe2_craft_solver::state::{
+    CAT_ARMOUR, CAT_JEWEL, CAT_JEWELLERY, CAT_QUIVER, CAT_WEAPON, RARITY_MAGIC, RARITY_RARE,
+    SLOT_AMULET, SLOT_RING, slot_category, slot_key_to_id, slot_max_ps,
+};
+use poe2_craft_solver::{Draw, DrawMod, WELL_CHOICES, shares_group, with_rerolls};
+use serde::{Deserialize, Serialize};
+
+use crate::funnel::percentile_sorted;
+use crate::markov::solve_linear_system;
+use crate::odds::{AffixSide, CurrencyGrade, resolve_slot_key, resolve_target_alias_families};
+use crate::rng::SimRng;
+
+/// Default number of deterministic Monte Carlo rollouts run against the optimal policy.
+pub const DEFAULT_MDP_ROLLOUTS: usize = 10_000;
+/// Default deterministic PRNG seed for policy rollouts.
+pub const DEFAULT_MDP_SEED: u64 = 42;
+/// Maximum number of simultaneous target modifiers supported in the bitmask state space.
+pub const MAX_MDP_TARGETS: usize = 6;
+/// Safety step cap per Monte Carlo rollout.
+pub const MAX_ROLLOUT_STEPS: usize = 2_000;
+/// Maximum Howard policy-iteration sweeps before halting.
+pub const MAX_POLICY_ITERS: usize = 64;
+
+/// Default reachable state-space cap if `MdpSpec::max_states` is not overridden.
+const DEFAULT_MAX_STATES: usize = 25_000;
+/// Tolerance for policy improvement tie-breaking (prevents cycling on floating-point noise).
+const POLICY_IMPROVE_TOL: f64 = 1e-11;
+/// Tolerance for singular diagonal checks in singleton SCC solves.
+const SINGLETON_DENOM_TOL: f64 = 1e-12;
+/// Craft-vs-Buy toss-up band (`±5%`).
+const TOSSUP_BAND_PCT: f64 = 5.0;
+
+/// Desecration state tag inside [`MdpState::desec_state`].
+pub const DESEC_NONE: u8 = 0;
+pub const DESEC_JUNK: u8 = 1;
+pub const DESEC_HIT: u8 = 2;
+
+/// Fracture state tag inside [`MdpState::fractured`].
+pub const FRAC_NONE: u8 = 0;
+pub const FRAC_JUNK_P: u8 = 1;
+pub const FRAC_JUNK_S: u8 = 2;
+pub const FRAC_HIT: u8 = 3;
+
+/// Errors returned when validating or solving an [`MdpSpec`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum MdpError {
+    EmptyTargets,
+    TooManyTargets { count: usize, max: usize },
+    UnknownSlot(String),
+    InvalidTarget { index: usize, reason: String },
+    InvalidParameter { name: String, reason: String },
+    TooManyTargetSlots { side: String, count: u8, max: u8 },
+    StateSpaceExceeded { count: usize, max: usize },
+    UnreachableGoal { reason: String },
+    LinearSolveFailed(String),
+}
+
+impl fmt::Display for MdpError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::EmptyTargets => write!(f, "MDP target specification must define at least one target modifier"),
+            Self::TooManyTargets { count, max } => {
+                write!(f, "MDP supports at most {max} target modifiers, got {count}")
+            }
+            Self::UnknownSlot(msg) => write!(f, "{msg}"),
+            Self::InvalidTarget { index, reason } => {
+                write!(f, "invalid target #{index}: {reason}")
+            }
+            Self::InvalidParameter { name, reason } => {
+                write!(f, "invalid parameter '{name}': {reason}")
+            }
+            Self::TooManyTargetSlots { side, count, max } => {
+                write!(f, "requested {count} {side} targets, but slot supports at most {max}")
+            }
+            Self::StateSpaceExceeded { count, max } => {
+                write!(f, "reachable MDP state space exceeded limit ({count} > {max})")
+            }
+            Self::UnreachableGoal { reason } => {
+                write!(f, "goal state is unreachable from start state: {reason}")
+            }
+            Self::LinearSolveFailed(msg) => write!(f, "linear solve failed: {msg}"),
+        }
+    }
+}
+
+impl std::error::Error for MdpError {}
+
+/// Starting rarity of the crafting base.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StartRarity {
+    #[default]
+    Magic,
+    Rare,
+}
+
+impl StartRarity {
+    #[inline]
+    pub const fn as_u8(self) -> u8 {
+        match self {
+            Self::Magic => RARITY_MAGIC,
+            Self::Rare => RARITY_RARE,
+        }
+    }
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_ilvl() -> u8 {
+    82
+}
+
+fn default_rollouts() -> usize {
+    DEFAULT_MDP_ROLLOUTS
+}
+
+fn default_seed() -> u64 {
+    DEFAULT_MDP_SEED
+}
+
+/// One target modifier requirement in an [`MdpSpec`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TargetModSpec {
+    /// Human-readable display label (e.g. `"T1 Movement Speed"`).
+    pub label: String,
+    /// Affix side (`AffixSide::Prefix` or `AffixSide::Suffix`; `Both` is rejected).
+    pub side: AffixSide,
+    /// Accepted `poe2db_1_0.json` family names (case-insensitive, alias-expanded).
+    pub families: Vec<String>,
+    /// Maximum PoE2 tier rank (`Some(1)` = T1 only, `Some(2)` = T1–T2, `None`/`Some(0)` = any).
+    #[serde(default, alias = "min_tier")]
+    pub max_tier: Option<u8>,
+    /// Whether Abyssal Desecration (Well of Souls) may satisfy this target.
+    #[serde(default = "default_true")]
+    pub allow_desecrated: bool,
+    /// Whether Essences / Alloys may satisfy this target.
+    #[serde(default = "default_true")]
+    pub allow_essence: bool,
+}
+
+/// Base cost and brick-recovery economics (3-to-1 Reforging Bench + off-meta resale bailout).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct RecoveryConfig {
+    /// Upfront cost of one crafting base in Divine Orbs.
+    #[serde(default)]
+    pub base_cost_div: f64,
+    /// Enable PoE2 3-to-1 Reforging Bench recycling (effective replacement base cost `2/3`).
+    #[serde(default)]
+    pub recycle_3_to_1: bool,
+    /// Corrupted bases/bricks cannot be placed into the Reforging Bench.
+    #[serde(default)]
+    pub corrupted: bool,
+    /// Optional per-brick Reforging Bench friction/fee in Divine Orbs.
+    #[serde(default)]
+    pub reforge_fee_div: f64,
+    /// Flat off-meta resale bailout value in Divine Orbs when restarting any brick.
+    #[serde(default)]
+    pub bailout_value_div: f64,
+    /// Partial-hit resale values in Divine Orbs keyed by hit count (`1..=6`).
+    #[serde(default)]
+    pub partial_hit_resale_div: BTreeMap<u8, f64>,
+}
+
+impl RecoveryConfig {
+    /// Partial-hit trade resale value in Divine Orbs for `hit_count` matched target mods.
+    pub fn resale_for_hits(&self, hit_count: u8) -> f64 {
+        self.partial_hit_resale_div
+            .get(&hit_count)
+            .copied()
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(0.0)
+    }
+}
+
+/// Complete single-craft target specification solved by [`solve_mdp`].
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MdpSpec {
+    #[serde(default)]
+    pub name: String,
+    /// Canonical `poe2db_1_0.json` slot key (e.g. `"Ring"`, `"Boots (INT)"`, `"Amulet"`).
+    pub slot_key: String,
+    #[serde(default = "default_ilvl")]
+    pub ilvl: u8,
+    #[serde(default)]
+    pub start_rarity: StartRarity,
+    /// 0-based indices into `targets` already present on the purchased starting base.
+    #[serde(default)]
+    pub start_hits: Vec<usize>,
+    #[serde(default)]
+    pub start_junk_p: u8,
+    #[serde(default)]
+    pub start_junk_s: u8,
+    /// Starting Desecration state (`0` = none, `1` = desecrated junk, `2` = desecrated hit).
+    #[serde(default)]
+    pub start_desec_state: u8,
+    /// Starting Fracture state (`0` = none, `1` = fractured junk, `2` = fractured hit).
+    #[serde(default)]
+    pub start_fractured: u8,
+    /// Whether the starting base already holds a `{ Crafted }` Essence/Alloy modifier (1/1 cap).
+    #[serde(default)]
+    pub start_crafted_used: bool,
+    pub targets: Vec<TargetModSpec>,
+    #[serde(default)]
+    pub recovery: RecoveryConfig,
+    /// Optional finished-item market purchase price in Divine Orbs for Craft-vs-Buy comparison.
+    #[serde(default, alias = "buy_price_div")]
+    pub market_price_div: Option<f64>,
+    #[serde(default = "default_true")]
+    pub allow_catalysts: bool,
+    #[serde(default = "default_true")]
+    pub allow_desecrate: bool,
+    #[serde(default = "default_true")]
+    pub allow_lord_omens: bool,
+    #[serde(default = "default_true")]
+    pub allow_annul: bool,
+    #[serde(default = "default_true")]
+    pub allow_omen_of_light: bool,
+    #[serde(default = "default_true")]
+    pub allow_essences: bool,
+    /// Opt-in `Fracturing Orb` (`>= 4` non-desecrated explicit modifiers required).
+    #[serde(default)]
+    pub allow_fracture: bool,
+    /// When `true` and both sides are open, weight Prefix vs Suffix 50/50 instead of by weight.
+    #[serde(default)]
+    pub side_split: bool,
+    #[serde(default = "default_rollouts")]
+    pub rollouts: usize,
+    #[serde(default = "default_seed")]
+    pub seed: u64,
+    /// Optional maximum reachable state count guard.
+    #[serde(default)]
+    pub max_states: Option<usize>,
+}
+
+/// Abstract finite MDP crafting state.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct MdpState {
+    /// `1` = Magic, `2` = Rare.
+    pub rarity: u8,
+    /// Bitmask over `0..targets.len()` indicating which target modifiers are present.
+    pub hit_mask: u8,
+    /// Count of non-target prefixes on the item.
+    pub junk_p: u8,
+    /// Count of non-target suffixes on the item.
+    pub junk_s: u8,
+    /// `0` = no desecrated mod, `1` = desecrated junk mod, `2` = desecrated target mod.
+    pub desec_state: u8,
+    /// `0` = unfractured, `1` = fractured junk prefix, `2` = fractured junk suffix, `3` = fractured target mod.
+    pub fractured: u8,
+    /// `true` once a `{ Crafted }` Essence/Alloy modifier consumes the 1/1 Crafted cap.
+    pub crafted_used: bool,
+}
+
+/// Craft-vs-Buy economic recommendation band (`< -5%` Craft, `±5%` TossUp, `> +5%` Buy).
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CraftVsBuyVerdict {
+    Craft,
+    TossUp,
+    Buy,
+}
+
+impl CraftVsBuyVerdict {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Craft => "CRAFT",
+            Self::TossUp => "TOSS-UP",
+            Self::Buy => "BUY",
+        }
+    }
+}
+
+/// Craft-vs-Buy comparison against a known market listing price.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CraftVsBuySummary {
+    pub market_price_div: f64,
+    pub expected_craft_cost_div: f64,
+    /// Positive when crafting is cheaper than buying (`market_price_div - expected_craft_cost_div`).
+    pub savings_div: f64,
+    /// Percentage delta of craft cost relative to market price (`(craft - market) / market * 100`).
+    pub delta_pct: f64,
+    /// Fraction of Monte Carlo craft rollouts that finished strictly cheaper than `market_price_div`.
+    pub prob_cheaper_than_buy: f64,
+    pub verdict: CraftVsBuyVerdict,
+}
+
+/// One optimal decision row for a reachable non-goal state.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MdpPolicyRow {
+    pub state: MdpState,
+    pub state_label: String,
+    pub action: String,
+    pub step_cost_div: f64,
+    pub p_progress: f64,
+    pub expected_remaining_div: f64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub estimates: Vec<String>,
+}
+
+/// Complete exact Bellman MDP solution + Monte Carlo risk distribution.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MdpSolution {
+    pub name: String,
+    pub slot_key: String,
+    pub ilvl: u8,
+    pub base_cost_div: f64,
+    pub effective_restart_cost_div: f64,
+    pub effective_bailout_div: f64,
+    pub recycle_3_to_1: bool,
+    pub corrupted: bool,
+    pub start_state: MdpState,
+    pub goal_mask: u8,
+    pub expected_remaining_div: f64,
+    pub expected_cost_div: f64,
+    pub bellman_residual: f64,
+    pub policy_iterations: usize,
+    pub states_explored: usize,
+    pub reachable_policy_states: usize,
+    pub rollouts: usize,
+    pub rollouts_completed: usize,
+    pub seed: u64,
+    pub mc_mean_div: f64,
+    pub mc_std_div: f64,
+    pub mc_p10_div: f64,
+    pub mc_p50_div: f64,
+    pub mc_p90_div: f64,
+    pub mc_p95_div: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub craft_vs_buy: Option<CraftVsBuySummary>,
+    pub policy: Vec<MdpPolicyRow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub estimates: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_prices: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+// =========================================================================
+// Pure Recovery Helpers (Exact Port of poe2-craftsim/model.py)
+// =========================================================================
+
+/// Effective replacement base cost with PoE2 3-to-1 Reforging Bench recycling.
+///
+/// Uncorrupted bricked bases recycled 3-for-1 reduce amortized replacement cost to
+/// `base_cost_div * (2/3) + reforge_fee_div`. Disabled when `!recycle_3_to_1 || corrupted`.
+pub fn effective_restart_cost_with_3_to_1(
+    base_cost_div: f64,
+    recycle_3_to_1: bool,
+    corrupted: bool,
+    reforge_fee_div: f64,
+) -> f64 {
+    let cost = if base_cost_div.is_finite() && base_cost_div > 0.0 {
+        base_cost_div
+    } else {
+        0.0
+    };
+    let fee = if reforge_fee_div.is_finite() && reforge_fee_div > 0.0 {
+        reforge_fee_div
+    } else {
+        0.0
+    };
+    if !recycle_3_to_1 || corrupted {
+        cost
+    } else {
+        cost * (2.0 / 3.0) + fee
+    }
+}
+
+/// Per-brick salvage credit recovered from 3-to-1 Reforging Bench recycling:
+/// `(base_cost_div / 3.0 - reforge_fee_div).max(0.0)` when uncorrupted & enabled, else `0.0`.
+pub fn recycle_3_to_1_salvage_value(
+    base_cost_div: f64,
+    recycle_3_to_1: bool,
+    corrupted: bool,
+    reforge_fee_div: f64,
+) -> f64 {
+    let cost = if base_cost_div.is_finite() && base_cost_div > 0.0 {
+        base_cost_div
+    } else {
+        0.0
+    };
+    let fee = if reforge_fee_div.is_finite() && reforge_fee_div > 0.0 {
+        reforge_fee_div
+    } else {
+        0.0
+    };
+    if !recycle_3_to_1 || corrupted {
+        0.0
+    } else {
+        (cost / 3.0 - fee).max(0.0)
+    }
+}
+
+/// Optimal recovery value realized from an abandoned or bricked craft:
+/// `max(max(bailout_value_div, partial_hit_resale_div), salvage)` (since an item can either be
+/// sold on trade OR fed into the Reforging Bench, never both).
+pub fn effective_bailout_value(
+    base_cost_div: f64,
+    bailout_value_div: f64,
+    recycle_3_to_1: bool,
+    corrupted: bool,
+    reforge_fee_div: f64,
+    partial_hit_resale_div: f64,
+) -> f64 {
+    let bv = if bailout_value_div.is_finite() && bailout_value_div > 0.0 {
+        bailout_value_div
+    } else {
+        0.0
+    };
+    let phr = if partial_hit_resale_div.is_finite() && partial_hit_resale_div > 0.0 {
+        partial_hit_resale_div
+    } else {
+        0.0
+    };
+    let resale = bv.max(phr);
+    let salvage =
+        recycle_3_to_1_salvage_value(base_cost_div, recycle_3_to_1, corrupted, reforge_fee_div);
+    resale.max(salvage)
+}
+
+// =========================================================================
+// Internal Compiled Problem & Data-Driven Action Builder
+// =========================================================================
+
+#[derive(Clone, Debug)]
+struct CompiledTarget {
+    label: String,
+    side: AffixSide,
+    /// Canonical lowercase families (after alias expansion) accepted by this target.
+    families_lower: Vec<String>,
+    /// Original / expanded family strings used to seed representative blocked sets.
+    families_canonical: Vec<String>,
+    max_tier: Option<u8>,
+    allow_desecrated: bool,
+    allow_essence: bool,
+}
+
+impl CompiledTarget {
+    fn matches_family(&self, family: &str) -> bool {
+        let low = family.trim().to_ascii_lowercase();
+        self.families_lower.iter().any(|f| f == &low)
+    }
+
+    fn matches_tier(&self, tier: &PooledTier) -> bool {
+        if let Some(limit) = self.max_tier
+            && tier.tier > 0
+            && tier.tier > limit
+        {
+            return false;
+        }
+        self.matches_family(&tier.family)
+    }
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+enum AddOutcome {
+    Hit(usize),
+    JunkPrefix,
+    JunkSuffix,
+}
+
+#[derive(Clone, Debug)]
+struct AddDist {
+    outcomes: Vec<(AddOutcome, f64)>,
+    estimates: Vec<&'static Estimate>,
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
+struct AddMemoKey {
+    rarity: u8,
+    hit_mask: u8,
+    junk_p: u8,
+    junk_s: u8,
+    /// `0` = Both, `1` = Prefix, `2` = Suffix
+    side_code: u8,
+    min_ilvl: u8,
+    cat_tag_bit: u16,
+}
+
+#[derive(Clone, Debug)]
+struct RawAction {
+    name: String,
+    cost_div: f64,
+    is_restart: bool,
+    transitions: Vec<(MdpState, f64)>,
+    estimates: Vec<&'static Estimate>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct IndexedAction {
+    name: String,
+    cost_div: f64,
+    is_restart: bool,
+    transitions: Vec<(usize, f64)>,
+    estimates: Vec<&'static Estimate>,
+}
+
+fn price_div_strict(
+    prices: &SolverPrices,
+    name: &str,
+    missing: &mut BTreeSet<String>,
+) -> Option<f64> {
+    if name.eq_ignore_ascii_case("Exalted Orb") {
+        if let Some(p) = prices.price_div(name) {
+            return Some(p);
+        }
+        return Some(1.0 / prices.effective_epd());
+    }
+    if let Some(p) = prices.price_div(name) {
+        Some(p)
+    } else {
+        missing.insert(name.to_string());
+        None
+    }
+}
+
+fn sum_prices_div_strict(
+    prices: &SolverPrices,
+    names: &[&str],
+    missing: &mut BTreeSet<String>,
+) -> Option<f64> {
+    let mut total = 0.0_f64;
+    let mut all_ok = true;
+    for &nm in names {
+        if let Some(p) = price_div_strict(prices, nm, missing) {
+            total += p;
+        } else {
+            all_ok = false;
+        }
+    }
+    all_ok.then_some(total)
+}
+
+fn merge_state_transitions(raw: Vec<(MdpState, f64)>) -> Vec<(MdpState, f64)> {
+    let mut acc: BTreeMap<MdpState, f64> = BTreeMap::new();
+    for (st, p) in raw {
+        if p.is_finite() && p > 1e-15 {
+            *acc.entry(st).or_insert(0.0) += p;
+        }
+    }
+    let sum: f64 = acc.values().sum();
+    if sum <= 0.0 {
+        return Vec::new();
+    }
+    acc.into_iter()
+        .map(|(st, p)| {
+            let norm = if (sum - 1.0).abs() > 1e-14 && (sum - 1.0).abs() < 1e-6 {
+                p / sum
+            } else {
+                p
+            };
+            (st, norm)
+        })
+        .collect()
+}
+
+fn dedup_estimates(ests: &[&'static Estimate]) -> Vec<&'static Estimate> {
+    let mut out: Vec<&'static Estimate> = Vec::new();
+    for &e in ests {
+        if !out.iter().any(|existing| existing.name == e.name) {
+            out.push(e);
+        }
+    }
+    out
+}
+
+fn side_to_str(side: AffixSide) -> &'static str {
+    match side {
+        AffixSide::Prefix => "prefix",
+        AffixSide::Suffix => "suffix",
+        AffixSide::Both => "both",
+    }
+}
+
+struct CraftMdpBuilder<'a> {
+    db: &'a Poe2Db,
+    prices: &'a SolverPrices,
+    spec: &'a MdpSpec,
+    slot_key: String,
+    slot_id: u8,
+    slot_cat: u8,
+    max_p: u8,
+    max_s: u8,
+    targets: Vec<CompiledTarget>,
+    goal_mask: u8,
+    start: MdpState,
+    /// Deterministic candidate junk families (non-target) ordered by descending weight, then name.
+    junk_candidates_p: Vec<String>,
+    junk_candidates_s: Vec<String>,
+    /// Precomputed catalyst tag bitmask per target index (derived purely from `Poe2Db` tags).
+    target_cat_masks: Vec<u16>,
+    /// Memoized add distributions keyed by `(rarity, hit_mask, junk_p, junk_s, side, min_ilvl, cat_tag_bit)`.
+    add_memo: HashMap<AddMemoKey, AddDist>,
+    /// All unpriced currencies skipped during action generation.
+    missing_prices: BTreeSet<String>,
+}
+
+impl<'a> CraftMdpBuilder<'a> {
+    fn new(
+        db: &'a Poe2Db,
+        spec: &'a MdpSpec,
+        prices: &'a SolverPrices,
+        extra_slot_keys: &[String],
+    ) -> Result<Self, MdpError> {
+        validate_spec_scalars(spec)?;
+
+        let slot_key =
+            crate::odds::resolve_slot_key_with_candidates(db, &spec.slot_key, extra_slot_keys)
+                .map_err(MdpError::UnknownSlot)?;
+        let slot_id = slot_key_to_id(&slot_key);
+        let slot_cat = slot_category(slot_id);
+        let (max_p, max_s) = slot_max_ps(slot_id);
+
+        if spec.targets.is_empty() {
+            return Err(MdpError::EmptyTargets);
+        }
+        if spec.targets.len() > MAX_MDP_TARGETS {
+            return Err(MdpError::TooManyTargets {
+                count: spec.targets.len(),
+                max: MAX_MDP_TARGETS,
+            });
+        }
+
+        let mut targets = Vec::with_capacity(spec.targets.len());
+        let mut p_targets = 0u8;
+        let mut s_targets = 0u8;
+
+        for (idx, t) in spec.targets.iter().enumerate() {
+            if t.side == AffixSide::Both {
+                return Err(MdpError::InvalidTarget {
+                    index: idx,
+                    reason: "target side must be 'prefix' or 'suffix', not 'both'".to_string(),
+                });
+            }
+            if t.max_tier == Some(0) {
+                return Err(MdpError::InvalidTarget {
+                    index: idx,
+                    reason: "max_tier must be >= 1 when specified".to_string(),
+                });
+            }
+            let mut families_lower = Vec::new();
+            let mut families_canonical = Vec::new();
+            for raw in &t.families {
+                let trimmed = raw.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let expanded = resolve_target_alias_families(trimmed);
+                if !expanded.is_empty() {
+                    for &ef in expanded {
+                        let low = ef.to_ascii_lowercase();
+                        if !families_lower.contains(&low) {
+                            families_lower.push(low);
+                            families_canonical.push(ef.to_string());
+                        }
+                    }
+                } else {
+                    let low = trimmed.to_ascii_lowercase();
+                    if !families_lower.contains(&low) {
+                        families_lower.push(low);
+                        families_canonical.push(trimmed.to_string());
+                    }
+                }
+            }
+            if families_lower.is_empty() {
+                return Err(MdpError::InvalidTarget {
+                    index: idx,
+                    reason: "target must specify at least one non-empty family".to_string(),
+                });
+            }
+            if t.side == AffixSide::Prefix {
+                p_targets += 1;
+            } else {
+                s_targets += 1;
+            }
+            targets.push(CompiledTarget {
+                label: if t.label.trim().is_empty() {
+                    families_canonical.join("|")
+                } else {
+                    t.label.trim().to_string()
+                },
+                side: t.side,
+                families_lower,
+                families_canonical,
+                max_tier: t.max_tier.filter(|&v| v > 0),
+                allow_desecrated: t.allow_desecrated,
+                allow_essence: t.allow_essence,
+            });
+        }
+
+        if p_targets > max_p {
+            return Err(MdpError::TooManyTargetSlots {
+                side: "prefix".to_string(),
+                count: p_targets,
+                max: max_p,
+            });
+        }
+        if s_targets > max_s {
+            return Err(MdpError::TooManyTargetSlots {
+                side: "suffix".to_string(),
+                count: s_targets,
+                max: max_s,
+            });
+        }
+
+        let mut start_hit_mask = 0u8;
+        for &idx in &spec.start_hits {
+            if idx >= targets.len() {
+                return Err(MdpError::InvalidParameter {
+                    name: "start_hits".to_string(),
+                    reason: format!("index {idx} out of bounds for {} targets", targets.len()),
+                });
+            }
+            start_hit_mask |= 1u8 << idx;
+        }
+        let (start_hp, start_hs) = hit_counts_for(&targets, start_hit_mask);
+        let (cap_p, cap_s) = if spec.start_rarity == StartRarity::Magic {
+            (1u8, 1u8)
+        } else {
+            (max_p, max_s)
+        };
+        if start_hp + spec.start_junk_p > cap_p {
+            return Err(MdpError::InvalidParameter {
+                name: "start_junk_p".to_string(),
+                reason: format!(
+                    "starting prefixes ({start_hp} hits + {} junk) exceed cap {cap_p}",
+                    spec.start_junk_p
+                ),
+            });
+        }
+        if start_hs + spec.start_junk_s > cap_s {
+            return Err(MdpError::InvalidParameter {
+                name: "start_junk_s".to_string(),
+                reason: format!(
+                    "starting suffixes ({start_hs} hits + {} junk) exceed cap {cap_s}",
+                    spec.start_junk_s
+                ),
+            });
+        }
+        if spec.start_desec_state > DESEC_HIT {
+            return Err(MdpError::InvalidParameter {
+                name: "start_desec_state".to_string(),
+                reason: "must be 0 (none), 1 (junk), or 2 (hit)".to_string(),
+            });
+        }
+        if spec.start_fractured > FRAC_HIT {
+            return Err(MdpError::InvalidParameter {
+                name: "start_fractured".to_string(),
+                reason: "must be 0 (none), 1 (junk prefix), 2 (junk suffix), or 3 (hit)".to_string(),
+            });
+        }
+        if spec.start_desec_state == DESEC_JUNK && (spec.start_junk_p + spec.start_junk_s) == 0 {
+            return Err(MdpError::InvalidParameter {
+                name: "start_desec_state".to_string(),
+                reason: "desec_state=1 (junk) requires at least 1 starting junk mod".to_string(),
+            });
+        }
+        if spec.start_desec_state == DESEC_HIT && start_hit_mask == 0 {
+            return Err(MdpError::InvalidParameter {
+                name: "start_desec_state".to_string(),
+                reason: "desec_state=2 (hit) requires at least 1 starting hit mod".to_string(),
+            });
+        }
+
+        let start = MdpState {
+            rarity: spec.start_rarity.as_u8(),
+            hit_mask: start_hit_mask,
+            junk_p: spec.start_junk_p,
+            junk_s: spec.start_junk_s,
+            desec_state: spec.start_desec_state,
+            fractured: spec.start_fractured,
+            crafted_used: spec.start_crafted_used,
+        };
+
+        let all_target_fams: Vec<String> = targets
+            .iter()
+            .flat_map(|t| t.families_canonical.iter().cloned())
+            .collect();
+        let empty = HashSet::new();
+        let (p_pool, _) = db.build_mod_pool(&slot_key, "prefix", 0, spec.ilvl, &empty);
+        let (s_pool, _) = db.build_mod_pool(&slot_key, "suffix", 0, spec.ilvl, &empty);
+
+        let junk_candidates_p = ordered_junk_families(&p_pool, &all_target_fams);
+        let junk_candidates_s = ordered_junk_families(&s_pool, &all_target_fams);
+
+        let target_cat_masks: Vec<u16> = targets
+            .iter()
+            .map(|t| {
+                let pool = if t.side == AffixSide::Prefix {
+                    &p_pool
+                } else {
+                    &s_pool
+                };
+                let mut mask = 0u16;
+                for tier in pool {
+                    if t.matches_tier(tier) {
+                        mask |= tier.catalyst_mask;
+                    }
+                }
+                mask
+            })
+            .collect();
+
+        let goal_mask = (1u8 << targets.len()) - 1;
+
+        Ok(Self {
+            db,
+            prices,
+            spec,
+            slot_key,
+            slot_id,
+            slot_cat,
+            max_p,
+            max_s,
+            targets,
+            goal_mask,
+            start,
+            junk_candidates_p,
+            junk_candidates_s,
+            target_cat_masks,
+            add_memo: HashMap::new(),
+            missing_prices: BTreeSet::new(),
+        })
+    }
+
+    fn hit_counts(&self, hit_mask: u8) -> (u8, u8) {
+        hit_counts_for(&self.targets, hit_mask)
+    }
+
+    fn open_slots_rare(&self, st: MdpState) -> (u8, u8) {
+        let (hp, hs) = self.hit_counts(st.hit_mask);
+        (
+            self.max_p.saturating_sub(hp + st.junk_p),
+            self.max_s.saturating_sub(hs + st.junk_s),
+        )
+    }
+
+    fn describe_state(&self, st: MdpState) -> String {
+        let rarity_lbl = if st.rarity == RARITY_MAGIC {
+            "Magic"
+        } else {
+            "Rare"
+        };
+        let mut hits = Vec::new();
+        for (i, t) in self.targets.iter().enumerate() {
+            if st.hit_mask & (1u8 << i) != 0 {
+                hits.push(t.label.as_str());
+            }
+        }
+        let hits_lbl = if hits.is_empty() {
+            "0 hits".to_string()
+        } else {
+            hits.join(" + ")
+        };
+        let junk_lbl = if st.junk_p == 0 && st.junk_s == 0 {
+            "clean".to_string()
+        } else {
+            format!("junk {}P/{}S", st.junk_p, st.junk_s)
+        };
+        let mut tags = String::new();
+        match st.desec_state {
+            DESEC_JUNK => tags.push_str(" [desec:junk]"),
+            DESEC_HIT => tags.push_str(" [desec:hit]"),
+            _ => {}
+        }
+        match st.fractured {
+            FRAC_JUNK_P => tags.push_str(" [frac:junkP]"),
+            FRAC_JUNK_S => tags.push_str(" [frac:junkS]"),
+            FRAC_HIT => tags.push_str(" [frac:hit]"),
+            _ => {}
+        }
+        if st.crafted_used {
+            tags.push_str(" [crafted]");
+        }
+        format!("{rarity_lbl} | {hits_lbl} | {junk_lbl}{tags}")
+    }
+
+    /// Deterministically build the representative set of blocked mod families for `(hit_mask, jp, js)`.
+    fn blocked_families(&self, hit_mask: u8, junk_p: u8, junk_s: u8) -> HashSet<String> {
+        fn push_if_disjoint(blocked_list: &mut Vec<String>, fam: &str) -> bool {
+            if blocked_list.iter().any(|b| shares_group(b, fam)) {
+                false
+            } else {
+                blocked_list.push(fam.to_string());
+                true
+            }
+        }
+
+        let mut blocked_list: Vec<String> = Vec::new();
+
+        // 1. Representative family for each hit target (choosing distinct non-conflicting family
+        //    when multiple targets share an OR-family list such as 2 Elemental Resistances).
+        for (i, t) in self.targets.iter().enumerate() {
+            if hit_mask & (1u8 << i) == 0 {
+                continue;
+            }
+            let mut picked = false;
+            for cand in &t.families_canonical {
+                if push_if_disjoint(&mut blocked_list, cand) {
+                    picked = true;
+                    break;
+                }
+            }
+            if !picked && let Some(first) = t.families_canonical.first() {
+                blocked_list.push(first.clone());
+            }
+        }
+
+        // 2. Deterministic representative non-target junk families on each side.
+        for (candidates, count) in [
+            (&self.junk_candidates_p, junk_p),
+            (&self.junk_candidates_s, junk_s),
+        ] {
+            let mut added = 0u8;
+            for fam in candidates {
+                if added >= count {
+                    break;
+                }
+                if push_if_disjoint(&mut blocked_list, fam) {
+                    added += 1;
+                }
+            }
+        }
+
+        blocked_list.into_iter().collect()
+    }
+
+    fn restart_action(&self, hit_mask: u8) -> RawAction {
+        let rec = &self.spec.recovery;
+        let hits = hit_mask.count_ones() as u8;
+        let resale_here = rec.resale_for_hits(hits);
+        let resale = rec.bailout_value_div.max(resale_here);
+        let recovered = effective_bailout_value(
+            rec.base_cost_div,
+            rec.bailout_value_div,
+            rec.recycle_3_to_1,
+            rec.corrupted,
+            rec.reforge_fee_div,
+            resale_here,
+        );
+        let cost = if resale <= 0.0 {
+            effective_restart_cost_with_3_to_1(
+                rec.base_cost_div,
+                rec.recycle_3_to_1,
+                rec.corrupted,
+                rec.reforge_fee_div,
+            )
+        } else {
+            rec.base_cost_div - recovered
+        };
+        let label = if recovered <= 0.0 {
+            "Restart (buy new base)"
+        } else if resale > 0.0 && resale >= recovered - 1e-12 {
+            "Restart (sell partial-hit bailout)"
+        } else {
+            "Restart (3-to-1 reforge base)"
+        };
+        RawAction {
+            name: label.to_string(),
+            cost_div: cost,
+            is_restart: true,
+            transitions: vec![(self.start, 1.0)],
+            estimates: Vec::new(),
+        }
+    }
+
+    fn typical_restart_cost(&self) -> f64 {
+        let rec = &self.spec.recovery;
+        if rec.bailout_value_div <= 0.0 {
+            effective_restart_cost_with_3_to_1(
+                rec.base_cost_div,
+                rec.recycle_3_to_1,
+                rec.corrupted,
+                rec.reforge_fee_div,
+            )
+        } else {
+            let recovered = effective_bailout_value(
+                rec.base_cost_div,
+                rec.bailout_value_div,
+                rec.recycle_3_to_1,
+                rec.corrupted,
+                rec.reforge_fee_div,
+                0.0,
+            );
+            (rec.base_cost_div - recovered).max(0.0)
+        }
+    }
+
+    /// Compute (and memoize) the exact probability distribution for adding 1 ordinary mod.
+    #[allow(clippy::too_many_arguments)]
+    fn add_distribution(
+        &mut self,
+        new_rarity: u8,
+        hit_mask: u8,
+        junk_p: u8,
+        junk_s: u8,
+        side: AffixSide,
+        min_ilvl: u8,
+        cat_tag_bit: u16,
+    ) -> AddDist {
+        let side_code = match side {
+            AffixSide::Both => 0,
+            AffixSide::Prefix => 1,
+            AffixSide::Suffix => 2,
+        };
+        let key = AddMemoKey {
+            rarity: new_rarity,
+            hit_mask,
+            junk_p,
+            junk_s,
+            side_code,
+            min_ilvl,
+            cat_tag_bit,
+        };
+        if let Some(cached) = self.add_memo.get(&key) {
+            return cached.clone();
+        }
+
+        let (hp, hs) = self.hit_counts(hit_mask);
+        let (cap_p, cap_s) = if new_rarity == RARITY_MAGIC {
+            (1u8, 1u8)
+        } else {
+            (self.max_p, self.max_s)
+        };
+        let open_p = cap_p.saturating_sub(hp + junk_p);
+        let open_s = cap_s.saturating_sub(hs + junk_s);
+
+        let want_p = matches!(side, AffixSide::Prefix | AffixSide::Both) && open_p > 0;
+        let want_s = matches!(side, AffixSide::Suffix | AffixSide::Both) && open_s > 0;
+
+        let blocked = self.blocked_families(hit_mask, junk_p, junk_s);
+        let (p_tiers, unk_p) = if want_p {
+            self.db
+                .build_mod_pool(&self.slot_key, "prefix", min_ilvl, self.spec.ilvl, &blocked)
+        } else {
+            (Vec::new(), 0)
+        };
+        let (s_tiers, unk_s) = if want_s {
+            self.db
+                .build_mod_pool(&self.slot_key, "suffix", min_ilvl, self.spec.ilvl, &blocked)
+        } else {
+            (Vec::new(), 0)
+        };
+
+        let cat_mult = if cat_tag_bit != 0 {
+            catalyst_weight_multiplier(CATALYST_BASE_QUALITY)
+        } else {
+            1.0
+        };
+        let tier_weight = |t: &PooledTier| -> f64 {
+            let base = f64::from(t.weight);
+            if cat_tag_bit != 0 && (t.catalyst_mask & cat_tag_bit) != 0 {
+                base * cat_mult
+            } else {
+                base
+            }
+        };
+
+        let wp: f64 = p_tiers.iter().map(tier_weight).sum();
+        let ws: f64 = s_tiers.iter().map(tier_weight).sum();
+
+        let mut estimates: Vec<&'static Estimate> = Vec::new();
+        if wp > 0.0 && ws > 0.0 {
+            estimates.push(if self.spec.side_split {
+                &SIDE_SPLIT
+            } else {
+                &SIDE_BY_WEIGHT
+            });
+        }
+        if unk_p + unk_s > 0 {
+            estimates.push(&HIDDEN_ORDINARY_WEIGHTS);
+        }
+        if cat_tag_bit != 0 {
+            estimates.push(&CATALYST_WEIGHT);
+            estimates.push(&CATALYST_GAIN);
+        }
+
+        let mut acc: HashMap<AddOutcome, f64> = HashMap::new();
+        let both_active = wp > 0.0 && ws > 0.0;
+        let total_w = wp + ws;
+
+        for (side_kind, tiers, side_w) in [
+            (AffixSide::Prefix, &p_tiers, wp),
+            (AffixSide::Suffix, &s_tiers, ws),
+        ] {
+            if side_w <= 0.0 {
+                continue;
+            }
+            let side_scale = if both_active {
+                if self.spec.side_split {
+                    0.5 / side_w
+                } else {
+                    1.0 / total_w
+                }
+            } else {
+                1.0 / side_w
+            };
+            for t in tiers {
+                let w = tier_weight(t);
+                if w <= 0.0 {
+                    continue;
+                }
+                let p = w * side_scale;
+                let outcome = self
+                    .first_unfilled_target_match(hit_mask, side_kind, t)
+                    .map(AddOutcome::Hit)
+                    .unwrap_or(if side_kind == AffixSide::Prefix {
+                        AddOutcome::JunkPrefix
+                    } else {
+                        AddOutcome::JunkSuffix
+                    });
+                *acc.entry(outcome).or_insert(0.0) += p;
+            }
+        }
+
+        let mut outcomes: Vec<(AddOutcome, f64)> = acc
+            .into_iter()
+            .filter(|(_, p)| p.is_finite() && *p > 1e-15)
+            .collect();
+        outcomes.sort_by_key(|(o, _)| match *o {
+            AddOutcome::Hit(i) => (0u8, i),
+            AddOutcome::JunkPrefix => (1u8, 0),
+            AddOutcome::JunkSuffix => (2u8, 0),
+        });
+
+        let dist = AddDist {
+            outcomes,
+            estimates,
+        };
+        self.add_memo.insert(key, dist.clone());
+        dist
+    }
+
+    fn first_unfilled_target_match(
+        &self,
+        hit_mask: u8,
+        side: AffixSide,
+        tier: &PooledTier,
+    ) -> Option<usize> {
+        for (i, t) in self.targets.iter().enumerate() {
+            if (hit_mask & (1u8 << i)) == 0 && t.side == side && t.matches_tier(tier) {
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    fn add_dist_to_action(
+        &self,
+        name: String,
+        cost_div: f64,
+        dist: AddDist,
+        st: MdpState,
+        new_rarity: u8,
+    ) -> Option<RawAction> {
+        if dist.outcomes.is_empty() {
+            return None;
+        }
+        let mut raw = Vec::with_capacity(dist.outcomes.len());
+        for (out, p) in dist.outcomes {
+            let nxt = match out {
+                AddOutcome::Hit(i) => MdpState {
+                    rarity: new_rarity,
+                    hit_mask: st.hit_mask | (1u8 << i),
+                    ..st
+                },
+                AddOutcome::JunkPrefix => MdpState {
+                    rarity: new_rarity,
+                    junk_p: st.junk_p + 1,
+                    ..st
+                },
+                AddOutcome::JunkSuffix => MdpState {
+                    rarity: new_rarity,
+                    junk_s: st.junk_s + 1,
+                    ..st
+                },
+            };
+            raw.push((nxt, p));
+        }
+        let transitions = merge_state_transitions(raw);
+        if transitions.is_empty() {
+            return None;
+        }
+        Some(RawAction {
+            name,
+            cost_div,
+            is_restart: false,
+            transitions,
+            estimates: dedup_estimates(&dist.estimates),
+        })
+    }
+
+    fn has_missing_on(&self, hit_mask: u8, side: AffixSide) -> bool {
+        self.targets
+            .iter()
+            .enumerate()
+            .any(|(i, t)| (hit_mask & (1u8 << i)) == 0 && t.side == side)
+    }
+
+    fn essence_matches_target(&self, ess: &EssenceMod, target: &CompiledTarget) -> bool {
+        if !target.allow_essence {
+            return false;
+        }
+        let ess_side = if ess.side.eq_ignore_ascii_case("prefix") {
+            AffixSide::Prefix
+        } else if ess.side.eq_ignore_ascii_case("suffix") {
+            AffixSide::Suffix
+        } else {
+            return false;
+        };
+        if target.side != ess_side || !target.matches_family(&ess.family) {
+            return false;
+        }
+        if let Some(limit) = target.max_tier {
+            let (_, _, resolved_tier) = self.db.lookup_mod_meta_with_tier(
+                &self.slot_key,
+                side_to_str(ess_side),
+                "",
+                &ess.text,
+                false,
+            );
+            if resolved_tier > 0 && resolved_tier > limit {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn actions_for(&mut self, st: MdpState) -> Vec<RawAction> {
+        if st.hit_mask == self.goal_mask {
+            return Vec::new();
+        }
+        let mut acts = Vec::new();
+        if st != self.start {
+            acts.push(self.restart_action(st.hit_mask));
+        }
+        if st.rarity == RARITY_MAGIC {
+            self.push_augment_actions(st, &mut acts);
+            self.push_regal_actions(st, &mut acts);
+            self.push_magic_essence_actions(st, &mut acts);
+        } else {
+            self.push_exalt_actions(st, &mut acts);
+            self.push_rare_essence_actions(st, &mut acts);
+            self.push_desecrate_actions(st, &mut acts);
+            self.push_omen_of_light_actions(st, &mut acts);
+            self.push_annul_actions(st, &mut acts);
+            self.push_fracture_actions(st, &mut acts);
+        }
+        acts
+    }
+
+    fn push_augment_actions(&mut self, st: MdpState, out: &mut Vec<RawAction>) {
+        let (hp, hs) = self.hit_counts(st.hit_mask);
+        if hp + hs + st.junk_p + st.junk_s >= 2 {
+            return;
+        }
+        for (orb, min_ilvl) in [
+            ("Orb of Augmentation", 0u8),
+            ("Greater Orb of Augmentation", 44u8),
+            ("Perfect Orb of Augmentation", 70u8),
+        ] {
+            let Some(cost) = price_div_strict(self.prices, orb, &mut self.missing_prices) else {
+                continue;
+            };
+            let dist = self.add_distribution(
+                RARITY_MAGIC,
+                st.hit_mask,
+                st.junk_p,
+                st.junk_s,
+                AffixSide::Both,
+                min_ilvl,
+                0,
+            );
+            if let Some(act) =
+                self.add_dist_to_action(orb.to_string(), cost, dist, st, RARITY_MAGIC)
+            {
+                out.push(act);
+            }
+        }
+    }
+
+    fn push_regal_actions(&mut self, st: MdpState, out: &mut Vec<RawAction>) {
+        let (open_p, open_s) = self.open_slots_rare(st);
+        if open_p == 0 && open_s == 0 {
+            return;
+        }
+        let mut side_opts: Vec<(AffixSide, Option<&'static str>, &'static str)> =
+            vec![(AffixSide::Both, None, "")];
+        if open_p > 0 && open_s > 0 {
+            if self.has_missing_on(st.hit_mask, AffixSide::Prefix) {
+                side_opts.push((
+                    AffixSide::Prefix,
+                    Some("Omen of Sinistral Coronation"),
+                    " + Sinistral Coronation",
+                ));
+            }
+            if self.has_missing_on(st.hit_mask, AffixSide::Suffix) {
+                side_opts.push((
+                    AffixSide::Suffix,
+                    Some("Omen of Dextral Coronation"),
+                    " + Dextral Coronation",
+                ));
+            }
+        }
+
+        for (orb, min_ilvl) in [
+            ("Regal Orb", 0u8),
+            ("Greater Regal Orb", 35u8),
+            ("Perfect Regal Orb", 50u8),
+        ] {
+            for &(side, omen_opt, lbl_suffix) in &side_opts {
+                let cost = match omen_opt {
+                    Some(omen) => sum_prices_div_strict(
+                        self.prices,
+                        &[orb, omen],
+                        &mut self.missing_prices,
+                    ),
+                    None => price_div_strict(self.prices, orb, &mut self.missing_prices),
+                };
+                let Some(cost) = cost else { continue };
+                let dist = self.add_distribution(
+                    RARITY_RARE,
+                    st.hit_mask,
+                    st.junk_p,
+                    st.junk_s,
+                    side,
+                    min_ilvl,
+                    0,
+                );
+                if let Some(act) = self.add_dist_to_action(
+                    format!("{orb}{lbl_suffix}"),
+                    cost,
+                    dist,
+                    st,
+                    RARITY_RARE,
+                ) {
+                    out.push(act);
+                }
+            }
+        }
+    }
+
+    fn push_magic_essence_actions(&mut self, st: MdpState, out: &mut Vec<RawAction>) {
+        if !self.spec.allow_essences || st.crafted_used {
+            return;
+        }
+        let Some(slot_db) = self.db.slot_db(&self.slot_key) else {
+            return;
+        };
+        let (open_p, open_s) = self.open_slots_rare(st);
+        let blocked = self.blocked_families(st.hit_mask, st.junk_p, st.junk_s);
+        let essences: Vec<EssenceMod> = slot_db.essence.clone();
+
+        for ess in &essences {
+            if ess.name.trim().is_empty()
+                || ess.name.eq_ignore_ascii_case("Essence of the Abyss")
+            {
+                continue;
+            }
+            let ess_side = if ess.side.eq_ignore_ascii_case("prefix") {
+                AffixSide::Prefix
+            } else if ess.side.eq_ignore_ascii_case("suffix") {
+                AffixSide::Suffix
+            } else {
+                continue;
+            };
+            if (ess_side == AffixSide::Prefix && open_p == 0)
+                || (ess_side == AffixSide::Suffix && open_s == 0)
+            {
+                continue;
+            }
+            if blocked.iter().any(|b| shares_group(b, &ess.family)) {
+                continue;
+            }
+            let matched_idx = self.targets.iter().enumerate().find_map(|(i, t)| {
+                ((st.hit_mask & (1u8 << i)) == 0 && self.essence_matches_target(ess, t)).then_some(i)
+            });
+            let Some(target_idx) = matched_idx else {
+                continue;
+            };
+            let Some(cost) = price_div_strict(self.prices, &ess.name, &mut self.missing_prices)
+            else {
+                continue;
+            };
+            let nxt = MdpState {
+                rarity: RARITY_RARE,
+                hit_mask: st.hit_mask | (1u8 << target_idx),
+                crafted_used: true,
+                ..st
+            };
+            out.push(RawAction {
+                name: ess.name.clone(),
+                cost_div: cost,
+                is_restart: false,
+                transitions: vec![(nxt, 1.0)],
+                estimates: Vec::new(),
+            });
+        }
+    }
+
+    fn push_exalt_actions(&mut self, st: MdpState, out: &mut Vec<RawAction>) {
+        let (open_p, open_s) = self.open_slots_rare(st);
+        if open_p == 0 && open_s == 0 {
+            return;
+        }
+        let mut side_opts: Vec<(AffixSide, Option<&'static str>, &'static str)> =
+            vec![(AffixSide::Both, None, "")];
+        if open_p > 0 && open_s > 0 {
+            if self.has_missing_on(st.hit_mask, AffixSide::Prefix) {
+                side_opts.push((
+                    AffixSide::Prefix,
+                    Some("Omen of Sinistral Exaltation"),
+                    " + Sinistral",
+                ));
+            }
+            if self.has_missing_on(st.hit_mask, AffixSide::Suffix) {
+                side_opts.push((
+                    AffixSide::Suffix,
+                    Some("Omen of Dextral Exaltation"),
+                    " + Dextral",
+                ));
+            }
+        }
+
+        // Catalysing Exaltation is legal strictly on Ring & Amulet in PoE2 1.0.
+        let slot_allows_catalysts =
+            self.spec.allow_catalysts && matches!(self.slot_id, SLOT_RING | SLOT_AMULET);
+        let mut useful_cat_mask = 0u16;
+        if slot_allows_catalysts {
+            for (i, &mask) in self.target_cat_masks.iter().enumerate() {
+                if (st.hit_mask & (1u8 << i)) == 0 {
+                    useful_cat_mask |= mask;
+                }
+            }
+        }
+        let cat_count = expected_catalysts_for_quality(CATALYST_BASE_QUALITY, self.spec.ilvl);
+
+        for (orb, min_ilvl) in [
+            ("Exalted Orb", 0u8),
+            ("Greater Exalted Orb", 35u8),
+            ("Perfect Exalted Orb", 50u8),
+        ] {
+            for &(side, omen_opt, lbl_suffix) in &side_opts {
+                let base_cost = match omen_opt {
+                    Some(omen) => sum_prices_div_strict(
+                        self.prices,
+                        &[orb, omen],
+                        &mut self.missing_prices,
+                    ),
+                    None => price_div_strict(self.prices, orb, &mut self.missing_prices),
+                };
+                let Some(base_cost) = base_cost else { continue };
+
+                let dist = self.add_distribution(
+                    RARITY_RARE,
+                    st.hit_mask,
+                    st.junk_p,
+                    st.junk_s,
+                    side,
+                    min_ilvl,
+                    0,
+                );
+                if let Some(act) = self.add_dist_to_action(
+                    format!("{orb}{lbl_suffix}"),
+                    base_cost,
+                    dist,
+                    st,
+                    RARITY_RARE,
+                ) {
+                    out.push(act);
+                }
+
+                if useful_cat_mask != 0 {
+                    let Some(cat_omen_cost) = price_div_strict(
+                        self.prices,
+                        "Omen of Catalysing Exaltation",
+                        &mut self.missing_prices,
+                    ) else {
+                        continue;
+                    };
+                    for &(tag_bit, cat_name) in CATALYST_SPECS {
+                        if (useful_cat_mask & tag_bit) == 0 {
+                            continue;
+                        }
+                        let Some(cat_unit) =
+                            price_div_strict(self.prices, cat_name, &mut self.missing_prices)
+                        else {
+                            continue;
+                        };
+                        let total_cost =
+                            base_cost + cat_omen_cost + f64::from(cat_count) * cat_unit;
+                        let cdist = self.add_distribution(
+                            RARITY_RARE,
+                            st.hit_mask,
+                            st.junk_p,
+                            st.junk_s,
+                            side,
+                            min_ilvl,
+                            tag_bit,
+                        );
+                        if let Some(act) = self.add_dist_to_action(
+                            format!("{cat_name} ({cat_count}x) + Catalysing + {orb}{lbl_suffix}"),
+                            total_cost,
+                            cdist,
+                            st,
+                            RARITY_RARE,
+                        ) {
+                            out.push(act);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Return removable unfractured `(prefix_hits, suffix_hits, junk_p, junk_s)` respecting `st.fractured`.
+    fn removable_counts(&self, st: MdpState) -> (Vec<usize>, Vec<usize>, u8, u8) {
+        let mut p_hits = Vec::new();
+        let mut s_hits = Vec::new();
+        for (i, t) in self.targets.iter().enumerate() {
+            if (st.hit_mask & (1u8 << i)) != 0 {
+                if t.side == AffixSide::Prefix {
+                    p_hits.push(i);
+                } else {
+                    s_hits.push(i);
+                }
+            }
+        }
+        // Protect 1 hit mod if `st.fractured == FRAC_HIT` (deterministic lowest-index hit).
+        if st.fractured == FRAC_HIT {
+            if !p_hits.is_empty() && (s_hits.is_empty() || p_hits[0] < s_hits[0]) {
+                p_hits.remove(0);
+            } else if !s_hits.is_empty() {
+                s_hits.remove(0);
+            }
+        }
+        let mut rem_jp = st.junk_p;
+        let mut rem_js = st.junk_s;
+        if st.fractured == FRAC_JUNK_P {
+            rem_jp = rem_jp.saturating_sub(1);
+        } else if st.fractured == FRAC_JUNK_S {
+            rem_js = rem_js.saturating_sub(1);
+        }
+        (p_hits, s_hits, rem_jp, rem_js)
+    }
+
+    /// Build transition outcomes for removing 1 uniform random unfractured mod matching `remove_side`,
+    /// then optionally applying `transform` (e.g., adding an essence hit and setting `crafted_used`).
+    fn removal_transitions(
+        &self,
+        st: MdpState,
+        remove_side: AffixSide,
+        transform: impl Fn(MdpState) -> MdpState,
+    ) -> Vec<(MdpState, f64)> {
+        let (p_hits, s_hits, rem_jp, rem_js) = self.removable_counts(st);
+        let inc_p = matches!(remove_side, AffixSide::Prefix | AffixSide::Both);
+        let inc_s = matches!(remove_side, AffixSide::Suffix | AffixSide::Both);
+
+        let jp_cand = if inc_p { rem_jp } else { 0 };
+        let js_cand = if inc_s { rem_js } else { 0 };
+        let ph_cand: &[usize] = if inc_p { &p_hits } else { &[] };
+        let sh_cand: &[usize] = if inc_s { &s_hits } else { &[] };
+
+        let total_rem = usize::from(jp_cand) + usize::from(js_cand) + ph_cand.len() + sh_cand.len();
+        if total_rem == 0 {
+            return Vec::new();
+        }
+        let inv_n = 1.0 / (total_rem as f64);
+        let total_junk = st.junk_p + st.junk_s;
+        let total_hits = st.hit_mask.count_ones() as u8;
+        let mut raw: Vec<(MdpState, f64)> = Vec::new();
+
+        // Removing a prefix junk mod
+        if jp_cand > 0 {
+            let p_branch = f64::from(jp_cand) * inv_n;
+            if st.desec_state == DESEC_JUNK && total_junk > 0 {
+                let p_clear = 1.0 / f64::from(total_junk);
+                raw.push((
+                    transform(MdpState {
+                        junk_p: st.junk_p - 1,
+                        desec_state: DESEC_NONE,
+                        ..st
+                    }),
+                    p_branch * p_clear,
+                ));
+                if total_junk > 1 {
+                    raw.push((
+                        transform(MdpState {
+                            junk_p: st.junk_p - 1,
+                            desec_state: DESEC_JUNK,
+                            ..st
+                        }),
+                        p_branch * (1.0 - p_clear),
+                    ));
+                }
+            } else {
+                raw.push((
+                    transform(MdpState {
+                        junk_p: st.junk_p - 1,
+                        ..st
+                    }),
+                    p_branch,
+                ));
+            }
+        }
+
+        // Removing a suffix junk mod
+        if js_cand > 0 {
+            let p_branch = f64::from(js_cand) * inv_n;
+            if st.desec_state == DESEC_JUNK && total_junk > 0 {
+                let p_clear = 1.0 / f64::from(total_junk);
+                raw.push((
+                    transform(MdpState {
+                        junk_s: st.junk_s - 1,
+                        desec_state: DESEC_NONE,
+                        ..st
+                    }),
+                    p_branch * p_clear,
+                ));
+                if total_junk > 1 {
+                    raw.push((
+                        transform(MdpState {
+                            junk_s: st.junk_s - 1,
+                            desec_state: DESEC_JUNK,
+                            ..st
+                        }),
+                        p_branch * (1.0 - p_clear),
+                    ));
+                }
+            } else {
+                raw.push((
+                    transform(MdpState {
+                        junk_s: st.junk_s - 1,
+                        ..st
+                    }),
+                    p_branch,
+                ));
+            }
+        }
+
+        // Removing a target hit mod
+        for &hi in ph_cand.iter().chain(sh_cand.iter()) {
+            let new_mask = st.hit_mask & !(1u8 << hi);
+            if st.desec_state == DESEC_HIT && total_hits > 0 {
+                let p_clear = 1.0 / f64::from(total_hits);
+                raw.push((
+                    transform(MdpState {
+                        hit_mask: new_mask,
+                        desec_state: DESEC_NONE,
+                        ..st
+                    }),
+                    inv_n * p_clear,
+                ));
+                if total_hits > 1 {
+                    raw.push((
+                        transform(MdpState {
+                            hit_mask: new_mask,
+                            desec_state: DESEC_HIT,
+                            ..st
+                        }),
+                        inv_n * (1.0 - p_clear),
+                    ));
+                }
+            } else {
+                raw.push((
+                    transform(MdpState {
+                        hit_mask: new_mask,
+                        ..st
+                    }),
+                    inv_n,
+                ));
+            }
+        }
+
+        merge_state_transitions(raw)
+    }
+
+    fn push_rare_essence_actions(&mut self, st: MdpState, out: &mut Vec<RawAction>) {
+        if !self.spec.allow_essences || st.crafted_used {
+            return;
+        }
+        let Some(slot_db) = self.db.slot_db(&self.slot_key) else {
+            return;
+        };
+        let (open_p, open_s) = self.open_slots_rare(st);
+        let (p_hits, s_hits, rem_jp, rem_js) = self.removable_counts(st);
+        let unfrac_p = p_hits.len() + usize::from(rem_jp);
+        let unfrac_s = s_hits.len() + usize::from(rem_js);
+        if unfrac_p + unfrac_s == 0 {
+            return;
+        }
+
+        let blocked = self.blocked_families(st.hit_mask, st.junk_p, st.junk_s);
+        let essences: Vec<EssenceMod> = slot_db.perfect_essence.clone();
+
+        for ess in &essences {
+            if ess.name.trim().is_empty()
+                || ess.name.eq_ignore_ascii_case("Essence of the Abyss")
+            {
+                continue;
+            }
+            let ess_side = if ess.side.eq_ignore_ascii_case("prefix") {
+                AffixSide::Prefix
+            } else if ess.side.eq_ignore_ascii_case("suffix") {
+                AffixSide::Suffix
+            } else {
+                continue;
+            };
+            if blocked.iter().any(|b| shares_group(b, &ess.family)) {
+                continue;
+            }
+            let matched_idx = self.targets.iter().enumerate().find_map(|(i, t)| {
+                ((st.hit_mask & (1u8 << i)) == 0 && self.essence_matches_target(ess, t)).then_some(i)
+            });
+            let Some(target_idx) = matched_idx else {
+                continue;
+            };
+
+            let is_breach = ess.name.eq_ignore_ascii_case("Essence of the Breach");
+            if is_breach && st.fractured != FRAC_NONE {
+                // Essence of the Breach adds `{ Fractured, Crafted }`, blocked on already-fractured items.
+                continue;
+            }
+
+            let open_on_ess = if ess_side == AffixSide::Prefix {
+                open_p
+            } else {
+                open_s
+            };
+            let unfrac_on_ess = if ess_side == AffixSide::Prefix {
+                unfrac_p
+            } else {
+                unfrac_s
+            };
+            let unfrac_on_opp = if ess_side == AffixSide::Prefix {
+                unfrac_s
+            } else {
+                unfrac_p
+            };
+
+            let apply_essence = |mut after_remove: MdpState| -> MdpState {
+                after_remove.hit_mask |= 1u8 << target_idx;
+                after_remove.crafted_used = true;
+                if is_breach {
+                    after_remove.fractured = FRAC_HIT;
+                }
+                after_remove
+            };
+
+            // 1. Bare Perfect Essence (no Crystallisation omen):
+            //    When `ess_side` is full (`open_on_ess == 0`), PoE2 1.0 deterministically removes
+            //    from `ess_side` without needing a Crystallisation Omen!
+            //    When `open_on_ess > 0`, removes uniformly from all unfractured mods.
+            let bare_remove_side = if open_on_ess == 0 {
+                ess_side
+            } else {
+                AffixSide::Both
+            };
+            if (open_on_ess > 0 || unfrac_on_ess > 0)
+                && let Some(cost) =
+                    price_div_strict(self.prices, &ess.name, &mut self.missing_prices)
+            {
+                let transitions =
+                    self.removal_transitions(st, bare_remove_side, apply_essence);
+                if !transitions.is_empty() {
+                    out.push(RawAction {
+                        name: ess.name.clone(),
+                        cost_div: cost,
+                        is_restart: false,
+                        transitions,
+                        estimates: Vec::new(),
+                    });
+                }
+            }
+
+            // 2. Directional Crystallisation Omens (only useful when `open_on_ess > 0` AND BOTH sides
+            //    have unfractured mods; if `open_on_ess == 0`, bare already forces `ess_side`!).
+            if open_on_ess > 0 && unfrac_on_ess > 0 && unfrac_on_opp > 0 {
+                for (rem_side, omen_name, lbl) in [
+                    (
+                        AffixSide::Prefix,
+                        "Omen of Sinistral Crystallisation",
+                        "Sinistral Crystallisation",
+                    ),
+                    (
+                        AffixSide::Suffix,
+                        "Omen of Dextral Crystallisation",
+                        "Dextral Crystallisation",
+                    ),
+                ] {
+                    let Some(cost) = sum_prices_div_strict(
+                        self.prices,
+                        &[&ess.name, omen_name],
+                        &mut self.missing_prices,
+                    ) else {
+                        continue;
+                    };
+                    let transitions = self.removal_transitions(st, rem_side, apply_essence);
+                    if !transitions.is_empty() {
+                        out.push(RawAction {
+                            name: format!("{lbl} + {}", ess.name),
+                            cost_div: cost,
+                            is_restart: false,
+                            transitions,
+                            estimates: Vec::new(),
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    fn slot_bones(&self) -> (&'static str, Option<&'static str>) {
+        match self.slot_cat {
+            CAT_JEWEL => ("Preserved Cranium", None),
+            CAT_ARMOUR => ("Preserved Rib", Some("Ancient Rib")),
+            CAT_JEWELLERY => ("Preserved Collarbone", Some("Ancient Collarbone")),
+            _ => ("Preserved Jawbone", Some("Ancient Jawbone")),
+        }
+    }
+
+    fn push_desecrate_actions(&mut self, st: MdpState, out: &mut Vec<RawAction>) {
+        if !self.spec.allow_desecrate || st.desec_state != DESEC_NONE {
+            return;
+        }
+        let (open_p, open_s) = self.open_slots_rare(st);
+        if open_p == 0 && open_s == 0 {
+            return;
+        }
+
+        let (pres_bone, anc_bone_opt) = self.slot_bones();
+        let mut bone_opts: Vec<(&'static str, u8)> = vec![(pres_bone, 0)];
+        if let Some(anc) = anc_bone_opt
+            && self.spec.ilvl >= CurrencyGrade::AncientBone.min_ilvl()
+        {
+            bone_opts.push((anc, CurrencyGrade::AncientBone.min_ilvl()));
+        }
+
+        let blocked = self.blocked_families(st.hit_mask, st.junk_p, st.junk_s);
+        let allow_lords_slot = self.spec.allow_lord_omens
+            && matches!(self.slot_cat, CAT_WEAPON | CAT_QUIVER | CAT_JEWELLERY);
+
+        for (bone_name, bone_min_ilvl) in bone_opts {
+            // 1. Directional / single-open-side Desecration (both standard Well & Abyssal Lord Omens).
+            for (side, open_here, opp_open, side_omen, side_word) in [
+                (
+                    AffixSide::Prefix,
+                    open_p,
+                    open_s,
+                    "Omen of Sinistral Necromancy",
+                    "Sinistral",
+                ),
+                (
+                    AffixSide::Suffix,
+                    open_s,
+                    open_p,
+                    "Omen of Dextral Necromancy",
+                    "Dextral",
+                ),
+            ] {
+                if open_here == 0 {
+                    continue;
+                }
+                let wanted: Vec<usize> = self
+                    .targets
+                    .iter()
+                    .enumerate()
+                    .filter(|&(i, t)| {
+                        (st.hit_mask & (1u8 << i)) == 0 && t.side == side && t.allow_desecrated
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
+                if wanted.is_empty() {
+                    continue;
+                }
+
+                let side_str = side_to_str(side);
+                let (ord_tiers, _) = self.db.build_mod_pool(
+                    &self.slot_key,
+                    side_str,
+                    bone_min_ilvl,
+                    self.spec.ilvl,
+                    &blocked,
+                );
+                let desec_tiers = self.db.desecrated_only_pool(
+                    &self.slot_key,
+                    side_str,
+                    None,
+                    self.spec.ilvl,
+                    &blocked,
+                );
+
+                // Base cost for bone (+ side Necromancy omen only if opposite side is also open).
+                let nec_suffix = if opp_open > 0 {
+                    format!(" + {side_word} Necro")
+                } else {
+                    String::new()
+                };
+                let bone_side_cost = if opp_open > 0 {
+                    sum_prices_div_strict(
+                        self.prices,
+                        &[bone_name, side_omen],
+                        &mut self.missing_prices,
+                    )
+                } else {
+                    price_div_strict(self.prices, bone_name, &mut self.missing_prices)
+                };
+
+                if let Some(base_cost) = bone_side_cost {
+                    let mut all_tiers = ord_tiers.clone();
+                    all_tiers.extend(desec_tiers);
+                    self.push_well_reveal_actions(
+                        st,
+                        side,
+                        &wanted,
+                        &all_tiers,
+                        false,
+                        base_cost,
+                        &format!("{bone_name} ({side_str}){nec_suffix}"),
+                        out,
+                    );
+                }
+
+                // Abyssal Lord Omens (strictly Weapon / Quiver / Jewellery ONLY, when the Lord's
+                // Desecrated-only pool contains a wanted target on this side!).
+                if allow_lords_slot {
+                    for &(lord_omen, lord_name) in ABYSSAL_LORD_OMENS {
+                        let lord_desec = self.db.desecrated_only_pool(
+                            &self.slot_key,
+                            side_str,
+                            Some(lord_name),
+                            self.spec.ilvl,
+                            &blocked,
+                        );
+                        let lord_has_target = lord_desec.iter().any(|tier| {
+                            wanted.iter().any(|&ti| self.targets[ti].matches_tier(tier))
+                        });
+                        if !lord_has_target {
+                            continue;
+                        }
+                        let mut tiers = ord_tiers.clone();
+                        tiers.extend(lord_desec);
+
+                        // Skip Ancient bone with Lord Omen if Lord fills all 3 choices (`ordinary_choices == 0`).
+                        if bone_min_ilvl > 0 {
+                            let mods: Vec<DrawMod> = tiers.iter().map(DrawMod::from).collect();
+                            let probe = Draw::well(&mods, true, WELL_CHOICES);
+                            if probe.ordinary_choices() == 0 {
+                                continue;
+                            }
+                        }
+
+                        let lord_cost = if opp_open > 0 {
+                            sum_prices_div_strict(
+                                self.prices,
+                                &[bone_name, side_omen, lord_omen],
+                                &mut self.missing_prices,
+                            )
+                        } else {
+                            sum_prices_div_strict(
+                                self.prices,
+                                &[bone_name, lord_omen],
+                                &mut self.missing_prices,
+                            )
+                        };
+                        let Some(total_cost) = lord_cost else { continue };
+                        self.push_well_reveal_actions(
+                            st,
+                            side,
+                            &wanted,
+                            &tiers,
+                            true,
+                            total_cost,
+                            &format!("{bone_name} ({side_str}){nec_suffix} + {lord_omen}"),
+                            out,
+                        );
+                    }
+                }
+            }
+
+            // 2. Bare bone without Necromancy omen when BOTH sides are open (50/50 side split,
+            //    `BONE_PREFIX_CHANCE`). Lets the optimizer skip expensive Necromancy omens when cheaper.
+            if open_p > 0 && open_s > 0 {
+                let wanted_p: Vec<usize> = self
+                    .targets
+                    .iter()
+                    .enumerate()
+                    .filter(|&(i, t)| {
+                        (st.hit_mask & (1u8 << i)) == 0
+                            && t.side == AffixSide::Prefix
+                            && t.allow_desecrated
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
+                let wanted_s: Vec<usize> = self
+                    .targets
+                    .iter()
+                    .enumerate()
+                    .filter(|&(i, t)| {
+                        (st.hit_mask & (1u8 << i)) == 0
+                            && t.side == AffixSide::Suffix
+                            && t.allow_desecrated
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
+                if (!wanted_p.is_empty() || !wanted_s.is_empty())
+                    && let Some(bone_cost) =
+                        price_div_strict(self.prices, bone_name, &mut self.missing_prices)
+                {
+                    self.push_bare_both_side_desec_actions(
+                        st,
+                        bone_name,
+                        bone_min_ilvl,
+                        bone_cost,
+                        &blocked,
+                        &wanted_p,
+                        &wanted_s,
+                        out,
+                    );
+                }
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_well_reveal_actions(
+        &mut self,
+        st: MdpState,
+        side: AffixSide,
+        wanted: &[usize],
+        tiers: &[PooledTier],
+        is_lord: bool,
+        base_cost: f64,
+        label: &str,
+        out: &mut Vec<RawAction>,
+    ) {
+        if tiers.is_empty() {
+            return;
+        }
+        let mods: Vec<DrawMod> = tiers.iter().map(DrawMod::from).collect();
+        let well = Draw::well(&mods, is_lord, WELL_CHOICES);
+
+        let p_any_0 = well.hit_prob(|idx| {
+            wanted
+                .iter()
+                .any(|&ti| self.targets[ti].matches_tier(&tiers[idx]))
+        });
+        if p_any_0 <= 0.0 {
+            return;
+        }
+
+        let mut shares: Vec<(usize, f64)> = Vec::with_capacity(wanted.len());
+        let mut share_sum = 0.0_f64;
+        for &ti in wanted {
+            let w = well.hit_prob(|idx| self.targets[ti].matches_tier(&tiers[idx]));
+            if w > 0.0 {
+                shares.push((ti, w));
+                share_sum += w;
+            }
+        }
+        if share_sum <= 0.0 {
+            return;
+        }
+
+        let miss_state = MdpState {
+            junk_p: st.junk_p + u8::from(side == AffixSide::Prefix),
+            junk_s: st.junk_s + u8::from(side == AffixSide::Suffix),
+            desec_state: DESEC_JUNK,
+            ..st
+        };
+        let well_ests = dedup_estimates(well.estimates());
+
+        for echoes in [0u8, 1u8] {
+            if echoes > 0 && p_any_0 >= 1.0 - 1e-12 {
+                continue;
+            }
+            let cost = if echoes > 0 {
+                let Some(echo_cost) = price_div_strict(
+                    self.prices,
+                    "Omen of Abyssal Echoes",
+                    &mut self.missing_prices,
+                ) else {
+                    continue;
+                };
+                base_cost + echo_cost
+            } else {
+                base_cost
+            };
+            let p_hit = with_rerolls(p_any_0, echoes);
+            let mut raw = Vec::with_capacity(shares.len() + 1);
+            for &(ti, w) in &shares {
+                let hit_state = MdpState {
+                    hit_mask: st.hit_mask | (1u8 << ti),
+                    desec_state: DESEC_HIT,
+                    ..st
+                };
+                raw.push((hit_state, p_hit * (w / share_sum)));
+            }
+            if p_hit < 1.0 - 1e-12 {
+                raw.push((miss_state, (1.0 - p_hit).max(0.0)));
+            }
+            let transitions = merge_state_transitions(raw);
+            if !transitions.is_empty() {
+                out.push(RawAction {
+                    name: if echoes > 0 {
+                        format!("{label} + Echoes")
+                    } else {
+                        label.to_string()
+                    },
+                    cost_div: cost,
+                    is_restart: false,
+                    transitions,
+                    estimates: well_ests.clone(),
+                });
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_bare_both_side_desec_actions(
+        &mut self,
+        st: MdpState,
+        bone_name: &str,
+        bone_min_ilvl: u8,
+        bone_cost: f64,
+        blocked: &HashSet<String>,
+        wanted_p: &[usize],
+        wanted_s: &[usize],
+        out: &mut Vec<RawAction>,
+    ) {
+        let eval_one_side = |side_str: &str, wanted: &[usize]| -> (f64, Vec<(usize, f64)>, f64, Vec<&'static Estimate>) {
+            if wanted.is_empty() {
+                return (0.0, Vec::new(), 0.0, Vec::new());
+            }
+            let (mut tiers, _) = self.db.build_mod_pool(
+                &self.slot_key,
+                side_str,
+                bone_min_ilvl,
+                self.spec.ilvl,
+                blocked,
+            );
+            tiers.extend(self.db.desecrated_only_pool(
+                &self.slot_key,
+                side_str,
+                None,
+                self.spec.ilvl,
+                blocked,
+            ));
+            if tiers.is_empty() {
+                return (0.0, Vec::new(), 0.0, Vec::new());
+            }
+            let mods: Vec<DrawMod> = tiers.iter().map(DrawMod::from).collect();
+            let well = Draw::well(&mods, false, WELL_CHOICES);
+            let p_any_0 = well.hit_prob(|idx| {
+                wanted
+                    .iter()
+                    .any(|&ti| self.targets[ti].matches_tier(&tiers[idx]))
+            });
+            let mut shares = Vec::new();
+            let mut ssum = 0.0;
+            for &ti in wanted {
+                let w = well.hit_prob(|idx| self.targets[ti].matches_tier(&tiers[idx]));
+                if w > 0.0 {
+                    shares.push((ti, w));
+                    ssum += w;
+                }
+            }
+            (p_any_0, shares, ssum, well.estimates().to_vec())
+        };
+
+        let (p0_p, shares_p, ssum_p, est_p) = eval_one_side("prefix", wanted_p);
+        let (p0_s, shares_s, ssum_s, est_s) = eval_one_side("suffix", wanted_s);
+        if p0_p <= 0.0 && p0_s <= 0.0 {
+            return;
+        }
+
+        let mut ests = vec![&BONE_SIDE];
+        ests.extend(est_p);
+        ests.extend(est_s);
+        let ests = dedup_estimates(&ests);
+
+        let miss_p = MdpState {
+            junk_p: st.junk_p + 1,
+            desec_state: DESEC_JUNK,
+            ..st
+        };
+        let miss_s = MdpState {
+            junk_s: st.junk_s + 1,
+            desec_state: DESEC_JUNK,
+            ..st
+        };
+
+        for echoes in [0u8, 1u8] {
+            let cost = if echoes > 0 {
+                let Some(ec) = price_div_strict(
+                    self.prices,
+                    "Omen of Abyssal Echoes",
+                    &mut self.missing_prices,
+                ) else {
+                    continue;
+                };
+                bone_cost + ec
+            } else {
+                bone_cost
+            };
+            let mut raw = Vec::new();
+            for (side_prob, p0, shares, ssum, miss_st) in [
+                (BONE_PREFIX_CHANCE, p0_p, &shares_p, ssum_p, miss_p),
+                (1.0 - BONE_PREFIX_CHANCE, p0_s, &shares_s, ssum_s, miss_s),
+            ] {
+                let p_hit = with_rerolls(p0, echoes);
+                if p_hit > 0.0 && ssum > 0.0 {
+                    for &(ti, w) in shares {
+                        let hit_st = MdpState {
+                            hit_mask: st.hit_mask | (1u8 << ti),
+                            desec_state: DESEC_HIT,
+                            ..st
+                        };
+                        raw.push((hit_st, side_prob * p_hit * (w / ssum)));
+                    }
+                }
+                if p_hit < 1.0 - 1e-12 {
+                    raw.push((miss_st, side_prob * (1.0 - p_hit).max(0.0)));
+                }
+            }
+            let transitions = merge_state_transitions(raw);
+            if !transitions.is_empty() {
+                out.push(RawAction {
+                    name: if echoes > 0 {
+                        format!("{bone_name} (50/50) + Echoes")
+                    } else {
+                        format!("{bone_name} (50/50)")
+                    },
+                    cost_div: cost,
+                    is_restart: false,
+                    transitions,
+                    estimates: ests.clone(),
+                });
+            }
+        }
+    }
+
+    fn push_omen_of_light_actions(&mut self, st: MdpState, out: &mut Vec<RawAction>) {
+        if !self.spec.allow_omen_of_light
+            || st.desec_state != DESEC_JUNK
+            || (st.junk_p + st.junk_s) == 0
+        {
+            return;
+        }
+        let Some(cost) = sum_prices_div_strict(
+            self.prices,
+            &["Omen of Light", "Orb of Annulment"],
+            &mut self.missing_prices,
+        ) else {
+            return;
+        };
+        let on_prefix = st.junk_p > 0
+            && (st.junk_s == 0 || self.has_missing_on(st.hit_mask, AffixSide::Prefix));
+        let nxt = MdpState {
+            junk_p: st.junk_p - u8::from(on_prefix),
+            junk_s: st.junk_s - u8::from(!on_prefix),
+            desec_state: DESEC_NONE,
+            ..st
+        };
+        out.push(RawAction {
+            name: "Omen of Light + Annul".to_string(),
+            cost_div: cost,
+            is_restart: false,
+            transitions: vec![(nxt, 1.0)],
+            estimates: Vec::new(),
+        });
+    }
+
+    fn push_annul_actions(&mut self, st: MdpState, out: &mut Vec<RawAction>) {
+        if !self.spec.allow_annul || (st.junk_p + st.junk_s) == 0 {
+            return;
+        }
+        let (p_hits, s_hits, rem_jp, rem_js) = self.removable_counts(st);
+        let unfrac_p = p_hits.len() + usize::from(rem_jp);
+        let unfrac_s = s_hits.len() + usize::from(rem_js);
+        if rem_jp == 0 && rem_js == 0 {
+            return;
+        }
+
+        // Plain Orb of Annulment
+        if let Some(cost) =
+            price_div_strict(self.prices, "Orb of Annulment", &mut self.missing_prices)
+        {
+            let transitions = self.removal_transitions(st, AffixSide::Both, |s| s);
+            if !transitions.is_empty() {
+                out.push(RawAction {
+                    name: "Orb of Annulment".to_string(),
+                    cost_div: cost,
+                    is_restart: false,
+                    transitions,
+                    estimates: Vec::new(),
+                });
+            }
+        }
+
+        // Omen of Sinistral Annulment (protects Suffixes when removing Prefix junk)
+        if rem_jp > 0
+            && unfrac_s > 0
+            && let Some(cost) = sum_prices_div_strict(
+                self.prices,
+                &["Omen of Sinistral Annulment", "Orb of Annulment"],
+                &mut self.missing_prices,
+            )
+        {
+            let transitions = self.removal_transitions(st, AffixSide::Prefix, |s| s);
+            if !transitions.is_empty() {
+                out.push(RawAction {
+                    name: "Sinistral Annulment + Annul".to_string(),
+                    cost_div: cost,
+                    is_restart: false,
+                    transitions,
+                    estimates: Vec::new(),
+                });
+            }
+        }
+
+        // Omen of Dextral Annulment (protects Prefixes when removing Suffix junk)
+        if rem_js > 0
+            && unfrac_p > 0
+            && let Some(cost) = sum_prices_div_strict(
+                self.prices,
+                &["Omen of Dextral Annulment", "Orb of Annulment"],
+                &mut self.missing_prices,
+            )
+        {
+            let transitions = self.removal_transitions(st, AffixSide::Suffix, |s| s);
+            if !transitions.is_empty() {
+                out.push(RawAction {
+                    name: "Dextral Annulment + Annul".to_string(),
+                    cost_div: cost,
+                    is_restart: false,
+                    transitions,
+                    estimates: Vec::new(),
+                });
+            }
+        }
+    }
+
+    fn push_fracture_actions(&mut self, st: MdpState, out: &mut Vec<RawAction>) {
+        if !self.spec.allow_fracture || st.fractured != FRAC_NONE || st.hit_mask == 0 {
+            return;
+        }
+        let (hp, hs) = self.hit_counts(st.hit_mask);
+        let total_mods = hp + hs + st.junk_p + st.junk_s;
+        // PoE2 1.0 rule: Fracturing Orb requires >= 4 fracturable (non-desecrated) explicit mods.
+        let desec_count = u8::from(st.desec_state != DESEC_NONE);
+        let fracturable_mods = total_mods.saturating_sub(desec_count);
+        if fracturable_mods < 4 {
+            return;
+        }
+        let fracturable_hits = (hp + hs).saturating_sub(u8::from(st.desec_state == DESEC_HIT));
+        if fracturable_hits == 0 {
+            return;
+        }
+        let Some(cost) =
+            price_div_strict(self.prices, "Fracturing Orb", &mut self.missing_prices)
+        else {
+            return;
+        };
+
+        let total_f = f64::from(fracturable_mods);
+        let p_hit = f64::from(fracturable_hits) / total_f;
+        let mut raw = vec![(
+            MdpState {
+                fractured: FRAC_HIT,
+                ..st
+            },
+            p_hit,
+        )];
+        let fracturable_junk = fracturable_mods.saturating_sub(fracturable_hits);
+        if fracturable_junk > 0 {
+            let total_junk = st.junk_p + st.junk_s;
+            let p_junk_total = f64::from(fracturable_junk) / total_f;
+            if total_junk > 0 {
+                let p_jp = p_junk_total * (f64::from(st.junk_p) / f64::from(total_junk));
+                let p_js = p_junk_total * (f64::from(st.junk_s) / f64::from(total_junk));
+                if p_jp > 0.0 {
+                    raw.push((
+                        MdpState {
+                            fractured: FRAC_JUNK_P,
+                            ..st
+                        },
+                        p_jp,
+                    ));
+                }
+                if p_js > 0.0 {
+                    raw.push((
+                        MdpState {
+                            fractured: FRAC_JUNK_S,
+                            ..st
+                        },
+                        p_js,
+                    ));
+                }
+            }
+        }
+        let transitions = merge_state_transitions(raw);
+        if !transitions.is_empty() {
+            out.push(RawAction {
+                name: "Fracturing Orb".to_string(),
+                cost_div: cost,
+                is_restart: false,
+                transitions,
+                estimates: Vec::new(),
+            });
+        }
+    }
+}
+
+fn validate_spec_scalars(spec: &MdpSpec) -> Result<(), MdpError> {
+    let check_non_neg = |name: &str, v: f64| -> Result<(), MdpError> {
+        if !v.is_finite() || v < 0.0 {
+            Err(MdpError::InvalidParameter {
+                name: name.to_string(),
+                reason: format!("must be finite and >= 0.0, got {v}"),
+            })
+        } else {
+            Ok(())
+        }
+    };
+    if spec.ilvl == 0 || spec.ilvl > 100 {
+        return Err(MdpError::InvalidParameter {
+            name: "ilvl".to_string(),
+            reason: format!("must be in 1..=100, got {}", spec.ilvl),
+        });
+    }
+    check_non_neg("recovery.base_cost_div", spec.recovery.base_cost_div)?;
+    check_non_neg("recovery.reforge_fee_div", spec.recovery.reforge_fee_div)?;
+    check_non_neg("recovery.bailout_value_div", spec.recovery.bailout_value_div)?;
+    for (&hits, &val) in &spec.recovery.partial_hit_resale_div {
+        check_non_neg(&format!("recovery.partial_hit_resale_div[{hits}]"), val)?;
+    }
+    if let Some(mp) = spec.market_price_div
+        && (!mp.is_finite() || mp <= 0.0)
+    {
+        return Err(MdpError::InvalidParameter {
+            name: "market_price_div".to_string(),
+            reason: format!("must be finite and > 0.0, got {mp}"),
+        });
+    }
+    Ok(())
+}
+
+fn hit_counts_for(targets: &[CompiledTarget], hit_mask: u8) -> (u8, u8) {
+    let mut hp = 0u8;
+    let mut hs = 0u8;
+    for (i, t) in targets.iter().enumerate() {
+        if (hit_mask & (1u8 << i)) != 0 {
+            if t.side == AffixSide::Prefix {
+                hp += 1;
+            } else {
+                hs += 1;
+            }
+        }
+    }
+    (hp, hs)
+}
+
+fn ordered_junk_families(pool: &[PooledTier], all_target_fams: &[String]) -> Vec<String> {
+    let mut weight_by_fam: BTreeMap<String, u64> = BTreeMap::new();
+    for t in pool {
+        if all_target_fams.iter().any(|tf| shares_group(tf, &t.family)) {
+            continue;
+        }
+        *weight_by_fam.entry(t.family.clone()).or_insert(0) += u64::from(t.weight);
+    }
+    let mut items: Vec<(String, u64)> = weight_by_fam.into_iter().collect();
+    items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    items.into_iter().map(|(f, _)| f).collect()
+}
+
+// =========================================================================
+// Exact Bellman Solver: Howard Policy Iteration + Iterative Tarjan SCC
+// =========================================================================
+
+#[derive(Clone, Debug)]
+pub(crate) struct PolicySolveResult {
+    pub values: Vec<f64>,
+    pub policy: Vec<Option<usize>>,
+    pub active: Vec<bool>,
+    pub bellman_residual: f64,
+    pub iterations: usize,
+    pub converged: bool,
+}
+
+#[inline]
+fn q_value(act: &IndexedAction, values: &[f64]) -> f64 {
+    let mut total = act.cost_div;
+    for &(nxt, p) in &act.transitions {
+        total += p * values[nxt];
+    }
+    total
+}
+
+/// Iterative Tarjan Strongly Connected Components over `adj[0..n]`.
+/// Returns SCCs in reverse topological order (sink SCCs first).
+fn tarjan_scc_iterative(n: usize, active: &[bool], adj: &[Vec<usize>]) -> Vec<Vec<usize>> {
+    let mut index_counter = 0usize;
+    let mut index = vec![None::<usize>; n];
+    let mut lowlink = vec![0usize; n];
+    let mut on_stack = vec![false; n];
+    let mut tarjan_stack: Vec<usize> = Vec::new();
+    let mut call_stack: Vec<(usize, usize)> = Vec::new();
+    let mut sccs: Vec<Vec<usize>> = Vec::new();
+
+    for start in 0..n {
+        if !active[start] || index[start].is_some() {
+            continue;
+        }
+        index[start] = Some(index_counter);
+        lowlink[start] = index_counter;
+        index_counter += 1;
+        tarjan_stack.push(start);
+        on_stack[start] = true;
+        call_stack.push((start, 0));
+
+        while let Some((v, next_edge)) = call_stack.last_mut() {
+            let v_node = *v;
+            if *next_edge < adj[v_node].len() {
+                let w = adj[v_node][*next_edge];
+                *next_edge += 1;
+                if !active[w] {
+                    continue;
+                }
+                if index[w].is_none() {
+                    index[w] = Some(index_counter);
+                    lowlink[w] = index_counter;
+                    index_counter += 1;
+                    tarjan_stack.push(w);
+                    on_stack[w] = true;
+                    call_stack.push((w, 0));
+                } else if on_stack[w]
+                    && let Some(wi) = index[w]
+                    && wi < lowlink[v_node]
+                {
+                    lowlink[v_node] = wi;
+                }
+            } else {
+                call_stack.pop();
+                if let Some(&(parent, _)) = call_stack.last()
+                    && lowlink[v_node] < lowlink[parent]
+                {
+                    lowlink[parent] = lowlink[v_node];
+                }
+                if Some(lowlink[v_node]) == index[v_node] {
+                    let mut comp = Vec::new();
+                    while let Some(w) = tarjan_stack.pop() {
+                        on_stack[w] = false;
+                        comp.push(w);
+                        if w == v_node {
+                            break;
+                        }
+                    }
+                    sccs.push(comp);
+                }
+            }
+        }
+    }
+
+    sccs
+}
+
+/// Evaluate a fixed policy `pi` exactly by Tarjan SCC decomposition + `solve_linear_system`.
+fn evaluate_policy_exact(
+    n: usize,
+    is_goal: &[bool],
+    active: &[bool],
+    actions: &[Vec<IndexedAction>],
+    policy: &[Option<usize>],
+) -> Result<Vec<f64>, MdpError> {
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut eval_node = vec![false; n];
+    for u in 0..n {
+        if !active[u] || is_goal[u] {
+            continue;
+        }
+        let Some(ai) = policy[u] else {
+            return Err(MdpError::LinearSolveFailed(format!(
+                "missing policy action for active state {u}"
+            )));
+        };
+        eval_node[u] = true;
+        for &(v, p) in &actions[u][ai].transitions {
+            if p > 0.0 && !is_goal[v] {
+                adj[u].push(v);
+            }
+        }
+    }
+
+    let sccs = tarjan_scc_iterative(n, &eval_node, &adj);
+    let mut values = vec![0.0_f64; n];
+    let mut local_idx = vec![usize::MAX; n];
+
+    for comp in &sccs {
+        if comp.len() == 1 {
+            let u = comp[0];
+            let Some(ai) = policy[u] else {
+                return Err(MdpError::LinearSolveFailed(format!(
+                    "missing policy action for singleton state {u}"
+                )));
+            };
+            let act = &actions[u][ai];
+            let mut p_self = 0.0_f64;
+            let mut rhs = act.cost_div;
+            for &(v, p) in &act.transitions {
+                if v == u {
+                    p_self += p;
+                } else {
+                    rhs += p * values[v];
+                }
+            }
+            let denom = 1.0 - p_self;
+            if !denom.is_finite() || denom.abs() < SINGLETON_DENOM_TOL {
+                return Err(MdpError::LinearSolveFailed(format!(
+                    "improper self-loop at state {u} (1 - p_self = {denom})"
+                )));
+            }
+            values[u] = rhs / denom;
+            continue;
+        }
+
+        let k = comp.len();
+        for (idx, &u) in comp.iter().enumerate() {
+            local_idx[u] = idx;
+        }
+
+        let mut mat = vec![vec![0.0_f64; k]; k];
+        let mut rhs = vec![0.0_f64; k];
+        for (i, &u) in comp.iter().enumerate() {
+            mat[i][i] = 1.0;
+            let Some(ai) = policy[u] else {
+                for &node in comp {
+                    local_idx[node] = usize::MAX;
+                }
+                return Err(MdpError::LinearSolveFailed(format!(
+                    "missing policy action for SCC state {u}"
+                )));
+            };
+            let act = &actions[u][ai];
+            rhs[i] = act.cost_div;
+            for &(v, p) in &act.transitions {
+                let lv = local_idx[v];
+                if lv != usize::MAX {
+                    mat[i][lv] -= p;
+                } else {
+                    rhs[i] += p * values[v];
+                }
+            }
+        }
+
+        for &u in comp {
+            local_idx[u] = usize::MAX;
+        }
+
+        let sol = solve_linear_system(&mat, &rhs)
+            .map_err(|e| MdpError::LinearSolveFailed(e.to_string()))?;
+        for (i, &u) in comp.iter().enumerate() {
+            values[u] = sol[i];
+        }
+    }
+
+    Ok(values)
+}
+
+/// Verify via reverse BFS that every active state reaches a goal under fixed policy `policy`.
+fn is_policy_proper(
+    n: usize,
+    is_goal: &[bool],
+    active: &[bool],
+    actions: &[Vec<IndexedAction>],
+    policy: &[Option<usize>],
+) -> bool {
+    let mut rev: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut reached = vec![false; n];
+    let mut q = VecDeque::new();
+    for u in 0..n {
+        if !active[u] {
+            continue;
+        }
+        if is_goal[u] {
+            reached[u] = true;
+            q.push_back(u);
+            continue;
+        }
+        let Some(ai) = policy[u] else {
+            return false;
+        };
+        for &(v, p) in &actions[u][ai].transitions {
+            if p > 0.0 && active[v] {
+                rev[v].push(u);
+            }
+        }
+    }
+    while let Some(v) = q.pop_front() {
+        for &u in &rev[v] {
+            if !reached[u] {
+                reached[u] = true;
+                q.push_back(u);
+            }
+        }
+    }
+    (0..n).all(|u| !active[u] || reached[u])
+}
+
+type ProperPolicyInit = (Vec<bool>, Vec<Vec<IndexedAction>>, Vec<Option<usize>>);
+
+/// Prune dead-end states/actions and construct a guaranteed-proper initial policy via reverse BFS.
+fn init_proper_policy(
+    n: usize,
+    start_idx: usize,
+    is_goal: &[bool],
+    raw_actions: &[Vec<IndexedAction>],
+) -> Result<ProperPolicyInit, MdpError> {
+    let mut active = vec![true; n];
+    let mut actions = raw_actions.to_vec();
+
+    // Fixed-point pruning: keep only states that can reach a goal AND actions whose every outcome
+    // stays inside the active set.
+    loop {
+        let mut changed = false;
+
+        // 1. Reverse BFS from goals over currently active states/actions.
+        let mut rev: Vec<Vec<usize>> = vec![Vec::new(); n];
+        let mut can_reach = vec![false; n];
+        let mut q = VecDeque::new();
+        for u in 0..n {
+            if !active[u] {
+                continue;
+            }
+            if is_goal[u] {
+                can_reach[u] = true;
+                q.push_back(u);
+            } else {
+                for act in &actions[u] {
+                    for &(v, p) in &act.transitions {
+                        if p > 0.0 && active[v] {
+                            rev[v].push(u);
+                        }
+                    }
+                }
+            }
+        }
+        while let Some(v) = q.pop_front() {
+            for &u in &rev[v] {
+                if active[u] && !can_reach[u] {
+                    can_reach[u] = true;
+                    q.push_back(u);
+                }
+            }
+        }
+        for u in 0..n {
+            if active[u] && !can_reach[u] {
+                active[u] = false;
+                actions[u].clear();
+                changed = true;
+            }
+        }
+
+        // 2. Drop actions with any outcome outside `active`, and drop non-goal states with 0 actions.
+        for u in 0..n {
+            if !active[u] || is_goal[u] {
+                continue;
+            }
+            let before = actions[u].len();
+            actions[u].retain(|act| {
+                !act.transitions.is_empty()
+                    && act.transitions.iter().all(|&(v, p)| p <= 0.0 || active[v])
+            });
+            if actions[u].len() != before {
+                changed = true;
+            }
+            if actions[u].is_empty() {
+                active[u] = false;
+                changed = true;
+            }
+        }
+
+        if !changed {
+            break;
+        }
+    }
+
+    if !active[start_idx] {
+        return Err(MdpError::UnreachableGoal {
+            reason: "no legal sequence of priced actions reaches all target modifiers".to_string(),
+        });
+    }
+
+    // Reverse BFS from goals over surviving actions to assign a guaranteed-proper initial policy.
+    let mut rev: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n];
+    let mut visited = vec![false; n];
+    let mut policy = vec![None::<usize>; n];
+    let mut q = VecDeque::new();
+
+    for u in 0..n {
+        if !active[u] {
+            continue;
+        }
+        if is_goal[u] {
+            visited[u] = true;
+            q.push_back(u);
+        } else {
+            for (ai, act) in actions[u].iter().enumerate() {
+                for &(v, p) in &act.transitions {
+                    if p > 0.0 && active[v] {
+                        rev[v].push((u, ai));
+                    }
+                }
+            }
+        }
+    }
+    while let Some(v) = q.pop_front() {
+        for &(u, ai) in &rev[v] {
+            if active[u] && !visited[u] {
+                visited[u] = true;
+                policy[u] = Some(ai);
+                q.push_back(u);
+            }
+        }
+    }
+
+    if !visited[start_idx] {
+        return Err(MdpError::UnreachableGoal {
+            reason: "start state has no proper policy to goal".to_string(),
+        });
+    }
+
+    Ok((active, actions, policy))
+}
+
+/// Run exact Howard Policy Iteration with iterative Tarjan SCC evaluation.
+pub(crate) fn solve_policy_iteration(
+    n: usize,
+    start_idx: usize,
+    is_goal: &[bool],
+    raw_actions: &[Vec<IndexedAction>],
+) -> Result<(PolicySolveResult, Vec<Vec<IndexedAction>>), MdpError> {
+    if is_goal[start_idx] {
+        return Ok((
+            PolicySolveResult {
+                values: vec![0.0; n],
+                policy: vec![None; n],
+                active: (0..n).map(|i| i == start_idx).collect(),
+                bellman_residual: 0.0,
+                iterations: 0,
+                converged: true,
+            },
+            raw_actions.to_vec(),
+        ));
+    }
+
+    let (active, actions, mut policy) = init_proper_policy(n, start_idx, is_goal, raw_actions)?;
+
+    let mut values = vec![0.0_f64; n];
+    let mut converged = false;
+    let mut iterations = 0usize;
+
+    for iter in 1..=MAX_POLICY_ITERS {
+        iterations = iter;
+        values = evaluate_policy_exact(n, is_goal, &active, &actions, &policy)?;
+
+        let mut improved = false;
+        for u in 0..n {
+            if !active[u] || is_goal[u] {
+                continue;
+            }
+            let Some(cur_ai) = policy[u] else { continue };
+            let q_cur = q_value(&actions[u][cur_ai], &values);
+            let mut best_ai = cur_ai;
+            let mut q_best = q_cur;
+            for (ai, act) in actions[u].iter().enumerate() {
+                let q = q_value(act, &values);
+                if q < q_best - POLICY_IMPROVE_TOL {
+                    q_best = q;
+                    best_ai = ai;
+                }
+            }
+            if best_ai != cur_ai {
+                policy[u] = Some(best_ai);
+                improved = true;
+            }
+        }
+
+        if !improved {
+            converged = true;
+            break;
+        }
+    }
+
+    // Final exact evaluation & Bellman optimality residual verification.
+    if !converged {
+        values = evaluate_policy_exact(n, is_goal, &active, &actions, &policy)?;
+    }
+    let mut bellman_residual = 0.0_f64;
+    for u in 0..n {
+        if !active[u] || is_goal[u] {
+            continue;
+        }
+        let mut best_q = f64::INFINITY;
+        for act in &actions[u] {
+            let q = q_value(act, &values);
+            if q < best_q {
+                best_q = q;
+            }
+        }
+        let diff = (values[u] - best_q).abs();
+        if diff > bellman_residual {
+            bellman_residual = diff;
+        }
+    }
+
+    Ok((
+        PolicySolveResult {
+            values,
+            policy,
+            active,
+            bellman_residual,
+            iterations,
+            converged,
+        },
+        actions,
+    ))
+}
+
+fn clamp_negative_restarts(actions: &[Vec<IndexedAction>]) -> Vec<Vec<IndexedAction>> {
+    actions
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|a| {
+                    let mut cloned = a.clone();
+                    if cloned.is_restart && cloned.cost_div < 0.0 {
+                        cloned.cost_div = 0.0;
+                    }
+                    cloned
+                })
+                .collect()
+        })
+        .collect()
+}
+
+// =========================================================================
+// Public Entry Points
+// =========================================================================
+
+/// Solve a target-spec crafting MDP against `db` and `prices`.
+pub fn solve_mdp(
+    db: &Poe2Db,
+    spec: &MdpSpec,
+    prices: &SolverPrices,
+) -> Result<MdpSolution, MdpError> {
+    solve_mdp_with_slots(db, spec, prices, &[])
+}
+
+/// Solve a target-spec crafting MDP against `db` and `prices`, accepting optional extra slot keys
+/// discovered from a custom `poe2db_1_0.json`.
+pub fn solve_mdp_with_slots(
+    db: &Poe2Db,
+    spec: &MdpSpec,
+    prices: &SolverPrices,
+    extra_slot_keys: &[String],
+) -> Result<MdpSolution, MdpError> {
+    let mut builder = CraftMdpBuilder::new(db, spec, prices, extra_slot_keys)?;
+    let max_states = spec.max_states.unwrap_or(DEFAULT_MAX_STATES).max(1);
+
+    // 1. Forward BFS from `start` to discover all reachable states and build transitions.
+    let mut states: Vec<MdpState> = Vec::new();
+    let mut state_to_idx: HashMap<MdpState, usize> = HashMap::new();
+    let mut raw_actions_by_state: Vec<Vec<RawAction>> = Vec::new();
+    let mut queue: VecDeque<usize> = VecDeque::new();
+
+    state_to_idx.insert(builder.start, 0);
+    states.push(builder.start);
+    raw_actions_by_state.push(Vec::new());
+    queue.push_back(0);
+
+    while let Some(u) = queue.pop_front() {
+        let st = states[u];
+        let acts = builder.actions_for(st);
+        for act in &acts {
+            for &(nxt, p) in &act.transitions {
+                if p <= 0.0 {
+                    continue;
+                }
+                if let std::collections::hash_map::Entry::Vacant(entry) = state_to_idx.entry(nxt) {
+                    let next_idx = states.len();
+                    if next_idx + 1 > max_states {
+                        return Err(MdpError::StateSpaceExceeded {
+                            count: next_idx + 1,
+                            max: max_states,
+                        });
+                    }
+                    entry.insert(next_idx);
+                    states.push(nxt);
+                    raw_actions_by_state.push(Vec::new());
+                    queue.push_back(next_idx);
+                }
+            }
+        }
+        raw_actions_by_state[u] = acts;
+    }
+
+    let n = states.len();
+    let is_goal: Vec<bool> = states
+        .iter()
+        .map(|s| s.hit_mask == builder.goal_mask)
+        .collect();
+    let indexed_actions: Vec<Vec<IndexedAction>> = raw_actions_by_state
+        .into_iter()
+        .map(|acts| {
+            acts.into_iter()
+                .map(|a| IndexedAction {
+                    name: a.name,
+                    cost_div: a.cost_div,
+                    is_restart: a.is_restart,
+                    transitions: a
+                        .transitions
+                        .into_iter()
+                        .filter_map(|(st, p)| state_to_idx.get(&st).copied().map(|idx| (idx, p)))
+                        .collect(),
+                    estimates: a.estimates,
+                })
+                .collect()
+        })
+        .collect();
+
+    // 2. Exact Howard Policy Iteration + negative-restart profit-cycle guard.
+    let has_negative_restart = indexed_actions
+        .iter()
+        .flatten()
+        .any(|a| a.is_restart && a.cost_div < 0.0);
+
+    let mut warnings: Vec<String> = Vec::new();
+    let (solved, final_actions) = match solve_policy_iteration(n, 0, &is_goal, &indexed_actions) {
+        Ok((res, acts)) => {
+            let min_v = res
+                .values
+                .iter()
+                .enumerate()
+                .filter(|&(i, _)| res.active[i])
+                .map(|(_, &v)| v)
+                .fold(f64::INFINITY, f64::min);
+            let proper = is_policy_proper(n, &is_goal, &res.active, &acts, &res.policy);
+            if has_negative_restart
+                && (!res.converged
+                    || !proper
+                    || !min_v.is_finite()
+                    || min_v < -1e-6
+                    || (spec.recovery.base_cost_div + res.values[0]) < 0.0)
+            {
+                warnings.push(
+                    "Bailout/partial-hit resale exceeded base cost, creating a negative-cost restart profit cycle; clamped restart costs to >= 0.0d and re-solved."
+                        .to_string(),
+                );
+                let clamped = clamp_negative_restarts(&indexed_actions);
+                solve_policy_iteration(n, 0, &is_goal, &clamped)?
+            } else {
+                (res, acts)
+            }
+        }
+        Err(err) if has_negative_restart => {
+            warnings.push(format!(
+                "Negative-cost restart profit cycle encountered ({err}); clamped restart costs to >= 0.0d and re-solved."
+            ));
+            let clamped = clamp_negative_restarts(&indexed_actions);
+            solve_policy_iteration(n, 0, &is_goal, &clamped)?
+        }
+        Err(err) => return Err(err),
+    };
+
+    let expected_remaining_div = solved.values[0];
+    let expected_cost_div = spec.recovery.base_cost_div + expected_remaining_div;
+
+    // 3. Extract reachable policy rows in BFS order from `start`.
+    let mut policy_rows: Vec<MdpPolicyRow> = Vec::new();
+    let mut all_estimates: Vec<&'static Estimate> = Vec::new();
+    let mut seen = vec![false; n];
+    let mut bfs = VecDeque::new();
+    seen[0] = true;
+    bfs.push_back(0usize);
+
+    while let Some(u) = bfs.pop_front() {
+        if is_goal[u] {
+            continue;
+        }
+        let Some(ai) = solved.policy[u] else {
+            continue;
+        };
+        let act = &final_actions[u][ai];
+        let cur_hits = states[u].hit_mask.count_ones();
+        let p_progress_raw: f64 = act
+            .transitions
+            .iter()
+            .filter(|&&(v, _)| states[v].hit_mask.count_ones() > cur_hits)
+            .map(|&(_, p)| p)
+            .sum();
+        let p_progress = if p_progress_raw <= 0.0 {
+            0.0
+        } else {
+            p_progress_raw
+        };
+        for &(v, p) in &act.transitions {
+            if p > 1e-12 && !seen[v] {
+                seen[v] = true;
+                bfs.push_back(v);
+            }
+        }
+        let row_estimates = poe2_craft_solver::estimates::labels(act.estimates.iter().copied());
+        all_estimates.extend(act.estimates.iter().copied());
+        policy_rows.push(MdpPolicyRow {
+            state: states[u],
+            state_label: builder.describe_state(states[u]),
+            action: act.name.clone(),
+            step_cost_div: act.cost_div,
+            p_progress,
+            expected_remaining_div: solved.values[u],
+            estimates: row_estimates,
+        });
+    }
+
+    // 4. Deterministic Monte Carlo rollouts under optimal policy.
+    let mut samples: Vec<f64> = Vec::with_capacity(spec.rollouts);
+    if spec.rollouts > 0 {
+        let mut rng = SimRng::new(spec.seed);
+        for _ in 0..spec.rollouts {
+            let mut cur = 0usize;
+            let mut spent = spec.recovery.base_cost_div;
+            let mut steps = 0usize;
+            while !is_goal[cur] && steps < MAX_ROLLOUT_STEPS {
+                let Some(ai) = solved.policy[cur] else {
+                    break;
+                };
+                let act = &final_actions[cur][ai];
+                spent += act.cost_div;
+                let r = rng.next_f64();
+                let mut acc = 0.0_f64;
+                let mut chosen = act.transitions.last().map_or(cur, |&(v, _)| v);
+                for &(v, p) in &act.transitions {
+                    acc += p;
+                    if r < acc {
+                        chosen = v;
+                        break;
+                    }
+                }
+                cur = chosen;
+                steps += 1;
+            }
+            if is_goal[cur] {
+                samples.push(spent);
+            }
+        }
+    }
+
+    let rollouts_completed = samples.len();
+    let (mc_mean_div, mc_std_div, mc_p10_div, mc_p50_div, mc_p90_div, mc_p95_div) =
+        if !samples.is_empty() {
+            let n_f = samples.len() as f64;
+            let mean = samples.iter().sum::<f64>() / n_f;
+            let var = samples
+                .iter()
+                .map(|&x| {
+                    let d = x - mean;
+                    d * d
+                })
+                .sum::<f64>()
+                / n_f;
+            samples.sort_by(|a, b| a.total_cmp(b));
+            (
+                mean,
+                var.max(0.0).sqrt(),
+                percentile_sorted(&samples, 10.0),
+                percentile_sorted(&samples, 50.0),
+                percentile_sorted(&samples, 90.0),
+                percentile_sorted(&samples, 95.0),
+            )
+        } else {
+            (
+                expected_cost_div,
+                0.0,
+                expected_cost_div,
+                expected_cost_div,
+                expected_cost_div,
+                expected_cost_div,
+            )
+        };
+
+    // 5. Craft-vs-Buy comparison.
+    let craft_vs_buy = spec.market_price_div.map(|buy| {
+        let savings_div = buy - expected_cost_div;
+        let delta_pct = ((expected_cost_div - buy) / buy) * 100.0;
+        let prob_cheaper_than_buy = if !samples.is_empty() {
+            let cheaper = samples.iter().filter(|&&c| c < buy).count();
+            (cheaper as f64) / (samples.len() as f64)
+        } else if expected_cost_div < buy {
+            1.0
+        } else {
+            0.0
+        };
+        let verdict = if delta_pct < -TOSSUP_BAND_PCT {
+            CraftVsBuyVerdict::Craft
+        } else if delta_pct > TOSSUP_BAND_PCT {
+            CraftVsBuyVerdict::Buy
+        } else {
+            CraftVsBuyVerdict::TossUp
+        };
+        CraftVsBuySummary {
+            market_price_div: buy,
+            expected_craft_cost_div: expected_cost_div,
+            savings_div,
+            delta_pct,
+            prob_cheaper_than_buy,
+            verdict,
+        }
+    });
+
+    let effective_bailout_div = effective_bailout_value(
+        spec.recovery.base_cost_div,
+        spec.recovery.bailout_value_div,
+        spec.recovery.recycle_3_to_1,
+        spec.recovery.corrupted,
+        spec.recovery.reforge_fee_div,
+        0.0,
+    );
+
+    let name = if spec.name.trim().is_empty() {
+        let t_lbls: Vec<&str> = builder.targets.iter().map(|t| t.label.as_str()).collect();
+        format!("{} ({})", builder.slot_key, t_lbls.join(" + "))
+    } else {
+        spec.name.trim().to_string()
+    };
+
+    Ok(MdpSolution {
+        name,
+        slot_key: builder.slot_key.clone(),
+        ilvl: spec.ilvl,
+        base_cost_div: spec.recovery.base_cost_div,
+        effective_restart_cost_div: builder.typical_restart_cost(),
+        effective_bailout_div,
+        recycle_3_to_1: spec.recovery.recycle_3_to_1,
+        corrupted: spec.recovery.corrupted,
+        start_state: builder.start,
+        goal_mask: builder.goal_mask,
+        expected_remaining_div,
+        expected_cost_div,
+        bellman_residual: solved.bellman_residual,
+        policy_iterations: solved.iterations,
+        states_explored: n,
+        reachable_policy_states: policy_rows.len(),
+        rollouts: spec.rollouts,
+        rollouts_completed,
+        seed: spec.seed,
+        mc_mean_div,
+        mc_std_div,
+        mc_p10_div,
+        mc_p50_div,
+        mc_p90_div,
+        mc_p95_div,
+        craft_vs_buy,
+        policy: policy_rows,
+        estimates: poe2_craft_solver::estimates::labels(all_estimates),
+        missing_prices: builder.missing_prices.into_iter().collect(),
+        warnings,
+    })
+}
+
+/// Convenience helper: resolve canonical slot key through `odds::resolve_slot_key`.
+pub fn resolve_mdp_slot_key(db: &Poe2Db, raw_slot: &str) -> Result<String, MdpError> {
+    resolve_slot_key(db, raw_slot).map_err(MdpError::UnknownSlot)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::markov::{MarkovChain, MarkovTransition};
+
+    #[test]
+    fn recovery_helpers_match_exact_poe2_formulas() {
+        // 3-to-1 disabled -> full base cost, zero salvage
+        assert!((effective_restart_cost_with_3_to_1(9.0, false, false, 0.0) - 9.0).abs() < 1e-12);
+        assert!((recycle_3_to_1_salvage_value(9.0, false, false, 0.0) - 0.0).abs() < 1e-12);
+
+        // 3-to-1 enabled, uncorrupted -> 2/3 base cost + fee; salvage = 1/3 base - fee
+        assert!((effective_restart_cost_with_3_to_1(9.0, true, false, 0.0) - 6.0).abs() < 1e-12);
+        assert!((effective_restart_cost_with_3_to_1(9.0, true, false, 0.25) - 6.25).abs() < 1e-12);
+        assert!((recycle_3_to_1_salvage_value(9.0, true, false, 0.25) - 2.75).abs() < 1e-12);
+
+        // Corrupted disables 3-to-1 Reforging Bench
+        assert!((effective_restart_cost_with_3_to_1(9.0, true, true, 0.0) - 9.0).abs() < 1e-12);
+        assert!((recycle_3_to_1_salvage_value(9.0, true, true, 0.0) - 0.0).abs() < 1e-12);
+
+        // Effective bailout takes max(resale, salvage)
+        assert!((effective_bailout_value(9.0, 2.0, true, false, 0.0, 1.5) - 3.0).abs() < 1e-12);
+        assert!((effective_bailout_value(9.0, 2.0, true, false, 0.0, 4.5) - 4.5).abs() < 1e-12);
+        assert!((effective_bailout_value(9.0, 2.0, true, true, 0.0, 1.5) - 2.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn tarjan_scc_multi_node_cycle_matches_markov_chain_to_1e_10() {
+        // 3 transient states in a single multi-node SCC (0 <-> 1 <-> 2 -> goal 3):
+        //   0 (cost 1.5): 0.6 -> 1, 0.4 -> 2
+        //   1 (cost 2.0): 0.5 -> 2, 0.3 -> 0, 0.2 -> 3 (goal)
+        //   2 (cost 0.8): 0.7 -> 0, 0.2 -> 1, 0.1 -> 3 (goal)
+        let is_goal = vec![false, false, false, true];
+        let actions = vec![
+            vec![IndexedAction {
+                name: "A0".into(),
+                cost_div: 1.5,
+                is_restart: false,
+                transitions: vec![(1, 0.6), (2, 0.4)],
+                estimates: Vec::new(),
+            }],
+            vec![IndexedAction {
+                name: "A1".into(),
+                cost_div: 2.0,
+                is_restart: false,
+                transitions: vec![(2, 0.5), (0, 0.3), (3, 0.2)],
+                estimates: Vec::new(),
+            }],
+            vec![IndexedAction {
+                name: "A2".into(),
+                cost_div: 0.8,
+                is_restart: false,
+                transitions: vec![(0, 0.7), (1, 0.2), (3, 0.1)],
+                estimates: Vec::new(),
+            }],
+            vec![],
+        ];
+
+        let (solved, _) = solve_policy_iteration(4, 0, &is_goal, &actions).expect("SCC solve");
+        assert!(solved.converged);
+        assert!(solved.bellman_residual < 1e-12);
+
+        let chain = MarkovChain::new("SCC Parity", "S0", 0.0)
+            .add_transient(
+                "S0",
+                "A0",
+                1.5,
+                vec![
+                    MarkovTransition::new("S1", 0.6),
+                    MarkovTransition::new("S2", 0.4),
+                ],
+                None,
+            )
+            .add_transient(
+                "S1",
+                "A1",
+                2.0,
+                vec![
+                    MarkovTransition::new("S2", 0.5),
+                    MarkovTransition::new("S0", 0.3),
+                    MarkovTransition::new("GOAL", 0.2),
+                ],
+                None,
+            )
+            .add_transient(
+                "S2",
+                "A2",
+                0.8,
+                vec![
+                    MarkovTransition::new("S0", 0.7),
+                    MarkovTransition::new("S1", 0.2),
+                    MarkovTransition::new("GOAL", 0.1),
+                ],
+                None,
+            )
+            .add_absorbing("GOAL", 0.0);
+        let mk = chain.solve().expect("MarkovChain solve");
+
+        assert!(
+            (solved.values[0] - mk.expected_currency_cost).abs() < 1e-10,
+            "MDP V[0]={} vs Markov E[cost]={}",
+            solved.values[0],
+            mk.expected_currency_cost
+        );
+    }
+}

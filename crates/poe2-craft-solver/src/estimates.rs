@@ -27,6 +27,46 @@ pub fn catalyst_weight_multiplier(quality: u8) -> f64 {
     1.0 + CATALYST_RATE * base_q + CATALYST_RATE_ABOVE * above_q
 }
 
+/// PoE2 1.0 `ilvl`-decay catalyst quality gain curve (synced identically with
+/// `poe2-craftsim/src/poe2_craftsim/estimates.py` and `model.py`):
+/// `base = round(clamp(30 * e^(-ilvl / 30) - 0.3, 1, 20))`; when `base == 1`, there is a `20%`
+/// chance to gain `+2%` (expected `1.2%` per catalyst at `ilvl >= 85`).
+/// Note: in PoE2 1.0, catalyst quality per orb depends strictly on `ilvl` (no rarity multiplier).
+pub const CATALYST_GAIN_SCALE: f64 = 30.0;
+pub const CATALYST_GAIN_DECAY: f64 = 30.0;
+pub const CATALYST_GAIN_OFFSET: f64 = 0.3;
+pub const CATALYST_GAIN_MAX: f64 = 20.0;
+pub const CATALYST_DOUBLE_GAIN_CHANCE: f64 = 0.2;
+
+/// Base integer quality `%` added by one catalyst at `ilvl` (before the `20%` double-gain roll at `1`).
+pub fn catalyst_base_gain(ilvl: u8) -> u8 {
+    let raw = CATALYST_GAIN_SCALE * (-f64::from(ilvl) / CATALYST_GAIN_DECAY).exp()
+        - CATALYST_GAIN_OFFSET;
+    let clamped = raw.clamp(1.0, CATALYST_GAIN_MAX);
+    (clamped + 0.5).floor() as u8
+}
+
+/// Deterministic expected quality `%` gained per catalyst orb at `ilvl`.
+/// Matches `poe2_craftsim.model.catalyst_expected_gain(ilvl)` identically.
+pub fn catalyst_expected_gain(ilvl: u8) -> f64 {
+    let n = catalyst_base_gain(ilvl);
+    if n == 1 {
+        1.0 + CATALYST_DOUBLE_GAIN_CHANCE
+    } else {
+        f64::from(n)
+    }
+}
+
+/// Expected number of catalyst orbs required to add `missing_quality` `%` quality at `ilvl`:
+/// `ceil(missing_quality / catalyst_expected_gain(ilvl))` (synced with `poe2_craftsim.odds._catalyst_fill_cost`).
+pub fn expected_catalysts_for_quality(missing_quality: u8, ilvl: u8) -> u32 {
+    if missing_quality == 0 {
+        return 0;
+    }
+    let gain = catalyst_expected_gain(ilvl).max(1.0);
+    (f64::from(missing_quality) / gain).ceil() as u32
+}
+
 /// Something a result assumes because the game data does not say.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Estimate {
@@ -117,6 +157,13 @@ pub static CATALYST_WEIGHT: Estimate = Estimate {
     confidence: "likely",
     source: "Craft of Exile 2 formula. x5 at 20% matches poe2wiki, credited to Prohibited Library testing in 0.4; \
              at 40% it gives x7.4 against the wiki's x7.5; other values are untested.",
+};
+
+pub static CATALYST_GAIN: Estimate = Estimate {
+    name: "catalyst quality per orb",
+    text: "quality per catalyst falls with item level: round(30 * e^(-level / 30) - 0.3), at least 1, and 1 becomes 2 for 20% of uses",
+    confidence: "assumed",
+    source: "Craft of Exile 2 formula; synced with poe2-craftsim/src/poe2_craftsim/estimates.py.",
 };
 
 /// `estimates` without repeats, as the lines users see.

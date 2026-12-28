@@ -24,16 +24,61 @@ fn first_number(text: &str) -> f64 {
     0.0
 }
 
-/// The mods an Omen of Whittling can remove: the unfractured ones with the lowest modifier level, at random.
-/// Empty when a level is unknown, because the wrong mod could then be named.
-pub(crate) fn whittling_targets(parsed: &ParsedItem) -> Vec<usize> {
-    let open: Vec<(usize, u8)> =
-        parsed.mods.iter().enumerate().filter(|(_, m)| !m.fractured).map(|(i, m)| (i, m.ilvl)).collect();
-    let lowest = open.iter().map(|&(_, ilvl)| ilvl).min().unwrap_or(0);
-    if lowest == 0 {
+/// Effective modifier level for `Omen of Whittling` targeting, matching
+/// `poe2-craft-solver/src/orbs/removal.rs:21-65`:
+/// - Crafted modifiers with `ilvl == 0` act as effective `ilvl == 1` (Whittle-magnet).
+/// - Non-crafted modifiers with `ilvl == 0` return `None` (unknown level -> bail conservatively).
+pub(crate) fn whittling_effective_ilvl(m: &ParsedMod) -> Option<u8> {
+    if m.ilvl == 0 {
+        if m.crafted { Some(1) } else { None }
+    } else {
+        Some(m.ilvl)
+    }
+}
+
+/// The mods an `Omen of Whittling` (optionally paired with `Omen of Sinistral / Dextral Erasure`
+/// via `side_filter`) can remove: the unfractured, non-veiled modifiers on `side_filter` with the
+/// lowest effective modifier level, at random.
+///
+/// Empty when any eligible modifier has an unknown level (`ilvl == 0 && !crafted`), matching
+/// `poe2-craft-solver/src/orbs/removal.rs:21-65` so the wrong mod is never named.
+pub(crate) fn whittling_targets_on_side(
+    parsed: &ParsedItem,
+    side_filter: Option<&str>,
+) -> Vec<usize> {
+    let mut open: Vec<(usize, u8)> = Vec::with_capacity(parsed.mods.len());
+    let mut lowest = u8::MAX;
+    for (i, m) in parsed.mods.iter().enumerate() {
+        if m.fractured || is_unrevealed_desecrated_mod(m) {
+            continue;
+        }
+        if let Some(side) = side_filter
+            && !m.side.eq_ignore_ascii_case(side)
+        {
+            continue;
+        }
+        let Some(eff_il) = whittling_effective_ilvl(m) else {
+            return Vec::new();
+        };
+        if eff_il < lowest {
+            lowest = eff_il;
+        }
+        open.push((i, eff_il));
+    }
+    if lowest == u8::MAX {
         return Vec::new();
     }
-    open.into_iter().filter(|&(_, ilvl)| ilvl == lowest).map(|(i, _)| i).collect()
+    open.into_iter()
+        .filter(|&(_, ilvl)| ilvl == lowest)
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// The mods an Omen of Whittling can remove: the unfractured ones with the lowest modifier level, at random.
+/// Empty when a level is unknown, because the wrong mod could then be named.
+#[allow(dead_code)]
+pub(crate) fn whittling_targets(parsed: &ParsedItem) -> Vec<usize> {
+    whittling_targets_on_side(parsed, None)
 }
 
 /// True when `parsed` exhibits the PoE2 Combined Hybrid `%ES` game-mechanic trap (`> 100%`
@@ -281,6 +326,27 @@ pub(super) fn slot_ancient_bone_name(cat: u8) -> Option<&'static str> {
         CAT_ARMOUR => Some("Ancient Rib"),
         CAT_JEWELLERY => Some("Ancient Collarbone"),
         CAT_WEAPON | CAT_QUIVER => Some("Ancient Jawbone"),
+        _ => None,
+    }
+}
+
+pub(super) fn slot_base_forgemark_name(slot_id: u8, prices: &SolverPrices) -> Option<&'static str> {
+    match slot_category(slot_id) {
+        CAT_ARMOUR => Some("Scarlet Hide"),
+        CAT_JEWELLERY => {
+            if slot_id == SLOT_BELT {
+                let hide = prices.price_chaos("Scarlet Hide").unwrap_or(f64::INFINITY);
+                let gold = prices.price_chaos("Vermilion Gold").unwrap_or(f64::INFINITY);
+                Some(if hide <= gold {
+                    "Scarlet Hide"
+                } else {
+                    "Vermilion Gold"
+                })
+            } else {
+                Some("Vermilion Gold")
+            }
+        }
+        CAT_WEAPON | CAT_QUIVER => Some("Crimson Iron"),
         _ => None,
     }
 }

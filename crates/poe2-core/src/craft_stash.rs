@@ -376,11 +376,23 @@ pub(crate) fn map_advisor_move_to_kind(mv: &AdvisorMove) -> &'static str {
     if id == "vendor" || badge == "VENDOR" {
         return "VENDOR";
     }
-    if id == "essence_horror" || badge == "HORROR" {
+    if id == "fracturing_orb" || badge == "FRACTURE" {
+        return "FRACTURE";
+    }
+    if id == "socket_astrid" || badge == "ASTRID" {
+        return "SOCKET_ASTRID";
+    }
+    if id.starts_with("essence_horror") || badge == "HORROR" {
         return "HORROR";
     }
-    if id == "essence_breach" || badge == "BREACH" {
+    if id.starts_with("essence_") || badge == "BREACH" || badge == "ESSENCE" || badge == "ALLOY" {
         return "ESSENCE_RARE";
+    }
+    if id.starts_with("magic_alchemy") || badge == "ALCHEMY" {
+        return "ALCHEMY";
+    }
+    if id.starts_with("annul_") || badge == "ANNUL" {
+        return "ANNUL";
     }
     if id == "void_flux" || badge == "FLUX" {
         return "VOID_FLUX";

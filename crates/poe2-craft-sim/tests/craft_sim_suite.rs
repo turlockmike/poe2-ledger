@@ -5,12 +5,14 @@ use std::path::Path;
 
 use poe2_craft_solver::{Draw, DrawMod, with_rerolls};
 use poe2_craft_sim::{
-    AffixSide, CraftMechanic, CurrencyGrade, FunnelRecipe, FunnelReport, FunnelStep, MarkovChain,
-    MarkovError, MarkovSolution, MarkovTransition, OddsReport, OddsRequest, Poe2Db,
-    SensitivityTarget, SimRng, SolverPrices, SweetspotReport, SweetspotRequest, analyze_sweetspot,
-    compute_odds, compute_odds_with_prices, confidence_tries,
-    invert_matrix, sensitivity_sweep, simulate_funnel, simulate_funnel_default,
-    solve_linear_system, two_draw_hit_prob,
+    AffixSide, CraftMechanic, CraftVsBuyVerdict, CurrencyGrade, DESEC_HIT, DESEC_NONE,
+    FunnelRecipe, FunnelReport, FunnelStep, MarkovChain, MarkovError, MarkovSolution,
+    MarkovTransition, MdpError, MdpSolution, MdpSpec, OddsReport, OddsRequest, Poe2Db,
+    RecoveryConfig, SensitivityTarget, SimRng, SolverPrices, StartRarity, SweetspotReport,
+    SweetspotRequest, TargetModSpec, analyze_sweetspot, compute_odds, compute_odds_with_prices,
+    confidence_tries, effective_bailout_value, effective_restart_cost_with_3_to_1, invert_matrix,
+    recycle_3_to_1_salvage_value, sensitivity_sweep, simulate_funnel, simulate_funnel_default,
+    solve_linear_system, solve_mdp, two_draw_hit_prob,
 };
 
 fn approx_eq(a: f64, b: f64, tol: f64) {
@@ -1012,4 +1014,748 @@ fn regression_amulet_plus3_skills_all_t1_and_sweetspot_sample_mod_shows_top_ilvl
         "DilutionTrap.sample_text must show the i82 avoided T1 mod, NOT the i1 mod! got: {}",
         fire_trap.sample_text
     );
+}
+
+// =========================================================================
+// Upgrade #3: Exact Target-Spec Bellman MDP Optimizer Integration Tests
+// =========================================================================
+
+fn mdp_geometric_db() -> Poe2Db {
+    // Prefix families:
+    //   MissC (4000), MissA (2000), MissB (2000), TargetP (1000)
+    //   When start_junk_p = 2, deterministic top-weight junk blocked = {MissC, MissA}.
+    //   Remaining prefix pool = TargetP (1000) + MissB (2000) -> exact hit prob p = 1/3!
+    // Suffix families:
+    //   SufA (2000), SufB (2000), SufC (2000)
+    let json = r#"{
+      "Ring": {
+        "prefix": [
+          {"family": "TargetP", "tags": ["life"], "tiers": [{"ilvl": 50, "weight": 1000, "weight_known": true, "str": "+80 Life", "name": "Vigorous"}]},
+          {"family": "MissA",   "tags": ["mana"], "tiers": [{"ilvl": 10, "weight": 2000, "weight_known": true, "str": "+20 Mana", "name": "Beryl"}]},
+          {"family": "MissB",   "tags": ["mana"], "tiers": [{"ilvl": 10, "weight": 2000, "weight_known": true, "str": "+15 Mana", "name": "Cobalt"}]},
+          {"family": "MissC",   "tags": ["mana"], "tiers": [{"ilvl": 10, "weight": 4000, "weight_known": true, "str": "+10 Mana", "name": "Azure"}]}
+        ],
+        "suffix": [
+          {"family": "SufA", "tags": ["attribute"], "tiers": [{"ilvl": 10, "weight": 2000, "weight_known": true, "str": "+10 Str", "name": "of Brute"}]},
+          {"family": "SufB", "tags": ["attribute"], "tiers": [{"ilvl": 10, "weight": 2000, "weight_known": true, "str": "+10 Dex", "name": "of Fox"}]},
+          {"family": "SufC", "tags": ["attribute"], "tiers": [{"ilvl": 10, "weight": 2000, "weight_known": true, "str": "+10 Int", "name": "of Owl"}]}
+        ]
+      }
+    }"#;
+    Poe2Db::load_from_str(json).expect("valid geometric ring db")
+}
+
+fn minimal_rare_spec(slot_key: &str, targets: Vec<TargetModSpec>, base_cost_div: f64) -> MdpSpec {
+    MdpSpec {
+        name: "Test MDP".to_string(),
+        slot_key: slot_key.to_string(),
+        ilvl: 82,
+        start_rarity: StartRarity::Rare,
+        start_hits: Vec::new(),
+        start_junk_p: 0,
+        start_junk_s: 0,
+        start_desec_state: DESEC_NONE,
+        start_fractured: 0,
+        start_crafted_used: false,
+        targets,
+        recovery: RecoveryConfig {
+            base_cost_div,
+            ..RecoveryConfig::default()
+        },
+        market_price_div: None,
+        allow_catalysts: false,
+        allow_desecrate: false,
+        allow_lord_omens: false,
+        allow_annul: false,
+        allow_omen_of_light: false,
+        allow_essences: false,
+        allow_fracture: false,
+        side_split: false,
+        rollouts: 0,
+        seed: 42,
+        max_states: None,
+    }
+}
+
+#[test]
+fn test_mdp_closed_form_geometric_exactness() {
+    let db = mdp_geometric_db();
+    // Only Exalted Orb priced via exchange-rate identity: 1 div = 100 ex => c_ex = 0.01d.
+    let prices = SolverPrices::empty(20.0, 100.0);
+
+    let mut spec = minimal_rare_spec(
+        "Ring",
+        vec![TargetModSpec {
+            label: "TargetP".to_string(),
+            side: AffixSide::Prefix,
+            families: vec!["TargetP".to_string()],
+            max_tier: Some(1),
+            allow_desecrated: false,
+            allow_essence: false,
+        }],
+        1.0,
+    );
+    spec.start_junk_p = 2;
+    spec.start_junk_s = 3;
+
+    let sol = solve_mdp(&db, &spec, &prices).expect("geometric MDP solves");
+    // Exact closed form: p = 1/3, B = 1.0, c_ex = 0.01 -> E[total] = (B + c_ex) / p = 3.03d.
+    let exact_total = (1.0 + 0.01) / (1.0 / 3.0);
+    approx_eq(sol.expected_cost_div, exact_total, 1e-10);
+    assert!(
+        sol.bellman_residual < 1e-10,
+        "bellman_residual = {}",
+        sol.bellman_residual
+    );
+    assert_eq!(sol.policy.len(), 2);
+}
+
+#[test]
+fn test_mdp_cycle_parity_against_markov_chain() {
+    let db = mdp_geometric_db();
+    // Rare Ring starting with 0P/3S (3 open prefixes) with Exalt (0.01d) + Annul (0.20d) and expensive base (10.0d).
+    // Optimal policy exalts prefixes, and on full brick (3P/3S) uses Annul (forming a multi-node cycle!).
+    let mut prices = SolverPrices::empty(20.0, 100.0);
+    prices.insert("Orb of Annulment", 4.0); // 4 / 20 = 0.20d
+
+    let mut spec = minimal_rare_spec(
+        "Ring",
+        vec![TargetModSpec {
+            label: "TargetP".to_string(),
+            side: AffixSide::Prefix,
+            families: vec!["TargetP".to_string()],
+            max_tier: Some(1),
+            allow_desecrated: false,
+            allow_essence: false,
+        }],
+        10.0,
+    );
+    spec.start_junk_p = 0;
+    spec.start_junk_s = 3;
+    spec.allow_annul = true;
+
+    let sol = solve_mdp(&db, &spec, &prices).expect("cyclic MDP solves");
+    assert!(sol.bellman_residual < 1e-10);
+    assert!(
+        sol.policy.iter().any(|r| r.action == "Orb of Annulment"),
+        "expected Annul in cyclic optimal policy: {:?}",
+        sol.policy
+    );
+
+    // Cross-check exact Bellman cost against an independently built MarkovChain for the same
+    // policy transitions:
+    //   J0 (0P/3S): Exalt (0.01d): TargetP=1000 / 9000 = 1/9 -> GOAL, 8/9 -> J1
+    //   J1 (1P/3S, MissC blocked): Exalt (0.01d): TargetP=1000 / 5000 = 1/5 -> GOAL, 4/5 -> J2
+    //   J2 (2P/3S, MissC+MissA blocked): Exalt (0.01d): TargetP=1000 / 3000 = 1/3 -> GOAL, 2/3 -> J3
+    //   J3 (3P/3S): Annul (0.20d): 3/6 -> J2 (2P/3S), 3/6 -> J3S2 (3P/2S)
+    // Wait: if Annul removes a suffix (3P/2S), the optimal policy may Annul again or Exalt/Restart.
+    // Let's verify exact MarkovChain parity on the simpler 2-state cycle (start_junk_p=2, start_junk_s=0)
+    // where all non-target prefixes/suffixes match exact closed-form Annul/Exalt cycle:
+    let mut spec_s3 = spec.clone();
+    spec_s3.start_junk_p = 2;
+    spec_s3.start_junk_s = 3;
+    spec_s3.recovery.base_cost_div = 50.0;
+    // Also price Omen of Sinistral Annulment cheaply (0.05d) so J3 deterministically annuls a Prefix -> J2!
+    prices.insert("Omen of Sinistral Annulment", 1.0); // 1/20 = 0.05d -> total 0.25d
+
+    let sol_cyc = solve_mdp(&db, &spec_s3, &prices).expect("deterministic 2-node cycle solves");
+    assert!(sol_cyc.bellman_residual < 1e-10);
+
+    // Exact MarkovChain for J2 <-> J3:
+    //   J2 (cost 0.01): 1/3 -> GOAL, 2/3 -> J3
+    //   J3 (cost 0.25): 1.0 -> J2 (Sinistral Annulment removes 1 of 3 junk prefixes deterministically!)
+    let mk = MarkovChain::new("J2-J3 Cycle", "J2", 50.0)
+        .add_transient(
+            "J2",
+            "Exalted Orb",
+            0.01,
+            vec![
+                MarkovTransition::new("GOAL", 1.0 / 3.0),
+                MarkovTransition::new("J3", 2.0 / 3.0),
+            ],
+            None,
+        )
+        .add_transient(
+            "J3",
+            "Sinistral Annulment + Annul",
+            0.25,
+            vec![MarkovTransition::new("J2", 1.0)],
+            None,
+        )
+        .add_absorbing("GOAL", 0.0)
+        .solve()
+        .expect("MarkovChain solves");
+
+    approx_eq(sol_cyc.expected_cost_div, mk.expected_total_cost, 1e-10);
+}
+
+#[test]
+fn test_mdp_recovery_3_to_1_corrupted_partial_resale_and_negative_cycle_guard() {
+    // 1. Direct helper checks
+    approx_eq(effective_restart_cost_with_3_to_1(3.0, true, false, 0.0), 2.0, 1e-12);
+    approx_eq(effective_restart_cost_with_3_to_1(3.0, true, true, 0.0), 3.0, 1e-12);
+    approx_eq(recycle_3_to_1_salvage_value(3.0, true, false, 0.0), 1.0, 1e-12);
+    approx_eq(effective_bailout_value(3.0, 0.5, true, false, 0.0, 1.8), 1.8, 1e-12);
+
+    // 2. End-to-end 3-to-1 vs corrupted on geometric craft (p = 1/3, B = 3.0, c_ex = 0.01)
+    let db = mdp_geometric_db();
+    let prices = SolverPrices::empty(20.0, 100.0);
+    let mut spec = minimal_rare_spec(
+        "Ring",
+        vec![TargetModSpec {
+            label: "TargetP".to_string(),
+            side: AffixSide::Prefix,
+            families: vec!["TargetP".to_string()],
+            max_tier: Some(1),
+            allow_desecrated: false,
+            allow_essence: false,
+        }],
+        3.0,
+    );
+    spec.start_junk_p = 2;
+    spec.start_junk_s = 3;
+
+    let sol_plain = solve_mdp(&db, &spec, &prices).expect("plain solve");
+    approx_eq(sol_plain.expected_cost_div, (3.0 + 0.01) * 3.0, 1e-10);
+
+    spec.recovery.recycle_3_to_1 = true;
+    let sol_3to1 = solve_mdp(&db, &spec, &prices).expect("3-to-1 solve");
+    // Restart cost = 2.0d -> V(start) = (0.01 + (2/3)*2.0) / (1/3) = 4.03d -> E[total] = 7.03d
+    approx_eq(sol_3to1.expected_cost_div, 3.0 + (0.01 + (2.0 / 3.0) * 2.0) * 3.0, 1e-10);
+    assert!(sol_3to1.policy.iter().any(|r| r.action.contains("3-to-1")));
+
+    spec.recovery.corrupted = true;
+    let sol_corrupt = solve_mdp(&db, &spec, &prices).expect("corrupted solve");
+    approx_eq(sol_corrupt.expected_cost_div, sol_plain.expected_cost_div, 1e-10);
+
+    // 3. Partial-hit resale override beats 3-to-1 salvage on a 2-target craft
+    let mut spec2 = minimal_rare_spec(
+        "Ring",
+        vec![
+            TargetModSpec {
+                label: "TargetP".to_string(),
+                side: AffixSide::Prefix,
+                families: vec!["TargetP".to_string()],
+                max_tier: Some(1),
+                allow_desecrated: false,
+                allow_essence: false,
+            },
+            TargetModSpec {
+                label: "SufA".to_string(),
+                side: AffixSide::Suffix,
+                families: vec!["SufA".to_string()],
+                max_tier: Some(1),
+                allow_desecrated: false,
+                allow_essence: false,
+            },
+        ],
+        6.0,
+    );
+    spec2.start_junk_p = 2;
+    spec2.start_junk_s = 2;
+    spec2.recovery.recycle_3_to_1 = true;
+    let sol_no_partial = solve_mdp(&db, &spec2, &prices).expect("2-target 3-to-1 solve");
+
+    spec2.recovery.partial_hit_resale_div.insert(1, 4.5);
+    let sol_with_partial = solve_mdp(&db, &spec2, &prices).expect("2-target partial resale solve");
+    assert!(
+        sol_with_partial.expected_cost_div < sol_no_partial.expected_cost_div - 0.5,
+        "partial-hit resale (4.5d > 2.0d salvage) must strictly lower expected cost: {} vs {}",
+        sol_with_partial.expected_cost_div,
+        sol_no_partial.expected_cost_div
+    );
+    assert!(
+        sol_with_partial
+            .policy
+            .iter()
+            .any(|r| r.action.contains("partial-hit bailout")),
+        "expected partial-hit bailout action in policy"
+    );
+
+    // 4. Negative-restart profit-cycle guard (bailout 10.0d > base_cost 1.0d)
+    let mut spec_neg = spec;
+    spec_neg.recovery.corrupted = false;
+    spec_neg.recovery.recycle_3_to_1 = false;
+    spec_neg.recovery.base_cost_div = 1.0;
+    spec_neg.recovery.bailout_value_div = 10.0;
+    let sol_neg = solve_mdp(&db, &spec_neg, &prices).expect("negative-restart guard resolves cleanly");
+    assert!(sol_neg.expected_cost_div >= 1.0, "must not produce infinite negative cost");
+    assert!(sol_neg.bellman_residual < 1e-9);
+    assert!(
+        !sol_neg.warnings.is_empty(),
+        "must emit warning when clamping negative-cost restart cycle"
+    );
+}
+
+#[test]
+fn test_mdp_poe2_1_0_1_rules_family_retention_lords_crafted_fracture_catalysts() {
+    let json = r#"{
+      "Ring": {
+        "prefix": [
+          {
+            "family": "TargetP1",
+            "tags": ["fire"],
+            "tiers": [
+              {"ilvl": 75, "weight": 1000, "weight_known": true, "str": "+(30-40) Fire Dmg", "name": "Flaring"},
+              {"ilvl": 40, "weight": 3000, "weight_known": true, "str": "+(5-10) Fire Dmg", "name": "Heated"}
+            ]
+          },
+          {
+            "family": "TargetP2",
+            "tags": ["cold"],
+            "tiers": [{"ilvl": 50, "weight": 1000, "weight_known": true, "str": "+(20-30) Cold Dmg", "name": "Icy"}]
+          },
+          {
+            "family": "LowJunkP",
+            "tags": ["mana"],
+            "tiers": [{"ilvl": 10, "weight": 4000, "weight_known": true, "str": "+15 Mana", "name": "Beryl"}]
+          },
+          {
+            "family": "LowJunkP2",
+            "tags": ["mana"],
+            "tiers": [{"ilvl": 10, "weight": 4000, "weight_known": true, "str": "+20 Mana", "name": "Cobalt"}]
+          }
+        ],
+        "suffix": [
+          {
+            "family": "SufJunk1",
+            "tags": ["attribute"],
+            "tiers": [{"ilvl": 10, "weight": 2000, "weight_known": true, "str": "+10 Str", "name": "of Brute"}]
+          },
+          {
+            "family": "SufJunk2",
+            "tags": ["attribute"],
+            "tiers": [{"ilvl": 10, "weight": 2000, "weight_known": true, "str": "+10 Dex", "name": "of Fox"}]
+          },
+          {
+            "family": "SufJunk3",
+            "tags": ["attribute"],
+            "tiers": [{"ilvl": 10, "weight": 2000, "weight_known": true, "str": "+10 Int", "name": "of Owl"}]
+          }
+        ],
+        "desecrated_suffix": [
+          {"ilvl": 65, "weight": 1, "weight_known": false, "lord": "Ulaman", "family": "UlamanTarget", "str": "Ulaman Target Mod"},
+          {"ilvl": 65, "weight": 1, "weight_known": false, "lord": "Ulaman", "family": "UlamanOther1", "str": "Ulaman Mod 2"},
+          {"ilvl": 65, "weight": 1, "weight_known": false, "lord": "Ulaman", "family": "UlamanOther2", "str": "Ulaman Mod 3"}
+        ],
+        "essence": [
+          {"gen": "prefix", "ilvl": 50, "name": "Greater Essence of Flames", "family": "TargetP1", "str": "+(30-40) Fire Dmg"}
+        ],
+        "perfect_essence": [
+          {"gen": "prefix", "ilvl": 50, "name": "Perfect Essence of Ice", "family": "TargetP2", "str": "+(20-30) Cold Dmg"}
+        ]
+      },
+      "Boots (INT)": {
+        "prefix": [
+          {"family": "TargetP1", "tags": ["fire"], "tiers": [{"ilvl": 75, "weight": 1000, "weight_known": true, "str": "+30 Fire", "name": "Flaring"}]},
+          {"family": "LowJunkP", "tags": ["mana"], "tiers": [{"ilvl": 10, "weight": 4000, "weight_known": true, "str": "+15 Mana", "name": "Beryl"}]}
+        ],
+        "suffix": [
+          {"family": "SufJunk1", "tags": ["attribute"], "tiers": [{"ilvl": 10, "weight": 2000, "weight_known": true, "str": "+10 Str", "name": "of Brute"}]}
+        ],
+        "desecrated_suffix": [
+          {"ilvl": 65, "weight": 1, "weight_known": false, "lord": "Ulaman", "family": "UlamanTarget", "str": "Ulaman Target Mod"},
+          {"ilvl": 65, "weight": 1, "weight_known": false, "lord": "Ulaman", "family": "UlamanOther1", "str": "Ulaman Mod 2"},
+          {"ilvl": 65, "weight": 1, "weight_known": false, "lord": "Ulaman", "family": "UlamanOther2", "str": "Ulaman Mod 3"}
+        ]
+      },
+      "Belt": {
+        "prefix": [
+          {"family": "TargetP1", "tags": ["fire"], "tiers": [{"ilvl": 75, "weight": 1000, "weight_known": true, "str": "+30 Fire", "name": "Flaring"}]},
+          {"family": "LowJunkP", "tags": ["mana"], "tiers": [{"ilvl": 10, "weight": 4000, "weight_known": true, "str": "+15 Mana", "name": "Beryl"}]}
+        ],
+        "suffix": [
+          {"family": "SufJunk1", "tags": ["attribute"], "tiers": [{"ilvl": 10, "weight": 2000, "weight_known": true, "str": "+10 Str", "name": "of Brute"}]}
+        ]
+      },
+      "Sapphire Jewel": {
+        "prefix": [
+          {"family": "TargetP1", "tags": ["fire"], "tiers": [{"ilvl": 1, "weight": 1000, "weight_known": true, "str": "+10% Fire", "name": "Flaring"}]},
+          {"family": "LowJunkP", "tags": ["mana"], "tiers": [{"ilvl": 1, "weight": 4000, "weight_known": true, "str": "+10% Mana", "name": "Beryl"}]}
+        ],
+        "suffix": [
+          {"family": "SufJunk1", "tags": ["attribute"], "tiers": [{"ilvl": 1, "weight": 1000, "weight_known": true, "str": "+5 Str", "name": "of Brute"}]}
+        ],
+        "desecrated_suffix": [
+          {"ilvl": 65, "weight": 1, "weight_known": false, "lord": "Ulaman", "family": "UlamanTarget", "str": "Ulaman Target Mod"},
+          {"ilvl": 65, "weight": 1, "weight_known": false, "lord": "Ulaman", "family": "UlamanOther1", "str": "Ulaman Mod 2"},
+          {"ilvl": 65, "weight": 1, "weight_known": false, "lord": "Ulaman", "family": "UlamanOther2", "str": "Ulaman Mod 3"}
+        ]
+      }
+    }"#;
+    let db = Poe2Db::load_from_str(json).expect("valid PoE2 1.0.1 rules db");
+    let mut prices = SolverPrices::test_fixture();
+    prices.insert("Perfect Essence of Ice", 1.0);
+
+    // (a) Family Retention: Perfect Exalt (min_ilvl 50) drops T2 TargetP1 (ilvl 20, w=3000)
+    //     while retaining LowJunkP (ilvl 10, w=4000)!
+    //     Start 2P/3S -> blocked = {LowJunkP, LowJunkP2}; remaining = TargetP1 + TargetP2 (1000).
+    //     Wait: with 1P/3S -> blocked = {LowJunkP}; remaining = TargetP1 (T1 1000 + T2 3000) + TargetP2 (1000) + LowJunkP2 (4000) = 9000 -> Normal p = 1/9.
+    //     Under Perfect Exalt (i50): TargetP1 T2 drops, LowJunkP2 (i10) RETAINED via Family Retention -> total = 1000 + 1000 + 4000 = 6000 -> Perfect p = 1/6!
+    let mut spec_fr = minimal_rare_spec(
+        "Ring",
+        vec![TargetModSpec {
+            label: "T1 TargetP1".into(),
+            side: AffixSide::Prefix,
+            families: vec!["TargetP1".into()],
+            max_tier: Some(1),
+            allow_desecrated: false,
+            allow_essence: false,
+        }],
+        100.0,
+    );
+    spec_fr.start_junk_p = 1;
+    spec_fr.start_junk_s = 3;
+    let sol_fr = solve_mdp(&db, &spec_fr, &prices).expect("family retention solve");
+    let start_row = &sol_fr.policy[0];
+    assert_eq!(start_row.action, "Perfect Exalted Orb");
+    // Exact p_progress = 1000 / 6000 = 1/6 (proving LowJunkP2 was retained by Family Retention!)
+    approx_eq(start_row.p_progress, 1.0 / 6.0, 1e-12);
+
+    // (b) Abyssal Lord Omen: N == 3 Ulaman mods on Ring -> 100% hit prob, NO Echoes needed!
+    //     Blocked on Boots (INT) (Armour) and Sapphire Jewel (Jewel)!
+    let lord_target = vec![TargetModSpec {
+        label: "UlamanTarget".into(),
+        side: AffixSide::Suffix,
+        families: vec!["UlamanTarget".into()],
+        max_tier: Some(1),
+        allow_desecrated: true,
+        allow_essence: false,
+    }];
+    let mut spec_ring_lord = minimal_rare_spec("Ring", lord_target.clone(), 5.0);
+    spec_ring_lord.start_junk_p = 3;
+    spec_ring_lord.start_junk_s = 0;
+    spec_ring_lord.allow_desecrate = true;
+    spec_ring_lord.allow_lord_omens = true;
+    let sol_ring_lord = solve_mdp(&db, &spec_ring_lord, &prices).expect("ring lord solve");
+    assert!(
+        sol_ring_lord.policy[0].action.contains("Omen of the Sovereign"),
+        "expected Sovereign Lord Omen on Ring: {:?}",
+        sol_ring_lord.policy[0]
+    );
+    approx_eq(sol_ring_lord.policy[0].p_progress, 1.0, 1e-12);
+    assert!(
+        !sol_ring_lord.policy[0].action.contains("Echoes"),
+        "100% N==3 Lord pool must not waste Abyssal Echoes"
+    );
+
+    for blocked_slot in ["Boots (INT)", "Sapphire Jewel"] {
+        let mut spec_blk = minimal_rare_spec(blocked_slot, lord_target.clone(), 5.0);
+        spec_blk.start_junk_p = if blocked_slot == "Sapphire Jewel" { 2 } else { 3 };
+        spec_blk.allow_desecrate = true;
+        spec_blk.allow_lord_omens = true;
+        let sol_blk = solve_mdp(&db, &spec_blk, &prices).expect("armour/jewel desec solve");
+        assert!(
+            sol_blk
+                .policy
+                .iter()
+                .all(|r| !r.action.contains("Omen of the Sovereign")),
+            "Lord Omen MUST be blocked on {blocked_slot}: {:?}",
+            sol_blk.policy
+        );
+    }
+
+    // (c) Crafted 1/1 cap:
+    //     1) On a Magic base when Regal is unavailable, Greater Essence of Flames upgrades Magic->Rare
+    //        and sets crafted_used=true, blocking Perfect Essence of Ice on every crafted_used=true state!
+    //     2) On a Rare base targeting TargetP2, Perfect Essence of Ice is chosen when crafted_used=false
+    //        and strictly blocked when start_crafted_used=true!
+    let mut ess_only_prices = SolverPrices::empty(22.5, 250.0);
+    ess_only_prices.insert("Greater Essence of Flames", 0.40);
+    ess_only_prices.insert("Perfect Essence of Ice", 1.00);
+    ess_only_prices.insert("Omen of Dextral Crystallisation", 8.90);
+    let mut spec_craft_cap = minimal_rare_spec(
+        "Ring",
+        vec![
+            TargetModSpec {
+                label: "TargetP1".into(),
+                side: AffixSide::Prefix,
+                families: vec!["TargetP1".into()],
+                max_tier: Some(1),
+                allow_desecrated: false,
+                allow_essence: true,
+            },
+            TargetModSpec {
+                label: "TargetP2".into(),
+                side: AffixSide::Prefix,
+                families: vec!["TargetP2".into()],
+                max_tier: Some(1),
+                allow_desecrated: false,
+                allow_essence: true,
+            },
+        ],
+        20.0,
+    );
+    spec_craft_cap.start_rarity = StartRarity::Magic;
+    spec_craft_cap.start_junk_p = 1;
+    spec_craft_cap.start_junk_s = 1;
+    spec_craft_cap.allow_essences = true;
+    let sol_cap = solve_mdp(&db, &spec_craft_cap, &ess_only_prices).expect("crafted cap solve");
+    assert_eq!(sol_cap.policy[0].action, "Greater Essence of Flames");
+    assert!(
+        sol_cap
+            .policy
+            .iter()
+            .filter(|r| r.state.crafted_used)
+            .all(|r| !r.action.contains("Essence")),
+        "once crafted_used=true, no second Essence may be used: {:?}",
+        sol_cap.policy
+    );
+
+    let mut spec_rare_ess = minimal_rare_spec(
+        "Ring",
+        vec![TargetModSpec {
+            label: "TargetP2".into(),
+            side: AffixSide::Prefix,
+            families: vec!["TargetP2".into()],
+            max_tier: Some(1),
+            allow_desecrated: false,
+            allow_essence: true,
+        }],
+        20.0,
+    );
+    spec_rare_ess.start_junk_p = 2;
+    spec_rare_ess.start_junk_s = 2;
+    spec_rare_ess.allow_essences = true;
+    let sol_ess_open = solve_mdp(&db, &spec_rare_ess, &ess_only_prices).expect("rare ess open");
+    assert!(
+        sol_ess_open
+            .policy
+            .iter()
+            .any(|r| r.action.contains("Perfect Essence of Ice")),
+        "expected Perfect Essence of Ice in optimal policy when crafted_used=false: {:?}",
+        sol_ess_open.policy
+    );
+    spec_rare_ess.start_crafted_used = true;
+    let sol_ess_used = solve_mdp(&db, &spec_rare_ess, &ess_only_prices).expect("rare ess used");
+    assert!(
+        sol_ess_used
+            .policy
+            .iter()
+            .all(|r| !r.action.contains("Essence")),
+        "Perfect Essence MUST be blocked when start_crafted_used=true: {:?}",
+        sol_ess_used.policy
+    );
+    assert!(
+        sol_ess_used.expected_cost_div > sol_ess_open.expected_cost_div + 10.0,
+        "blocking Essence via crafted_used=true must increase expected cost dramatically: {} vs {}",
+        sol_ess_used.expected_cost_div,
+        sol_ess_open.expected_cost_div
+    );
+
+    // (d) Fracturing Orb >= 4 non-desecrated gate:
+    //     3 ordinary + 1 desecrated (total=4, fracturable=3) MUST NOT allow Fracturing Orb!
+    //     4 ordinary + 0 desecrated (fracturable=4) with a rare hit + 3 suffix junk + Annul MUST allow & choose it!
+    let frac_db = Poe2Db::load_from_str(r#"{
+      "Ring": {
+        "prefix": [
+          {"family": "RareHitP", "tags": ["life"], "tiers": [{"ilvl": 75, "weight": 50, "weight_known": true, "str": "+100 Life", "name": "Vigorous"}]},
+          {"family": "WantP2",   "tags": ["mana"], "tiers": [{"ilvl": 50, "weight": 200, "weight_known": true, "str": "+80 Mana", "name": "Cobalt"}]},
+          {"family": "JunkP1",   "tags": ["mana"], "tiers": [{"ilvl": 10, "weight": 4000, "weight_known": true, "str": "+10 Mana", "name": "Beryl"}]},
+          {"family": "JunkP2",   "tags": ["mana"], "tiers": [{"ilvl": 10, "weight": 4000, "weight_known": true, "str": "+15 Mana", "name": "Azure"}]},
+          {"family": "JunkP3",   "tags": ["mana"], "tiers": [{"ilvl": 10, "weight": 4000, "weight_known": true, "str": "+20 Mana", "name": "Cerulean"}]}
+        ],
+        "suffix": [
+          {"family": "JunkS1", "tags": ["attribute"], "tiers": [{"ilvl": 10, "weight": 2000, "weight_known": true, "str": "+10 Str", "name": "of Brute"}]},
+          {"family": "JunkS2", "tags": ["attribute"], "tiers": [{"ilvl": 10, "weight": 2000, "weight_known": true, "str": "+10 Dex", "name": "of Fox"}]},
+          {"family": "JunkS3", "tags": ["attribute"], "tiers": [{"ilvl": 10, "weight": 2000, "weight_known": true, "str": "+10 Int", "name": "of Owl"}]}
+        ]
+      }
+    }"#).expect("valid fracture gate db");
+    let mut frac_prices = SolverPrices::empty(22.5, 250.0);
+    frac_prices.insert("Orb of Annulment", 1.0);
+    frac_prices.insert("Fracturing Orb", 0.5);
+    let mut spec_frac_blocked = minimal_rare_spec(
+        "Ring",
+        vec![
+            TargetModSpec {
+                label: "RareHitP".into(),
+                side: AffixSide::Prefix,
+                families: vec!["RareHitP".into()],
+                max_tier: Some(1),
+                allow_desecrated: false,
+                allow_essence: false,
+            },
+            TargetModSpec {
+                label: "WantP2".into(),
+                side: AffixSide::Prefix,
+                families: vec!["WantP2".into()],
+                max_tier: Some(1),
+                allow_desecrated: false,
+                allow_essence: false,
+            },
+        ],
+        500.0,
+    );
+    spec_frac_blocked.start_hits = vec![0];
+    spec_frac_blocked.start_junk_p = 0;
+    spec_frac_blocked.start_junk_s = 3; // 1 hit + 0 jp + 3 js = 4 total mods
+    spec_frac_blocked.start_desec_state = DESEC_HIT; // 1 is desecrated => only 3 fracturable!
+    spec_frac_blocked.allow_fracture = true;
+    spec_frac_blocked.allow_annul = true;
+    let sol_frac_blocked = solve_mdp(&frac_db, &spec_frac_blocked, &frac_prices).expect("frac blocked solve");
+    assert_ne!(
+        sol_frac_blocked.policy[0].action, "Fracturing Orb",
+        "Fracturing Orb MUST be blocked when only 3 non-desecrated mods exist"
+    );
+
+    let mut spec_frac_ok = spec_frac_blocked.clone();
+    spec_frac_ok.start_desec_state = DESEC_NONE; // 4 non-desecrated mods!
+    let sol_frac_ok = solve_mdp(&frac_db, &spec_frac_ok, &frac_prices).expect("frac legal solve");
+    assert!(
+        sol_frac_ok
+            .policy
+            .iter()
+            .any(|r| r.action == "Fracturing Orb"),
+        "Fracturing Orb should be legal & chosen with 4 non-desecrated mods: {:?}",
+        sol_frac_ok.policy
+    );
+    assert!(
+        sol_frac_ok.expected_cost_div < sol_frac_blocked.expected_cost_div,
+        "legal Fracturing Orb protecting rare hit must reduce expected cost: {} vs {}",
+        sol_frac_ok.expected_cost_div,
+        sol_frac_blocked.expected_cost_div
+    );
+
+    // (e) Catalysts legal on Ring/Amulet ONLY (blocked on Belt & Boots)
+    for (slot_key, expect_cat) in [("Ring", true), ("Belt", false), ("Boots (INT)", false)] {
+        let mut spec_cat = minimal_rare_spec(
+            slot_key,
+            vec![TargetModSpec {
+                label: "T1 TargetP1".into(),
+                side: AffixSide::Prefix,
+                families: vec!["TargetP1".into()],
+                max_tier: Some(1),
+                allow_desecrated: false,
+                allow_essence: false,
+            }],
+            50.0,
+        );
+        spec_cat.start_junk_p = 0;
+        spec_cat.start_junk_s = 3;
+        spec_cat.allow_catalysts = true;
+        let sol_cat = solve_mdp(&db, &spec_cat, &prices).expect("catalyst slot solve");
+        let used_cat = sol_cat
+            .policy
+            .iter()
+            .any(|r| r.action.contains("Catalysing"));
+        assert_eq!(
+            used_cat, expect_cat,
+            "slot '{slot_key}' catalyst usage mismatch (expected {expect_cat}): {:?}",
+            sol_cat.policy
+        );
+    }
+}
+
+#[test]
+fn test_mdp_mc_rollout_parity_and_craft_vs_buy_verdicts() {
+    let db = mdp_geometric_db();
+    let prices = SolverPrices::empty(20.0, 100.0);
+
+    let mut spec = minimal_rare_spec(
+        "Ring",
+        vec![TargetModSpec {
+            label: "TargetP".to_string(),
+            side: AffixSide::Prefix,
+            families: vec!["TargetP".to_string()],
+            max_tier: Some(1),
+            allow_desecrated: false,
+            allow_essence: false,
+        }],
+        1.0,
+    );
+    spec.start_junk_p = 2;
+    spec.start_junk_s = 3;
+    spec.rollouts = 20_000;
+    spec.seed = 1337;
+
+    // 1. Craft verdict (market price 25% above exact 3.03d)
+    spec.market_price_div = Some(4.0);
+    let r1 = solve_mdp(&db, &spec, &prices).expect("MC solve 1");
+    let r2 = solve_mdp(&db, &spec, &prices).expect("MC solve 2");
+    assert_eq!(r1, r2, "seeded MDP MC rollouts must be bit-for-bit deterministic");
+    assert_eq!(r1.rollouts_completed, 20_000);
+    let rel_err = (r1.mc_mean_div - r1.expected_cost_div).abs() / r1.expected_cost_div;
+    assert!(
+        rel_err < 0.03,
+        "MC mean {} drifted {:.2}% from exact {}",
+        r1.mc_mean_div,
+        rel_err * 100.0,
+        r1.expected_cost_div
+    );
+    assert!(r1.mc_p10_div <= r1.mc_p50_div);
+    assert!(r1.mc_p50_div <= r1.mc_p90_div);
+    assert!(r1.mc_p90_div <= r1.mc_p95_div);
+    assert_eq!(
+        r1.craft_vs_buy.as_ref().expect("craft_vs_buy").verdict,
+        CraftVsBuyVerdict::Craft
+    );
+
+    // 2. TossUp verdict (market price within ±5%)
+    spec.market_price_div = Some(3.05);
+    let r_toss = solve_mdp(&db, &spec, &prices).expect("MC tossup");
+    assert_eq!(
+        r_toss.craft_vs_buy.as_ref().expect("craft_vs_buy").verdict,
+        CraftVsBuyVerdict::TossUp
+    );
+
+    // 3. Buy verdict (market price 25% below exact 3.03d)
+    spec.market_price_div = Some(2.25);
+    let r_buy = solve_mdp(&db, &spec, &prices).expect("MC buy");
+    assert_eq!(
+        r_buy.craft_vs_buy.as_ref().expect("craft_vs_buy").verdict,
+        CraftVsBuyVerdict::Buy
+    );
+
+    // 4. JSON roundtrip of full MdpSolution
+    let json_str = serde_json::to_string(&r1).expect("serialize MdpSolution");
+    let roundtrip: MdpSolution = serde_json::from_str(&json_str).expect("deserialize MdpSolution");
+    assert_eq!(roundtrip.slot_key, r1.slot_key);
+    assert_eq!(roundtrip.policy.len(), r1.policy.len());
+    approx_eq(roundtrip.expected_cost_div, r1.expected_cost_div, 1e-12);
+    approx_eq(roundtrip.mc_mean_div, r1.mc_mean_div, 1e-12);
+}
+
+#[test]
+fn test_mdp_missing_prices_zero_hardcoding() {
+    let db = mdp_geometric_db();
+    let empty_prices = SolverPrices::empty(22.5, 250.0);
+
+    // 1. Rare craft with empty SolverPrices: uses Exalted Orb exchange-rate identity cleanly,
+    //    never panics, and records every skipped unpriced currency in `missing_prices`.
+    let mut spec_rare = minimal_rare_spec(
+        "Ring",
+        vec![TargetModSpec {
+            label: "TargetP".into(),
+            side: AffixSide::Prefix,
+            families: vec!["TargetP".into()],
+            max_tier: Some(1),
+            allow_desecrated: true,
+            allow_essence: true,
+        }],
+        1.0,
+    );
+    spec_rare.allow_annul = true;
+    spec_rare.allow_desecrate = true;
+    spec_rare.allow_catalysts = true;
+    let sol = solve_mdp(&db, &spec_rare, &empty_prices).expect("rare empty-price solve");
+    assert!(sol.bellman_residual < 1e-10);
+    assert!(
+        sol.missing_prices.iter().any(|m| m == "Greater Exalted Orb"),
+        "expected Greater Exalted Orb in missing_prices: {:?}",
+        sol.missing_prices
+    );
+    assert!(
+        sol.missing_prices.iter().any(|m| m == "Perfect Exalted Orb"),
+        "expected Perfect Exalted Orb in missing_prices: {:?}",
+        sol.missing_prices
+    );
+
+    // 2. Magic craft with empty SolverPrices: no Augment/Regal/Essence priced -> clean UnreachableGoal!
+    let mut spec_magic = spec_rare;
+    spec_magic.start_rarity = StartRarity::Magic;
+    assert!(matches!(
+        solve_mdp(&db, &spec_magic, &empty_prices),
+        Err(MdpError::UnreachableGoal { .. })
+    ));
 }

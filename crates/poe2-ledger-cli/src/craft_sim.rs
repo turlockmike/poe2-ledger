@@ -354,7 +354,7 @@ pub fn load_poe2db(
 
 /// Load any additional slot keys present in a custom `poe2db_1_0.json` beyond the
 /// built-in `KNOWN_POE2DB_SLOTS` table so case-insensitive matching and suggestions stay exact.
-fn extra_slot_keys_if_needed(db: &Poe2Db, path: &Path) -> Vec<String> {
+pub(crate) fn extra_slot_keys_if_needed(db: &Poe2Db, path: &Path) -> Vec<String> {
     if poe2_craft_sim::odds::loaded_slot_keys(db).len() >= db.slot_count() {
         return Vec::new();
     }
@@ -410,7 +410,7 @@ pub fn validate_sweetspot_args(args: &SweetspotArgs) -> Result<()> {
     Ok(())
 }
 
-fn load_league_prices(state_dir: &Path, league: &str) -> SolverPrices {
+pub(crate) fn load_league_prices(state_dir: &Path, league: &str) -> SolverPrices {
     let ninja = NinjaClient::new(state_dir.join("ninja"));
     let book = ninja.load_cached_book(league);
     crate::item_cmd::solver_prices_from_book(&book)
