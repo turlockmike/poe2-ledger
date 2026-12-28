@@ -479,6 +479,8 @@ pub fn evaluate_normal_pool_move(
         mark_desecrated,
         verb_label,
         root_unified_div.max(base_div),
+        base_div,
+        None,
     )
 }
 
@@ -548,6 +550,8 @@ pub fn evaluate_catalysed_exalt_move(
         false,
         verb_label,
         base_div,
+        base_div,
+        None,
     )
 }
 
@@ -585,6 +589,8 @@ pub fn evaluate_well_with_echoes_move(
         true,
         verb_label,
         root_unified_div.max(base_div),
+        base_div,
+        Some(&single_dist),
     )
 }
 
@@ -633,10 +639,25 @@ pub fn evaluate_full_side_desecrate_move(
         .iter()
         .map(|&(idx, factor)| value_without(root_unified_div, Some(idx), factor))
         .fold(root_unified_div, f64::max);
+    let min_base_div = removals
+        .iter()
+        .map(|&(idx, factor)| value_without(root_unified_div, Some(idx), factor))
+        .fold(ref_div, f64::min);
     let pool_size =
         dist.iter().map(|(m, _)| (&m.family, &m.text, m.tier)).collect::<HashSet<_>>().len();
     summarize_pool_move(
-        parsed, item_text, &dist, pool_size, estimates, factor_of, false, true, verb_label, ref_div,
+        parsed,
+        item_text,
+        &dist,
+        pool_size,
+        estimates,
+        factor_of,
+        false,
+        true,
+        verb_label,
+        ref_div,
+        min_base_div,
+        None,
     )
 }
 
@@ -726,6 +747,8 @@ pub fn evaluate_bloodmark_pool_move(
         false,
         verb_label,
         root_unified_div.max(base_div),
+        base_div,
+        None,
     )
 }
 
@@ -796,27 +819,58 @@ pub fn evaluate_replacement_move(
         .iter()
         .map(|&(idx, factor)| value_without(root_unified_div, Some(idx), factor))
         .fold(root_unified_div, f64::max);
+    let min_base_div = removals
+        .iter()
+        .map(|&(idx, factor)| value_without(root_unified_div, Some(idx), factor))
+        .fold(ref_div, f64::min);
     // A mod that can follow several removals is still one mod.
     let pool_size =
         dist.iter().map(|(m, _)| (&m.family, &m.text, m.tier)).collect::<HashSet<_>>().len();
     summarize_pool_move(
-        parsed, item_text, &dist, pool_size, estimates, factor_of, false, false, verb_label, ref_div,
+        parsed,
+        item_text,
+        &dist,
+        pool_size,
+        estimates,
+        factor_of,
+        false,
+        false,
+        verb_label,
+        ref_div,
+        min_base_div,
+        None,
     )
 }
 
 type ScoredModSlice = Vec<(ScoredPoolMod, f64)>;
 
-/// Partition exact single-draw odds (best-first) into 3 probability-bounded quantiles
-/// (`Top`, `Mid`, `Miss`) so a single jackpot outlier never inflates EV across broad pool mass.
+/// Partition exact draw odds (best-first) into value-consistent `(Top, Mid, Miss)` buckets without
+/// artificially capping `Top + Mid` hit probability (so `Omen of Abyssal Echoes` `2x3` lifts both
+/// `hit_prob` and expected value over `1x3` via exact order-statistic dominance).
+///
+/// When `single_dist_for_quantiles` is supplied (for `2x3` Echoes), bucket membership in cold-start
+/// (`unlearned_flat`) pools and value-split thresholds are derived from the underlying `1x3` draw
+/// so `1x3` and `2x3` partition the exact same modifier sets while using each move's exact odds.
 fn partition_pool_buckets(
     dist: &[(ScoredPoolMod, f64)],
     ref_div: f64,
+    base_div: f64,
+    single_dist_for_quantiles: Option<&[(ScoredPoolMod, f64)]>,
 ) -> (ScoredModSlice, ScoredModSlice, ScoredModSlice) {
     let hit_thresh = ref_div * 1.15;
-    let mid_thresh = ref_div * 0.98;
+    // On open-slot / neutral-replacement moves (`base_div >= ref_div`), unlearned/neutral mods
+    // score `~1.0005 * ref_div` and must land in `Miss` rather than inflating `Mid` hit rate;
+    // when replacing a valuable mod (`base_div < ref_div`), break-even replacements (`>= 0.98x`)
+    // stay in `Mid` while neutral whiffs (`~base_div`) fall into `Miss`.
+    let mid_thresh = if base_div >= ref_div * 0.999 {
+        ref_div * 1.02
+    } else {
+        ref_div * 0.98
+    };
 
-    let max_v = dist.first().map(|(e, _)| e.est_value_div).unwrap_or(0.0);
-    let min_v = dist.last().map(|(e, _)| e.est_value_div).unwrap_or(0.0);
+    let ref_dist = single_dist_for_quantiles.unwrap_or(dist);
+    let max_v = ref_dist.first().map(|(e, _)| e.est_value_div).unwrap_or(0.0);
+    let min_v = ref_dist.last().map(|(e, _)| e.est_value_div).unwrap_or(0.0);
     let unlearned_flat = max_v > 0.0 && ((max_v - min_v) / max_v) < 0.02;
 
     let mut top_slice: Vec<(ScoredPoolMod, f64)> = Vec::new();
@@ -824,40 +878,112 @@ fn partition_pool_buckets(
     let mut miss_slice: Vec<(ScoredPoolMod, f64)> = Vec::new();
 
     if unlearned_flat {
-        // Cold-start slot (no learned curves yet): split by exact cumulative probability quantiles
-        // so Stage C anchors real top + mid `poe2db` mods while keeping miss algebraic.
-        let mut acc = 0.0_f64;
-        for item in dist {
-            if acc < 0.15 {
-                top_slice.push(item.clone());
-            } else if acc < 0.45 {
-                mid_slice.push(item.clone());
-            } else {
-                miss_slice.push(item.clone());
+        // Cold-start slot (no learned curves yet): define bucket membership from the single-draw
+        // cumulative probability quantiles (`<15%` Top, `15%..45%` Mid, `>=45%` Miss) and sum each
+        // bucket using `dist`'s exact probabilities (so `2x3` Echoes lifts `p_top` and `p_mid`).
+        if let Some(single) = single_dist_for_quantiles {
+            let mut single_acc = 0.0_f64;
+            let mut bucket_of: HashMap<(String, u8, Option<usize>), u8> =
+                HashMap::with_capacity(single.len());
+            for (m, p) in single {
+                let b = if single_acc < 0.15 {
+                    0
+                } else if single_acc < 0.45 {
+                    1
+                } else {
+                    2
+                };
+                bucket_of
+                    .entry((m.text.clone(), m.tier, m.replaces))
+                    .or_insert(b);
+                single_acc += *p;
             }
-            acc += item.1;
+            for item in dist {
+                let b = bucket_of
+                    .get(&(item.0.text.clone(), item.0.tier, item.0.replaces))
+                    .copied()
+                    .unwrap_or(2);
+                match b {
+                    0 => top_slice.push(item.clone()),
+                    1 => mid_slice.push(item.clone()),
+                    _ => miss_slice.push(item.clone()),
+                }
+            }
+        } else {
+            let mut acc = 0.0_f64;
+            for item in dist {
+                if acc < 0.15 {
+                    top_slice.push(item.clone());
+                } else if acc < 0.45 {
+                    mid_slice.push(item.clone());
+                } else {
+                    miss_slice.push(item.clone());
+                }
+                acc += item.1;
+            }
         }
         if mid_slice.is_empty() && miss_slice.len() >= 2 {
             mid_slice.push(miss_slice.remove(0));
         }
     } else {
-        let mut top_mass = 0.0_f64;
-        let mut mid_mass = 0.0_f64;
         for item in dist {
             let v = item.0.est_value_div;
-            if v >= hit_thresh && (top_slice.is_empty() || top_mass + item.1 <= 0.25) {
-                top_mass += item.1;
+            if v >= hit_thresh {
                 top_slice.push(item.clone());
-            } else if v >= mid_thresh && (mid_slice.is_empty() || mid_mass + item.1 <= 0.35) {
-                mid_mass += item.1;
+            } else if v >= mid_thresh {
                 mid_slice.push(item.clone());
             } else {
                 miss_slice.push(item.clone());
             }
         }
-        if top_slice.is_empty() && mid_slice.len() >= 2 {
-            let split_at = (mid_slice.len() / 3).max(1);
-            top_slice = mid_slice.drain(..split_at).collect();
+        // When all hits clear `hit_thresh` (`mid_slice` is empty) and `top_slice` spans a
+        // meaningful value spread (`>20%`), split `top_slice` by its pure-value geometric midpoint
+        // so jackpots and solid hits are priced separately without ever dumping hits into `Miss`.
+        if mid_slice.is_empty() && top_slice.len() >= 2 {
+            let mut top_max = 0.0_f64;
+            let mut top_min = f64::INFINITY;
+            for (e, _) in ref_dist {
+                if e.est_value_div >= hit_thresh {
+                    top_max = top_max.max(e.est_value_div);
+                    top_min = top_min.min(e.est_value_div);
+                }
+            }
+            if top_max > top_min * 1.20 {
+                let split_v = (top_max * top_min).sqrt();
+                let mut new_top = Vec::with_capacity(top_slice.len());
+                for item in top_slice {
+                    if item.0.est_value_div >= split_v {
+                        new_top.push(item);
+                    } else {
+                        mid_slice.push(item);
+                    }
+                }
+                top_slice = new_top;
+            }
+        } else if top_slice.is_empty() && mid_slice.len() >= 2 {
+            let mut mid_max = 0.0_f64;
+            let mut mid_min = f64::INFINITY;
+            for (e, _) in ref_dist {
+                if e.est_value_div >= mid_thresh && e.est_value_div < hit_thresh {
+                    mid_max = mid_max.max(e.est_value_div);
+                    mid_min = mid_min.min(e.est_value_div);
+                }
+            }
+            if mid_max > mid_min * 1.02 {
+                let split_v = (mid_max * mid_min).sqrt();
+                let mut new_mid = Vec::with_capacity(mid_slice.len());
+                for item in mid_slice {
+                    if item.0.est_value_div >= split_v {
+                        top_slice.push(item);
+                    } else {
+                        new_mid.push(item);
+                    }
+                }
+                mid_slice = new_mid;
+            } else {
+                let split_at = (mid_slice.len() / 3).max(1);
+                top_slice = mid_slice.drain(..split_at).collect();
+            }
         }
     }
 
@@ -936,7 +1062,7 @@ fn eval_same_side_two_mod(
     if dist.is_empty() {
         return None;
     }
-    let (top_slice, mid_slice, miss_slice) = partition_pool_buckets(&dist, base_div);
+    let (top_slice, mid_slice, miss_slice) = partition_pool_buckets(&dist, base_div, base_div, None);
 
     struct FamAgg {
         key: String,
@@ -1114,7 +1240,7 @@ fn summarize_single_side_for_pair(
         .iter()
         .map(|(m, p)| (m.est_value_div / base_div).clamp(0.15, 40.0) * p)
         .sum();
-    let (top_slice, mid_slice, miss_slice) = partition_pool_buckets(&dist, base_div);
+    let (top_slice, mid_slice, miss_slice) = partition_pool_buckets(&dist, base_div, base_div, None);
     let p_top: f64 = top_slice.iter().map(|(_, p)| *p).sum();
     let p_mid: f64 = mid_slice.iter().map(|(_, p)| *p).sum();
     let p_miss: f64 = miss_slice.iter().map(|(_, p)| *p).sum();
@@ -1676,6 +1802,8 @@ fn summarize_pool_move(
     mark_desecrated: bool,
     verb_label: &str,
     ref_div: f64,
+    base_div: f64,
+    single_dist_for_quantiles: Option<&[(ScoredPoolMod, f64)]>,
 ) -> Option<ExactPoolEval> {
     if dist.is_empty() {
         return None;
@@ -1685,7 +1813,8 @@ fn summarize_pool_move(
     // Top-6 exact individual mod odds (deduplicated by family for clean display, summing tier probs)
     let top_mod_odds = summarize_top_mod_odds(dist, 6);
 
-    let (top_slice, mid_slice, miss_slice) = partition_pool_buckets(dist, ref_div);
+    let (top_slice, mid_slice, miss_slice) =
+        partition_pool_buckets(dist, ref_div, base_div, single_dist_for_quantiles);
 
     let mut outcomes: Vec<CandidateOutcome> = Vec::with_capacity(3);
     let mut top_mod_text: Option<String> = None;

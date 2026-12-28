@@ -2487,7 +2487,7 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
     {
         it.sockets
     } else {
-        it.sockets.max(1)
+        it.sockets.max(crate::state::normal_max_sockets(&it.slot_key).max(1))
     };
 
     let has_astrids_rune = it

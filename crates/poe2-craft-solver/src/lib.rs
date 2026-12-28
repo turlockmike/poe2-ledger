@@ -47,7 +47,7 @@ pub use state::{
     PERFECT_IRON_RUNE_HORROR_PCT, PERFECT_IRON_RUNE_PCT, RARITY_MAGIC, RARITY_NORMAL, RARITY_RARE,
     RARITY_UNIQUE, SCEPTRE_TIER_META, SCEPTRE_TIER_OFFMETA, SCEPTRE_TIER_RATTLING,
     compute_finishing_cost, family_name_to_id, iron_rune_pct_per_socket, is_attack_weapon_slot,
-    mod_dead_priority, mod_is_good_for_slot, projected_defences, projected_es,
+    mod_dead_priority, mod_is_good_for_slot, normal_max_sockets, projected_defences, projected_es,
     quality_currency_for_slot, sceptre_base_tier_from_name, slot_category, slot_id_to_short,
     slot_key_to_id, slot_key_to_short, slot_max_ps, slot_short_to_id,
 };

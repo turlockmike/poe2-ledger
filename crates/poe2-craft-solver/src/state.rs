@@ -175,6 +175,61 @@ pub const fn is_attack_weapon_slot(slot_id: u8) -> bool {
     )
 }
 
+/// PoE2 1.0 normal maximum rune sockets craftable with `Artificer's Orb`:
+/// - `2` on Body Armour & 2-Handed Weapons (`Bow`, `Crossbow`, `Quarterstaff`, `Staff`,
+///   `Talisman`, `Two-Hand Sword`, `Two-Hand Mace`, `Two-Hand Axe`)
+/// - `1` on Helmets, Gloves, Boots, Focus, Shields (`Tower Shield`, `Crest Shield`, `Targe`,
+///   `Buckler`), and 1-Handed Weapons (`Wand`, `Sceptre`, `One-Hand Sword/Mace/Axe`, `Spear`,
+///   `Dagger`, `Claw`, `Flail`, `Trap`)
+/// - `0` on Jewellery (`Ring`, `Amulet`, `Belt`), `Quiver`, and `Jewel`
+///
+/// Only sockets strictly above this count (`3S` Body Armour / 2H Weapon, `2S` Helmet / Gloves /
+/// Boots / Focus / Shield / 1H Weapon) are exceptional (`+1` socket) bases.
+pub fn normal_max_sockets(slot_key: &str) -> u8 {
+    let low = slot_key.trim().to_ascii_lowercase();
+    if low.starts_with("body armour")
+        || low == "body"
+        || matches!(
+            low.as_str(),
+            "bow"
+                | "crossbow"
+                | "quarterstaff"
+                | "staff"
+                | "talisman"
+                | "two-hand sword"
+                | "two-hand mace"
+                | "two-hand axe"
+        )
+    {
+        2
+    } else if low.starts_with("helmet")
+        || low.starts_with("gloves")
+        || low.starts_with("boots")
+        || low == "focus"
+        || low.contains("shield")
+        || low == "buckler"
+        || low == "targe"
+        || matches!(
+            low.as_str(),
+            "wand"
+                | "sceptre"
+                | "one-hand sword"
+                | "one-hand mace"
+                | "one-hand axe"
+                | "spear"
+                | "dagger"
+                | "claw"
+                | "flail"
+                | "trap"
+                | "traps"
+        )
+    {
+        1
+    } else {
+        0
+    }
+}
+
 /// Map any of the 54 `poe2db_1_0.json` slot keys to one of the 20 canonical short slot names.
 pub fn slot_key_to_short(slot_key: &str) -> &'static str {
     match slot_key {
@@ -1988,5 +2043,84 @@ mod wave4a_state_tests {
         assert_eq!(PERFECT_IRON_RUNE_PCT, 20);
         assert_eq!(GREATER_IRON_RUNE_HORROR_PCT, 28);
         assert_eq!(PERFECT_IRON_RUNE_HORROR_PCT, 32);
+    }
+
+    #[test]
+    fn normal_max_sockets_matches_poe2_1_0_artificer_orb_rules_and_projects_2s_body_armour() {
+        assert_eq!(normal_max_sockets("Body Armour (STR)"), 2);
+        assert_eq!(normal_max_sockets("Body Armour (INT)"), 2);
+        assert_eq!(normal_max_sockets("Body Armour (STR/DEX/INT)"), 2);
+        assert_eq!(normal_max_sockets("Bow"), 2);
+        assert_eq!(normal_max_sockets("Crossbow"), 2);
+        assert_eq!(normal_max_sockets("Quarterstaff"), 2);
+        assert_eq!(normal_max_sockets("Staff"), 2);
+        assert_eq!(normal_max_sockets("Talisman"), 2);
+        assert_eq!(normal_max_sockets("Two-Hand Sword"), 2);
+        assert_eq!(normal_max_sockets("Two-Hand Mace"), 2);
+        assert_eq!(normal_max_sockets("Two-Hand Axe"), 2);
+
+        assert_eq!(normal_max_sockets("Helmet (INT)"), 1);
+        assert_eq!(normal_max_sockets("Gloves (STR)"), 1);
+        assert_eq!(normal_max_sockets("Boots (DEX)"), 1);
+        assert_eq!(normal_max_sockets("Focus"), 1);
+        assert_eq!(normal_max_sockets("Tower Shield"), 1);
+        assert_eq!(normal_max_sockets("Targe"), 1);
+        assert_eq!(normal_max_sockets("Buckler"), 1);
+        assert_eq!(normal_max_sockets("Wand"), 1);
+        assert_eq!(normal_max_sockets("Sceptre"), 1);
+        assert_eq!(normal_max_sockets("One-Hand Mace"), 1);
+
+        assert_eq!(normal_max_sockets("Ring"), 0);
+        assert_eq!(normal_max_sockets("Amulet"), 0);
+        assert_eq!(normal_max_sockets("Belt"), 0);
+        assert_eq!(normal_max_sockets("Quiver"), 0);
+        assert_eq!(normal_max_sockets("Sapphire Jewel"), 0);
+
+        // 0S Q0 Body Armour (no `Sockets:` line) must project 2 normal sockets via Artificer's Orb,
+        // matching an explicit `Sockets: S S` Body Armour in projected defences & rune count.
+        let pdb = crate::Poe2Db::empty();
+        let body_0s = "\
+Item Class: Body Armours
+Rarity: Rare
+Titan Shell
+Warlord Cuirass
+--------
+Armour: 1620 (augmented)
+--------
+Item Level: 82
+--------
++180 to Armour
+105% increased Armour
++38% to Fire Resistance";
+        let body_2s = body_0s.replace(
+            "Item Level: 82",
+            "Sockets: S S\n--------\nItem Level: 82",
+        );
+        let parsed_0s = crate::parse_poe2_item(body_0s, &pdb).expect("parse 0S body");
+        let parsed_2s = crate::parse_poe2_item(&body_2s, &pdb).expect("parse 2S body");
+        let (st_0s, meta_0s) = crate::state_from_parsed(&parsed_0s);
+        let (st_2s, meta_2s) = crate::state_from_parsed(&parsed_2s);
+
+        assert_eq!(meta_0s.actual_sockets, 0);
+        assert_eq!(meta_0s.sockets, 2, "0S Body Armour must project 2 normal sockets");
+        assert_eq!(meta_2s.sockets, 2);
+        assert_eq!(
+            projected_defences(&st_0s, &meta_0s, false),
+            projected_defences(&st_2s, &meta_2s, false),
+            "0S and 2S Body Armour must project identical Q20 + 2x Greater Iron Armour"
+        );
+        assert_eq!(
+            projected_defences(&st_0s, &meta_0s, true),
+            projected_defences(&st_2s, &meta_2s, true),
+            "0S and 2S Body Armour must project identical Q20 + 2x Perfect Iron Armour"
+        );
+
+        let prices = crate::SolverPrices::test_fixture();
+        let fc_0s = compute_finishing_cost(&meta_0s, &prices);
+        assert_eq!(fc_0s.missing_sockets, 2, "0S Body Armour needs 2x Artificer's Orb");
+        assert_eq!(fc_0s.missing_iron_runes, 2, "0S Body Armour needs 2x Greater Iron Rune");
+        assert_eq!(fc_0s.missing_quality, 20, "Q0 Body Armour needs 20x Armourer's Scrap");
+        assert!(fc_0s.socket_cost_div > 0.0);
+        assert!(fc_0s.rune_cost_div > 0.0);
     }
 }

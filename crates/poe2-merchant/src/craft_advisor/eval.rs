@@ -89,6 +89,20 @@ pub fn collect_unique_outcome_texts(
     }
 }
 
+/// Rank non-STOP moves by post-cost expected wealth (`ev_div = gross_ev - cost_div`) so moves
+/// evaluated against different `net_div` baselines (`as_is_ml_div` for `finish_q20_iron` vs
+/// `projected_ml_div` / `root_unified` for crafting & unveil moves) are always compared
+/// apples-to-apples, breaking exact ties by `UNVEIL` priority, `net_div`, and lower cost.
+fn cmp_ranked_moves(a: &AdvisorMove, b: &AdvisorMove) -> std::cmp::Ordering {
+    let a_uv = a.badge.eq_ignore_ascii_case("UNVEIL");
+    let b_uv = b.badge.eq_ignore_ascii_case("UNVEIL");
+    b.ev_div
+        .total_cmp(&a.ev_div)
+        .then_with(|| b_uv.cmp(&a_uv))
+        .then_with(|| b.net_div.total_cmp(&a.net_div))
+        .then_with(|| a.cost_div.total_cmp(&b.cost_div))
+}
+
 fn round_4dp(v: f64) -> f64 {
     if v.is_finite() {
         (v * 10_000.0).round() * 0.0001
@@ -525,11 +539,12 @@ pub fn score_candidates_with_batch_prices_checked(
         }
 
         let cost_div = round_4dp(cand.cost_div.max(0.0));
-        // For `finish_q20_iron` and `finish_q20_perfect_iron`, `pricing.fair_div` already reflects
-        // the projected post-Q20/Greater-Iron value minus finishing cost; compare against the
-        // unprojected `as_is_ml_div` baseline so finishing cost is never double-counted.
-        let move_baseline = if (cand.move_id == "finish_q20_iron"
-            || cand.move_id == "finish_q20_perfect_iron")
+        // For `finish_q20_iron`, `pricing.fair_div` already reflects the projected post-Q20/
+        // Greater-Iron value minus finishing cost; compare against the unprojected `as_is_ml_div`
+        // baseline so finishing cost is never double-counted. `finish_q20_perfect_iron` compares
+        // against `root_unified` (projected Q20+Greater-Iron net value) so Perfect Iron only
+        // passes when its extra cost genuinely beats Greater Iron.
+        let move_baseline = if cand.move_id == "finish_q20_iron"
             && pricing.projected_ml_div.is_some()
             && pricing.as_is_ml_div.is_finite()
             && pricing.as_is_ml_div > 0.0
@@ -632,16 +647,8 @@ pub fn score_candidates_with_batch_prices_checked(
         }
     }
 
-    let cmp_ranked = |a: &AdvisorMove, b: &AdvisorMove| {
-        let a_uv = a.badge.eq_ignore_ascii_case("UNVEIL");
-        let b_uv = b.badge.eq_ignore_ascii_case("UNVEIL");
-        b.net_div
-            .total_cmp(&a.net_div)
-            .then_with(|| b_uv.cmp(&a_uv))
-            .then_with(|| a.cost_div.total_cmp(&b.cost_div))
-    };
-    passing.sort_by(cmp_ranked);
-    rejected.sort_by(cmp_ranked);
+    passing.sort_by(cmp_ranked_moves);
+    rejected.sort_by(cmp_ranked_moves);
 
     let mut stop_mv = stop_opt.unwrap_or_else(|| AdvisorMove {
         move_id: "stop".to_string(),
@@ -768,16 +775,8 @@ pub fn rerank_advisor_moves(
         }
     }
 
-    let cmp_ranked = |a: &AdvisorMove, b: &AdvisorMove| {
-        let a_uv = a.badge.eq_ignore_ascii_case("UNVEIL");
-        let b_uv = b.badge.eq_ignore_ascii_case("UNVEIL");
-        b.net_div
-            .total_cmp(&a.net_div)
-            .then_with(|| b_uv.cmp(&a_uv))
-            .then_with(|| a.cost_div.total_cmp(&b.cost_div))
-    };
-    passing.sort_by(cmp_ranked);
-    rejected.sort_by(cmp_ranked);
+    passing.sort_by(cmp_ranked_moves);
+    rejected.sort_by(cmp_ranked_moves);
 
     let has_passing = !passing.is_empty();
     let mut ordered = Vec::with_capacity(moves.len());

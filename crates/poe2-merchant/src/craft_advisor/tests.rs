@@ -4205,3 +4205,436 @@ Item Level: 82
         "already-Perfect Iron Rune item must NOT re-emit finish_q20_perfect_iron"
     );
 }
+
+#[test]
+fn bug1_unfinished_finish_move_never_outranks_higher_ev_unveil_or_craft() {
+    // Reproduce the Q0 0S veiled Ancestral Tiara audit case:
+    // As-Is ML = 1.41d, Projected Q20+Iron = 23.68d, Finishing Cost = 0.15d -> fair_div = 23.53d.
+    // `finish_q20_iron` has EV = 23.53d (Net = +22.12d against as_is 1.41d),
+    // while `unveil_required` has EV = 37.85d (Net = +14.32d against projected 23.53d),
+    // and `unveil_echoes` has EV = 41.41d (Net = +17.88d against projected 23.53d).
+    // Ranking MUST order by post-cost expected wealth (`ev_div`), NEVER letting a 23.53d FINISH
+    // outrank a 37.85d UNVEIL just because their `net_div` subtracted different baselines!
+    let pricing = make_verdict(23.53, 1.41, Some(23.68), None, V3PriceSource::LocalModel);
+    let candidates = vec![
+        CandidateMove {
+            move_id: "stop".into(),
+            short_name: "Sell As-Is".into(),
+            action_label: "STOP & Sell As-Is".into(),
+            badge: "STOP".into(),
+            target_slot: String::new(),
+            target_mod: String::new(),
+            cost_div: 0.0,
+            is_zero_risk: true,
+            outcomes: vec![CandidateOutcome {
+                label: "Sell".into(),
+                prob: 1.0,
+                is_hit: true,
+                synthesized_text: None,
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            }],
+            plan_steps: vec![],
+            top_mod_odds: vec![],
+        },
+        CandidateMove {
+            move_id: "finish_q20_iron".into(),
+            short_name: "Q20 + Iron Runes".into(),
+            action_label: "Finish: Q20 + Greater Iron Runes".into(),
+            badge: "FINISH".into(),
+            target_slot: "Header".into(),
+            target_mod: "Q20 + Iron".into(),
+            cost_div: 0.15,
+            is_zero_risk: true,
+            outcomes: vec![CandidateOutcome {
+                label: "Q20 + Iron".into(),
+                prob: 1.0,
+                is_hit: true,
+                synthesized_text: Some("TIARA_Q20_GREATER".into()),
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            }],
+            plan_steps: vec![],
+            top_mod_odds: vec![],
+        },
+        CandidateMove {
+            move_id: "finish_q20_perfect_iron".into(),
+            short_name: "Q20 + Perf. Iron".into(),
+            action_label: "Finish: Q20 + Perfect Iron Runes".into(),
+            badge: "FINISH".into(),
+            target_slot: "Header".into(),
+            target_mod: "Q20 + Perf Iron".into(),
+            cost_div: 1.85,
+            is_zero_risk: true,
+            outcomes: vec![CandidateOutcome {
+                label: "Q20 + Perf Iron".into(),
+                prob: 1.0,
+                is_hit: true,
+                synthesized_text: Some("TIARA_Q20_PERF".into()),
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            }],
+            plan_steps: vec![],
+            top_mod_odds: vec![],
+        },
+        CandidateMove {
+            move_id: "unveil_required".into(),
+            short_name: "Unveil at Well (1x3)".into(),
+            action_label: "Unveil at Well of Souls (1x3)".into(),
+            badge: "UNVEIL".into(),
+            target_slot: "P3".into(),
+            target_mod: "Unrevealed Prefix".into(),
+            cost_div: 0.0,
+            is_zero_risk: true,
+            outcomes: vec![
+                CandidateOutcome {
+                    label: "Unveil Hit".into(),
+                    prob: 0.60,
+                    is_hit: true,
+                    synthesized_text: Some("TIARA_UNVEIL_HIT".into()),
+                    extra_cost_div: 0.0,
+                    fixed_value_div: None,
+                    algebra: None,
+                },
+                CandidateOutcome {
+                    label: "Miss".into(),
+                    prob: 0.40,
+                    is_hit: false,
+                    synthesized_text: Some("TIARA_UNVEIL_MISS".into()),
+                    extra_cost_div: 0.0,
+                    fixed_value_div: None,
+                    algebra: Some(OutcomeAlgebra::RemoveModFactor { removed_factor: 1.0 }),
+                },
+            ],
+            plan_steps: vec![],
+            top_mod_odds: vec![],
+        },
+        CandidateMove {
+            move_id: "unveil_echoes".into(),
+            short_name: "Echoes + Unveil (2x3)".into(),
+            action_label: "Omen of Abyssal Echoes + Unveil (2x3)".into(),
+            badge: "UNVEIL".into(),
+            target_slot: "P3".into(),
+            target_mod: "Unrevealed Prefix (2x3)".into(),
+            cost_div: 2.09,
+            is_zero_risk: true,
+            outcomes: vec![
+                CandidateOutcome {
+                    label: "Echo Hit".into(),
+                    prob: 0.84,
+                    is_hit: true,
+                    synthesized_text: Some("TIARA_UNVEIL_HIT".into()),
+                    extra_cost_div: 0.0,
+                    fixed_value_div: None,
+                    algebra: None,
+                },
+                CandidateOutcome {
+                    label: "Miss".into(),
+                    prob: 0.16,
+                    is_hit: false,
+                    synthesized_text: Some("TIARA_UNVEIL_MISS".into()),
+                    extra_cost_div: 0.0,
+                    fixed_value_div: None,
+                    algebra: Some(OutcomeAlgebra::RemoveModFactor { removed_factor: 1.0 }),
+                },
+            ],
+            plan_steps: vec![],
+            top_mod_odds: vec![],
+        },
+    ];
+
+    let ranked = evaluate_candidates_with_evaluator(&candidates, &pricing, 0.25, |texts| {
+        texts
+            .iter()
+            .map(|t| match *t {
+                "TIARA_Q20_GREATER" => Some(23.68),
+                "TIARA_Q20_PERF" => Some(24.10), // 24.10 - 1.85 = 22.25 < 23.53 -> worse than Greater Iron!
+                "TIARA_UNVEIL_HIT" => Some(47.40),
+                _ => Some(23.53),
+            })
+            .collect()
+    });
+
+    let ids: Vec<&str> = ranked.iter().map(|m| m.move_id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec![
+            "unveil_echoes",
+            "unveil_required",
+            "finish_q20_iron",
+            "stop",
+            "finish_q20_perfect_iron"
+        ],
+        "Higher-EV UNVEIL moves must outrank Q20+Iron FINISH, and -EV Perf Iron must fall below STOP; got {ranked:#?}"
+    );
+    // `finish_q20_iron` keeps its honest as-is net gain (+22.12d) for the hurdle, while still
+    // ranking behind strictly higher-EV moves in both score_candidates and rerank_advisor_moves.
+    let fin = ranked.iter().find(|m| m.move_id == "finish_q20_iron").unwrap();
+    assert!((fin.net_div - 22.12).abs() < 0.02, "expected +22.12d net, got {}", fin.net_div);
+
+    let reranked = rerank_advisor_moves(&ranked, pricing.fair_div, 0.25);
+    let reranked_ids: Vec<&str> = reranked.iter().map(|m| m.move_id.as_str()).collect();
+    assert_eq!(
+        reranked_ids, ids,
+        "rerank_advisor_moves must preserve identical EV ordering across different baselines"
+    );
+}
+
+#[test]
+fn bug2_abyssal_echoes_2x3_lifts_hit_prob_and_gross_ev_without_60pct_cap() {
+    // Multi-tier Helmet (INT) pool where >60% of 1x3 draws hit good ES prefixes — previously
+    // `partition_pool_buckets` capped `top_mass <= 0.25` and `mid_mass <= 0.35`, flattening BOTH
+    // `1x3` and `2x3` to `60% hit / 40% miss` with ZERO gross EV lift from Echoes!
+    let raw_db = r#"{
+      "Helmet (INT)": {
+        "prefix": [
+          {"family":"LocalEnergyShield","tags":["defences"],"tiers":[
+            {"ilvl":78,"weight":200,"str":"+(95—105) to maximum Energy Shield","name":"Resplendent"},
+            {"ilvl":65,"weight":400,"str":"+(75—85) to maximum Energy Shield","name":"Blazing"},
+            {"ilvl":50,"weight":600,"str":"+(55—65) to maximum Energy Shield","name":"Incandescent"}
+          ]},
+          {"family":"LocalIncreasedEnergyShieldPercent","tags":["defences"],"tiers":[
+            {"ilvl":75,"weight":200,"str":"(92—100)% increased Energy Shield","name":"Unassailable"},
+            {"ilvl":60,"weight":450,"str":"(75—85)% increased Energy Shield","name":"Unfaltering"},
+            {"ilvl":45,"weight":600,"str":"(55—65)% increased Energy Shield","name":"Dauntless"}
+          ]},
+          {"family":"HybridES","tags":["defences"],"tiers":[
+            {"ilvl":72,"weight":250,"str":"(36—42)% increased Energy Shield + +(25—35) to Stun Threshold","name":"Djinn's"},
+            {"ilvl":55,"weight":450,"str":"(26—32)% increased Energy Shield + +(15—22) to Stun Threshold","name":"Apparition's"}
+          ]},
+          {"family":"ItemFoundRarity","tags":["drop"],"tiers":[
+            {"ilvl":47,"weight":350,"str":"(16—19)% increased Rarity of Items found","name":"Dragon's"}
+          ]},
+          {"family":"IncreasedLife","tags":["life"],"tiers":[
+            {"ilvl":60,"weight":900,"str":"+(70—80) to maximum Life","name":"Vigorous"}
+          ]},
+          {"family":"IncreasedMana","tags":["mana"],"tiers":[
+            {"ilvl":50,"weight":1100,"str":"+(60—75) to maximum Mana","name":"Sapphire"}
+          ]},
+          {"family":"Thorns","tags":[],"tiers":[
+            {"ilvl":35,"weight":1200,"str":"Reflects (10—20) Physical Damage to Melee Attackers","name":"Thorny"}
+          ]},
+          {"family":"Accuracy","tags":["attack"],"tiers":[
+            {"ilvl":35,"weight":1100,"str":"+(80—100) to Accuracy Rating","name":"Sharp"}
+          ]}
+        ],
+        "suffix": [
+          {"family":"ChaosResistance","tags":["chaos","resistance"],"tiers":[
+            {"ilvl":75,"weight":350,"str":"+(23—25)% to Chaos Resistance","name":"of Expulsion"}
+          ]}
+        ],
+        "desecrated_prefix": [
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"Kurgal's","tags":["kurgal_mod"],"str":"(20—30)% increased Energy Shield Recharge Rate","family":"ESRecharge"},
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"Amanamu's","tags":["amanamu_mod"],"str":"Minions have (20—30)% increased maximum Life","family":"MinionLife"}
+        ],
+        "desecrated_suffix": []
+      }
+    }"#;
+    let pdb = Poe2Db::load_from_str(raw_db).expect("load Helmet db");
+    let prices = SolverPrices::test_fixture()
+        .with_price("Omen of Abyssal Echoes", 45.0); // 2.0d
+
+    let veiled_tiara = "\
+Item Class: Helmets
+Rarity: Rare
+Spirit Crown
+Ancestral Tiara
+--------
+Energy Shield: 195 (augmented)
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Veiled\" }
+Desecrated Prefix
+{ Suffix Modifier \"of Expulsion\" (Tier: 1) }
++25(23-25)% to Chaos Resistance";
+
+    let parsed = parse_poe2_item(veiled_tiara, &pdb).expect("parse veiled tiara");
+    let pricing = make_verdict(23.53, 1.41, Some(23.68), None, V3PriceSource::LocalModel);
+
+    // 1. Learned slot: ES prefixes & Rarity are genuine hits; Life/Mana/Thorns/Accuracy are misses.
+    let mut overrides = ModelOverridesFile::default();
+    let helm_ov = overrides.mod_mult_overrides.entry("Helmet (INT)".into()).or_default();
+    helm_ov.insert("+# to maximum Energy Shield".into(), 2.2);
+    helm_ov.insert("#% increased Energy Shield".into(), 2.0);
+    helm_ov.insert("#% increased Rarity of Items found".into(), 1.35);
+
+    let (moves, _) = generate_candidate_moves_with_model(
+        &parsed,
+        veiled_tiara,
+        &pdb,
+        &prices,
+        &pricing,
+        &LocalFactorModel::default(),
+        &overrides,
+    );
+    let plain = moves.iter().find(|m| m.move_id == "unveil_required").expect("unveil_required");
+    let echo = moves.iter().find(|m| m.move_id == "unveil_echoes").expect("unveil_echoes");
+
+    let plain_hit_p: f64 = plain.outcomes.iter().filter(|o| o.is_hit).map(|o| o.prob).sum();
+    let echo_hit_p: f64 = echo.outcomes.iter().filter(|o| o.is_hit).map(|o| o.prob).sum();
+    let plain_miss_p: f64 = plain.outcomes.iter().filter(|o| !o.is_hit).map(|o| o.prob).sum();
+    let echo_miss_p: f64 = echo.outcomes.iter().filter(|o| !o.is_hit).map(|o| o.prob).sum();
+
+    assert!(
+        plain_hit_p > 0.65,
+        "1x3 multi-tier ES unveil hit prob must NOT be artificially capped at 0.60, got {plain_hit_p:.4}"
+    );
+    assert!(
+        echo_hit_p > plain_hit_p + 0.05,
+        "2x3 Echoes hit prob ({echo_hit_p:.4}) must strictly exceed 1x3 ({plain_hit_p:.4})"
+    );
+    assert!(
+        (echo_miss_p - plain_miss_p * plain_miss_p).abs() < 1e-4,
+        "2x3 Echoes miss prob ({echo_miss_p:.4}) must equal plain_miss^2 ({:.4})",
+        plain_miss_p * plain_miss_p
+    );
+
+    // Stage C evaluation must show strictly higher gross EV (ev_div + cost_div) for 2x3 Echoes!
+    let ranked = evaluate_candidates_with_evaluator(&moves, &pricing, 0.25, |texts| {
+        texts
+            .iter()
+            .map(|t| {
+                if t.contains("maximum Energy Shield (desecrated)")
+                    || t.contains("increased Energy Shield (desecrated)")
+                {
+                    Some(48.0)
+                } else if t.contains("Rarity of Items found") {
+                    Some(31.0)
+                } else {
+                    Some(23.53)
+                }
+            })
+            .collect()
+    });
+    let r_plain = ranked.iter().find(|m| m.move_id == "unveil_required").expect("ranked plain");
+    let r_echo = ranked.iter().find(|m| m.move_id == "unveil_echoes").expect("ranked echo");
+    let plain_gross = r_plain.ev_div + r_plain.cost_div;
+    let echo_gross = r_echo.ev_div + r_echo.cost_div;
+    assert!(
+        echo_gross > plain_gross + 2.5,
+        "2x3 Echoes gross EV ({echo_gross:.2}d) must strictly lift over 1x3 ({plain_gross:.2}d)"
+    );
+    assert!(
+        r_echo.hit_prob > r_plain.hit_prob + 0.05,
+        "evaluated Echoes hit_prob ({:.4}) must strictly exceed plain ({:.4})",
+        r_echo.hit_prob,
+        r_plain.hit_prob
+    );
+    assert_eq!(
+        ranked[0].move_id, "unveil_echoes",
+        "2x3 Echoes should beat 1x3 when gross EV lift exceeds 2.0d omen cost"
+    );
+
+    // 2. Cold-start slot (`unlearned_flat == true`): 2x3 Echoes must STILL lift hit prob over 1x3!
+    let (moves_cold, _) = generate_candidate_moves_with_model(
+        &parsed,
+        veiled_tiara,
+        &pdb,
+        &prices,
+        &pricing,
+        &LocalFactorModel::default(),
+        &ModelOverridesFile::default(),
+    );
+    let cold_plain = moves_cold.iter().find(|m| m.move_id == "unveil_required").unwrap();
+    let cold_echo = moves_cold.iter().find(|m| m.move_id == "unveil_echoes").unwrap();
+    let cold_plain_hit: f64 = cold_plain.outcomes.iter().filter(|o| o.is_hit).map(|o| o.prob).sum();
+    let cold_echo_hit: f64 = cold_echo.outcomes.iter().filter(|o| o.is_hit).map(|o| o.prob).sum();
+    assert!(
+        cold_echo_hit > cold_plain_hit + 0.10,
+        "even on a cold-start slot, 2x3 Echoes hit prob ({cold_echo_hit:.4}) must lift over 1x3 ({cold_plain_hit:.4})"
+    );
+}
+
+#[test]
+fn bug3_zero_socket_body_armour_projects_two_normal_sockets_and_charges_two_runes() {
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture()
+        .with_price("Perfect Iron Rune", 40.0)
+        .with_price("Greater Iron Rune", 0.80)
+        .with_price("Artificer's Orb", 0.50)
+        .with_price("Armourer's Scrap", 0.10);
+
+    let warlord_0s = "\
+Item Class: Body Armours
+Rarity: Rare
+Iron Bastion
+Warlord Cuirass
+--------
+Armour: 1620 (augmented)
+--------
+Item Level: 82
+--------
++180 to Armour
+105% increased Armour
++38% to Fire Resistance";
+    let warlord_2s = warlord_0s.replace(
+        "Item Level: 82",
+        "Sockets: S S\n--------\nItem Level: 82",
+    );
+
+    let parsed_0s = parse_poe2_item(warlord_0s, &pdb).expect("parse 0S Warlord Cuirass");
+    let parsed_2s = parse_poe2_item(&warlord_2s, &pdb).expect("parse 2S Warlord Cuirass");
+
+    let proj_0s = crate::poe2price::project_unfinished_defences_for_poe2price(warlord_0s, &parsed_0s)
+        .expect("0S Warlord Cuirass must project");
+    let proj_2s = crate::poe2price::project_unfinished_defences_for_poe2price(&warlord_2s, &parsed_2s)
+        .expect("2S Warlord Cuirass must project");
+    assert!(
+        proj_0s.contains("Sockets: S S"),
+        "0S Body Armour must project 2 normal sockets (`Sockets: S S`), got:\n{proj_0s}"
+    );
+    assert!(
+        proj_0s.contains("36% increased Armour, Evasion and Energy Shield (rune)"),
+        "0S Body Armour must project 2x Greater Iron Runes (36%), got:\n{proj_0s}"
+    );
+    let ar_line_0s = proj_0s.lines().find(|l| l.starts_with("Armour:")).expect("0S AR line");
+    let ar_line_2s = proj_2s.lines().find(|l| l.starts_with("Armour:")).expect("2S AR line");
+    assert_eq!(
+        ar_line_0s, ar_line_2s,
+        "0S and 2S Warlord Cuirass must project identical Q20 + 2x Greater Iron Armour"
+    );
+
+    let (perf_0s, perf_runes_0s) =
+        crate::poe2price::project_perfect_iron_defences_for_poe2price(warlord_0s, &parsed_0s)
+            .expect("0S Warlord Cuirass must project Perfect Iron");
+    let (perf_2s, perf_runes_2s) =
+        crate::poe2price::project_perfect_iron_defences_for_poe2price(&warlord_2s, &parsed_2s)
+            .expect("2S Warlord Cuirass must project Perfect Iron");
+    assert_eq!(perf_runes_0s, 2, "0S Body Armour must need 2x Perfect Iron Runes");
+    assert_eq!(perf_runes_2s, 2);
+    assert!(
+        perf_0s.contains("40% increased Armour, Evasion and Energy Shield (rune)"),
+        "0S Body Armour must project 2x Perfect Iron Runes (40%), got:\n{perf_0s}"
+    );
+    assert_eq!(
+        perf_0s.lines().find(|l| l.starts_with("Armour:")),
+        perf_2s.lines().find(|l| l.starts_with("Armour:")),
+        "0S and 2S Body Armour must project identical Q20 + 2x Perfect Iron Armour"
+    );
+
+    let verdict = make_verdict(10.0, 2.0, Some(10.2), None, V3PriceSource::LocalModel);
+    let (moves_0s, _) = generate_candidate_moves_with_model(
+        &parsed_0s,
+        warlord_0s,
+        &pdb,
+        &prices,
+        &verdict,
+        &LocalFactorModel::default(),
+        &ModelOverridesFile::default(),
+    );
+    let fin_perf_0s = moves_0s
+        .iter()
+        .find(|m| m.move_id == "finish_q20_perfect_iron")
+        .expect("0S Body Armour must emit finish_q20_perfect_iron");
+    // 20*0.10 (Scrap) + 2*0.50 (Artificer's Orb) + 2*40.0 (2x Perfect Iron Rune) = 83.0c / 22.5 = 3.6889d
+    let expected_perf_cost = (20.0 * 0.10 + 2.0 * 0.50 + 2.0 * 40.0) / prices.effective_cpd();
+    assert!(
+        (fin_perf_0s.cost_div - expected_perf_cost).abs() < 0.01,
+        "0S Body Armour Q20 + Perf Iron must charge 2x Perfect Iron + 2x Artificer's + 20x Scrap (~{expected_perf_cost:.4}d), got {:.4}d",
+        fin_perf_0s.cost_div
+    );
+}

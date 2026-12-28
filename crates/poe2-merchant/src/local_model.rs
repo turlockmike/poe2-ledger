@@ -779,48 +779,9 @@ fn parse_live_surface_dps_token(token: &str) -> Option<f64> {
 
 /// PoE2 1.0 normal maximum rune sockets for a slot (`2` on Body Armour & 2H Weapons, `1` on
 /// 1H Weapons / Helmets / Gloves / Boots / Focus / Shields / Bucklers, `0` on Jewellery / Quivers /
-/// Jewels). Only sockets *above* this count (`3S` Body Armour / 2H Weapon, `2S` Gloves / Boots /
-/// Helmet / Focus / Shield / 1H Weapon) are exceptional (`+1` socket) bases.
+/// Jewels). Delegates to [`poe2_craft_solver::normal_max_sockets`] as the single source of truth.
 fn normal_max_sockets(slot_key: &str) -> u8 {
-    let low = slot_key.to_ascii_lowercase();
-    if low.starts_with("body armour")
-        || matches!(
-            slot_key,
-            "Bow"
-                | "Crossbow"
-                | "Quarterstaff"
-                | "Staff"
-                | "Two-Hand Sword"
-                | "Two-Hand Mace"
-                | "Two-Hand Axe"
-                | "Talisman"
-        )
-    {
-        2
-    } else if low.starts_with("helmet")
-        || low.starts_with("gloves")
-        || low.starts_with("boots")
-        || low == "focus"
-        || low.contains("shield")
-        || low == "buckler"
-        || matches!(
-            slot_key,
-            "Wand"
-                | "Sceptre"
-                | "One-Hand Sword"
-                | "One-Hand Mace"
-                | "One-Hand Axe"
-                | "Spear"
-                | "Dagger"
-                | "Claw"
-                | "Flail"
-                | "Trap"
-        )
-    {
-        1
-    } else {
-        0
-    }
+    poe2_craft_solver::normal_max_sockets(slot_key)
 }
 
 /// Extract the exact normalized `(mod_key, roll)` feature set for a PoE2 item, combining
