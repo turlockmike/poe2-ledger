@@ -904,9 +904,12 @@ where
         let is_setup = b.eq_ignore_ascii_case("FRACTURE")
             || b.eq_ignore_ascii_case("ASTRID")
             || b.eq_ignore_ascii_case("ANNUL")
+            || b.eq_ignore_ascii_case("ABYSS")
             || cand.move_id == "forgemark_2x"
             || cand.move_id == "forgemark_2x_p"
-            || cand.move_id == "forgemark_2x_s";
+            || cand.move_id == "forgemark_2x_s"
+            || cand.move_id == "forgemark_2x_pre_fracture_p"
+            || cand.move_id == "forgemark_2x_pre_fracture_s";
         if is_setup {
             setup_cands.push((cand_idx, prob_norm));
         } else {

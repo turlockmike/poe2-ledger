@@ -8,7 +8,8 @@
 
 use super::prices::{require_price_div, round_4dp};
 use super::rules::{
-    detect_jewellery_catalyst_plan, has_horror_mod, has_max_quality_mod, slot_num_label,
+    detect_jewellery_catalyst_plan, has_horror_mod, has_max_quality_mod, is_unrevealed_mod,
+    slot_num_label,
 };
 use super::{
     CandidateMove, CandidateOutcome, MoveContext, MoveGenMode, OutcomeAlgebra, Side,
@@ -787,6 +788,249 @@ pub(super) fn perfect_essences_and_alloys_with_mode(
             plan_steps: vec![
                 step,
                 format!("Stamps {{ Crafted }} {mod_desc} (consumes Crafted mod cap)"),
+            ],
+            top_mod_odds: Vec::new(),
+        });
+    }
+
+    moves
+}
+
+/// `Essence of the Abyss` pre-Fracture odds boost (`1/5 -> 1/4`, or `1/6 -> 1/5`):
+/// - Data-driven strictly from `slot_db.perfect_essence` (`name == "Essence of the Abyss"`,
+///   `family == "EssenceAbyss"`, text `"Mark of the Abyssal Lord"`, stamps `{ Crafted }`).
+/// - Because `Mark of the Abyssal Lord` CANNOT be fractured by `Fracturing Orb` (just like
+///   Desecrated mods), replacing 1 weak mod on a 5- or 6-fracturable-mod unfractured Rare via
+///   `Omen of Sinistral / Dextral Crystallisation + Essence of the Abyss` leaves `>= 4`
+///   fracturable mods (`Fracturing Orb` stays legal!) and boosts Fracture odds (`20% -> 25%` on
+///   5-mod items).
+/// - Policy Iteration / Depth-2 Bellman Continuation automatically expands the resulting
+///   `Mark of the Abyssal Lord` states into `fracturing_orb` (`1/4`).
+pub(super) fn essence_of_the_abyss_with_mode(
+    ctx: &MoveContext,
+    mode: MoveGenMode,
+    _warnings: &mut Vec<String>,
+) -> Vec<CandidateMove> {
+    if mode == MoveGenMode::Continuation
+        || !ctx.is_rare
+        || ctx.parsed.corrupted
+        || ctx.has_veiled
+        || ctx.is_crafted_full
+        || ctx.pdb.is_empty()
+    {
+        return Vec::new();
+    }
+    let parsed = ctx.parsed;
+    let is_fractured = parsed.fractured_item || parsed.mods.iter().any(|m| m.fractured);
+    if is_fractured
+        || parsed
+            .mods
+            .iter()
+            .any(|m| poe2_craft_solver::is_mark_of_the_abyssal_lord(&m.text))
+    {
+        return Vec::new();
+    }
+    let Some(slot_db) = ctx.pdb.slot_db(&parsed.slot_key) else {
+        return Vec::new();
+    };
+    let abyss_entries: Vec<&EssenceMod> = slot_db
+        .perfect_essence
+        .iter()
+        .filter(|e| e.name.eq_ignore_ascii_case("Essence of the Abyss"))
+        .collect();
+    if abyss_entries.is_empty() {
+        return Vec::new();
+    }
+    let Some(abyss_div) = ctx.prices.price_div("Essence of the Abyss") else {
+        return Vec::new();
+    };
+    // Only useful as a pre-Fracture setup when Fracturing Orb itself is priced.
+    if ctx.prices.price_div("Fracturing Orb").is_none() {
+        return Vec::new();
+    }
+
+    let fracturable: Vec<usize> = parsed
+        .mods
+        .iter()
+        .enumerate()
+        .filter(|(_, m)| {
+            !m.fractured
+                && !m.desecrated
+                && !is_unrevealed_mod(m)
+                && !poe2_craft_solver::is_mark_of_the_abyssal_lord(&m.text)
+        })
+        .map(|(i, _)| i)
+        .collect();
+    // Need >= 5 fracturable mods so removing 1 fracturable mod leaves >= 4 (Fracturing Orb gate).
+    if fracturable.len() < 5 {
+        return Vec::new();
+    }
+    let is_keeper = |idx: usize| -> bool {
+        let m = &parsed.mods[idx];
+        m.tier == 1 || ctx.mod_factor(idx) >= 1.25
+    };
+    let is_weak = |idx: usize| -> bool {
+        let (f, seen) = ctx.mod_factor_with_seen(idx);
+        MoveContext::is_weak_mod_factor(parsed.mods[idx].tier, f, seen)
+    };
+    if !fracturable.iter().copied().any(is_keeper) || !fracturable.iter().copied().any(is_weak) {
+        return Vec::new();
+    }
+
+    let n_before = fracturable.len();
+    let n_after = n_before - 1;
+    let snippet = |i: usize| short_mod_snippet(&parsed.mods[i].text);
+    let mut moves = Vec::new();
+
+    for (remove_side, other_side) in ctx.sides() {
+        if remove_side.unfractured.is_empty() {
+            continue;
+        }
+        let Some(entry_for_side) = abyss_entries
+            .iter()
+            .copied()
+            .find(|e| e.side.eq_ignore_ascii_case(remove_side.key))
+        else {
+            continue;
+        };
+        let mark_text = render_essence_variant_text(entry_for_side);
+        if mark_text.is_empty() {
+            continue;
+        }
+        // Only emit on a side that actually holds at least one weak fracturable mod, and where at
+        // least one keeper survives (either on `other_side` or among multiple mods on `remove_side`).
+        let has_weak_fracturable_here = remove_side
+            .unfractured
+            .iter()
+            .copied()
+            .any(|i| fracturable.contains(&i) && is_weak(i));
+        if !has_weak_fracturable_here {
+            continue;
+        }
+        let has_keeper_outside_sole = fracturable.iter().copied().any(|i| {
+            is_keeper(i) && (remove_side.unfractured.len() > 1 || remove_side.unfractured[0] != i)
+        });
+        if !has_keeper_outside_sole {
+            continue;
+        }
+
+        // Because `Essence of the Abyss` has both Prefix and Suffix forms, whenever `other_side`
+        // also has unfractured mods we use directional Crystallisation to protect `other_side`.
+        let needs_omen = !other_side.unfractured.is_empty();
+        let (omen_name, omen_div) = if needs_omen {
+            let nm = if remove_side.is_prefix() {
+                "Omen of Sinistral Crystallisation"
+            } else {
+                "Omen of Dextral Crystallisation"
+            };
+            let Some(od) = ctx.prices.price_div(nm) else {
+                continue;
+            };
+            (Some(nm), od)
+        } else {
+            (None, 0.0)
+        };
+
+        let targets = &remove_side.unfractured;
+        let prob_each = 1.0 / (targets.len() as f64);
+        let outcomes: Vec<CandidateOutcome> = targets
+            .iter()
+            .map(|&removed| {
+                let rem_snip = snippet(removed);
+                let factor = ctx.mod_factor(removed);
+                let kept: Vec<String> = remove_side
+                    .held
+                    .iter()
+                    .filter(|&&j| j != removed)
+                    .map(|&j| snippet(j))
+                    .collect();
+                let label = if kept.is_empty() {
+                    format!("Abyss deletes {rem_snip} -> {mark_text} (1/{n_after} Frac)")
+                } else {
+                    format!(
+                        "Abyss deletes {rem_snip} (keeps {}) -> {mark_text} (1/{n_after} Frac)",
+                        kept.join(" + ")
+                    )
+                };
+                CandidateOutcome {
+                    label,
+                    prob: prob_each,
+                    is_hit: factor <= 1.25 && fracturable.contains(&removed),
+                    synthesized_text: Some(remove_mod_and_add_with_side(
+                        ctx.item_text,
+                        parsed,
+                        Some(removed),
+                        Some(&mark_text),
+                        Some(remove_side.key),
+                        true,
+                        false,
+                        false,
+                    )),
+                    extra_cost_div: 0.0,
+                    fixed_value_div: None,
+                    algebra: None,
+                }
+            })
+            .collect();
+
+        let is_zero_risk = targets
+            .iter()
+            .all(|&i| ctx.mod_factor(i) <= 1.15 && !is_keeper(i));
+        let move_id = if remove_side.is_prefix() {
+            "essence_abyss_p"
+        } else {
+            "essence_abyss_s"
+        };
+        let (short_name, action_label, step) = match omen_name {
+            Some(omen) => {
+                let omen_short = if remove_side.is_prefix() {
+                    "Sinistral Cryst"
+                } else {
+                    "Dextral Cryst"
+                };
+                (
+                    format!("{omen_short} + Abyss (1/{n_before}->1/{n_after})"),
+                    format!(
+                        "{omen} + Essence of the Abyss (boosts Fracture odds 1/{n_before} -> 1/{n_after}; protects {}s)",
+                        other_side.title
+                    ),
+                    format!(
+                        "Activate {omen} + apply Essence of the Abyss (removes {} -> {mark_text}, non-fracturable)",
+                        remove_side.title
+                    ),
+                )
+            }
+            None => (
+                format!("Essence of the Abyss (1/{n_before}->1/{n_after})"),
+                format!(
+                    "Essence of the Abyss (0 Omen — boosts Fracture odds 1/{n_before} -> 1/{n_after})"
+                ),
+                format!(
+                    "Apply Essence of the Abyss directly (removes {} -> {mark_text}, non-fracturable)",
+                    remove_side.title
+                ),
+            ),
+        };
+        moves.push(CandidateMove {
+            move_id: move_id.to_string(),
+            short_name,
+            action_label,
+            badge: "ABYSS".to_string(),
+            target_slot: removal_slot(ctx, remove_side),
+            target_mod: format!(
+                "{} -> {mark_text} (1/{n_before} -> 1/{n_after} Frac)",
+                removes_one_of(remove_side)
+            ),
+            cost_div: round_4dp(abyss_div + omen_div),
+            is_zero_risk,
+            outcomes,
+            plan_steps: vec![
+                step,
+                format!(
+                    "Follow up with Fracturing Orb at 1/{n_after} ({:.1}% vs {:.1}% before — {mark_text} cannot be fractured)",
+                    100.0 / (n_after as f64),
+                    100.0 / (n_before as f64),
+                ),
             ],
             top_mod_odds: Vec::new(),
         });

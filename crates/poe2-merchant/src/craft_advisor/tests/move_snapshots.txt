@@ -537,6 +537,24 @@
     odds 0.263200 +43% to Cold Resistance worth 15.0075
     odds 0.118400 +15% to all Elemental Resistances worth 15.0075
     odds 0.092100 +24% to Chaos Resistance worth 15.0075
+  forgemark_2x_pre_fracture_p | FRACTURE | Hide + Fracture (3-Frac P) | 2x Auric Gold (P1+P2) + Fracturing Orb BEFORE Reveal -> 3-Fractured (1/5 keeper odds) | P1+P2 | +72 to maximum Life + +24 to Accuracy Rating -> 3-Frac (1/5 keepers) | 6.8890d | risky
+    hit  0.200000 Fracture S1 (Minions have 35% increased Critical Hit...) + Reveal P1+P2 (3-Frac) | -[+72 to maximum Life] -[+24 to Accuracy Rating] -[Minions have 35% increased Critical Hit Chance] +[Minions have 35% increased Critical Hit Chance (fractured)] +[+84 to maximum Life (fractured)] +[+44 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    miss 0.200000 Fracture S2 (Minions have +20% to Critical Damage Bonus) + Reveal P1+P2 (3-Frac) | -[+72 to maximum Life] -[+24 to Accuracy Rating] -[Minions have +20% to Critical Damage Bonus] +[Minions have +20% to Critical Damage Bonus (fractured)] +[+84 to maximum Life (fractured)] +[+44 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    miss 0.200000 Fracture S3 (+36% to Lightning Resistance) + Reveal P1+P2 (3-Frac) | -[+72 to maximum Life] -[+24 to Accuracy Rating] -[+36% to Lightning Resistance] +[+36% to Lightning Resistance (fractured)] +[+84 to maximum Life (fractured)] +[+44 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    miss 0.400000 Miss: Fracture hits P1 or P2 Forgemark veil (1-Frac) | -[+72 to maximum Life] +[+84 to maximum Life (fractured)] +[--------] +[Fractured Item]
+    step Apply 1st Auric Gold onto P1 (+72 to maximum Life) — DO NOT reveal yet!
+    step Apply 2nd Auric Gold onto P2 (+24 to Accuracy Rating) — DO NOT reveal yet!
+    step Apply Fracturing Orb BEFORE Reveal (1/5 uniform across 5 mods; 1/5 hits a keeper, 2/5 hits a Forgemark veil)
+    step If Fracturing Orb hits a keeper, click Reveal at Reforging Bench to lock all 3 mods as Fractured simultaneously!
+  forgemark_2x_pre_fracture_s | FRACTURE | Hide + Fracture (3-Frac S) | 2x Auric Gold (S2+S3) + Fracturing Orb BEFORE Reveal -> 3-Fractured (1/5 keeper odds) | S2+S3 | Minions have +20% to Critical Damage Bonus + +36% to Lightning Resistance -> 3-Frac (1/5 keepers) | 6.8890d | risky
+    miss 0.200000 Fracture P1 (+72 to maximum Life) + Reveal S2+S3 (3-Frac) | -[+72 to maximum Life] -[Minions have +20% to Critical Damage Bonus] -[+36% to Lightning Resistance] +[+72 to maximum Life (fractured)] +[+15% to all Elemental Resistances (fractured)] +[+24% to Chaos Resistance (fractured)] +[--------] +[Fractured Item]
+    miss 0.200000 Fracture P2 (+24 to Accuracy Rating) + Reveal S2+S3 (3-Frac) | -[+24 to Accuracy Rating] -[Minions have +20% to Critical Damage Bonus] -[+36% to Lightning Resistance] +[+24 to Accuracy Rating (fractured)] +[+15% to all Elemental Resistances (fractured)] +[+24% to Chaos Resistance (fractured)] +[--------] +[Fractured Item]
+    hit  0.200000 Fracture S1 (Minions have 35% increased Critical Hit...) + Reveal S2+S3 (3-Frac) | -[Minions have 35% increased Critical Hit Chance] -[Minions have +20% to Critical Damage Bonus] -[+36% to Lightning Resistance] +[Minions have 35% increased Critical Hit Chance (fractured)] +[+15% to all Elemental Resistances (fractured)] +[+24% to Chaos Resistance (fractured)] +[--------] +[Fractured Item]
+    miss 0.400000 Miss: Fracture hits S2 or S3 Forgemark veil (1-Frac) | -[Minions have +20% to Critical Damage Bonus] +[+15% to all Elemental Resistances (fractured)] +[--------] +[Fractured Item]
+    step Apply 1st Auric Gold onto S2 (Minions have +20% to Critical Damage Bonus) — DO NOT reveal yet!
+    step Apply 2nd Auric Gold onto S3 (+36% to Lightning Resistance) — DO NOT reveal yet!
+    step Apply Fracturing Orb BEFORE Reveal (1/5 uniform across 5 mods; 1/5 hits a keeper, 2/5 hits a Forgemark veil)
+    step If Fracturing Orb hits a keeper, click Reveal at Reforging Bench to lock all 3 mods as Fractured simultaneously!
   forgemark_perfect_1x | HIDE | 1x Eternal Gold | Eternal Gold on S2 (Minions have +20% to Critical Damage Bonus) | S2 | Minions have +20% to Critical Damage Bonus | 5.3333d | risky
     hit  0.526316 Reveal 10% increased Light Radius | -[Minions have +20% to Critical Damage Bonus] +[10% increased Light Radius (fractured)] +[--------] +[Fractured Item]
     hit  0.263158 Mid +43% to Cold Resistance | -[Minions have +20% to Critical Damage Bonus] +[+43% to Cold Resistance (fractured)] +[--------] +[Fractured Item]
@@ -758,6 +776,15 @@
     odds 0.416700 +57 to maximum Mana worth 18.7594
     odds 0.333300 Adds 22 to 34 Fire damage to Attacks worth 18.7594
     odds 0.111100 Minions deal 23% increased Damage worth 18.7594
+  forgemark_2x_pre_fracture_p | FRACTURE | Hide + Fracture (3-Frac P) | 2x Auric Gold (P2+P1) + Fracturing Orb BEFORE Reveal -> 3-Fractured (2/5 keeper odds) | P2+P1 | +24 to Accuracy Rating + +72 to maximum Life -> 3-Frac (2/5 keepers) | 6.8890d | risky
+    hit  0.200000 Fracture S1 (Minions have 35% increased Critical Hit...) + Reveal P2+P1 (3-Frac) | -[+72 to maximum Life] -[+24 to Accuracy Rating] -[Minions have 35% increased Critical Hit Chance] +[Minions have 35% increased Critical Hit Chance (fractured)] +[+57 to maximum Mana (fractured)] +[Adds 22 to 34 Fire damage to Attacks (fractured)] +[--------] +[Fractured Item]
+    miss 0.200000 Fracture S2 (Minions have +20% to Critical Damage Bonus) + Reveal P2+P1 (3-Frac) | -[+72 to maximum Life] -[+24 to Accuracy Rating] -[Minions have +20% to Critical Damage Bonus] +[Minions have +20% to Critical Damage Bonus (fractured)] +[+57 to maximum Mana (fractured)] +[Adds 22 to 34 Fire damage to Attacks (fractured)] +[--------] +[Fractured Item]
+    hit  0.200000 Fracture S3 (+36% to Lightning Resistance) + Reveal P2+P1 (3-Frac) | -[+72 to maximum Life] -[+24 to Accuracy Rating] -[+36% to Lightning Resistance] +[+36% to Lightning Resistance (fractured)] +[+57 to maximum Mana (fractured)] +[Adds 22 to 34 Fire damage to Attacks (fractured)] +[--------] +[Fractured Item]
+    miss 0.400000 Miss: Fracture hits P2 or P1 Forgemark veil (1-Frac) | -[+24 to Accuracy Rating] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
+    step Apply 1st Auric Gold onto P2 (+24 to Accuracy Rating) — DO NOT reveal yet!
+    step Apply 2nd Auric Gold onto P1 (+72 to maximum Life) — DO NOT reveal yet!
+    step Apply Fracturing Orb BEFORE Reveal (1/5 uniform across 5 mods; 2/5 hits a keeper, 2/5 hits a Forgemark veil)
+    step If Fracturing Orb hits a keeper, click Reveal at Reforging Bench to lock all 3 mods as Fractured simultaneously!
   forgemark_perfect_1x | HIDE | 1x Eternal Gold | Eternal Gold on P2 (+24 to Accuracy Rating) | P2 | +24 to Accuracy Rating | 5.3333d | risky
     hit  0.138889 Reveal +44 to maximum Energy Shield | -[+24 to Accuracy Rating] +[+44 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
     miss 0.861111 Miss +57 to maximum Mana | removes x0.8000 | -[+24 to Accuracy Rating] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
@@ -999,6 +1026,24 @@
     odds 0.263200 +43% to Cold Resistance worth 1.0005
     odds 0.118400 +15% to all Elemental Resistances worth 1.0005
     odds 0.092100 +24% to Chaos Resistance worth 1.0005
+  forgemark_2x_pre_fracture_p | FRACTURE | Hide + Fracture (3-Frac P) | 2x Auric Gold (P1+P2) + Fracturing Orb BEFORE Reveal -> 3-Fractured (1/5 keeper odds) | P1+P2 | +72 to maximum Life + +24 to Accuracy Rating -> 3-Frac (1/5 keepers) | 6.8890d | risky
+    hit  0.200000 Fracture S1 (Minions have 35% increased Critical Hit...) + Reveal P1+P2 (3-Frac) | -[+72 to maximum Life] -[+24 to Accuracy Rating] -[Minions have 35% increased Critical Hit Chance] +[Minions have 35% increased Critical Hit Chance (fractured)] +[+84 to maximum Life (fractured)] +[+44 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    miss 0.200000 Fracture S2 (Minions have +20% to Critical Damage Bonus) + Reveal P1+P2 (3-Frac) | -[+72 to maximum Life] -[+24 to Accuracy Rating] -[Minions have +20% to Critical Damage Bonus] +[Minions have +20% to Critical Damage Bonus (fractured)] +[+84 to maximum Life (fractured)] +[+44 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    miss 0.200000 Fracture S3 (+36% to Lightning Resistance) + Reveal P1+P2 (3-Frac) | -[+72 to maximum Life] -[+24 to Accuracy Rating] -[+36% to Lightning Resistance] +[+36% to Lightning Resistance (fractured)] +[+84 to maximum Life (fractured)] +[+44 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    miss 0.400000 Miss: Fracture hits P1 or P2 Forgemark veil (1-Frac) | -[+72 to maximum Life] +[+84 to maximum Life (fractured)] +[--------] +[Fractured Item]
+    step Apply 1st Auric Gold onto P1 (+72 to maximum Life) — DO NOT reveal yet!
+    step Apply 2nd Auric Gold onto P2 (+24 to Accuracy Rating) — DO NOT reveal yet!
+    step Apply Fracturing Orb BEFORE Reveal (1/5 uniform across 5 mods; 1/5 hits a keeper, 2/5 hits a Forgemark veil)
+    step If Fracturing Orb hits a keeper, click Reveal at Reforging Bench to lock all 3 mods as Fractured simultaneously!
+  forgemark_2x_pre_fracture_s | FRACTURE | Hide + Fracture (3-Frac S) | 2x Auric Gold (S2+S3) + Fracturing Orb BEFORE Reveal -> 3-Fractured (1/5 keeper odds) | S2+S3 | Minions have +20% to Critical Damage Bonus + +36% to Lightning Resistance -> 3-Frac (1/5 keepers) | 6.8890d | risky
+    miss 0.200000 Fracture P1 (+72 to maximum Life) + Reveal S2+S3 (3-Frac) | -[+72 to maximum Life] -[Minions have +20% to Critical Damage Bonus] -[+36% to Lightning Resistance] +[+72 to maximum Life (fractured)] +[+15% to all Elemental Resistances (fractured)] +[+24% to Chaos Resistance (fractured)] +[--------] +[Fractured Item]
+    miss 0.200000 Fracture P2 (+24 to Accuracy Rating) + Reveal S2+S3 (3-Frac) | -[+24 to Accuracy Rating] -[Minions have +20% to Critical Damage Bonus] -[+36% to Lightning Resistance] +[+24 to Accuracy Rating (fractured)] +[+15% to all Elemental Resistances (fractured)] +[+24% to Chaos Resistance (fractured)] +[--------] +[Fractured Item]
+    hit  0.200000 Fracture S1 (Minions have 35% increased Critical Hit...) + Reveal S2+S3 (3-Frac) | -[Minions have 35% increased Critical Hit Chance] -[Minions have +20% to Critical Damage Bonus] -[+36% to Lightning Resistance] +[Minions have 35% increased Critical Hit Chance (fractured)] +[+15% to all Elemental Resistances (fractured)] +[+24% to Chaos Resistance (fractured)] +[--------] +[Fractured Item]
+    miss 0.400000 Miss: Fracture hits S2 or S3 Forgemark veil (1-Frac) | -[Minions have +20% to Critical Damage Bonus] +[+15% to all Elemental Resistances (fractured)] +[--------] +[Fractured Item]
+    step Apply 1st Auric Gold onto S2 (Minions have +20% to Critical Damage Bonus) — DO NOT reveal yet!
+    step Apply 2nd Auric Gold onto S3 (+36% to Lightning Resistance) — DO NOT reveal yet!
+    step Apply Fracturing Orb BEFORE Reveal (1/5 uniform across 5 mods; 1/5 hits a keeper, 2/5 hits a Forgemark veil)
+    step If Fracturing Orb hits a keeper, click Reveal at Reforging Bench to lock all 3 mods as Fractured simultaneously!
   forgemark_perfect_1x | HIDE | 1x Eternal Gold | Eternal Gold on S2 (Minions have +20% to Critical Damage Bonus) | S2 | Minions have +20% to Critical Damage Bonus | 5.3333d | risky
     hit  0.526316 Reveal 10% increased Light Radius | -[Minions have +20% to Critical Damage Bonus] +[10% increased Light Radius (fractured)] +[--------] +[Fractured Item]
     hit  0.263158 Mid +43% to Cold Resistance | -[Minions have +20% to Critical Damage Bonus] +[+43% to Cold Resistance (fractured)] +[--------] +[Fractured Item]
@@ -1060,10 +1105,10 @@
   warning poe2db_1_0.json not loaded — pool-based moves (Desecrate, Lord Omens, Exalt, Forgemark, Whittle) skipped.
 == storm_whorl, one price missing
   without ancient collarbone: -[desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ancient_full_s desecrate_ancient_echoes_full_s] +[] 
-  without auric gold: -[forgemark_1x forgemark_2x forgemark_2x_p forgemark_2x_s] +[] Live price missing for Auric Gold — dependent move skipped
+  without auric gold: -[forgemark_1x forgemark_2x forgemark_2x_p forgemark_2x_s forgemark_2x_pre_fracture_p forgemark_2x_pre_fracture_s] +[] Live price missing for Auric Gold — dependent move skipped
   without essence of the breach: -[essence_breach essence_breach_cross] +[] Live price missing for Essence of the Breach — dependent move skipped
   without eternal gold: -[forgemark_perfect_1x] +[] 
-  without fracturing orb: -[fracturing_orb] +[] 
+  without fracturing orb: -[forgemark_2x_pre_fracture_p forgemark_2x_pre_fracture_s fracturing_orb] +[] 
   without greater exalted orb: -[exalt_open_p] +[] Live price missing for Greater Exalted Orb — dependent move skipped
   without necrotic catalyst: -[finish_catalyse essence_breach essence_breach_cross] +[] Live price missing for Necrotic Catalyst — dependent move skipped
   without omen of abyssal echoes: -[desecrate_echoes_open_p desecrate_ancient_echoes_open_p desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] 
@@ -1102,6 +1147,12 @@
     hit  0.333333 Horror deletes 14% reduced Ignite Duration on you (keeps +38% to Fire Resistance + +34% to Cold Resistance) | extra 0.2053 | -[Energy Shield: 170 (augmented)] -[14% reduced Ignite Duration on you] +[Quality: +20% (augmented)] +[Energy Shield: 296 (augmented)] +[58% increased Armour, Evasion and Energy Shield (rune)] +[--------] +[60% increased effect of Socketed Augment Items (crafted)]
     step Apply Essence of Horror directly (3/3 Suffixes full -> 0 Omen needed)
     step Quality to Q20% and socket 2x Greater Iron Runes (58% ES/AR/EV)
+  essence_abyss_p | ABYSS | Sinistral Cryst + Abyss (1/6->1/5) | Omen of Sinistral Crystallisation + Essence of the Abyss (boosts Fracture odds 1/6 -> 1/5; protects Suffixs) | RAND_P | Removes 1 of 3 unfractured Prefixes -> Mark of the Abyssal Lord (1/6 -> 1/5 Frac) | 0.4089d | risky
+    hit  0.333333 Abyss deletes +81 to maximum Energy Shield (keeps 25% increased Energy Shield + +44 to maximum Life) -> Mark of the Abyssal Lord (1/5 Frac) | -[Energy Shield: 170 (augmented)] -[+81 to maximum Energy Shield] +[Energy Shield: 68 (augmented)] +[Mark of the Abyssal Lord (crafted)]
+    hit  0.333333 Abyss deletes 25% increased Energy Shield (keeps +81 to maximum Energy Shield + +44 to maximum Life) -> Mark of the Abyssal Lord (1/5 Frac) | -[Energy Shield: 170 (augmented)] -[25% increased Energy Shield] +[Energy Shield: 135 (augmented)] +[Mark of the Abyssal Lord (crafted)]
+    hit  0.333333 Abyss deletes +44 to maximum Life (keeps +81 to maximum Energy Shield + 25% increased Energy Shield) -> Mark of the Abyssal Lord (1/5 Frac) | -[+44 to maximum Life] +[Mark of the Abyssal Lord (crafted)]
+    step Activate Omen of Sinistral Crystallisation + apply Essence of the Abyss (removes Prefix -> Mark of the Abyssal Lord, non-fracturable)
+    step Follow up with Fracturing Orb at 1/5 (20.0% vs 16.7% before — Mark of the Abyssal Lord cannot be fractured)
   desecrate_full_p | DESECRATE | Sinistral Necro + Preserved Rib | Omen of Sinistral Necromancy + Preserved Rib (Full Prefix -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 1 of 3 unfractured Prefixes | 0.4418d | risky
     hit  0.333333 Full-Side Unveil +27 to maximum Mana | -[Energy Shield: 170 (augmented)] -[+81 to maximum Energy Shield] +[Energy Shield: 68 (augmented)] +[+27 to maximum Mana (desecrated)]
     hit  0.333333 Mid +27 to maximum Mana | -[Energy Shield: 170 (augmented)] -[25% increased Energy Shield] +[Energy Shield: 135 (augmented)] +[+27 to maximum Mana (desecrated)]
@@ -1231,6 +1282,18 @@
     hit  0.333333 Deletes 14% reduced Ignite Duration on you (keeps +38% to Fire Resistance + +34% to Cold Resistance) -> 27% increased Critical Damage Bonus | like outcome 0, x1.0000 / x1.2000 | -[14% reduced Ignite Duration on you] +[27% increased Critical Damage Bonus (crafted)]
     step Apply Essence of Hysteria directly (Suffix full -> 0 Omen needed)
     step Stamps { Crafted } 27% increased Critical Damage Bonus (consumes Crafted mod cap)
+  essence_abyss_p | ABYSS | Sinistral Cryst + Abyss (1/6->1/5) | Omen of Sinistral Crystallisation + Essence of the Abyss (boosts Fracture odds 1/6 -> 1/5; protects Suffixs) | RAND_P | Removes 1 of 3 unfractured Prefixes -> Mark of the Abyssal Lord (1/6 -> 1/5 Frac) | 0.4089d | risky
+    hit  0.333333 Abyss deletes +81 to maximum Energy Shield (keeps 25% increased Energy Shield + +44 to maximum Life) -> Mark of the Abyssal Lord (1/5 Frac) | -[Energy Shield: 170 (augmented)] -[+81 to maximum Energy Shield] +[Energy Shield: 68 (augmented)] +[Mark of the Abyssal Lord (crafted)]
+    hit  0.333333 Abyss deletes 25% increased Energy Shield (keeps +81 to maximum Energy Shield + +44 to maximum Life) -> Mark of the Abyssal Lord (1/5 Frac) | -[Energy Shield: 170 (augmented)] -[25% increased Energy Shield] +[Energy Shield: 135 (augmented)] +[Mark of the Abyssal Lord (crafted)]
+    miss 0.333333 Abyss deletes +44 to maximum Life (keeps +81 to maximum Energy Shield + 25% increased Energy Shield) -> Mark of the Abyssal Lord (1/5 Frac) | -[+44 to maximum Life] +[Mark of the Abyssal Lord (crafted)]
+    step Activate Omen of Sinistral Crystallisation + apply Essence of the Abyss (removes Prefix -> Mark of the Abyssal Lord, non-fracturable)
+    step Follow up with Fracturing Orb at 1/5 (20.0% vs 16.7% before — Mark of the Abyssal Lord cannot be fractured)
+  essence_abyss_s | ABYSS | Dextral Cryst + Abyss (1/6->1/5) | Omen of Dextral Crystallisation + Essence of the Abyss (boosts Fracture odds 1/6 -> 1/5; protects Prefixs) | RAND_S | Removes 1 of 3 unfractured Suffixes -> Mark of the Abyssal Lord (1/6 -> 1/5 Frac) | 0.5733d | risky
+    hit  0.333333 Abyss deletes +38% to Fire Resistance (keeps +34% to Cold Resistance + 14% reduced Ignite Duration on you) -> Mark of the Abyssal Lord (1/5 Frac) | -[+38% to Fire Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Suffix Modifier }] +[{ Suffix Modifier }] +[{ Crafted Suffix Modifier }] +[Mark of the Abyssal Lord (crafted)]
+    miss 0.333333 Abyss deletes +34% to Cold Resistance (keeps +38% to Fire Resistance + 14% reduced Ignite Duration on you) -> Mark of the Abyssal Lord (1/5 Frac) | -[+34% to Cold Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Suffix Modifier }] +[{ Suffix Modifier }] +[{ Crafted Suffix Modifier }] +[Mark of the Abyssal Lord (crafted)]
+    hit  0.333333 Abyss deletes 14% reduced Ignite Duration on you (keeps +38% to Fire Resistance + +34% to Cold Resistance) -> Mark of the Abyssal Lord (1/5 Frac) | -[14% reduced Ignite Duration on you] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Suffix Modifier }] +[{ Suffix Modifier }] +[{ Crafted Suffix Modifier }] +[Mark of the Abyssal Lord (crafted)]
+    step Activate Omen of Dextral Crystallisation + apply Essence of the Abyss (removes Suffix -> Mark of the Abyssal Lord, non-fracturable)
+    step Follow up with Fracturing Orb at 1/5 (20.0% vs 16.7% before — Mark of the Abyssal Lord cannot be fractured)
   desecrate_full_p | DESECRATE | Sinistral Necro + Preserved Rib | Omen of Sinistral Necromancy + Preserved Rib (Full Prefix -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 1 of 3 unfractured Prefixes | 0.4418d | risky
     hit  0.333333 Full-Side Unveil +55 to maximum Energy Shield | -[Energy Shield: 170 (augmented)] -[+81 to maximum Energy Shield] +[Energy Shield: 136 (augmented)] +[+55 to maximum Energy Shield (desecrated)]
     hit  0.333333 Mid +27 to maximum Mana | -[Energy Shield: 170 (augmented)] -[25% increased Energy Shield] +[Energy Shield: 135 (augmented)] +[+27 to maximum Mana (desecrated)]
@@ -1361,6 +1424,26 @@
     odds 0.214300 +27 to Dexterity worth 15.0075
     odds 0.214300 +27 to Intelligence worth 15.0075
     odds 0.095200 +24% to Chaos Resistance worth 15.0075
+  forgemark_2x_pre_fracture_p | FRACTURE | Hide + Fracture (3-Frac P) | 2x Incurable Hide (P2+P1) + Fracturing Orb BEFORE Reveal -> 3-Fractured (4/6 keeper odds) | P2+P1 | 25% increased Energy Shield + +81 to maximum Energy Shield -> 3-Frac (4/6 keepers) | 4.4800d | risky
+    hit  0.166667 Fracture P3 (+44 to maximum Life) + Reveal P2+P1 (3-Frac) | -[Energy Shield: 170 (augmented)] -[+81 to maximum Energy Shield] -[25% increased Energy Shield] -[+44 to maximum Life] +[Energy Shield: 101 (augmented)] +[+44 to maximum Life (fractured)] +[87% increased Energy Shield (fractured)] +[+27 to maximum Mana (fractured)] +[--------] +[Fractured Item]
+    hit  0.166667 Fracture S1 (+38% to Fire Resistance) + Reveal P2+P1 (3-Frac) | -[Energy Shield: 170 (augmented)] -[+81 to maximum Energy Shield] -[25% increased Energy Shield] -[+38% to Fire Resistance] +[Energy Shield: 101 (augmented)] +[+38% to Fire Resistance (fractured)] +[87% increased Energy Shield (fractured)] +[+27 to maximum Mana (fractured)] +[--------] +[Fractured Item]
+    hit  0.166667 Fracture S2 (+34% to Cold Resistance) + Reveal P2+P1 (3-Frac) | -[Energy Shield: 170 (augmented)] -[+81 to maximum Energy Shield] -[25% increased Energy Shield] -[+34% to Cold Resistance] +[Energy Shield: 101 (augmented)] +[+34% to Cold Resistance (fractured)] +[87% increased Energy Shield (fractured)] +[+27 to maximum Mana (fractured)] +[--------] +[Fractured Item]
+    hit  0.166667 Fracture S3 (14% reduced Ignite Duration on you) + Reveal P2+P1 (3-Frac) | -[Energy Shield: 170 (augmented)] -[+81 to maximum Energy Shield] -[25% increased Energy Shield] -[14% reduced Ignite Duration on you] +[Energy Shield: 101 (augmented)] +[14% reduced Ignite Duration on you (fractured)] +[87% increased Energy Shield (fractured)] +[+27 to maximum Mana (fractured)] +[--------] +[Fractured Item]
+    miss 0.333333 Miss: Fracture hits P2 or P1 Forgemark veil (1-Frac) | -[Energy Shield: 170 (augmented)] -[25% increased Energy Shield] +[Energy Shield: 252 (augmented)] +[87% increased Energy Shield (fractured)] +[--------] +[Fractured Item]
+    step Apply 1st Incurable Hide onto P2 (25% increased Energy Shield) — DO NOT reveal yet!
+    step Apply 2nd Incurable Hide onto P1 (+81 to maximum Energy Shield) — DO NOT reveal yet!
+    step Apply Fracturing Orb BEFORE Reveal (1/6 uniform across 6 mods; 4/6 hits a keeper, 2/6 hits a Forgemark veil)
+    step If Fracturing Orb hits a keeper, click Reveal at Reforging Bench to lock all 3 mods as Fractured simultaneously!
+  forgemark_2x_pre_fracture_s | FRACTURE | Hide + Fracture (3-Frac S) | 2x Incurable Hide (S1+S3) + Fracturing Orb BEFORE Reveal -> 3-Fractured (4/6 keeper odds) | S1+S3 | +38% to Fire Resistance + 14% reduced Ignite Duration on you -> 3-Frac (4/6 keepers) | 4.4800d | risky
+    hit  0.166667 Fracture P1 (+81 to maximum Energy Shield) + Reveal S1+S3 (3-Frac) | -[+81 to maximum Energy Shield] -[+38% to Fire Resistance] -[14% reduced Ignite Duration on you] +[+81 to maximum Energy Shield (fractured)] +[+27 to Dexterity (fractured)] +[+27 to Intelligence (fractured)] +[--------] +[Fractured Item]
+    hit  0.166667 Fracture P2 (25% increased Energy Shield) + Reveal S1+S3 (3-Frac) | -[25% increased Energy Shield] -[+38% to Fire Resistance] -[14% reduced Ignite Duration on you] +[25% increased Energy Shield (fractured)] +[+27 to Dexterity (fractured)] +[+27 to Intelligence (fractured)] +[--------] +[Fractured Item]
+    hit  0.166667 Fracture P3 (+44 to maximum Life) + Reveal S1+S3 (3-Frac) | -[+44 to maximum Life] -[+38% to Fire Resistance] -[14% reduced Ignite Duration on you] +[+44 to maximum Life (fractured)] +[+27 to Dexterity (fractured)] +[+27 to Intelligence (fractured)] +[--------] +[Fractured Item]
+    hit  0.166667 Fracture S2 (+34% to Cold Resistance) + Reveal S1+S3 (3-Frac) | -[+38% to Fire Resistance] -[+34% to Cold Resistance] -[14% reduced Ignite Duration on you] +[+34% to Cold Resistance (fractured)] +[+27 to Dexterity (fractured)] +[+27 to Intelligence (fractured)] +[--------] +[Fractured Item]
+    miss 0.333333 Miss: Fracture hits S1 or S3 Forgemark veil (1-Frac) | -[+38% to Fire Resistance] +[+27 to Dexterity (fractured)] +[--------] +[Fractured Item]
+    step Apply 1st Incurable Hide onto S1 (+38% to Fire Resistance) — DO NOT reveal yet!
+    step Apply 2nd Incurable Hide onto S3 (14% reduced Ignite Duration on you) — DO NOT reveal yet!
+    step Apply Fracturing Orb BEFORE Reveal (1/6 uniform across 6 mods; 4/6 hits a keeper, 2/6 hits a Forgemark veil)
+    step If Fracturing Orb hits a keeper, click Reveal at Reforging Bench to lock all 3 mods as Fractured simultaneously!
   forgemark_perfect_1x | HIDE | 1x Undying Hide | Undying Hide on P2 (25% increased Energy Shield) | P2 | 25% increased Energy Shield | 3.4933d | risky
     hit  0.761905 Reveal +27 to maximum Mana | -[Energy Shield: 170 (augmented)] -[25% increased Energy Shield] +[Energy Shield: 135 (augmented)] +[+27 to maximum Mana (fractured)] +[--------] +[Fractured Item]
     miss 0.238095 Miss 87% increased Energy Shield | removes x0.8000 | -[Energy Shield: 170 (augmented)] -[25% increased Energy Shield] +[Energy Shield: 252 (augmented)] +[87% increased Energy Shield (fractured)] +[--------] +[Fractured Item]
@@ -1450,6 +1533,12 @@
     hit  0.333333 Horror deletes 14% reduced Ignite Duration on you (keeps +38% to Fire Resistance + +34% to Cold Resistance) | extra 0.2053 | -[Energy Shield: 170 (augmented)] -[14% reduced Ignite Duration on you] +[Quality: +20% (augmented)] +[Energy Shield: 296 (augmented)] +[58% increased Armour, Evasion and Energy Shield (rune)] +[--------] +[60% increased effect of Socketed Augment Items (crafted)]
     step Apply Essence of Horror directly (3/3 Suffixes full -> 0 Omen needed)
     step Quality to Q20% and socket 2x Greater Iron Runes (58% ES/AR/EV)
+  essence_abyss_p | ABYSS | Sinistral Cryst + Abyss (1/6->1/5) | Omen of Sinistral Crystallisation + Essence of the Abyss (boosts Fracture odds 1/6 -> 1/5; protects Suffixs) | RAND_P | Removes 1 of 3 unfractured Prefixes -> Mark of the Abyssal Lord (1/6 -> 1/5 Frac) | 0.4089d | risky
+    hit  0.333333 Abyss deletes +81 to maximum Energy Shield (keeps 25% increased Energy Shield + +44 to maximum Life) -> Mark of the Abyssal Lord (1/5 Frac) | -[Energy Shield: 170 (augmented)] -[+81 to maximum Energy Shield] +[Energy Shield: 68 (augmented)] +[Mark of the Abyssal Lord (crafted)]
+    hit  0.333333 Abyss deletes 25% increased Energy Shield (keeps +81 to maximum Energy Shield + +44 to maximum Life) -> Mark of the Abyssal Lord (1/5 Frac) | -[Energy Shield: 170 (augmented)] -[25% increased Energy Shield] +[Energy Shield: 135 (augmented)] +[Mark of the Abyssal Lord (crafted)]
+    hit  0.333333 Abyss deletes +44 to maximum Life (keeps +81 to maximum Energy Shield + 25% increased Energy Shield) -> Mark of the Abyssal Lord (1/5 Frac) | -[+44 to maximum Life] +[Mark of the Abyssal Lord (crafted)]
+    step Activate Omen of Sinistral Crystallisation + apply Essence of the Abyss (removes Prefix -> Mark of the Abyssal Lord, non-fracturable)
+    step Follow up with Fracturing Orb at 1/5 (20.0% vs 16.7% before — Mark of the Abyssal Lord cannot be fractured)
   desecrate_full_p | DESECRATE | Sinistral Necro + Preserved Rib | Omen of Sinistral Necromancy + Preserved Rib (Full Prefix -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 1 of 3 unfractured Prefixes | 0.4418d | risky
     hit  0.333333 Full-Side Unveil +27 to maximum Mana | -[Energy Shield: 170 (augmented)] -[+81 to maximum Energy Shield] +[Energy Shield: 68 (augmented)] +[+27 to maximum Mana (desecrated)]
     hit  0.333333 Mid +27 to maximum Mana | -[Energy Shield: 170 (augmented)] -[25% increased Energy Shield] +[Energy Shield: 135 (augmented)] +[+27 to maximum Mana (desecrated)]
@@ -1544,11 +1633,13 @@
 == phoenix_clutches, one price missing
   without ancient rib: -[desecrate_ancient_full_p desecrate_ancient_echoes_full_p] +[] 
   without essence of horror: -[essence_horror] +[] Live price missing for Essence of Horror — dependent move skipped
-  without fracturing orb: -[fracturing_orb] +[] 
+  without essence of the abyss: -[essence_abyss_p] +[] 
+  without fracturing orb: -[essence_abyss_p fracturing_orb] +[] 
   without greater chaos orb: -[whittle_greater_chaos whittle_sinistral_greater_chaos] +[] Live price missing for Greater Chaos Orb — dependent move skipped
   without incurable hide: -[forgemark_1x] +[] Live price missing for Incurable Hide — dependent move skipped
   without omen of abyssal echoes: -[desecrate_echoes_full_p desecrate_ancient_echoes_full_p] +[] 
   without omen of sinistral annulment: -[annul_sinistral] +[] 
+  without omen of sinistral crystallisation: -[essence_abyss_p] +[] 
   without omen of sinistral erasure: -[whittle_sinistral_greater_chaos whittle_sinistral_perfect_chaos] +[] 
   without omen of sinistral necromancy: -[desecrate_full_p desecrate_ancient_full_p desecrate_echoes_full_p desecrate_ancient_echoes_full_p] +[] Live price missing for Omen of Sinistral Necromancy — dependent move skipped
   without omen of whittling: -[whittle_greater_chaos whittle_perfect_chaos whittle_sinistral_greater_chaos whittle_sinistral_perfect_chaos] +[] Live price missing for Omen of Whittling — dependent move skipped
@@ -1989,6 +2080,14 @@
     step Estimated odds: assumes one mod per Forgemark, and counts the two reveals as independent
     odds 0.761900 +27 to maximum Mana worth 18.7594
     odds 0.238100 87% increased Energy Shield worth 18.7594
+  forgemark_2x_pre_fracture_p | FRACTURE | Hide + Fracture (3-Frac P) | 2x Incurable Hide (P2+P1) + Fracturing Orb BEFORE Reveal -> 3-Fractured (2/4 keeper odds) | P2+P1 | 78% increased Energy Shield + +82 to maximum Energy Shield -> 3-Frac (2/4 keepers) | 4.4800d | risky
+    hit  0.250000 Fracture P3 (+38 to maximum Life) + Reveal P2+P1 (3-Frac) | -[Energy Shield: 195 (augmented)] -[+82 to maximum Energy Shield] -[78% increased Energy Shield] -[+38 to maximum Life] +[Energy Shield: 101 (augmented)] +[+38 to maximum Life (fractured)] +[87% increased Energy Shield (fractured)] +[+27 to maximum Mana (fractured)] +[--------] +[Fractured Item]
+    hit  0.250000 Fracture S1 (+40% to Fire Resistance) + Reveal P2+P1 (3-Frac) | -[Energy Shield: 195 (augmented)] -[+82 to maximum Energy Shield] -[78% increased Energy Shield] -[+40% to Fire Resistance] +[Energy Shield: 101 (augmented)] +[+40% to Fire Resistance (fractured)] +[87% increased Energy Shield (fractured)] +[+27 to maximum Mana (fractured)] +[--------] +[Fractured Item]
+    miss 0.500000 Miss: Fracture hits P2 or P1 Forgemark veil (1-Frac) | -[Energy Shield: 195 (augmented)] -[78% increased Energy Shield] +[Energy Shield: 254 (augmented)] +[87% increased Energy Shield (fractured)] +[--------] +[Fractured Item]
+    step Apply 1st Incurable Hide onto P2 (78% increased Energy Shield) — DO NOT reveal yet!
+    step Apply 2nd Incurable Hide onto P1 (+82 to maximum Energy Shield) — DO NOT reveal yet!
+    step Apply Fracturing Orb BEFORE Reveal (1/4 uniform across 4 mods; 2/4 hits a keeper, 2/4 hits a Forgemark veil)
+    step If Fracturing Orb hits a keeper, click Reveal at Reforging Bench to lock all 3 mods as Fractured simultaneously!
   forgemark_perfect_1x | HIDE | 1x Undying Hide | Undying Hide on P2 (78% increased Energy Shield) | P2 | 78% increased Energy Shield | 3.4933d | risky
     hit  0.761905 Reveal +27 to maximum Mana | -[Energy Shield: 195 (augmented)] -[78% increased Energy Shield] +[Energy Shield: 136 (augmented)] +[+27 to maximum Mana (fractured)] +[--------] +[Fractured Item]
     miss 0.238095 Miss 87% increased Energy Shield | removes x0.8000 | -[Energy Shield: 195 (augmented)] -[78% increased Energy Shield] +[Energy Shield: 254 (augmented)] +[87% increased Energy Shield (fractured)] +[--------] +[Fractured Item]
@@ -2632,6 +2731,7 @@
   without essence of horror: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without essence of hysteria: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without essence of insanity: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without essence of the abyss: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without essence of the breach: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without essence of the sanguar: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without eternal gold: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
@@ -3262,6 +3362,16 @@
     step Estimated odds: assumes one mod per Forgemark, and counts the two reveals as independent
     odds 0.363600 +85 to maximum Life worth 56.2500
     odds 0.636400 +70 to Accuracy Rating worth 18.7594
+  forgemark_2x_pre_fracture_p | FRACTURE | Hide + Fracture (3-Frac P) | 2x Auric Gold (P2+P1) + Fracturing Orb BEFORE Reveal -> 3-Fractured (3/6 keeper odds) | P2+P1 | +74 to Accuracy Rating + +45 to Spirit -> 3-Frac (3/6 keepers) | 6.8890d | risky
+    hit  0.166667 Fracture P3 (42% increased maximum Energy Shield) + Reveal P2+P1 (3-Frac) | -[+45 to Spirit] -[+74 to Accuracy Rating] -[42% increased maximum Energy Shield] +[42% increased maximum Energy Shield (fractured)] +[+70 to Accuracy Rating (fractured)] +[+45 to Spirit (fractured)] +[--------] +[Fractured Item]
+    hit  0.166667 Fracture S1 (+3 to Level of all Minion Skills) + Reveal P2+P1 (3-Frac) | -[+45 to Spirit] -[+74 to Accuracy Rating] -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (fractured)] +[+70 to Accuracy Rating (fractured)] +[+45 to Spirit (fractured)] +[--------] +[Fractured Item]
+    hit  0.166667 Fracture S2 (+41% to Fire Resistance) + Reveal P2+P1 (3-Frac) | -[+45 to Spirit] -[+74 to Accuracy Rating] -[+41% to Fire Resistance] +[+41% to Fire Resistance (fractured)] +[+70 to Accuracy Rating (fractured)] +[+45 to Spirit (fractured)] +[--------] +[Fractured Item]
+    miss 0.166667 Fracture S3 (+26 to Intelligence) + Reveal P2+P1 (3-Frac) | -[+45 to Spirit] -[+74 to Accuracy Rating] -[+26 to Intelligence] +[+26 to Intelligence (fractured)] +[+70 to Accuracy Rating (fractured)] +[+45 to Spirit (fractured)] +[--------] +[Fractured Item]
+    miss 0.333333 Miss: Fracture hits P2 or P1 Forgemark veil (1-Frac) | -[+74 to Accuracy Rating] +[+70 to Accuracy Rating (fractured)] +[--------] +[Fractured Item]
+    step Apply 1st Auric Gold onto P2 (+74 to Accuracy Rating) — DO NOT reveal yet!
+    step Apply 2nd Auric Gold onto P1 (+45 to Spirit) — DO NOT reveal yet!
+    step Apply Fracturing Orb BEFORE Reveal (1/6 uniform across 6 mods; 3/6 hits a keeper, 2/6 hits a Forgemark veil)
+    step If Fracturing Orb hits a keeper, click Reveal at Reforging Bench to lock all 3 mods as Fractured simultaneously!
   forgemark_perfect_1x | HIDE | 1x Eternal Gold | Eternal Gold on P2 (+74 to Accuracy Rating) | P2 | +74 to Accuracy Rating | 5.3333d | risky
     hit  0.363636 Reveal +85 to maximum Life | -[+74 to Accuracy Rating] +[+85 to maximum Life (fractured)] +[--------] +[Fractured Item]
     miss 0.636364 Miss +70 to Accuracy Rating | removes x0.8000 | -[+74 to Accuracy Rating] +[+70 to Accuracy Rating (fractured)] +[--------] +[Fractured Item]
@@ -3552,6 +3662,16 @@
     step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
     step Estimated odds from the poe2db pool (1 mods; assumes one mod per Forgemark): +38% to Fire Resistance (100.0%)
     odds 1.000000 +38% to Fire Resistance worth 15.0075
+  forgemark_2x_pre_fracture_s | FRACTURE | Hide + Fracture (3-Frac S) | 2x Auric Gold (S2+S3) + Fracturing Orb BEFORE Reveal -> 3-Fractured (3/6 keeper odds) | S2+S3 | +39% to Cold Resistance + +21% to Chaos Resistance -> 3-Frac (3/6 keepers) | 6.8890d | risky
+    hit  0.166667 Fracture P1 (+48 to Spirit) + Reveal S2+S3 (3-Frac) | -[+48 to Spirit] -[+39% to Cold Resistance] -[+21% to Chaos Resistance] +[+48 to Spirit (fractured)] +[+38% to Fire Resistance (fractured)] +[--------] +[Fractured Item]
+    hit  0.166667 Fracture P2 (+66 to maximum Life) + Reveal S2+S3 (3-Frac) | -[+66 to maximum Life] -[+39% to Cold Resistance] -[+21% to Chaos Resistance] +[+66 to maximum Life (fractured)] +[+38% to Fire Resistance (fractured)] +[--------] +[Fractured Item]
+    miss 0.166667 Fracture P3 (+38 to maximum Mana) + Reveal S2+S3 (3-Frac) | -[+38 to maximum Mana] -[+39% to Cold Resistance] -[+21% to Chaos Resistance] +[+38 to maximum Mana (fractured)] +[+38% to Fire Resistance (fractured)] +[--------] +[Fractured Item]
+    hit  0.166667 Fracture S1 (+3 to Level of all Minion Skills) + Reveal S2+S3 (3-Frac) | -[+3 to Level of all Minion Skills] -[+39% to Cold Resistance] -[+21% to Chaos Resistance] +[+3 to Level of all Minion Skills (fractured)] +[+38% to Fire Resistance (fractured)] +[--------] +[Fractured Item]
+    miss 0.333333 Miss: Fracture hits S2 or S3 Forgemark veil (1-Frac) | -[+39% to Cold Resistance] +[--------] +[Fractured Item]
+    step Apply 1st Auric Gold onto S2 (+39% to Cold Resistance) — DO NOT reveal yet!
+    step Apply 2nd Auric Gold onto S3 (+21% to Chaos Resistance) — DO NOT reveal yet!
+    step Apply Fracturing Orb BEFORE Reveal (1/6 uniform across 6 mods; 3/6 hits a keeper, 2/6 hits a Forgemark veil)
+    step If Fracturing Orb hits a keeper, click Reveal at Reforging Bench to lock all 3 mods as Fractured simultaneously!
   forgemark_perfect_1x | HIDE | 1x Eternal Gold | Eternal Gold on S2 (+39% to Cold Resistance) | S2 | +39% to Cold Resistance | 5.3333d | risky
     hit  1.000000 Reveal +38% to Fire Resistance | -[+39% to Cold Resistance] +[+38% to Fire Resistance (fractured)] +[--------] +[Fractured Item]
     step Apply Eternal Gold targeting S2 (+39% to Cold Resistance) — 0% risk to kept mods
@@ -3693,6 +3813,26 @@
     step Estimated odds: assumes one mod per Forgemark, and counts the two reveals as independent
     odds 0.363600 +85 to maximum Life worth 56.2500
     odds 0.636400 +70 to Accuracy Rating worth 18.7594
+  forgemark_2x_pre_fracture_p | FRACTURE | Hide + Fracture (3-Frac P) | 2x Auric Gold (P2+P1) + Fracturing Orb BEFORE Reveal -> 3-Fractured (3/6 keeper odds) | P2+P1 | +66 to maximum Life + +48 to Spirit -> 3-Frac (3/6 keepers) | 6.8890d | risky
+    hit  0.166667 Fracture P3 (+38 to maximum Mana) + Reveal P2+P1 (3-Frac) | -[+48 to Spirit] -[+66 to maximum Life] -[+38 to maximum Mana] +[+38 to maximum Mana (fractured)] +[+70 to Accuracy Rating (fractured)] +[+45 to Spirit (fractured)] +[--------] +[Fractured Item]
+    hit  0.166667 Fracture S1 (+3 to Level of all Minion Skills) + Reveal P2+P1 (3-Frac) | -[+48 to Spirit] -[+66 to maximum Life] -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (fractured)] +[+70 to Accuracy Rating (fractured)] +[+45 to Spirit (fractured)] +[--------] +[Fractured Item]
+    hit  0.166667 Fracture S2 (+39% to Cold Resistance) + Reveal P2+P1 (3-Frac) | -[+48 to Spirit] -[+66 to maximum Life] -[+39% to Cold Resistance] +[+39% to Cold Resistance (fractured)] +[+70 to Accuracy Rating (fractured)] +[+45 to Spirit (fractured)] +[--------] +[Fractured Item]
+    miss 0.166667 Fracture S3 (+21% to Chaos Resistance) + Reveal P2+P1 (3-Frac) | -[+48 to Spirit] -[+66 to maximum Life] -[+21% to Chaos Resistance] +[+21% to Chaos Resistance (fractured)] +[+70 to Accuracy Rating (fractured)] +[+45 to Spirit (fractured)] +[--------] +[Fractured Item]
+    miss 0.333333 Miss: Fracture hits P2 or P1 Forgemark veil (1-Frac) | -[+66 to maximum Life] +[+70 to Accuracy Rating (fractured)] +[--------] +[Fractured Item]
+    step Apply 1st Auric Gold onto P2 (+66 to maximum Life) — DO NOT reveal yet!
+    step Apply 2nd Auric Gold onto P1 (+48 to Spirit) — DO NOT reveal yet!
+    step Apply Fracturing Orb BEFORE Reveal (1/6 uniform across 6 mods; 3/6 hits a keeper, 2/6 hits a Forgemark veil)
+    step If Fracturing Orb hits a keeper, click Reveal at Reforging Bench to lock all 3 mods as Fractured simultaneously!
+  forgemark_2x_pre_fracture_s | FRACTURE | Hide + Fracture (3-Frac S) | 2x Auric Gold (S1+S3) + Fracturing Orb BEFORE Reveal -> 3-Fractured (4/6 keeper odds) | S1+S3 | +3 to Level of all Minion Skills + +21% to Chaos Resistance -> 3-Frac (4/6 keepers) | 6.8890d | risky
+    hit  0.166667 Fracture P1 (+48 to Spirit) + Reveal S1+S3 (3-Frac) | -[+48 to Spirit] -[+3 to Level of all Minion Skills] -[+21% to Chaos Resistance] +[+48 to Spirit (fractured)] +[+3 to Level of all Minion Skills (fractured)] +[+38% to Fire Resistance (fractured)] +[--------] +[Fractured Item]
+    hit  0.166667 Fracture P2 (+66 to maximum Life) + Reveal S1+S3 (3-Frac) | -[+66 to maximum Life] -[+3 to Level of all Minion Skills] -[+21% to Chaos Resistance] +[+66 to maximum Life (fractured)] +[+3 to Level of all Minion Skills (fractured)] +[+38% to Fire Resistance (fractured)] +[--------] +[Fractured Item]
+    hit  0.166667 Fracture P3 (+38 to maximum Mana) + Reveal S1+S3 (3-Frac) | -[+38 to maximum Mana] -[+3 to Level of all Minion Skills] -[+21% to Chaos Resistance] +[+38 to maximum Mana (fractured)] +[+3 to Level of all Minion Skills (fractured)] +[+38% to Fire Resistance (fractured)] +[--------] +[Fractured Item]
+    hit  0.166667 Fracture S2 (+39% to Cold Resistance) + Reveal S1+S3 (3-Frac) | -[+3 to Level of all Minion Skills] -[+39% to Cold Resistance] -[+21% to Chaos Resistance] +[+39% to Cold Resistance (fractured)] +[+3 to Level of all Minion Skills (fractured)] +[+38% to Fire Resistance (fractured)] +[--------] +[Fractured Item]
+    miss 0.333333 Miss: Fracture hits S1 or S3 Forgemark veil (1-Frac) | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (fractured)] +[--------] +[Fractured Item]
+    step Apply 1st Auric Gold onto S1 (+3 to Level of all Minion Skills) — DO NOT reveal yet!
+    step Apply 2nd Auric Gold onto S3 (+21% to Chaos Resistance) — DO NOT reveal yet!
+    step Apply Fracturing Orb BEFORE Reveal (1/6 uniform across 6 mods; 4/6 hits a keeper, 2/6 hits a Forgemark veil)
+    step If Fracturing Orb hits a keeper, click Reveal at Reforging Bench to lock all 3 mods as Fractured simultaneously!
   forgemark_perfect_1x | HIDE | 1x Eternal Gold | Eternal Gold on P2 (+66 to maximum Life) | P2 | +66 to maximum Life | 5.3333d | risky
     hit  0.363636 Reveal +85 to maximum Life | -[+66 to maximum Life] +[+85 to maximum Life (fractured)] +[--------] +[Fractured Item]
     miss 0.636364 Miss +70 to Accuracy Rating | removes x0.8000 | -[+66 to maximum Life] +[+70 to Accuracy Rating (fractured)] +[--------] +[Fractured Item]
@@ -3816,6 +3956,16 @@
     step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
     step Estimated odds from the poe2db pool (1 mods; assumes one mod per Forgemark): +38% to Fire Resistance (100.0%)
     odds 1.000000 +38% to Fire Resistance worth 1.0005
+  forgemark_2x_pre_fracture_s | FRACTURE | Hide + Fracture (3-Frac S) | 2x Auric Gold (S2+S3) + Fracturing Orb BEFORE Reveal -> 3-Fractured (3/6 keeper odds) | S2+S3 | +39% to Cold Resistance + +21% to Chaos Resistance -> 3-Frac (3/6 keepers) | 6.8890d | risky
+    hit  0.166667 Fracture P1 (+48 to Spirit) + Reveal S2+S3 (3-Frac) | -[+48 to Spirit] -[+39% to Cold Resistance] -[+21% to Chaos Resistance] +[+48 to Spirit (fractured)] +[+38% to Fire Resistance (fractured)] +[--------] +[Fractured Item]
+    hit  0.166667 Fracture P2 (+66 to maximum Life) + Reveal S2+S3 (3-Frac) | -[+66 to maximum Life] -[+39% to Cold Resistance] -[+21% to Chaos Resistance] +[+66 to maximum Life (fractured)] +[+38% to Fire Resistance (fractured)] +[--------] +[Fractured Item]
+    miss 0.166667 Fracture P3 (+38 to maximum Mana) + Reveal S2+S3 (3-Frac) | -[+38 to maximum Mana] -[+39% to Cold Resistance] -[+21% to Chaos Resistance] +[+38 to maximum Mana (fractured)] +[+38% to Fire Resistance (fractured)] +[--------] +[Fractured Item]
+    hit  0.166667 Fracture S1 (+3 to Level of all Minion Skills) + Reveal S2+S3 (3-Frac) | -[+3 to Level of all Minion Skills] -[+39% to Cold Resistance] -[+21% to Chaos Resistance] +[+3 to Level of all Minion Skills (fractured)] +[+38% to Fire Resistance (fractured)] +[--------] +[Fractured Item]
+    miss 0.333333 Miss: Fracture hits S2 or S3 Forgemark veil (1-Frac) | -[+39% to Cold Resistance] +[--------] +[Fractured Item]
+    step Apply 1st Auric Gold onto S2 (+39% to Cold Resistance) — DO NOT reveal yet!
+    step Apply 2nd Auric Gold onto S3 (+21% to Chaos Resistance) — DO NOT reveal yet!
+    step Apply Fracturing Orb BEFORE Reveal (1/6 uniform across 6 mods; 3/6 hits a keeper, 2/6 hits a Forgemark veil)
+    step If Fracturing Orb hits a keeper, click Reveal at Reforging Bench to lock all 3 mods as Fractured simultaneously!
   forgemark_perfect_1x | HIDE | 1x Eternal Gold | Eternal Gold on S2 (+39% to Cold Resistance) | S2 | +39% to Cold Resistance | 5.3333d | risky
     hit  1.000000 Reveal +38% to Fire Resistance | -[+39% to Cold Resistance] +[+38% to Fire Resistance (fractured)] +[--------] +[Fractured Item]
     step Apply Eternal Gold targeting S2 (+39% to Cold Resistance) — 0% risk to kept mods
@@ -3865,10 +4015,10 @@
   warning poe2db_1_0.json not loaded — pool-based moves (Desecrate, Lord Omens, Exalt, Forgemark, Whittle) skipped.
 == horror_heart, one price missing
   without ancient collarbone: -[desecrate_ancient_full_p desecrate_ancient_echoes_full_p desecrate_ancient_full_s desecrate_ancient_echoes_full_s] +[] 
-  without auric gold: -[forgemark_1x] +[] Live price missing for Auric Gold — dependent move skipped
+  without auric gold: -[forgemark_1x forgemark_2x_pre_fracture_s] +[] Live price missing for Auric Gold — dependent move skipped
   without essence of the breach: -[essence_breach] +[] Live price missing for Essence of the Breach — dependent move skipped
   without eternal gold: -[forgemark_perfect_1x] +[] 
-  without fracturing orb: -[fracturing_orb] +[] 
+  without fracturing orb: -[forgemark_2x_pre_fracture_s fracturing_orb] +[] 
   without necrotic catalyst: -[finish_catalyse essence_breach] +[] Live price missing for Necrotic Catalyst — dependent move skipped
   without omen of abyssal echoes: -[desecrate_echoes_full_p desecrate_ancient_echoes_full_p desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] 
   without omen of dextral annulment: -[annul_dextral] +[] 
@@ -4317,6 +4467,15 @@
     odds 0.416700 +57 to maximum Mana worth 18.7594
     odds 0.333300 Adds 22 to 34 Fire damage to Attacks worth 18.7594
     odds 0.111100 Minions deal 23% increased Damage worth 18.7594
+  forgemark_2x_pre_fracture_p | FRACTURE | Hide + Fracture (3-Frac P) | 2x Auric Gold (P2+P1) + Fracturing Orb BEFORE Reveal -> 3-Fractured (2/5 keeper odds) | P2+P1 | +42 to maximum Energy Shield + +76 to maximum Life -> 3-Frac (2/5 keepers) | 6.8890d | risky
+    hit  0.200000 Fracture S1 (Minions have 34% increased Critical Hit...) + Reveal P2+P1 (3-Frac) | -[+76 to maximum Life] -[+42 to maximum Energy Shield] -[Minions have 34% increased Critical Hit Chance] +[Minions have 34% increased Critical Hit Chance (fractured)] +[+57 to maximum Mana (fractured)] +[Adds 22 to 34 Fire damage to Attacks (fractured)] +[--------] +[Fractured Item]
+    miss 0.200000 Fracture S2 (Minions have +19% to Critical Damage Bonus) + Reveal P2+P1 (3-Frac) | -[+76 to maximum Life] -[+42 to maximum Energy Shield] -[Minions have +19% to Critical Damage Bonus] +[Minions have +19% to Critical Damage Bonus (fractured)] +[+57 to maximum Mana (fractured)] +[Adds 22 to 34 Fire damage to Attacks (fractured)] +[--------] +[Fractured Item]
+    hit  0.200000 Fracture S3 (+39% to Cold Resistance) + Reveal P2+P1 (3-Frac) | -[+76 to maximum Life] -[+42 to maximum Energy Shield] -[+39% to Cold Resistance] +[+39% to Cold Resistance (fractured)] +[+57 to maximum Mana (fractured)] +[Adds 22 to 34 Fire damage to Attacks (fractured)] +[--------] +[Fractured Item]
+    miss 0.400000 Miss: Fracture hits P2 or P1 Forgemark veil (1-Frac) | -[+42 to maximum Energy Shield] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
+    step Apply 1st Auric Gold onto P2 (+42 to maximum Energy Shield) — DO NOT reveal yet!
+    step Apply 2nd Auric Gold onto P1 (+76 to maximum Life) — DO NOT reveal yet!
+    step Apply Fracturing Orb BEFORE Reveal (1/5 uniform across 5 mods; 2/5 hits a keeper, 2/5 hits a Forgemark veil)
+    step If Fracturing Orb hits a keeper, click Reveal at Reforging Bench to lock all 3 mods as Fractured simultaneously!
   forgemark_perfect_1x | HIDE | 1x Eternal Gold | Eternal Gold on P2 (+42 to maximum Energy Shield) | P2 | +42 to maximum Energy Shield | 5.3333d | risky
     hit  0.138889 Reveal +44 to maximum Energy Shield | -[+42 to maximum Energy Shield] +[+44 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
     miss 0.861111 Miss +57 to maximum Mana | removes x0.8000 | -[+42 to maximum Energy Shield] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
@@ -4905,6 +5064,14 @@
     odds 0.263200 +43% to Cold Resistance worth 15.0075
     odds 0.118400 +15% to all Elemental Resistances worth 15.0075
     odds 0.092100 +24% to Chaos Resistance worth 15.0075
+  forgemark_2x_pre_fracture_s | FRACTURE | Hide + Fracture (3-Frac S) | 2x Auric Gold (S1+S2) + Fracturing Orb BEFORE Reveal -> 3-Fractured (2/4 keeper odds) | S1+S2 | +42% to Fire Resistance + +30 to Intelligence -> 3-Frac (2/4 keepers) | 6.8890d | risky
+    hit  0.250000 Fracture P1 (+78 to maximum Life) + Reveal S1+S2 (3-Frac) | -[+78 to maximum Life] -[+42% to Fire Resistance] -[+30 to Intelligence] +[+78 to maximum Life (fractured)] +[+15% to all Elemental Resistances (fractured)] +[+24% to Chaos Resistance (fractured)] +[--------] +[Fractured Item]
+    hit  0.250000 Fracture P2 (+45 to maximum Energy Shield) + Reveal S1+S2 (3-Frac) | -[+45 to maximum Energy Shield] -[+42% to Fire Resistance] -[+30 to Intelligence] +[+45 to maximum Energy Shield (fractured)] +[+15% to all Elemental Resistances (fractured)] +[+24% to Chaos Resistance (fractured)] +[--------] +[Fractured Item]
+    miss 0.500000 Miss: Fracture hits S1 or S2 Forgemark veil (1-Frac) | -[+42% to Fire Resistance] +[+15% to all Elemental Resistances (fractured)] +[--------] +[Fractured Item]
+    step Apply 1st Auric Gold onto S1 (+42% to Fire Resistance) — DO NOT reveal yet!
+    step Apply 2nd Auric Gold onto S2 (+30 to Intelligence) — DO NOT reveal yet!
+    step Apply Fracturing Orb BEFORE Reveal (1/4 uniform across 4 mods; 2/4 hits a keeper, 2/4 hits a Forgemark veil)
+    step If Fracturing Orb hits a keeper, click Reveal at Reforging Bench to lock all 3 mods as Fractured simultaneously!
   forgemark_perfect_1x | HIDE | 1x Eternal Gold | Eternal Gold on S1 (+42% to Fire Resistance) | S1 | +42% to Fire Resistance | 5.3333d | risky
     hit  0.526316 Reveal 10% increased Light Radius | -[+42% to Fire Resistance] +[10% increased Light Radius (fractured)] +[--------] +[Fractured Item]
     hit  0.263158 Mid +43% to Cold Resistance | -[+42% to Fire Resistance] +[+43% to Cold Resistance (fractured)] +[--------] +[Fractured Item]
@@ -5198,6 +5365,14 @@
     odds 0.416700 +57 to maximum Mana worth 18.7594
     odds 0.333300 Adds 22 to 34 Fire damage to Attacks worth 18.7594
     odds 0.111100 Minions deal 23% increased Damage worth 18.7594
+  forgemark_2x_pre_fracture_p | FRACTURE | Hide + Fracture (3-Frac P) | 2x Auric Gold (P2+P1) + Fracturing Orb BEFORE Reveal -> 3-Fractured (1/4 keeper odds) | P2+P1 | +45 to maximum Energy Shield + +78 to maximum Life -> 3-Frac (1/4 keepers) | 6.8890d | risky
+    hit  0.250000 Fracture S1 (+42% to Fire Resistance) + Reveal P2+P1 (3-Frac) | -[+78 to maximum Life] -[+45 to maximum Energy Shield] -[+42% to Fire Resistance] +[+42% to Fire Resistance (fractured)] +[+57 to maximum Mana (fractured)] +[Adds 22 to 34 Fire damage to Attacks (fractured)] +[--------] +[Fractured Item]
+    miss 0.250000 Fracture S2 (+30 to Intelligence) + Reveal P2+P1 (3-Frac) | -[+78 to maximum Life] -[+45 to maximum Energy Shield] -[+30 to Intelligence] +[+30 to Intelligence (fractured)] +[+57 to maximum Mana (fractured)] +[Adds 22 to 34 Fire damage to Attacks (fractured)] +[--------] +[Fractured Item]
+    miss 0.500000 Miss: Fracture hits P2 or P1 Forgemark veil (1-Frac) | -[+45 to maximum Energy Shield] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
+    step Apply 1st Auric Gold onto P2 (+45 to maximum Energy Shield) — DO NOT reveal yet!
+    step Apply 2nd Auric Gold onto P1 (+78 to maximum Life) — DO NOT reveal yet!
+    step Apply Fracturing Orb BEFORE Reveal (1/4 uniform across 4 mods; 1/4 hits a keeper, 2/4 hits a Forgemark veil)
+    step If Fracturing Orb hits a keeper, click Reveal at Reforging Bench to lock all 3 mods as Fractured simultaneously!
   forgemark_perfect_1x | HIDE | 1x Eternal Gold | Eternal Gold on P2 (+45 to maximum Energy Shield) | P2 | +45 to maximum Energy Shield | 5.3333d | risky
     hit  0.138889 Reveal +44 to maximum Energy Shield | -[+45 to maximum Energy Shield] +[+44 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
     miss 0.861111 Miss +57 to maximum Mana | removes x0.8000 | -[+45 to maximum Energy Shield] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
@@ -5478,6 +5653,14 @@
     odds 0.263200 +43% to Cold Resistance worth 1.0005
     odds 0.118400 +15% to all Elemental Resistances worth 1.0005
     odds 0.092100 +24% to Chaos Resistance worth 1.0005
+  forgemark_2x_pre_fracture_s | FRACTURE | Hide + Fracture (3-Frac S) | 2x Auric Gold (S1+S2) + Fracturing Orb BEFORE Reveal -> 3-Fractured (2/4 keeper odds) | S1+S2 | +42% to Fire Resistance + +30 to Intelligence -> 3-Frac (2/4 keepers) | 6.8890d | risky
+    hit  0.250000 Fracture P1 (+78 to maximum Life) + Reveal S1+S2 (3-Frac) | -[+78 to maximum Life] -[+42% to Fire Resistance] -[+30 to Intelligence] +[+78 to maximum Life (fractured)] +[+15% to all Elemental Resistances (fractured)] +[+24% to Chaos Resistance (fractured)] +[--------] +[Fractured Item]
+    hit  0.250000 Fracture P2 (+45 to maximum Energy Shield) + Reveal S1+S2 (3-Frac) | -[+45 to maximum Energy Shield] -[+42% to Fire Resistance] -[+30 to Intelligence] +[+45 to maximum Energy Shield (fractured)] +[+15% to all Elemental Resistances (fractured)] +[+24% to Chaos Resistance (fractured)] +[--------] +[Fractured Item]
+    miss 0.500000 Miss: Fracture hits S1 or S2 Forgemark veil (1-Frac) | -[+42% to Fire Resistance] +[+15% to all Elemental Resistances (fractured)] +[--------] +[Fractured Item]
+    step Apply 1st Auric Gold onto S1 (+42% to Fire Resistance) — DO NOT reveal yet!
+    step Apply 2nd Auric Gold onto S2 (+30 to Intelligence) — DO NOT reveal yet!
+    step Apply Fracturing Orb BEFORE Reveal (1/4 uniform across 4 mods; 2/4 hits a keeper, 2/4 hits a Forgemark veil)
+    step If Fracturing Orb hits a keeper, click Reveal at Reforging Bench to lock all 3 mods as Fractured simultaneously!
   forgemark_perfect_1x | HIDE | 1x Eternal Gold | Eternal Gold on S1 (+42% to Fire Resistance) | S1 | +42% to Fire Resistance | 5.3333d | risky
     hit  0.526316 Reveal 10% increased Light Radius | -[+42% to Fire Resistance] +[10% increased Light Radius (fractured)] +[--------] +[Fractured Item]
     hit  0.263158 Mid +43% to Cold Resistance | -[+42% to Fire Resistance] +[+43% to Cold Resistance (fractured)] +[--------] +[Fractured Item]
@@ -5529,10 +5712,10 @@
 == amethyst_flux_ring, one price missing
   without adaptive catalyst: -[essence_breach essence_breach_cross] +[] Live price missing for Adaptive Catalyst — dependent move skipped
   without ancient collarbone: -[desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] 
-  without auric gold: -[forgemark_1x forgemark_2x] +[] Live price missing for Auric Gold — dependent move skipped
+  without auric gold: -[forgemark_1x forgemark_2x forgemark_2x_pre_fracture_s] +[] Live price missing for Auric Gold — dependent move skipped
   without essence of the breach: -[essence_breach essence_breach_cross] +[] Live price missing for Essence of the Breach — dependent move skipped
   without eternal gold: -[forgemark_perfect_1x] +[] 
-  without fracturing orb: -[fracturing_orb] +[] 
+  without fracturing orb: -[forgemark_2x_pre_fracture_s fracturing_orb] +[] 
   without greater exalted orb: -[exalt_open_p exalt_open_s greater_exaltation_ps] +[] Live price missing for Greater Exalted Orb — dependent move skipped
   without omen of abyssal echoes: -[desecrate_echoes_open_p desecrate_ancient_echoes_open_p desecrate_echoes_open_s desecrate_ancient_echoes_open_s] +[] 
   without omen of catalysing exaltation: -[catalysed_exalt_open_p catalysed_exalt_open_s catalysed_greater_exaltation_ps] +[] 
@@ -11399,6 +11582,7 @@
   without essence of horror: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without essence of hysteria: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without essence of insanity: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
+  without essence of the abyss: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without essence of the breach: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without essence of the sanguar: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without eternal gold: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
@@ -11571,6 +11755,7 @@
   without essence of horror: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without essence of hysteria: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without essence of insanity: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
+  without essence of the abyss: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without essence of the breach: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without essence of the sanguar: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without eternal gold: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
@@ -11728,6 +11913,7 @@
   without essence of horror: -[] +[] Item is CORRUPTED — crafting locked; sell as-is.
   without essence of hysteria: -[] +[] Item is CORRUPTED — crafting locked; sell as-is.
   without essence of insanity: -[] +[] Item is CORRUPTED — crafting locked; sell as-is.
+  without essence of the abyss: -[] +[] Item is CORRUPTED — crafting locked; sell as-is.
   without essence of the breach: -[] +[] Item is CORRUPTED — crafting locked; sell as-is.
   without essence of the sanguar: -[] +[] Item is CORRUPTED — crafting locked; sell as-is.
   without eternal gold: -[] +[] Item is CORRUPTED — crafting locked; sell as-is.
@@ -13809,6 +13995,14 @@
     odds 0.150000 +27 to Dexterity worth 15.0075
     odds 0.150000 +27 to Intelligence worth 15.0075
     odds 0.066700 +24% to Chaos Resistance worth 15.0075
+  forgemark_2x_pre_fracture_s | FRACTURE | Hide + Fracture (3-Frac S) | 2x Incurable Hide (S2+S1) + Fracturing Orb BEFORE Reveal -> 3-Fractured (1/4 keeper odds) | S2+S1 | 14% reduced Ignite Duration on you + +38% to Fire Resistance -> 3-Frac (1/4 keepers) | 4.4800d | risky
+    hit  0.250000 Fracture P1 (+55 to maximum Energy Shield) + Reveal S2+S1 (3-Frac) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+55 to maximum Energy Shield (fractured)] +[+25 to maximum Mana] +[+38% to Lightning Resistance (fractured)] +[+27 to Dexterity (fractured)] +[--------] +[Fractured Item]
+    miss 0.250000 Fracture P2 (+25 to maximum Mana) + Reveal S2+S1 (3-Frac) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+55 to maximum Energy Shield] +[+25 to maximum Mana (fractured)] +[+38% to Lightning Resistance (fractured)] +[+27 to Dexterity (fractured)] +[--------] +[Fractured Item]
+    miss 0.500000 Miss: Fracture hits S2 or S1 Forgemark veil (1-Frac) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+55 to maximum Energy Shield] +[+25 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Lightning Resistance (fractured)] +[--------] +[Fractured Item]
+    step Apply 1st Incurable Hide onto S2 (14% reduced Ignite Duration on you) — DO NOT reveal yet!
+    step Apply 2nd Incurable Hide onto S1 (+38% to Fire Resistance) — DO NOT reveal yet!
+    step Apply Fracturing Orb BEFORE Reveal (1/4 uniform across 4 mods; 1/4 hits a keeper, 2/4 hits a Forgemark veil)
+    step If Fracturing Orb hits a keeper, click Reveal at Reforging Bench to lock all 3 mods as Fractured simultaneously!
   forgemark_perfect_1x | HIDE | 1x Undying Hide | Undying Hide on P2 (+25 to maximum Mana) | P2 | +25 to maximum Mana | 3.4933d | risky
     hit  0.761905 Reveal +27 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+55 to maximum Energy Shield] +[+38% to Fire Resistance] +[14% reduced Ignite Duration on you] +[+27 to maximum Mana (fractured)] +[--------] +[Fractured Item]
     miss 0.238095 Miss 87% increased Energy Shield | removes x1.0000 | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 204 (augmented)] +[+55 to maximum Energy Shield] +[+38% to Fire Resistance] +[14% reduced Ignite Duration on you] +[87% increased Energy Shield (fractured)] +[--------] +[Fractured Item]
@@ -14116,6 +14310,14 @@
     step Estimated odds: assumes one mod per Forgemark, and counts the two reveals as independent
     odds 0.761900 +27 to maximum Mana worth 18.7594
     odds 0.238100 87% increased Energy Shield worth 18.7594
+  forgemark_2x_pre_fracture_p | FRACTURE | Hide + Fracture (3-Frac P) | 2x Incurable Hide (P2+P1) + Fracturing Orb BEFORE Reveal -> 3-Fractured (1/4 keeper odds) | P2+P1 | +25 to maximum Mana + +55 to maximum Energy Shield -> 3-Frac (1/4 keepers) | 4.4800d | risky
+    hit  0.250000 Fracture S1 (+38% to Fire Resistance) + Reveal P2+P1 (3-Frac) | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 204 (augmented)] +[+38% to Fire Resistance (fractured)] +[14% reduced Ignite Duration on you] +[87% increased Energy Shield (fractured)] +[+55 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    miss 0.250000 Fracture S2 (14% reduced Ignite Duration on you) + Reveal P2+P1 (3-Frac) | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 204 (augmented)] +[+38% to Fire Resistance] +[14% reduced Ignite Duration on you (fractured)] +[87% increased Energy Shield (fractured)] +[+55 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    miss 0.500000 Miss: Fracture hits P2 or P1 Forgemark veil (1-Frac) | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 204 (augmented)] +[+55 to maximum Energy Shield] +[+38% to Fire Resistance] +[14% reduced Ignite Duration on you] +[87% increased Energy Shield (fractured)] +[--------] +[Fractured Item]
+    step Apply 1st Incurable Hide onto P2 (+25 to maximum Mana) — DO NOT reveal yet!
+    step Apply 2nd Incurable Hide onto P1 (+55 to maximum Energy Shield) — DO NOT reveal yet!
+    step Apply Fracturing Orb BEFORE Reveal (1/4 uniform across 4 mods; 1/4 hits a keeper, 2/4 hits a Forgemark veil)
+    step If Fracturing Orb hits a keeper, click Reveal at Reforging Bench to lock all 3 mods as Fractured simultaneously!
   forgemark_perfect_1x | HIDE | 1x Undying Hide | Undying Hide on P2 (+25 to maximum Mana) | P2 | +25 to maximum Mana | 3.4933d | risky
     hit  0.761905 Reveal +27 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+55 to maximum Energy Shield] +[+38% to Fire Resistance] +[14% reduced Ignite Duration on you] +[+27 to maximum Mana (fractured)] +[--------] +[Fractured Item]
     miss 0.238095 Miss 87% increased Energy Shield | removes x0.8000 | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 204 (augmented)] +[+55 to maximum Energy Shield] +[+38% to Fire Resistance] +[14% reduced Ignite Duration on you] +[87% increased Energy Shield (fractured)] +[--------] +[Fractured Item]
@@ -14404,6 +14606,14 @@
     odds 0.150000 +27 to Dexterity worth 1.0005
     odds 0.150000 +27 to Intelligence worth 1.0005
     odds 0.066700 +24% to Chaos Resistance worth 1.0005
+  forgemark_2x_pre_fracture_s | FRACTURE | Hide + Fracture (3-Frac S) | 2x Incurable Hide (S2+S1) + Fracturing Orb BEFORE Reveal -> 3-Fractured (1/4 keeper odds) | S2+S1 | 14% reduced Ignite Duration on you + +38% to Fire Resistance -> 3-Frac (1/4 keepers) | 4.4800d | risky
+    hit  0.250000 Fracture P1 (+55 to maximum Energy Shield) + Reveal S2+S1 (3-Frac) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+55 to maximum Energy Shield (fractured)] +[+25 to maximum Mana] +[+38% to Lightning Resistance (fractured)] +[+27 to Dexterity (fractured)] +[--------] +[Fractured Item]
+    miss 0.250000 Fracture P2 (+25 to maximum Mana) + Reveal S2+S1 (3-Frac) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+55 to maximum Energy Shield] +[+25 to maximum Mana (fractured)] +[+38% to Lightning Resistance (fractured)] +[+27 to Dexterity (fractured)] +[--------] +[Fractured Item]
+    miss 0.500000 Miss: Fracture hits S2 or S1 Forgemark veil (1-Frac) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+55 to maximum Energy Shield] +[+25 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Lightning Resistance (fractured)] +[--------] +[Fractured Item]
+    step Apply 1st Incurable Hide onto S2 (14% reduced Ignite Duration on you) — DO NOT reveal yet!
+    step Apply 2nd Incurable Hide onto S1 (+38% to Fire Resistance) — DO NOT reveal yet!
+    step Apply Fracturing Orb BEFORE Reveal (1/4 uniform across 4 mods; 1/4 hits a keeper, 2/4 hits a Forgemark veil)
+    step If Fracturing Orb hits a keeper, click Reveal at Reforging Bench to lock all 3 mods as Fractured simultaneously!
   forgemark_perfect_1x | HIDE | 1x Undying Hide | Undying Hide on P2 (+25 to maximum Mana) | P2 | +25 to maximum Mana | 3.4933d | risky
     hit  0.761905 Reveal +27 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+55 to maximum Energy Shield] +[+38% to Fire Resistance] +[14% reduced Ignite Duration on you] +[+27 to maximum Mana (fractured)] +[--------] +[Fractured Item]
     miss 0.238095 Miss 87% increased Energy Shield | removes x1.0000 | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 204 (augmented)] +[+55 to maximum Energy Shield] +[+38% to Fire Resistance] +[14% reduced Ignite Duration on you] +[87% increased Energy Shield (fractured)] +[--------] +[Fractured Item]
@@ -14481,10 +14691,10 @@
   without ancient rib: -[desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] 
   without bloodvial of eldra: -[forgemark_plus_bloodvial bloodvial_1x] +[] 
   without essence of horror: -[essence_horror essence_horror_cross] +[] Live price missing for Essence of Horror — dependent move skipped
-  without fracturing orb: -[fracturing_orb] +[] 
+  without fracturing orb: -[forgemark_2x_pre_fracture_s fracturing_orb] +[] 
   without greater chaos orb: -[whittle_greater_chaos whittle_sinistral_greater_chaos whittle_dextral_greater_chaos] +[] Live price missing for Greater Chaos Orb — dependent move skipped
   without greater exalted orb: -[exalt_open_p exalt_open_s greater_exaltation_ps] +[] Live price missing for Greater Exalted Orb — dependent move skipped
-  without incurable hide: -[forgemark_1x forgemark_2x forgemark_2x_s forgemark_plus_bloodvial] +[] Live price missing for Incurable Hide — dependent move skipped
+  without incurable hide: -[forgemark_1x forgemark_2x forgemark_2x_s forgemark_2x_pre_fracture_s forgemark_plus_bloodvial] +[] Live price missing for Incurable Hide — dependent move skipped
   without omen of abyssal echoes: -[desecrate_echoes_open_p desecrate_ancient_echoes_open_p desecrate_echoes_open_s desecrate_ancient_echoes_open_s] +[] 
   without omen of dextral crystallisation: -[essence_horror] +[] Live price missing for Omen of Dextral Crystallisation — dependent move skipped
   without omen of dextral erasure: -[whittle_dextral_greater_chaos whittle_dextral_perfect_chaos] +[] 
@@ -14877,6 +15087,14 @@
     step Estimated odds: assumes one mod per Forgemark, and counts the two reveals as independent
     odds 0.761900 +27 to maximum Mana worth 18.7594
     odds 0.238100 87% increased Energy Shield worth 18.7594
+  forgemark_2x_pre_fracture_p | FRACTURE | Hide + Fracture (3-Frac P) | 2x Incurable Hide (P2+P1) + Fracturing Orb BEFORE Reveal -> 3-Fractured (1/4 keeper odds) | P2+P1 | +25 to maximum Mana + +58 to maximum Energy Shield -> 3-Frac (1/4 keepers) | 4.4800d | risky
+    hit  0.250000 Fracture S1 (60% increased effect of Socketed Augmen...) + Reveal P2+P1 (3-Frac) | -[Energy Shield: 280 (augmented)] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 245 (augmented)] +[60% increased effect of Socketed Augment Items (fractured) (crafted)] +[14% reduced Ignite Duration on you] +[87% increased Energy Shield (fractured)] +[+55 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    miss 0.250000 Fracture S2 (14% reduced Ignite Duration on you) + Reveal P2+P1 (3-Frac) | -[Energy Shield: 280 (augmented)] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 245 (augmented)] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you (fractured)] +[87% increased Energy Shield (fractured)] +[+55 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    miss 0.500000 Miss: Fracture hits P2 or P1 Forgemark veil (1-Frac) | -[Energy Shield: 280 (augmented)] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 251 (augmented)] +[+58 to maximum Energy Shield] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[87% increased Energy Shield (fractured)] +[--------] +[Fractured Item]
+    step Apply 1st Incurable Hide onto P2 (+25 to maximum Mana) — DO NOT reveal yet!
+    step Apply 2nd Incurable Hide onto P1 (+58 to maximum Energy Shield) — DO NOT reveal yet!
+    step Apply Fracturing Orb BEFORE Reveal (1/4 uniform across 4 mods; 1/4 hits a keeper, 2/4 hits a Forgemark veil)
+    step If Fracturing Orb hits a keeper, click Reveal at Reforging Bench to lock all 3 mods as Fractured simultaneously!
   forgemark_perfect_1x | HIDE | 1x Undying Hide | Undying Hide on P2 (+25 to maximum Mana) | P2 | +25 to maximum Mana | 3.4933d | risky
     hit  0.761905 Reveal +27 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+58 to maximum Energy Shield] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[+27 to maximum Mana (fractured)] +[--------] +[Fractured Item]
     miss 0.238095 Miss 87% increased Energy Shield | removes x0.8000 | -[Energy Shield: 280 (augmented)] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 251 (augmented)] +[+58 to maximum Energy Shield] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[87% increased Energy Shield (fractured)] +[--------] +[Fractured Item]

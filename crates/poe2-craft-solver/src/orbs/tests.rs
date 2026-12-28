@@ -960,3 +960,76 @@ fn regression_magic_alchemy_gloves_eldra_whittle_sceptre_lords_jewel_sevira_and_
     );
 }
 
+#[test]
+fn mark_of_the_abyssal_lord_is_crafted_and_excluded_from_fracturing_orb_gate() {
+    use crate::parser::{is_mark_of_the_abyssal_lord, parse_poe2_item, state_from_parsed};
+    use crate::solver::compute_legal_moves;
+    use crate::state::{FLG_ABYSSAL_MARK, FLG_CRAFTED, ModToken, is_mod_flags_fracturable, mod_flags, pack_mod};
+
+    // 1. Bit-33 packing round-trip preserves all bits 0..=32 and flags cleanly.
+    let tok_plain = pack_mod(0, 7, 1, 50, 123, FLG_CRAFTED);
+    assert_eq!(mod_flags(tok_plain), FLG_CRAFTED);
+    assert!(is_mod_flags_fracturable(mod_flags(tok_plain)));
+    let tok_mark = pack_mod(1, 17, 1, 1, 0, FLG_CRAFTED | FLG_ABYSSAL_MARK);
+    assert_eq!(mod_flags(tok_mark), FLG_CRAFTED | FLG_ABYSSAL_MARK);
+    assert!(!is_mod_flags_fracturable(mod_flags(tok_mark)));
+    let unpacked = ModToken::unpack(tok_mark);
+    assert!(unpacked.is_crafted());
+    assert!(unpacked.is_abyssal_mark());
+    assert_eq!(unpacked.pack(), tok_mark);
+
+    let pdb = Poe2Db::empty();
+    let pr = SolverPrices::test_fixture();
+
+    // 2. 3 ordinary explicit mods + 1 `Mark of the Abyssal Lord` = ONLY 3 fracturable mods ->
+    //    `Fracturing Orb` MUST be illegal!
+    let item_3_plus_mark = concat!(
+        "Item Class: Gloves\nRarity: Rare\nTest Grips\nSirenscale Gloves\n--------\n",
+        "Energy Shield: 95\n--------\nItem Level: 82\n--------\n",
+        "{ Prefix Modifier \"Resplendent\" (Tier: 1) }\n+55 to maximum Energy Shield\n",
+        "{ Prefix Modifier \"Lapis\" (Tier: 5) }\n+25 to maximum Mana\n",
+        "{ Suffix Modifier \"of the Magma\" (Tier: 2) }\n+38% to Fire Resistance\n",
+        "{ Crafted Suffix Modifier \"Abyssal\" (Tier: 1) }\nMark of the Abyssal Lord\n",
+    );
+    let p3 = parse_poe2_item(item_3_plus_mark, &pdb).expect("parse 3+mark");
+    assert!(p3.mods.iter().any(|m| is_mark_of_the_abyssal_lord(&m.text) && m.crafted));
+    let (st3, meta3) = state_from_parsed(&p3);
+    assert!(
+        (0..usize::from(st3.len)).any(|i| (mod_flags(st3.mods[i]) & FLG_ABYSSAL_MARK) != 0),
+        "Mark of the Abyssal Lord must set FLG_ABYSSAL_MARK on CraftState token"
+    );
+    let mut acts3 = Vec::new();
+    generate_legal_actions(&st3, &meta3, &pr, None, &mut acts3);
+    assert!(
+        !acts3.iter().any(|a| a.kind == ACT_FRACTURE),
+        "3 ordinary + 1 Mark of the Abyssal Lord must NOT allow Fracturing Orb"
+    );
+    let rep3 = compute_legal_moves(&p3, &st3, &meta3, &pr, &ModPools::default());
+    assert!(
+        rep3.illegal_reasons.iter().any(|r| r.category == "Fracturing Orb"),
+        "LegalMovesReport must explain Fracturing Orb blocked on 3 fracturable + 1 Mark: {:?}",
+        rep3.illegal_reasons
+    );
+
+    // 3. 4 ordinary explicit mods + 1 `Mark of the Abyssal Lord` = 4 fracturable mods ->
+    //    `Fracturing Orb` IS legal (1/4 = 25% odds instead of 1/5 = 20%)!
+    let item_4_plus_mark = concat!(
+        "Item Class: Gloves\nRarity: Rare\nTest Grips\nSirenscale Gloves\n--------\n",
+        "Energy Shield: 95\n--------\nItem Level: 82\n--------\n",
+        "{ Prefix Modifier \"Resplendent\" (Tier: 1) }\n+55 to maximum Energy Shield\n",
+        "{ Prefix Modifier \"Lapis\" (Tier: 5) }\n+25 to maximum Mana\n",
+        "{ Suffix Modifier \"of the Magma\" (Tier: 2) }\n+38% to Fire Resistance\n",
+        "{ Suffix Modifier \"of the Polar\" (Tier: 2) }\n+38% to Cold Resistance\n",
+        "{ Crafted Suffix Modifier \"Abyssal\" (Tier: 1) }\nMark of the Abyssal Lord\n",
+    );
+    let p4 = parse_poe2_item(item_4_plus_mark, &pdb).expect("parse 4+mark");
+    let (st4, meta4) = state_from_parsed(&p4);
+    let mut acts4 = Vec::new();
+    generate_legal_actions(&st4, &meta4, &pr, None, &mut acts4);
+    assert!(
+        acts4.iter().any(|a| a.kind == ACT_FRACTURE),
+        "4 ordinary + 1 Mark of the Abyssal Lord MUST allow Fracturing Orb (4 >= 4)"
+    );
+}
+
+

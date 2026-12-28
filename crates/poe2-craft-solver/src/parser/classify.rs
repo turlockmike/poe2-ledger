@@ -1259,7 +1259,9 @@ pub fn parsed_mod_to_token(
             "raw bloodstone",
         ],
     );
+    let abyssal_mark = is_mark_of_the_abyssal_lord(&low);
     let veiled = !is_bloodmark_or_forgemark
+        && !abyssal_mark
         && ((low.contains("desecrated") && (low.contains("suffix") || low.contains("prefix")))
             || low.contains("veiled prefix")
             || low.contains("veiled suffix")
@@ -1267,7 +1269,17 @@ pub fn parsed_mod_to_token(
             || low.contains("unrevealed")
             || m.name.eq_ignore_ascii_case("of the veil"));
 
-    let (fam_name, ilvl): (String, u8) = if veiled {
+    let (fam_name, ilvl): (String, u8) = if abyssal_mark {
+        val = 0;
+        (
+            if side == 0 {
+                "Dead_P".to_string()
+            } else {
+                "Dead_S".to_string()
+            },
+            1,
+        )
+    } else if veiled {
         let name_low = m.name.to_ascii_lowercase();
         let vfam = if name_low.contains("ulaman") || low.contains("ulaman") {
             "Lord_Ulaman_Veil"
@@ -1460,8 +1472,11 @@ pub fn parsed_mod_to_token(
     if m.fractured {
         flags |= FLG_FRAC;
     }
-    if m.crafted || fam_id == FAM_HORROR || fam_id == FAM_CRAFTED_CHASE {
+    if m.crafted || abyssal_mark || fam_id == FAM_HORROR || fam_id == FAM_CRAFTED_CHASE {
         flags |= FLG_CRAFTED;
+    }
+    if abyssal_mark {
+        flags |= FLG_ABYSSAL_MARK;
     }
     if m.desecrated || veiled {
         flags |= FLG_DESEC;

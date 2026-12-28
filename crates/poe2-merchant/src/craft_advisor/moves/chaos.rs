@@ -484,15 +484,25 @@ pub(super) fn annul_rare_with_mode(
 }
 
 /// `Fracturing Orb` on an unfractured Rare non-Jewel item holding `>= 4` fracturable
-/// (non-fractured, non-desecrated, non-unrevealed) explicit modifiers, with at least 1 keeper and
-/// at least 1 weak mod. Emits exact `1/N` uniform outcomes via [`fracture_existing_mod`] so Policy
-/// Iteration automatically captures post-fracture Chaos / Essence / Cycle continuation value!
+/// (non-fractured, non-desecrated, non-unrevealed, non-`Mark of the Abyssal Lord`) explicit
+/// modifiers, with at least 1 keeper and at least 1 weak mod. Emits exact `1/N` uniform outcomes
+/// via [`fracture_existing_mod`] so Policy Iteration automatically captures post-fracture Chaos /
+/// Essence / Cycle continuation value!
+///
+/// Allowed in `MoveGenMode::Continuation` specifically when the item carries
+/// `Mark of the Abyssal Lord` so Depth-2 Bellman Continuation discovers `5-mod -> Essence of the
+/// Abyss -> 1/4 Fracturing Orb` automatically.
 pub(super) fn fracturing_orb(
     ctx: &MoveContext,
     mode: MoveGenMode,
     _warnings: &mut Vec<String>,
 ) -> Option<CandidateMove> {
-    if mode == MoveGenMode::Continuation
+    let has_abyssal_mark = ctx
+        .parsed
+        .mods
+        .iter()
+        .any(|m| poe2_craft_solver::is_mark_of_the_abyssal_lord(&m.text));
+    if (mode == MoveGenMode::Continuation && !has_abyssal_mark)
         || !ctx.is_rare
         || ctx.parsed.corrupted
         || ctx.has_veiled
@@ -510,7 +520,12 @@ pub(super) fn fracturing_orb(
         .mods
         .iter()
         .enumerate()
-        .filter(|(_, m)| !m.fractured && !m.desecrated && !is_unrevealed_mod(m))
+        .filter(|(_, m)| {
+            !m.fractured
+                && !m.desecrated
+                && !is_unrevealed_mod(m)
+                && !poe2_craft_solver::is_mark_of_the_abyssal_lord(&m.text)
+        })
         .map(|(i, _)| i)
         .collect();
     if fracturable.len() < 4 {

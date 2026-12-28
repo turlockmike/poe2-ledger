@@ -8129,3 +8129,326 @@ Item Level: 82
         "2-Frac Cycle continuation must lift Miss branch value significantly: {cont:?}"
     );
 }
+
+#[test]
+fn upgrade1_essence_of_the_abyss_pre_fracture_1in5_to_1in4_and_bellman_continuation() {
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture();
+    let pricing = make_verdict(10.0, 9.0, None, None, V3PriceSource::LocalModel);
+
+    // 1. 3 ordinary + 1 `Mark of the Abyssal Lord` = ONLY 3 fracturable mods -> NO fracturing_orb!
+    let gloves_3_plus_mark = "\
+Item Class: Gloves
+Rarity: Rare
+Test Clutches
+Sirenscale Gloves
+--------
+Energy Shield: 95
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Resplendent\" (Tier: 1) }
++58(50-60) to maximum Energy Shield
+{ Prefix Modifier \"Lapis\" (Tier: 5) }
++25(20-35) to maximum Mana
+{ Suffix Modifier \"of Dousing\" (Tier: 5) }
+14(12-16)% reduced Ignite Duration on you
+{ Crafted Suffix Modifier \"Abyssal\" (Tier: 1) }
+Mark of the Abyssal Lord";
+    let p3 = parse_poe2_item(gloves_3_plus_mark, &pdb).expect("parse 3+mark");
+    let (m3, _) = generate_candidate_moves(&p3, gloves_3_plus_mark, &pdb, &prices, &pricing);
+    assert!(
+        !m3.iter().any(|m| m.move_id == "fracturing_orb"),
+        "Mark of the Abyssal Lord does NOT count toward 4-mod Fracturing Orb gate!"
+    );
+
+    // 2. 4 ordinary + 1 `Mark of the Abyssal Lord` = 4 fracturable -> exact 1/4 Fracturing Orb,
+    //    NEVER fracturing Mark of the Abyssal Lord!
+    let gloves_4_plus_mark = "\
+Item Class: Gloves
+Rarity: Rare
+Test Clutches
+Sirenscale Gloves
+--------
+Energy Shield: 95
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Resplendent\" (Tier: 1) }
++58(50-60) to maximum Energy Shield
+{ Prefix Modifier \"Lapis\" (Tier: 5) }
++25(20-35) to maximum Mana
+{ Suffix Modifier \"of the Magma\" (Tier: 2) }
++38(36-40)% to Fire Resistance
+{ Suffix Modifier \"of Dousing\" (Tier: 5) }
+14(12-16)% reduced Ignite Duration on you
+{ Crafted Suffix Modifier \"Abyssal\" (Tier: 1) }
+Mark of the Abyssal Lord";
+    let p4 = parse_poe2_item(gloves_4_plus_mark, &pdb).expect("parse 4+mark");
+    let (m4, _) = generate_candidate_moves(&p4, gloves_4_plus_mark, &pdb, &prices, &pricing);
+    let frac4 = m4
+        .iter()
+        .find(|m| m.move_id == "fracturing_orb")
+        .expect("4 fracturable + 1 Mark must emit fracturing_orb");
+    assert_eq!(frac4.outcomes.len(), 4);
+    for o in &frac4.outcomes {
+        assert!((o.prob - 0.25).abs() < 1e-6);
+        assert!(
+            !o.label.contains("Mark of the Abyssal Lord"),
+            "Fracturing Orb must NEVER target Mark of the Abyssal Lord: {}",
+            o.label
+        );
+    }
+
+    // 3. Unfractured 5-mod Rare Gloves (1 T1 keeper Prefix + 1 weak Prefix + 3 Suffixes with weak
+    //    Ignite Dur) -> emits `essence_abyss_s` (Dextral Cryst + Abyss) & `essence_abyss_p`,
+    //    and Depth-2 Bellman Continuation expands into 1/4 `fracturing_orb`!
+    let gloves_5mod = "\
+Item Class: Gloves
+Rarity: Rare
+Test Clutches
+Sirenscale Gloves
+--------
+Energy Shield: 120
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Resplendent\" (Tier: 1) }
++58(50-60) to maximum Energy Shield
+{ Prefix Modifier \"Lapis\" (Tier: 5) }
++25(20-35) to maximum Mana
+{ Suffix Modifier \"of Dousing\" (Tier: 5) }
+14(12-16)% reduced Ignite Duration on you
+{ Suffix Modifier \"of the Fox\" (Tier: 4) }
++26(25-30) to Dexterity
+{ Suffix Modifier \"of the Polar\" (Tier: 2) }
++38(36-40)% to Cold Resistance";
+    let p5 = parse_poe2_item(gloves_5mod, &pdb).expect("parse 5-mod gloves");
+    let (m5, _) = generate_candidate_moves(&p5, gloves_5mod, &pdb, &prices, &pricing);
+    let abyss_s = m5
+        .iter()
+        .find(|m| m.move_id == "essence_abyss_s")
+        .expect("5-mod unfractured Gloves must emit essence_abyss_s");
+    assert_eq!(abyss_s.badge, "ABYSS");
+    assert_eq!(abyss_s.outcomes.len(), 3, "3 unfractured suffixes -> 3 uniform outcomes");
+    for o in &abyss_s.outcomes {
+        assert!((o.prob - (1.0 / 3.0)).abs() < 1e-6);
+        let txt = o.synthesized_text.as_deref().expect("synth text");
+        assert!(txt.contains("Mark of the Abyssal Lord"), "synth must add Mark: {txt}");
+        let sp = parse_poe2_item(txt, &pdb).expect("re-parse abyss outcome");
+        let mark_cnt = sp
+            .mods
+            .iter()
+            .filter(|m| poe2_craft_solver::is_mark_of_the_abyssal_lord(&m.text) && m.crafted)
+            .count();
+        assert_eq!(mark_cnt, 1, "re-parsed outcome must carry 1 Crafted Mark: {:?}", sp.mods);
+    }
+
+    // 4. Depth-2 Bellman Continuation automatically chains `essence_abyss_s -> fracturing_orb (1/4)`
+    //    and lifts `essence_abyss_s` EV strictly above Depth-1 (and above direct 1/5 Fracture when
+    //    fractured T1 ES jackpot is huge)!
+    let dir = seed_gloves_bellman_dir("abyss-pi");
+    let req = CraftAdvisorRequest {
+        item_text: gloves_5mod,
+        league: "BellmanTest",
+        league_dir: &dir,
+        pdb: &pdb,
+        prices: &prices,
+        allow_live_comps: false,
+        no_cache: true,
+        min_craft_net_div: 0.25,
+        poesessid: None,
+        bin_override: None,
+    };
+    let price_fn = |texts: &[&str]| -> Vec<Option<f64>> {
+        texts
+            .iter()
+            .map(|t| {
+                if t.contains("+58 to maximum Energy Shield (fractured)") {
+                    Some(120.0)
+                } else {
+                    Some(10.0)
+                }
+            })
+            .collect()
+    };
+    let rep_d1 = advise_item_v3_with_evaluator_depth(&req, pricing.clone(), 1, price_fn).unwrap();
+    let rep_d2 = advise_item_v3_with_evaluator_depth(&req, pricing, 2, price_fn).unwrap();
+    let ab_d1 = std::iter::once(&rep_d1.verdict)
+        .chain(rep_d1.alternatives.iter())
+        .find(|m| m.move_id == "essence_abyss_s")
+        .expect("d1 essence_abyss_s");
+    let ab_d2 = std::iter::once(&rep_d2.verdict)
+        .chain(rep_d2.alternatives.iter())
+        .find(|m| m.move_id == "essence_abyss_s")
+        .expect("d2 essence_abyss_s");
+    let fr_d2 = std::iter::once(&rep_d2.verdict)
+        .chain(rep_d2.alternatives.iter())
+        .find(|m| m.move_id == "fracturing_orb")
+        .expect("d2 fracturing_orb");
+    assert!(
+        ab_d2.ev_div > ab_d1.ev_div + 15.0,
+        "Depth-2 Bellman Continuation must discover 1/4 Fracturing Orb after Essence of the Abyss (d1={:.2}d vs d2={:.2}d)",
+        ab_d1.ev_div,
+        ab_d2.ev_div
+    );
+    assert!(
+        ab_d2.ev_div > fr_d2.ev_div + 2.0,
+        "1/4 Fracture via Essence of the Abyss ({:.2}d) must beat direct 1/5 Fracture ({:.2}d) when jackpot is 120d!",
+        ab_d2.ev_div,
+        fr_d2.ev_div
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn upgrade2_hide_fracture_tech_nobel_prize_3frac_outcomes_and_bellman_continuation() {
+    use crate::craft_advisor::eval::{
+        BellmanContext, canonical_state_hash, collect_unique_outcome_texts,
+        compute_policy_continuations,
+    };
+    use crate::poe2price::{Poe2PriceEstimate, Poe2PriceModFactor};
+
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture();
+
+    // Unfractured 4-mod Gloves (`2P + 2S`): 1 T1 keeper Prefix (+58 ES) + 1 weak Prefix (+25 Mana)
+    // + 2 weak Suffixes (14% Ignite Dur + +26 Dexterity) -> Hide Fracture Tech puts 2x Incurable
+    // Hide on S1+S2 WITHOUT revealing, then applies Fracturing Orb (1/4 each on P1, P2; 2/4 miss)!
+    let gloves_4mod = "\
+Item Class: Gloves
+Rarity: Rare
+Nobel Clutches
+Sirenscale Gloves
+--------
+Energy Shield: 120
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Resplendent\" (Tier: 1) }
++58(50-60) to maximum Energy Shield
+{ Prefix Modifier \"Lapis\" (Tier: 5) }
++25(20-35) to maximum Mana
+{ Suffix Modifier \"of Dousing\" (Tier: 5) }
+14(12-16)% reduced Ignite Duration on you
+{ Suffix Modifier \"of the Fox\" (Tier: 4) }
++26(25-30) to Dexterity";
+
+    let mut ov = ModelOverridesFile::default();
+    let gl_ov = ov.mod_mult_overrides.entry("Gloves (INT)".into()).or_default();
+    gl_ov.insert("+# to maximum Energy Shield".into(), 6.0);
+    gl_ov.insert("+#% to Chaos Resistance".into(), 5.0);
+    gl_ov.insert("+# to maximum Mana".into(), 0.85);
+    gl_ov.insert("#% reduced Ignite Duration on you".into(), 0.75);
+    gl_ov.insert("+# to Dexterity".into(), 0.80);
+
+    let mut pricing = make_verdict(10.0, 9.0, None, None, V3PriceSource::LocalModel);
+    pricing.ml_estimate = Some(Poe2PriceEstimate {
+        mod_factors: vec![
+            Poe2PriceModFactor { factor: 6.0, text: "+58 to maximum Energy Shield".into() },
+            Poe2PriceModFactor { factor: 0.85, text: "+25 to maximum Mana".into() },
+            Poe2PriceModFactor { factor: 0.75, text: "14% reduced Ignite Duration on you".into() },
+            Poe2PriceModFactor { factor: 0.80, text: "+26 to Dexterity".into() },
+        ],
+        ..Default::default()
+    });
+
+    let parsed = parse_poe2_item(gloves_4mod, &pdb).expect("parse 4-mod gloves");
+    let (cands, _) = generate_candidate_moves_with_model(
+        &parsed,
+        gloves_4mod,
+        &pdb,
+        &prices,
+        &pricing,
+        &LocalFactorModel::default(),
+        &ov,
+    );
+    let hf = cands
+        .iter()
+        .find(|m| m.move_id == "forgemark_2x_pre_fracture_s")
+        .expect("4-mod unfractured Gloves with 2 weak Suffixes + T1 Prefix keeper must emit forgemark_2x_pre_fracture_s");
+    assert_eq!(hf.badge, "FRACTURE");
+    let expected_cost =
+        ((2.0 * prices.price_div("Incurable Hide").unwrap() + prices.price_div("Fracturing Orb").unwrap())
+            * 10_000.0)
+            .round()
+            * 0.0001;
+    assert!(
+        (hf.cost_div - expected_cost).abs() < 1e-6,
+        "cost {} != expected {}",
+        hf.cost_div,
+        expected_cost
+    );
+    // 2 non-veiled outcomes (1/4 each) + 1 combined veil-hit miss outcome (2/4) = 3 outcomes, sum = 1.0!
+    assert_eq!(hf.outcomes.len(), 3);
+    let prob_sum: f64 = hf.outcomes.iter().map(|o| o.prob).sum();
+    assert!((prob_sum - 1.0).abs() < 1e-9, "probs must sum to 1.0: {prob_sum}");
+    let keeper_hit = hf
+        .outcomes
+        .iter()
+        .find(|o| o.is_hit && o.label.contains("P1"))
+        .expect("P1 keeper 3-Frac hit outcome");
+    assert!((keeper_hit.prob - 0.25).abs() < 1e-9);
+    let hit_txt = keeper_hit.synthesized_text.as_deref().expect("3-frac synth text");
+    assert!(hit_txt.contains("Fractured Item"));
+    let hit_parsed = parse_poe2_item(hit_txt, &pdb).expect("re-parse 3-frac hit");
+    let frac_p = hit_parsed.prefixes().into_iter().filter(|m| m.fractured).count();
+    let frac_s = hit_parsed.suffixes().into_iter().filter(|m| m.fractured).count();
+    assert_eq!(frac_p, 1, "3-Frac hit must lock 1 Fractured Prefix (P1): {:?}", hit_parsed.mods);
+    assert_eq!(frac_s, 2, "3-Frac hit must lock 2 Fractured Suffixes (S1+S2): {:?}", hit_parsed.mods);
+
+    let miss_out = hf.outcomes.last().expect("miss outcome");
+    assert!(!miss_out.is_hit);
+    assert!((miss_out.prob - 0.50).abs() < 1e-9, "2/4 veil-hit miss prob must be 0.50");
+    let miss_parsed =
+        parse_poe2_item(miss_out.synthesized_text.as_deref().unwrap(), &pdb).expect("parse miss");
+    assert_eq!(
+        miss_parsed.mods.iter().filter(|m| m.fractured).count(),
+        1,
+        "2/N veil-hit miss must leave 1 Fractured mod"
+    );
+
+    // Depth-2 Bellman Continuation expands the 3-Fractured hit state and discovers `cycle_2frac_s`!
+    let collected = collect_unique_outcome_texts(&cands, 96);
+    let batch_prices: Vec<Option<f64>> = vec![Some(10.0); collected.unique_texts.len()];
+    let bellman = BellmanContext {
+        root_item_text: gloves_4mod,
+        pdb: &pdb,
+        prices: &prices,
+        local_model: &LocalFactorModel::default(),
+        overrides: &ov,
+        depth: 2,
+    };
+    let policy_cont = compute_policy_continuations(
+        &cands,
+        &pricing,
+        0.05,
+        &collected,
+        &batch_prices,
+        &bellman,
+        |texts| {
+            texts
+                .iter()
+                .map(|t| {
+                    if t.contains("Chaos Resistance (desecrated)") {
+                        Some(60.0)
+                    } else {
+                        Some(10.0)
+                    }
+                })
+                .collect()
+        },
+    );
+    let hit_ch = canonical_state_hash(hit_txt);
+    let cont = policy_cont
+        .continuations
+        .get(&hit_ch)
+        .expect("Bellman Continuation must expand 3-Fractured hit outcome of forgemark_2x_pre_fracture_s");
+    assert_eq!(
+        cont.best_move_id, "cycle_2frac_s",
+        "3-Fractured (1 Frac P + 2 Frac S + 1 Open S) must unlock cycle_2frac_s, got: {cont:?}"
+    );
+    assert!(cont.v1_div > cont.v0_div + 15.0);
+}

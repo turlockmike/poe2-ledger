@@ -445,9 +445,7 @@ pub fn compute_legal_moves(
             );
         }
         let fracturable_cnt = (0..(st.len as usize))
-            .filter(|&i| {
-                (mod_flags(st.mods[i]) & (FLG_FRAC | FLG_DESEC | FLG_VEILED | FLG_FM_VEILED)) == 0
-            })
+            .filter(|&i| crate::state::is_mod_flags_fracturable(mod_flags(st.mods[i])))
             .count();
         if has_fractured {
             push_reason(
@@ -466,7 +464,7 @@ pub fn compute_legal_moves(
             push_reason(
                 "Fracturing Orb",
                 format!(
-                    "Requires >= 4 fracturable modifiers (Desecrated/Veiled mods cannot be fractured; item has {fracturable_cnt})"
+                    "Requires >= 4 fracturable modifiers (Desecrated/Veiled/Mark of the Abyssal Lord mods cannot be fractured; item has {fracturable_cnt})"
                 ),
             );
         }

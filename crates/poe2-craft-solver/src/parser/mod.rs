@@ -586,6 +586,13 @@ pub fn strip_poe2_markup(text: &str) -> String {
     strip_poe2_markup_cow(text).into_owned()
 }
 
+/// True when a modifier line is `Mark of the Abyssal Lord` (from `Essence of the Abyss`),
+/// which stamps `{ Crafted }` and CANNOT be fractured by a `Fracturing Orb` in PoE2 1.0.
+pub fn is_mark_of_the_abyssal_lord(text: &str) -> bool {
+    text.to_ascii_lowercase()
+        .contains("mark of the abyssal lord")
+}
+
 /// True when `line` is a standalone PoE2 `"Unscalable Value"` annotation line.
 fn is_unscalable_value_line(low: &str) -> bool {
     matches!(
@@ -2468,6 +2475,9 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
             if stat_low.starts_with("desecrated ") {
                 desecrated = true;
             }
+            if is_mark_of_the_abyssal_lord(&stat_txt) {
+                crafted = true;
+            }
             let (fam, mut ilvl, db_tier) =
                 pdb.lookup_mod_meta_with_tier(&it.slot_key, &side, &name, &stat_txt, desecrated);
             if tier == 0 && db_tier > 0 {
@@ -2582,12 +2592,15 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
                 continue;
             }
             last_skipped_line = None;
-            let (clean_txt, fractured, mut desecrated, crafted) = strip_inline_mod_tags(ln);
+            let (clean_txt, fractured, mut desecrated, mut crafted) = strip_inline_mod_tags(ln);
             if clean_txt.is_empty() || is_non_explicit_granted_skill(&clean_txt) {
                 continue;
             }
             if clean_txt.to_ascii_lowercase().starts_with("desecrated ") {
                 desecrated = true;
+            }
+            if is_mark_of_the_abyssal_lord(&clean_txt) {
+                crafted = true;
             }
             // Join wrapped single-clause continuation lines onto the previous explicit modifier
             // instead of misparsing them as a bogus extra Prefix/Suffix slot.

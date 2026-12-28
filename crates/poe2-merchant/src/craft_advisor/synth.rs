@@ -1079,6 +1079,76 @@ pub fn fracture_existing_mod(base_text: &str, parsed: &ParsedItem, mod_idx: usiz
     rebuild_item_with_explicit_lines(base_text, &explicit_lines, true)
 }
 
+/// Apply "Hide Fracture Tech" (2x unrevealed Forgemarks on `remove_idx_a` + `remove_idx_b`,
+/// followed by `Fracturing Orb` hitting non-veiled `frac_idx`, followed by clicking Reveal):
+/// atomically fractures `frac_idx` in place AND replaces `remove_idx_a` / `remove_idx_b` with
+/// fractured revealed modifiers `add_mod_a` / `add_mod_b` (yielding a 3-Fractured item with
+/// `Fractured Item` footer and refreshed local armour defence headers when needed).
+#[allow(clippy::too_many_arguments)]
+pub fn fracture_mod_and_reveal_two_forgemarks(
+    base_text: &str,
+    parsed: &ParsedItem,
+    frac_idx: usize,
+    remove_idx_a: usize,
+    add_mod_a: Option<&str>,
+    remove_idx_b: usize,
+    add_mod_b: Option<&str>,
+) -> String {
+    let mut entries: Vec<SynthModEntry> = Vec::with_capacity(parsed.mods.len());
+    let mut defence_changed = false;
+
+    for (idx, m) in parsed.mods.iter().enumerate() {
+        if idx == remove_idx_a || idx == remove_idx_b {
+            if mod_touches_local_defence(&m.text) {
+                defence_changed = true;
+            }
+            continue;
+        }
+        let is_frac = m.fractured || idx == frac_idx;
+        if let Some(entry) = build_synth_mod_entry(
+            &parsed.slot_key,
+            Some(&m.side),
+            &m.text,
+            m.quality_inc_pct,
+            m.crafted,
+            is_frac,
+            m.desecrated,
+        ) {
+            entries.push(entry);
+        }
+    }
+
+    for (removed_idx, added_opt) in [(remove_idx_a, add_mod_a), (remove_idx_b, add_mod_b)] {
+        if let Some(added) = added_opt
+            && !added.trim().is_empty()
+        {
+            if mod_touches_local_defence(added) {
+                defence_changed = true;
+            }
+            let side_opt = parsed.mods.get(removed_idx).map(|m| m.side.as_str());
+            if let Some(entry) = build_synth_mod_entry(
+                &parsed.slot_key,
+                side_opt,
+                added,
+                0,
+                false,
+                true,
+                false,
+            ) {
+                entries.push(entry);
+            }
+        }
+    }
+
+    let explicit_lines = render_explicit_entries(&entries, &parsed.slot_key);
+    let rebuilt = rebuild_item_with_explicit_lines(base_text, &explicit_lines, true);
+    if defence_changed {
+        refresh_armour_defence_headers(&rebuilt, parsed, None, None)
+    } else {
+        rebuilt
+    }
+}
+
 /// Socket `Astrid's Creativity` permanently into 1 rune socket: inserts
 /// `"Can have 1 additional Crafted Modifier (rune)"` into the rune section, deducts 1 Iron Rune
 /// (`18%` Greater / `20%` Perfect, scaled `x1.60` when `Essence of Horror` is present) from any

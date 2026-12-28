@@ -11,7 +11,9 @@ use super::{
     is_combined_hybrid_es_trap, short_mod_snippet,
 };
 use crate::craft_advisor::pool_eval::{ExactPoolEval, evaluate_bloodmark_pool_move};
-use crate::craft_advisor::synth::remove_two_mods_and_add;
+use crate::craft_advisor::synth::{
+    fracture_mod_and_reveal_two_forgemarks, remove_mod_and_add_with_side, remove_two_mods_and_add,
+};
 use poe2_craft_solver::estimates::FORGEMARK_REVEAL;
 use poe2_craft_solver::state::{CAT_ARMOUR, CAT_JEWEL, CAT_JEWELLERY, CAT_WEAPON, SLOT_BELT};
 
@@ -226,6 +228,68 @@ pub(super) fn one_or_two_with_mode(
                     moves.push(mv);
                 }
             }
+
+            // "Hide Fracture Tech" / "Nobel Prize Tech" (PoE2 1.0): unrevealed Forgemark veils are
+            // NOT fractured yet, so on an unfractured Rare non-Jewel with >= 4 fracturable mods
+            // you can stack 2x Greater Forgemarks on a same-side weak pair WITHOUT revealing, then
+            // apply `Fracturing Orb` (1/N uniform across all N mods): hitting a non-veiled keeper
+            // + clicking Reveal locks all 3 mods as Fractured simultaneously!
+            if !ctx.has_veiled
+                && ctx.category != CAT_JEWEL
+                && parsed.ilvl >= 35
+                && let Some(frac_div) = ctx.prices.price_div("Fracturing Orb")
+            {
+                let fracturable: Vec<usize> = parsed
+                    .mods
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, m)| {
+                        !m.fractured
+                            && !m.desecrated
+                            && !is_unrevealed_mod(m)
+                            && !poe2_craft_solver::is_mark_of_the_abyssal_lord(&m.text)
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
+                if fracturable.len() >= 4 {
+                    for &(side_key, side_letter, move_id) in &[
+                        ("prefix", "P", "forgemark_2x_pre_fracture_p"),
+                        ("suffix", "S", "forgemark_2x_pre_fracture_s"),
+                    ] {
+                        let mut same_iter = weak.iter().copied().filter(|&(i, _)| {
+                            fracturable.contains(&i)
+                                && parsed.mods[i].side.eq_ignore_ascii_case(side_key)
+                        });
+                        let (Some(t0), Some(t1)) = (same_iter.next(), same_iter.next()) else {
+                            continue;
+                        };
+                        let has_other_keeper = fracturable.iter().copied().any(|i| {
+                            i != t0.0
+                                && i != t1.0
+                                && (parsed.mods[i].tier == 1 || ctx.mod_factor(i) >= 1.25)
+                        });
+                        if !has_other_keeper {
+                            continue;
+                        }
+                        if let (Some(ma), Some(mb)) = (Mark::new(ctx, t0), Mark::new(ctx, t1))
+                            && let Some(mv) = two_marks_pre_fracture(
+                                ctx,
+                                currency,
+                                unit_div,
+                                frac_div,
+                                side_key,
+                                side_letter,
+                                move_id,
+                                &fracturable,
+                                &ma,
+                                &mb,
+                            )
+                        {
+                            moves.push(mv);
+                        }
+                    }
+                }
+            }
         }
     } else if mode == MoveGenMode::Continuation {
         return moves;
@@ -392,6 +456,129 @@ fn distinct_miss_for_b<'a>(same_side: bool, miss_a: &str, b: &'a Mark) -> &'a st
         return last;
     }
     mb
+}
+
+/// "Hide Fracture Tech" (`forgemark_2x_pre_fracture_{p|s}`): apply 2x Greater Forgemarks onto
+/// same-side weak mods `(a, b)` WITHOUT revealing, then apply `Fracturing Orb` (`1/N` uniform
+/// across `fracturable`):
+/// - For each non-veiled mod `k` (`1/N` each): fractures `k` AND clicking Reveal unveils &
+///   fractures BOTH Forgemarks simultaneously -> concrete 3-Fractured item text!
+/// - Combined `2/N` outcome when `Fracturing Orb` hits either Forgemark veil -> single-fractured
+///   miss/salvage item text.
+#[allow(clippy::too_many_arguments)]
+fn two_marks_pre_fracture(
+    ctx: &MoveContext,
+    currency: &str,
+    unit_div: f64,
+    frac_div: f64,
+    side_key: &str,
+    side_letter: &str,
+    move_id: &str,
+    fracturable: &[usize],
+    a: &Mark,
+    b: &Mark,
+) -> Option<CandidateMove> {
+    let n = fracturable.len();
+    if n < 4 {
+        return None;
+    }
+    let rep_a = if !a.missed_mod().is_empty() {
+        a.missed_mod()
+    } else {
+        a.mid_mod()
+    };
+    let rep_b = distinct_miss_for_b(true, rep_a, b);
+    let rep_a_opt = Some(rep_a).filter(|s| !s.is_empty());
+    let rep_b_opt = Some(rep_b).filter(|s| !s.is_empty());
+
+    let prob_one = 1.0 / (n as f64);
+    let is_keeper = |idx: usize| -> bool {
+        let m = &ctx.parsed.mods[idx];
+        m.tier == 1 || ctx.mod_factor(idx) >= 1.25
+    };
+
+    let mut outcomes: Vec<CandidateOutcome> = Vec::with_capacity(n - 1);
+    let mut keeper_cnt = 0usize;
+    for &k in fracturable {
+        if k == a.idx || k == b.idx {
+            continue;
+        }
+        let hit = is_keeper(k);
+        if hit {
+            keeper_cnt += 1;
+        }
+        let k_slot = slot_num_label(ctx.parsed, k);
+        let k_snip = short_mod_snippet(&ctx.parsed.mods[k].text);
+        let synth_3frac = fracture_mod_and_reveal_two_forgemarks(
+            ctx.item_text,
+            ctx.parsed,
+            k,
+            a.idx,
+            rep_a_opt,
+            b.idx,
+            rep_b_opt,
+        );
+        outcomes.push(CandidateOutcome {
+            label: format!(
+                "Fracture {k_slot} ({k_snip}) + Reveal {}+{} (3-Frac)",
+                a.slot, b.slot
+            ),
+            prob: prob_one,
+            is_hit: hit,
+            synthesized_text: Some(synth_3frac),
+            extra_cost_div: 0.0,
+            fixed_value_div: None,
+            algebra: None,
+        });
+    }
+    if keeper_cnt == 0 {
+        return None;
+    }
+
+    // Combined 2/N outcome: Fracturing Orb hits one of the two unrevealed Forgemark veils.
+    let miss_synth = remove_mod_and_add_with_side(
+        ctx.item_text,
+        ctx.parsed,
+        Some(a.idx),
+        rep_a_opt,
+        Some(side_key),
+        false,
+        true,
+        false,
+    );
+    outcomes.push(CandidateOutcome {
+        label: format!("Miss: Fracture hits {} or {} Forgemark veil (1-Frac)", a.slot, b.slot),
+        prob: 2.0 * prob_one,
+        is_hit: false,
+        synthesized_text: Some(miss_synth),
+        extra_cost_div: 0.0,
+        fixed_value_div: None,
+        algebra: None,
+    });
+
+    let (slot_a, slot_b) = (&a.slot, &b.slot);
+    Some(CandidateMove {
+        move_id: move_id.to_string(),
+        short_name: format!("Hide + Fracture (3-Frac {side_letter})"),
+        action_label: format!(
+            "2x {currency} ({slot_a}+{slot_b}) + Fracturing Orb BEFORE Reveal -> 3-Fractured ({keeper_cnt}/{n} keeper odds)"
+        ),
+        badge: "FRACTURE".to_string(),
+        target_slot: format!("{slot_a}+{slot_b}"),
+        target_mod: format!("{} + {} -> 3-Frac ({keeper_cnt}/{n} keepers)", a.snippet, b.snippet),
+        cost_div: round_4dp(2.0 * unit_div + frac_div),
+        is_zero_risk: false,
+        outcomes,
+        plan_steps: vec![
+            format!("Apply 1st {currency} onto {slot_a} ({}) — DO NOT reveal yet!", a.snippet),
+            format!("Apply 2nd {currency} onto {slot_b} ({}) — DO NOT reveal yet!", b.snippet),
+            format!(
+                "Apply Fracturing Orb BEFORE Reveal (1/{n} uniform across {n} mods; {keeper_cnt}/{n} hits a keeper, 2/{n} hits a Forgemark veil)"
+            ),
+            "If Fracturing Orb hits a keeper, click Reveal at Reforging Bench to lock all 3 mods as Fractured simultaneously!".to_string(),
+        ],
+        top_mod_odds: Vec::new(),
+    })
 }
 
 /// Both marks at once, with the two reveals counted as independent.

@@ -1633,7 +1633,7 @@ fn emit_fracture(
         return;
     }
     let fracturable_cnt = (0..(st.len as usize))
-        .filter(|&i| (mod_flags(st.mods[i]) & (FLG_FRAC | FLG_DESEC | FLG_VEILED | FLG_FM_VEILED)) == 0)
+        .filter(|&i| crate::state::is_mod_flags_fracturable(mod_flags(st.mods[i])))
         .count();
     if fracturable_cnt >= 4
         && let Some(fr_c) = rpr.fracture

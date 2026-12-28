@@ -60,14 +60,21 @@ const BATCH_PROFIT_BOOTSTRAP_DRAWS: usize = 10_000;
 
 /// Desecration state tag inside [`MdpState::desec_state`].
 pub const DESEC_NONE: u8 = 0;
+/// Desecrated non-target Prefix (legacy `1` is normalized to [`DESEC_JUNK_S`] when `junk_p == 0 && junk_s > 0`).
 pub const DESEC_JUNK: u8 = 1;
 pub const DESEC_HIT: u8 = 2;
+/// Desecrated non-target Suffix.
+pub const DESEC_JUNK_S: u8 = 3;
 
 /// Fracture state tag inside [`MdpState::fractured`].
 pub const FRAC_NONE: u8 = 0;
 pub const FRAC_JUNK_P: u8 = 1;
 pub const FRAC_JUNK_S: u8 = 2;
 pub const FRAC_HIT: u8 = 3;
+/// 2 fractured non-target Prefixes (unlocks 2-Fractured Prefix Essence Cycle).
+pub const FRAC_2P_JUNK: u8 = 4;
+/// 2 fractured non-target Suffixes (unlocks 2-Fractured Suffix Essence Cycle).
+pub const FRAC_2S_JUNK: u8 = 5;
 
 /// Errors returned when validating or solving an [`MdpSpec`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -222,10 +229,10 @@ pub struct MdpSpec {
     pub start_junk_p: u8,
     #[serde(default)]
     pub start_junk_s: u8,
-    /// Starting Desecration state (`0` = none, `1` = desecrated junk, `2` = desecrated hit).
+    /// Starting Desecration state (`0` = none, `1` = desecrated junk prefix, `2` = desecrated hit, `3` = desecrated junk suffix).
     #[serde(default)]
     pub start_desec_state: u8,
-    /// Starting Fracture state (`0` = none, `1` = fractured junk, `2` = fractured hit).
+    /// Starting Fracture state (`0` = none, `1` = junk prefix, `2` = junk suffix, `3` = hit, `4` = 2 fractured prefixes, `5` = 2 fractured suffixes).
     #[serde(default)]
     pub start_fractured: u8,
     /// Whether the starting base already holds a `{ Crafted }` Essence/Alloy modifier (1/1 cap).
@@ -277,12 +284,17 @@ pub struct MdpState {
     pub junk_p: u8,
     /// Count of non-target suffixes on the item.
     pub junk_s: u8,
-    /// `0` = no desecrated mod, `1` = desecrated junk mod, `2` = desecrated target mod.
+    /// `0` = no desecrated mod, `1` = desecrated junk prefix, `2` = desecrated target mod, `3` = desecrated junk suffix.
     pub desec_state: u8,
-    /// `0` = unfractured, `1` = fractured junk prefix, `2` = fractured junk suffix, `3` = fractured target mod.
+    /// `0` = unfractured, `1` = fractured junk prefix, `2` = fractured junk suffix, `3` = fractured target mod,
+    /// `4` = 2 fractured junk prefixes, `5` = 2 fractured junk suffixes.
     pub fractured: u8,
     /// `true` once a `{ Crafted }` Essence/Alloy modifier consumes the 1/1 Crafted cap.
     pub crafted_used: bool,
+    /// `true` when the `{ Crafted }` modifier is specifically the lone unfractured scrubber junk mod
+    /// on a 2-Fractured same-side item (so full-side Desecration / Annul deterministically clears `crafted_used`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub crafted_junk: bool,
 }
 
 /// Craft-vs-Buy economic recommendation band (`< -5%` Craft, `±5%` TossUp, `> +5%` Buy).
@@ -819,25 +831,83 @@ impl<'a> CraftMdpBuilder<'a> {
                 });
             }
         }
-        if spec.start_desec_state > DESEC_HIT {
+        if spec.start_desec_state > DESEC_JUNK_S {
             return Err(MdpError::InvalidParameter {
                 name: "start_desec_state".to_string(),
-                reason: "must be 0 (none), 1 (junk), or 2 (hit)".to_string(),
+                reason: "must be 0 (none), 1 (junk prefix), 2 (hit), or 3 (junk suffix)".to_string(),
             });
         }
-        if spec.start_fractured > FRAC_HIT {
+        if spec.start_fractured > FRAC_2S_JUNK {
             return Err(MdpError::InvalidParameter {
                 name: "start_fractured".to_string(),
-                reason: "must be 0 (none), 1 (junk prefix), 2 (junk suffix), or 3 (hit)".to_string(),
+                reason: "must be 0 (none), 1 (junk prefix), 2 (junk suffix), 3 (hit), 4 (2 fractured prefixes), or 5 (2 fractured suffixes)".to_string(),
             });
         }
-        if spec.start_desec_state == DESEC_JUNK && (spec.start_junk_p + spec.start_junk_s) == 0 {
+        if spec.start_fractured == FRAC_2P_JUNK {
+            if spec.start_rarity != StartRarity::Rare {
+                return Err(MdpError::InvalidParameter {
+                    name: "start_fractured".to_string(),
+                    reason: "start_fractured=4 (2 fractured prefixes) requires start_rarity=rare".to_string(),
+                });
+            }
+            if spec.start_junk_p < 2 {
+                return Err(MdpError::InvalidParameter {
+                    name: "start_junk_p".to_string(),
+                    reason: "start_fractured=4 (2 fractured prefixes) requires start_junk_p >= 2".to_string(),
+                });
+            }
+            let avail_p = max_p.saturating_sub(2);
+            if p_targets > avail_p {
+                return Err(MdpError::TooManyTargetSlots {
+                    side: "prefix (with 2 fractured prefixes)".to_string(),
+                    count: p_targets,
+                    max: avail_p,
+                });
+            }
+        }
+        if spec.start_fractured == FRAC_2S_JUNK {
+            if spec.start_rarity != StartRarity::Rare {
+                return Err(MdpError::InvalidParameter {
+                    name: "start_fractured".to_string(),
+                    reason: "start_fractured=5 (2 fractured suffixes) requires start_rarity=rare".to_string(),
+                });
+            }
+            if spec.start_junk_s < 2 {
+                return Err(MdpError::InvalidParameter {
+                    name: "start_junk_s".to_string(),
+                    reason: "start_fractured=5 (2 fractured suffixes) requires start_junk_s >= 2".to_string(),
+                });
+            }
+            let avail_s = max_s.saturating_sub(2);
+            if s_targets > avail_s {
+                return Err(MdpError::TooManyTargetSlots {
+                    side: "suffix (with 2 fractured suffixes)".to_string(),
+                    count: s_targets,
+                    max: avail_s,
+                });
+            }
+        }
+        let norm_start_desec = if spec.start_desec_state == DESEC_JUNK
+            && spec.start_junk_p == 0
+            && spec.start_junk_s > 0
+        {
+            DESEC_JUNK_S
+        } else {
+            spec.start_desec_state
+        };
+        if norm_start_desec == DESEC_JUNK && spec.start_junk_p == 0 {
             return Err(MdpError::InvalidParameter {
                 name: "start_desec_state".to_string(),
                 reason: "desec_state=1 (junk) requires at least 1 starting junk mod".to_string(),
             });
         }
-        if spec.start_desec_state == DESEC_HIT && start_hit_mask == 0 {
+        if norm_start_desec == DESEC_JUNK_S && spec.start_junk_s == 0 {
+            return Err(MdpError::InvalidParameter {
+                name: "start_desec_state".to_string(),
+                reason: "desec_state=3 (junk suffix) requires at least 1 starting suffix junk mod".to_string(),
+            });
+        }
+        if norm_start_desec == DESEC_HIT && start_hit_mask == 0 {
             return Err(MdpError::InvalidParameter {
                 name: "start_desec_state".to_string(),
                 reason: "desec_state=2 (hit) requires at least 1 starting hit mod".to_string(),
@@ -849,9 +919,10 @@ impl<'a> CraftMdpBuilder<'a> {
             hit_mask: start_hit_mask,
             junk_p: spec.start_junk_p,
             junk_s: spec.start_junk_s,
-            desec_state: spec.start_desec_state,
+            desec_state: norm_start_desec,
             fractured: spec.start_fractured,
             crafted_used: spec.start_crafted_used,
+            crafted_junk: false,
         };
 
         let all_target_fams: Vec<String> = targets
@@ -942,7 +1013,8 @@ impl<'a> CraftMdpBuilder<'a> {
         };
         let mut tags = String::new();
         match st.desec_state {
-            DESEC_JUNK => tags.push_str(" [desec:junk]"),
+            DESEC_JUNK => tags.push_str(" [desec:junkP]"),
+            DESEC_JUNK_S => tags.push_str(" [desec:junkS]"),
             DESEC_HIT => tags.push_str(" [desec:hit]"),
             _ => {}
         }
@@ -950,6 +1022,8 @@ impl<'a> CraftMdpBuilder<'a> {
             FRAC_JUNK_P => tags.push_str(" [frac:junkP]"),
             FRAC_JUNK_S => tags.push_str(" [frac:junkS]"),
             FRAC_HIT => tags.push_str(" [frac:hit]"),
+            FRAC_2P_JUNK => tags.push_str(" [frac:2P]"),
+            FRAC_2S_JUNK => tags.push_str(" [frac:2S]"),
             _ => {}
         }
         if st.crafted_used {
@@ -1386,6 +1460,7 @@ impl<'a> CraftMdpBuilder<'a> {
                 desec_state: DESEC_NONE,
                 fractured: FRAC_JUNK_P,
                 crafted_used: false,
+                crafted_junk: false,
             },
             FRAC_JUNK_S => MdpState {
                 rarity: RARITY_RARE,
@@ -1395,6 +1470,7 @@ impl<'a> CraftMdpBuilder<'a> {
                 desec_state: DESEC_NONE,
                 fractured: FRAC_JUNK_S,
                 crafted_used: false,
+                crafted_junk: false,
             },
             FRAC_HIT => {
                 let frac_mask = (0..self.targets.len())
@@ -1408,6 +1484,7 @@ impl<'a> CraftMdpBuilder<'a> {
                     desec_state: DESEC_NONE,
                     fractured: if frac_mask != 0 { FRAC_HIT } else { FRAC_NONE },
                     crafted_used: false,
+                    crafted_junk: false,
                 }
             }
             _ => MdpState {
@@ -1418,6 +1495,7 @@ impl<'a> CraftMdpBuilder<'a> {
                 desec_state: DESEC_NONE,
                 fractured: FRAC_NONE,
                 crafted_used: false,
+                crafted_junk: false,
             },
         };
 
@@ -1789,10 +1867,12 @@ impl<'a> CraftMdpBuilder<'a> {
         }
         let mut rem_jp = st.junk_p;
         let mut rem_js = st.junk_s;
-        if st.fractured == FRAC_JUNK_P {
-            rem_jp = rem_jp.saturating_sub(1);
-        } else if st.fractured == FRAC_JUNK_S {
-            rem_js = rem_js.saturating_sub(1);
+        match st.fractured {
+            FRAC_JUNK_P => rem_jp = rem_jp.saturating_sub(1),
+            FRAC_JUNK_S => rem_js = rem_js.saturating_sub(1),
+            FRAC_2P_JUNK => rem_jp = rem_jp.saturating_sub(2),
+            FRAC_2S_JUNK => rem_js = rem_js.saturating_sub(2),
+            _ => {}
         }
         (p_hits, s_hits, rem_jp, rem_js)
     }
@@ -1819,11 +1899,11 @@ impl<'a> CraftMdpBuilder<'a> {
             return Vec::new();
         }
         let inv_n = 1.0 / (total_rem as f64);
-        let total_junk = st.junk_p + st.junk_s;
-        let unfrac_junk = rem_jp + rem_js;
         let total_hits = st.hit_mask.count_ones() as u8;
         let unfrac_hits = (p_hits.len() + s_hits.len()) as u8;
-        let junk_has_crafted = st.crafted_used && total_hits == 0;
+        let generic_junk_crafted = st.crafted_used && !st.crafted_junk && total_hits == 0;
+        let p_scrubber_crafted = st.crafted_junk && st.fractured == FRAC_2P_JUNK;
+        let s_scrubber_crafted = st.crafted_junk && st.fractured == FRAC_2S_JUNK;
         let mut raw: Vec<(MdpState, f64)> = Vec::new();
 
         // Removing a prefix junk mod
@@ -1835,10 +1915,10 @@ impl<'a> CraftMdpBuilder<'a> {
                     ..st
                 },
                 p_branch,
-                total_junk,
-                unfrac_junk,
+                if p_scrubber_crafted { rem_jp } else { st.junk_p },
+                rem_jp,
                 st.desec_state == DESEC_JUNK,
-                junk_has_crafted,
+                p_scrubber_crafted || generic_junk_crafted,
                 &transform,
                 &mut raw,
             );
@@ -1853,10 +1933,10 @@ impl<'a> CraftMdpBuilder<'a> {
                     ..st
                 },
                 p_branch,
-                total_junk,
-                unfrac_junk,
-                st.desec_state == DESEC_JUNK,
-                junk_has_crafted,
+                if s_scrubber_crafted { rem_js } else { st.junk_s },
+                rem_js,
+                st.desec_state == DESEC_JUNK_S,
+                s_scrubber_crafted || generic_junk_crafted,
                 &transform,
                 &mut raw,
             );
@@ -1874,7 +1954,7 @@ impl<'a> CraftMdpBuilder<'a> {
                 total_hits,
                 unfrac_hits,
                 st.desec_state == DESEC_HIT,
-                st.crafted_used,
+                st.crafted_used && !st.crafted_junk,
                 &transform,
                 &mut raw,
             );
@@ -2016,6 +2096,114 @@ impl<'a> CraftMdpBuilder<'a> {
                 }
             }
         }
+
+        // Double Fracture Essence Cycle Scrubber (pure PoE2 1.0 rule):
+        // When a Rare side is FULL (`3/3`) with 2 fractured junk mods + 1 unfractured Desecrated
+        // junk mod (`DESEC_JUNK` on `FRAC_2P_JUNK`, or `DESEC_JUNK_S` on `FRAC_2S_JUNK`) and
+        // `!crafted_used`, applying the cheapest priced non-colliding same-side Perfect Essence or
+        // Verisium Alloy (excluding Breach/Abyss) needs 0 Crystallisation Omen and 100%
+        // deterministically replaces `DESEC_JUNK -> { Crafted } junk` (`desec_state = DESEC_NONE`,
+        // `crafted_used = true`, `crafted_junk = true`), enabling free full-side Desecration
+        // cycling without `Omen of Light`!
+        let scrubber_side_opt = if st.fractured == FRAC_2P_JUNK
+            && self.max_p == 3
+            && open_p == 0
+            && rem_jp == 1
+            && p_hits.is_empty()
+            && st.desec_state == DESEC_JUNK
+        {
+            Some(AffixSide::Prefix)
+        } else if st.fractured == FRAC_2S_JUNK
+            && self.max_s == 3
+            && open_s == 0
+            && rem_js == 1
+            && s_hits.is_empty()
+            && st.desec_state == DESEC_JUNK_S
+        {
+            Some(AffixSide::Suffix)
+        } else {
+            None
+        };
+        if let Some(frac_side) = scrubber_side_opt {
+            // Check collisions strictly against the kept mods (the 2 fractured junk mods + opposite
+            // side), since the 3rd unfractured Desecrated junk mod is being removed.
+            let kept_jp = if frac_side == AffixSide::Prefix {
+                st.junk_p.saturating_sub(1)
+            } else {
+                st.junk_p
+            };
+            let kept_js = if frac_side == AffixSide::Suffix {
+                st.junk_s.saturating_sub(1)
+            } else {
+                st.junk_s
+            };
+            let blocked_kept = self.blocked_families(st.hit_mask, kept_jp, kept_js);
+            let mut best_scrubber: Option<(String, f64)> = None;
+            let mut any_unpriced_candidate: Option<String> = None;
+
+            for ess in &essences {
+                if ess.name.trim().is_empty()
+                    || ess.name.eq_ignore_ascii_case("Essence of the Abyss")
+                    || ess.name.eq_ignore_ascii_case("Essence of the Breach")
+                {
+                    continue;
+                }
+                let ess_side = if ess.side.eq_ignore_ascii_case("prefix") {
+                    AffixSide::Prefix
+                } else if ess.side.eq_ignore_ascii_case("suffix") {
+                    AffixSide::Suffix
+                } else {
+                    continue;
+                };
+                if ess_side != frac_side {
+                    continue;
+                }
+                if blocked_kept.iter().any(|b| shares_group(b, &ess.family)) {
+                    continue;
+                }
+                // Skip target-matching essences (already handled by the target loop above).
+                let matches_unfilled_target = self.targets.iter().enumerate().any(|(i, t)| {
+                    (st.hit_mask & (1u8 << i)) == 0 && self.essence_matches_target(ess, t)
+                });
+                if matches_unfilled_target {
+                    continue;
+                }
+                let Some(cost) = self.prices.price_div(&ess.name) else {
+                    if any_unpriced_candidate.is_none() {
+                        any_unpriced_candidate = Some(ess.name.clone());
+                    }
+                    continue;
+                };
+                let better = match &best_scrubber {
+                    None => true,
+                    Some((prev_nm, prev_c)) => {
+                        cost < *prev_c - 1e-12
+                            || ((cost - *prev_c).abs() <= 1e-12 && ess.name < *prev_nm)
+                    }
+                };
+                if better {
+                    best_scrubber = Some((ess.name.clone(), cost));
+                }
+            }
+
+            if let Some((scrubber_name, scrubber_cost)) = best_scrubber {
+                let nxt = MdpState {
+                    desec_state: DESEC_NONE,
+                    crafted_used: true,
+                    crafted_junk: true,
+                    ..st
+                };
+                out.push(RawAction {
+                    name: format!("{scrubber_name} (scrub desec)"),
+                    cost_div: scrubber_cost,
+                    is_restart: false,
+                    transitions: vec![(nxt, 1.0)],
+                    estimates: Vec::new(),
+                });
+            } else if let Some(missing_nm) = any_unpriced_candidate {
+                self.missing_prices.insert(missing_nm);
+            }
+        }
     }
 
     fn slot_bones(&self) -> (&'static str, Option<&'static str>) {
@@ -2032,7 +2220,18 @@ impl<'a> CraftMdpBuilder<'a> {
             return;
         }
         let (open_p, open_s) = self.open_slots_rare(st);
-        if open_p == 0 && open_s == 0 {
+        let (p_hits, s_hits, rem_jp, rem_js) = self.removable_counts(st);
+        let can_full_2frac_p = st.fractured == FRAC_2P_JUNK
+            && self.max_p == 3
+            && open_p == 0
+            && rem_jp == 1
+            && p_hits.is_empty();
+        let can_full_2frac_s = st.fractured == FRAC_2S_JUNK
+            && self.max_s == 3
+            && open_s == 0
+            && rem_js == 1
+            && s_hits.is_empty();
+        if open_p == 0 && open_s == 0 && !can_full_2frac_p && !can_full_2frac_s {
             return;
         }
 
@@ -2049,12 +2248,15 @@ impl<'a> CraftMdpBuilder<'a> {
             && matches!(self.slot_cat, CAT_WEAPON | CAT_QUIVER | CAT_JEWELLERY);
 
         for (bone_name, bone_min_ilvl) in bone_opts {
-            // 1. Directional / single-open-side Desecration (both standard Well & Abyssal Lord Omens).
-            for (side, open_here, opp_open, side_omen, side_word) in [
+            // 1. Directional / single-open-side Desecration AND 2-Fractured Full-Side Desecration
+            //    (`Sinistral/Dextral Necromancy + Bone` deterministically replaces the lone
+            //    unfractured mod on a full 3/3 2-Fractured side, clearing `crafted_junk`!).
+            for (side, open_here, opp_open, is_full_2frac, side_omen, side_word) in [
                 (
                     AffixSide::Prefix,
                     open_p,
                     open_s,
+                    can_full_2frac_p,
                     "Omen of Sinistral Necromancy",
                     "Sinistral",
                 ),
@@ -2062,11 +2264,12 @@ impl<'a> CraftMdpBuilder<'a> {
                     AffixSide::Suffix,
                     open_s,
                     open_p,
+                    can_full_2frac_s,
                     "Omen of Dextral Necromancy",
                     "Dextral",
                 ),
             ] {
-                if open_here == 0 {
+                if open_here == 0 && !is_full_2frac {
                     continue;
                 }
                 let wanted: Vec<usize> = self
@@ -2082,29 +2285,48 @@ impl<'a> CraftMdpBuilder<'a> {
                     continue;
                 }
 
+                let (base_st, eff_blocked) = if is_full_2frac {
+                    let after_rem = MdpState {
+                        junk_p: st.junk_p - u8::from(side == AffixSide::Prefix),
+                        junk_s: st.junk_s - u8::from(side == AffixSide::Suffix),
+                        crafted_used: if st.crafted_junk { false } else { st.crafted_used },
+                        crafted_junk: false,
+                        ..st
+                    };
+                    let blk =
+                        self.blocked_families(after_rem.hit_mask, after_rem.junk_p, after_rem.junk_s);
+                    (after_rem, blk)
+                } else {
+                    (st, blocked.clone())
+                };
+
                 let side_str = side_to_str(side);
                 let (ord_tiers, _) = self.db.build_mod_pool(
                     &self.slot_key,
                     side_str,
                     bone_min_ilvl,
                     self.spec.ilvl,
-                    &blocked,
+                    &eff_blocked,
                 );
                 let desec_tiers = self.db.desecrated_only_pool(
                     &self.slot_key,
                     side_str,
                     None,
                     self.spec.ilvl,
-                    &blocked,
+                    &eff_blocked,
                 );
 
-                // Base cost for bone (+ side Necromancy omen only if opposite side is also open).
-                let nec_suffix = if opp_open > 0 {
+                // Base cost for bone (+ side Necromancy omen when opposite side is open OR when
+                // targeting a full 3/3 2-Fractured side to replace the lone unfractured mod).
+                let need_necro_omen = opp_open > 0 || is_full_2frac;
+                let nec_suffix = if is_full_2frac {
+                    format!(" + {side_word} Necro (replace)")
+                } else if opp_open > 0 {
                     format!(" + {side_word} Necro")
                 } else {
                     String::new()
                 };
-                let bone_side_cost = if opp_open > 0 {
+                let bone_side_cost = if need_necro_omen {
                     sum_prices_div_strict(
                         self.prices,
                         &[bone_name, side_omen],
@@ -2118,7 +2340,7 @@ impl<'a> CraftMdpBuilder<'a> {
                     let mut all_tiers = ord_tiers.clone();
                     all_tiers.extend(desec_tiers);
                     self.push_well_reveal_actions(
-                        st,
+                        base_st,
                         side,
                         &wanted,
                         &all_tiers,
@@ -2138,7 +2360,7 @@ impl<'a> CraftMdpBuilder<'a> {
                             side_str,
                             Some(lord_name),
                             self.spec.ilvl,
-                            &blocked,
+                            &eff_blocked,
                         );
                         let lord_has_target = lord_desec.iter().any(|tier| {
                             wanted.iter().any(|&ti| self.targets[ti].matches_tier(tier))
@@ -2158,7 +2380,7 @@ impl<'a> CraftMdpBuilder<'a> {
                             }
                         }
 
-                        let lord_cost = if opp_open > 0 {
+                        let lord_cost = if need_necro_omen {
                             sum_prices_div_strict(
                                 self.prices,
                                 &[bone_name, side_omen, lord_omen],
@@ -2173,7 +2395,7 @@ impl<'a> CraftMdpBuilder<'a> {
                         };
                         let Some(total_cost) = lord_cost else { continue };
                         self.push_well_reveal_actions(
-                            st,
+                            base_st,
                             side,
                             &wanted,
                             &tiers,
@@ -2273,7 +2495,11 @@ impl<'a> CraftMdpBuilder<'a> {
         let miss_state = MdpState {
             junk_p: st.junk_p + u8::from(side == AffixSide::Prefix),
             junk_s: st.junk_s + u8::from(side == AffixSide::Suffix),
-            desec_state: DESEC_JUNK,
+            desec_state: if side == AffixSide::Prefix {
+                DESEC_JUNK
+            } else {
+                DESEC_JUNK_S
+            },
             ..st
         };
         let well_ests = dedup_estimates(well.estimates());
@@ -2394,7 +2620,7 @@ impl<'a> CraftMdpBuilder<'a> {
         };
         let miss_s = MdpState {
             junk_s: st.junk_s + 1,
-            desec_state: DESEC_JUNK,
+            desec_state: DESEC_JUNK_S,
             ..st
         };
 
@@ -2450,11 +2676,26 @@ impl<'a> CraftMdpBuilder<'a> {
 
     fn push_omen_of_light_actions(&mut self, st: MdpState, out: &mut Vec<RawAction>) {
         if !self.spec.allow_omen_of_light
-            || st.desec_state != DESEC_JUNK
-            || (st.junk_p + st.junk_s) == 0
+            || !matches!(st.desec_state, DESEC_JUNK | DESEC_JUNK_S)
         {
             return;
         }
+        let (_, _, rem_jp, rem_js) = self.removable_counts(st);
+        let on_prefix = match st.desec_state {
+            DESEC_JUNK => {
+                if rem_jp == 0 {
+                    return;
+                }
+                true
+            }
+            DESEC_JUNK_S => {
+                if rem_js == 0 {
+                    return;
+                }
+                false
+            }
+            _ => return,
+        };
         let Some(cost) = sum_prices_div_strict(
             self.prices,
             &["Omen of Light", "Orb of Annulment"],
@@ -2462,8 +2703,6 @@ impl<'a> CraftMdpBuilder<'a> {
         ) else {
             return;
         };
-        let on_prefix = st.junk_p > 0
-            && (st.junk_s == 0 || self.has_missing_on(st.hit_mask, AffixSide::Prefix));
         let nxt = MdpState {
             junk_p: st.junk_p - u8::from(on_prefix),
             junk_s: st.junk_s - u8::from(!on_prefix),
@@ -2733,6 +2972,7 @@ fn push_removal_tag_branches(
             raw.push((
                 transform(MdpState {
                     crafted_used: false,
+                    crafted_junk: false,
                     ..base_after_remove
                 }),
                 branch_prob * p_clear,
@@ -2747,6 +2987,7 @@ fn push_removal_tag_branches(
                     transform(MdpState {
                         desec_state: DESEC_NONE,
                         crafted_used: false,
+                        crafted_junk: false,
                         ..base_after_remove
                     }),
                     branch_prob,
@@ -2766,6 +3007,7 @@ fn push_removal_tag_branches(
                     raw.push((
                         transform(MdpState {
                             crafted_used: false,
+                            crafted_junk: false,
                             ..base_after_remove
                         }),
                         branch_prob * p_crafted,

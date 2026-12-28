@@ -480,6 +480,7 @@ pub fn generate_candidate_moves_with_mode(
         return (moves, warnings);
     }
     moves.extend(essences::perfect_essences_and_alloys_with_mode(&ctx, mode, &mut warnings));
+    moves.extend(essences::essence_of_the_abyss_with_mode(&ctx, mode, &mut warnings));
     moves.extend(essences::socket_astrid(&ctx, mode, &mut warnings));
     moves.extend(open_slot::desecrate_with_mode(&ctx, mode, &mut warnings));
     moves.extend(open_slot::full_side_desecrate_with_mode(&ctx, mode, &mut warnings));

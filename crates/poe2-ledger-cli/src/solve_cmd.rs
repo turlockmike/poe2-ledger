@@ -8,8 +8,9 @@
 use anyhow::{Context, Result, bail};
 use clap::{Args, ValueEnum};
 use poe2_craft_sim::{
-    AffixSide, DEFAULT_MDP_ROLLOUTS, DEFAULT_MDP_SEED, MdpSolution, MdpSpec, Poe2Db,
-    RecoveryConfig, SolverPrices, StartRarity, TargetModSpec, solve_mdp_with_slots,
+    AffixSide, DEFAULT_MDP_ROLLOUTS, DEFAULT_MDP_SEED, FRAC_2P_JUNK, FRAC_2S_JUNK, FRAC_HIT,
+    FRAC_JUNK_P, FRAC_JUNK_S, FRAC_NONE, MdpSolution, MdpSpec, Poe2Db, RecoveryConfig,
+    SolverPrices, StartRarity, TargetModSpec, solve_mdp_with_slots,
 };
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
@@ -32,6 +33,35 @@ impl From<StartRarityArg> for StartRarity {
             StartRarityArg::Normal => Self::Normal,
             StartRarityArg::Magic => Self::Magic,
             StartRarityArg::Rare => Self::Rare,
+        }
+    }
+}
+
+/// CLI starting fracture selector matching `poe2_craft_sim::FRAC_*`.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, ValueEnum)]
+pub enum StartFracturedArg {
+    #[default]
+    None,
+    #[value(name = "junk-p")]
+    JunkP,
+    #[value(name = "junk-s")]
+    JunkS,
+    Hit,
+    #[value(name = "2p")]
+    TwoP,
+    #[value(name = "2s")]
+    TwoS,
+}
+
+impl StartFracturedArg {
+    pub const fn as_u8(self) -> u8 {
+        match self {
+            Self::None => FRAC_NONE,
+            Self::JunkP => FRAC_JUNK_P,
+            Self::JunkS => FRAC_JUNK_S,
+            Self::Hit => FRAC_HIT,
+            Self::TwoP => FRAC_2P_JUNK,
+            Self::TwoS => FRAC_2S_JUNK,
         }
     }
 }
@@ -78,6 +108,15 @@ pub struct SolveArgs {
     /// Starting rarity of the purchased crafting base (`normal`, `magic`, or `rare`).
     #[arg(long, value_enum)]
     pub start_rarity: Option<StartRarityArg>,
+    /// Starting fracture state (`none`, `junk-p`, `junk-s`, `hit`, `2p`, `2s`).
+    #[arg(long, value_enum)]
+    pub start_fractured: Option<StartFracturedArg>,
+    /// Starting count of non-target junk Prefixes on the base.
+    #[arg(long)]
+    pub start_junk_p: Option<u8>,
+    /// Starting count of non-target junk Suffixes on the base.
+    #[arg(long)]
+    pub start_junk_s: Option<u8>,
     /// 0-based target indices already present on the starting base (repeatable or comma-separated).
     #[arg(long = "start-hits", value_delimiter = ',')]
     pub start_hits: Vec<usize>,
@@ -481,6 +520,36 @@ fn solve_for_args_with_slots(
     if let Some(sr) = args.start_rarity {
         spec.start_rarity = sr.into();
     }
+    if let Some(jp) = args.start_junk_p {
+        spec.start_junk_p = jp;
+    }
+    if let Some(js) = args.start_junk_s {
+        spec.start_junk_s = js;
+    }
+    if let Some(sf) = args.start_fractured {
+        spec.start_fractured = sf.as_u8();
+        match sf {
+            StartFracturedArg::JunkP => {
+                spec.start_junk_p = spec.start_junk_p.max(1);
+            }
+            StartFracturedArg::JunkS => {
+                spec.start_junk_s = spec.start_junk_s.max(1);
+            }
+            StartFracturedArg::TwoP => {
+                if args.start_rarity.is_none() {
+                    spec.start_rarity = StartRarity::Rare;
+                }
+                spec.start_junk_p = spec.start_junk_p.max(2);
+            }
+            StartFracturedArg::TwoS => {
+                if args.start_rarity.is_none() {
+                    spec.start_rarity = StartRarity::Rare;
+                }
+                spec.start_junk_s = spec.start_junk_s.max(2);
+            }
+            StartFracturedArg::None | StartFracturedArg::Hit => {}
+        }
+    }
     if !args.start_hits.is_empty() {
         spec.start_hits = args.start_hits.clone();
     }
@@ -754,6 +823,9 @@ mod tests {
             partial_resale: Vec::new(),
             corrupted: false,
             start_rarity: Some(StartRarityArg::Rare),
+            start_fractured: None,
+            start_junk_p: None,
+            start_junk_s: None,
             start_hits: Vec::new(),
             allow_fracture: false,
             no_catalysts: false,
@@ -944,5 +1016,75 @@ mod tests {
             term_buy.contains("NOT PROFITABLE (BUY)"),
             "expected NOT PROFITABLE (BUY) in terminal output: {term_buy}"
         );
+    }
+
+    #[test]
+    fn solve_for_args_start_fractured_2p_and_2s_cli_flags() {
+        let json = r#"{
+          "Gloves (INT)": {
+            "prefix": [
+              {"family": "LocalEnergyShield", "tags": ["defences"], "tiers": [
+                {"ilvl": 75, "weight": 1000, "weight_known": true, "str": "+(50—60) to maximum Energy Shield", "name": "Resplendent"}
+              ]},
+              {"family": "IncreasedLife", "tags": ["life"], "tiers": [
+                {"ilvl": 60, "weight": 1200, "weight_known": true, "str": "+(70—89) to maximum Life", "name": "Vigorous"}
+              ]},
+              {"family": "IncreasedMana", "tags": ["mana"], "tiers": [
+                {"ilvl": 40, "weight": 1200, "weight_known": true, "str": "+(50—69) to maximum Mana", "name": "Cobalt"}
+              ]},
+              {"family": "Accuracy", "tags": ["attack"], "tiers": [
+                {"ilvl": 40, "weight": 1200, "weight_known": true, "str": "+(60—80) to Accuracy Rating", "name": "Sharp"}
+              ]}
+            ],
+            "suffix": [
+              {"family": "IncreaseSocketedGemLevel", "tags": ["attack", "gem"], "tiers": [
+                {"ilvl": 75, "weight": 500, "weight_known": true, "str": "+2 to Level of all Melee Skills", "name": "of the Grandmaster"}
+              ]},
+              {"family": "FireResistance", "tags": ["fire", "resistance"], "tiers": [
+                {"ilvl": 72, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Fire Resistance", "name": "of the Magma"}
+              ]},
+              {"family": "ColdResistance", "tags": ["cold", "resistance"], "tiers": [
+                {"ilvl": 72, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Cold Resistance", "name": "of the Polar"}
+              ]},
+              {"family": "Intelligence", "tags": ["attribute"], "tiers": [
+                {"ilvl": 70, "weight": 1000, "weight_known": true, "str": "+(25—30) to Intelligence", "name": "of the Genius"}
+              ]}
+            ],
+            "perfect_essence": [
+              {"gen": "prefix", "ilvl": 25, "name": "Sovereign Alloy", "family": "LocalRunicWardPercent", "is_alloy": true, "str": "(24—30)% increased Runic Ward"},
+              {"gen": "suffix", "ilvl": 72, "name": "Perfect Essence of Opulence", "family": "EssenceGoldDropped", "is_alloy": false, "str": "(10—15)% increased Quantity of Gold Dropped by Slain Enemies"}
+            ]
+          }
+        }"#;
+        let db = Poe2Db::load_from_str(json).expect("valid db");
+        let prices = SolverPrices::test_fixture();
+
+        // --start-fractured 2s auto-defaults start_rarity=Rare and start_junk_s=2
+        let mut args_2s = base_args();
+        args_2s.slot = Some("Gloves (INT)".to_string());
+        args_2s.start_rarity = None;
+        args_2s.start_fractured = Some(StartFracturedArg::TwoS);
+        args_2s.target = vec!["suffix:IncreaseSocketedGemLevel:t1".to_string()];
+        args_2s.no_desecrate = false;
+        args_2s.no_essences = false;
+        args_2s.no_omen_of_light = false;
+        let sol_2s = solve_for_args(&db, &args_2s, &prices).expect("2s solve succeeds");
+        assert_eq!(sol_2s.start_state.fractured, FRAC_2S_JUNK);
+        assert_eq!(sol_2s.start_state.junk_s, 2);
+        assert!(sol_2s.bellman_residual < 1e-9);
+
+        // --start-fractured 2p auto-defaults start_rarity=Rare and start_junk_p=2
+        let mut args_2p = base_args();
+        args_2p.slot = Some("Gloves (INT)".to_string());
+        args_2p.start_rarity = None;
+        args_2p.start_fractured = Some(StartFracturedArg::TwoP);
+        args_2p.target = vec!["prefix:LocalEnergyShield:t1".to_string()];
+        args_2p.no_desecrate = false;
+        args_2p.no_essences = false;
+        args_2p.no_omen_of_light = false;
+        let sol_2p = solve_for_args(&db, &args_2p, &prices).expect("2p solve succeeds");
+        assert_eq!(sol_2p.start_state.fractured, FRAC_2P_JUNK);
+        assert_eq!(sol_2p.start_state.junk_p, 2);
+        assert!(sol_2p.bellman_residual < 1e-9);
     }
 }

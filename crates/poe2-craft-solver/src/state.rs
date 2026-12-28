@@ -74,6 +74,9 @@ pub const FLG_CRAFTED: u8 = 1 << 1;
 pub const FLG_DESEC: u8 = 1 << 2;
 pub const FLG_VEILED: u8 = 1 << 3;
 pub const FLG_FM_VEILED: u8 = 1 << 4;
+/// `Mark of the Abyssal Lord` (`Essence of the Abyss`): stamps `{ Crafted }` and CANNOT be
+/// fractured by `Fracturing Orb` in PoE2 1.0 (packed in bit 33 of `u64` to preserve bits `0..=32`).
+pub const FLG_ABYSSAL_MARK: u8 = 1 << 5;
 
 /// Minion modifier sub-kinds stored parallel to `ItemMeta::root_mod_minion_scores`.
 pub const MINION_KIND_NONE: u8 = 0;
@@ -520,7 +523,8 @@ pub fn family_name_to_id(family: &str) -> Option<u8> {
 
 #[inline]
 pub const fn pack_mod(side: u8, fam: u8, tier: u8, ilvl: u8, val: u16, flags: u8) -> u64 {
-    ((side as u64 & 1) << 32)
+    (((flags as u64 >> 5) & 1) << 33)
+        | ((side as u64 & 1) << 32)
         | ((fam as u64 & 0x3F) << 26)
         | ((tier as u64 & 0x0F) << 22)
         | ((ilvl as u64 & 0x7F) << 15)
@@ -550,7 +554,14 @@ pub const fn mod_val(m: u64) -> u16 {
 }
 #[inline]
 pub const fn mod_flags(m: u64) -> u8 {
-    (m & 0x1F) as u8
+    ((m & 0x1F) as u8) | ((((m >> 33) & 1) as u8) << 5)
+}
+
+/// True when a modifier token's flags allow `Fracturing Orb` to count and fracture it
+/// (excludes Fractured, Desecrated, Veiled, Forgemark/Bloodmark veiled, and `Mark of the Abyssal Lord`).
+#[inline]
+pub const fn is_mod_flags_fracturable(flags: u8) -> bool {
+    (flags & (FLG_FRAC | FLG_DESEC | FLG_VEILED | FLG_FM_VEILED | FLG_ABYSSAL_MARK)) == 0
 }
 
 #[inline]
@@ -805,6 +816,11 @@ impl ModToken {
     #[inline]
     pub const fn is_fm_veiled(self) -> bool {
         (self.flags & FLG_FM_VEILED) != 0
+    }
+
+    #[inline]
+    pub const fn is_abyssal_mark(self) -> bool {
+        (self.flags & FLG_ABYSSAL_MARK) != 0
     }
 }
 

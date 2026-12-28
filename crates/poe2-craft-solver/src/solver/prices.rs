@@ -311,6 +311,7 @@ impl SolverPrices {
                 ("Greater Essence of Ice", 0.40),
                 ("Greater Essence of Electricity", 0.40),
                 ("Essence of the Breach", 32.0),
+                ("Essence of the Abyss", 4.0),
                 ("Essence of the Sanguar", 4.50),
                 ("Bloodbound Essence", 4.50),
                 ("Bat Idol", 18.0),

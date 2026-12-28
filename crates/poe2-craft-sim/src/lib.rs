@@ -34,11 +34,12 @@ pub use markov::{
 };
 pub use mdp::{
     CraftVsBuySummary, CraftVsBuyVerdict, DEFAULT_MDP_ROLLOUTS, DEFAULT_MDP_SEED,
-    DEFAULT_PROFIT_BATCH_SIZE, DESEC_HIT, DESEC_JUNK, DESEC_NONE, FRAC_HIT, FRAC_JUNK_P,
-    FRAC_JUNK_S, FRAC_NONE, MAX_MDP_TARGETS, MAX_POLICY_ITERS, MAX_ROLLOUT_STEPS, MdpError,
-    MdpPolicyRow, MdpSolution, MdpSpec, MdpState, RecoveryConfig, StartRarity, TargetModSpec,
-    effective_bailout_value, effective_restart_cost_with_3_to_1, recycle_3_to_1_salvage_value,
-    resolve_mdp_slot_key, solve_mdp, solve_mdp_with_slots,
+    DEFAULT_PROFIT_BATCH_SIZE, DESEC_HIT, DESEC_JUNK, DESEC_JUNK_S, DESEC_NONE, FRAC_2P_JUNK,
+    FRAC_2S_JUNK, FRAC_HIT, FRAC_JUNK_P, FRAC_JUNK_S, FRAC_NONE, MAX_MDP_TARGETS,
+    MAX_POLICY_ITERS, MAX_ROLLOUT_STEPS, MdpError, MdpPolicyRow, MdpSolution, MdpSpec, MdpState,
+    RecoveryConfig, StartRarity, TargetModSpec, effective_bailout_value,
+    effective_restart_cost_with_3_to_1, recycle_3_to_1_salvage_value, resolve_mdp_slot_key,
+    solve_mdp, solve_mdp_with_slots,
 };
 pub use odds::{
     AffixSide, BlockImpact, ConfidenceTries, CraftMechanic, CurrencyGrade,

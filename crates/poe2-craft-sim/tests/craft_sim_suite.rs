@@ -2116,3 +2116,260 @@ fn test_mdp_normal_base_transmute_magic_annul_alchemy_and_chaos() {
         1e-10,
     );
 }
+
+#[test]
+fn test_mdp_two_fractured_same_side_double_fracture_essence_cycle() {
+    use poe2_craft_sim::{FRAC_2P_JUNK, FRAC_2S_JUNK};
+
+    // 1. 2-Fractured Suffix Gloves (`FRAC_2S_JUNK`, 2 fractured junk suffixes + 1 open suffix):
+    //    Targeting `IncreaseSocketedGemLevel:t1` (+2 Melee Skills) on Suffix.
+    //    With expensive Omen of Light (10d) vs cheap Suffix Scrubber Essence (0.05d) + Dextral Necro
+    //    + Preserved Rib, Howard Policy Iteration + Tarjan SCC MUST automatically discover the
+    //    Double Fracture Essence Cycle (`Preserved Rib -> Scrubber Essence -> Dextral Necro + Rib`)
+    //    and match the exact closed-form geometric series cost to < 1e-9!
+    let gloves_db = Poe2Db::load_from_str(r#"{
+      "Gloves (INT)": {
+        "prefix": [
+          {"family": "LocalEnergyShield", "tags": ["defences"], "tiers": [
+            {"ilvl": 75, "weight": 1000, "weight_known": true, "str": "+(50—60) to maximum Energy Shield", "name": "Resplendent"}
+          ]}
+        ],
+        "suffix": [
+          {"family": "IncreaseSocketedGemLevel", "tags": ["attack", "gem"], "tiers": [
+            {"ilvl": 75, "weight": 500, "weight_known": true, "str": "+2 to Level of all Melee Skills", "name": "of the Grandmaster"}
+          ]},
+          {"family": "FireResistance", "tags": ["fire", "resistance"], "tiers": [
+            {"ilvl": 72, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Fire Resistance", "name": "of the Magma"}
+          ]},
+          {"family": "ColdResistance", "tags": ["cold", "resistance"], "tiers": [
+            {"ilvl": 72, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Cold Resistance", "name": "of the Polar"}
+          ]},
+          {"family": "LightningResistance", "tags": ["lightning", "resistance"], "tiers": [
+            {"ilvl": 72, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Lightning Resistance", "name": "of the Tempest"}
+          ]},
+          {"family": "Intelligence", "tags": ["attribute"], "tiers": [
+            {"ilvl": 70, "weight": 1000, "weight_known": true, "str": "+(25—30) to Intelligence", "name": "of the Genius"}
+          ]},
+          {"family": "Dexterity", "tags": ["attribute"], "tiers": [
+            {"ilvl": 70, "weight": 1000, "weight_known": true, "str": "+(25—30) to Dexterity", "name": "of the Fox"}
+          ]},
+          {"family": "IgniteDuration", "tags": [], "tiers": [
+            {"ilvl": 35, "weight": 1500, "weight_known": true, "str": "(12—16)% reduced Ignite Duration on you", "name": "of Dousing"}
+          ]}
+        ],
+        "desecrated_prefix": [],
+        "desecrated_suffix": [],
+        "perfect_essence": [
+          {"gen": "suffix", "ilvl": 72, "name": "Perfect Essence of Opulence", "family": "EssenceGoldDropped", "is_alloy": false, "str": "(10—15)% increased Quantity of Gold Dropped by Slain Enemies"},
+          {"gen": "suffix", "ilvl": 1, "name": "Essence of the Abyss", "family": "EssenceAbyss", "is_alloy": false, "str": "Mark of the Abyssal Lord"}
+        ]
+      }
+    }"#).expect("valid 2-frac Gloves db");
+
+    // Clean prices (cpd = 20.0): Preserved Rib = 2c (0.10d), Dextral Necro = 4c (0.20d),
+    // Perfect Essence of Opulence = 1c (0.05d), Omen of Light = 200c (10.0d), Base = 50d!
+    let mut pr = SolverPrices::empty(20.0, 200.0);
+    pr.insert("Preserved Rib", 2.0);
+    pr.insert("Omen of Dextral Necromancy", 4.0);
+    pr.insert("Perfect Essence of Opulence", 1.0);
+    pr.insert("Omen of Light", 200.0);
+    pr.insert("Orb of Annulment", 5.0);
+    pr.insert("Greater Exalted Orb", 2.0);
+
+    let mut spec_2s = minimal_rare_spec(
+        "Gloves (INT)",
+        vec![TargetModSpec {
+            label: "+2 Melee Skills".into(),
+            side: AffixSide::Suffix,
+            families: vec!["IncreaseSocketedGemLevel".into()],
+            max_tier: Some(1),
+            allow_desecrated: true,
+            allow_essence: true,
+        }],
+        50.0,
+    );
+    spec_2s.start_rarity = StartRarity::Rare;
+    spec_2s.start_fractured = FRAC_2S_JUNK;
+    spec_2s.start_junk_p = 3; // 3/3 Prefixes full -> Exalt/open-slot Prefix impossible; pure 2-Frac Suffix Cycle!
+    spec_2s.start_junk_s = 3; // 2 fractured junk suffixes + 1 unfractured Desecrated junk suffix!
+    spec_2s.start_desec_state = poe2_craft_sim::DESEC_JUNK_S;
+    spec_2s.allow_desecrate = true;
+    spec_2s.allow_essences = true;
+    spec_2s.allow_omen_of_light = true;
+    spec_2s.allow_annul = false;
+    spec_2s.allow_chaos = false;
+    spec_2s.rollouts = 15_000;
+    spec_2s.seed = 2026;
+
+    let sol_2s = solve_mdp(&gloves_db, &spec_2s, &pr).expect("2-frac Suffix Gloves solves");
+    assert!(
+        sol_2s.bellman_residual < 1e-9,
+        "bellman_residual = {}",
+        sol_2s.bellman_residual
+    );
+    assert!(
+        sol_2s
+            .policy
+            .iter()
+            .any(|r| r.action.contains("Perfect Essence of Opulence (scrub desec)")),
+        "optimal policy must use Scrubber Essence on DESEC_JUNK_S: {:?}",
+        sol_2s.policy
+    );
+    let replace_row = sol_2s
+        .policy
+        .iter()
+        .find(|r| r.action.contains("Dextral Necro (replace)"))
+        .expect("optimal policy must use Dextral Necro (replace) to close the Double Fracture Essence Cycle");
+    assert!(
+        !sol_2s
+            .policy
+            .iter()
+            .any(|r| r.action.contains("Omen of Light")),
+        "optimal policy must NEVER pay 10d Omen of Light when 0.05d Scrubber Essence cycle exists: {:?}",
+        sol_2s.policy
+    );
+
+    // Exact closed-form verification on the 2-state cycle:
+    // Start state is `3P/3S [desec:junkS] [frac:2S]` -> Scrubber (0.05d) -> Dextral Necro + Rib (0.30d)
+    // = 0.35d per cycle, repeating on miss with hit prob `p_hit = replace_row.p_progress`:
+    // Exact E[rem] = 0.35 / p_hit!
+    let p_hit = replace_row.p_progress;
+    let expected_rem_exact = 0.35 / p_hit;
+    approx_eq(sol_2s.expected_remaining_div, expected_rem_exact, 1e-9);
+    let rel_err = (sol_2s.mc_mean_div - sol_2s.expected_cost_div).abs() / sol_2s.expected_cost_div;
+    assert!(
+        rel_err < 0.02,
+        "2-Frac Essence Cycle MC mean {} drifted {:.2}% from exact {}",
+        sol_2s.mc_mean_div,
+        rel_err * 100.0,
+        sol_2s.expected_cost_div
+    );
+
+    // 2. Validation checks for FRAC_2P_JUNK / FRAC_2S_JUNK:
+    let mut bad_magic = spec_2s.clone();
+    bad_magic.start_rarity = StartRarity::Magic;
+    assert!(matches!(
+        solve_mdp(&gloves_db, &bad_magic, &pr),
+        Err(MdpError::InvalidParameter { .. })
+    ));
+    let mut bad_junk = spec_2s.clone();
+    bad_junk.start_junk_s = 1;
+    assert!(matches!(
+        solve_mdp(&gloves_db, &bad_junk, &pr),
+        Err(MdpError::InvalidParameter { .. })
+    ));
+
+    // 3. 2-Fractured Prefix Amulet (`FRAC_2P_JUNK`) targeting Spirit (Prefix) + +3 Proj (Suffix):
+    let amulet_db = Poe2Db::load_from_str(r#"{
+      "Amulet": {
+        "prefix": [
+          {"family": "BaseSpirit", "tags": ["spirit"], "tiers": [
+            {"ilvl": 75, "weight": 400, "weight_known": true, "str": "+(41—50) to Spirit", "name": "Spirit's"}
+          ]},
+          {"family": "IncreasedLife", "tags": ["life"], "tiers": [
+            {"ilvl": 75, "weight": 1000, "weight_known": true, "str": "+(80—90) to maximum Life", "name": "Athlete's"}
+          ]},
+          {"family": "IncreasedMana", "tags": ["mana"], "tiers": [
+            {"ilvl": 50, "weight": 1200, "weight_known": true, "str": "+(50—65) to maximum Mana", "name": "Sapphire"}
+          ]},
+          {"family": "Accuracy", "tags": ["attack"], "tiers": [
+            {"ilvl": 40, "weight": 1200, "weight_known": true, "str": "+(60—80) to Accuracy Rating", "name": "Sharp"}
+          ]},
+          {"family": "EnergyShield", "tags": ["defences"], "tiers": [
+            {"ilvl": 72, "weight": 1000, "weight_known": true, "str": "+(40—49) to maximum Energy Shield", "name": "Blazing"}
+          ]},
+          {"family": "ArmourPercent", "tags": ["defences"], "tiers": [
+            {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "(20—25)% increased Armour", "name": "Reinforced"}
+          ]},
+          {"family": "EvasionPercent", "tags": ["defences"], "tiers": [
+            {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "(20—25)% increased Evasion Rating", "name": "Agile"}
+          ]}
+        ],
+        "suffix": [
+          {"family": "IncreaseSocketedGemLevel", "tags": ["gem"], "tiers": [
+            {"ilvl": 75, "weight": 200, "weight_known": true, "str": "+3 to Level of all Projectile Skills", "name": "of the Marksman"}
+          ]},
+          {"family": "FireResistance", "tags": ["fire", "resistance"], "tiers": [
+            {"ilvl": 72, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Fire Resistance", "name": "of the Magma"}
+          ]},
+          {"family": "ColdResistance", "tags": ["cold", "resistance"], "tiers": [
+            {"ilvl": 72, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Cold Resistance", "name": "of the Polar"}
+          ]},
+          {"family": "Intelligence", "tags": ["attribute"], "tiers": [
+            {"ilvl": 70, "weight": 1000, "weight_known": true, "str": "+(25—30) to Intelligence", "name": "of the Genius"}
+          ]}
+        ],
+        "desecrated_prefix": [],
+        "desecrated_suffix": [],
+        "perfect_essence": [
+          {"gen": "prefix", "ilvl": 25, "name": "Runic Alloy", "family": "RunicWardPercent", "is_alloy": true, "str": "(24—30)% increased Runic Ward"}
+        ]
+      }
+    }"#).expect("valid 2-frac Amulet db");
+    let mut pr_am = SolverPrices::test_fixture();
+    pr_am.insert("Preserved Collarbone", 1.5);
+    pr_am.insert("Omen of Sinistral Necromancy", 8.0);
+    pr_am.insert("Runic Alloy", 1.0);
+    pr_am.insert("Omen of Light", 220.0);
+
+    let mut spec_2p = minimal_rare_spec(
+        "Amulet",
+        vec![
+            TargetModSpec {
+                label: "T1 Spirit".into(),
+                side: AffixSide::Prefix,
+                families: vec!["BaseSpirit".into()],
+                max_tier: Some(1),
+                allow_desecrated: true,
+                allow_essence: true,
+            },
+            TargetModSpec {
+                label: "+3 Proj".into(),
+                side: AffixSide::Suffix,
+                families: vec!["IncreaseSocketedGemLevel".into()],
+                max_tier: Some(1),
+                allow_desecrated: true,
+                allow_essence: true,
+            },
+        ],
+        20.0,
+    );
+    spec_2p.start_rarity = StartRarity::Rare;
+    spec_2p.start_fractured = FRAC_2P_JUNK;
+    spec_2p.start_junk_p = 2;
+    spec_2p.start_hits = vec![1]; // Already has +3 Proj on Suffix; solve Spirit on 2-Frac Prefix!
+    spec_2p.allow_desecrate = true;
+    spec_2p.allow_essences = true;
+    spec_2p.allow_omen_of_light = true;
+    spec_2p.allow_annul = true;
+    spec_2p.allow_chaos = true;
+    spec_2p.rollouts = 15_000;
+    spec_2p.seed = 42;
+
+    let sol_2p = solve_mdp(&amulet_db, &spec_2p, &pr_am).expect("2-frac Prefix Amulet solves");
+    assert!(sol_2p.bellman_residual < 1e-9);
+    assert!(
+        sol_2p
+            .policy
+            .iter()
+            .all(|r| r.state.junk_p >= 2),
+        "2 fractured prefixes must NEVER be removed by any action: {:?}",
+        sol_2p.policy
+    );
+    assert!(
+        sol_2p
+            .policy
+            .iter()
+            .any(|r| r.action.contains("Runic Alloy (scrub desec)")),
+        "2-Frac Prefix Amulet must use Runic Alloy (scrub desec) in cycle: {:?}",
+        sol_2p.policy
+    );
+    let rel_am = (sol_2p.mc_mean_div - sol_2p.expected_cost_div).abs() / sol_2p.expected_cost_div;
+    assert!(
+        rel_am < 0.03,
+        "2-Frac Prefix Amulet MC mean {} drifted {:.2}% from exact {}",
+        sol_2p.mc_mean_div,
+        rel_am * 100.0,
+        sol_2p.expected_cost_div
+    );
+}
