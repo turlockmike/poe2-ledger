@@ -20,6 +20,7 @@ use crate::craft_sim::{extra_slot_keys_if_needed, load_league_prices, load_poe2d
 /// CLI starting rarity selector matching `poe2_craft_sim::StartRarity`.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, ValueEnum)]
 pub enum StartRarityArg {
+    Normal,
     #[default]
     Magic,
     Rare,
@@ -28,6 +29,7 @@ pub enum StartRarityArg {
 impl From<StartRarityArg> for StartRarity {
     fn from(value: StartRarityArg) -> Self {
         match value {
+            StartRarityArg::Normal => Self::Normal,
             StartRarityArg::Magic => Self::Magic,
             StartRarityArg::Rare => Self::Rare,
         }
@@ -73,7 +75,7 @@ pub struct SolveArgs {
     /// Mark base/bricks as corrupted (disables 3-to-1 Reforging Bench recovery).
     #[arg(long)]
     pub corrupted: bool,
-    /// Starting rarity of the purchased crafting base (`magic` or `rare`).
+    /// Starting rarity of the purchased crafting base (`normal`, `magic`, or `rare`).
     #[arg(long, value_enum)]
     pub start_rarity: Option<StartRarityArg>,
     /// 0-based target indices already present on the starting base (repeatable or comma-separated).
@@ -94,6 +96,9 @@ pub struct SolveArgs {
     /// Disable `Orb of Annulment` (+ Sinistral/Dextral Annulment) moves.
     #[arg(long)]
     pub no_annul: bool,
+    /// Disable `Chaos Orb` / `Greater Chaos Orb` / `Perfect Chaos Orb` reroll moves.
+    #[arg(long)]
+    pub no_chaos: bool,
     /// Disable `Omen of Light + Annul` (junk Desecrated cleanup) moves.
     #[arg(long)]
     pub no_omen_of_light: bool,
@@ -160,14 +165,20 @@ fn slot_side_family_maps(
         if e.family.is_empty() {
             continue;
         }
-        if e.side.eq_ignore_ascii_case("prefix") {
-            prefix_fams
-                .entry(e.family.to_ascii_lowercase())
-                .or_insert_with(|| e.family.clone());
+        let target_map = if e.side.eq_ignore_ascii_case("prefix") {
+            Some(&mut prefix_fams)
         } else if e.side.eq_ignore_ascii_case("suffix") {
-            suffix_fams
-                .entry(e.family.to_ascii_lowercase())
+            Some(&mut suffix_fams)
+        } else {
+            None
+        };
+        if let Some(map) = target_map {
+            map.entry(e.family.to_ascii_lowercase())
                 .or_insert_with(|| e.family.clone());
+            if !e.name.trim().is_empty() {
+                map.entry(e.name.trim().to_ascii_lowercase())
+                    .or_insert_with(|| e.family.clone());
+            }
         }
     }
 
@@ -407,6 +418,7 @@ fn solve_for_args_with_slots(
             allow_desecrate: true,
             allow_lord_omens: true,
             allow_annul: true,
+            allow_chaos: true,
             allow_omen_of_light: true,
             allow_essences: true,
             allow_fracture: false,
@@ -486,6 +498,9 @@ fn solve_for_args_with_slots(
     }
     if args.no_annul {
         spec.allow_annul = false;
+    }
+    if args.no_chaos {
+        spec.allow_chaos = false;
     }
     if args.no_omen_of_light {
         spec.allow_omen_of_light = false;
@@ -589,14 +604,24 @@ pub fn format_solve_terminal(sol: &MdpSolution) -> String {
     if let Some(ref cvb) = sol.craft_vs_buy {
         let _ = writeln!(
             out,
-            "Craft vs Buy: {} | Market {:.2}d vs Craft {:.2}d (savings {:+.2}d, {:+.1}%) | P(craft < buy) = {:.1}%",
-            cvb.verdict.as_str(),
+            "Craft vs Buy: {} | Market {:.2}d vs Craft {:.2}d | Expected Profit {:+.2}d (ROI {:+.1}%, cost {:+.1}% vs market) | P(profit > 0) = {:.1}%",
+            cvb.verdict.profit_label(),
             cvb.market_price_div,
             cvb.expected_craft_cost_div,
             cvb.savings_div,
+            cvb.roi_pct,
             cvb.delta_pct,
             cvb.prob_cheaper_than_buy * 100.0,
         );
+        if cvb.batch_size > 0 {
+            let _ = writeln!(
+                out,
+                "{}-Craft Batch: Expected Profit {:+.2}d | P(batch profit > 0) = {:.1}%",
+                cvb.batch_size,
+                cvb.batch_expected_profit_div,
+                cvb.batch_prob_profitable * 100.0,
+            );
+        }
     }
 
     if !sol.policy.is_empty() {
@@ -735,6 +760,7 @@ mod tests {
             no_desecrate: true,
             no_lord_omens: true,
             no_annul: true,
+            no_chaos: true,
             no_omen_of_light: true,
             no_essences: true,
             side_split: false,
@@ -790,6 +816,133 @@ mod tests {
         let term = format_solve_terminal(&sol);
         assert!(term.contains("Exact Bellman MDP Craft Solver"), "term={term}");
         assert!(term.contains("Craft vs Buy:"), "term={term}");
+        assert!(term.contains("Expected Profit"), "term={term}");
+        assert!(term.contains("P(profit > 0)"), "term={term}");
+        assert!(term.contains("10-Craft Batch:"), "term={term}");
         assert!(term.contains("Optimal Policy"), "term={term}");
+    }
+
+    #[test]
+    fn solve_normal_gloves_with_essence_of_horror_soulcore_target() {
+        let json = r#"{
+          "Gloves (INT)": {
+            "prefix": [
+              {
+                "family": "DefencesPercent",
+                "tags": ["defences"],
+                "tiers": [
+                  {"ilvl": 65, "weight": 1000, "weight_known": true, "str": "(92—100)% increased Energy Shield", "name": "Unassailable"},
+                  {"ilvl": 54, "weight": 1000, "weight_known": true, "str": "(68—79)% increased Energy Shield", "name": "Dazzling"}
+                ]
+              },
+              {
+                "family": "BaseLocalDefences",
+                "tags": ["defences"],
+                "tiers": [
+                  {"ilvl": 54, "weight": 1000, "weight_known": true, "str": "+(48—60) to maximum Energy Shield", "name": "Blazing"},
+                  {"ilvl": 46, "weight": 1000, "weight_known": true, "str": "+(42—47) to maximum Energy Shield", "name": "Seething"},
+                  {"ilvl": 16, "weight": 2000, "weight_known": true, "str": "+(18—24) to maximum Energy Shield", "name": "Glimmering"}
+                ]
+              },
+              {
+                "family": "IncreasedLife",
+                "tags": ["life"],
+                "tiers": [
+                  {"ilvl": 60, "weight": 2000, "weight_known": true, "str": "+(70—89) to maximum Life", "name": "Vigorous"}
+                ]
+              }
+            ],
+            "suffix": [
+              {
+                "family": "FireResistance",
+                "tags": ["fire", "resistance"],
+                "tiers": [
+                  {"ilvl": 72, "weight": 1000, "weight_known": true, "str": "+(41—45)% to Fire Resistance", "name": "of Tzteosh"}
+                ]
+              },
+              {
+                "family": "Intelligence",
+                "tags": ["attribute"],
+                "tiers": [
+                  {"ilvl": 60, "weight": 2000, "weight_known": true, "str": "+(25—30) to Intelligence", "name": "of the Genius"}
+                ]
+              },
+              {
+                "family": "Dexterity",
+                "tags": ["attribute"],
+                "tiers": [
+                  {"ilvl": 20, "weight": 2000, "weight_known": true, "str": "+(10—15) to Dexterity", "name": "of the Fox"}
+                ]
+              }
+            ],
+            "perfect_essence": [
+              {"gen": "suffix", "ilvl": 1, "name": "Essence of Horror", "family": "SoulCore", "str": "60% increased effect of Socketed Augment Items"}
+            ]
+          }
+        }"#;
+        let db = Poe2Db::load_from_str(json).expect("valid Gloves (INT) db");
+        let mut prices = SolverPrices::test_fixture();
+        prices.insert("Orb of Transmutation", 0.02);
+        prices.insert("Orb of Augmentation", 0.02);
+        prices.insert("Regal Orb", 0.06);
+
+        // Parse SoulCore explicitly, inferred, and by Essence name.
+        let t_explicit =
+            parse_target_spec(&db, "Gloves (INT)", "suffix:SoulCore").expect("suffix:SoulCore");
+        assert_eq!(t_explicit.side, AffixSide::Suffix);
+        assert_eq!(t_explicit.families, vec!["SoulCore".to_string()]);
+
+        let t_inferred = parse_target_spec(&db, "Gloves (INT)", "SoulCore").expect("SoulCore");
+        assert_eq!(t_inferred.side, AffixSide::Suffix);
+        assert_eq!(t_inferred.families, vec!["SoulCore".to_string()]);
+
+        let t_by_name = parse_target_spec(&db, "Gloves (INT)", "Essence of Horror")
+            .expect("Essence of Horror");
+        assert_eq!(t_by_name.side, AffixSide::Suffix);
+        assert_eq!(t_by_name.families, vec!["SoulCore".to_string()]);
+
+        let mut args = base_args();
+        args.slot = Some("Gloves (INT)".to_string());
+        args.ilvl = Some(81);
+        args.start_rarity = Some(StartRarityArg::Normal);
+        args.base_cost = Some(1.5);
+        args.market_price = Some(25.0);
+        args.target = vec![
+            "prefix:DefencesPercent:t1".to_string(),
+            "prefix:BaseLocalDefences:t2".to_string(),
+            "suffix:SoulCore".to_string(),
+        ];
+        args.no_annul = false;
+        args.no_chaos = false;
+        args.no_desecrate = false;
+        args.no_essences = false;
+        args.no_omen_of_light = false;
+        args.rollouts = Some(5_000);
+
+        let sol = solve_for_args(&db, &args, &prices).expect("solve Normal Gloves with SoulCore");
+        assert_eq!(sol.start_state.rarity, 0);
+        assert!(sol.bellman_residual < 1e-9);
+        assert!(
+            sol.policy
+                .iter()
+                .any(|r| r.action.contains("Essence of Horror")),
+            "expected Essence of Horror in policy: {:?}",
+            sol.policy
+        );
+        let term = format_solve_terminal(&sol);
+        assert!(
+            term.contains("PROFITABLE (CRAFT)"),
+            "expected PROFITABLE (CRAFT) in terminal output: {term}"
+        );
+        assert!(term.contains("10-Craft Batch:"), "term={term}");
+
+        // Flip market price below expected craft cost -> NOT PROFITABLE (BUY)
+        args.market_price = Some(1.0);
+        let sol_buy = solve_for_args(&db, &args, &prices).expect("solve buy verdict");
+        let term_buy = format_solve_terminal(&sol_buy);
+        assert!(
+            term_buy.contains("NOT PROFITABLE (BUY)"),
+            "expected NOT PROFITABLE (BUY) in terminal output: {term_buy}"
+        );
     }
 }

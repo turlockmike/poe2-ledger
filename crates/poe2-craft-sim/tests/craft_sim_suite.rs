@@ -1067,6 +1067,7 @@ fn minimal_rare_spec(slot_key: &str, targets: Vec<TargetModSpec>, base_cost_div:
         allow_desecrate: false,
         allow_lord_omens: false,
         allow_annul: false,
+        allow_chaos: false,
         allow_omen_of_light: false,
         allow_essences: false,
         allow_fracture: false,
@@ -1758,4 +1759,360 @@ fn test_mdp_missing_prices_zero_hardcoding() {
         solve_mdp(&db, &spec_magic, &empty_prices),
         Err(MdpError::UnreachableGoal { .. })
     ));
+}
+
+#[test]
+fn test_mdp_normal_base_transmute_magic_annul_alchemy_and_chaos() {
+    let json = r#"{
+      "Gloves (INT)": {
+        "prefix": [
+          {
+            "family": "DefencesPercent",
+            "tags": ["defences"],
+            "tiers": [
+              {"ilvl": 65, "weight": 1000, "weight_known": true, "str": "(92—100)% increased Energy Shield", "name": "Unassailable"},
+              {"ilvl": 30, "weight": 3000, "weight_known": true, "str": "(43—55)% increased Energy Shield", "name": "Reinforced"}
+            ]
+          },
+          {
+            "family": "BaseLocalDefences",
+            "tags": ["defences"],
+            "tiers": [
+              {"ilvl": 54, "weight": 1000, "weight_known": true, "str": "+(48—60) to maximum Energy Shield", "name": "Blazing"},
+              {"ilvl": 46, "weight": 1000, "weight_known": true, "str": "+(42—47) to maximum Energy Shield", "name": "Seething"},
+              {"ilvl": 16, "weight": 3000, "weight_known": true, "str": "+(18—24) to maximum Energy Shield", "name": "Glimmering"}
+            ]
+          },
+          {
+            "family": "IncreasedLife",
+            "tags": ["life"],
+            "tiers": [
+              {"ilvl": 60, "weight": 2000, "weight_known": true, "str": "+(70—89) to maximum Life", "name": "Vigorous"},
+              {"ilvl": 10, "weight": 2000, "weight_known": true, "str": "+(10—19) to maximum Life", "name": "Hale"}
+            ]
+          },
+          {
+            "family": "IncreasedMana",
+            "tags": ["mana"],
+            "tiers": [
+              {"ilvl": 40, "weight": 2000, "weight_known": true, "str": "+(50—69) to maximum Mana", "name": "Cobalt"}
+            ]
+          }
+        ],
+        "suffix": [
+          {
+            "family": "FireResistance",
+            "tags": ["fire", "resistance"],
+            "tiers": [
+              {"ilvl": 72, "weight": 1000, "weight_known": true, "str": "+(41—45)% to Fire Resistance", "name": "of Tzteosh"},
+              {"ilvl": 20, "weight": 2000, "weight_known": true, "str": "+(16—20)% to Fire Resistance", "name": "of the Hearth"}
+            ]
+          },
+          {
+            "family": "Intelligence",
+            "tags": ["attribute"],
+            "tiers": [
+              {"ilvl": 60, "weight": 2000, "weight_known": true, "str": "+(25—30) to Intelligence", "name": "of the Genius"}
+            ]
+          },
+          {
+            "family": "Dexterity",
+            "tags": ["attribute"],
+            "tiers": [
+              {"ilvl": 20, "weight": 2000, "weight_known": true, "str": "+(10—15) to Dexterity", "name": "of the Fox"}
+            ]
+          }
+        ],
+        "perfect_essence": [
+          {"gen": "suffix", "ilvl": 1, "name": "Essence of Horror", "family": "SoulCore", "str": "60% increased effect of Socketed Augment Items"}
+        ]
+      }
+    }"#;
+    let db = Poe2Db::load_from_str(json).expect("valid Gloves (INT) db");
+    let mut prices = SolverPrices::test_fixture();
+    prices.insert("Orb of Transmutation", 0.02);
+    prices.insert("Orb of Augmentation", 0.02);
+    prices.insert("Regal Orb", 0.06);
+
+    // 1. Validation: Normal starting base rejects non-zero starting mods / desec / frac / crafted.
+    let mut bad_normal = minimal_rare_spec(
+        "Gloves (INT)",
+        vec![TargetModSpec {
+            label: "T1 %ES".into(),
+            side: AffixSide::Prefix,
+            families: vec!["DefencesPercent".into()],
+            max_tier: Some(1),
+            allow_desecrated: false,
+            allow_essence: false,
+        }],
+        1.0,
+    );
+    bad_normal.start_rarity = StartRarity::Normal;
+    bad_normal.start_junk_p = 1;
+    assert!(matches!(
+        solve_mdp(&db, &bad_normal, &prices),
+        Err(MdpError::InvalidParameter { .. })
+    ));
+    bad_normal.start_junk_p = 0;
+    bad_normal.start_crafted_used = true;
+    assert!(matches!(
+        solve_mdp(&db, &bad_normal, &prices),
+        Err(MdpError::InvalidParameter { .. })
+    ));
+
+    // 2. Normal-base Magic-fishing Annul loop:
+    //    When T2 dilution sits at ilvl 60 (above Perfect Exalt/Regal min_ilvl 50, below
+    //    Perfect Transmute/Augment min_ilvl 70!) on an expensive 20d Normal white base,
+    //    Magic-fishing (Normal -> Perfect Transmute -> Annul <-> Perfect Augment) strictly beats
+    //    upgrading to Rare!
+    let fish_db = Poe2Db::load_from_str(r#"{
+      "Boots (INT)": {
+        "prefix": [
+          {
+            "family": "MovementVelocity",
+            "tags": ["speed"],
+            "tiers": [
+              {"ilvl": 82, "weight": 1000, "weight_known": true, "str": "35% increased Movement Speed", "name": "Hellion's"},
+              {"ilvl": 65, "weight": 12000, "weight_known": true, "str": "30% increased Movement Speed", "name": "Cheetah's"}
+            ]
+          },
+          {
+            "family": "IncreasedLife",
+            "tags": ["life"],
+            "tiers": [
+              {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(70—89) to maximum Life", "name": "Vigorous"}
+            ]
+          }
+        ],
+        "suffix": [
+          {
+            "family": "FireResistance",
+            "tags": ["fire", "resistance"],
+            "tiers": [
+              {"ilvl": 72, "weight": 1000, "weight_known": true, "str": "+(41—45)% to Fire Resistance", "name": "of Tzteosh"}
+            ]
+          }
+        ]
+      }
+    }"#).expect("valid Magic-fishing Boots db");
+    let mut spec_fish = minimal_rare_spec(
+        "Boots (INT)",
+        vec![TargetModSpec {
+            label: "T1 MS".into(),
+            side: AffixSide::Prefix,
+            families: vec!["MovementVelocity".into()],
+            max_tier: Some(1),
+            allow_desecrated: false,
+            allow_essence: false,
+        }],
+        20.0,
+    );
+    spec_fish.ilvl = 82;
+    spec_fish.start_rarity = StartRarity::Normal;
+    spec_fish.allow_annul = true;
+    spec_fish.allow_chaos = false;
+    spec_fish.rollouts = 15_000;
+    spec_fish.seed = 2026;
+    let mut fish_prices = prices.clone();
+    fish_prices.prices_chaos.remove("orb of alchemy");
+
+    let sol_fish = solve_mdp(&fish_db, &spec_fish, &fish_prices).expect("Magic-fishing MDP solves");
+    assert_eq!(sol_fish.start_state.rarity, 0);
+    assert!(
+        sol_fish.bellman_residual < 1e-9,
+        "bellman_residual = {}",
+        sol_fish.bellman_residual
+    );
+    assert!(
+        sol_fish.policy[0].action.contains("Transmutation"),
+        "expected Transmutation from Normal start, got: {:?}",
+        sol_fish.policy[0]
+    );
+    assert!(
+        sol_fish
+            .policy
+            .iter()
+            .any(|r| r.state.rarity == 1 && r.action == "Orb of Annulment"),
+        "expected Magic-rarity Orb of Annulment in Magic-fishing loop: {:?}",
+        sol_fish.policy
+    );
+    assert!(
+        sol_fish
+            .policy
+            .iter()
+            .any(|r| r.state.rarity == 1
+                && r.state.hit_mask == 0
+                && r.state.junk_p == 0
+                && r.state.junk_s == 0
+                && r.action.contains("Augmentation")),
+        "expected 0-mod Magic Augmentation after Annul: {:?}",
+        sol_fish.policy
+    );
+    let fish_rel_err =
+        (sol_fish.mc_mean_div - sol_fish.expected_cost_div).abs() / sol_fish.expected_cost_div;
+    assert!(
+        fish_rel_err < 0.03,
+        "Magic-fishing MC mean {} drifted {:.2}% from exact {}",
+        sol_fish.mc_mean_div,
+        fish_rel_err * 100.0,
+        sol_fish.expected_cost_div
+    );
+
+    // 3. Full Normal-base craft with Transmute + Augment + Annul + Alchemy + Chaos + Essence of Horror (SoulCore)!
+    let mut spec_full = minimal_rare_spec(
+        "Gloves (INT)",
+        vec![
+            TargetModSpec {
+                label: "T1 DefencesPercent".into(),
+                side: AffixSide::Prefix,
+                families: vec!["DefencesPercent".into()],
+                max_tier: Some(1),
+                allow_desecrated: true,
+                allow_essence: true,
+            },
+            TargetModSpec {
+                label: "T1-2 BaseLocalDefences".into(),
+                side: AffixSide::Prefix,
+                families: vec!["BaseLocalDefences".into()],
+                max_tier: Some(2),
+                allow_desecrated: true,
+                allow_essence: true,
+            },
+            TargetModSpec {
+                label: "SoulCore".into(),
+                side: AffixSide::Suffix,
+                families: vec!["SoulCore".into()],
+                max_tier: None,
+                allow_desecrated: true,
+                allow_essence: true,
+            },
+        ],
+        2.0,
+    );
+    spec_full.ilvl = 81;
+    spec_full.start_rarity = StartRarity::Normal;
+    spec_full.allow_annul = true;
+    spec_full.allow_chaos = true;
+    spec_full.allow_desecrate = true;
+    spec_full.allow_essences = true;
+    spec_full.allow_omen_of_light = true;
+    spec_full.market_price_div = Some(30.0);
+    spec_full.rollouts = 15_000;
+    spec_full.seed = 777;
+
+    let sol_full = solve_mdp(&db, &spec_full, &prices).expect("full Normal Gloves MDP solves");
+    assert_eq!(sol_full.start_state.rarity, 0);
+    assert!(
+        sol_full.bellman_residual < 1e-9,
+        "bellman_residual = {}",
+        sol_full.bellman_residual
+    );
+    assert!(
+        sol_full
+            .policy
+            .iter()
+            .any(|r| r.action.contains("Essence of Horror")),
+        "expected Essence of Horror in optimal policy for SoulCore target: {:?}",
+        sol_full.policy
+    );
+    let full_rel_err =
+        (sol_full.mc_mean_div - sol_full.expected_cost_div).abs() / sol_full.expected_cost_div;
+    assert!(
+        full_rel_err < 0.03,
+        "full Normal Gloves MC mean {} drifted {:.2}% from exact {}",
+        sol_full.mc_mean_div,
+        full_rel_err * 100.0,
+        sol_full.expected_cost_div
+    );
+    let cvb = sol_full
+        .craft_vs_buy
+        .as_ref()
+        .expect("craft_vs_buy summary present");
+    assert_eq!(cvb.batch_size, 10);
+    approx_eq(cvb.batch_expected_profit_div, 10.0 * cvb.savings_div, 1e-9);
+    approx_eq(
+        cvb.roi_pct,
+        (cvb.savings_div / cvb.expected_craft_cost_div) * 100.0,
+        1e-9,
+    );
+    assert!(cvb.batch_prob_profitable >= 0.0 && cvb.batch_prob_profitable <= 1.0);
+
+    // 4. Chaos Orb / Greater Chaos Orb / Perfect Chaos Orb on an expensive Rare base:
+    //    Verify Chaos strictly beats buying a new 100d base and matches MC rollout parity < 3%!
+    let mut spec_chaos = minimal_rare_spec(
+        "Gloves (INT)",
+        vec![TargetModSpec {
+            label: "T1 DefencesPercent".into(),
+            side: AffixSide::Prefix,
+            families: vec!["DefencesPercent".into()],
+            max_tier: Some(1),
+            allow_desecrated: false,
+            allow_essence: false,
+        }],
+        100.0,
+    );
+    spec_chaos.ilvl = 81;
+    spec_chaos.start_junk_p = 3;
+    spec_chaos.start_junk_s = 3;
+    spec_chaos.allow_chaos = true;
+    spec_chaos.allow_annul = false;
+    spec_chaos.rollouts = 15_000;
+    spec_chaos.seed = 99;
+
+    let sol_chaos = solve_mdp(&db, &spec_chaos, &prices).expect("Rare Chaos spam MDP solves");
+    assert!(sol_chaos.bellman_residual < 1e-9);
+    assert!(
+        sol_chaos.policy[0].action.contains("Chaos Orb"),
+        "expected Chaos Orb on full 6-mod expensive Rare base: {:?}",
+        sol_chaos.policy[0]
+    );
+    assert!(
+        sol_chaos.expected_cost_div < 110.0,
+        "Chaos spamming should cost far less than restarting 100d bases: {}",
+        sol_chaos.expected_cost_div
+    );
+    let chaos_rel_err =
+        (sol_chaos.mc_mean_div - sol_chaos.expected_cost_div).abs() / sol_chaos.expected_cost_div;
+    assert!(
+        chaos_rel_err < 0.03,
+        "Chaos MC mean {} drifted {:.2}% from exact {}",
+        sol_chaos.mc_mean_div,
+        chaos_rel_err * 100.0,
+        sol_chaos.expected_cost_div
+    );
+
+    // 5. Alchemy on Normal base when only Orb of Alchemy is priced:
+    //    Verifies exact 2P+2S without-replacement math on a 3-family prefix DB.
+    let alch_db = uniform_three_family_db();
+    let mut alch_prices = SolverPrices::empty(20.0, 100.0);
+    alch_prices.insert("Orb of Alchemy", 0.20); // 0.01d
+    let mut spec_alch = minimal_rare_spec(
+        "Ring",
+        vec![TargetModSpec {
+            label: "TargetFam".into(),
+            side: AffixSide::Prefix,
+            families: vec!["TargetFam".into()],
+            max_tier: Some(1),
+            allow_desecrated: false,
+            allow_essence: false,
+        }],
+        1.0,
+    );
+    spec_alch.start_rarity = StartRarity::Normal;
+    spec_alch.allow_chaos = false;
+    spec_alch.allow_annul = false;
+    // Remove Exalt by making TargetFam the ONLY prefix? No, uniform_three_family_db has 3 prefixes:
+    // TargetFam (1000), MissA (2000), MissB (2000).
+    // Draw 1 prefix: p1 = 1/5. Miss -> blocks MissA or MissB (2000), remaining = 3000 -> Draw 2: p2 = 1/3.
+    // Exact Alchemy hit prob in 2P draws = 1 - (4/5)*(2/3) = 7/15!
+    // If Alchemy misses (2P junk = MissA+MissB, 2S junk), Exalted Orb (0.01d) on 3rd prefix is 100% TargetFam!
+    let sol_alch = solve_mdp(&alch_db, &spec_alch, &alch_prices).expect("Normal Alchemy MDP solves");
+    assert_eq!(sol_alch.policy[0].action, "Orb of Alchemy");
+    approx_eq(sol_alch.policy[0].p_progress, 7.0 / 15.0, 1e-12);
+    // Expected remaining = 0.01 (Alch) + (8/15) * 0.01 (Exalt 3rd prefix -> 100% hit)
+    approx_eq(
+        sol_alch.expected_remaining_div,
+        0.01 + (8.0 / 15.0) * 0.01,
+        1e-10,
+    );
 }

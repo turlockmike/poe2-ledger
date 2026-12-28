@@ -23,8 +23,8 @@ use poe2_craft_solver::orbs::ABYSSAL_LORD_OMENS;
 use poe2_craft_solver::poe2db::{EssenceMod, Poe2Db, PooledTier};
 use poe2_craft_solver::solver::{CATALYST_SPECS, SolverPrices};
 use poe2_craft_solver::state::{
-    CAT_ARMOUR, CAT_JEWEL, CAT_JEWELLERY, CAT_QUIVER, CAT_WEAPON, RARITY_MAGIC, RARITY_RARE,
-    SLOT_AMULET, SLOT_RING, slot_category, slot_key_to_id, slot_max_ps,
+    CAT_ARMOUR, CAT_JEWEL, CAT_JEWELLERY, CAT_QUIVER, CAT_WEAPON, RARITY_MAGIC, RARITY_NORMAL,
+    RARITY_RARE, SLOT_AMULET, SLOT_RING, slot_category, slot_key_to_id, slot_max_ps,
 };
 use poe2_craft_solver::{Draw, DrawMod, WELL_CHOICES, shares_group, with_rerolls};
 use serde::{Deserialize, Serialize};
@@ -53,6 +53,10 @@ const POLICY_IMPROVE_TOL: f64 = 1e-11;
 const SINGLETON_DENOM_TOL: f64 = 1e-12;
 /// Craft-vs-Buy toss-up band (`±5%`).
 const TOSSUP_BAND_PCT: f64 = 5.0;
+/// Default batch size used for batch profitability statistics in [`CraftVsBuySummary`].
+pub const DEFAULT_PROFIT_BATCH_SIZE: usize = 10;
+/// Number of deterministic bootstrap batch draws used to estimate `batch_prob_profitable`.
+const BATCH_PROFIT_BOOTSTRAP_DRAWS: usize = 10_000;
 
 /// Desecration state tag inside [`MdpState::desec_state`].
 pub const DESEC_NONE: u8 = 0;
@@ -113,6 +117,7 @@ impl std::error::Error for MdpError {}
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StartRarity {
+    Normal,
     #[default]
     Magic,
     Rare,
@@ -122,6 +127,7 @@ impl StartRarity {
     #[inline]
     pub const fn as_u8(self) -> u8 {
         match self {
+            Self::Normal => RARITY_NORMAL,
             Self::Magic => RARITY_MAGIC,
             Self::Rare => RARITY_RARE,
         }
@@ -240,6 +246,8 @@ pub struct MdpSpec {
     #[serde(default = "default_true")]
     pub allow_annul: bool,
     #[serde(default = "default_true")]
+    pub allow_chaos: bool,
+    #[serde(default = "default_true")]
     pub allow_omen_of_light: bool,
     #[serde(default = "default_true")]
     pub allow_essences: bool,
@@ -261,7 +269,7 @@ pub struct MdpSpec {
 /// Abstract finite MDP crafting state.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct MdpState {
-    /// `1` = Magic, `2` = Rare.
+    /// `0` = Normal, `1` = Magic, `2` = Rare.
     pub rarity: u8,
     /// Bitmask over `0..targets.len()` indicating which target modifiers are present.
     pub hit_mask: u8,
@@ -294,6 +302,14 @@ impl CraftVsBuyVerdict {
             Self::Buy => "BUY",
         }
     }
+
+    pub const fn profit_label(self) -> &'static str {
+        match self {
+            Self::Craft => "PROFITABLE (CRAFT)",
+            Self::TossUp => "BREAK-EVEN (TOSS-UP)",
+            Self::Buy => "NOT PROFITABLE (BUY)",
+        }
+    }
 }
 
 /// Craft-vs-Buy comparison against a known market listing price.
@@ -303,10 +319,22 @@ pub struct CraftVsBuySummary {
     pub expected_craft_cost_div: f64,
     /// Positive when crafting is cheaper than buying (`market_price_div - expected_craft_cost_div`).
     pub savings_div: f64,
+    /// Return on investment percentage (`savings_div / expected_craft_cost_div * 100`).
+    #[serde(default)]
+    pub roi_pct: f64,
     /// Percentage delta of craft cost relative to market price (`(craft - market) / market * 100`).
     pub delta_pct: f64,
-    /// Fraction of Monte Carlo craft rollouts that finished strictly cheaper than `market_price_div`.
+    /// Fraction of Monte Carlo craft rollouts that finished strictly cheaper than `market_price_div` (`P(profit > 0)`).
     pub prob_cheaper_than_buy: f64,
+    /// Batch size used for `batch_expected_profit_div` and `batch_prob_profitable` (default: 10).
+    #[serde(default)]
+    pub batch_size: usize,
+    /// Expected profit across a `batch_size`-craft batch (`batch_size * savings_div`).
+    #[serde(default)]
+    pub batch_expected_profit_div: f64,
+    /// Probability that a `batch_size`-craft batch finishes net-profitable (`sum(costs) < batch_size * market_price_div`).
+    #[serde(default)]
+    pub batch_prob_profitable: f64,
     pub verdict: CraftVsBuyVerdict,
 }
 
@@ -599,6 +627,8 @@ fn side_to_str(side: AffixSide) -> &'static str {
     }
 }
 
+type CachedAlchemyTransitions = (Vec<(MdpState, f64)>, Vec<&'static Estimate>);
+
 struct CraftMdpBuilder<'a> {
     db: &'a Poe2Db,
     prices: &'a SolverPrices,
@@ -618,6 +648,8 @@ struct CraftMdpBuilder<'a> {
     target_cat_masks: Vec<u16>,
     /// Memoized add distributions keyed by `(rarity, hit_mask, junk_p, junk_s, side, min_ilvl, cat_tag_bit)`.
     add_memo: HashMap<AddMemoKey, AddDist>,
+    /// Memoized Orb of Alchemy 2P+2S distributions keyed by post-wipe base `MdpState`.
+    alchemy_memo: HashMap<MdpState, CachedAlchemyTransitions>,
     /// All unpriced currencies skipped during action generation.
     missing_prices: BTreeSet<String>,
 }
@@ -741,10 +773,10 @@ impl<'a> CraftMdpBuilder<'a> {
             start_hit_mask |= 1u8 << idx;
         }
         let (start_hp, start_hs) = hit_counts_for(&targets, start_hit_mask);
-        let (cap_p, cap_s) = if spec.start_rarity == StartRarity::Magic {
-            (1u8, 1u8)
-        } else {
-            (max_p, max_s)
+        let (cap_p, cap_s) = match spec.start_rarity {
+            StartRarity::Normal => (0u8, 0u8),
+            StartRarity::Magic => (1u8, 1u8),
+            StartRarity::Rare => (max_p, max_s),
         };
         if start_hp + spec.start_junk_p > cap_p {
             return Err(MdpError::InvalidParameter {
@@ -763,6 +795,29 @@ impl<'a> CraftMdpBuilder<'a> {
                     spec.start_junk_s
                 ),
             });
+        }
+        if spec.start_rarity == StartRarity::Normal {
+            if spec.start_desec_state != DESEC_NONE {
+                return Err(MdpError::InvalidParameter {
+                    name: "start_desec_state".to_string(),
+                    reason: "Normal (white) starting base cannot have a desecrated modifier"
+                        .to_string(),
+                });
+            }
+            if spec.start_fractured != FRAC_NONE {
+                return Err(MdpError::InvalidParameter {
+                    name: "start_fractured".to_string(),
+                    reason: "Normal (white) starting base cannot have a fractured modifier"
+                        .to_string(),
+                });
+            }
+            if spec.start_crafted_used {
+                return Err(MdpError::InvalidParameter {
+                    name: "start_crafted_used".to_string(),
+                    reason: "Normal (white) starting base cannot have a crafted modifier"
+                        .to_string(),
+                });
+            }
         }
         if spec.start_desec_state > DESEC_HIT {
             return Err(MdpError::InvalidParameter {
@@ -846,6 +901,7 @@ impl<'a> CraftMdpBuilder<'a> {
             junk_candidates_s,
             target_cat_masks,
             add_memo: HashMap::new(),
+            alchemy_memo: HashMap::new(),
             missing_prices: BTreeSet::new(),
         })
     }
@@ -863,10 +919,10 @@ impl<'a> CraftMdpBuilder<'a> {
     }
 
     fn describe_state(&self, st: MdpState) -> String {
-        let rarity_lbl = if st.rarity == RARITY_MAGIC {
-            "Magic"
-        } else {
-            "Rare"
+        let rarity_lbl = match st.rarity {
+            RARITY_NORMAL => "Normal",
+            RARITY_MAGIC => "Magic",
+            _ => "Rare",
         };
         let mut hits = Vec::new();
         for (i, t) in self.targets.iter().enumerate() {
@@ -1261,19 +1317,189 @@ impl<'a> CraftMdpBuilder<'a> {
         if st != self.start {
             acts.push(self.restart_action(st.hit_mask));
         }
-        if st.rarity == RARITY_MAGIC {
+        if st.rarity == RARITY_NORMAL {
+            self.push_transmute_actions(st, &mut acts);
+            self.push_alchemy_actions(st, &mut acts);
+        } else if st.rarity == RARITY_MAGIC {
             self.push_augment_actions(st, &mut acts);
             self.push_regal_actions(st, &mut acts);
             self.push_magic_essence_actions(st, &mut acts);
+            self.push_annul_actions(st, &mut acts);
+            self.push_alchemy_actions(st, &mut acts);
         } else {
             self.push_exalt_actions(st, &mut acts);
             self.push_rare_essence_actions(st, &mut acts);
             self.push_desecrate_actions(st, &mut acts);
             self.push_omen_of_light_actions(st, &mut acts);
             self.push_annul_actions(st, &mut acts);
+            self.push_chaos_actions(st, &mut acts);
             self.push_fracture_actions(st, &mut acts);
         }
         acts
+    }
+
+    fn push_transmute_actions(&mut self, st: MdpState, out: &mut Vec<RawAction>) {
+        let (hp, hs) = self.hit_counts(st.hit_mask);
+        if hp + hs + st.junk_p + st.junk_s > 0 {
+            return;
+        }
+        for (orb, min_ilvl) in [
+            ("Orb of Transmutation", 0u8),
+            ("Greater Orb of Transmutation", 44u8),
+            ("Perfect Orb of Transmutation", 70u8),
+        ] {
+            let Some(cost) = price_div_strict(self.prices, orb, &mut self.missing_prices) else {
+                continue;
+            };
+            let dist = self.add_distribution(
+                RARITY_MAGIC,
+                st.hit_mask,
+                st.junk_p,
+                st.junk_s,
+                AffixSide::Both,
+                min_ilvl,
+                0,
+            );
+            if let Some(act) =
+                self.add_dist_to_action(orb.to_string(), cost, dist, st, RARITY_MAGIC)
+            {
+                out.push(act);
+            }
+        }
+    }
+
+    /// Patch 0.5/1.0 `Orb of Alchemy`: upgrades a Normal or Magic item into a 4-mod Rare
+    /// (`2P + 2S`, clamped to slot caps), wiping unfractured mods while keeping any fractured mod.
+    fn push_alchemy_actions(&mut self, st: MdpState, out: &mut Vec<RawAction>) {
+        let Some(cost) =
+            price_div_strict(self.prices, "Orb of Alchemy", &mut self.missing_prices)
+        else {
+            return;
+        };
+
+        let base_st = match st.fractured {
+            FRAC_JUNK_P => MdpState {
+                rarity: RARITY_RARE,
+                hit_mask: 0,
+                junk_p: 1,
+                junk_s: 0,
+                desec_state: DESEC_NONE,
+                fractured: FRAC_JUNK_P,
+                crafted_used: false,
+            },
+            FRAC_JUNK_S => MdpState {
+                rarity: RARITY_RARE,
+                hit_mask: 0,
+                junk_p: 0,
+                junk_s: 1,
+                desec_state: DESEC_NONE,
+                fractured: FRAC_JUNK_S,
+                crafted_used: false,
+            },
+            FRAC_HIT => {
+                let frac_mask = (0..self.targets.len())
+                    .find(|&i| (st.hit_mask & (1u8 << i)) != 0)
+                    .map_or(0u8, |i| 1u8 << i);
+                MdpState {
+                    rarity: RARITY_RARE,
+                    hit_mask: frac_mask,
+                    junk_p: 0,
+                    junk_s: 0,
+                    desec_state: DESEC_NONE,
+                    fractured: if frac_mask != 0 { FRAC_HIT } else { FRAC_NONE },
+                    crafted_used: false,
+                }
+            }
+            _ => MdpState {
+                rarity: RARITY_RARE,
+                hit_mask: 0,
+                junk_p: 0,
+                junk_s: 0,
+                desec_state: DESEC_NONE,
+                fractured: FRAC_NONE,
+                crafted_used: false,
+            },
+        };
+
+        if let Some((transitions, estimates)) = self.alchemy_memo.get(&base_st) {
+            if !transitions.is_empty() {
+                out.push(RawAction {
+                    name: "Orb of Alchemy".to_string(),
+                    cost_div: cost,
+                    is_restart: false,
+                    transitions: transitions.clone(),
+                    estimates: estimates.clone(),
+                });
+            }
+            return;
+        }
+
+        let (base_hp, base_hs) = self.hit_counts(base_st.hit_mask);
+        let target_p = 2u8.min(self.max_p);
+        let target_s = 2u8.min(self.max_s);
+        let draws_p = target_p.saturating_sub(base_hp + base_st.junk_p);
+        let draws_s = target_s.saturating_sub(base_hs + base_st.junk_s);
+
+        let mut cur: BTreeMap<MdpState, f64> = BTreeMap::new();
+        cur.insert(base_st, 1.0);
+        let mut ests: Vec<&'static Estimate> = Vec::new();
+
+        for (side, count) in [(AffixSide::Prefix, draws_p), (AffixSide::Suffix, draws_s)] {
+            for _ in 0..count {
+                let mut next_map: BTreeMap<MdpState, f64> = BTreeMap::new();
+                for (cur_st, p_cur) in cur {
+                    if p_cur <= 1e-15 {
+                        continue;
+                    }
+                    let dist = self.add_distribution(
+                        RARITY_RARE,
+                        cur_st.hit_mask,
+                        cur_st.junk_p,
+                        cur_st.junk_s,
+                        side,
+                        0,
+                        0,
+                    );
+                    if dist.outcomes.is_empty() {
+                        *next_map.entry(cur_st).or_insert(0.0) += p_cur;
+                        continue;
+                    }
+                    ests.extend(dist.estimates.iter().copied());
+                    for (out_kind, p_add) in dist.outcomes {
+                        let nxt = match out_kind {
+                            AddOutcome::Hit(i) => MdpState {
+                                hit_mask: cur_st.hit_mask | (1u8 << i),
+                                ..cur_st
+                            },
+                            AddOutcome::JunkPrefix => MdpState {
+                                junk_p: cur_st.junk_p + 1,
+                                ..cur_st
+                            },
+                            AddOutcome::JunkSuffix => MdpState {
+                                junk_s: cur_st.junk_s + 1,
+                                ..cur_st
+                            },
+                        };
+                        *next_map.entry(nxt).or_insert(0.0) += p_cur * p_add;
+                    }
+                }
+                cur = next_map;
+            }
+        }
+
+        let transitions = merge_state_transitions(cur.into_iter().collect());
+        let estimates = dedup_estimates(&ests);
+        self.alchemy_memo
+            .insert(base_st, (transitions.clone(), estimates.clone()));
+        if !transitions.is_empty() {
+            out.push(RawAction {
+                name: "Orb of Alchemy".to_string(),
+                cost_div: cost,
+                is_restart: false,
+                transitions,
+                estimates,
+            });
+        }
     }
 
     fn push_augment_actions(&mut self, st: MdpState, out: &mut Vec<RawAction>) {
@@ -1594,109 +1820,64 @@ impl<'a> CraftMdpBuilder<'a> {
         }
         let inv_n = 1.0 / (total_rem as f64);
         let total_junk = st.junk_p + st.junk_s;
+        let unfrac_junk = rem_jp + rem_js;
         let total_hits = st.hit_mask.count_ones() as u8;
+        let unfrac_hits = (p_hits.len() + s_hits.len()) as u8;
+        let junk_has_crafted = st.crafted_used && total_hits == 0;
         let mut raw: Vec<(MdpState, f64)> = Vec::new();
 
         // Removing a prefix junk mod
         if jp_cand > 0 {
             let p_branch = f64::from(jp_cand) * inv_n;
-            if st.desec_state == DESEC_JUNK && total_junk > 0 {
-                let p_clear = 1.0 / f64::from(total_junk);
-                raw.push((
-                    transform(MdpState {
-                        junk_p: st.junk_p - 1,
-                        desec_state: DESEC_NONE,
-                        ..st
-                    }),
-                    p_branch * p_clear,
-                ));
-                if total_junk > 1 {
-                    raw.push((
-                        transform(MdpState {
-                            junk_p: st.junk_p - 1,
-                            desec_state: DESEC_JUNK,
-                            ..st
-                        }),
-                        p_branch * (1.0 - p_clear),
-                    ));
-                }
-            } else {
-                raw.push((
-                    transform(MdpState {
-                        junk_p: st.junk_p - 1,
-                        ..st
-                    }),
-                    p_branch,
-                ));
-            }
+            push_removal_tag_branches(
+                MdpState {
+                    junk_p: st.junk_p - 1,
+                    ..st
+                },
+                p_branch,
+                total_junk,
+                unfrac_junk,
+                st.desec_state == DESEC_JUNK,
+                junk_has_crafted,
+                &transform,
+                &mut raw,
+            );
         }
 
         // Removing a suffix junk mod
         if js_cand > 0 {
             let p_branch = f64::from(js_cand) * inv_n;
-            if st.desec_state == DESEC_JUNK && total_junk > 0 {
-                let p_clear = 1.0 / f64::from(total_junk);
-                raw.push((
-                    transform(MdpState {
-                        junk_s: st.junk_s - 1,
-                        desec_state: DESEC_NONE,
-                        ..st
-                    }),
-                    p_branch * p_clear,
-                ));
-                if total_junk > 1 {
-                    raw.push((
-                        transform(MdpState {
-                            junk_s: st.junk_s - 1,
-                            desec_state: DESEC_JUNK,
-                            ..st
-                        }),
-                        p_branch * (1.0 - p_clear),
-                    ));
-                }
-            } else {
-                raw.push((
-                    transform(MdpState {
-                        junk_s: st.junk_s - 1,
-                        ..st
-                    }),
-                    p_branch,
-                ));
-            }
+            push_removal_tag_branches(
+                MdpState {
+                    junk_s: st.junk_s - 1,
+                    ..st
+                },
+                p_branch,
+                total_junk,
+                unfrac_junk,
+                st.desec_state == DESEC_JUNK,
+                junk_has_crafted,
+                &transform,
+                &mut raw,
+            );
         }
 
         // Removing a target hit mod
         for &hi in ph_cand.iter().chain(sh_cand.iter()) {
             let new_mask = st.hit_mask & !(1u8 << hi);
-            if st.desec_state == DESEC_HIT && total_hits > 0 {
-                let p_clear = 1.0 / f64::from(total_hits);
-                raw.push((
-                    transform(MdpState {
-                        hit_mask: new_mask,
-                        desec_state: DESEC_NONE,
-                        ..st
-                    }),
-                    inv_n * p_clear,
-                ));
-                if total_hits > 1 {
-                    raw.push((
-                        transform(MdpState {
-                            hit_mask: new_mask,
-                            desec_state: DESEC_HIT,
-                            ..st
-                        }),
-                        inv_n * (1.0 - p_clear),
-                    ));
-                }
-            } else {
-                raw.push((
-                    transform(MdpState {
-                        hit_mask: new_mask,
-                        ..st
-                    }),
-                    inv_n,
-                ));
-            }
+            push_removal_tag_branches(
+                MdpState {
+                    hit_mask: new_mask,
+                    ..st
+                },
+                inv_n,
+                total_hits,
+                unfrac_hits,
+                st.desec_state == DESEC_HIT,
+                st.crafted_used,
+                &transform,
+                &mut raw,
+            );
         }
 
         merge_state_transitions(raw)
@@ -2368,6 +2549,80 @@ impl<'a> CraftMdpBuilder<'a> {
         }
     }
 
+    /// PoE2 1.0 `Chaos Orb` (`min_ilvl = 0`), `Greater Chaos Orb` (`min_ilvl = 35`), and
+    /// `Perfect Chaos Orb` (`min_ilvl = 50`): removes 1 random unfractured modifier uniformly,
+    /// then augments a new modifier onto any open side (same side if opposite is full, or
+    /// combined open pool with Family Retention).
+    fn push_chaos_actions(&mut self, st: MdpState, out: &mut Vec<RawAction>) {
+        if !self.spec.allow_chaos {
+            return;
+        }
+        let (_, _, rem_jp, rem_js) = self.removable_counts(st);
+        if rem_jp == 0 && rem_js == 0 {
+            return;
+        }
+
+        let after_remove = self.removal_transitions(st, AffixSide::Both, |s| s);
+        if after_remove.is_empty() {
+            return;
+        }
+
+        for (orb, min_ilvl) in [
+            ("Chaos Orb", 0u8),
+            ("Greater Chaos Orb", 35u8),
+            ("Perfect Chaos Orb", 50u8),
+        ] {
+            let Some(cost) = price_div_strict(self.prices, orb, &mut self.missing_prices) else {
+                continue;
+            };
+            let mut raw: Vec<(MdpState, f64)> = Vec::new();
+            let mut ests: Vec<&'static Estimate> = Vec::new();
+            for &(rem_st, p_rem) in &after_remove {
+                let dist = self.add_distribution(
+                    RARITY_RARE,
+                    rem_st.hit_mask,
+                    rem_st.junk_p,
+                    rem_st.junk_s,
+                    AffixSide::Both,
+                    min_ilvl,
+                    0,
+                );
+                if dist.outcomes.is_empty() {
+                    raw.push((rem_st, p_rem));
+                    continue;
+                }
+                ests.extend(dist.estimates.iter().copied());
+                for (out_kind, p_add) in dist.outcomes {
+                    let nxt = match out_kind {
+                        AddOutcome::Hit(i) => MdpState {
+                            hit_mask: rem_st.hit_mask | (1u8 << i),
+                            ..rem_st
+                        },
+                        AddOutcome::JunkPrefix => MdpState {
+                            junk_p: rem_st.junk_p + 1,
+                            ..rem_st
+                        },
+                        AddOutcome::JunkSuffix => MdpState {
+                            junk_s: rem_st.junk_s + 1,
+                            ..rem_st
+                        },
+                    };
+                    raw.push((nxt, p_rem * p_add));
+                }
+            }
+            let transitions = merge_state_transitions(raw);
+            if !transitions.is_empty() {
+                out.push(RawAction {
+                    name: orb.to_string(),
+                    cost_div: cost,
+                    is_restart: false,
+                    transitions,
+                    estimates: dedup_estimates(&ests),
+                });
+            }
+        }
+    }
+
     fn push_fracture_actions(&mut self, st: MdpState, out: &mut Vec<RawAction>) {
         if !self.spec.allow_fracture || st.fractured != FRAC_NONE || st.hit_mask == 0 {
             return;
@@ -2435,6 +2690,91 @@ impl<'a> CraftMdpBuilder<'a> {
                 transitions,
                 estimates: Vec::new(),
             });
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn push_removal_tag_branches(
+    base_after_remove: MdpState,
+    branch_prob: f64,
+    group_total_before: u8,
+    group_unfrac_before: u8,
+    group_has_desec: bool,
+    group_has_crafted: bool,
+    transform: &impl Fn(MdpState) -> MdpState,
+    raw: &mut Vec<(MdpState, f64)>,
+) {
+    if branch_prob <= 0.0 || group_unfrac_before == 0 {
+        return;
+    }
+    let m_u = f64::from(group_unfrac_before);
+    let m_tot = f64::from(group_total_before.max(group_unfrac_before));
+
+    match (group_has_desec, group_has_crafted) {
+        (false, false) => {
+            raw.push((transform(base_after_remove), branch_prob));
+        }
+        (true, false) => {
+            let p_clear = 1.0 / m_u;
+            raw.push((
+                transform(MdpState {
+                    desec_state: DESEC_NONE,
+                    ..base_after_remove
+                }),
+                branch_prob * p_clear,
+            ));
+            if group_unfrac_before > 1 {
+                raw.push((transform(base_after_remove), branch_prob * (1.0 - p_clear)));
+            }
+        }
+        (false, true) => {
+            let p_clear = 1.0 / m_tot;
+            raw.push((
+                transform(MdpState {
+                    crafted_used: false,
+                    ..base_after_remove
+                }),
+                branch_prob * p_clear,
+            ));
+            if p_clear < 1.0 - 1e-12 {
+                raw.push((transform(base_after_remove), branch_prob * (1.0 - p_clear)));
+            }
+        }
+        (true, true) => {
+            if group_total_before <= 1 {
+                raw.push((
+                    transform(MdpState {
+                        desec_state: DESEC_NONE,
+                        crafted_used: false,
+                        ..base_after_remove
+                    }),
+                    branch_prob,
+                ));
+            } else {
+                let p_desec = 1.0 / m_u;
+                let p_crafted = ((m_u - 1.0) / m_u) * (1.0 / (m_tot - 1.0));
+                let p_neither = (1.0 - p_desec - p_crafted).max(0.0);
+                raw.push((
+                    transform(MdpState {
+                        desec_state: DESEC_NONE,
+                        ..base_after_remove
+                    }),
+                    branch_prob * p_desec,
+                ));
+                if p_crafted > 1e-15 {
+                    raw.push((
+                        transform(MdpState {
+                            crafted_used: false,
+                            ..base_after_remove
+                        }),
+                        branch_prob * p_crafted,
+                    ));
+                }
+                if p_neither > 1e-15 {
+                    raw.push((transform(base_after_remove), branch_prob * p_neither));
+                }
+            }
         }
     }
 }
@@ -3216,14 +3556,41 @@ pub fn solve_mdp_with_slots(
             )
         };
 
-    // 5. Craft-vs-Buy comparison.
+    // 5. Craft-vs-Buy comparison (including ROI and 10-craft batch profitability).
     let craft_vs_buy = spec.market_price_div.map(|buy| {
         let savings_div = buy - expected_cost_div;
+        let roi_pct = if expected_cost_div > 1e-12 {
+            (savings_div / expected_cost_div) * 100.0
+        } else {
+            0.0
+        };
         let delta_pct = ((expected_cost_div - buy) / buy) * 100.0;
         let prob_cheaper_than_buy = if !samples.is_empty() {
             let cheaper = samples.iter().filter(|&&c| c < buy).count();
             (cheaper as f64) / (samples.len() as f64)
         } else if expected_cost_div < buy {
+            1.0
+        } else {
+            0.0
+        };
+        let batch_size = DEFAULT_PROFIT_BATCH_SIZE;
+        let batch_expected_profit_div = (batch_size as f64) * savings_div;
+        let batch_prob_profitable = if !samples.is_empty() {
+            let batch_budget = (batch_size as f64) * buy;
+            let mut batch_rng = SimRng::new(spec.seed ^ 0xBADC_0FFE_E000_0010);
+            let mut profitable_batches = 0usize;
+            for _ in 0..BATCH_PROFIT_BOOTSTRAP_DRAWS {
+                let mut total_cost = 0.0_f64;
+                for _ in 0..batch_size {
+                    let idx = batch_rng.next_usize(samples.len());
+                    total_cost += samples[idx];
+                }
+                if total_cost < batch_budget {
+                    profitable_batches += 1;
+                }
+            }
+            (profitable_batches as f64) / (BATCH_PROFIT_BOOTSTRAP_DRAWS as f64)
+        } else if savings_div > 0.0 {
             1.0
         } else {
             0.0
@@ -3239,8 +3606,12 @@ pub fn solve_mdp_with_slots(
             market_price_div: buy,
             expected_craft_cost_div: expected_cost_div,
             savings_div,
+            roi_pct,
             delta_pct,
             prob_cheaper_than_buy,
+            batch_size,
+            batch_expected_profit_div,
+            batch_prob_profitable,
             verdict,
         }
     });
