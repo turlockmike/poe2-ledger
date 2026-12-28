@@ -10,7 +10,8 @@
 
 use crate::poe2price::normalize_ctrl_alt_c_for_poe2price;
 use poe2_craft_solver::{
-    ParsedItem, ParsedMod, Poe2Db, parse_poe2_item, projected_defences, state_from_parsed,
+    ParsedItem, ParsedMod, Poe2Db, infer_plain_mod_side, parse_poe2_item, projected_defences,
+    state_from_parsed,
 };
 
 /// Canonical modifier text for `Essence of Horror` on Gloves / Boots / Helmets.
@@ -156,6 +157,86 @@ pub fn scale_mod_numbers_floor(line: &str, mult: f64) -> String {
         } else {
             break;
         }
+    }
+    out
+}
+
+struct SynthModEntry {
+    side: String,
+    lines: Vec<String>,
+    clean_low: String,
+    fractured: bool,
+    desecrated: bool,
+    crafted: bool,
+}
+
+fn format_mod_header(side: &str, fractured: bool, desecrated: bool, crafted: bool) -> String {
+    let mut parts: Vec<&str> = Vec::with_capacity(5);
+    if fractured {
+        parts.push("Fractured");
+    }
+    if desecrated {
+        parts.push("Desecrated");
+    }
+    if crafted {
+        parts.push("Crafted");
+    }
+    if side.eq_ignore_ascii_case("suffix") {
+        parts.push("Suffix");
+    } else {
+        parts.push("Prefix");
+    }
+    parts.push("Modifier");
+    format!("{{ {} }}", parts.join(" "))
+}
+
+fn build_synth_mod_entry(
+    slot_key: &str,
+    side_opt: Option<&str>,
+    raw_text: &str,
+    quality_inc_pct: u8,
+    crafted: bool,
+    fractured: bool,
+    desecrated: bool,
+) -> Option<SynthModEntry> {
+    let lines = format_mod_lines(raw_text, quality_inc_pct, crafted, fractured, desecrated);
+    if lines.is_empty() {
+        return None;
+    }
+    let clean_low = strip_inline_roll_ranges(raw_text).trim().to_ascii_lowercase();
+    let side = match side_opt {
+        Some(s) if s.eq_ignore_ascii_case("prefix") => "prefix".to_string(),
+        Some(s) if s.eq_ignore_ascii_case("suffix") => "suffix".to_string(),
+        _ => infer_plain_mod_side(&clean_low, slot_key).to_string(),
+    };
+    Some(SynthModEntry {
+        side,
+        lines,
+        clean_low,
+        fractured,
+        desecrated,
+        crafted,
+    })
+}
+
+/// Render synthesized explicit modifiers into either plain `Ctrl+C` lines (when every modifier's
+/// side is unambiguously inferred and single-line) OR `{ [Fractured] [Desecrated] [Crafted]
+/// Prefix|Suffix Modifier }` blocks whenever any modifier's true side disagrees with plain
+/// `Ctrl+C` inference (e.g. Prefix Rarity on Amulets/Rings/Helmets, Bloodmark Suffixes, or
+/// multi-line hybrids) so downstream continuation parsing (`parse_poe2_item`) never loses side
+/// disambiguation while `normalize_ctrl_alt_c_for_poe2price` still strips headers cleanly.
+fn render_explicit_entries(entries: &[SynthModEntry], slot_key: &str) -> Vec<String> {
+    let needs_headers = entries.iter().any(|e| {
+        e.lines.len() > 1
+            || ((e.side == "prefix" || e.side == "suffix")
+                && infer_plain_mod_side(&e.clean_low, slot_key) != e.side)
+    });
+    let mut out: Vec<String> = Vec::with_capacity(entries.len() * if needs_headers { 2 } else { 1 });
+    for e in entries {
+        if needs_headers {
+            out.push(format_mod_header(&e.side, e.fractured, e.desecrated, e.crafted));
+        }
+        out.extend(e.lines.iter().cloned());
     }
     out
 }
@@ -690,7 +771,33 @@ pub fn remove_mod_and_add(
     mark_fractured: bool,
     mark_desecrated: bool,
 ) -> String {
-    let mut explicit_lines: Vec<String> = Vec::with_capacity(parsed.mods.len() + 2);
+    remove_mod_and_add_with_side(
+        base_text,
+        parsed,
+        remove_idx,
+        add_mod_line,
+        None,
+        mark_crafted,
+        mark_fractured,
+        mark_desecrated,
+    )
+}
+
+/// Same as [`remove_mod_and_add`], carrying an explicit `add_side` (`Some("prefix")` /
+/// `Some("suffix")`) for the added modifier so dual-side modifiers (e.g. Prefix Rarity or
+/// Bloodmark Suffixes) never lose side disambiguation on continuation re-parse.
+#[allow(clippy::too_many_arguments)]
+pub fn remove_mod_and_add_with_side(
+    base_text: &str,
+    parsed: &ParsedItem,
+    remove_idx: Option<usize>,
+    add_mod_line: Option<&str>,
+    add_side: Option<&str>,
+    mark_crafted: bool,
+    mark_fractured: bool,
+    mark_desecrated: bool,
+) -> String {
+    let mut entries: Vec<SynthModEntry> = Vec::with_capacity(parsed.mods.len() + 1);
     let mut any_fractured = mark_fractured || parsed.fractured_item;
     let mut defence_changed = false;
     let mut removed_horror = false;
@@ -708,13 +815,17 @@ pub fn remove_mod_and_add(
         if m.fractured {
             any_fractured = true;
         }
-        explicit_lines.extend(format_mod_lines(
+        if let Some(entry) = build_synth_mod_entry(
+            &parsed.slot_key,
+            Some(&m.side),
             &m.text,
             m.quality_inc_pct,
             m.crafted,
             m.fractured,
             m.desecrated,
-        ));
+        ) {
+            entries.push(entry);
+        }
     }
 
     let added_horror = add_mod_line.is_some_and(is_horror_augment_mod);
@@ -724,15 +835,20 @@ pub fn remove_mod_and_add(
         if mod_touches_local_defence(added) {
             defence_changed = true;
         }
-        explicit_lines.extend(format_mod_lines(
+        if let Some(entry) = build_synth_mod_entry(
+            &parsed.slot_key,
+            add_side,
             added,
             0,
             mark_crafted,
             mark_fractured,
             mark_desecrated,
-        ));
+        ) {
+            entries.push(entry);
+        }
     }
 
+    let explicit_lines = render_explicit_entries(&entries, &parsed.slot_key);
     let mut rebuilt = rebuild_item_with_explicit_lines(base_text, &explicit_lines, any_fractured);
     // When modifying a Magic item (Augment / Annul+Augment), normalize the stale affixed Magic
     // title (e.g. `Unassailable Vaal Gloves`) to canonical `base_type` (`Vaal Gloves`) so
@@ -766,7 +882,17 @@ pub fn remove_mod_and_add(
 /// preserving all existing modifiers, tags, headers, and footers, and refreshing local armour
 /// defences if any added modifier touches ES/EV/AR.
 pub fn add_mods(base_text: &str, parsed: &ParsedItem, added: &[&str]) -> String {
-    let mut explicit_lines: Vec<String> = Vec::with_capacity(parsed.mods.len() + added.len() + 2);
+    let with_sides: Vec<(&str, Option<&str>)> = added.iter().map(|&line| (line, None)).collect();
+    add_mods_with_sides(base_text, parsed, &with_sides)
+}
+
+/// Same as [`add_mods`], carrying optional explicit `"prefix"`/`"suffix"` sides for each added mod.
+pub fn add_mods_with_sides(
+    base_text: &str,
+    parsed: &ParsedItem,
+    added: &[(&str, Option<&str>)],
+) -> String {
+    let mut entries: Vec<SynthModEntry> = Vec::with_capacity(parsed.mods.len() + added.len());
     let mut any_fractured = parsed.fractured_item;
     let mut defence_changed = false;
 
@@ -774,24 +900,33 @@ pub fn add_mods(base_text: &str, parsed: &ParsedItem, added: &[&str]) -> String 
         if m.fractured {
             any_fractured = true;
         }
-        explicit_lines.extend(format_mod_lines(
+        if let Some(entry) = build_synth_mod_entry(
+            &parsed.slot_key,
+            Some(&m.side),
             &m.text,
             m.quality_inc_pct,
             m.crafted,
             m.fractured,
             m.desecrated,
-        ));
+        ) {
+            entries.push(entry);
+        }
     }
 
-    for &line in added {
+    for &(line, side_opt) in added {
         if !line.trim().is_empty() {
             if mod_touches_local_defence(line) {
                 defence_changed = true;
             }
-            explicit_lines.extend(format_mod_lines(line, 0, false, false, false));
+            if let Some(entry) =
+                build_synth_mod_entry(&parsed.slot_key, side_opt, line, 0, false, false, false)
+            {
+                entries.push(entry);
+            }
         }
     }
 
+    let explicit_lines = render_explicit_entries(&entries, &parsed.slot_key);
     let mut rebuilt = rebuild_item_with_explicit_lines(base_text, &explicit_lines, any_fractured);
     // When modifying a Magic item (Augment / Annul+Augment), normalize the stale affixed Magic
     // title (e.g. `Unassailable Vaal Gloves`) to canonical `base_type` (`Vaal Gloves`) so
@@ -819,6 +954,18 @@ pub fn add_two_mods(
     add_mods(base_text, parsed, &[add_mod_a, add_mod_b])
 }
 
+/// Same as [`add_two_mods`], carrying optional explicit sides for each added modifier.
+pub fn add_two_mods_with_sides(
+    base_text: &str,
+    parsed: &ParsedItem,
+    add_mod_a: &str,
+    side_a: Option<&str>,
+    add_mod_b: &str,
+    side_b: Option<&str>,
+) -> String {
+    add_mods_with_sides(base_text, parsed, &[(add_mod_a, side_a), (add_mod_b, side_b)])
+}
+
 /// Strip all unfractured explicit modifiers from `parsed` (preserving any Fractured modifiers),
 /// append `added`, set rarity to `new_rarity` (e.g. Patch 0.5/1.0 `Orb of Alchemy` on Normal or
 /// Magic items), and refresh local armour defence headers when local defences changed.
@@ -828,7 +975,18 @@ pub fn strip_unfractured_mods_and_add(
     added: &[&str],
     new_rarity: &str,
 ) -> String {
-    let mut explicit_lines: Vec<String> = Vec::with_capacity(parsed.mods.len() + added.len() + 2);
+    let with_sides: Vec<(&str, Option<&str>)> = added.iter().map(|&line| (line, None)).collect();
+    strip_unfractured_mods_and_add_with_sides(base_text, parsed, &with_sides, new_rarity)
+}
+
+/// Same as [`strip_unfractured_mods_and_add`], carrying explicit sides for added modifiers.
+pub fn strip_unfractured_mods_and_add_with_sides(
+    base_text: &str,
+    parsed: &ParsedItem,
+    added: &[(&str, Option<&str>)],
+    new_rarity: &str,
+) -> String {
+    let mut entries: Vec<SynthModEntry> = Vec::with_capacity(parsed.mods.len() + added.len());
     let mut any_fractured = parsed.fractured_item;
     let mut defence_changed = false;
     let mut removed_horror = false;
@@ -836,13 +994,17 @@ pub fn strip_unfractured_mods_and_add(
     for m in &parsed.mods {
         if m.fractured {
             any_fractured = true;
-            explicit_lines.extend(format_mod_lines(
+            if let Some(entry) = build_synth_mod_entry(
+                &parsed.slot_key,
+                Some(&m.side),
                 &m.text,
                 m.quality_inc_pct,
                 m.crafted,
                 m.fractured,
                 m.desecrated,
-            ));
+            ) {
+                entries.push(entry);
+            }
         } else {
             if mod_touches_local_defence(&m.text) {
                 defence_changed = true;
@@ -853,16 +1015,21 @@ pub fn strip_unfractured_mods_and_add(
         }
     }
 
-    let added_horror = added.iter().any(|l| is_horror_augment_mod(l));
-    for &line in added {
+    let added_horror = added.iter().any(|&(l, _)| is_horror_augment_mod(l));
+    for &(line, side_opt) in added {
         if !line.trim().is_empty() {
             if mod_touches_local_defence(line) {
                 defence_changed = true;
             }
-            explicit_lines.extend(format_mod_lines(line, 0, false, false, false));
+            if let Some(entry) =
+                build_synth_mod_entry(&parsed.slot_key, side_opt, line, 0, false, false, false)
+            {
+                entries.push(entry);
+            }
         }
     }
 
+    let explicit_lines = render_explicit_entries(&entries, &parsed.slot_key);
     let rebuilt = set_item_rarity_and_base(
         &rebuild_item_with_explicit_lines(base_text, &explicit_lines, any_fractured),
         new_rarity,
@@ -893,17 +1060,22 @@ pub fn strip_unfractured_mods_and_add(
 /// `quality_inc_pct`, `crafted`, and `desecrated` flags, flips `fractured = true` ONLY on
 /// `idx == mod_idx`, and ensures the `Fractured Item` footer is present.
 pub fn fracture_existing_mod(base_text: &str, parsed: &ParsedItem, mod_idx: usize) -> String {
-    let mut explicit_lines: Vec<String> = Vec::with_capacity(parsed.mods.len() + 2);
+    let mut entries: Vec<SynthModEntry> = Vec::with_capacity(parsed.mods.len());
     for (idx, m) in parsed.mods.iter().enumerate() {
         let is_frac = m.fractured || idx == mod_idx;
-        explicit_lines.extend(format_mod_lines(
+        if let Some(entry) = build_synth_mod_entry(
+            &parsed.slot_key,
+            Some(&m.side),
             &m.text,
             m.quality_inc_pct,
             m.crafted,
             is_frac,
             m.desecrated,
-        ));
+        ) {
+            entries.push(entry);
+        }
     }
+    let explicit_lines = render_explicit_entries(&entries, &parsed.slot_key);
     rebuild_item_with_explicit_lines(base_text, &explicit_lines, true)
 }
 
@@ -1016,15 +1188,44 @@ pub fn socket_astrids_creativity(base_text: &str, parsed: &ParsedItem) -> String
         .collect::<Vec<_>>()
         .join("\n--------\n");
 
+    // Preserve explicit Prefix/Suffix headers if any held modifier would be side-ambiguous
+    // when re-parsed as plain Ctrl+C (e.g. Prefix Rarity on Amulets/Rings/Helmets).
+    let preserved = {
+        let mut entries: Vec<SynthModEntry> = Vec::with_capacity(parsed.mods.len());
+        let mut any_fractured = parsed.fractured_item;
+        for m in &parsed.mods {
+            if m.fractured {
+                any_fractured = true;
+            }
+            if let Some(entry) = build_synth_mod_entry(
+                &parsed.slot_key,
+                Some(&m.side),
+                &m.text,
+                m.quality_inc_pct,
+                m.crafted,
+                m.fractured,
+                m.desecrated,
+            ) {
+                entries.push(entry);
+            }
+        }
+        let explicit_lines = render_explicit_entries(&entries, &parsed.slot_key);
+        if explicit_lines.iter().any(|l| l.starts_with('{')) {
+            rebuild_item_with_explicit_lines(&rebuilt, &explicit_lines, any_fractured)
+        } else {
+            rebuilt
+        }
+    };
+
     if let Some(new_def_pct) = reduced_def_rune_pct {
-        return refresh_armour_defence_headers(&rebuilt, parsed, None, Some(new_def_pct));
+        return refresh_armour_defence_headers(&preserved, parsed, None, Some(new_def_pct));
     }
     if let Some((old_phys_pct, new_phys_pct)) = reduced_phys_rune
         && old_phys_pct != new_phys_pct
     {
-        return scale_weapon_phys_header(&rebuilt, parsed, old_phys_pct, new_phys_pct);
+        return scale_weapon_phys_header(&preserved, parsed, old_phys_pct, new_phys_pct);
     }
-    rebuilt
+    preserved
 }
 
 fn scale_weapon_phys_header(
@@ -1082,7 +1283,7 @@ pub fn remove_two_mods_and_add(
     add_mod_b: Option<&str>,
     mark_fractured: bool,
 ) -> String {
-    let mut explicit_lines: Vec<String> = Vec::with_capacity(parsed.mods.len() + 2);
+    let mut entries: Vec<SynthModEntry> = Vec::with_capacity(parsed.mods.len() + 2);
     let mut any_fractured = mark_fractured || parsed.fractured_item;
     let mut defence_changed = false;
 
@@ -1096,26 +1297,42 @@ pub fn remove_two_mods_and_add(
         if m.fractured {
             any_fractured = true;
         }
-        explicit_lines.extend(format_mod_lines(
+        if let Some(entry) = build_synth_mod_entry(
+            &parsed.slot_key,
+            Some(&m.side),
             &m.text,
             m.quality_inc_pct,
             m.crafted,
             m.fractured,
             m.desecrated,
-        ));
+        ) {
+            entries.push(entry);
+        }
     }
 
-    for added_opt in [add_mod_a, add_mod_b] {
+    for (removed_idx, added_opt) in [(remove_idx_a, add_mod_a), (remove_idx_b, add_mod_b)] {
         if let Some(added) = added_opt
             && !added.trim().is_empty()
         {
             if mod_touches_local_defence(added) {
                 defence_changed = true;
             }
-            explicit_lines.extend(format_mod_lines(added, 0, false, mark_fractured, false));
+            let side_opt = parsed.mods.get(removed_idx).map(|m| m.side.as_str());
+            if let Some(entry) = build_synth_mod_entry(
+                &parsed.slot_key,
+                side_opt,
+                added,
+                0,
+                false,
+                mark_fractured,
+                false,
+            ) {
+                entries.push(entry);
+            }
         }
     }
 
+    let explicit_lines = render_explicit_entries(&entries, &parsed.slot_key);
     let mut rebuilt = rebuild_item_with_explicit_lines(base_text, &explicit_lines, any_fractured);
     // When modifying a Magic item (Augment / Annul+Augment), normalize the stale affixed Magic
     // title (e.g. `Unassailable Vaal Gloves`) to canonical `base_type` (`Vaal Gloves`) so
@@ -1325,46 +1542,39 @@ fn remove_catalyst_quality_line(text: &str) -> String {
 /// `Omen of Catalysing Exaltation` consumes all jewellery quality on slam).
 pub fn clear_catalyst_quality(text: &str, parsed: &ParsedItem) -> String {
     let existing_kind = detect_existing_catalyst_kind(text);
-    let mut explicit_lines: Vec<String> = Vec::with_capacity(parsed.mods.len());
+    let mut entries: Vec<SynthModEntry> = Vec::with_capacity(parsed.mods.len());
     let mut any_fractured = parsed.fractured_item;
 
     for m in &parsed.mods {
         if m.fractured {
             any_fractured = true;
         }
-        if m.quality_inc_pct > 0 {
+        let raw = if m.quality_inc_pct > 0 {
             // `Ctrl+Alt+C`: `m.text` already holds the unscaled base roll values.
-            explicit_lines.extend(format_mod_lines(
-                &m.text,
-                0,
-                m.crafted,
-                m.fractured,
-                m.desecrated,
-            ));
+            m.text.clone()
         } else if parsed.quality > 0
             && let Some(ref kind) = existing_kind
             && mod_matches_catalyst_kind(&m.text, kind)
         {
             // Plain `Ctrl+C`: unscale numbers back to Q0% base roll values.
-            let unscaled = unscale_mod_numbers(&m.text, parsed.quality);
-            explicit_lines.extend(format_mod_lines(
-                &unscaled,
-                0,
-                m.crafted,
-                m.fractured,
-                m.desecrated,
-            ));
+            unscale_mod_numbers(&m.text, parsed.quality)
         } else {
-            explicit_lines.extend(format_mod_lines(
-                &m.text,
-                0,
-                m.crafted,
-                m.fractured,
-                m.desecrated,
-            ));
+            m.text.clone()
+        };
+        if let Some(entry) = build_synth_mod_entry(
+            &parsed.slot_key,
+            Some(&m.side),
+            &raw,
+            0,
+            m.crafted,
+            m.fractured,
+            m.desecrated,
+        ) {
+            entries.push(entry);
         }
     }
 
+    let explicit_lines = render_explicit_entries(&entries, &parsed.slot_key);
     let rebuilt = rebuild_item_with_explicit_lines(text, &explicit_lines, any_fractured);
     remove_catalyst_quality_line(&rebuilt)
 }
@@ -1392,14 +1602,14 @@ pub fn set_catalyst_quality(
     let switching_cat = existing_kind.is_some() && !existing_same_cat;
 
     let mult_target = 1.0 + (target_q as f64) * 0.01;
-    let mut explicit_lines: Vec<String> = Vec::with_capacity(parsed.mods.len());
+    let mut entries: Vec<SynthModEntry> = Vec::with_capacity(parsed.mods.len());
     let mut any_fractured = parsed.fractured_item;
 
     for m in &parsed.mods {
         if m.fractured {
             any_fractured = true;
         }
-        if mod_matches_catalyst_kind(&m.text, kind_label) && target_q > 0 {
+        let (raw, q_inc) = if mod_matches_catalyst_kind(&m.text, kind_label) && target_q > 0 {
             let scaled_text = if m.quality_inc_pct > 0 || !existing_same_cat || parsed.quality == 0 {
                 // `m.text` holds unscaled base roll values -> apply target_q directly
                 scale_mod_numbers_floor(&m.text, mult_target)
@@ -1408,13 +1618,7 @@ pub fn set_catalyst_quality(
                 let ratio = mult_target / (1.0 + (parsed.quality as f64) * 0.01);
                 scale_mod_numbers_floor(&m.text, ratio)
             };
-            explicit_lines.extend(format_mod_lines(
-                &scaled_text,
-                0,
-                m.crafted,
-                m.fractured,
-                m.desecrated,
-            ));
+            (scaled_text, 0)
         } else if switching_cat {
             // Switching catalyst kind wipes previous quality scaling back to Q0% first.
             let base_text = if m.quality_inc_pct == 0
@@ -1426,24 +1630,24 @@ pub fn set_catalyst_quality(
             } else {
                 m.text.clone()
             };
-            explicit_lines.extend(format_mod_lines(
-                &base_text,
-                0,
-                m.crafted,
-                m.fractured,
-                m.desecrated,
-            ));
+            (base_text, 0)
         } else {
-            explicit_lines.extend(format_mod_lines(
-                &m.text,
-                m.quality_inc_pct,
-                m.crafted,
-                m.fractured,
-                m.desecrated,
-            ));
+            (m.text.clone(), m.quality_inc_pct)
+        };
+        if let Some(entry) = build_synth_mod_entry(
+            &parsed.slot_key,
+            Some(&m.side),
+            &raw,
+            q_inc,
+            m.crafted,
+            m.fractured,
+            m.desecrated,
+        ) {
+            entries.push(entry);
         }
     }
 
+    let explicit_lines = render_explicit_entries(&entries, &parsed.slot_key);
     let rebuilt = rebuild_item_with_explicit_lines(text, &explicit_lines, any_fractured);
     let q_line = format!("Quality ({kind_label}): +{target_q}% (augmented)");
     upsert_quality_line(&rebuilt, &q_line)
@@ -1537,11 +1741,12 @@ pub fn replace_ele_res_with_chaos_res(text: &str, parsed: &ParsedItem, res_idx: 
     };
     let chaos_pct = void_flux_chaos_res_pct(target_mod);
     let chaos_line = format!("+{chaos_pct}% to Chaos Resistance");
-    remove_mod_and_add(
+    remove_mod_and_add_with_side(
         text,
         parsed,
         Some(res_idx),
         Some(&chaos_line),
+        Some("suffix"),
         false,
         false,
         false,
@@ -1557,11 +1762,12 @@ pub fn add_horror_and_project_runes(
     parsed: &ParsedItem,
     remove_suffix_idx: Option<usize>,
 ) -> String {
-    let with_horror = remove_mod_and_add(
+    let with_horror = remove_mod_and_add_with_side(
         text,
         parsed,
         remove_suffix_idx,
         Some(HORROR_MOD_TEXT),
+        Some("suffix"),
         true,
         false,
         false,

@@ -3123,6 +3123,7 @@ Fractured Item
     let dist = vec![
         (
             crate::craft_advisor::pool_eval::ScoredPoolMod {
+                side: "prefix",
                 text: "Top".into(),
                 family: "A".into(),
                 tier: 1,
@@ -3139,6 +3140,7 @@ Fractured Item
         ),
         (
             crate::craft_advisor::pool_eval::ScoredPoolMod {
+                side: "prefix",
                 text: "Mid".into(),
                 family: "B".into(),
                 tier: 2,
@@ -7488,4 +7490,642 @@ Item Level: 81
     }
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Self-contained Amulet + Gloves `poe2db` fixture with dual-side Amulet Rarity (Prefix 16-19% AND
+/// Suffix 15-18%), `+3 Projectile Skills`, `+31 Int`, `+39% Fire Res`, and Prefix/Suffix Perfect
+/// Essences/Alloys so Double Fracture Essence Cycle regressions test exact PoE2 1.0 rules.
+fn double_fracture_test_poe2db() -> Poe2Db {
+    let raw = r#"{
+      "Amulet": {
+        "prefix": [
+          {"family":"Spirit","tags":["spirit"],"tiers":[
+            {"ilvl":75,"weight":300,"str":"+(41—50) to Spirit","name":"Spirit's"}
+          ]},
+          {"family":"EnergyShield","tags":["defences"],"tiers":[
+            {"ilvl":72,"weight":500,"str":"+(40—49) to maximum Energy Shield","name":"Blazing"}
+          ]},
+          {"family":"ItemFoundRarityIncrease","tags":["drop"],"tiers":[
+            {"ilvl":47,"weight":500,"str":"(16—19)% increased Rarity of Items found","name":"Dragon's"}
+          ]},
+          {"family":"IncreasedLife","tags":["life"],"tiers":[
+            {"ilvl":75,"weight":800,"str":"+(80—90) to maximum Life","name":"Athlete's"}
+          ]},
+          {"family":"IncreasedMana","tags":["mana"],"tiers":[
+            {"ilvl":50,"weight":1200,"str":"+(50—65) to maximum Mana","name":"Sapphire"}
+          ]},
+          {"family":"Accuracy","tags":["attack"],"tiers":[
+            {"ilvl":40,"weight":1400,"str":"+(60—80) to Accuracy Rating","name":"Sharp"}
+          ]}
+        ],
+        "suffix": [
+          {"family":"IncreaseSocketedGemLevel","tags":["projectile","gem"],"tiers":[
+            {"ilvl":75,"weight":150,"str":"+3 to Level of all Projectile Skills","name":"of the Marksman"}
+          ]},
+          {"family":"Intelligence","tags":["attribute"],"tiers":[
+            {"ilvl":70,"weight":900,"str":"+(28—33) to Intelligence","name":"of the Genius"}
+          ]},
+          {"family":"FireResistance","tags":["fire","resistance"],"tiers":[
+            {"ilvl":72,"weight":1000,"str":"+(36—40)% to Fire Resistance","name":"of the Magma"}
+          ]},
+          {"family":"ItemFoundRarityIncrease","tags":["drop"],"tiers":[
+            {"ilvl":40,"weight":500,"str":"(15—18)% increased Rarity of Items found","name":"of Excavation"}
+          ]},
+          {"family":"LightRadius","tags":[],"tiers":[
+            {"ilvl":1,"weight":2000,"str":"10% increased Light Radius","name":"of Radiance"}
+          ]}
+        ],
+        "desecrated_prefix": [
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"Kurgal's","tags":["kurgal_mod"],"str":"Invocated Spells have (10—20)% chance to consume half as much Energy","family":"InvocatedEnergy"},
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"Kurgal's","tags":["kurgal_mod"],"str":"(35—50)% increased Energy Shield from Equipped Body Armour","family":"ESFromBodyArmour"},
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"Kurgal's","tags":["kurgal_mod"],"str":"(15—25)% increased Spell Damage while on Full Energy Shield","family":"SpellDamageOnFullES"}
+        ],
+        "desecrated_suffix": [],
+        "perfect_essence": [
+          {"gen":"prefix","ilvl":1,"name":"Essence of the Breach","family":"MaximumQuality","is_alloy":false,"str":"+20% to Maximum Quality"},
+          {"gen":"prefix","ilvl":25,"name":"Sovereign Alloy","family":"LocalRunicWardPercent","is_alloy":true,"str":"(24—30)% increased Runic Ward"},
+          {"gen":"suffix","ilvl":45,"name":"Swift Alloy","family":"IncreasedCastSpeed","is_alloy":true,"str":"(9—12)% increased Cast Speed"}
+        ]
+      },
+      "Gloves (INT)": {
+        "prefix": [
+          {"family":"LocalEnergyShield","tags":["defences"],"tiers":[
+            {"ilvl":78,"weight":500,"str":"+(50—60) to maximum Energy Shield","name":"Resplendent"}
+          ]},
+          {"family":"LocalIncreasedEnergyShieldPercent","tags":["defences"],"tiers":[
+            {"ilvl":78,"weight":500,"str":"(80—95)% increased Energy Shield","name":"Unfaltering"}
+          ]},
+          {"family":"IncreasedMana","tags":["mana"],"tiers":[
+            {"ilvl":35,"weight":1600,"str":"+(20—35) to maximum Mana","name":"Lapis"}
+          ]}
+        ],
+        "suffix": [
+          {"family":"ChaosResistance","tags":["chaos","resistance"],"tiers":[
+            {"ilvl":75,"weight":400,"str":"+(23—25)% to Chaos Resistance","name":"of Expulsion"}
+          ]},
+          {"family":"FireResistance","tags":["fire","resistance"],"tiers":[
+            {"ilvl":72,"weight":1000,"str":"+(36—40)% to Fire Resistance","name":"of the Magma"}
+          ]},
+          {"family":"ColdResistance","tags":["cold","resistance"],"tiers":[
+            {"ilvl":72,"weight":1000,"str":"+(36—40)% to Cold Resistance","name":"of the Polar"}
+          ]},
+          {"family":"LightningResistance","tags":["lightning","resistance"],"tiers":[
+            {"ilvl":72,"weight":1000,"str":"+(36—40)% to Lightning Resistance","name":"of the Tempest"}
+          ]},
+          {"family":"IgniteDuration","tags":[],"tiers":[
+            {"ilvl":35,"weight":1800,"str":"(12—16)% reduced Ignite Duration on you","name":"of Dousing"}
+          ]}
+        ],
+        "desecrated_prefix": [],
+        "desecrated_suffix": [],
+        "perfect_essence": [
+          {"gen":"suffix","ilvl":45,"name":"Swift Alloy","family":"IncreasedCastSpeed","is_alloy":true,"str":"(9—12)% increased Cast Speed"},
+          {"gen":"prefix","ilvl":25,"name":"Sovereign Alloy","family":"LocalRunicWardPercent","is_alloy":true,"str":"(24—30)% increased Runic Ward"}
+        ]
+      }
+    }"#;
+    Poe2Db::load_from_str(raw).expect("parse double_fracture_test_poe2db")
+}
+
+#[test]
+fn bug1_post_breach_3_fractured_prefix_amulet_with_prefix_rarity_preserves_sides_and_blocks_prefix_necro() {
+    use crate::craft_advisor::eval::{
+        BellmanContext, collect_unique_outcome_texts, compute_policy_continuations,
+    };
+    use crate::poe2price::normalize_ctrl_alt_c_for_poe2price;
+
+    let pdb = double_fracture_test_poe2db();
+    let prices = SolverPrices::test_fixture();
+
+    // Exact Bug 1 amulet: 2 Fractured Prefixes (+45 ES, 17% Rarity) + 1 Desecrated Prefix (+55 Mana)
+    // + 3 Suffixes (+3 Projectile Skills, +31 Int, +39% Fire Res).
+    let root_amulet = "\
+Item Class: Amulets
+Rarity: Rare
+Brimstone Heart
+Solar Amulet
+--------
+Item Level: 82
+--------
++15 to Spirit (implicit)
+--------
+{ Fractured Prefix Modifier \"Blazing\" (Tier: 1) }
++45(40-49) to maximum Energy Shield (fractured)
+{ Fractured Prefix Modifier \"Dragon's\" (Tier: 1) }
+17(16-19)% increased Rarity of Items found (fractured)
+{ Desecrated Prefix Modifier \"Sapphire\" (Tier: 1) }
++55(50-65) to maximum Mana (desecrated)
+{ Suffix Modifier \"of the Marksman\" (Tier: 1) }
++3 to Level of all Projectile Skills
+{ Suffix Modifier \"of the Genius\" (Tier: 1) }
++31(28-33) to Intelligence
+{ Suffix Modifier \"of the Magma\" (Tier: 1) }
++39(36-40)% to Fire Resistance
+--------
+Fractured Item";
+
+    let parsed_root = parse_poe2_item(root_amulet, &pdb).expect("parse root amulet");
+    assert_eq!(parsed_root.prefixes().len(), 3);
+    assert_eq!(parsed_root.suffixes().len(), 3);
+
+    let pricing = make_verdict(20.0, 20.0, None, None, V3PriceSource::LocalModel);
+    let (cands, _) = generate_candidate_moves(&parsed_root, root_amulet, &pdb, &prices, &pricing);
+    let breach = cands
+        .iter()
+        .find(|c| c.move_id == "essence_breach")
+        .expect("2-frac + 1 unfrac Prefix amulet must emit Essence of the Breach");
+    assert_eq!(breach.outcomes.len(), 1, "only the 1 unfractured Desecrated Prefix can be removed");
+
+    let post_breach_txt = breach.outcomes[0]
+        .synthesized_text
+        .as_deref()
+        .expect("Breach outcome must carry synthesized text");
+
+    // 1. Re-parsing the synthesized post-Breach text MUST keep ALL 3 Prefixes as Fractured Prefixes
+    //    and keep `+31 to Intelligence` strictly on Suffix!
+    let post_parsed = parse_poe2_item(post_breach_txt, &pdb).expect("parse post-Breach amulet");
+    let prefixes = post_parsed.prefixes();
+    let suffixes = post_parsed.suffixes();
+    assert_eq!(prefixes.len(), 3, "expected 3 Prefixes, got:\n{post_breach_txt}\n{prefixes:?}");
+    assert_eq!(suffixes.len(), 3, "expected 3 Suffixes, got:\n{post_breach_txt}\n{suffixes:?}");
+    assert!(
+        prefixes.iter().all(|m| m.fractured),
+        "ALL 3 post-Breach Prefixes must be Fractured, got: {prefixes:?}"
+    );
+    assert!(
+        prefixes.iter().any(|m| m.text.contains("Rarity of Items")),
+        "17% Rarity (fractured) must stay on Prefix: {prefixes:?}"
+    );
+    assert!(
+        suffixes.iter().any(|m| m.text.contains("to Intelligence")),
+        "+31 to Intelligence must stay on Suffix (NEVER pushed to Prefix!): {suffixes:?}"
+    );
+
+    // 2. Normalization for pricing/hashing must strip `{ ... }` headers cleanly without duplicating tags!
+    let norm = normalize_ctrl_alt_c_for_poe2price(post_breach_txt);
+    assert!(!norm.contains('{'), "normalized text must strip headers:\n{norm}");
+    assert!(
+        !norm.contains("(fractured) (fractured)"),
+        "normalized text must never duplicate (fractured):\n{norm}"
+    );
+    assert!(
+        !norm.contains("(crafted) (crafted)"),
+        "normalized text must never duplicate (crafted):\n{norm}"
+    );
+
+    // 3. Continuation move generation on post-Breach 3/3 Fractured Prefix amulet must NEVER emit
+    //    any Prefix Desecrate/Necromancy/Cycle move!
+    let (cont_moves, _) = generate_candidate_moves_with_mode(
+        &post_parsed,
+        post_breach_txt,
+        &pdb,
+        &prices,
+        &pricing,
+        &LocalFactorModel::default(),
+        &ModelOverridesFile::default(),
+        MoveGenMode::Continuation,
+    );
+    let cont_ids: Vec<&str> = cont_moves.iter().map(|m| m.move_id.as_str()).collect();
+    assert!(
+        !cont_ids.iter().any(|id| {
+            id.contains("desecrate_full_p")
+                || id.contains("desecrate_open_p")
+                || id.contains("cycle_2frac_p")
+        }),
+        "3/3 ALL-FRACTURED Prefix amulet must NEVER emit Prefix Necromancy/Cycle: {cont_ids:?}"
+    );
+
+    // 4. Depth-2 Bellman Continuation (`compute_policy_continuations`) must also never choose any
+    //    Prefix Necromancy move on the post-Breach 3/3 Fractured Prefix branch!
+    let collected = collect_unique_outcome_texts(&cands, 96);
+    let batch_prices: Vec<Option<f64>> = vec![Some(25.0); collected.unique_texts.len()];
+    let bellman = BellmanContext {
+        root_item_text: root_amulet,
+        pdb: &pdb,
+        prices: &prices,
+        local_model: &LocalFactorModel::default(),
+        overrides: &ModelOverridesFile::default(),
+        depth: 2,
+    };
+    let policy_cont = compute_policy_continuations(
+        &cands,
+        &pricing,
+        0.05,
+        &collected,
+        &batch_prices,
+        &bellman,
+        |texts| vec![Some(26.0); texts.len()],
+    );
+    let post_breach_ch = crate::craft_advisor::eval::canonical_state_hash(post_breach_txt);
+    if let Some(bc) = policy_cont.continuations.get(&post_breach_ch) {
+        assert!(
+            !bc.best_move_id.contains("desecrate_full_p")
+                && !bc.best_move_id.contains("desecrate_open_p")
+                && !bc.best_move_id.contains("cycle_2frac_p"),
+            "Post-Breach continuation policy must never pick illegal Prefix Necromancy: {bc:?}"
+        );
+    }
+
+    // 5. Even on a raw plain Ctrl+C paste with NO `{ ... }` headers, `rebalance_plain_overflow_sides`
+    //    must flip `poe2db`-verified Prefix-eligible `17% Rarity` to Prefix, NEVER Suffix-only `+31 Int`!
+    let plain_parsed = parse_poe2_item(&norm, &pdb).expect("parse plain Ctrl+C post-Breach");
+    assert_eq!(plain_parsed.prefixes().len(), 3);
+    assert!(
+        plain_parsed.prefixes().iter().all(|m| m.fractured),
+        "plain overflow rebalance must flip 17% Rarity (fractured), never +31 Int: {:?}",
+        plain_parsed.prefixes()
+    );
+    assert!(
+        plain_parsed
+            .suffixes()
+            .iter()
+            .any(|m| m.text.contains("to Intelligence")),
+        "plain overflow rebalance must keep +31 Int on Suffix: {:?}",
+        plain_parsed.suffixes()
+    );
+}
+
+#[test]
+fn bug2a_two_fractured_plus_one_open_slot_emits_cycle_with_exact_geometric_cost() {
+    let pdb = double_fracture_test_poe2db();
+    let prices = SolverPrices::test_fixture();
+    let pricing = make_verdict(15.0, 15.0, None, None, V3PriceSource::LocalModel);
+
+    // Teach local model that +50 Spirit is the chase Prefix on Amulet and Chaos Res is chase Suffix on Gloves.
+    let mut ov = ModelOverridesFile::default();
+    ov.mod_mult_overrides
+        .entry("Amulet".into())
+        .or_default()
+        .insert("+# to Spirit".into(), 6.0);
+    ov.mod_mult_overrides
+        .entry("Gloves (INT)".into())
+        .or_default()
+        .insert("+#% to Chaos Resistance".into(), 6.0);
+
+    // Case 1: Amulet with 2 Fractured Prefixes + 1 Open Prefix + 3 Suffixes (other side FULL -> 0 Omen 1st shot!)
+    let amulet_2f_1open = "\
+Item Class: Amulets
+Rarity: Rare
+Brimstone Heart
+Solar Amulet
+--------
+Item Level: 82
+--------
++15 to Spirit (implicit)
+--------
+{ Fractured Prefix Modifier \"Sapphire\" (Tier: 1) }
++55(50-65) to maximum Mana (fractured)
+{ Fractured Prefix Modifier \"Sharp\" (Tier: 1) }
++70(60-80) to Accuracy Rating (fractured)
+{ Suffix Modifier \"of the Marksman\" (Tier: 1) }
++3 to Level of all Projectile Skills
+{ Suffix Modifier \"of the Genius\" (Tier: 1) }
++31(28-33) to Intelligence
+{ Suffix Modifier \"of the Magma\" (Tier: 1) }
++39(36-40)% to Fire Resistance
+--------
+Fractured Item";
+
+    let parsed_am = parse_poe2_item(amulet_2f_1open, &pdb).expect("parse 2-frac + 1-open Amulet");
+    assert_eq!(parsed_am.prefixes().len(), 2);
+    assert_eq!(parsed_am.suffixes().len(), 3);
+
+    for mode in [MoveGenMode::Full, MoveGenMode::Continuation] {
+        let (cands, _) = generate_candidate_moves_with_mode(
+            &parsed_am,
+            amulet_2f_1open,
+            &pdb,
+            &prices,
+            &pricing,
+            &LocalFactorModel::default(),
+            &ov,
+            mode,
+        );
+        let cyc = cands
+            .iter()
+            .find(|c| c.move_id == "cycle_2frac_p")
+            .unwrap_or_else(|| panic!("2-Frac + 1-Open Amulet must emit cycle_2frac_p in {mode:?}"));
+        assert_eq!(cyc.target_slot, "P3");
+        assert_eq!(cyc.target_mod, "Open Prefix");
+        assert!(
+            cyc.action_label.contains("0 Omen 1st shot"),
+            "3/3 full Suffixes -> 1st shot needs 0 Omen: {}",
+            cyc.action_label
+        );
+
+        // Verify exact geometric cost: first_shot_div + (cycles - 1) * repeat_cycle_div
+        let ev = crate::craft_advisor::pool_eval::evaluate_normal_pool_move(
+            &parsed_am,
+            amulet_2f_1open,
+            "prefix",
+            0,
+            poe2_craft_solver::WELL_CHOICES,
+            true,
+            None,
+            1.0,
+            false,
+            true,
+            "Cycle hit",
+            &pdb,
+            &LocalFactorModel::default(),
+            &ov,
+            pricing.fair_div,
+        )
+        .expect("pool eval");
+        let hit_prob = ev.outcomes.iter().find(|o| o.is_hit && o.prob >= 0.005).unwrap().prob.min(1.0);
+        let cycles = 1.0 / hit_prob;
+        let round4 = |v: f64| (v * 10_000.0).round() * 0.0001;
+        let bone_div = round4(prices.price_div("Preserved Collarbone").unwrap());
+        let omen_div = round4(prices.price_div("Omen of Sinistral Necromancy").unwrap());
+        let ess_div = round4(prices.price_div("Sovereign Alloy").unwrap());
+        let first_shot = round4(bone_div); // 0 Omen because Suffixes are 3/3 full!
+        let repeat_cyc = round4(ess_div + omen_div + bone_div);
+        let expected_cost = round4(first_shot + (cycles - 1.0).max(0.0) * repeat_cyc);
+        assert!(
+            (cyc.cost_div - expected_cost).abs() < 2e-3,
+            "Amulet 2-Frac+1Open geometric cost mismatch: got {}, expected {expected_cost} (cycles={cycles:.3})",
+            cyc.cost_div
+        );
+    }
+
+    // Case 2: Gloves with 2 Fractured Suffixes + 1 Open Suffix + 2 Prefixes (other side OPEN -> Omen needed 1st shot!)
+    let gloves_2f_1open = "\
+Item Class: Gloves
+Rarity: Rare
+Grim Grip
+Sirenscale Gloves
+--------
+Energy Shield: 195 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Resplendent\" (Tier: 1) }
++55(50-60) to maximum Energy Shield
+{ Prefix Modifier \"Unfaltering\" (Tier: 1) }
+88(80-95)% increased Energy Shield
+{ Fractured Suffix Modifier \"of the Magma\" (Tier: 1) }
++38(36-40)% to Fire Resistance (fractured)
+{ Fractured Suffix Modifier \"of the Polar\" (Tier: 1) }
++38(36-40)% to Cold Resistance (fractured)
+--------
+Fractured Item";
+
+    let parsed_gl = parse_poe2_item(gloves_2f_1open, &pdb).expect("parse 2-frac + 1-open Gloves");
+    let (gl_cands, _) = generate_candidate_moves_with_mode(
+        &parsed_gl,
+        gloves_2f_1open,
+        &pdb,
+        &prices,
+        &pricing,
+        &LocalFactorModel::default(),
+        &ov,
+        MoveGenMode::Continuation,
+    );
+    let gl_cyc = gl_cands
+        .iter()
+        .find(|c| c.move_id == "cycle_2frac_s")
+        .expect("2-Frac + 1-Open Gloves must emit cycle_2frac_s in Continuation mode");
+    assert_eq!(gl_cyc.target_slot, "S3");
+    assert_eq!(gl_cyc.target_mod, "Open Suffix");
+    assert!(
+        !gl_cyc.action_label.contains("0 Omen 1st shot"),
+        "Open Prefix -> 1st shot MUST use Dextral Necromancy: {}",
+        gl_cyc.action_label
+    );
+
+    let ev_gl = crate::craft_advisor::pool_eval::evaluate_normal_pool_move(
+        &parsed_gl,
+        gloves_2f_1open,
+        "suffix",
+        0,
+        poe2_craft_solver::WELL_CHOICES,
+        true,
+        None,
+        1.0,
+        false,
+        true,
+        "Cycle hit",
+        &pdb,
+        &LocalFactorModel::default(),
+        &ov,
+        pricing.fair_div,
+    )
+    .expect("gloves pool eval");
+    let gl_hit_p = ev_gl.outcomes.iter().find(|o| o.is_hit && o.prob >= 0.005).unwrap().prob.min(1.0);
+    let gl_cycles = 1.0 / gl_hit_p;
+    let round4 = |v: f64| (v * 10_000.0).round() * 0.0001;
+    let rib_div = round4(prices.price_div("Preserved Rib").unwrap());
+    let dex_div = round4(prices.price_div("Omen of Dextral Necromancy").unwrap());
+    let swift_div = round4(prices.price_div("Swift Alloy").unwrap());
+    let gl_first = round4(dex_div + rib_div);
+    let gl_repeat = round4(swift_div + dex_div + rib_div);
+    let gl_expected = round4(gl_first + (gl_cycles - 1.0).max(0.0) * gl_repeat);
+    assert!(
+        (gl_cyc.cost_div - gl_expected).abs() < 2e-3,
+        "Gloves 2-Frac+1Open geometric cost mismatch: got {}, expected {gl_expected}",
+        gl_cyc.cost_div
+    );
+
+    // Guard check: a Desecrated mod or Crafted mod elsewhere blocks 2-Frac + 1-Open Cycle.
+    let with_desec_elsewhere = amulet_2f_1open.replace(
+        "{ Suffix Modifier \"of the Magma\" (Tier: 1) }",
+        "{ Desecrated Suffix Modifier \"of the Magma\" (Tier: 1) }",
+    );
+    let parsed_desec = parse_poe2_item(&with_desec_elsewhere, &pdb).unwrap();
+    let (cands_desec, _) = generate_candidate_moves_with_model(
+        &parsed_desec,
+        &with_desec_elsewhere,
+        &pdb,
+        &prices,
+        &pricing,
+        &LocalFactorModel::default(),
+        &ov,
+    );
+    assert!(
+        !cands_desec.iter().any(|c| c.move_id == "cycle_2frac_p"),
+        "Desecrated mod elsewhere must block 2-Frac + 1-Open Cycle"
+    );
+
+    let with_crafted_elsewhere = amulet_2f_1open.replace(
+        "{ Suffix Modifier \"of the Magma\" (Tier: 1) }",
+        "{ Crafted Suffix Modifier \"of the Magma\" (Tier: 1) }",
+    );
+    let parsed_craft = parse_poe2_item(&with_crafted_elsewhere, &pdb).unwrap();
+    let (cands_craft, _) = generate_candidate_moves_with_model(
+        &parsed_craft,
+        &with_crafted_elsewhere,
+        &pdb,
+        &prices,
+        &pricing,
+        &LocalFactorModel::default(),
+        &ov,
+    );
+    assert!(
+        !cands_craft.iter().any(|c| c.move_id == "cycle_2frac_p"),
+        "Crafted mod filling crafted_cap elsewhere must block 2-Frac + 1-Open Cycle"
+    );
+}
+
+#[test]
+fn bug2b_same_side_2x_forgemark_emits_pairing_and_concrete_2frac_miss_text_unlocking_cycle_continuation() {
+    use crate::craft_advisor::eval::{
+        BellmanContext, canonical_state_hash, collect_unique_outcome_texts,
+        compute_policy_continuations,
+    };
+    use crate::poe2price::{Poe2PriceEstimate, Poe2PriceModFactor};
+
+    let pdb = double_fracture_test_poe2db();
+    let prices = SolverPrices::test_fixture();
+
+    // Unfractured Amulet with:
+    // - 2 dead Prefixes (`+55 Mana`, `+70 Accuracy`) + 1 Open Prefix
+    // - 1 T1 Keeper Suffix (`+3 Projectile Skills`), 1 good Suffix (`+39% Fire Res`), 1 weakest dead Suffix (`10% Light Radius`)
+    // Because `weak[0]` is Suffix (`10% Light Radius`) and `weak[1]` is Prefix (`+70 Accuracy`),
+    // cross-side `forgemark_2x` pairs S3 + P2, while same-side `forgemark_2x_p` MUST ALSO emit for P1 + P2!
+    let amulet_setup = "\
+Item Class: Amulets
+Rarity: Rare
+Dread Talisman
+Solar Amulet
+--------
+Item Level: 82
+--------
++15 to Spirit (implicit)
+--------
+{ Prefix Modifier \"Sapphire\" (Tier: 5) }
++55(50-65) to maximum Mana
+{ Prefix Modifier \"Sharp\" (Tier: 5) }
++70(60-80) to Accuracy Rating
+{ Suffix Modifier \"of the Marksman\" (Tier: 1) }
++3 to Level of all Projectile Skills
+{ Suffix Modifier \"of the Magma\" (Tier: 1) }
++39(36-40)% to Fire Resistance
+{ Suffix Modifier \"of Radiance\" (Tier: 6) }
+10% increased Light Radius";
+
+    let parsed = parse_poe2_item(amulet_setup, &pdb).expect("parse setup amulet");
+    let mut ov = ModelOverridesFile::default();
+    let am_ov = ov.mod_mult_overrides.entry("Amulet".into()).or_default();
+    am_ov.insert("+# to Spirit".into(), 6.0);
+    am_ov.insert("+# to Level of all Projectile Skills".into(), 8.0);
+    am_ov.insert("+#% to Fire Resistance".into(), 2.0);
+    am_ov.insert("#% increased Light Radius".into(), 0.7);
+    am_ov.insert("+# to Accuracy Rating".into(), 0.85);
+    am_ov.insert("+# to maximum Mana".into(), 0.90);
+
+    let mut pricing = make_verdict(8.0, 8.0, None, None, V3PriceSource::LocalModel);
+    pricing.ml_estimate = Some(Poe2PriceEstimate {
+        mod_factors: vec![
+            Poe2PriceModFactor { factor: 0.90, text: "+55 to maximum Mana".into() },
+            Poe2PriceModFactor { factor: 0.85, text: "+70 to Accuracy Rating".into() },
+            Poe2PriceModFactor { factor: 8.0, text: "+3 to Level of all Projectile Skills".into() },
+            Poe2PriceModFactor { factor: 2.0, text: "+39% to Fire Resistance".into() },
+            Poe2PriceModFactor { factor: 0.70, text: "10% increased Light Radius".into() },
+        ],
+        ..Default::default()
+    });
+
+    let (cands, _) = generate_candidate_moves_with_model(
+        &parsed,
+        amulet_setup,
+        &pdb,
+        &prices,
+        &pricing,
+        &LocalFactorModel::default(),
+        &ov,
+    );
+
+    // 1. Both cross-side `forgemark_2x` AND same-side `forgemark_2x_p` must be emitted!
+    assert!(
+        cands.iter().any(|c| c.move_id == "forgemark_2x"),
+        "cross-side forgemark_2x must still be emitted"
+    );
+    let fm_2p = cands
+        .iter()
+        .find(|c| c.move_id == "forgemark_2x_p")
+        .expect("same-side 2x Forgemark (forgemark_2x_p) must be emitted when >= 2 weak Prefixes exist");
+    assert!(
+        fm_2p.target_slot.contains("P1") && fm_2p.target_slot.contains("P2"),
+        "forgemark_2x_p must target both weak Prefixes: {}",
+        fm_2p.target_slot
+    );
+
+    // 2. `Miss both reveals` must carry concrete 2-Fractured `synthesized_text` and `algebra: None`!
+    let miss_out = fm_2p
+        .outcomes
+        .iter()
+        .find(|o| o.label == "Miss both reveals")
+        .expect("forgemark_2x_p must emit Miss both reveals");
+    assert!(
+        miss_out.algebra.is_none(),
+        "Miss both reveals with concrete text must set algebra: None so continuation expands it"
+    );
+    let miss_txt = miss_out
+        .synthesized_text
+        .as_deref()
+        .expect("Miss both reveals must synthesize concrete 2-Fractured text");
+    let miss_parsed = parse_poe2_item(miss_txt, &pdb).expect("parse 2-frac miss text");
+    let miss_prefixes = miss_parsed.prefixes();
+    assert_eq!(
+        miss_prefixes.len(),
+        2,
+        "Miss both reveals on 2P+3S amulet must have 2 Fractured Prefixes + 1 Open Prefix: {miss_prefixes:?}"
+    );
+    assert!(
+        miss_prefixes.iter().all(|m| m.fractured),
+        "Both missed reveal Prefixes must be Fractured: {miss_prefixes:?}"
+    );
+    assert_ne!(
+        miss_prefixes[0].text.to_ascii_lowercase(),
+        miss_prefixes[1].text.to_ascii_lowercase(),
+        "Same-side Miss both reveals must never synthesize duplicate identical modifiers: {miss_prefixes:?}"
+    );
+
+    // 3. Depth-2 Bellman Continuation MUST expand `Miss both reveals` and discover `cycle_2frac_p`!
+    let collected = collect_unique_outcome_texts(&cands, 96);
+    let batch_prices: Vec<Option<f64>> = vec![Some(8.0); collected.unique_texts.len()];
+    let bellman = BellmanContext {
+        root_item_text: amulet_setup,
+        pdb: &pdb,
+        prices: &prices,
+        local_model: &LocalFactorModel::default(),
+        overrides: &ov,
+        depth: 2,
+    };
+    let policy_cont = compute_policy_continuations(
+        &cands,
+        &pricing,
+        0.05,
+        &collected,
+        &batch_prices,
+        &bellman,
+        |texts| {
+            texts
+                .iter()
+                .map(|t| {
+                    // Reward hitting explicit +45 to Spirit (desecrated) (the 2-Frac Cycle target!) at 35d, others at 8d.
+                    if t.contains("+45 to Spirit (desecrated)") {
+                        Some(35.0)
+                    } else {
+                        Some(8.0)
+                    }
+                })
+                .collect()
+        },
+    );
+    let miss_ch = canonical_state_hash(miss_txt);
+    let cont = policy_cont
+        .continuations
+        .get(&miss_ch)
+        .expect("Bellman Continuation must expand forgemark_2x_p Miss both reveals and find a profitable continuation");
+    assert_eq!(
+        cont.best_move_id, "cycle_2frac_p",
+        "Optimal continuation on 2-Fractured + 1-Open miss state must be cycle_2frac_p, got: {cont:?}"
+    );
+    assert!(
+        cont.v1_div > cont.v0_div + 10.0,
+        "2-Frac Cycle continuation must lift Miss branch value significantly: {cont:?}"
+    );
 }

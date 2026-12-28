@@ -8,7 +8,10 @@
 #![forbid(unsafe_code)]
 
 use crate::craft_advisor::moves::{CandidateOutcome, OutcomeAlgebra};
-use crate::craft_advisor::synth::{add_two_mods, remove_mod_and_add, strip_unfractured_mods_and_add};
+use crate::craft_advisor::synth::{
+    add_two_mods_with_sides, remove_mod_and_add_with_side,
+    strip_unfractured_mods_and_add_with_sides,
+};
 use crate::local_model::{LocalFactorModel, ModelOverridesFile, normalize_mod_key_and_roll};
 use poe2_craft_solver::estimates::{
     BLOODMARK_WEIGHTS, CATALYST_WEIGHT, FORGEMARK_REVEAL, SIDE_BY_WEIGHT,
@@ -34,6 +37,7 @@ pub struct ModOddsEntry {
 /// One scored candidate modifier drawn straight from `poe2db_1_0.json`.
 #[derive(Clone, Debug)]
 pub struct ScoredPoolMod {
+    pub side: &'static str,
     pub text: String,
     pub family: String,
     pub tier: u8,
@@ -87,6 +91,9 @@ pub struct ExactPoolEval {
     pub mid_prob: f64,
     /// Full, untruncated text of the representative miss modifier (if a miss branch exists).
     pub miss_mod_text: Option<String>,
+    /// Optional distinct-family alternate miss modifier text so same-side 2x Forgemark never
+    /// synthesizes two identical miss modifiers on the same side.
+    pub alt_miss_mod_text: Option<String>,
     /// What the odds assume because the game data does not say. Empty when nothing is guessed.
     pub estimates: Vec<&'static Estimate>,
 }
@@ -339,9 +346,15 @@ pub fn build_scored_pool(
     if !matches!(desecrated, Desecrated::None) {
         tiers.extend(pdb.desecrated_only_pool(&parsed.slot_key, side, lord, ilvl, &held));
     }
+    let side_static: &'static str = if side.eq_ignore_ascii_case("suffix") {
+        "suffix"
+    } else {
+        "prefix"
+    };
     let score = |t: PooledTier| {
         let text = render_poe2db_midroll_text(&t.text);
         (!text.is_empty()).then(|| ScoredPoolMod {
+            side: side_static,
             est_value_div: estimate_mod_value_div(parsed, &text, t.tier, base_div, model, overrides),
             text,
             family: t.family,
@@ -761,7 +774,13 @@ pub fn evaluate_bloodmark_pool_move(
             } else {
                 1.0
             };
+            let bm_side: &'static str = if bm.side.eq_ignore_ascii_case("suffix") {
+                "suffix"
+            } else {
+                "prefix"
+            };
             Some(ScoredPoolMod {
+                side: bm_side,
                 est_value_div: estimate_mod_value_div(parsed, &text, 1, base_div, model, overrides),
                 text,
                 family: bm.family.clone(),
@@ -1820,14 +1839,14 @@ pub fn evaluate_alchemy_move(
     let p_miss = (sp.p_miss * ss.p_miss).clamp(0.0, 1.0);
     let p_mid = (1.0 - p_top - p_miss).max(0.0);
 
-    let combine = |p_mods: &[String], s_mods: &[String]| -> Vec<String> {
+    let combine = |p_mods: &[String], s_mods: &[String]| -> Vec<(String, &'static str)> {
         let mut all = Vec::with_capacity(p_mods.len() + s_mods.len());
-        all.extend(p_mods.iter().cloned());
-        all.extend(s_mods.iter().cloned());
+        all.extend(p_mods.iter().cloned().map(|m| (m, "prefix")));
+        all.extend(s_mods.iter().cloned().map(|m| (m, "suffix")));
         all
     };
-    let make_label = |prefix: &str, mods: &[String]| -> String {
-        let shown: Vec<String> = mods.iter().take(2).map(|m| short_snippet(m)).collect();
+    let make_label = |prefix: &str, mods: &[(String, &'static str)]| -> String {
+        let shown: Vec<String> = mods.iter().take(2).map(|(m, _)| short_snippet(m)).collect();
         if mods.len() > 2 {
             format!("{prefix} ({} +{} more)", shown.join(" + "), mods.len() - 2)
         } else if !shown.is_empty() {
@@ -1836,9 +1855,10 @@ pub fn evaluate_alchemy_move(
             prefix.to_string()
         }
     };
-    let synth_rare = |mods: &[String]| -> String {
-        let refs: Vec<&str> = mods.iter().map(String::as_str).collect();
-        strip_unfractured_mods_and_add(item_text, parsed, &refs, "Rare")
+    let synth_rare = |mods: &[(String, &'static str)]| -> String {
+        let refs: Vec<(&str, Option<&str>)> =
+            mods.iter().map(|(m, s)| (m.as_str(), Some(*s))).collect();
+        strip_unfractured_mods_and_add_with_sides(item_text, parsed, &refs, "Rare")
     };
 
     // Representative Top combo: if prefix Top dominates, pair P_top with S_mid/miss (or S_top if both likely).
@@ -1974,12 +1994,20 @@ pub fn evaluate_greater_exaltation_move(
         push_est(&CATALYST_WEIGHT);
     }
 
-    let make_outcome = |label: String, prob: f64, is_hit: bool, pair: &(String, String), algebraic_miss: bool| {
+    let make_outcome = |label: String,
+                        prob: f64,
+                        is_hit: bool,
+                        pair: &(String, String),
+                        side_a: Option<&str>,
+                        side_b: Option<&str>,
+                        algebraic_miss: bool| {
         CandidateOutcome {
             label,
             prob,
             is_hit,
-            synthesized_text: Some(add_two_mods(item_text, parsed, &pair.0, &pair.1)),
+            synthesized_text: Some(add_two_mods_with_sides(
+                item_text, parsed, &pair.0, side_a, &pair.1, side_b,
+            )),
             extra_cost_div: 0.0,
             fixed_value_div: None,
             algebra: algebraic_miss.then_some(OutcomeAlgebra::RemoveModFactor {
@@ -2012,6 +2040,8 @@ pub fn evaluate_greater_exaltation_move(
                     ev.both_top.0,
                     true,
                     pair,
+                    Some(side),
+                    Some(side),
                     false,
                 ));
             }
@@ -2023,6 +2053,8 @@ pub fn evaluate_greater_exaltation_move(
                     ev.top_mid.0,
                     true,
                     pair,
+                    Some(side),
+                    Some(side),
                     false,
                 ));
             }
@@ -2034,6 +2066,8 @@ pub fn evaluate_greater_exaltation_move(
                     ev.top_miss.0,
                     true,
                     pair,
+                    Some(side),
+                    Some(side),
                     false,
                 ));
             }
@@ -2045,6 +2079,8 @@ pub fn evaluate_greater_exaltation_move(
                     ev.mid_only.0,
                     true,
                     pair,
+                    Some(side),
+                    Some(side),
                     false,
                 ));
             }
@@ -2056,6 +2092,8 @@ pub fn evaluate_greater_exaltation_move(
                     ev.miss_both.0,
                     false,
                     pair,
+                    Some(side),
+                    Some(side),
                     true,
                 ));
             }
@@ -2114,6 +2152,8 @@ pub fn evaluate_greater_exaltation_move(
                     p_both_top,
                     true,
                     pair,
+                    Some("prefix"),
+                    Some("suffix"),
                     false,
                 ));
             }
@@ -2125,6 +2165,8 @@ pub fn evaluate_greater_exaltation_move(
                     p_top_p,
                     true,
                     pair,
+                    Some("prefix"),
+                    Some("suffix"),
                     false,
                 ));
             }
@@ -2136,6 +2178,8 @@ pub fn evaluate_greater_exaltation_move(
                     p_top_s,
                     true,
                     pair,
+                    Some("prefix"),
+                    Some("suffix"),
                     false,
                 ));
             }
@@ -2147,6 +2191,8 @@ pub fn evaluate_greater_exaltation_move(
                     p_mid_only,
                     true,
                     pair,
+                    Some("prefix"),
+                    Some("suffix"),
                     false,
                 ));
             }
@@ -2158,6 +2204,8 @@ pub fn evaluate_greater_exaltation_move(
                     p_miss_both,
                     false,
                     pair,
+                    Some("prefix"),
+                    Some("suffix"),
                     true,
                 ));
             }
@@ -2249,15 +2297,19 @@ pub fn evaluate_greater_exaltation_move(
             };
             let pair_11_miss = distinct_bucket_pair(&sp.miss_slice, &ss.miss_slice, &ss.dist);
 
-            let pick_dominant = |cands: [(f64, Option<(String, String)>); 3]| -> (f64, Option<(String, String)>) {
+            type SidedPair = (String, String, &'static str, &'static str);
+            type SidedPairCand = (f64, Option<(String, String)>, (&'static str, &'static str));
+            let pick_dominant = |cands: [SidedPairCand; 3]| -> (f64, Option<SidedPair>) {
                 let mut total = 0.0_f64;
                 let mut best_w = -1.0_f64;
-                let mut best_pair: Option<(String, String)> = None;
-                for (w, pair) in cands {
+                let mut best_pair: Option<(String, String, &'static str, &'static str)> = None;
+                for (w, pair, (sa, sb)) in cands {
                     total += w;
-                    if w > best_w && pair.is_some() {
+                    if w > best_w
+                        && let Some((a, b)) = pair
+                    {
                         best_w = w;
-                        best_pair = pair;
+                        best_pair = Some((a, b, sa, sb));
                     }
                 }
                 (total, best_pair)
@@ -2279,84 +2331,126 @@ pub fn evaluate_greater_exaltation_move(
             });
 
             let b_both = pick_dominant([
-                (p_1p1s * q11_both, pair_11_both),
-                (p_2p * ev_2p.as_ref().map_or(0.0, |e| e.both_top.0), ev_2p.as_ref().and_then(|e| e.both_top.1.clone())),
-                (p_2s * ev_2s.as_ref().map_or(0.0, |e| e.both_top.0), ev_2s.as_ref().and_then(|e| e.both_top.1.clone())),
+                (p_1p1s * q11_both, pair_11_both, ("prefix", "suffix")),
+                (
+                    p_2p * ev_2p.as_ref().map_or(0.0, |e| e.both_top.0),
+                    ev_2p.as_ref().and_then(|e| e.both_top.1.clone()),
+                    ("prefix", "prefix"),
+                ),
+                (
+                    p_2s * ev_2s.as_ref().map_or(0.0, |e| e.both_top.0),
+                    ev_2s.as_ref().and_then(|e| e.both_top.1.clone()),
+                    ("suffix", "suffix"),
+                ),
             ]);
             let b_one_p = pick_dominant([
-                (p_1p1s * q11_top_p, pair_11_top_p),
-                (p_2p * ev_2p.as_ref().map_or(0.0, |e| e.top_mid.0 + e.top_miss.0), e2p_one_pair),
-                (0.0, None),
+                (p_1p1s * q11_top_p, pair_11_top_p, ("prefix", "suffix")),
+                (
+                    p_2p * ev_2p.as_ref().map_or(0.0, |e| e.top_mid.0 + e.top_miss.0),
+                    e2p_one_pair,
+                    ("prefix", "prefix"),
+                ),
+                (0.0, None, ("prefix", "prefix")),
             ]);
             let b_one_s = pick_dominant([
-                (p_1p1s * q11_top_s, pair_11_top_s),
-                (p_2s * ev_2s.as_ref().map_or(0.0, |e| e.top_mid.0 + e.top_miss.0), e2s_one_pair),
-                (0.0, None),
+                (p_1p1s * q11_top_s, pair_11_top_s, ("prefix", "suffix")),
+                (
+                    p_2s * ev_2s.as_ref().map_or(0.0, |e| e.top_mid.0 + e.top_miss.0),
+                    e2s_one_pair,
+                    ("suffix", "suffix"),
+                ),
+                (0.0, None, ("suffix", "suffix")),
             ]);
             let b_mid = pick_dominant([
-                (p_1p1s * q11_mid, pair_11_mid),
-                (p_2p * ev_2p.as_ref().map_or(0.0, |e| e.mid_only.0), ev_2p.as_ref().and_then(|e| e.mid_only.1.clone())),
-                (p_2s * ev_2s.as_ref().map_or(0.0, |e| e.mid_only.0), ev_2s.as_ref().and_then(|e| e.mid_only.1.clone())),
+                (p_1p1s * q11_mid, pair_11_mid, ("prefix", "suffix")),
+                (
+                    p_2p * ev_2p.as_ref().map_or(0.0, |e| e.mid_only.0),
+                    ev_2p.as_ref().and_then(|e| e.mid_only.1.clone()),
+                    ("prefix", "prefix"),
+                ),
+                (
+                    p_2s * ev_2s.as_ref().map_or(0.0, |e| e.mid_only.0),
+                    ev_2s.as_ref().and_then(|e| e.mid_only.1.clone()),
+                    ("suffix", "suffix"),
+                ),
             ]);
             let b_miss = pick_dominant([
-                (p_1p1s * q11_miss, pair_11_miss),
-                (p_2p * ev_2p.as_ref().map_or(0.0, |e| e.miss_both.0), ev_2p.as_ref().and_then(|e| e.miss_both.1.clone())),
-                (p_2s * ev_2s.as_ref().map_or(0.0, |e| e.miss_both.0), ev_2s.as_ref().and_then(|e| e.miss_both.1.clone())),
+                (p_1p1s * q11_miss, pair_11_miss, ("prefix", "suffix")),
+                (
+                    p_2p * ev_2p.as_ref().map_or(0.0, |e| e.miss_both.0),
+                    ev_2p.as_ref().and_then(|e| e.miss_both.1.clone()),
+                    ("prefix", "prefix"),
+                ),
+                (
+                    p_2s * ev_2s.as_ref().map_or(0.0, |e| e.miss_both.0),
+                    ev_2s.as_ref().and_then(|e| e.miss_both.1.clone()),
+                    ("suffix", "suffix"),
+                ),
             ]);
 
             let mut outcomes: Vec<CandidateOutcome> = Vec::with_capacity(5);
             if b_both.0 > 1e-4
-                && let Some(ref pair) = b_both.1
+                && let Some((ref a, ref b, sa, sb)) = b_both.1
             {
                 outcomes.push(make_outcome(
-                    format!("Both hit ({} + {})", short_snippet(&pair.0), short_snippet(&pair.1)),
+                    format!("Both hit ({} + {})", short_snippet(a), short_snippet(b)),
                     b_both.0,
                     true,
-                    pair,
+                    &(a.clone(), b.clone()),
+                    Some(sa),
+                    Some(sb),
                     false,
                 ));
             }
             if b_one_p.0 > 1e-4
-                && let Some(ref pair) = b_one_p.1
+                && let Some((ref a, ref b, sa, sb)) = b_one_p.1
             {
                 outcomes.push(make_outcome(
-                    format!("1 of 2 hit ({} + {})", short_snippet(&pair.0), short_snippet(&pair.1)),
+                    format!("1 of 2 hit ({} + {})", short_snippet(a), short_snippet(b)),
                     b_one_p.0,
                     true,
-                    pair,
+                    &(a.clone(), b.clone()),
+                    Some(sa),
+                    Some(sb),
                     false,
                 ));
             }
             if b_one_s.0 > 1e-4
-                && let Some(ref pair) = b_one_s.1
+                && let Some((ref a, ref b, sa, sb)) = b_one_s.1
             {
                 outcomes.push(make_outcome(
-                    format!("1 of 2 hit ({} + {})", short_snippet(&pair.0), short_snippet(&pair.1)),
+                    format!("1 of 2 hit ({} + {})", short_snippet(a), short_snippet(b)),
                     b_one_s.0,
                     true,
-                    pair,
+                    &(a.clone(), b.clone()),
+                    Some(sa),
+                    Some(sb),
                     false,
                 ));
             }
             if b_mid.0 > 1e-4
-                && let Some(ref pair) = b_mid.1
+                && let Some((ref a, ref b, sa, sb)) = b_mid.1
             {
                 outcomes.push(make_outcome(
-                    format!("Mid ({} + {})", short_snippet(&pair.0), short_snippet(&pair.1)),
+                    format!("Mid ({} + {})", short_snippet(a), short_snippet(b)),
                     b_mid.0,
                     true,
-                    pair,
+                    &(a.clone(), b.clone()),
+                    Some(sa),
+                    Some(sb),
                     false,
                 ));
             }
             if b_miss.0 > 1e-4
-                && let Some(ref pair) = b_miss.1
+                && let Some((ref a, ref b, sa, sb)) = b_miss.1
             {
                 outcomes.push(make_outcome(
-                    format!("Miss both ({} + {})", short_snippet(&pair.0), short_snippet(&pair.1)),
+                    format!("Miss both ({} + {})", short_snippet(a), short_snippet(b)),
                     b_miss.0,
                     false,
-                    pair,
+                    &(a.clone(), b.clone()),
+                    Some(sa),
+                    Some(sb),
                     true,
                 ));
             }
@@ -2429,11 +2523,12 @@ fn summarize_pool_move(
                 label: format!("{verb_label} {}", short_snippet(&rep.text)),
                 prob: p_top,
                 is_hit: true,
-                synthesized_text: Some(remove_mod_and_add(
+                synthesized_text: Some(remove_mod_and_add_with_side(
                     item_text,
                     parsed,
                     rep.replaces,
                     Some(&rep.text),
+                    Some(rep.side),
                     false,
                     mark_fractured,
                     mark_desecrated || rep.is_desecrated,
@@ -2455,11 +2550,12 @@ fn summarize_pool_move(
                 label: format!("Mid {}", short_snippet(&rep.text)),
                 prob: p_mid,
                 is_hit: true,
-                synthesized_text: Some(remove_mod_and_add(
+                synthesized_text: Some(remove_mod_and_add_with_side(
                     item_text,
                     parsed,
                     rep.replaces,
                     Some(&rep.text),
+                    Some(rep.side),
                     false,
                     mark_fractured,
                     mark_desecrated || rep.is_desecrated,
@@ -2471,19 +2567,29 @@ fn summarize_pool_move(
         }
     }
     let mut miss_mod_text: Option<String> = None;
+    let mut alt_miss_mod_text: Option<String> = None;
     if !miss_slice.is_empty() {
         let p_miss: f64 = miss_slice.iter().map(|(_, p)| *p).sum();
         if let Some(rep) = representative_bucket_entry(&miss_slice) {
             miss_mod_text = Some(rep.text.clone());
+            let rep_key = pool_family_key(rep);
+            let other_miss: Vec<(ScoredPoolMod, f64)> = miss_slice
+                .iter()
+                .filter(|(m, _)| pool_family_key(m) != rep_key)
+                .cloned()
+                .collect();
+            alt_miss_mod_text =
+                representative_bucket_entry(&other_miss).map(|m| m.text.clone());
             outcomes.push(CandidateOutcome {
                 label: format!("Miss {}", short_snippet(&rep.text)),
                 prob: p_miss,
                 is_hit: false,
-                synthesized_text: Some(remove_mod_and_add(
+                synthesized_text: Some(remove_mod_and_add_with_side(
                     item_text,
                     parsed,
                     rep.replaces,
                     Some(&rep.text),
+                    Some(rep.side),
                     false,
                     mark_fractured,
                     mark_desecrated || rep.is_desecrated,
@@ -2511,6 +2617,7 @@ fn summarize_pool_move(
         mid_mod_text,
         mid_prob,
         miss_mod_text,
+        alt_miss_mod_text,
         estimates,
     })
 }
@@ -2575,11 +2682,12 @@ pub fn evaluate_lord_pool_move(
                 ),
                 prob: p_upg,
                 is_hit: true,
-                synthesized_text: Some(remove_mod_and_add(
+                synthesized_text: Some(remove_mod_and_add_with_side(
                     item_text,
                     parsed,
                     replacing_idx,
                     Some(&rep_upg.text),
+                    Some(side),
                     false,
                     false,
                     true,
@@ -2595,11 +2703,12 @@ pub fn evaluate_lord_pool_move(
                 ),
                 prob: (1.0 - p_upg).max(0.0),
                 is_hit: true,
-                synthesized_text: Some(remove_mod_and_add(
+                synthesized_text: Some(remove_mod_and_add_with_side(
                     item_text,
                     parsed,
                     replacing_idx,
                     Some(&best_lord.text),
+                    Some(side),
                     false,
                     false,
                     true,
@@ -2623,11 +2732,12 @@ pub fn evaluate_lord_pool_move(
                 },
                 prob: 1.0,
                 is_hit: true,
-                synthesized_text: Some(remove_mod_and_add(
+                synthesized_text: Some(remove_mod_and_add_with_side(
                     item_text,
                     parsed,
                     replacing_idx,
                     Some(&best_lord.text),
+                    Some(side),
                     false,
                     false,
                     true,
@@ -2650,11 +2760,12 @@ pub fn evaluate_lord_pool_move(
             ),
             prob: *p0,
             is_hit: true,
-            synthesized_text: Some(remove_mod_and_add(
+            synthesized_text: Some(remove_mod_and_add_with_side(
                 item_text,
                 parsed,
                 replacing_idx,
                 Some(&top0.text),
+                Some(side),
                 false,
                 false,
                 true,
@@ -2674,11 +2785,12 @@ pub fn evaluate_lord_pool_move(
                 ),
                 prob: *p1,
                 is_hit: top1.est_value_div >= root_unified_div * 0.98,
-                synthesized_text: Some(remove_mod_and_add(
+                synthesized_text: Some(remove_mod_and_add_with_side(
                     item_text,
                     parsed,
                     replacing_idx,
                     Some(&top1.text),
+                    Some(side),
                     false,
                     false,
                     true,
@@ -2702,11 +2814,12 @@ pub fn evaluate_lord_pool_move(
                 ),
                 prob: rem_p,
                 is_hit: false,
-                synthesized_text: Some(remove_mod_and_add(
+                synthesized_text: Some(remove_mod_and_add_with_side(
                     item_text,
                     parsed,
                     replacing_idx,
                     Some(&tail_rep.text),
+                    Some(side),
                     false,
                     false,
                     true,
@@ -2732,6 +2845,7 @@ pub fn evaluate_lord_pool_move(
         mid_mod_text: None,
         mid_prob: 0.0,
         miss_mod_text: None,
+        alt_miss_mod_text: None,
         estimates: draw.estimates().to_vec(),
     })
 }
@@ -2788,6 +2902,7 @@ mod pool_eval_unit_tests {
             .rev()
             .map(|i| {
                 let entry = ScoredPoolMod {
+                    side: "prefix",
                     family: format!("Fam{i}"),
                     text: format!("Mod {i}"),
                     tier: 1,
@@ -2816,6 +2931,7 @@ mod pool_eval_unit_tests {
             .iter()
             .enumerate()
             .map(|(i, &w)| ScoredPoolMod {
+                side: "prefix",
                 family: format!("Fam{i}"),
                 text: format!("Mod {i}"),
                 tier: 1,

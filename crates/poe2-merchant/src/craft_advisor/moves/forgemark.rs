@@ -193,10 +193,39 @@ pub(super) fn one_or_two_with_mode(
                 return moves;
             }
         } else {
+            let primary_pair = weak.get(1).map(|&(idx1, _)| (weakest.0, idx1));
             let second = weak.get(1).and_then(|&target| Mark::new(ctx, target));
             let two = second.and_then(|second| two_marks(ctx, currency, unit_div, &first, &second));
             moves.push(one_mark(currency, unit_div, first));
             moves.extend(two);
+
+            // Also emit same-side `2x` Forgemark (`forgemark_2x_p` / `forgemark_2x_s`) whenever
+            // `weak` has >= 2 weak mods on one side that weren't already paired as `(weak[0], weak[1])`,
+            // so Bellman Continuation naturally discovers same-side Double-Fracture setup!
+            for &(side_key, side_letter, move_id) in &[
+                ("prefix", "P", "forgemark_2x_p"),
+                ("suffix", "S", "forgemark_2x_s"),
+            ] {
+                let mut same_iter = weak
+                    .iter()
+                    .copied()
+                    .filter(|&(i, _)| parsed.mods[i].side.eq_ignore_ascii_case(side_key));
+                let (Some(t0), Some(t1)) = (same_iter.next(), same_iter.next()) else {
+                    continue;
+                };
+                if primary_pair.is_some_and(|(p0, p1)| {
+                    (p0 == t0.0 && p1 == t1.0) || (p0 == t1.0 && p1 == t0.0)
+                }) {
+                    continue;
+                }
+                if let (Some(ma), Some(mb)) = (Mark::new(ctx, t0), Mark::new(ctx, t1))
+                    && let Some(mut mv) = two_marks(ctx, currency, unit_div, &ma, &mb)
+                {
+                    mv.move_id = move_id.to_string();
+                    mv.short_name = format!("2x {currency} ({side_letter})");
+                    moves.push(mv);
+                }
+            }
         }
     } else if mode == MoveGenMode::Continuation {
         return moves;
@@ -336,6 +365,35 @@ fn distinct_top_for_b<'a>(same_side: bool, top_a: &str, b: &'a Mark) -> Option<&
         .find(|t| !t.is_empty() && (!same_side || !t.eq_ignore_ascii_case(top_a)))
 }
 
+/// Choose a representative `Miss` mod for `b` that never duplicates `miss_a` on the same side.
+fn distinct_miss_for_b<'a>(same_side: bool, miss_a: &str, b: &'a Mark) -> &'a str {
+    let mb = b.missed_mod();
+    if !mb.is_empty() && (!same_side || !mb.eq_ignore_ascii_case(miss_a)) {
+        return mb;
+    }
+    if let Some(alt) = b.reveal.alt_miss_mod_text.as_deref()
+        && !alt.is_empty()
+        && (!same_side || !alt.eq_ignore_ascii_case(miss_a))
+    {
+        return alt;
+    }
+    let mid = b.mid_mod();
+    if !mid.is_empty() && (!same_side || !mid.eq_ignore_ascii_case(miss_a)) {
+        return mid;
+    }
+    if let Some(last) = b
+        .reveal
+        .top_mod_odds
+        .iter()
+        .rev()
+        .map(|o| o.mod_text.as_str())
+        .find(|t| !t.is_empty() && (!same_side || !t.eq_ignore_ascii_case(miss_a)))
+    {
+        return last;
+    }
+    mb
+}
+
 /// Both marks at once, with the two reveals counted as independent.
 fn two_marks(ctx: &MoveContext, currency: &str, unit_div: f64, a: &Mark, b: &Mark) -> Option<CandidateMove> {
     let mods = &ctx.parsed.mods;
@@ -418,10 +476,26 @@ fn mixed_two_marks(
     })
 }
 
+/// Choose a representative non-Top mod for `other` that never duplicates `chosen` on the same side.
+fn distinct_non_top<'a>(
+    same_side: bool,
+    chosen: &str,
+    preferred: &'a str,
+    other: &'a Mark,
+) -> &'a str {
+    if !preferred.is_empty() && (!same_side || !preferred.eq_ignore_ascii_case(chosen)) {
+        return preferred;
+    }
+    distinct_miss_for_b(same_side, chosen, other)
+}
+
 /// Exact independent product over `(Top, Mid, Miss) × (Top, Mid, Miss)` collapsed cleanly into
 /// 5 disjoint probability buckets (`Both Top`, `Top A + non-Top B`, `non-Top A + Top B`, `Mid only`,
 /// `Miss both`), preserving each mark's exact `Top` probability instead of inflating `Top` over `Mid`.
 fn two_mark_outcomes(ctx: &MoveContext, a: &Mark, b: &Mark, top_a: &str, top_b: &str) -> Vec<CandidateOutcome> {
+    let same_side = ctx.parsed.mods[a.idx]
+        .side
+        .eq_ignore_ascii_case(&ctx.parsed.mods[b.idx].side);
     let (pa_top, pa_mid, pa_miss) = a.bucket_probs();
     let (pb_top, pb_mid, pb_miss) = b.bucket_probs();
 
@@ -464,7 +538,8 @@ fn two_mark_outcomes(ctx: &MoveContext, a: &Mark, b: &Mark, top_a: &str, top_b: 
         });
     }
     if p_top_a_only > 1e-4 {
-        let b_other = if pb_mid >= pb_miss { b.mid_mod() } else { b.missed_mod() };
+        let pref_b = if pb_mid >= pb_miss { b.mid_mod() } else { b.missed_mod() };
+        let b_other = distinct_non_top(same_side, top_a, pref_b, b);
         let label = format!("1 of 2 hit ({} + {})", short_mod_snippet(top_a), short_mod_snippet(b_other));
         outcomes.push(CandidateOutcome {
             prob: p_top_a_only,
@@ -472,7 +547,8 @@ fn two_mark_outcomes(ctx: &MoveContext, a: &Mark, b: &Mark, top_a: &str, top_b: 
         });
     }
     if p_top_b_only > 1e-4 {
-        let a_other = if pa_mid >= pa_miss { a.mid_mod() } else { a.missed_mod() };
+        let pref_a = if pa_mid >= pa_miss { a.mid_mod() } else { a.missed_mod() };
+        let a_other = distinct_non_top(same_side, top_b, pref_a, a);
         let label = format!("1 of 2 hit ({} + {})", short_mod_snippet(a_other), short_mod_snippet(top_b));
         outcomes.push(CandidateOutcome {
             prob: p_top_b_only,
@@ -481,22 +557,28 @@ fn two_mark_outcomes(ctx: &MoveContext, a: &Mark, b: &Mark, top_a: &str, top_b: 
     }
     if p_mid_any > 1e-4 {
         let (ma, mb, label) = if p_mid_both >= p_mid_a_only && p_mid_both >= p_mid_b_only {
+            let ma = a.mid_mod();
+            let mb = distinct_non_top(same_side, ma, b.mid_mod(), b);
             (
-                a.mid_mod(),
-                b.mid_mod(),
-                format!("Mid ({} + {})", short_mod_snippet(a.mid_mod()), short_mod_snippet(b.mid_mod())),
+                ma,
+                mb,
+                format!("Mid ({} + {})", short_mod_snippet(ma), short_mod_snippet(mb)),
             )
         } else if p_mid_a_only >= p_mid_b_only {
+            let ma = a.mid_mod();
+            let mb = distinct_non_top(same_side, ma, b.missed_mod(), b);
             (
-                a.mid_mod(),
-                b.missed_mod(),
-                format!("Mid ({} + miss {})", short_mod_snippet(a.mid_mod()), b.slot),
+                ma,
+                mb,
+                format!("Mid ({} + miss {})", short_mod_snippet(ma), b.slot),
             )
         } else {
+            let mb = b.mid_mod();
+            let ma = distinct_non_top(same_side, mb, a.missed_mod(), a);
             (
-                a.missed_mod(),
-                b.mid_mod(),
-                format!("Mid (miss {} + {})", a.slot, short_mod_snippet(b.mid_mod())),
+                ma,
+                mb,
+                format!("Mid (miss {} + {})", a.slot, short_mod_snippet(mb)),
             )
         };
         outcomes.push(CandidateOutcome {
@@ -505,13 +587,23 @@ fn two_mark_outcomes(ctx: &MoveContext, a: &Mark, b: &Mark, top_a: &str, top_b: 
         });
     }
     if p_neither > 1e-4 {
+        let miss_a = a.missed_mod();
+        let miss_b = distinct_miss_for_b(same_side, miss_a, b);
+        let (synth_miss, algebra) = if !miss_a.is_empty() && !miss_b.is_empty() {
+            (with_mods(miss_a, miss_b), None)
+        } else {
+            (
+                None,
+                Some(OutcomeAlgebra::RemoveModFactor {
+                    removed_factor: (a.factor * b.factor).clamp(0.5, 25.0),
+                }),
+            )
+        };
         outcomes.push(CandidateOutcome {
             prob: p_neither,
             is_hit: false,
-            algebra: Some(OutcomeAlgebra::RemoveModFactor {
-                removed_factor: (a.factor * b.factor).clamp(0.5, 25.0),
-            }),
-            ..CandidateOutcome::certain("Miss both reveals".to_string(), None)
+            algebra,
+            ..CandidateOutcome::certain("Miss both reveals".to_string(), synth_miss)
         });
     }
     outcomes

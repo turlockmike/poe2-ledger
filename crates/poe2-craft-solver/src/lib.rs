@@ -25,8 +25,9 @@ pub use estimates::Estimate;
 pub use parser::{
     ParsedItem, ParsedMod, RankedMove, VisualModSlot, VisualSlots, build_item_warnings,
     build_item_warnings_with_val, build_visual_plan, buyout_note_to_div, compute_belt_flask_score,
-    compute_mod_minion_score, format_buyout_compact, format_target_slot_1based, parse_buyout_note,
-    parse_poe2_item, resolve_slot_key, slot_id_matches_target, state_from_parsed,
+    compute_mod_minion_score, format_buyout_compact, format_target_slot_1based,
+    infer_plain_mod_side, parse_buyout_note, parse_poe2_item, resolve_slot_key,
+    slot_id_matches_target, state_from_parsed,
 };
 pub use poe2db::{
     BloodmarkMod, BreachMod, CORE_POE2DB_SLOTS, DbHealthIssue, DbHealthSeverity, DesecratedMod,

@@ -21,7 +21,7 @@ use crate::craft_advisor::pool_eval::{
     evaluate_alchemy_move, evaluate_combined_single_draw, evaluate_replacement_move,
     render_poe2db_midroll_text,
 };
-use crate::craft_advisor::synth::{remove_mod_and_add, set_item_rarity_and_base};
+use crate::craft_advisor::synth::{remove_mod_and_add_with_side, set_item_rarity_and_base};
 use std::collections::HashSet;
 
 /// Emit legal, data-driven crafting moves for Normal and Magic items.
@@ -406,11 +406,12 @@ fn best_greater_essence(ctx: &MoveContext) -> Option<CandidateMove> {
         if !seen.insert(dedup_key) {
             continue;
         }
-        let upgraded_raw = remove_mod_and_add(
+        let upgraded_raw = remove_mod_and_add_with_side(
             ctx.item_text,
             ctx.parsed,
             None,
             Some(&mid_text),
+            Some(&ess.side),
             true,
             false,
             false,

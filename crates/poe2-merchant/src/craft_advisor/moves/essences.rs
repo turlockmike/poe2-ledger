@@ -18,7 +18,7 @@ use crate::craft_advisor::pool_eval::{
     estimate_mod_value_div, held_groups, render_poe2db_midroll_text,
 };
 use crate::craft_advisor::synth::{
-    BREACH_MAX_QUALITY_MOD_TEXT, add_horror_and_project_runes, remove_mod_and_add,
+    BREACH_MAX_QUALITY_MOD_TEXT, add_horror_and_project_runes, remove_mod_and_add_with_side,
     set_catalyst_quality, socket_astrids_creativity,
 };
 use poe2_craft_solver::compute_finishing_cost;
@@ -170,11 +170,12 @@ pub(super) fn breach_with_mode(
                     }
                 },
                 |removed| {
-                    let added = remove_mod_and_add(
+                    let added = remove_mod_and_add_with_side(
                         ctx.item_text,
                         parsed,
                         Some(removed),
                         Some(BREACH_MAX_QUALITY_MOD_TEXT),
+                        Some("prefix"),
                         true,
                         true,
                         false,
@@ -243,11 +244,12 @@ pub(super) fn breach_with_mode(
                     }
                 },
                 |removed| {
-                    let added = remove_mod_and_add(
+                    let added = remove_mod_and_add_with_side(
                         ctx.item_text,
                         parsed,
                         Some(removed),
                         Some(BREACH_MAX_QUALITY_MOD_TEXT),
+                        Some("prefix"),
                         true,
                         true,
                         false,
@@ -677,11 +679,12 @@ pub(super) fn perfect_essences_and_alloys_with_mode(
                     label,
                     prob: prob_each,
                     is_hit: factor <= 1.25,
-                    synthesized_text: Some(remove_mod_and_add(
+                    synthesized_text: Some(remove_mod_and_add_with_side(
                         ctx.item_text,
                         ctx.parsed,
                         Some(removed),
                         Some(var_text),
+                        Some(if winner.target_is_prefix { "prefix" } else { "suffix" }),
                         true,
                         false,
                         false,

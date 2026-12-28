@@ -1353,7 +1353,7 @@ fn parse_mod_header(line: &str) -> Option<ModHeaderParsed> {
     ))
 }
 
-fn infer_plain_mod_side(low: &str, slot_key: &str) -> &'static str {
+pub fn infer_plain_mod_side(low: &str, slot_key: &str) -> &'static str {
     // P0-2: Explicit veil side words ("Desecrated Suffix", "Undying Hide Forgemarked Suffix", etc.)
     // MUST be checked first before defaulting to prefix.
     if low.contains("suffix") {
@@ -1960,15 +1960,17 @@ fn rebalance_plain_overflow_sides(it: &mut ParsedItem, pdb: &Poe2Db) {
                     .lookup_mod_meta_with_tier(&it.slot_key, to_side, "", &m.text, m.desecrated)
                     .0
                     .is_empty();
-                let pref = if !in_from_db {
+                let pref = if !in_from_db && in_to_db {
+                    6u8
+                } else if !in_from_db {
                     5u8
                 } else if db_inferred_side == Some(to_side)
                     || (to_side == "prefix" && low.contains("movement speed"))
                 {
                     4u8
-                } else if is_dual_side_plain_mod(&low) {
-                    3u8
                 } else if in_to_db {
+                    3u8
+                } else if pdb.is_empty() && is_dual_side_plain_mod(&low) {
                     2u8
                 } else {
                     1u8
