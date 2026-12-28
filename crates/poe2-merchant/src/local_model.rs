@@ -1742,14 +1742,13 @@ impl LocalFactorModel {
             DEFAULT_BASE_TYPE_KEY.to_string(),
             (slot_p10.ln(), valid.len() as u64),
         );
-        for (bt, mut vals) in prices_by_bt {
+        for (bt, vals) in prices_by_bt {
+            // Initialize every base type at `slot_p10` so bimodal chase-only bases (e.g. a base
+            // appearing only in divine-tier listings with 0 floor rows) never start inflated and
+            // steal marginal lift from modifier/DPS/ES curves; genuinely stronger bases still
+            // separate cleanly during the 96-epoch joint fit.
             if vals.len() >= 3 {
-                vals.sort_by(f64::total_cmp);
-                let bt_p10 = vals[(vals.len() * 10) / 100].clamp(1.0, 2_500.0);
-                let n = vals.len() as f64;
-                let eb_w = n / (n + 8.0);
-                let blended = (eb_w * bt_p10 + (1.0 - eb_w) * slot_p10).clamp(1.0, 2_500.0);
-                log_base_map.insert(bt, (blended.ln(), vals.len() as u64));
+                log_base_map.insert(bt, (slot_p10.ln(), vals.len() as u64));
             }
         }
 
@@ -1817,17 +1816,17 @@ impl LocalFactorModel {
             v.sort_by_key(|bk| bk.1);
         }
 
-        // 3. Deterministic 48-epoch joint L2-regularized isotonic (non-negative monotone PAVA)
+        // 3. Deterministic 96-epoch joint L2-regularized isotonic (non-negative monotone PAVA)
         //    spline regression: fits `log_base[base_type]` + `log_w[(mod_key, roll_bucket)]`
         //    simultaneously with Huber residual clipping, adjacent-knot smoothness, and exact
         //    Euclidean projection onto `0 <= w_0 <= w_1 <= ... <= w_{k-1}` for positive stats.
-        //    This eliminates gauge-freedom negative shifts (e.g. 30% MS -> 0.39x, 35% MS -> 1.02x)
-        //    and confounder inversions (e.g. +4 Skills < +3 Skills) purely mathematically.
-        const EPOCHS: usize = 48;
+        //    Lighter L2 (0.992), wider Huber clip (2.5), and 96 epochs prevent severe bimodal
+        //    under-fitting on slots mixing 1-ex floor listings with divine-tier endgame gear.
+        const EPOCHS: usize = 96;
         let min_log_base = 2.0_f64.ln();
         let max_log_base = 25_000.0_f64.ln();
         for epoch in 0..EPOCHS {
-            let lr = 0.09 / (1.0 + 0.07 * (epoch as f64));
+            let lr = 0.12 / (1.0 + 0.04 * (epoch as f64));
             for (ex, bks) in valid.iter().zip(&ex_buckets) {
                 let bt_key = if log_base_map.contains_key(ex.base_type.trim()) {
                     ex.base_type.trim()
@@ -1858,7 +1857,7 @@ impl LocalFactorModel {
                 log_pred += syn_m.ln();
 
                 // Huber-clamped log residual (robust to outlier troll listings)
-                let err = (ex.price_ex.ln() - log_pred).clamp(-1.8, 1.8);
+                let err = (ex.price_ex.ln() - log_pred).clamp(-2.5, 2.5);
                 let w_ex = ex.sample_weight.min(3.0);
                 let denom = (active.len() as f64) + 2.0;
 
@@ -1884,7 +1883,7 @@ impl LocalFactorModel {
 
             // L2 shrinkage on mod log-weights toward 0.0 (neutral 1.0x)
             for w in log_w.values_mut() {
-                *w *= 0.974;
+                *w *= 0.992;
             }
 
             // Empirical-Bayes shrinkage on per-base intercepts toward __default__ so small-sample
@@ -3385,10 +3384,8 @@ pub fn seed_local_model_from_caches(
         let med = group[n / 2].0;
         let fair_ex = 0.60 * q25 + 0.40 * med;
         let (_, ts, ref rep) = group[n / 2];
-        if natively_fitted_slots.contains(&rep.slot_key) {
-            continue;
-        }
         if let Some((synth_text, parsed)) = parsed_item_from_trade2_json(&rep.item, &rep.slot_key)
+            && !natively_fitted_slots.contains(&parsed.slot_key)
             && model.observe_live_comps(
                 &overrides,
                 &parsed.slot_key,
@@ -4668,5 +4665,129 @@ Can have 1 additional Crafted Modifier (rune)
                 .any(|(k, _)| k.to_ascii_lowercase().contains("additional crafted modifier")),
             "Astrid's rune text must not be emitted as an unseen standalone feature: {f_astrid:?}"
         );
+    }
+
+    #[test]
+    fn bimodal_slot_fit_converges_without_inflating_chase_only_base_intercept() {
+        let now_s = now_epoch_secs();
+        let mut model = LocalFactorModel::new("Conquerors of Wraeclast");
+        let ov = ModelOverridesFile::default();
+
+        // 10 floor listings on base A (1 ex, 200 DPS) + 6 chase listings on base B (20,000 ex, 800 DPS).
+        // Earlier 48-epoch / L2=0.974 / bt_p10 init inflated base B's blank intercept and severely
+        // under-predicted the high-DPS chase tier.
+        let mut examples = Vec::new();
+        for _ in 0..10 {
+            examples.push(SlotTrainingExample {
+                base_type: "Floor Bow".into(),
+                price_ex: 1.0,
+                features: vec![("Weapon DPS: #".into(), 200.0)],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+        for _ in 0..6 {
+            examples.push(SlotTrainingExample {
+                base_type: "Chase Bow".into(),
+                price_ex: 20_000.0,
+                features: vec![("Weapon DPS: #".into(), 800.0)],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+        assert!(model.fit_slot_from_examples(&ov, "Bow", &examples, now_s) > 0);
+        let chase_base = model.slots["Bow"].base_ex_by_type["Chase Bow"].value;
+        assert!(
+            chase_base < 500.0,
+            "Chase-only base intercept must not swallow Weapon DPS premium, got {chase_base}"
+        );
+        let floor_pred = model.predict_from_features(
+            &ov,
+            "Bow",
+            "Chase Bow",
+            "",
+            &[("Weapon DPS: #".into(), 200.0)],
+            350.0,
+        );
+        let chase_pred = model.predict_from_features(
+            &ov,
+            "Bow",
+            "Chase Bow",
+            "",
+            &[("Weapon DPS: #".into(), 800.0)],
+            350.0,
+        );
+        assert!(
+            floor_pred.price_div < 2.0,
+            "Low-DPS item on Chase Bow base must stay cheap, got {}d",
+            floor_pred.price_div
+        );
+        assert!(
+            chase_pred.price_div > 4.0,
+            "High-DPS chase tier must converge upward strongly (got {}d)",
+            chase_pred.price_div
+        );
+        assert!(
+            chase_pred.price_div / floor_pred.price_div.max(1e-6) > 2.5,
+            "DPS curve must separate chase tier ({}d) from low-DPS floor ({}d) even under Laplacian smoothing",
+            chase_pred.price_div,
+            floor_pred.price_div
+        );
+    }
+
+    #[test]
+    fn seed_step7_skips_natively_fitted_slot_when_record_slot_key_is_unknown() {
+        let dir = TestDir::new("step7-unknown-skip");
+        let now_s = now_epoch_secs();
+        // Put 10 floor items + 4 grouped "Unknown" slot_key listings pointing at the same Ring slot.
+        // Step 7 must resolve `parsed.slot_key == "Ring"` before checking `natively_fitted_slots`.
+        let mut lines = Vec::new();
+        for i in 0..10 {
+            let rec = serde_json::json!({
+                "ingested_at_utc": "2026-12-28T00:00:00Z",
+                "league": "Conquerors of Wraeclast",
+                "slot_key": "Ring",
+                "query_hash": format!("q_known_{i}"),
+                "price_amount": 1.0,
+                "price_currency": "exalted",
+                "item": {
+                    "baseType": "Amethyst Ring",
+                    "frameType": 2,
+                    "ilvl": 80,
+                    "explicitMods": ["+20 to Strength", "+20% to Fire Resistance"]
+                }
+            });
+            lines.push(serde_json::to_string(&rec).unwrap());
+        }
+        for _ in 0..4 {
+            let rec = serde_json::json!({
+                "ingested_at_utc": "2026-12-28T00:00:00Z",
+                "league": "Conquerors of Wraeclast",
+                "slot_key": "Unknown",
+                "query_hash": "q_unknown_group",
+                "price_amount": 500.0,
+                "price_currency": "divine",
+                "item": {
+                    "baseType": "Amethyst Ring",
+                    "frameType": 2,
+                    "ilvl": 80,
+                    "explicitMods": ["+20 to Strength", "+20% to Fire Resistance"]
+                }
+            });
+            lines.push(serde_json::to_string(&rec).unwrap());
+        }
+        fs::write(dir.0.join("live_comps_ingested.jsonl"), lines.join("\n")).unwrap();
+        let summary = seed_local_model_from_caches(
+            &dir.0,
+            "Conquerors of Wraeclast",
+            350.0,
+            &Poe2Db::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            summary.live_comps_seeded, 0,
+            "Unknown slot_key group resolving to already-fitted Ring must not run step-7 online update"
+        );
+        let _ = now_s;
     }
 }
