@@ -3107,6 +3107,7 @@ Fractured Item
         .iter()
         .find(|m| m.move_id == "omen_of_light_redesecrate")
         .expect("must emit omen_of_light_redesecrate on fractured item with bad Desecrated mod");
+    assert_eq!(light_mv.short_name, "Omen of Light + Annul");
     assert!(light_mv.is_zero_risk, "Omen of Light must be zero-risk");
     assert!(
         light_mv.target_mod.to_ascii_lowercase().contains("thorns"),
@@ -3195,5 +3196,491 @@ Minions deal 24(22-24)% increased Damage
     assert!(
         p_both_top <= p_fg1_top + 1e-6,
         "Both-Top prob ({p_both_top}) must never exceed single-mark Top prob ({p_fg1_top})"
+    );
+}
+
+#[test]
+fn synth_clear_catalyst_quality_strips_header_and_restores_base_rolls() {
+    let pdb = test_poe2db();
+
+    // All 13 canonical PoE2 1.0 catalyst quality kinds map cleanly to exact CATALYST_SPECS names.
+    for (kind, expected) in [
+        ("Life Modifiers", "Flesh Catalyst"),
+        ("Mana Modifiers", "Neural Catalyst"),
+        ("Defense Modifiers", "Carapace Catalyst"),
+        ("Defence Modifiers", "Carapace Catalyst"),
+        ("Attack Modifiers", "Reaver Catalyst"),
+        ("Caster Modifiers", "Sibilant Catalyst"),
+        ("Speed Modifiers", "Skittering Catalyst"),
+        ("Attribute Modifiers", "Adaptive Catalyst"),
+        ("Chaos Modifiers", "Chayula's Catalyst"),
+        ("Physical Modifiers", "Uul-Netol's Catalyst"),
+        ("Fire Modifiers", "Xoph's Catalyst"),
+        ("Cold Modifiers", "Tul's Catalyst"),
+        ("Lightning Modifiers", "Esh's Catalyst"),
+        ("Minion Modifiers", "Necrotic Catalyst"),
+    ] {
+        assert_eq!(catalyst_name_for_quality_kind(kind), Some(expected));
+    }
+
+    // 1. Plain Ctrl+C item with Q26% Minion Modifiers (floor(35*1.26)=44, floor(20*1.26)=25)
+    let plain_ring = "\
+Item Class: Rings
+Rarity: Rare
+Onslaught Knuckle
+Breach Ring
+--------
+Quality (Minion Modifiers): +26% (augmented)
+--------
+Item Level: 82
+--------
+Maximum Quality is 40% (implicit)
+--------
++55 to maximum Mana
+Adds 22 to 34 Fire damage to Attacks
+Minions have 44% increased Critical Hit Chance
+Minions have +25% to Critical Damage Bonus
++42% to Cold Resistance";
+
+    assert_eq!(
+        detect_existing_catalyst_kind(plain_ring).as_deref(),
+        Some("Minion Modifiers")
+    );
+    let parsed_plain = parse_poe2_item(plain_ring, &pdb).expect("parse plain Onslaught Knuckle");
+    assert_eq!(parsed_plain.quality, 26);
+
+    let cleared_plain = clear_catalyst_quality(plain_ring, &parsed_plain);
+    assert!(
+        !cleared_plain.contains("Quality (Minion Modifiers)"),
+        "Quality header must be removed:\n{cleared_plain}"
+    );
+    assert!(
+        !cleared_plain.contains("--------\n--------"),
+        "Must not leave duplicate separators:\n{cleared_plain}"
+    );
+    assert!(
+        cleared_plain.contains("Minions have 35% increased Critical Hit Chance"),
+        "expected unscaled 35% Minion Crit, got:\n{cleared_plain}"
+    );
+    assert!(
+        cleared_plain.contains("Minions have +20% to Critical Damage Bonus"),
+        "expected unscaled +20% Minion Crit Dmg, got:\n{cleared_plain}"
+    );
+    assert!(
+        cleared_plain.contains("+42% to Cold Resistance"),
+        "non-minion mods must remain untouched:\n{cleared_plain}"
+    );
+
+    // 2. Ctrl+Alt+C item where `m.quality_inc_pct == 26` and `m.text` already holds unscaled rolls
+    let alt_ring = "\
+Item Class: Rings
+Rarity: Rare
+Onslaught Knuckle
+Breach Ring
+--------
+Quality (Minion Modifiers): +26% (augmented)
+--------
+Item Level: 82
+--------
+Maximum Quality is 40% (implicit)
+--------
+{ Prefix Modifier \"Sapphire\" (Tier: 1) — Mana }
++55(50-65) to maximum Mana
+{ Prefix Modifier \"Blasting\" (Tier: 1) — Damage, Elemental, Fire, Attack }
+Adds 22(20-24) to 34(33-36) Fire damage to Attacks
+{ Suffix Modifier \"of the Commander\" (Tier: 1) — Minion, Critical — 26% Increased }
+Minions have 35(33-38)% increased Critical Hit Chance
+{ Suffix Modifier \"of the Overlord\" (Tier: 1) — Minion, Critical — 26% Increased }
+Minions have +20(18-22)% to Critical Damage Bonus
+{ Suffix Modifier \"of the Polar\" (Tier: 1) — Elemental, Cold, Resistance }
++42(41-45)% to Cold Resistance";
+
+    let parsed_alt = parse_poe2_item(alt_ring, &pdb).expect("parse Ctrl+Alt+C Onslaught Knuckle");
+    let cleared_alt = clear_catalyst_quality(alt_ring, &parsed_alt);
+    assert!(!cleared_alt.contains("Quality (Minion Modifiers)"));
+    assert!(
+        cleared_alt.contains("Minions have 35% increased Critical Hit Chance"),
+        "Ctrl+Alt+C unscaled roll must not be double-unscaled:\n{cleared_alt}"
+    );
+    assert!(
+        cleared_alt.contains("Minions have +20% to Critical Damage Bonus"),
+        "Ctrl+Alt+C unscaled roll must not be double-unscaled:\n{cleared_alt}"
+    );
+}
+
+#[test]
+fn catalysed_exalt_accounts_for_existing_quality_consumption_and_names_catalyst() {
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture();
+
+    let onslaught_knuckle = "\
+Item Class: Rings
+Rarity: Rare
+Onslaught Knuckle
+Breach Ring
+--------
+Quality (Minion Modifiers): +26% (augmented)
+--------
+Item Level: 82
+--------
+Maximum Quality is 40% (implicit)
+--------
++55 to maximum Mana
+Adds 22 to 34 Fire damage to Attacks
+Minions have 44% increased Critical Hit Chance
+Minions have +25% to Critical Damage Bonus
++42% to Cold Resistance";
+
+    let parsed = parse_poe2_item(onslaught_knuckle, &pdb).expect("parse Onslaught Knuckle");
+    assert_eq!(parsed.quality, 26);
+    let pricing = make_verdict(20.0, 20.0, None, None, V3PriceSource::LocalModel);
+
+    // Teach model overrides so Life (Flesh Catalyst) is strongly preferred on the open Prefix.
+    let mut ov = ModelOverridesFile::default();
+    ov.mod_mult_overrides
+        .entry("Ring".into())
+        .or_default()
+        .insert("+# to maximum Life".into(), 8.0);
+
+    // Branch A (cold LocalFactorModel -> q0_pred == 0 -> leaves item at Q0% after slam)
+    let (moves_a, _) = generate_candidate_moves_with_model(
+        &parsed,
+        onslaught_knuckle,
+        &pdb,
+        &prices,
+        &pricing,
+        &LocalFactorModel::default(),
+        &ov,
+    );
+    let cat_a = moves_a
+        .iter()
+        .find(|m| m.move_id == "catalysed_exalt_open_p")
+        .expect("must emit catalysed_exalt_open_p");
+    assert!(
+        cat_a.short_name.contains("Flesh"),
+        "short_name must name the catalyst (Flesh), got: {}",
+        cat_a.short_name
+    );
+    assert!(
+        !cat_a.short_name.starts_with("Cat "),
+        "must never emit cryptic 'Cat Gr. Exalt P', got: {}",
+        cat_a.short_name
+    );
+    assert!(
+        cat_a.target_mod.contains("(consumes Q)"),
+        "target_mod must mention quality consumption, got: {}",
+        cat_a.target_mod
+    );
+    assert!(
+        !cat_a.is_zero_risk,
+        "Branch A (consumes existing Q26% to Q0%) must set is_zero_risk = false"
+    );
+    assert!(
+        cat_a
+            .plan_steps
+            .iter()
+            .any(|s| s.contains("Q26%") && s.contains("Q0%")),
+        "Branch A plan_steps must note existing Q26% is consumed: {:?}",
+        cat_a.plan_steps
+    );
+    for out in &cat_a.outcomes {
+        let txt = out.synthesized_text.as_deref().unwrap_or("");
+        assert!(
+            !txt.contains("Quality (Minion Modifiers)"),
+            "Branch A synthesized outcomes must strip quality header:\n{txt}"
+        );
+        assert!(
+            txt.contains("Minions have 35% increased Critical Hit Chance"),
+            "Branch A synthesized outcomes must restore Q0% base rolls:\n{txt}"
+        );
+        assert!(
+            out.algebra.is_none(),
+            "Branch A must not reuse Q26% root_unified algebra on Q0% Miss outcome"
+        );
+    }
+
+    // Branch B (trained LocalFactorModel where Q26% Minion rolls are worth far more than 26x Necrotic)
+    let mut model = LocalFactorModel::default();
+    let ring_slot = model.slots.entry("Ring".into()).or_default();
+    ring_slot.base_ex_by_type.insert(
+        crate::local_model::DEFAULT_BASE_TYPE_KEY.to_string(),
+        crate::local_model::DecayedStat {
+            value: 500.0,
+            weight: 10.0,
+            samples: 10,
+            last_seen_epoch_s: 1_700_000_000,
+        },
+    );
+    let mut crit_curve = crate::local_model::ModFactorCurve::default();
+    crit_curve.observe(35.0, 0.0, 5.0, 1_700_000_000);
+    crit_curve.observe(44.0, 0.9, 5.0, 1_700_000_000);
+    ring_slot
+        .mods
+        .insert("Minions have #% increased Critical Hit Chance".to_string(), crit_curve);
+
+    let (moves_b, _) = generate_candidate_moves_with_model(
+        &parsed,
+        onslaught_knuckle,
+        &pdb,
+        &prices,
+        &pricing,
+        &model,
+        &ov,
+    );
+    let cat_b = moves_b
+        .iter()
+        .find(|m| m.move_id == "catalysed_exalt_open_p")
+        .expect("must emit catalysed_exalt_open_p (Branch B)");
+    assert!(
+        cat_b.short_name.contains("Flesh"),
+        "Branch B short_name must name Flesh, got: {}",
+        cat_b.short_name
+    );
+    assert!(
+        cat_b.is_zero_risk,
+        "Branch B restores prior Q26% -> is_zero_risk must be true"
+    );
+    let nec_unit = (prices
+        .price_div("Necrotic Catalyst")
+        .expect("necrotic price")
+        * 10_000.0)
+        .round()
+        * 0.0001;
+    let expected_restore_delta = 26.0 * nec_unit;
+    assert!(
+        (cat_b.cost_div - (cat_a.cost_div + expected_restore_delta)).abs() < 2e-3,
+        "Branch B cost ({:.4}d) must equal Branch A ({:.4}d) + 26x Necrotic ({:.4}d)",
+        cat_b.cost_div,
+        cat_a.cost_div,
+        expected_restore_delta
+    );
+    assert!(
+        cat_b
+            .plan_steps
+            .iter()
+            .any(|s| s.contains("Re-apply ~26x Necrotic Catalyst to restore Q26% after slam")),
+        "Branch B must document re-applying 26x Necrotic Catalyst: {:?}",
+        cat_b.plan_steps
+    );
+    assert!(
+        cat_b.target_mod.contains("+re-apply Necrotic"),
+        "Branch B target_mod must note +re-apply Necrotic, got: {}",
+        cat_b.target_mod
+    );
+}
+
+#[test]
+fn catalysed_exalt_same_catalyst_charges_zero_extra_catalysts() {
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture();
+
+    let q20_flesh_ring = "\
+Item Class: Rings
+Rarity: Rare
+Blood Band
+Gold Ring
+--------
+Quality (Life Modifiers): +20% (augmented)
+--------
+Item Level: 82
+--------
++55 to maximum Mana
+Adds 22 to 34 Fire damage to Attacks
++42% to Cold Resistance
++24% to Chaos Resistance
++15% to all Elemental Resistances";
+
+    let parsed = parse_poe2_item(q20_flesh_ring, &pdb).expect("parse Q20 Flesh Ring");
+    assert_eq!(parsed.quality, 20);
+    let pricing = make_verdict(10.0, 10.0, None, None, V3PriceSource::LocalModel);
+
+    let mut ov = ModelOverridesFile::default();
+    ov.mod_mult_overrides
+        .entry("Ring".into())
+        .or_default()
+        .insert("+# to maximum Life".into(), 8.0);
+
+    let (moves, _) = generate_candidate_moves_with_model(
+        &parsed,
+        q20_flesh_ring,
+        &pdb,
+        &prices,
+        &pricing,
+        &LocalFactorModel::default(),
+        &ov,
+    );
+    let cat_p = moves
+        .iter()
+        .find(|m| m.move_id == "catalysed_exalt_open_p")
+        .expect("must emit catalysed_exalt_open_p");
+    assert!(
+        cat_p.short_name == "Flesh Cat. Gr. Exalt (P)"
+            || cat_p.short_name == "Flesh Cat. Perf. Exalt (P)",
+        "unexpected short_name: {}",
+        cat_p.short_name
+    );
+
+    let omen_div = prices
+        .price_div("Omen of Catalysing Exaltation")
+        .expect("omen price");
+    let orb_div = if cat_p.short_name.contains("Perf.") {
+        prices.price_div("Perfect Exalted Orb").expect("perf exalt")
+    } else {
+        prices.price_div("Greater Exalted Orb").expect("gr exalt")
+    };
+    let expected_zero_cat_cost = ((omen_div + orb_div) * 10_000.0).round() * 0.0001;
+    assert!(
+        (cat_p.cost_div - expected_zero_cat_cost).abs() < 1e-4,
+        "Already-Q20% Flesh ring must charge 0 extra Flesh Catalysts (expected {:.4}d, got {:.4}d)",
+        expected_zero_cat_cost,
+        cat_p.cost_div
+    );
+    assert!(
+        cat_p
+            .plan_steps
+            .iter()
+            .any(|s| s.contains("Use existing Q20% Flesh Catalyst")),
+        "plan_steps should note reusing existing Q20% Flesh Catalyst: {:?}",
+        cat_p.plan_steps
+    );
+}
+
+#[test]
+fn finish_catalyse_charges_full_target_q_when_switching_kind_and_names_catalyst() {
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture();
+    let pricing = make_verdict(15.0, 15.0, None, None, V3PriceSource::LocalModel);
+    let nec_unit = (prices
+        .price_div("Necrotic Catalyst")
+        .expect("necrotic price")
+        * 10_000.0)
+        .round()
+        * 0.0001;
+
+    // Breach Ring currently at Q20% Life Modifiers (Flesh) with 2 Minion mods -> switching to Q40% Necrotic
+    // resets quality to 0% first, so it must charge ALL 40x Necrotic Catalyst (NOT 40 - 20 = 20x)!
+    let flesh_minion_ring = "\
+Item Class: Rings
+Rarity: Rare
+Storm Whorl
+Breach Ring
+--------
+Quality (Life Modifiers): +20% (augmented)
+--------
+Item Level: 82
+--------
+Maximum Quality is 40% (implicit)
+--------
++86 to maximum Life
++24 to Accuracy Rating
+Minions have 35% increased Critical Hit Chance
+Minions have +20% to Critical Damage Bonus
++36% to Lightning Resistance";
+
+    let parsed_switch = parse_poe2_item(flesh_minion_ring, &pdb).expect("parse switch ring");
+    let (moves_switch, _) =
+        generate_candidate_moves(&parsed_switch, flesh_minion_ring, &pdb, &prices, &pricing);
+    let fin_switch = moves_switch
+        .iter()
+        .find(|m| m.move_id == "finish_catalyse")
+        .expect("must emit finish_catalyse");
+    assert_eq!(fin_switch.short_name, "Necrotic Catalyst Q40%");
+    let expected_full_40 = ((40.0 * nec_unit) * 10_000.0).round() * 0.0001;
+    assert!(
+        (fin_switch.cost_div - expected_full_40).abs() < 1e-4,
+        "Switching from Life Modifiers to Minion Modifiers must charge full 40x ({expected_full_40:.4}d), got {:.4}d",
+        fin_switch.cost_div
+    );
+    let synth = fin_switch.outcomes[0]
+        .synthesized_text
+        .as_deref()
+        .expect("synth text");
+    assert!(synth.contains("Quality (Minion Modifiers): +40% (augmented)"));
+    assert!(
+        synth.contains("+72 to maximum Life"),
+        "Switching away from Life Modifiers must unscale Life roll back to +72, got:\n{synth}"
+    );
+
+    // Same-kind top-up: Q26% Minion Modifiers -> Q40% Necrotic charges only 14x!
+    let minion_q26_ring = flesh_minion_ring.replace(
+        "Quality (Life Modifiers): +20% (augmented)",
+        "Quality (Minion Modifiers): +26% (augmented)",
+    );
+    let parsed_same = parse_poe2_item(&minion_q26_ring, &pdb).expect("parse same-kind ring");
+    let (moves_same, _) =
+        generate_candidate_moves(&parsed_same, &minion_q26_ring, &pdb, &prices, &pricing);
+    let fin_same = moves_same
+        .iter()
+        .find(|m| m.move_id == "finish_catalyse")
+        .expect("must emit finish_catalyse for top-up");
+    assert_eq!(fin_same.short_name, "Necrotic Catalyst Q40%");
+    let expected_topup_14 = ((14.0 * nec_unit) * 10_000.0).round() * 0.0001;
+    assert!(
+        (fin_same.cost_div - expected_topup_14).abs() < 1e-4,
+        "Same-kind Q26% -> Q40% top-up must charge 14x ({expected_topup_14:.4}d), got {:.4}d",
+        fin_same.cost_div
+    );
+
+    // Also verify clear side-omen short_name wording when BOTH sides are open (e.g. 2P/2S ring).
+    let open_both = "\
+Item Class: Rings
+Rarity: Rare
+Dual Open Band
+Gold Ring
+--------
+Item Level: 82
+--------
++55 to maximum Mana
+Adds 22 to 34 Fire damage to Attacks
++15% to all Elemental Resistances
+10% increased Light Radius";
+    let parsed_both = parse_poe2_item(open_both, &pdb).expect("parse dual-open ring");
+    let (moves_both, _) =
+        generate_candidate_moves(&parsed_both, open_both, &pdb, &prices, &pricing);
+    let exalt_p = moves_both
+        .iter()
+        .find(|m| m.move_id == "exalt_open_p")
+        .expect("exalt_open_p");
+    let perf_s = moves_both
+        .iter()
+        .find(|m| m.move_id == "perfect_exalt_open_s")
+        .expect("perfect_exalt_open_s");
+    let desec_p = moves_both
+        .iter()
+        .find(|m| m.move_id == "desecrate_open_p")
+        .expect("desecrate_open_p");
+    let desec_s = moves_both
+        .iter()
+        .find(|m| m.move_id == "desecrate_open_s")
+        .expect("desecrate_open_s");
+    let echoes_p = moves_both
+        .iter()
+        .find(|m| m.move_id == "desecrate_echoes_open_p")
+        .expect("desecrate_echoes_open_p");
+    let cat_p = moves_both
+        .iter()
+        .find(|m| m.move_id == "catalysed_exalt_open_p")
+        .expect("catalysed_exalt_open_p");
+    let cat_s = moves_both
+        .iter()
+        .find(|m| m.move_id == "catalysed_exalt_open_s")
+        .expect("catalysed_exalt_open_s");
+    assert_eq!(exalt_p.short_name, "Sinistral + Gr. Exalt (P)");
+    assert_eq!(perf_s.short_name, "Dextral + Perf. Exalt (S)");
+    assert_eq!(desec_p.short_name, "Sinistral Necro + Preserved Collarbone");
+    assert_eq!(desec_s.short_name, "Dextral Necro + Preserved Collarbone (S)");
+    assert_eq!(
+        echoes_p.short_name,
+        "Sinistral Necro + Echoes + Preserved Collarbone"
+    );
+    assert!(
+        cat_p.short_name.starts_with("Sinistral + ") && cat_p.short_name.contains(" Cat. "),
+        "side-omen catalysed exalt must prefix Sinistral + <Cat> Cat., got: {}",
+        cat_p.short_name
+    );
+    assert!(
+        cat_s.short_name.starts_with("Dextral + ") && cat_s.short_name.contains(" Cat. "),
+        "side-omen catalysed exalt must prefix Dextral + <Cat> Cat., got: {}",
+        cat_s.short_name
     );
 }

@@ -51,6 +51,7 @@ pub use pool_eval::{
 };
 pub use synth::{
     BREACH_MAX_QUALITY_MOD_TEXT, HORROR_MOD_TEXT, add_horror_and_project_runes,
+    catalyst_name_for_quality_kind, clear_catalyst_quality, detect_existing_catalyst_kind,
     remove_mod_and_add, replace_ele_res_with_chaos_res, set_catalyst_quality,
 };
 pub use unveil::{

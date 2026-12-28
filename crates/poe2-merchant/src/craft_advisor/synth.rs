@@ -677,10 +677,117 @@ pub fn remove_two_mods_and_add(
     }
 }
 
+/// Divide every numeric value in `line` by `1 + quality_pct / 100` to recover the unscaled
+/// base roll value from plain `Ctrl+C` catalyst-scaled text, stripping any trailing `(lo-hi)`
+/// roll range. Exact inverse of `floor(base * (100 + q) / 100)` whenever an exact integer exists.
+fn unscale_mod_numbers(line: &str, quality_pct: u8) -> String {
+    if quality_pct == 0 {
+        return strip_inline_roll_ranges(line);
+    }
+    let div = 1.0 + f64::from(quality_pct) * 0.01;
+    let q = i64::from(quality_pct);
+    let bytes = line.as_bytes();
+    let n = bytes.len();
+    let mut out = String::with_capacity(n);
+    let mut i = 0usize;
+    while i < n {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            let mut has_dot = false;
+            while i < n && (bytes[i].is_ascii_digit() || (!has_dot && bytes[i] == b'.')) {
+                if bytes[i] == b'.' {
+                    has_dot = true;
+                }
+                i += 1;
+            }
+            let num_str = &line[start..i];
+            if let Ok(v) = num_str.parse::<f64>() {
+                if has_dot {
+                    let uv = ((v / div) * 10.0).round() * 0.1;
+                    out.push_str(&format!("{uv:.1}"));
+                } else if let Ok(vi) = num_str.parse::<i64>() {
+                    let uv = if vi == 0 {
+                        0
+                    } else {
+                        let cand = (v / div).ceil() as i64;
+                        if cand > 0 && (cand * (100 + q)) / 100 == vi {
+                            cand
+                        } else {
+                            (v / div).round().max(1.0) as i64
+                        }
+                    };
+                    out.push_str(&uv.to_string());
+                } else {
+                    out.push_str(&format!("{}", (v / div).round() as i64));
+                }
+                if i < n
+                    && bytes[i] == b'('
+                    && let Some(rel_end) = line[i + 1..].find(')')
+                {
+                    let inner = &line[i + 1..i + 1 + rel_end];
+                    let is_range = inner.chars().any(|c| c.is_ascii_digit())
+                        && inner.chars().all(|c| {
+                            c.is_ascii_digit() || matches!(c, '.' | '-' | '–' | '—' | '+' | ' ')
+                        });
+                    if is_range {
+                        i += rel_end + 2;
+                    }
+                }
+            } else {
+                out.push_str(num_str);
+            }
+        } else if let Some(ch) = line[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+/// Extract the `<Kind>` label from a jewellery catalyst header line `Quality (<Kind>): +<N>%`.
+pub fn detect_existing_catalyst_kind(text: &str) -> Option<String> {
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.len() >= 9
+            && trimmed[..9].eq_ignore_ascii_case("quality (")
+            && let Some(close) = trimmed[9..].find("):")
+        {
+            let kind = trimmed[9..9 + close].trim();
+            if !kind.is_empty() {
+                return Some(kind.to_string());
+            }
+        }
+    }
+    None
+}
+
+/// Map a canonical PoE2 1.0 jewellery `Quality (<Kind>)` label to its exact `CATALYST_SPECS` name.
+pub fn catalyst_name_for_quality_kind(kind: &str) -> Option<&'static str> {
+    match kind.trim().to_ascii_lowercase().as_str() {
+        "life modifiers" => Some("Flesh Catalyst"),
+        "mana modifiers" => Some("Neural Catalyst"),
+        "defense modifiers" | "defence modifiers" => Some("Carapace Catalyst"),
+        "attack modifiers" => Some("Reaver Catalyst"),
+        "caster modifiers" => Some("Sibilant Catalyst"),
+        "speed modifiers" => Some("Skittering Catalyst"),
+        "attribute modifiers" => Some("Adaptive Catalyst"),
+        "chaos modifiers" => Some("Chayula's Catalyst"),
+        "physical modifiers" => Some("Uul-Netol's Catalyst"),
+        "fire modifiers" => Some("Xoph's Catalyst"),
+        "cold modifiers" => Some("Tul's Catalyst"),
+        "lightning modifiers" => Some("Esh's Catalyst"),
+        "minion modifiers" => Some("Necrotic Catalyst"),
+        _ => None,
+    }
+}
+
 /// True when `mod_text` is scaled by PoE2 Catalyst quality of `catalyst_kind`
 /// (e.g. `"Minion Modifiers"`, `"Caster Modifiers"`, `"Attack Modifiers"`, `"Life Modifiers"`,
 /// `"Defence Modifiers"`, `"Fire Modifiers"`, `"Cold Modifiers"`, `"Lightning Modifiers"`,
-/// `"Chaos Modifiers"`, `"Attribute Modifiers"`, `"Speed Modifiers"`, `"Mana Modifiers"`).
+/// `"Chaos Modifiers"`, `"Physical Modifiers"`, `"Attribute Modifiers"`, `"Speed Modifiers"`,
+/// `"Mana Modifiers"`).
 pub fn mod_matches_catalyst_kind(mod_text: &str, catalyst_kind: &str) -> bool {
     let low = mod_text.to_ascii_lowercase();
     let kind = catalyst_kind.trim().to_ascii_lowercase();
@@ -718,6 +825,9 @@ pub fn mod_matches_catalyst_kind(mod_text: &str, catalyst_kind: &str) -> bool {
     if kind.contains("chaos") || kind.contains("chayula") {
         return low.contains("chaos");
     }
+    if kind.contains("physical") || kind.contains("uul-netol") {
+        return low.contains("physical");
+    }
     if kind.contains("fire") || kind.contains("xoph") {
         return low.contains("fire");
     }
@@ -731,6 +841,78 @@ pub fn mod_matches_catalyst_kind(mod_text: &str, catalyst_kind: &str) -> bool {
         return low.contains("speed");
     }
     false
+}
+
+fn remove_catalyst_quality_line(text: &str) -> String {
+    let sections = split_sections(text);
+    let mut out_sections: Vec<Vec<String>> = Vec::with_capacity(sections.len());
+    for sec in sections {
+        let kept: Vec<String> = sec
+            .into_iter()
+            .filter(|l| {
+                let t = l.trim();
+                !(t.len() >= 9 && t[..9].eq_ignore_ascii_case("quality ("))
+            })
+            .map(ToString::to_string)
+            .collect();
+        if kept.iter().any(|l| !l.trim().is_empty()) {
+            out_sections.push(kept);
+        }
+    }
+    out_sections
+        .into_iter()
+        .map(|sec| sec.join("\n"))
+        .collect::<Vec<_>>()
+        .join("\n--------\n")
+}
+
+/// Remove the jewellery `Quality (<Kind>): +<N>%` header line and restore any catalyst-scaled
+/// explicit modifiers back to their unscaled `Q0%` base roll values (e.g. after
+/// `Omen of Catalysing Exaltation` consumes all jewellery quality on slam).
+pub fn clear_catalyst_quality(text: &str, parsed: &ParsedItem) -> String {
+    let existing_kind = detect_existing_catalyst_kind(text);
+    let mut explicit_lines: Vec<String> = Vec::with_capacity(parsed.mods.len());
+    let mut any_fractured = parsed.fractured_item;
+
+    for m in &parsed.mods {
+        if m.fractured {
+            any_fractured = true;
+        }
+        if m.quality_inc_pct > 0 {
+            // `Ctrl+Alt+C`: `m.text` already holds the unscaled base roll values.
+            explicit_lines.extend(format_mod_lines(
+                &m.text,
+                0,
+                m.crafted,
+                m.fractured,
+                m.desecrated,
+            ));
+        } else if parsed.quality > 0
+            && let Some(ref kind) = existing_kind
+            && mod_matches_catalyst_kind(&m.text, kind)
+        {
+            // Plain `Ctrl+C`: unscale numbers back to Q0% base roll values.
+            let unscaled = unscale_mod_numbers(&m.text, parsed.quality);
+            explicit_lines.extend(format_mod_lines(
+                &unscaled,
+                0,
+                m.crafted,
+                m.fractured,
+                m.desecrated,
+            ));
+        } else {
+            explicit_lines.extend(format_mod_lines(
+                &m.text,
+                0,
+                m.crafted,
+                m.fractured,
+                m.desecrated,
+            ));
+        }
+    }
+
+    let rebuilt = rebuild_item_with_explicit_lines(text, &explicit_lines, any_fractured);
+    remove_catalyst_quality_line(&rebuilt)
 }
 
 /// Set jewellery Catalyst quality (`Quality ({catalyst_kind}): +{target_q}% (augmented)`) AND
@@ -748,11 +930,12 @@ pub fn set_catalyst_quality(
         catalyst_kind.trim()
     };
 
-    // Detect if existing plain text already had this same catalyst quality applied.
-    let existing_same_cat = text.lines().any(|l| {
-        let low = l.trim().to_ascii_lowercase();
-        low.starts_with("quality (") && low.contains(&kind_label.to_ascii_lowercase())
-    });
+    // Detect if existing item text already had this same (or a different) catalyst quality applied.
+    let existing_kind = detect_existing_catalyst_kind(text);
+    let existing_same_cat = existing_kind
+        .as_deref()
+        .is_some_and(|k| k.eq_ignore_ascii_case(kind_label));
+    let switching_cat = existing_kind.is_some() && !existing_same_cat;
 
     let mult_target = 1.0 + (target_q as f64) * 0.01;
     let mut explicit_lines: Vec<String> = Vec::with_capacity(parsed.mods.len());
@@ -773,6 +956,24 @@ pub fn set_catalyst_quality(
             };
             explicit_lines.extend(format_mod_lines(
                 &scaled_text,
+                0,
+                m.crafted,
+                m.fractured,
+                m.desecrated,
+            ));
+        } else if switching_cat {
+            // Switching catalyst kind wipes previous quality scaling back to Q0% first.
+            let base_text = if m.quality_inc_pct == 0
+                && parsed.quality > 0
+                && let Some(ref old_kind) = existing_kind
+                && mod_matches_catalyst_kind(&m.text, old_kind)
+            {
+                unscale_mod_numbers(&m.text, parsed.quality)
+            } else {
+                m.text.clone()
+            };
+            explicit_lines.extend(format_mod_lines(
+                &base_text,
                 0,
                 m.crafted,
                 m.fractured,

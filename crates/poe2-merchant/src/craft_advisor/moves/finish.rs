@@ -3,7 +3,9 @@
 use super::prices::{require_price_div, round_4dp};
 use super::rules::{detect_jewellery_catalyst_plan, has_max_quality_mod};
 use super::{CandidateMove, CandidateOutcome, MoveContext};
-use crate::craft_advisor::synth::set_catalyst_quality;
+use crate::craft_advisor::synth::{
+    catalyst_name_for_quality_kind, detect_existing_catalyst_kind, set_catalyst_quality,
+};
 use crate::poe2price::project_unfinished_defences_for_poe2price;
 use poe2_craft_solver::compute_finishing_cost;
 
@@ -101,15 +103,32 @@ pub(super) fn catalyse(ctx: &MoveContext, warnings: &mut Vec<String>) -> Option<
     }
     let (catalyst, kind, target_q, label) =
         detect_jewellery_catalyst_plan(parsed, ctx.slot_id, has_max_quality_mod(parsed))?;
-    if parsed.quality >= target_q {
+    let existing_kind = detect_existing_catalyst_kind(ctx.item_text);
+    let existing_cat = existing_kind
+        .as_deref()
+        .and_then(catalyst_name_for_quality_kind);
+    let same_kind = existing_cat == Some(catalyst)
+        || existing_kind
+            .as_deref()
+            .is_some_and(|k| k.eq_ignore_ascii_case(kind));
+    if same_kind && parsed.quality >= target_q {
         return None;
     }
     let unit_div = require_price_div(ctx.prices, catalyst, warnings)?;
-    let missing_q = target_q - parsed.quality;
+    // Switching catalyst kinds resets existing quality to 0%, so budget all `target_q` catalysts.
+    let missing_q = if same_kind {
+        target_q.saturating_sub(parsed.quality)
+    } else {
+        target_q
+    };
+    if missing_q == 0 {
+        return None;
+    }
     let finished = set_catalyst_quality(ctx.item_text, parsed, target_q, kind);
+    let cat_short = catalyst.strip_suffix(" Catalyst").unwrap_or(catalyst);
     Some(CandidateMove {
         move_id: "finish_catalyse".to_string(),
-        short_name: format!("Catalyse Q{target_q}%"),
+        short_name: format!("{cat_short} Catalyst Q{target_q}%"),
         action_label: format!("Finish: {label}"),
         badge: "FINISH".to_string(),
         target_slot: "Quality".to_string(),
