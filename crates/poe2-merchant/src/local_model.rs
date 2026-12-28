@@ -250,7 +250,13 @@ impl ModFactorCurve {
             let denom = k.roll.abs().max(5.0);
             let rel_dist = ((roll - k.roll).abs() / denom).clamp(0.0, 2.0);
             let freshness = (1.0 - 0.12 * rel_dist).clamp(0.78, 1.0);
-            return Some((k.log_mult.clamp(MIN_LOG_MULT, MAX_LOG_MULT), freshness));
+            let log_m = if k.roll > 0.0 && k.log_mult > 0.0 && roll >= 0.0 && roll < k.roll {
+                let ratio = (roll / k.roll).clamp(0.0, 1.0);
+                k.log_mult * ratio * ratio
+            } else {
+                k.log_mult
+            };
+            return Some((log_m.clamp(MIN_LOG_MULT, MAX_LOG_MULT), freshness));
         }
 
         let first = &self.knots[0];
@@ -261,7 +267,20 @@ impl ModFactorCurve {
             let dx = (next.roll - first.roll).max(1e-6);
             let slope = (next.log_mult - first.log_mult) / dx;
             let extrap = (0.35 * slope * (roll - first.roll)).clamp(-0.35, 0.35);
-            let log_m = (first.log_mult + extrap).clamp(MIN_LOG_MULT, MAX_LOG_MULT);
+            let tangent_log_m = first.log_mult + extrap;
+            let log_m =
+                if first.roll > 0.0 && first.log_mult > 0.0 && roll >= 0.0 && roll < first.roll {
+                    // Anchor positive quantitative curves at the physical zero-roll origin `(0, 0)`
+                    // with convex (quadratic) decay so low-tier rolls below the lowest observed
+                    // knot (e.g. T8 +7% Resistance when training knots start at +14%..+20%) never
+                    // inherit a flat mid-tier or PAVA-plateau multiplier.
+                    let ratio = (roll / first.roll).clamp(0.0, 1.0);
+                    let origin_log_m = first.log_mult * ratio * ratio;
+                    tangent_log_m.max(0.0).min(origin_log_m)
+                } else {
+                    tangent_log_m
+                }
+                .clamp(MIN_LOG_MULT, MAX_LOG_MULT);
             let denom = first.roll.abs().max(5.0);
             let rel_dist = ((first.roll - roll) / denom).clamp(0.0, 2.0);
             let freshness = (1.0 - 0.10 * rel_dist).clamp(0.80, 1.0);
@@ -338,6 +357,47 @@ pub struct SlotFactorModel {
 }
 
 impl SlotFactorModel {
+    /// Exact-case fast-path (`O(log n)`) modifier curve lookup, falling back to ASCII
+    /// case-insensitive match so ALL-CAPS WinRT OCR unveil lines (e.g. `"+# TO DEXTERITY"`)
+    /// and mixed-case inputs match stored `local_factor_model.json` curves without invalidating
+    /// existing model files on disk.
+    pub fn get_mod_curve(&self, mod_key: &str) -> Option<(&str, &ModFactorCurve)> {
+        if let Some((k, v)) = self.mods.get_key_value(mod_key) {
+            return Some((k.as_str(), v));
+        }
+        self.mods
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(mod_key))
+            .map(|(k, v)| (k.as_str(), v))
+    }
+
+    fn get_mod_curve_mut(&mut self, mod_key: &str) -> Option<&mut ModFactorCurve> {
+        if self.mods.contains_key(mod_key) {
+            return self.mods.get_mut(mod_key);
+        }
+        let matched = self
+            .mods
+            .keys()
+            .find(|k| k.eq_ignore_ascii_case(mod_key))
+            .cloned()?;
+        self.mods.get_mut(&matched)
+    }
+
+    fn get_or_insert_mod_curve_mut(&mut self, mod_key: &str) -> &mut ModFactorCurve {
+        if self.mods.contains_key(mod_key) {
+            return self.mods.entry(mod_key.to_string()).or_default();
+        }
+        if let Some(existing) = self
+            .mods
+            .keys()
+            .find(|k| k.eq_ignore_ascii_case(mod_key))
+            .cloned()
+        {
+            return self.mods.entry(existing).or_default();
+        }
+        self.mods.entry(mod_key.to_string()).or_default()
+    }
+
     fn record_eval_error(&mut self, abs_log_err: f64) {
         if !abs_log_err.is_finite() || abs_log_err < 0.0 {
             return;
@@ -694,7 +754,7 @@ fn normalize_poe2price_factor_text(raw: &str) -> (String, f64) {
     let Some((first_key, first_roll)) = parts.first() else {
         return normalize_mod_key_and_roll(raw);
     };
-    if parts.iter().all(|(k, _)| k == first_key) {
+    if parts.iter().all(|(k, _)| k.eq_ignore_ascii_case(first_key)) {
         // poe2price frequently emits duplicate pairs like "+44 to Spirit; +44 to Spirit" (same
         // single mod matched twice) OR additive hybrid+explicit pairs like "39% increased Energy
         // Shield; 91% increased Energy Shield" (sum = 130%, matching extract_model_features).
@@ -797,12 +857,13 @@ pub fn extract_model_features(item_text: &str, parsed: &ParsedItem) -> Vec<(Stri
         if key.is_empty() || !roll.is_finite() {
             return;
         }
-        if let Some(&idx) = seen_idx.get(&key) {
-            // If the exact same normalized feature appears twice (e.g. hybrid or implicit+explicit),
-            // accumulate rolls cleanly when positive.
+        let low_key = key.to_ascii_lowercase();
+        if let Some(&idx) = seen_idx.get(&low_key) {
+            // If the exact same normalized feature appears twice (e.g. hybrid, implicit+explicit,
+            // or an ALL-CAPS OCR unveil option matching an existing mod), accumulate rolls cleanly.
             out[idx].1 += roll;
         } else {
-            seen_idx.insert(key.clone(), out.len());
+            seen_idx.insert(low_key, out.len());
             out.push((key, roll));
         }
     };
@@ -873,7 +934,10 @@ pub fn extract_model_features(item_text: &str, parsed: &ParsedItem) -> Vec<(Stri
         }
         // Sceptre header `Spirit: <N>` already reflects local flat + %Spirit; skip duplicate local
         // `+# to Spirit` and `#% increased Spirit` so total Spirit is never double-counted.
-        if header_spirit > 0.0 && (k == "+# to Spirit" || k == "#% increased Spirit") {
+        if header_spirit > 0.0
+            && (k.eq_ignore_ascii_case("+# to Spirit")
+                || k.eq_ignore_ascii_case("#% increased Spirit"))
+        {
             continue;
         }
         push_feat(k, r);
@@ -921,7 +985,10 @@ pub fn extract_model_features(item_text: &str, parsed: &ParsedItem) -> Vec<(Stri
         }
         // Sceptre header `Spirit: <N>` already reflects local flat + %Spirit; skip duplicate local
         // `+# to Spirit` and `#% increased Spirit` so total Spirit is never double-counted.
-        if header_spirit > 0.0 && (k == "+# to Spirit" || k == "#% increased Spirit") {
+        if header_spirit > 0.0
+            && (k.eq_ignore_ascii_case("+# to Spirit")
+                || k.eq_ignore_ascii_case("#% increased Spirit"))
+        {
             continue;
         }
         push_feat(k, r);
@@ -932,7 +999,8 @@ pub fn extract_model_features(item_text: &str, parsed: &ParsedItem) -> Vec<(Stri
     // clipboard Wands/Staves match `live_surface_wand.json` 1-to-1.
     if max_specific_spell_level > 0.0 {
         let unified_key = "+# to Level of all Spell Skills";
-        if let Some(&idx) = seen_idx.get(unified_key) {
+        let unified_low = unified_key.to_ascii_lowercase();
+        if let Some(&idx) = seen_idx.get(&unified_low) {
             if max_specific_spell_level > out[idx].1 {
                 out[idx].1 = max_specific_spell_level;
             }
@@ -954,6 +1022,12 @@ fn lookup_slot_base_override(
     };
     let raw = slot_map
         .get(base_type)
+        .or_else(|| {
+            slot_map
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(base_type))
+                .map(|(_, v)| v)
+        })
         .or_else(|| slot_map.get(DEFAULT_BASE_TYPE_KEY))
         .or_else(|| slot_map.get("*"))
         .copied()
@@ -971,7 +1045,15 @@ fn lookup_mod_override(
     mod_key: &str,
 ) -> Option<f64> {
     let slot_map = overrides.mod_mult_overrides.get(slot_key)?;
-    let raw = slot_map.get(mod_key).copied()?;
+    let raw = slot_map
+        .get(mod_key)
+        .or_else(|| {
+            slot_map
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(mod_key))
+                .map(|(_, v)| v)
+        })
+        .copied()?;
     if raw.is_finite() && raw > 0.01 && raw < 1_000.0 {
         Some(raw)
     } else {
@@ -1068,10 +1150,10 @@ impl LocalFactorModel {
     fn cross_slot_median_log_mult(&self, exclude_slot: &str, mod_key: &str, roll: f64) -> Option<f64> {
         let mut cross_logs: Vec<f64> = Vec::new();
         for (sk, slot) in &self.slots {
-            if sk == exclude_slot {
+            if sk.eq_ignore_ascii_case(exclude_slot) {
                 continue;
             }
-            if let Some(curve) = slot.mods.get(mod_key)
+            if let Some((_, curve)) = slot.get_mod_curve(mod_key)
                 && curve.total_samples >= 4
                 && let Some((log_m, _)) = curve.eval(roll)
             {
@@ -1106,7 +1188,7 @@ impl LocalFactorModel {
             return Some(ov);
         }
         if let Some(slot) = self.slots.get(slot_key)
-            && let Some(curve) = slot.mods.get(mod_key)
+            && let Some((_, curve)) = slot.get_mod_curve(mod_key)
             && let Some((log_m, _)) = curve.eval(roll)
         {
             if curve.total_samples < 10
@@ -1288,7 +1370,7 @@ impl LocalFactorModel {
                 continue;
             }
 
-            if let Some(curve) = slot.mods.get(mod_key)
+            if let Some((canon_key, curve)) = slot.get_mod_curve(mod_key)
                 && curve.total_samples >= 2
                 && let Some((raw_log_m, freshness)) = curve.eval(*roll)
             {
@@ -1299,7 +1381,7 @@ impl LocalFactorModel {
                 let log_m = if !is_header
                     && curve.total_samples < 10
                     && let Some(prior_log) =
-                        self.cross_slot_median_log_mult(effective_slot_key, mod_key, *roll)
+                        self.cross_slot_median_log_mult(effective_slot_key, canon_key, *roll)
                 {
                     let n = curve.total_samples as f64;
                     let w = n / (n + 6.0);
@@ -1311,7 +1393,7 @@ impl LocalFactorModel {
                 total_log_mult += log_m;
                 mod_factors.push(Poe2PriceModFactor {
                     factor: round_4dp(mult),
-                    text: render_mod_with_roll(mod_key, *roll),
+                    text: render_mod_with_roll(canon_key, *roll),
                 });
                 seen_weight_num += feat_weight;
                 total_weight_den += feat_weight;
@@ -1502,9 +1584,7 @@ impl LocalFactorModel {
             } else {
                 raw_log
             };
-            slot.mods
-                .entry(mod_key.clone())
-                .or_default()
+            slot.get_or_insert_mod_curve_mut(mod_key)
                 .observe(*roll, adj_log, 1.0, now_s);
             prod_factors *= adj_log.exp();
         }
@@ -1548,19 +1628,17 @@ impl LocalFactorModel {
             .mod_factors
             .iter()
             .filter(|mf| !is_pseudo_or_template_factor(&mf.text))
-            .map(|mf| normalize_mod_key_and_roll(&mf.text).0)
+            .map(|mf| normalize_mod_key_and_roll(&mf.text).0.to_ascii_lowercase())
             .collect();
         for (mod_key, roll) in extract_model_features(item_text, parsed) {
-            if emitted.contains(&mod_key) {
+            if emitted.contains(&mod_key.to_ascii_lowercase()) {
                 continue;
             }
             // Never dilute chase skill/spirit/ms mods with neutral priors
             if mod_key.to_ascii_lowercase().contains("level of all ") {
                 continue;
             }
-            slot.mods
-                .entry(mod_key)
-                .or_default()
+            slot.get_or_insert_mod_curve_mut(&mod_key)
                 .observe(roll, 0.0, 0.25, now_s);
         }
     }
@@ -1633,7 +1711,9 @@ impl LocalFactorModel {
             .into_iter()
             .filter(|(k, _)| {
                 lookup_mod_override(overrides, slot_trim, k).is_none()
-                    && slot.mods.get(k).is_some_and(|c| !c.knots.is_empty())
+                    && slot
+                        .get_mod_curve(k)
+                        .is_some_and(|(_, c)| !c.knots.is_empty())
             })
             .collect();
         if tunable.is_empty() {
@@ -1674,7 +1754,7 @@ impl LocalFactorModel {
 
         let per_mod_step = (0.65 * lr * delta) / (tunable.len() as f64);
         for (mod_key, roll) in tunable {
-            if let Some(curve) = slot.mods.get_mut(&mod_key) {
+            if let Some(curve) = slot.get_mod_curve_mut(&mod_key) {
                 curve.apply_nearest_log_step(roll, per_mod_step, now_s);
             }
         }
@@ -1756,6 +1836,7 @@ impl LocalFactorModel {
         type BucketKey = (String, i64);
         let mut bucket_support: BTreeMap<BucketKey, (f64, u64, f64, u64)> = BTreeMap::new();
         let mut mod_doc_count: BTreeMap<String, usize> = BTreeMap::new();
+        let mut canon_by_low: HashMap<String, String> = HashMap::new();
         let mut ex_buckets: Vec<Vec<BucketKey>> = Vec::with_capacity(valid.len());
         for ex in &valid {
             let has_es_hdr = ex.features.iter().any(|(k, v)| k == "Energy Shield: #" && *v > 0.0);
@@ -1763,7 +1844,7 @@ impl LocalFactorModel {
             let has_ev_hdr = ex.features.iter().any(|(k, v)| k == "Evasion Rating: #" && *v > 0.0);
             let has_dps_hdr = ex.features.iter().any(|(k, v)| k == "Weapon DPS: #" && *v > 0.0);
             let mut bks: Vec<BucketKey> = Vec::with_capacity(ex.features.len());
-            let mut seen_mods_in_ex: HashSet<&str> = HashSet::new();
+            let mut seen_mods_in_ex: HashSet<String> = HashSet::new();
             for (mk, roll) in &ex.features {
                 if mk.trim().is_empty() || !roll.is_finite() {
                     continue;
@@ -1778,12 +1859,17 @@ impl LocalFactorModel {
                 ) {
                     continue;
                 }
-                if seen_mods_in_ex.insert(mk.as_str()) {
-                    *mod_doc_count.entry(mk.clone()).or_insert(0) += 1;
+                let mk_low = mk.to_ascii_lowercase();
+                let canon_mk = canon_by_low
+                    .entry(mk_low.clone())
+                    .or_insert_with(|| mk.clone())
+                    .clone();
+                if seen_mods_in_ex.insert(mk_low) {
+                    *mod_doc_count.entry(canon_mk.clone()).or_insert(0) += 1;
                 }
                 let q = quantize_roll(*roll);
                 let qi = (q * 10.0).round() as i64;
-                let bk = (mk.clone(), qi);
+                let bk = (canon_mk, qi);
                 let entry = bucket_support.entry(bk.clone()).or_insert((0.0, 0, q, 0));
                 entry.0 += ex.sample_weight;
                 entry.1 = entry.1.saturating_add(1);
@@ -2018,7 +2104,7 @@ impl LocalFactorModel {
             for (mk, roll) in &ex.features {
                 if let Some(ov_mult) = lookup_mod_override(overrides, slot_trim, mk) {
                     log_pred += ov_mult.ln();
-                } else if let Some(curve) = slot.mods.get(mk)
+                } else if let Some((_, curve)) = slot.get_mod_curve(mk)
                     && curve.total_samples >= 2
                     && let Some((lm, _)) = curve.eval(*roll)
                 {
@@ -4789,5 +4875,220 @@ Can have 1 additional Crafted Modifier (rune)
             "Unknown slot_key group resolving to already-fitted Ring must not run step-7 online update"
         );
         let _ = now_s;
+    }
+
+    #[test]
+    fn case_insensitive_mod_and_override_matching_preserves_disk_compatibility() {
+        let now_s = now_epoch_secs();
+        let mut model = LocalFactorModel::new("Conquerors of Wraeclast");
+        let slot = model.slots.entry("Gloves (INT)".into()).or_default();
+        slot.base_ex_by_type.insert(
+            DEFAULT_BASE_TYPE_KEY.into(),
+            DecayedStat {
+                value: 20.0,
+                weight: 10.0,
+                samples: 50,
+                last_seen_epoch_s: now_s,
+            },
+        );
+        let mk_curve = |pts: &[(f64, f64)]| ModFactorCurve {
+            knots: pts
+                .iter()
+                .map(|&(roll, log_mult)| ModRollKnot {
+                    roll,
+                    log_mult,
+                    weight: 12.0,
+                    samples: 5,
+                    last_seen_epoch_s: now_s,
+                })
+                .collect(),
+            total_samples: 30,
+            last_seen_epoch_s: now_s,
+        };
+        slot.mods.insert(
+            "+# to Dexterity".into(),
+            mk_curve(&[(15.0, 0.05), (30.0, 0.0936), (35.0, 0.1441)]),
+        );
+        slot.mods.insert(
+            "+#% to Lightning Resistance".into(),
+            mk_curve(&[(14.0, 0.3301), (20.0, 0.3602), (35.0, 0.6912)]),
+        );
+        slot.mods.insert(
+            "Energy Shield: #".into(),
+            mk_curve(&[(200.0, 1.0), (300.0, 2.0), (400.0, 2.75)]),
+        );
+
+        let mut ov = ModelOverridesFile::default();
+        ov.mod_mult_overrides
+            .entry("Gloves (INT)".into())
+            .or_default()
+            .insert("+# to Intelligence".into(), 1.45);
+
+        let pdb = Poe2Db::empty();
+        let normal_item = "\
+Item Class: Gloves
+Rarity: Rare
+Test Grip
+Vaal Gloves
+--------
+Quality: +20% (augmented)
+Energy Shield: 310 (augmented)
+--------
+Item Level: 82
+--------
++36 to Dexterity
++28 to Intelligence
++32% to Lightning Resistance";
+
+        let all_caps_item = "\
+Item Class: Gloves
+Rarity: Rare
+Test Grip
+Vaal Gloves
+--------
+Quality: +20% (augmented)
+Energy Shield: 310 (augmented)
+--------
+Item Level: 82
+--------
++36 TO DEXTERITY
++28 TO INTELLIGENCE
++32% TO LIGHTNING RESISTANCE";
+
+        let p_norm = parse_poe2_item(normal_item, &pdb).expect("parse normal");
+        let p_caps = parse_poe2_item(all_caps_item, &pdb).expect("parse all-caps");
+
+        let pred_norm = model.predict_item_local(
+            &ov,
+            "Gloves (INT)",
+            "Vaal Gloves",
+            normal_item,
+            &p_norm,
+            300.0,
+        );
+        let pred_caps = model.predict_item_local(
+            &ov,
+            "Gloves (INT)",
+            "Vaal Gloves",
+            all_caps_item,
+            &p_caps,
+            300.0,
+        );
+
+        assert!(
+            pred_caps.unseen_mods.is_empty(),
+            "ALL-CAPS mods must match stored mixed-case curves/overrides: unseen={:?}",
+            pred_caps.unseen_mods
+        );
+        assert_eq!(pred_norm.price_ex, pred_caps.price_ex);
+        assert_eq!(pred_norm.price_div, pred_caps.price_div);
+        assert_eq!(pred_norm.confidence, pred_caps.confidence);
+        assert_eq!(
+            model.lookup_learned_mod_mult(&ov, "Gloves (INT)", "+# TO DEXTERITY", 36.0),
+            model.lookup_learned_mod_mult(&ov, "Gloves (INT)", "+# to Dexterity", 36.0)
+        );
+        assert_eq!(
+            model.lookup_learned_mod_mult(&ov, "Gloves (INT)", "+# TO INTELLIGENCE", 28.0),
+            Some(1.45)
+        );
+
+        // Duplicate mixed-case + ALL-CAPS mod lines accumulate into one feature cleanly.
+        let dup_item = "\
+Item Class: Gloves
+Rarity: Rare
+Test Grip
+Vaal Gloves
+--------
+Item Level: 82
+--------
++20 to Dexterity
++16 TO DEXTERITY";
+        let p_dup = parse_poe2_item(dup_item, &pdb).expect("parse dup");
+        let feats_dup = extract_model_features(dup_item, &p_dup);
+        let dex_feats: Vec<_> = feats_dup
+            .iter()
+            .filter(|(k, _)| k.eq_ignore_ascii_case("+# to Dexterity"))
+            .collect();
+        assert_eq!(dex_feats.len(), 1, "mixed-case duplicates must merge: {feats_dup:?}");
+        assert!((dex_feats[0].1 - 36.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn mod_factor_curve_low_roll_decays_to_origin_without_flattening_in_range_knots() {
+        let now_s = now_epoch_secs();
+        let mk_knot = |roll: f64, log_mult: f64| ModRollKnot {
+            roll,
+            log_mult,
+            weight: 12.0,
+            samples: 5,
+            last_seen_epoch_s: now_s,
+        };
+
+        // Gloves (INT) Lightning Res curve starting at 14% (0.3301) vs T1 Dex at 35 (0.1441)
+        let light_res = ModFactorCurve {
+            knots: vec![
+                mk_knot(14.0, 0.3301),
+                mk_knot(20.0, 0.3602),
+                mk_knot(35.0, 0.6912),
+            ],
+            total_samples: 30,
+            last_seen_epoch_s: now_s,
+        };
+        let dex = ModFactorCurve {
+            knots: vec![
+                mk_knot(12.0, 0.0498),
+                mk_knot(30.0, 0.0936),
+                mk_knot(35.0, 0.1441),
+            ],
+            total_samples: 41,
+            last_seen_epoch_s: now_s,
+        };
+
+        // In-range knots remain exact
+        let (at_14, _) = light_res.eval(14.0).unwrap();
+        assert!((at_14 - 0.3301).abs() < 1e-9);
+        let (at_35, _) = light_res.eval(35.0).unwrap();
+        assert!((at_35 - 0.6912).abs() < 1e-9);
+
+        // Zero roll anchors at log_mult == 0.0 (1.0x)
+        let (at_0, _) = light_res.eval(0.0).unwrap();
+        assert!(at_0.abs() < 1e-9, "zero roll must anchor at 0.0, got {at_0}");
+
+        // T8 +7% Lightning Res decays quadratically (0.3301 * 0.25 = 0.0825) below T1 +36 Dex (0.1476)
+        let (res_7, _) = light_res.eval(7.0).unwrap();
+        let (dex_36, _) = dex.eval(36.0).unwrap();
+        assert!(
+            res_7 < dex_36,
+            "T8 +7% Lightning Res ({res_7:.4}) must price below T1 +36 Dex ({dex_36:.4})"
+        );
+        assert!(res_7 > 0.0 && res_7 < 0.10, "expected ~0.0825, got {res_7:.4}");
+
+        // Flat PAVA plateau below first knot (e.g. Ring LightRes [20:0.2837, 25:0.2837]) also decays
+        let plateau = ModFactorCurve {
+            knots: vec![mk_knot(20.0, 0.2837), mk_knot(25.0, 0.2837)],
+            total_samples: 54,
+            last_seen_epoch_s: now_s,
+        };
+        let (plat_7, _) = plateau.eval(7.0).unwrap();
+        assert!(
+            plat_7 < 0.05,
+            "flat PAVA plateau must decay cleanly at roll=7 (got {plat_7:.4})"
+        );
+
+        // Single-knot curve scales down for low rolls while keeping boolean (roll=1, k=1) unchanged
+        let single_quant = ModFactorCurve {
+            knots: vec![mk_knot(20.0, 0.60)],
+            total_samples: 8,
+            last_seen_epoch_s: now_s,
+        };
+        assert!(single_quant.eval(5.0).unwrap().0 < 0.05);
+        assert!((single_quant.eval(20.0).unwrap().0 - 0.60).abs() < 1e-9);
+
+        let single_bool = ModFactorCurve {
+            knots: vec![mk_knot(1.0, 0.85)],
+            total_samples: 10,
+            last_seen_epoch_s: now_s,
+        };
+        assert!((single_bool.eval(1.0).unwrap().0 - 0.85).abs() < 1e-9);
     }
 }

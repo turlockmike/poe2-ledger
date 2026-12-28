@@ -8452,3 +8452,187 @@ Item Level: 82
     );
     assert!(cont.v1_div > cont.v0_div + 15.0);
 }
+
+#[test]
+fn well_unveil_all_caps_winrt_ocr_matches_normal_case_identically_including_local_es() {
+    use crate::local_model::{
+        DEFAULT_BASE_TYPE_KEY, DecayedStat, LocalFactorModel, ModFactorCurve, ModRollKnot,
+        save_local_factor_model_atomic,
+    };
+
+    let league = "Conquerors of Wraeclast";
+    let dir = std::env::temp_dir().join(format!(
+        "poe2-unveil-allcaps-parity-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // Seed a realistic mixed-case `local_factor_model.json` on disk (same format as production)
+    let now_s = 1_798_438_500u64;
+    let mk_curve = |pts: &[(f64, f64)]| ModFactorCurve {
+        knots: pts
+            .iter()
+            .map(|&(roll, log_mult)| ModRollKnot {
+                roll,
+                log_mult,
+                weight: 15.0,
+                samples: 5,
+                last_seen_epoch_s: now_s,
+            })
+            .collect(),
+        total_samples: 35,
+        last_seen_epoch_s: now_s,
+    };
+    let mut model = LocalFactorModel::new(league);
+    let slot = model.slots.entry("Gloves (INT)".into()).or_default();
+    slot.base_ex_by_type.insert(
+        DEFAULT_BASE_TYPE_KEY.into(),
+        DecayedStat {
+            value: 15.0,
+            weight: 20.0,
+            samples: 100,
+            last_seen_epoch_s: now_s,
+        },
+    );
+    slot.base_ex_by_type.insert(
+        "Vaal Gloves".into(),
+        DecayedStat {
+            value: 14.16,
+            weight: 20.0,
+            samples: 146,
+            last_seen_epoch_s: now_s,
+        },
+    );
+    slot.mods.insert(
+        "Energy Shield: #".into(),
+        mk_curve(&[
+            (150.0, 0.72),
+            (200.0, 0.99),
+            (250.0, 1.94),
+            (300.0, 2.11),
+            (350.0, 2.62),
+            (400.0, 2.77),
+        ]),
+    );
+    slot.mods.insert(
+        "Rune Sockets: #".into(),
+        mk_curve(&[(2.0, 1.15)]),
+    );
+    slot.mods.insert(
+        "#% increased effect of Socketed Augment Items".into(),
+        mk_curve(&[(60.0, 1.10)]),
+    );
+    slot.mods.insert(
+        "+# to Dexterity".into(),
+        mk_curve(&[(12.0, 0.0498), (25.0, 0.0539), (30.0, 0.0936), (35.0, 0.1441)]),
+    );
+    slot.mods.insert(
+        "+#% to Lightning Resistance".into(),
+        mk_curve(&[(14.0, 0.3301), (20.0, 0.3602), (30.0, 0.5829), (35.0, 0.6912)]),
+    );
+    save_local_factor_model_atomic(&dir, &model).expect("save local model");
+
+    let veiled_gloves = "\
+Item Class: Gloves
+Rarity: Rare
+Miracle Clutches
+Vaal Gloves
+--------
+Quality: +20% (augmented)
+Energy Shield: 153 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+58% increased Armour, Evasion and Energy Shield (rune)
+--------
+92% increased Energy Shield
+60% increased effect of Socketed Augment Items (crafted)
+Desecrated Modifier";
+
+    let pdb = Poe2Db::empty();
+    let prices = SolverPrices::test_fixture();
+    let ctx = V3UnveilContext {
+        league,
+        league_dir: &dir,
+        pdb: &pdb,
+        prices: &prices,
+        no_cache: true,
+        bin_override: None,
+    };
+
+    let caps_opts = vec![
+        "+36 TO DEXTERITY".to_string(),
+        "+7% TO LIGHTNING RESISTANCE".to_string(),
+        "+54 TO MAXIMUM ENERGY SHIELD".to_string(),
+    ];
+    let norm_opts = vec![
+        "+36 to Dexterity".to_string(),
+        "+7% to Lightning Resistance".to_string(),
+        "+54 to maximum Energy Shield".to_string(),
+    ];
+
+    let rep_caps = evaluate_well_unveil_options_v3(veiled_gloves, &caps_opts, &ctx)
+        .expect("evaluate ALL-CAPS unveil options");
+    let rep_norm = evaluate_well_unveil_options_v3(veiled_gloves, &norm_opts, &ctx)
+        .expect("evaluate normal-case unveil options");
+
+    assert_eq!(rep_caps.base_value_div, rep_norm.base_value_div);
+    assert_eq!(rep_caps.best_index, rep_norm.best_index);
+    assert_eq!(rep_caps.best_value_div, rep_norm.best_value_div);
+    assert_eq!(rep_caps.margin_over_second_div, rep_norm.margin_over_second_div);
+    assert_eq!(rep_caps.options.len(), 3);
+    for (oc, on) in rep_caps.options.iter().zip(&rep_norm.options) {
+        assert_eq!(oc.index, on.index);
+        assert_eq!(oc.rank, on.rank);
+        assert_eq!(
+            oc.value_div, on.value_div,
+            "ALL-CAPS option '{}' ({:.4}d) must equal normal-case '{}' ({:.4}d)",
+            oc.option_text, oc.value_div, on.option_text, on.value_div
+        );
+        assert_eq!(oc.delta_vs_second_div, on.delta_vs_second_div);
+    }
+
+    // Verify ALL-CAPS `+54 TO MAXIMUM ENERGY SHIELD` actually recalculated the local ES header
+    // from 153 -> 315 (exact Vaal Gloves `(51 + 54) * (1 + 0.92 + 0.58) * 1.2 = 315`) and ranked
+    // #1 well above base value, and T1 `+36 TO DEXTERITY` beat T8 `+7% TO LIGHTNING RESISTANCE`.
+    assert_eq!(rep_caps.best_index, 2, "Flat ES unveil must win #1: {:?}", rep_caps.options);
+    let es_opt = &rep_caps.options[0];
+    let norm_es_opt = &rep_norm.options[0];
+    let es_parsed = parse_poe2_item(&es_opt.synthesized_text, &pdb).expect("parse ES synth");
+    let norm_es_parsed =
+        parse_poe2_item(&norm_es_opt.synthesized_text, &pdb).expect("parse normal ES synth");
+    assert_eq!(
+        es_parsed.energy_shield, norm_es_parsed.energy_shield,
+        "ALL-CAPS and normal-case Flat ES must produce identical recalculated ES headers"
+    );
+    assert!(
+        es_parsed.energy_shield >= 300,
+        "ALL-CAPS +54 TO MAXIMUM ENERGY SHIELD must refresh local ES header (153 -> >=300), got {}",
+        es_parsed.energy_shield
+    );
+    assert!(
+        es_opt.value_div > rep_caps.base_value_div * 1.2,
+        "Flat ES unveil ({:.2}d) must strongly beat base ({:.2}d)",
+        es_opt.value_div,
+        rep_caps.base_value_div
+    );
+    let dex_opt = rep_caps.options.iter().find(|o| o.index == 0).unwrap();
+    let res_opt = rep_caps.options.iter().find(|o| o.index == 1).unwrap();
+    assert!(
+        dex_opt.value_div > rep_caps.base_value_div,
+        "ALL-CAPS +36 TO DEXTERITY ({:.2}d) must lift above base ({:.2}d)",
+        dex_opt.value_div,
+        rep_caps.base_value_div
+    );
+    assert!(
+        dex_opt.value_div > res_opt.value_div,
+        "T1 +36 TO DEXTERITY ({:.2}d) must beat T8 +7% TO LIGHTNING RESISTANCE ({:.2}d)",
+        dex_opt.value_div,
+        res_opt.value_div
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
