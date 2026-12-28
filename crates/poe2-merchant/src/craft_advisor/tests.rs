@@ -5050,3 +5050,1048 @@ Item Level: 81
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn empyrean_claw_observed_t1_junk_suffix_gets_forgemark_and_bloodvial_while_protecting_merged_es() {
+    let empyrean_claw = "\
+Item Class: Gloves
+Rarity: Rare
+Empyrean Claw
+Opulent Gloves
+--------
+Quality: +20% (augmented)
+Energy Shield: 262 (augmented)
+--------
+Requires: Level 70, 54 (augmented) Int
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Unassailable\" (Tier: 1) — Energy Shield }
+99(92-100)% increased Energy Shield
+{ Prefix Modifier \"Pope's\" (Tier: 1) — Life, Energy Shield }
+41(39-42)% increased Energy Shield
++42(42-49) to maximum Life
+{ Desecrated Prefix Modifier \"Pulsing\" (Tier: 2) — Energy Shield }
++43(42-47) to maximum Energy Shield
+{ Suffix Modifier \"of the Proficient\" (Tier: 1) }
+35% reduced Attribute Requirements
+{ Suffix Modifier \"of Haast\" (Tier: 1) — Elemental, Cold, Resistance }
++43(41-45)% to Cold Resistance
+{ Crafted Suffix Modifier \"of the Essence\" (Tier: 1) }
+60% increased effect of Socketed Augment Items — Unscalable Value
+";
+
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture()
+        .with_price("Incurable Hide", 7.3)
+        .with_price("Undying Hide", 130.0)
+        .with_price("Bloodvial of Eldra", 24.0);
+    let parsed = parse_poe2_item(empyrean_claw, &pdb).expect("parse Empyrean Claw");
+    let pricing = make_verdict(29.93, 20.0, Some(29.95), None, V3PriceSource::LocalModel);
+
+    // Mirror the live learned model where `35% reduced Attribute Requirements` (Tier 1) is
+    // observed at 1.20x (<= 1.25 weak ceiling), while Cold Res (1.44x) and Flat ES (2.80x) are keepers.
+    let mut overrides = ModelOverridesFile::default();
+    let slot_ov = overrides
+        .mod_mult_overrides
+        .entry(parsed.slot_key.clone())
+        .or_default();
+    slot_ov.insert("#% reduced Attribute Requirements".into(), 1.20);
+    slot_ov.insert("+#% to Cold Resistance".into(), 1.44);
+    slot_ov.insert("+# to maximum Energy Shield".into(), 2.80);
+    slot_ov.insert("+#% to Chaos Resistance".into(), 1.70);
+
+    let (moves, warnings) = generate_candidate_moves_with_model(
+        &parsed,
+        empyrean_claw,
+        &pdb,
+        &prices,
+        &pricing,
+        &LocalFactorModel::default(),
+        &overrides,
+    );
+
+    assert!(
+        warnings.iter().any(|w| w.contains("Combined Hybrid %ES")),
+        "merged %ES warning must still be emitted: {warnings:?}"
+    );
+
+    for expected_id in ["forgemark_1x", "forgemark_perfect_1x", "bloodvial_1x"] {
+        let mv = moves
+            .iter()
+            .find(|m| m.move_id == expected_id)
+            .unwrap_or_else(|| {
+                panic!(
+                    "expected {expected_id} targeting S1 on Empyrean Claw, got {:?}",
+                    moves.iter().map(|m| &m.move_id).collect::<Vec<_>>()
+                )
+            });
+        assert_eq!(
+            mv.target_slot, "S1",
+            "{expected_id} must target S1 (35% reduced Attribute Requirements), got {} ({})",
+            mv.target_slot, mv.target_mod
+        );
+        assert!(
+            mv.target_mod
+                .to_ascii_lowercase()
+                .contains("reduced attribute requirements"),
+            "{expected_id} must target reduced Attribute Requirements, got {}",
+            mv.target_mod
+        );
+    }
+
+    // Never target merged %ES prefixes (P1/P2), keeper S2 (Cold Res), or Crafted S3.
+    for mv in &moves {
+        if mv.move_id.starts_with("forgemark") || mv.move_id.starts_with("bloodvial") {
+            let low = mv.target_mod.to_ascii_lowercase();
+            assert!(
+                !low.contains("increased energy shield") && !low.contains("cold resistance"),
+                "Forgemark/Bloodvial must never target merged %ES or keeper Cold Res: {} -> {}",
+                mv.move_id,
+                mv.target_mod
+            );
+        }
+    }
+
+    // Already Q20%: finish_q20_iron must NOT tell the user to apply Scraps/Whetstones to Q20%.
+    let fin = moves
+        .iter()
+        .find(|m| m.move_id == "finish_q20_iron")
+        .expect("Q20 2S empty-socket Empyrean Claw must emit finish_q20_iron");
+    assert_eq!(fin.short_name, "Iron Runes");
+    assert!(
+        !fin.plan_steps
+            .iter()
+            .any(|s| s.contains("Q20%") || s.contains("Scraps")),
+        "Q20% item must omit Q20% Scrap step, got {:?}",
+        fin.plan_steps
+    );
+
+    // Unseen Tier 1 guard still holds when the model has 0 observations for S1 (empty overrides):
+    // S1 (Tier 1, unseen) must NOT be treated as weak by ignorance!
+    let mut only_es_ov = ModelOverridesFile::default();
+    only_es_ov
+        .mod_mult_overrides
+        .entry(parsed.slot_key.clone())
+        .or_default()
+        .insert("+# to maximum Energy Shield".into(), 2.80);
+    let (moves_unseen, _) = generate_candidate_moves_with_model(
+        &parsed,
+        empyrean_claw,
+        &pdb,
+        &prices,
+        &pricing,
+        &LocalFactorModel::default(),
+        &only_es_ov,
+    );
+    assert!(
+        !moves_unseen
+            .iter()
+            .any(|m| m.move_id == "forgemark_1x" && m.target_slot == "S1"),
+        "unseen Tier 1 S1 must still be protected when model has no observation for it"
+    );
+}
+
+#[test]
+fn finish_q20_iron_omits_quality_step_when_already_q20_or_higher() {
+    let ghoul_knuckle_q23 = "\
+Item Class: Gloves
+Rarity: Rare
+Ghoul Knuckle
+Vaal Gloves
+--------
+Quality: +23% (augmented)
+Energy Shield: 240 (augmented)
+--------
+Requires: Level 75, 90 (augmented) Int
+--------
+Sockets: S S
+--------
+Item Level: 81
+--------
+{ Prefix Modifier \"Blazing\" (Tier: 1) — Energy Shield }
++48(48-60) to maximum Energy Shield
+{ Prefix Modifier \"Tempered\" (Tier: 2) — Damage, Physical, Attack }
+Adds 15(10-15) to 25(18-26) Physical Damage to Attacks
+{ Desecrated Prefix Modifier \"Unassailable\" (Tier: 1) — Energy Shield }
+97(92-100)% increased Energy Shield
+{ Fractured Suffix Modifier \"of the Phantom\" (Tier: 2) — Attribute }
++32(31-33) to Dexterity
+{ Suffix Modifier \"of the Tempest\" (Tier: 4) — Elemental, Lightning, Resistance }
++29(26-30)% to Lightning Resistance
+{ Crafted Suffix Modifier \"of the Essence\" (Tier: 1) }
+60% increased effect of Socketed Augment Items — Unscalable Value
+--------
+Fractured Item
+";
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture();
+    let pricing = make_verdict(12.89, 8.38, Some(12.91), None, V3PriceSource::LocalModel);
+
+    // 1. Q23% gloves: already >= Q20%, so finish step must ONLY mention Greater Iron Runes.
+    let parsed_q23 = parse_poe2_item(ghoul_knuckle_q23, &pdb).expect("parse Ghoul Knuckle Q23");
+    let (moves_q23, _) =
+        generate_candidate_moves(&parsed_q23, ghoul_knuckle_q23, &pdb, &prices, &pricing);
+    let fin_q23 = moves_q23
+        .iter()
+        .find(|m| m.move_id == "finish_q20_iron")
+        .expect("Q23 2S gloves must emit finish_q20_iron");
+    assert_eq!(fin_q23.short_name, "Iron Runes");
+    assert!(
+        !fin_q23.action_label.contains("Q20 +"),
+        "Q23% action_label must not say 'Q20 +', got {}",
+        fin_q23.action_label
+    );
+    assert!(
+        !fin_q23
+            .plan_steps
+            .iter()
+            .any(|s| s.contains("Scraps") || s.contains("Q20%")),
+        "Q23% plan_steps must NOT include Scraps/Q20%, got {:?}",
+        fin_q23.plan_steps
+    );
+    assert!(
+        fin_q23
+            .plan_steps
+            .iter()
+            .any(|s| s.contains("Greater Iron Runes")),
+        "Q23% plan_steps must still include Greater Iron Runes, got {:?}",
+        fin_q23.plan_steps
+    );
+
+    // 2. Q0% control: must include both Q20% Scrap step AND Greater Iron Runes step.
+    let ghoul_knuckle_q0 = ghoul_knuckle_q23.replace("Quality: +23% (augmented)\n", "");
+    let parsed_q0 = parse_poe2_item(&ghoul_knuckle_q0, &pdb).expect("parse Ghoul Knuckle Q0");
+    let (moves_q0, _) =
+        generate_candidate_moves(&parsed_q0, &ghoul_knuckle_q0, &pdb, &prices, &pricing);
+    let fin_q0 = moves_q0
+        .iter()
+        .find(|m| m.move_id == "finish_q20_iron")
+        .expect("Q0 2S gloves must emit finish_q20_iron");
+    assert_eq!(fin_q0.short_name, "Q20 + Iron Runes");
+    assert!(
+        fin_q0.action_label.contains("Q20 + Greater Iron Runes"),
+        "Q0% action_label must say 'Q20 + Greater Iron Runes', got {}",
+        fin_q0.action_label
+    );
+    assert!(
+        fin_q0.plan_steps.iter().any(|s| s.contains("Q20%")),
+        "Q0% plan_steps must include Q20% Scrap step, got {:?}",
+        fin_q0.plan_steps
+    );
+}
+
+#[test]
+fn empyrean_claw_void_flux_never_outranks_stop_due_to_no_arbitrage() {
+    // Empyrean Claw: 335 ES Q20 2S Horror Opulent Gloves with T1 +43% Cold Res (finished runes).
+    // Even when the raw learned model prices T1 +25% Chaos Res (1.70x) far above T1 +43% Cold Res
+    // (1.44x) -> 36.67d vs 31.10d (+5.46d phantom profit for a 0.11d orb), PoE2 1.0 no-arbitrage
+    // & one-way optionality law requires E[V(VoidFlux)] <= V(as-is) + void_flux_cost, so Void Flux
+    // MUST have net_div <= 0.0 and NEVER outrank STOP & Sell As-Is.
+    let empyrean_claw_finished = "\
+Item Class: Gloves
+Rarity: Rare
+Empyrean Claw
+Opulent Gloves
+--------
+Quality: +20% (augmented)
+Energy Shield: 335 (augmented)
+--------
+Requires: Level 70, 54 (augmented) Int
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+58% increased Armour, Evasion and Energy Shield (rune)
+--------
+{ Prefix Modifier \"Unassailable\" (Tier: 1) — Energy Shield }
+99(92-100)% increased Energy Shield
+{ Prefix Modifier \"Pope's\" (Tier: 1) — Life, Energy Shield }
+41(39-42)% increased Energy Shield
++42(42-49) to maximum Life
+{ Desecrated Prefix Modifier \"Pulsing\" (Tier: 2) — Energy Shield }
++43(42-47) to maximum Energy Shield
+{ Suffix Modifier \"of the Proficient\" (Tier: 1) }
+35% reduced Attribute Requirements
+{ Suffix Modifier \"of Haast\" (Tier: 1) — Elemental, Cold, Resistance }
++43(41-45)% to Cold Resistance
+{ Crafted Suffix Modifier \"of the Essence\" (Tier: 1) }
+60% increased effect of Socketed Augment Items — Unscalable Value
+";
+
+    let pdb = Poe2Db::empty();
+    let base_prices = SolverPrices::test_fixture();
+    let void_flux_chaos = 0.11 * base_prices.effective_cpd();
+    let prices = base_prices.with_price("Void Flux", void_flux_chaos); // exact 0.11d
+    let parsed = parse_poe2_item(empyrean_claw_finished, &pdb).expect("parse Empyrean Claw");
+    let pricing = make_verdict(31.10, 27.99, None, None, V3PriceSource::LocalModel);
+
+    let (cands, _) =
+        generate_candidate_moves(&parsed, empyrean_claw_finished, &pdb, &prices, &pricing);
+    let flux_cand = cands
+        .iter()
+        .find(|c| c.move_id == "void_flux")
+        .expect("Empyrean Claw must still emit void_flux as an informational candidate");
+    assert!((flux_cand.cost_div - 0.11).abs() < 1e-4);
+    assert!(
+        flux_cand
+            .plan_steps
+            .iter()
+            .any(|s| s.contains("0.11d") && s.contains("one-way")),
+        "void_flux plan_steps must explain buyer no-arbitrage & one-way optionality: {:?}",
+        flux_cand.plan_steps
+    );
+
+    // 1. Selection-biased Chaos Res factor (1.70 / 1.44 -> 36.67d vs 31.10d):
+    //    must be no-arbitrage capped so net_div <= 0.0 and STOP beats Void Flux!
+    let only_stop_and_flux: Vec<CandidateMove> = cands
+        .iter()
+        .filter(|c| c.move_id == "stop" || c.move_id == "void_flux")
+        .cloned()
+        .collect();
+    let ranked = evaluate_candidates_with_evaluator(&only_stop_and_flux, &pricing, 0.05, |texts| {
+        texts
+            .iter()
+            .map(|t| {
+                if t.contains("+25% to Chaos Resistance") {
+                    Some(31.10 * (1.70 / 1.44)) // ~36.715d raw selection-biased estimate
+                } else {
+                    Some(31.10)
+                }
+            })
+            .collect()
+    });
+    assert_eq!(
+        ranked[0].move_id, "stop",
+        "STOP & Sell As-Is MUST beat Void Flux under no-arbitrage, got {:?}",
+        ranked
+            .iter()
+            .map(|m| (&m.move_id, m.ev_div, m.net_div))
+            .collect::<Vec<_>>()
+    );
+    let flux_eval = ranked
+        .iter()
+        .find(|m| m.move_id == "void_flux")
+        .expect("void_flux must remain in alternatives");
+    assert!(
+        flux_eval.net_div <= 0.0,
+        "void_flux net_div must be <= 0.0 under no-arbitrage, got {}",
+        flux_eval.net_div
+    );
+    assert!(
+        flux_eval.ev_div <= pricing.fair_div + 1e-9,
+        "void_flux ev_div ({}) must not exceed sell_div ({})",
+        flux_eval.ev_div,
+        pricing.fair_div
+    );
+    assert!(
+        flux_eval.outcomes[0].value_div <= pricing.fair_div + flux_eval.cost_div + 1e-4,
+        "void_flux single outcome value ({}) must obey no-arbitrage cap ({})",
+        flux_eval.outcomes[0].value_div,
+        pricing.fair_div + flux_eval.cost_div
+    );
+    assert!(
+        flux_eval.transparent_summary.contains("no-arb"),
+        "capped void_flux summary must state no-arbitrage cap: {}",
+        flux_eval.transparent_summary
+    );
+
+    // UI re-ranking with minimum hurdle must also never promote Void Flux above STOP.
+    let reranked = rerank_advisor_moves(&ranked, pricing.fair_div, 0.05);
+    assert_eq!(reranked[0].move_id, "stop");
+
+    // 2. Multi-resistance item (n_ele == 2: T1 Fire Res + T5 Cold Res):
+    //    E[V(after)] still obeys no-arbitrage (net_div <= 0.0, STOP wins) while preserving
+    //    relative tier ordering (T1 Chaos outcome > T5 Chaos outcome).
+    let dual_res_ring = "\
+Item Class: Rings
+Rarity: Rare
+Storm Band
+Gold Ring
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Vigorous\" (Tier: 1) — Life }
++82(80-89) to maximum Life
+{ Suffix Modifier \"of Tzteosh\" (Tier: 1) — Elemental, Fire, Resistance }
++43(41-45)% to Fire Resistance
+{ Suffix Modifier \"of the Penguin\" (Tier: 5) — Elemental, Cold, Resistance }
++20(18-22)% to Cold Resistance
+";
+    let parsed_dual = parse_poe2_item(dual_res_ring, &pdb).expect("parse dual res ring");
+    let pricing_dual = make_verdict(10.0, 9.0, None, None, V3PriceSource::LocalModel);
+    let (dual_cands, _) =
+        generate_candidate_moves(&parsed_dual, dual_res_ring, &pdb, &prices, &pricing_dual);
+    let dual_stop_flux: Vec<CandidateMove> = dual_cands
+        .into_iter()
+        .filter(|c| c.move_id == "stop" || c.move_id == "void_flux")
+        .collect();
+    let dual_ranked =
+        evaluate_candidates_with_evaluator(&dual_stop_flux, &pricing_dual, 0.05, |texts| {
+            texts
+                .iter()
+                .map(|t| {
+                    if t.contains("+25% to Chaos Resistance") {
+                        Some(13.0) // T1 hit inflated by Chaos Res selection bias
+                    } else {
+                        Some(9.5) // T5 hit
+                    }
+                })
+                .collect()
+        });
+    assert_eq!(dual_ranked[0].move_id, "stop");
+    let dual_flux = dual_ranked
+        .iter()
+        .find(|m| m.move_id == "void_flux")
+        .expect("dual void_flux");
+    assert_eq!(dual_flux.outcomes.len(), 2);
+    assert!(dual_flux.net_div <= 0.0, "dual-res void_flux net_div={}", dual_flux.net_div);
+    assert!(dual_flux.ev_div <= pricing_dual.fair_div + 1e-9);
+    let t1_val = dual_flux
+        .outcomes
+        .iter()
+        .find(|o| o.label.contains("+25% Chaos Res"))
+        .expect("T1 branch")
+        .value_div;
+    let t5_val = dual_flux
+        .outcomes
+        .iter()
+        .find(|o| !o.label.contains("+25% Chaos Res"))
+        .expect("T5 branch")
+        .value_div;
+    assert!(
+        t1_val > t5_val,
+        "proportional no-arb cap must preserve tier ordering (T1 {t1_val} > T5 {t5_val})"
+    );
+
+    // 3. Negative-EV control: when Chaos Res is valued LOWER than Cold Res (26.0d vs 31.1d),
+    //    no-arbitrage cap must NOT inflate the loss — real negative net_div & downside stay intact.
+    let neg_ranked =
+        evaluate_candidates_with_evaluator(&only_stop_and_flux, &pricing, 0.05, |texts| {
+            vec![Some(26.0); texts.len()]
+        });
+    assert_eq!(neg_ranked[0].move_id, "stop");
+    let neg_flux = neg_ranked
+        .iter()
+        .find(|m| m.move_id == "void_flux")
+        .expect("negative void_flux");
+    assert!(
+        (neg_flux.net_div - (-5.21)).abs() < 0.01,
+        "real downside must stay untouched, got {}",
+        neg_flux.net_div
+    );
+    assert!(
+        (neg_flux.expected_downside_div - 5.10).abs() < 0.01,
+        "expected downside must stay 5.10d, got {}",
+        neg_flux.expected_downside_div
+    );
+    assert!(!neg_flux.transparent_summary.contains("no-arb"));
+}
+
+const BEHEMOTH_GRASP_304: &str = "\
+Item Class: Gloves
+Rarity: Rare
+Behemoth Grasp
+Vaal Gloves
+--------
+Quality: +21% (augmented)
+Energy Shield: 304 (augmented)
+--------
+Requires: Level 75, 90 (augmented) Int
+--------
+Sockets: S S
+--------
+Item Level: 81
+--------
+64% increased Armour, Evasion and Energy Shield (rune)
+--------
+{ Fractured Prefix Modifier \"Robust\" (Tier: 4) — Life }
++86(80-99) to maximum Life
+{ Prefix Modifier \"Unassailable\" (Tier: 1) — Energy Shield }
+98(92-100)% increased Energy Shield
+{ Prefix Modifier \"Pulsing\" (Tier: 2) — Energy Shield }
++45(42-47) to maximum Energy Shield
+{ Fractured Suffix Modifier \"of Archaeology\" (Tier: 1) }
+16(15-18)% increased Rarity of Items found
+{ Suffix Modifier \"of the Drought\" (Tier: 2) — Mana, Physical, Attack }
+Leech 7.31(7-7.9)% of Physical Attack Damage as Mana
+{ Crafted Suffix Modifier \"of the Essence\" (Tier: 1) }
+60% increased effect of Socketed Augment Items — Unscalable Value
+--------
+Fractured Item";
+
+const LOATH_FINGERS_186: &str = "\
+Item Class: Gloves
+Rarity: Rare
+Loath Fingers
+Sirenscale Gloves
+--------
+Energy Shield: 186 (augmented)
+--------
+Requires: Level 80, 97 (augmented) Int
+--------
+Sockets: S S
+--------
+Item Level: 81
+--------
+{ Prefix Modifier \"Unassailable\" (Tier: 1) — Energy Shield }
+94(92-100)% increased Energy Shield
+{ Prefix Modifier \"Entombing\" (Tier: 1) — Damage, Elemental, Cold, Attack }
+Adds 22(21-24) to 37(32-37) Cold damage to Attacks
+{ Prefix Modifier \"Pulsing\" (Tier: 2) — Energy Shield }
++42(42-47) to maximum Energy Shield
+{ Fractured Suffix Modifier \"of the Desperate\" (Tier: 1) — Mana, Physical, Attack }
+Leech 8.05(8-8.9)% of Physical Attack Damage as Mana
+--------
+Fractured Item";
+
+/// Seed a temp league directory with a steep Gloves (INT) ES curve + Chaos/Ele Res multipliers
+/// so pool_eval, MoveContext::local_defence_factor, and Bellman Depth-2 see realistic learned data.
+fn seed_gloves_bellman_dir(label: &str) -> PathBuf {
+    use crate::local_model::{
+        LocalFactorModel, ModelOverridesFile, SlotTrainingExample, save_local_factor_model_atomic,
+        save_model_overrides_atomic,
+    };
+    let dir = std::env::temp_dir().join(format!(
+        "poe2-bellman-{label}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp bellman dir");
+
+    let mut overrides = ModelOverridesFile::default();
+    let gloves = overrides
+        .mod_mult_overrides
+        .entry("Gloves (INT)".into())
+        .or_default();
+    gloves.insert("+#% to Chaos Resistance".into(), 1.60);
+    gloves.insert("+#% to Fire Resistance".into(), 1.25);
+    gloves.insert("+#% to Cold Resistance".into(), 1.25);
+    gloves.insert("+#% to Lightning Resistance".into(), 1.25);
+    gloves.insert("+# to Intelligence".into(), 1.20);
+    gloves.insert("Leech #% of Physical Attack Damage as Mana".into(), 0.95);
+    gloves.insert("#% reduced Ignite Duration on you".into(), 0.95);
+    save_model_overrides_atomic(&dir, &overrides).expect("save overrides");
+
+    let mut model = LocalFactorModel::new("BellmanTest");
+    let examples: Vec<SlotTrainingExample> = (0..32)
+        .map(|i| {
+            let es = 160.0 + f64::from(i) * 5.0;
+            SlotTrainingExample {
+                base_type: "Vaal Gloves".into(),
+                price_ex: 250.0 * (es / 160.0).powi(6),
+                features: vec![("Energy Shield: #".into(), es)],
+                sample_weight: 5.0,
+                timestamp_s: 1_800_000_000,
+            }
+        })
+        .collect();
+    model.fit_slot_from_examples(&overrides, "Gloves (INT)", &examples, 1_800_000_000);
+    save_local_factor_model_atomic(&dir, &model).expect("save local model");
+    dir
+}
+
+#[test]
+fn depth2_behemoth_grasp_dextral_necro_horror_recovery_flips_negative_depth1_to_top_positive() {
+    let pdb = test_poe2db();
+    let dir = seed_gloves_bellman_dir("behemoth");
+
+    // 1. Verify synth::remove_mod_and_add unboosts Horror runes (64% -> 40%) & refreshes ES (304 -> 276)
+    let parsed_b = parse_poe2_item(BEHEMOTH_GRASP_304, &pdb).expect("parse Behemoth Grasp");
+    let horror_idx = parsed_b
+        .mods
+        .iter()
+        .position(|m| m.text.to_ascii_lowercase().contains("effect of socketed augment"))
+        .expect("Behemoth Grasp has Horror");
+    let stripped = remove_mod_and_add(
+        BEHEMOTH_GRASP_304,
+        &parsed_b,
+        Some(horror_idx),
+        Some("14% reduced Ignite Duration on you"),
+        false,
+        false,
+        true,
+    );
+    assert!(
+        stripped.contains("40% increased Armour, Evasion and Energy Shield (rune)"),
+        "removing Horror must scale 64% rune down to 40% (round(64/1.60)), got:\n{stripped}"
+    );
+    let parsed_stripped = parse_poe2_item(&stripped, &pdb).expect("parse stripped");
+    assert!(
+        parsed_stripped.energy_shield < 290 && parsed_stripped.energy_shield > 260,
+        "un-Horror'd ES must drop from 304 to ~276, got {}",
+        parsed_stripped.energy_shield
+    );
+    // Re-applying Horror via add_horror_and_project_runes must cleanly restore 64% rune & 304 ES!
+    let desec_idx = parsed_stripped
+        .mods
+        .iter()
+        .position(|m| m.desecrated)
+        .expect("desecrated suffix on s_miss");
+    let restored = add_horror_and_project_runes(&stripped, &parsed_stripped, Some(desec_idx));
+    assert!(
+        restored.contains("64% increased Armour, Evasion and Energy Shield (rune)"),
+        "re-applying Horror must restore 64% rune, got:\n{restored}"
+    );
+    let parsed_restored = parse_poe2_item(&restored, &pdb).expect("parse restored");
+    assert_eq!(
+        parsed_restored.energy_shield, 304,
+        "re-applying Horror must restore exact 304 ES"
+    );
+
+    // 2. Depth-1 vs Depth-2 comparison on Behemoth Grasp:
+    //    - 304 ES with Horror as-is = 30.0d
+    //    - 304 ES with Horror + Chaos Res (Mana Leech replaced) = 42.0d
+    //    - 304 ES with Horror + Ele Res / Int (Mana Leech replaced) = 33.5d
+    //    - ~276 ES WITHOUT Horror (`s_miss`) = 20.0d (steep -10d ES loss at Depth-1!)
+    let prices = SolverPrices::test_fixture();
+    let pricing = make_verdict(30.0, 27.0, None, None, V3PriceSource::LocalModel);
+    let req = CraftAdvisorRequest {
+        item_text: BEHEMOTH_GRASP_304,
+        league: "BellmanTest",
+        league_dir: &dir,
+        pdb: &pdb,
+        prices: &prices,
+        allow_live_comps: false,
+        no_cache: true,
+        min_craft_net_div: 0.25,
+        poesessid: None,
+        bin_override: None,
+    };
+
+    let price_fn = |texts: &[&str]| -> Vec<Option<f64>> {
+        texts
+            .iter()
+            .map(|t| {
+                let low = t.to_ascii_lowercase();
+                let has_horror = low.contains("effect of socketed augment");
+                let has_chaos = low.contains("to chaos resistance");
+                let has_ele_or_int = low.contains("to fire resistance")
+                    || low.contains("to cold resistance")
+                    || low.contains("to lightning resistance")
+                    || low.contains("to intelligence");
+                if !has_horror {
+                    Some(18.0)
+                } else if has_chaos {
+                    Some(36.0)
+                } else if has_ele_or_int {
+                    Some(32.0)
+                } else {
+                    Some(30.0)
+                }
+            })
+            .collect()
+    };
+
+    let rep_d1 = advise_item_v3_with_evaluator_depth(&req, pricing.clone(), 1, price_fn)
+        .expect("Depth-1 Behemoth Grasp");
+    assert_eq!(rep_d1.depth, 1);
+    let d1_necro = rep_d1
+        .alternatives
+        .iter()
+        .find(|m| m.move_id == "desecrate_full_s")
+        .expect("Depth-1 must evaluate desecrate_full_s");
+    assert!(
+        d1_necro.net_div < 0.0,
+        "Depth-1 Dextral Necro without Horror recovery must be negative EV, got net_div={}",
+        d1_necro.net_div
+    );
+    assert_eq!(
+        rep_d1.verdict.move_id, "stop",
+        "Depth-1 Behemoth Grasp must default to STOP because 50% Horror removal looks like -10d brick; got {:?}",
+        rep_d1.verdict
+    );
+
+    let rep_d2 = advise_item_v3_with_evaluator_depth(&req, pricing, 2, price_fn)
+        .expect("Depth-2 Behemoth Grasp");
+    assert_eq!(rep_d2.depth, 2);
+    assert!(
+        rep_d2.verdict.move_id.starts_with("desecrate_") && rep_d2.verdict.move_id.ends_with("full_s"),
+        "Depth-2 Behemoth Grasp MUST flip to Dextral Necro full-side move with Horror recovery, got {} (net={:+.2}d); alts={:?}",
+        rep_d2.verdict.move_id,
+        rep_d2.verdict.net_div,
+        rep_d2
+            .alternatives
+            .iter()
+            .take(5)
+            .map(|m| (&m.move_id, m.ev_div, m.net_div))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        rep_d2.verdict.net_div > 1.0,
+        "Depth-2 Dextral Necro net_div must be strongly positive (> +1.0d), got {:+.2}d",
+        rep_d2.verdict.net_div
+    );
+    assert!(
+        rep_d2
+            .verdict
+            .outcomes
+            .iter()
+            .any(|o| o.label.contains("-> Essence of Horror")),
+        "miss branch label must be annotated with '-> Essence of Horror', got {:?}",
+        rep_d2
+            .verdict
+            .outcomes
+            .iter()
+            .map(|o| &o.label)
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        rep_d2
+            .verdict
+            .plan_steps
+            .iter()
+            .any(|s| s.starts_with("On miss: Recover with Essence of Horror")),
+        "plan_steps must explain miss recovery via Essence of Horror, got {:?}",
+        rep_d2.verdict.plan_steps
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn depth2_loath_fingers_3p1s_fractured_setup_discovers_horror_continuation() {
+    let pdb = test_poe2db();
+    let dir = seed_gloves_bellman_dir("loath");
+    let prices = SolverPrices::test_fixture();
+    let pricing = make_verdict(10.0, 9.0, None, None, V3PriceSource::LocalModel);
+
+    // Verify Horror is NOT legal at Depth-1 on 3P/1S (single suffix is Fractured)
+    let parsed = parse_poe2_item(LOATH_FINGERS_186, &pdb).expect("parse Loath Fingers");
+    let (d1_cands, _) = generate_candidate_moves(&parsed, LOATH_FINGERS_186, &pdb, &prices, &pricing);
+    assert!(
+        !d1_cands.iter().any(|c| c.move_id == "essence_horror"),
+        "Essence of Horror must NOT be legal at Depth-1 when the only suffix is Fractured"
+    );
+
+    let req = CraftAdvisorRequest {
+        item_text: LOATH_FINGERS_186,
+        league: "BellmanTest",
+        league_dir: &dir,
+        pdb: &pdb,
+        prices: &prices,
+        allow_live_comps: false,
+        no_cache: true,
+        min_craft_net_div: 0.25,
+        poesessid: None,
+        bin_override: None,
+    };
+
+    // Non-Horror 3P/2S or 3P/3S gloves are worth 10.5d-12.0d; Horror gloves jump to 22.0d (24.0d w/ Chaos Res)!
+    let price_fn = |texts: &[&str]| -> Vec<Option<f64>> {
+        texts
+            .iter()
+            .map(|t| {
+                let low = t.to_ascii_lowercase();
+                let has_horror = low.contains("effect of socketed augment");
+                let has_chaos = low.contains("to chaos resistance");
+                if has_horror && has_chaos {
+                    Some(24.0)
+                } else if has_horror {
+                    Some(22.0)
+                } else if has_chaos {
+                    Some(12.0)
+                } else {
+                    Some(10.5)
+                }
+            })
+            .collect()
+    };
+
+    let rep_d1 = advise_item_v3_with_evaluator_depth(&req, pricing.clone(), 1, price_fn)
+        .expect("Depth-1 Loath Fingers");
+    let rep_d2 = advise_item_v3_with_evaluator_depth(&req, pricing, 2, price_fn)
+        .expect("Depth-2 Loath Fingers");
+
+    assert_eq!(rep_d1.depth, 1);
+    assert_eq!(rep_d2.depth, 2);
+    assert!(
+        rep_d2.verdict.ev_div > rep_d1.verdict.ev_div + 5.0,
+        "Depth-2 setup must discover Essence of Horror continuation and lift EV massively (d1={:.2}d vs d2={:.2}d, d2_verdict={})",
+        rep_d1.verdict.ev_div,
+        rep_d2.verdict.ev_div,
+        rep_d2.verdict.move_id
+    );
+    assert!(
+        rep_d2
+            .verdict
+            .outcomes
+            .iter()
+            .any(|o| o.label.contains("Horror")),
+        "Depth-2 setup outcomes must show Horror continuation, got {:?}",
+        rep_d2
+            .verdict
+            .outcomes
+            .iter()
+            .map(|o| &o.label)
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        rep_d2
+            .verdict
+            .plan_steps
+            .iter()
+            .any(|s| (s.starts_with("Next step:") || s.starts_with("On miss:")) && s.contains("Horror")),
+        "Depth-2 plan_steps must surface Horror continuation, got {:?}",
+        rep_d2.verdict.plan_steps
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn depth2_self_loop_terminates_cleanly_at_v0_and_stays_under_25ms_budget() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let pdb = test_poe2db();
+    let dir = seed_gloves_bellman_dir("selfloop");
+    let prices = SolverPrices::test_fixture();
+    let pricing = make_verdict(30.0, 27.0, None, None, V3PriceSource::LocalModel);
+    let req = CraftAdvisorRequest {
+        item_text: BEHEMOTH_GRASP_304,
+        league: "BellmanTest",
+        league_dir: &dir,
+        pdb: &pdb,
+        prices: &prices,
+        allow_live_comps: false,
+        no_cache: true,
+        min_craft_net_div: 0.25,
+        poesessid: None,
+        bin_override: None,
+    };
+
+    // Warm up local model / override caches first, then measure exact Depth-2 latency & batch count.
+    let _ = advise_item_v3_with_evaluator_depth(&req, pricing.clone(), 2, |texts| {
+        vec![Some(30.0); texts.len()]
+    });
+
+    let batch_calls = AtomicUsize::new(0);
+    let t0 = std::time::Instant::now();
+    let rep = advise_item_v3_with_evaluator_depth(&req, pricing, 2, |texts| {
+        batch_calls.fetch_add(1, Ordering::Relaxed);
+        texts
+            .iter()
+            .map(|t| {
+                let low = t.to_ascii_lowercase();
+                if !low.contains("effect of socketed augment") {
+                    Some(20.0)
+                } else if low.contains("to chaos resistance") {
+                    Some(42.0)
+                } else {
+                    Some(30.0)
+                }
+            })
+            .collect()
+    })
+    .expect("self-loop Depth-2 solve");
+    let elapsed_ms = t0.elapsed().as_millis();
+
+    assert_eq!(rep.depth, 2);
+    assert!(
+        batch_calls.load(Ordering::Relaxed) <= 2,
+        "Depth-2 must execute at most 2 batch_eval calls (Depth-1 + single Depth-2 batch; zero recursion), got {}",
+        batch_calls.load(Ordering::Relaxed)
+    );
+    #[cfg(not(debug_assertions))]
+    assert!(
+        elapsed_ms < 25,
+        "Depth-2 solve with self-loop must stay under 25ms release budget, took {elapsed_ms}ms"
+    );
+    #[cfg(debug_assertions)]
+    assert!(
+        elapsed_ms < 250,
+        "Depth-2 solve with self-loop must stay fast in debug mode, took {elapsed_ms}ms"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn depth2_continuation_never_steals_preexisting_finish_credit() {
+    let pdb = test_poe2db();
+    let dir = seed_gloves_bellman_dir("finish-credit");
+    let prices = SolverPrices::test_fixture();
+
+    // Unfinished Q0% empty-socket 2S gloves (`GALE_HOLD`): `finish_q20_iron` is legal at Depth-1,
+    // and Depth-2 MoveGenMode::Continuation MUST skip all FINISH moves so craft moves cannot
+    // steal preexisting Q20 + Iron Rune finishing credit!
+    let parsed = parse_poe2_item(GALE_HOLD, &pdb).expect("parse Gale Hold");
+    let pricing = make_verdict(8.0, 7.2, Some(8.2), None, V3PriceSource::LocalModel);
+
+    let (cont_moves, _) = generate_candidate_moves_with_mode(
+        &parsed,
+        GALE_HOLD,
+        &pdb,
+        &prices,
+        &pricing,
+        &LocalFactorModel::default(),
+        &ModelOverridesFile::default(),
+        MoveGenMode::Continuation,
+    );
+    assert!(
+        !cont_moves
+            .iter()
+            .any(|m| m.badge.eq_ignore_ascii_case("FINISH") || m.badge.eq_ignore_ascii_case("STOP")),
+        "MoveGenMode::Continuation must NEVER emit FINISH or STOP moves, got {:?}",
+        cont_moves.iter().map(|m| (&m.move_id, &m.badge)).collect::<Vec<_>>()
+    );
+
+    let req = CraftAdvisorRequest {
+        item_text: GALE_HOLD,
+        league: "BellmanTest",
+        league_dir: &dir,
+        pdb: &pdb,
+        prices: &prices,
+        allow_live_comps: false,
+        no_cache: true,
+        min_craft_net_div: 0.10,
+        poesessid: None,
+        bin_override: None,
+    };
+
+    // Every non-Q20/non-Horror state stays flat at 8.0d; Q20+Iron finished state is 8.2d.
+    let rep = advise_item_v3_with_evaluator_depth(&req, pricing, 2, |texts| {
+        texts
+            .iter()
+            .map(|t| {
+                if t.contains("Quality: +20%") && !t.contains("effect of socketed augment") {
+                    Some(8.2)
+                } else {
+                    Some(8.0)
+                }
+            })
+            .collect()
+    })
+    .expect("Gale Hold Depth-2 solve");
+
+    assert_eq!(rep.depth, 2);
+    for mv in &rep.alternatives {
+        if mv.badge != "FINISH" {
+            assert!(
+                !mv.outcomes.iter().any(|o| {
+                    o.label.contains(" -> ")
+                        && (o.label.contains("Iron Runes")
+                            || o.label.contains("Q20")
+                            || o.label.contains("Catalyst"))
+                }),
+                "non-FINISH move {} must never attach a FINISH continuation: {:?}",
+                mv.move_id,
+                mv.outcomes.iter().map(|o| &o.label).collect::<Vec<_>>()
+            );
+            assert!(
+                mv.net_div <= 0.0,
+                "flat craft move {} must NOT steal preexisting finish credit, got net_div={:+.2}d",
+                mv.move_id,
+                mv.net_div
+            );
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn full_side_desecrate_emits_ancient_bone_and_echoes_variants_on_ilvl40_plus() {
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture();
+    let pricing = make_verdict(30.0, 27.0, None, None, V3PriceSource::LocalModel);
+
+    // 1. ilvl 81 Behemoth Grasp (`Full` mode): must emit all 4 full-side suffix variants
+    let parsed_81 = parse_poe2_item(BEHEMOTH_GRASP_304, &pdb).expect("parse Behemoth Grasp");
+    let (full_moves, _) = generate_candidate_moves_with_mode(
+        &parsed_81,
+        BEHEMOTH_GRASP_304,
+        &pdb,
+        &prices,
+        &pricing,
+        &LocalFactorModel::default(),
+        &ModelOverridesFile::default(),
+        MoveGenMode::Full,
+    );
+    let ids: Vec<&str> = full_moves.iter().map(|m| m.move_id.as_str()).collect();
+    for expected in [
+        "desecrate_full_s",
+        "desecrate_ancient_full_s",
+        "desecrate_echoes_full_s",
+        "desecrate_ancient_echoes_full_s",
+    ] {
+        assert!(
+            ids.contains(&expected),
+            "ilvl 81 full-side must emit {expected}, got {ids:?}"
+        );
+    }
+
+    // Verify 2x3 Echoes order-statistic dominance over 1x3 plain full-side (top prob >= 1x3)
+    let plain_full = full_moves.iter().find(|m| m.move_id == "desecrate_full_s").unwrap();
+    let echo_full = full_moves.iter().find(|m| m.move_id == "desecrate_echoes_full_s").unwrap();
+    assert!(
+        echo_full.outcomes[0].prob >= plain_full.outcomes[0].prob - 1e-9,
+        "2x3 Echoes top prob ({}) must dominate 1x3 ({})",
+        echo_full.outcomes[0].prob,
+        plain_full.outcomes[0].prob
+    );
+
+    // 2. MoveGenMode::Continuation on Behemoth Grasp: ONLY primary `desecrate_full_s`!
+    let (cont_moves, _) = generate_candidate_moves_with_mode(
+        &parsed_81,
+        BEHEMOTH_GRASP_304,
+        &pdb,
+        &prices,
+        &pricing,
+        &LocalFactorModel::default(),
+        &ModelOverridesFile::default(),
+        MoveGenMode::Continuation,
+    );
+    let cont_ids: Vec<&str> = cont_moves.iter().map(|m| m.move_id.as_str()).collect();
+    assert!(cont_ids.contains(&"desecrate_full_s"));
+    for secondary in [
+        "desecrate_ancient_full_s",
+        "desecrate_echoes_full_s",
+        "desecrate_ancient_echoes_full_s",
+    ] {
+        assert!(
+            !cont_ids.contains(&secondary),
+            "Continuation mode must omit secondary variant {secondary}, got {cont_ids:?}"
+        );
+    }
+
+    // 3. ilvl 35 (< 40): omits Ancient variants, keeps Preserved & Preserved+Echoes
+    let low_ilvl_text = BEHEMOTH_GRASP_304.replace("Item Level: 81", "Item Level: 35");
+    let parsed_35 = parse_poe2_item(&low_ilvl_text, &pdb).expect("parse ilvl 35");
+    let (low_moves, _) = generate_candidate_moves_with_mode(
+        &parsed_35,
+        &low_ilvl_text,
+        &pdb,
+        &prices,
+        &pricing,
+        &LocalFactorModel::default(),
+        &ModelOverridesFile::default(),
+        MoveGenMode::Full,
+    );
+    let low_ids: Vec<&str> = low_moves.iter().map(|m| m.move_id.as_str()).collect();
+    assert!(low_ids.contains(&"desecrate_full_s"));
+    assert!(low_ids.contains(&"desecrate_echoes_full_s"));
+    assert!(!low_ids.contains(&"desecrate_ancient_full_s"));
+    assert!(!low_ids.contains(&"desecrate_ancient_echoes_full_s"));
+
+    // 4. Open-slot ilvl 81 item (`LOATH_FINGERS_186`) emits `desecrate_ancient_echoes_open_s`
+    let parsed_open = parse_poe2_item(LOATH_FINGERS_186, &pdb).expect("parse Loath Fingers");
+    let (open_moves, _) = generate_candidate_moves_with_mode(
+        &parsed_open,
+        LOATH_FINGERS_186,
+        &pdb,
+        &prices,
+        &pricing,
+        &LocalFactorModel::default(),
+        &ModelOverridesFile::default(),
+        MoveGenMode::Full,
+    );
+    assert!(
+        open_moves
+            .iter()
+            .any(|m| m.move_id == "desecrate_ancient_echoes_open_s"),
+        "ilvl 81 open-suffix item must emit desecrate_ancient_echoes_open_s"
+    );
+}

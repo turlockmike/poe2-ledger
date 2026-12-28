@@ -41,15 +41,17 @@ pub use brief::{
 };
 
 pub use craft_advisor::{
-    AdvisorMove, BREACH_MAX_QUALITY_MOD_TEXT, CandidateMove, CandidateOutcome, CollectedOutcomes,
-    CraftAdvisorReport, CraftAdvisorRequest, HORROR_MOD_TEXT, MAX_ADVISOR_UNIQUE_OUTCOMES,
+    AdvisorMove, BREACH_MAX_QUALITY_MOD_TEXT, BellmanContext, BranchContinuation, CandidateMove,
+    CandidateOutcome, CollectedOutcomes, CraftAdvisorReport, CraftAdvisorRequest,
+    DEFAULT_BELLMAN_DEPTH, HORROR_MOD_TEXT, MAX_ADVISOR_UNIQUE_OUTCOMES, MoveGenMode,
     OutcomeAlgebra, OutcomeDetail, V3UnveilContext, V3UnveilOption, V3UnveilReport,
     add_horror_and_project_runes, advise_item_v3, advise_item_v3_with_evaluator,
-    advise_item_v3_with_preview, collect_unique_outcome_texts, evaluate_candidates,
-    evaluate_candidates_with_evaluator, evaluate_well_unveil_v3,
-    evaluate_well_unveil_v3_with_evaluator, generate_candidate_moves, lookup_mod_factor,
-    remove_mod_and_add, replace_ele_res_with_chaos_res, score_candidates_with_batch_prices,
-    set_catalyst_quality,
+    advise_item_v3_with_evaluator_depth, advise_item_v3_with_preview, collect_unique_outcome_texts,
+    compute_branch_continuations, evaluate_candidates, evaluate_candidates_with_evaluator,
+    evaluate_well_unveil_v3, evaluate_well_unveil_v3_with_evaluator, generate_candidate_moves,
+    generate_candidate_moves_with_mode, lookup_mod_factor, remove_mod_and_add,
+    replace_ele_res_with_chaos_res, score_candidates_with_batch_prices,
+    score_candidates_with_continuation_and_policy, set_catalyst_quality,
 };
 
 pub use craft_stash::{

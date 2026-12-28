@@ -209,7 +209,7 @@ fn build_history_record(
             || report.verdict.badge.eq_ignore_ascii_case("VENDOR"),
         source: "pcb_advise".to_string(),
         engine: "V3Advisor".to_string(),
-        depth: 1,
+        depth: report.depth.max(1),
         elapsed_ms: report.elapsed_ms as f64,
         surface_age_secs: None,
         surface_listings: 0,
@@ -508,6 +508,7 @@ mod tests {
             ],
             warnings: vec!["Check explicit %ES <= 100% before Hide.".into()],
             elapsed_ms: 140,
+            depth: 2,
         };
 
         let out = format_advise_report_terminal(&report, "Conquerors of Wraeclast", 25.0);

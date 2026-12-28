@@ -37,15 +37,17 @@ use std::path::Path;
 use std::time::Instant;
 
 pub use eval::{
-    CollectedOutcomes, MAX_ADVISOR_UNIQUE_OUTCOMES, collect_unique_outcome_texts,
-    evaluate_candidates, evaluate_candidates_with_evaluator,
-    evaluate_candidates_with_evaluator_and_policy, price_outcome_texts_with_local_model,
-    rerank_advisor_moves, rerank_advisor_moves_with_policy, score_candidates_with_batch_prices,
-    score_candidates_with_batch_prices_checked_with_policy,
+    BellmanContext, BranchContinuation, CollectedOutcomes, DEFAULT_BELLMAN_DEPTH,
+    MAX_ADVISOR_UNIQUE_OUTCOMES, MAX_CONTINUATION_OUTCOMES, MAX_CONTINUATION_STATES,
+    collect_unique_outcome_texts, compute_branch_continuations, evaluate_candidates,
+    evaluate_candidates_with_evaluator, evaluate_candidates_with_evaluator_and_policy,
+    price_outcome_texts_with_local_model, rerank_advisor_moves, rerank_advisor_moves_with_policy,
+    score_candidates_with_batch_prices, score_candidates_with_batch_prices_checked_with_policy,
+    score_candidates_with_continuation_and_policy,
 };
 pub use moves::{
-    CandidateMove, CandidateOutcome, OutcomeAlgebra, generate_candidate_moves,
-    generate_candidate_moves_with_model, lookup_mod_factor,
+    CandidateMove, CandidateOutcome, MoveGenMode, OutcomeAlgebra, generate_candidate_moves,
+    generate_candidate_moves_with_mode, generate_candidate_moves_with_model, lookup_mod_factor,
 };
 pub use pool_eval::{
     ExactPoolEval, ModOddsEntry, ScoredPoolMod, evaluate_lord_pool_move, evaluate_normal_pool_move,
@@ -134,6 +136,9 @@ pub struct CraftAdvisorReport {
     pub alternatives: Vec<AdvisorMove>,
     pub warnings: Vec<String>,
     pub elapsed_ms: u64,
+    /// Bellman lookahead depth actually executed (`2` for Depth-2 continuation, `1` for Depth-1).
+    #[serde(default)]
+    pub depth: u8,
 }
 
 impl CraftAdvisorReport {
@@ -217,6 +222,7 @@ where
         vec![preview_move],
         Vec::new(),
         t0.elapsed().as_millis() as u64,
+        1,
     );
     on_preview(preview_report);
 
@@ -265,15 +271,50 @@ where
         });
     let pricing = pricing_res?;
 
-    // 5. Pure ratio-anchoring + move ranking (<1ms) against final reconciled V3PriceVerdict
+    // 5. Depth-2 Bellman continuation lookahead + ratio-anchoring + move ranking against final
+    //    reconciled V3PriceVerdict.
     let allow_vendor = !crate::v3_pricer::is_exceptional_uncorrupted(&parsed);
+    let bellman = eval::BellmanContext {
+        root_item_text: req.item_text,
+        pdb: req.pdb,
+        prices: req.prices,
+        local_model: &local_model,
+        overrides: &model_overrides,
+        depth: eval::DEFAULT_BELLMAN_DEPTH,
+    };
+    let continuations = eval::compute_branch_continuations(
+        &candidates,
+        &pricing,
+        req.min_craft_net_div,
+        &collected,
+        &batch_prices,
+        &bellman,
+        |texts| {
+            eval::price_outcome_texts_with_local_model(
+                texts,
+                req.league,
+                req.league_dir,
+                req.prices.effective_epd(),
+                false,
+                req.no_cache,
+                req.bin_override,
+                req.pdb,
+            )
+        },
+    );
+    let actual_depth = if pricing.source == V3PriceSource::Unavailable {
+        1
+    } else {
+        bellman.depth.max(1)
+    };
     let (mut alternatives, dropped_unpriced) =
-        eval::score_candidates_with_batch_prices_checked_with_policy(
+        eval::score_candidates_with_continuation_and_policy(
             &candidates,
             &pricing,
             req.min_craft_net_div,
             &collected,
             &batch_prices,
+            &continuations,
             allow_vendor,
         );
     if dropped_unpriced > 0 {
@@ -300,6 +341,7 @@ where
         alternatives,
         warnings,
         t0.elapsed().as_millis() as u64,
+        actual_depth,
     ))
 }
 
@@ -309,11 +351,26 @@ pub fn advise_item_v3(req: &CraftAdvisorRequest<'_>) -> Result<CraftAdvisorRepor
 }
 
 /// Deterministic testable entrypoint allowing unit tests to inject a precomputed [`V3PriceVerdict`]
-/// and an offline batch price evaluator closure without spawning `poe2price.exe`.
+/// and an offline batch price evaluator closure without spawning `poe2price.exe` (runs at
+/// [`DEFAULT_BELLMAN_DEPTH`]).
 pub fn advise_item_v3_with_evaluator<F>(
     req: &CraftAdvisorRequest<'_>,
-    mut pricing: V3PriceVerdict,
+    pricing: V3PriceVerdict,
     batch_eval: F,
+) -> Result<CraftAdvisorReport>
+where
+    F: FnMut(&[&str]) -> Vec<Option<f64>>,
+{
+    advise_item_v3_with_evaluator_depth(req, pricing, eval::DEFAULT_BELLMAN_DEPTH, batch_eval)
+}
+
+/// Deterministic testable entrypoint with explicit Bellman `depth` (`1` for pure Depth-1 vs `2`
+/// for Depth-2 Bellman continuation lookahead).
+pub fn advise_item_v3_with_evaluator_depth<F>(
+    req: &CraftAdvisorRequest<'_>,
+    mut pricing: V3PriceVerdict,
+    depth: u8,
+    mut batch_eval: F,
 ) -> Result<CraftAdvisorReport>
 where
     F: FnMut(&[&str]) -> Vec<Option<f64>>,
@@ -346,13 +403,58 @@ where
         &local_model,
         &model_overrides,
     );
-    let alternatives = eval::evaluate_candidates_with_evaluator_and_policy(
-        &candidates,
-        &pricing,
-        req.min_craft_net_div,
-        !is_exceptional,
-        batch_eval,
-    );
+    let effective_depth = if pricing.source == V3PriceSource::Unavailable {
+        1
+    } else {
+        depth.max(1)
+    };
+    let alternatives = if pricing.source == V3PriceSource::Unavailable {
+        eval::score_candidates_with_batch_prices_checked_with_policy(
+            &candidates,
+            &pricing,
+            req.min_craft_net_div,
+            &eval::CollectedOutcomes::default(),
+            &[],
+            !is_exceptional,
+        )
+        .0
+    } else {
+        let collected =
+            eval::collect_unique_outcome_texts(&candidates, eval::MAX_ADVISOR_UNIQUE_OUTCOMES);
+        let batch_prices: Vec<Option<f64>> = if collected.unique_texts.is_empty() {
+            Vec::new()
+        } else {
+            let refs: Vec<&str> = collected.unique_texts.iter().map(String::as_str).collect();
+            batch_eval(&refs)
+        };
+        let bellman = eval::BellmanContext {
+            root_item_text: req.item_text,
+            pdb: req.pdb,
+            prices: req.prices,
+            local_model: &local_model,
+            overrides: &model_overrides,
+            depth: effective_depth,
+        };
+        let continuations = eval::compute_branch_continuations(
+            &candidates,
+            &pricing,
+            req.min_craft_net_div,
+            &collected,
+            &batch_prices,
+            &bellman,
+            batch_eval,
+        );
+        eval::score_candidates_with_continuation_and_policy(
+            &candidates,
+            &pricing,
+            req.min_craft_net_div,
+            &collected,
+            &batch_prices,
+            &continuations,
+            !is_exceptional,
+        )
+        .0
+    };
 
     Ok(assemble_report(
         req.item_text,
@@ -361,6 +463,7 @@ where
         alternatives,
         warnings,
         t0.elapsed().as_millis() as u64,
+        effective_depth,
     ))
 }
 
@@ -371,6 +474,7 @@ fn assemble_report(
     alternatives: Vec<AdvisorMove>,
     mut warnings: Vec<String>,
     elapsed_ms: u64,
+    depth: u8,
 ) -> CraftAdvisorReport {
     let (max_prefixes, max_suffixes) = parsed.max_prefix_suffix_caps();
     let prefixes = parsed.mods.iter().filter(|m| m.side == "prefix").count() as u8;
@@ -442,5 +546,6 @@ fn assemble_report(
         alternatives,
         warnings,
         elapsed_ms,
+        depth,
     }
 }

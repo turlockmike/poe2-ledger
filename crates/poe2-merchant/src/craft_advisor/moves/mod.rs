@@ -39,6 +39,21 @@ use poe2_craft_solver::{
     ParsedItem, Poe2Db, SolverPrices, WELL_CHOICES, has_unrevealed_veil, state_from_parsed,
 };
 
+/// Move generation scope:
+/// - [`MoveGenMode::Full`] generates the complete root menu (finishing moves, all tiers, Echoes,
+///   Ancient bones, Bloodvials, Catalysed Exalts, stacked 2x Forgemarks).
+/// - [`MoveGenMode::Continuation`] generates the lean Depth-2 Bellman lookahead menu on branch
+///   states `s'`: skips terminal/finishing moves (`STOP`, `Q20+Iron`, `Catalyse`, `Catalysed Exalt`)
+///   and secondary tier variants while keeping every strategic follow-up (`Essence of Horror`,
+///   `Essence of the Breach`, `Void Flux`, `Magic` progression, primary `Desecrate`/`Full-Side`,
+///   `Omen of Light`, primary `Greater Exalt`/`Greater Exaltation`, `2-Frac Cycle`, `1x Forgemark`,
+///   `Frac Lone Chaos`, `Whittle`, and `1x3 Unveil`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MoveGenMode {
+    Full,
+    Continuation,
+}
+
 /// Zero-call (`0.001ms`) local multiplicative algebra using Stage A `poe2price -m` per-mod
 /// multipliers (`mod_factors`), eliminating redundant HTTP calls on pure miss/removal branches
 /// and sibling multi-removal permutations (`Essence of the Breach`, `Essence of Horror`).
@@ -86,8 +101,8 @@ pub struct CandidateMove {
     pub target_slot: String,
     pub target_mod: String,
     pub cost_div: f64,
-    /// Zero-downside moves (`STOP`, `UNVEIL`, `FINISH`, open-slot `DESECRATE`/`EXALT`,
-    /// `VOID FLUX`) only need `net_div >= min_craft_net_div.max(0.05)` instead of the
+    /// Zero-downside moves (`STOP`, `UNVEIL`, `FINISH`, open-slot `DESECRATE`/`EXALT`)
+    /// only need `net_div >= min_craft_net_div.max(0.05)` instead of the
     /// `0.10 * downside` hurdle.
     pub is_zero_risk: bool,
     pub outcomes: Vec<CandidateOutcome>,
@@ -360,7 +375,37 @@ pub fn generate_candidate_moves_with_model(
     local_model: &LocalFactorModel,
     overrides: &ModelOverridesFile,
 ) -> (Vec<CandidateMove>, Vec<String>) {
-    let mut moves = vec![finish::sell_as_is()];
+    generate_candidate_moves_with_mode(
+        parsed,
+        item_text,
+        pdb,
+        prices,
+        pricing,
+        local_model,
+        overrides,
+        MoveGenMode::Full,
+    )
+}
+
+/// Data-driven candidate move generator parameterized by [`MoveGenMode`] (`Full` for root moves,
+/// `Continuation` for Depth-2 Bellman branch lookahead `V_1(s')`).
+#[allow(clippy::too_many_arguments)]
+pub fn generate_candidate_moves_with_mode(
+    parsed: &ParsedItem,
+    item_text: &str,
+    pdb: &Poe2Db,
+    prices: &SolverPrices,
+    pricing: &V3PriceVerdict,
+    local_model: &LocalFactorModel,
+    overrides: &ModelOverridesFile,
+    mode: MoveGenMode,
+) -> (Vec<CandidateMove>, Vec<String>) {
+    let is_full = mode == MoveGenMode::Full;
+    let mut moves = if is_full {
+        vec![finish::sell_as_is()]
+    } else {
+        Vec::new()
+    };
     let mut warnings: Vec<String> = Vec::new();
 
     if parsed.corrupted {
@@ -383,29 +428,37 @@ pub fn generate_candidate_moves_with_model(
     if ctx.has_veiled {
         let pending_forgemark = rules::has_pending_forgemark_or_bloodmark(item_text);
         if pending_forgemark {
-            moves.push(finish::reveal_first(&ctx));
-            warnings.push("Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.".to_string());
-            moves.extend(finish::quality_and_iron_runes(&ctx));
+            if is_full {
+                moves.push(finish::reveal_first(&ctx));
+                warnings.push("Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.".to_string());
+                moves.extend(finish::quality_and_iron_runes(&ctx));
+            }
             return (moves, warnings);
         }
         // Unrevealed Desecrated Prefix/Suffix: evaluate REAL Well of Souls (1x3) & Abyssal Echoes
         // (2x3) unveil EV AND allow legal pre-unveil moves (open-slot Exalt / Greater Exaltation /
         // Catalysing Exaltation and Forgemark on OTHER non-veiled mods).
-        moves.extend(finish::unveil_desecrated(&ctx));
+        moves.extend(finish::unveil_desecrated_with_mode(&ctx, mode));
         warnings.push("Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.".to_string());
-        moves.extend(finish::quality_and_iron_runes(&ctx));
+        if is_full {
+            moves.extend(finish::quality_and_iron_runes(&ctx));
+        }
         if ctx.is_rare && !pdb.is_empty() {
-            moves.extend(open_slot::greater_exalt(&ctx, &mut warnings));
-            moves.extend(open_slot::greater_exaltation(&ctx, &mut warnings));
-            moves.extend(open_slot::catalysed_exalt(&ctx, &mut warnings));
-            moves.extend(open_slot::catalysed_greater_exaltation(&ctx, &mut warnings));
-            moves.extend(forgemark::one_or_two(&ctx, &mut warnings));
+            moves.extend(open_slot::greater_exalt_with_mode(&ctx, mode, &mut warnings));
+            moves.extend(open_slot::greater_exaltation_with_mode(&ctx, mode, &mut warnings));
+            if is_full {
+                moves.extend(open_slot::catalysed_exalt(&ctx, &mut warnings));
+                moves.extend(open_slot::catalysed_greater_exaltation(&ctx, &mut warnings));
+            }
+            moves.extend(forgemark::one_or_two_with_mode(&ctx, mode, &mut warnings));
         }
         return (moves, warnings);
     }
 
-    moves.extend(finish::quality_and_iron_runes(&ctx));
-    moves.extend(finish::catalyse(&ctx, &mut warnings));
+    if is_full {
+        moves.extend(finish::quality_and_iron_runes(&ctx));
+        moves.extend(finish::catalyse(&ctx, &mut warnings));
+    }
     if !ctx.is_rare {
         moves.extend(magic::normal_or_magic(&ctx, &mut warnings));
         return (moves, warnings);
@@ -423,15 +476,17 @@ pub fn generate_candidate_moves_with_model(
         );
         return (moves, warnings);
     }
-    moves.extend(open_slot::desecrate(&ctx, &mut warnings));
-    moves.extend(open_slot::full_side_desecrate(&ctx, &mut warnings));
+    moves.extend(open_slot::desecrate_with_mode(&ctx, mode, &mut warnings));
+    moves.extend(open_slot::full_side_desecrate_with_mode(&ctx, mode, &mut warnings));
     moves.extend(open_slot::omen_of_light(&ctx, &mut warnings));
-    moves.extend(open_slot::greater_exalt(&ctx, &mut warnings));
-    moves.extend(open_slot::greater_exaltation(&ctx, &mut warnings));
-    moves.extend(open_slot::catalysed_exalt(&ctx, &mut warnings));
-    moves.extend(open_slot::catalysed_greater_exaltation(&ctx, &mut warnings));
+    moves.extend(open_slot::greater_exalt_with_mode(&ctx, mode, &mut warnings));
+    moves.extend(open_slot::greater_exaltation_with_mode(&ctx, mode, &mut warnings));
+    if is_full {
+        moves.extend(open_slot::catalysed_exalt(&ctx, &mut warnings));
+        moves.extend(open_slot::catalysed_greater_exaltation(&ctx, &mut warnings));
+    }
     moves.extend(cycle::two_fractured_sides(&ctx, &mut warnings));
-    moves.extend(forgemark::one_or_two(&ctx, &mut warnings));
+    moves.extend(forgemark::one_or_two_with_mode(&ctx, mode, &mut warnings));
     moves.extend(chaos::fractured_lone_mod_chaos(&ctx, &mut warnings));
     moves.extend(chaos::whittle(&ctx, &mut warnings));
     (moves, warnings)

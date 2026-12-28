@@ -18,6 +18,10 @@ fn normalize_mod_for_factor_match(raw: &str) -> String {
         "(local)",
         "(rune)",
         "(enchant)",
+        "— unscalable value",
+        "– unscalable value",
+        "- unscalable value",
+        "(unscalable value)",
     ] {
         if low.contains(tag) {
             low = low.replace(tag, "");
@@ -187,6 +191,63 @@ fn reduce_header_stat(item: &mut ParsedItem, stat: HeaderDefence) {
     }
 }
 
+fn explicit_local_defence_inc_pct(
+    st: &poe2_craft_solver::CraftState,
+    meta: &poe2_craft_solver::ItemMeta,
+) -> (i32, i32, i32) {
+    use poe2_craft_solver::state::*;
+    let mut inc_es = meta.extra_inc_es;
+    let mut inc_ev = meta.extra_inc_ev;
+    let mut inc_ar = meta.extra_inc_ar;
+    for i in 0..(st.len as usize) {
+        let m = st.mods[i];
+        if mod_side(m) != 0 {
+            continue;
+        }
+        let v = mod_val(m) as i32;
+        match mod_fam(m) {
+            FAM_PCT_ES => inc_es += v,
+            FAM_HYB_STUN | FAM_HYB_LIFE | FAM_HYB_MANA | FAM_HYB_ES_FLAT => {
+                if meta.base_es > 0 || (meta.base_ev == 0 && meta.base_ar == 0) {
+                    inc_es += v;
+                }
+                if meta.base_ev > 0 {
+                    inc_ev += v;
+                }
+                if meta.base_ar > 0 {
+                    inc_ar += v;
+                }
+            }
+            FAM_PCT_EV => inc_ev += v,
+            FAM_PCT_AR => inc_ar += v,
+            FAM_PCT_AR_ES => {
+                inc_ar += v;
+                inc_es += v;
+            }
+            FAM_PCT_EV_ES => {
+                inc_ev += v;
+                inc_es += v;
+            }
+            FAM_PCT_AR_EV => {
+                inc_ar += v;
+                inc_ev += v;
+            }
+            FAM_PCT_AR_EV_ES => {
+                inc_ar += v;
+                inc_ev += v;
+                inc_es += v;
+            }
+            _ => {}
+        }
+    }
+    (inc_es, inc_ev, inc_ar)
+}
+
+fn is_horror_augment_key(mod_key: &str) -> bool {
+    let low = mod_key.to_ascii_lowercase();
+    low.contains("effect of socketed augment") || low.contains("effect of socketed items")
+}
+
 impl MoveContext<'_> {
     /// What the item's mod at `idx` multiplies its value by, and whether that factor is backed by
     /// observed model data (`true`) vs neutral fallback (`false` when completely unseen):
@@ -207,9 +268,30 @@ impl MoveContext<'_> {
             if mk.is_empty() {
                 continue;
             }
-            let learned = self.local_defence_factor(&mk).or_else(|| {
-                self.model.lookup_learned_mod_mult(self.overrides, &self.parsed.slot_key, &mk, roll)
-            });
+            let learned = if is_horror_augment_key(&mk) {
+                let def_f = self.local_defence_factor(&mk);
+                let curve_f = self.model.lookup_learned_mod_mult(
+                    self.overrides,
+                    &self.parsed.slot_key,
+                    &mk,
+                    roll,
+                );
+                match (def_f, curve_f) {
+                    (Some(a), Some(b)) => Some(a * b),
+                    (Some(a), None) => Some(a),
+                    (None, Some(b)) => Some(b),
+                    (None, None) => None,
+                }
+            } else {
+                self.local_defence_factor(&mk).or_else(|| {
+                    self.model.lookup_learned_mod_mult(
+                        self.overrides,
+                        &self.parsed.slot_key,
+                        &mk,
+                        roll,
+                    )
+                })
+            };
             if let Some(factor) = learned {
                 prod *= factor;
                 hits += 1;
@@ -223,21 +305,100 @@ impl MoveContext<'_> {
         self.mod_factor_with_seen(idx).0
     }
 
+    /// True when a modifier is weak enough to consider replacing (Forgemark / Bloodvial /
+    /// Full-Side Desecrate / Omen of Light).
+    ///
+    /// Never treats an *unseen* Tier 1 mod (`!seen`, neutral `1.0` by ignorance) as weak —
+    /// protecting rare chase T1 mods and local defence/DPS mods on flat header curves. When
+    /// learned market data *has* observed a Tier 1 mod (`seen`), it uses the exact same `<= 1.25`
+    /// weak-mod ceiling as lower tiers so real observed T1 junk (e.g. `35% reduced Attribute
+    /// Requirements` at `1.20x` or `T1 Light Radius` at `1.16x`) is evaluated honestly against
+    /// the replacement pool rather than silently skipped.
+    pub(super) fn is_weak_mod_factor(tier: u8, factor: f64, seen: bool) -> bool {
+        factor <= 1.25 && (tier == 0 || tier >= 2 || seen)
+    }
+
     /// The model prices armour, evasion, energy shield, and attack weapon DPS by the item's total
-    /// header stat, so a local defence or local weapon damage mod has no curve of its own. Its
-    /// worth is the price with the full total against the price with 35% less.
+    /// header stat, so a local defence, `Essence of Horror` augment-effect, or local weapon damage
+    /// mod has no curve of its own. Its worth is the price with the full total against the price
+    /// without that mod's header contribution.
     fn local_defence_factor(&self, mod_key: &str) -> Option<f64> {
+        let slot_overrides = self.overrides.mod_mult_overrides.get(&self.parsed.slot_key);
+        if slot_overrides.is_some_and(|mods| mods.contains_key(mod_key)) {
+            return None;
+        }
+
         let mut item = self.parsed.clone();
+        let (state, meta) = state_from_parsed(self.parsed);
+        let is_atk_weapon = poe2_craft_solver::is_attack_weapon_slot(meta.slot_id);
+        let is_horror = is_horror_augment_key(mod_key);
+
+        if is_horror {
+            if is_atk_weapon {
+                return None;
+            }
+            let (proj_es, proj_ev, proj_ar) = projected_defences(&state, &meta, false);
+            item.energy_shield = proj_es.max(item.energy_shield);
+            item.evasion = proj_ev.max(item.evasion);
+            item.armour = proj_ar.max(item.armour);
+            if item.energy_shield <= 0 && item.evasion <= 0 && item.armour <= 0 {
+                return None;
+            }
+            let (inc_es_pct, inc_ev_pct, inc_ar_pct) = explicit_local_defence_inc_pct(&state, &meta);
+            let sockets = self.parsed.sockets.max(meta.sockets).max(2);
+            let fallback_horror_rune_pct = (f64::from(sockets) * 18.0 * 1.60).round() as i32;
+            let scale_unhorror = |val: i32, inc_pct: i32, actual_rune_pct: i32, projected_higher: bool| -> i32 {
+                if val <= 0 {
+                    return 0;
+                }
+                let rune_pct = if actual_rune_pct > 0 && !projected_higher {
+                    actual_rune_pct
+                } else if actual_rune_pct > 0 {
+                    actual_rune_pct.max(fallback_horror_rune_pct)
+                } else {
+                    fallback_horror_rune_pct
+                };
+                let inc = f64::from(inc_pct.max(0)) * 0.01;
+                let rune = f64::from(rune_pct.max(1)) * 0.01;
+                let ratio = ((1.0 + inc + rune / 1.60) / (1.0 + inc + rune)).clamp(0.50, 0.99);
+                (f64::from(val) * ratio).round().max(1.0) as i32
+            };
+            let mut reduced = item.clone();
+            reduced.energy_shield = scale_unhorror(
+                item.energy_shield,
+                inc_es_pct,
+                self.parsed.rune_es_inc,
+                proj_es > self.parsed.energy_shield,
+            );
+            reduced.evasion = scale_unhorror(
+                item.evasion,
+                inc_ev_pct,
+                self.parsed.rune_ev_inc,
+                proj_ev > self.parsed.evasion,
+            );
+            reduced.armour = scale_unhorror(
+                item.armour,
+                inc_ar_pct,
+                self.parsed.rune_ar_inc,
+                proj_ar > self.parsed.armour,
+            );
+            let price = |p: &ParsedItem| {
+                self.model
+                    .predict_item_local(self.overrides, &p.slot_key, &p.base_type, "", p, 300.0)
+                    .price_ex
+            };
+            let (full, less) = (price(&item), price(&reduced));
+            return (full > 0.0 && less > 0.0 && full / less > 1.05)
+                .then(|| (full / less).clamp(1.0, 25.0));
+        }
+
         let raised: Vec<_> = header_defences(mod_key)
             .into_iter()
             .filter(|&d| header_stat_positive(&item, d))
             .collect();
-        let slot_overrides = self.overrides.mod_mult_overrides.get(&self.parsed.slot_key);
-        if raised.is_empty() || slot_overrides.is_some_and(|mods| mods.contains_key(mod_key)) {
+        if raised.is_empty() {
             return None;
         }
-        let (state, meta) = state_from_parsed(self.parsed);
-        let is_atk_weapon = poe2_craft_solver::is_attack_weapon_slot(meta.slot_id);
         let (proj_a, proj_b, proj_c) = projected_defences(&state, &meta, false);
         if is_atk_weapon {
             if proj_a > 0 {
@@ -320,6 +481,68 @@ Item Level: 80
         let mods = mine.mod_mult_overrides.entry(parsed.slot_key.clone()).or_default();
         mods.insert("+# to maximum Energy Shield".into(), 1.1);
         assert!((factor(&mine, 0) - 1.1).abs() < 1e-9, "{}", factor(&mine, 0));
+    }
+
+    #[test]
+    fn horror_augment_mod_reflects_armour_header_es_lift_without_stage_a_factors() {
+        let horror_gloves = "\
+Item Class: Gloves
+Rarity: Rare
+Behemoth Grasp
+Vaal Gloves
+--------
+Quality: +21% (augmented)
+Energy Shield: 304 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 81
+--------
+64% increased Armour, Evasion and Energy Shield (rune)
+--------
+{ Prefix Modifier \"Unassailable\" (Tier: 1) }
+98(92-100)% increased Energy Shield
+{ Prefix Modifier \"Pulsing\" (Tier: 2) }
++45(42-47) to maximum Energy Shield
+{ Crafted Suffix Modifier \"of the Essence\" (Tier: 1) }
+60% increased effect of Socketed Augment Items
+";
+        let (pdb, prices, pricing) =
+            (Poe2Db::empty(), SolverPrices::test_fixture(), V3PriceVerdict::default());
+        let parsed = parse_poe2_item(horror_gloves, &pdb).expect("horror gloves parse");
+        let none = ModelOverridesFile::default();
+        let mut model = LocalFactorModel::new("Test");
+        let by_total: Vec<_> = (0..24)
+            .map(|i| f64::from(i) * 10.0 + 180.0)
+            .map(|es| listing("Energy Shield: #", es, 300.0 * (es / 180.0).powi(4)))
+            .collect();
+        assert!(model.fit_slot_from_examples(&none, &parsed.slot_key, &by_total, 1_800_000_000) > 0);
+        let ctx = MoveContext::new(&parsed, horror_gloves, &pdb, &prices, &pricing, &model, &none);
+        let horror_idx = parsed
+            .mods
+            .iter()
+            .position(|m| m.text.to_ascii_lowercase().contains("effect of socketed augment"))
+            .expect("horror mod");
+        let (f, seen) = ctx.mod_factor_with_seen(horror_idx);
+        assert!(seen, "horror augment mod must be backed by header ES lift");
+        assert!(
+            f > 1.15,
+            "horror ES lift (304 vs ~276 ES on steep ES curve) must produce factor > 1.15, got {f}"
+        );
+
+        // Regression: Ctrl+Alt+C `— Unscalable Value` suffix must still match Stage A mod_factors!
+        let stage_a_factors = [crate::poe2price::Poe2PriceModFactor {
+            factor: 4.19,
+            text: "60% increased effect of Socketed Augment Items".into(),
+        }];
+        let matched = super::lookup_mod_factor(
+            "60% increased effect of Socketed Augment Items — Unscalable Value",
+            &stage_a_factors,
+        );
+        assert!(
+            matched.is_some_and(|v| (v - 4.19).abs() < 1e-6),
+            "lookup_mod_factor must strip '— Unscalable Value' to match Stage A Horror factor, got {matched:?}"
+        );
     }
 
     #[test]

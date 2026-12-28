@@ -5,10 +5,10 @@ use super::prices::{require_price_div, round_4dp};
 use super::rules::{
     has_max_quality_mod, is_unrevealed_mod, slot_ancient_bone_name, slot_bone_name, slot_num_label,
 };
-use super::{CandidateMove, MoveContext, Side, format_top_odds_line, short_mod_snippet};
+use super::{CandidateMove, MoveContext, MoveGenMode, Side, format_top_odds_line, short_mod_snippet};
 use crate::craft_advisor::pool_eval::{
     ExactPoolEval, TwoModSideMode, evaluate_catalysed_exalt_move,
-    evaluate_full_side_desecrate_move, evaluate_greater_exaltation_move, evaluate_lord_pool_move,
+    evaluate_full_side_desecrate_move_ex, evaluate_greater_exaltation_move, evaluate_lord_pool_move,
     evaluate_well_with_echoes_move,
 };
 use crate::craft_advisor::synth::{
@@ -53,8 +53,13 @@ impl BoneSlot<'_> {
     }
 }
 
-/// For each open side, the best of the three Lords and the plain bone.
-pub(super) fn desecrate(ctx: &MoveContext, warnings: &mut Vec<String>) -> Vec<CandidateMove> {
+/// For each open side, the best of the three Lords and the plain bone (plus Echoes, Ancient, and
+/// Ancient + Echoes variants in [`MoveGenMode::Full`]).
+pub(super) fn desecrate_with_mode(
+    ctx: &MoveContext,
+    mode: MoveGenMode,
+    warnings: &mut Vec<String>,
+) -> Vec<CandidateMove> {
     let mut moves = Vec::new();
     let no_room = ctx.sides().iter().all(|(side, _)| side.open_slots() == 0);
     if no_room || ctx.has_veiled || ctx.parsed.mods.iter().any(|m| m.desecrated) {
@@ -84,8 +89,12 @@ pub(super) fn desecrate(ctx: &MoveContext, warnings: &mut Vec<String>) -> Vec<Ca
             moves.extend(best_lord(ctx, &slot, bone_div, omen_div, warnings));
         }
         moves.extend(plain_bone(ctx, &slot));
+        if mode == MoveGenMode::Continuation {
+            continue;
+        }
         // Also evaluate `Omen of Abyssal Echoes` (2x3 Well choices) on open-slot Desecration when priced.
-        if let Some(echo_div) = ctx.prices.price_div("Omen of Abyssal Echoes")
+        let echo_div_opt = ctx.prices.price_div("Omen of Abyssal Echoes");
+        if let Some(echo_div) = echo_div_opt
             && let Some(ev) = evaluate_well_with_echoes_move(
                 ctx.parsed,
                 ctx.item_text,
@@ -126,7 +135,7 @@ pub(super) fn desecrate(ctx: &MoveContext, warnings: &mut Vec<String>) -> Vec<Ca
                 top_mod_odds: ev.top_mod_odds,
             });
         }
-        // Also evaluate Ancient bone (`min_ilvl 40`, Family Retention) when item ilvl >= 40 and priced.
+        // Also evaluate Ancient bone (`min_ilvl 40`, Family Retention) & Ancient + Echoes when ilvl >= 40 and priced.
         if ctx.parsed.ilvl >= 40
             && let Some(anc_bone) = slot_ancient_bone_name(ctx.category)
             && let Some(anc_div) = ctx.prices.price_div(anc_bone)
@@ -139,6 +148,63 @@ pub(super) fn desecrate(ctx: &MoveContext, warnings: &mut Vec<String>) -> Vec<Ca
                 cost_div: anc_div + omen_div,
             };
             moves.extend(ancient_bone(ctx, &anc_slot));
+            if let Some(echo_div) = echo_div_opt
+                && let Some(ev) = evaluate_well_with_echoes_move(
+                    ctx.parsed,
+                    ctx.item_text,
+                    side.key,
+                    40,
+                    None,
+                    1.0,
+                    "Echo Unveil",
+                    ctx.pdb,
+                    ctx.model,
+                    ctx.overrides,
+                    ctx.root_div,
+                )
+            {
+                let mut plan_steps = vec![
+                    format!(
+                        "Apply {anc_bone} (min ilvl 40) into open {} (0% risk to existing mods)",
+                        anc_slot.slot
+                    ),
+                    "Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)"
+                        .to_string(),
+                ];
+                plan_steps.extend(format_top_odds_line(&ev));
+                moves.push(CandidateMove {
+                    move_id: format!(
+                        "desecrate_ancient_echoes_open_{}",
+                        side.letter.to_ascii_lowercase()
+                    ),
+                    short_name: format!(
+                        "{}Echoes + {anc_bone}{}",
+                        anc_slot.omen_short_prefix(),
+                        if side.is_prefix() { "" } else { " (S)" }
+                    ),
+                    action_label: match anc_slot.omen {
+                        Some(omen) => format!(
+                            "{omen} + {anc_bone} + Omen of Abyssal Echoes (Open {}, min ilvl 40)",
+                            side.title
+                        ),
+                        None => format!(
+                            "{anc_bone} + Omen of Abyssal Echoes (Open {}, min ilvl 40)",
+                            side.title
+                        ),
+                    },
+                    badge: "DESECRATE".to_string(),
+                    target_slot: anc_slot.slot.clone(),
+                    target_mod: format!(
+                        "Open {} (2x3 Echoes, {} mods, min i40)",
+                        side.title, ev.pool_size
+                    ),
+                    cost_div: round_4dp(anc_slot.cost_div + echo_div),
+                    is_zero_risk: true,
+                    outcomes: ev.outcomes,
+                    plan_steps,
+                    top_mod_odds: ev.top_mod_odds,
+                });
+            }
         }
     }
     moves
@@ -305,15 +371,20 @@ fn ancient_bone(ctx: &MoveContext, slot: &BoneSlot) -> Option<CandidateMove> {
     })
 }
 
-/// Greater Exalted Orb (`min_ilvl 35`) and Perfect Exalted Orb (`min_ilvl 50`) on each open side.
-pub(super) fn greater_exalt(ctx: &MoveContext, warnings: &mut Vec<String>) -> Vec<CandidateMove> {
+/// Greater Exalted Orb (`min_ilvl 35`) and, in [`MoveGenMode::Full`], Perfect Exalted Orb
+/// (`min_ilvl 50`) on each open side.
+pub(super) fn greater_exalt_with_mode(
+    ctx: &MoveContext,
+    mode: MoveGenMode,
+    warnings: &mut Vec<String>,
+) -> Vec<CandidateMove> {
     let mut moves = Vec::new();
     let no_room = ctx.sides().iter().all(|(side, _)| side.open_slots() == 0);
     if no_room || ctx.parsed.ilvl < 35 {
         return moves;
     }
     let greater_div = require_price_div(ctx.prices, "Greater Exalted Orb", warnings);
-    let perfect_div = if ctx.parsed.ilvl >= 50 {
+    let perfect_div = if mode == MoveGenMode::Full && ctx.parsed.ilvl >= 50 {
         ctx.prices.price_div("Perfect Exalted Orb")
     } else {
         None
@@ -614,8 +685,12 @@ fn legal_two_mod_configs(ctx: &MoveContext) -> Vec<TwoModConfig> {
 }
 
 /// `Omen of Greater Exaltation` + `Greater/Perfect Exalted Orb` (adds TWO modifiers in one slam)
-/// on any Rare item with `p_open + s_open >= 2` and `ilvl >= 35` (`>= 50` for Perfect).
-pub(super) fn greater_exaltation(ctx: &MoveContext, _warnings: &mut Vec<String>) -> Vec<CandidateMove> {
+/// on any Rare item with `p_open + s_open >= 2` and `ilvl >= 35` (`>= 50` for Perfect in `Full` mode).
+pub(super) fn greater_exaltation_with_mode(
+    ctx: &MoveContext,
+    mode: MoveGenMode,
+    _warnings: &mut Vec<String>,
+) -> Vec<CandidateMove> {
     let mut moves = Vec::new();
     if ctx.parsed.ilvl < 35 {
         return moves;
@@ -628,7 +703,7 @@ pub(super) fn greater_exaltation(ctx: &MoveContext, _warnings: &mut Vec<String>)
         return moves;
     };
     let greater_div = ctx.prices.price_div("Greater Exalted Orb");
-    let perfect_div = if ctx.parsed.ilvl >= 50 {
+    let perfect_div = if mode == MoveGenMode::Full && ctx.parsed.ilvl >= 50 {
         ctx.prices.price_div("Perfect Exalted Orb")
     } else {
         None
@@ -1141,7 +1216,17 @@ pub(super) fn catalysed_exalt(ctx: &MoveContext, warnings: &mut Vec<String>) -> 
 /// Full-side `Omen of Sinistral / Dextral Necromancy` + Bone on a `3/3` full side with unfractured
 /// mod(s) and no existing Desecrated mod on the item (100% deterministic when 2/3 mods on that side
 /// are Fractured!).
-pub(super) fn full_side_desecrate(ctx: &MoveContext, warnings: &mut Vec<String>) -> Vec<CandidateMove> {
+///
+/// In [`MoveGenMode::Full`], evaluates all 4 legal PoE2 1.0 variants when priced:
+/// 1. `desecrate_full_{p|s}` (`Preserved`, `min_ilvl 0`, `1x3`)
+/// 2. `desecrate_ancient_full_{p|s}` (`Ancient`, `min_ilvl 40`, `1x3`, when `ilvl >= 40`)
+/// 3. `desecrate_echoes_full_{p|s}` (`Preserved + Echoes`, `min_ilvl 0`, `2x3`)
+/// 4. `desecrate_ancient_echoes_full_{p|s}` (`Ancient + Echoes`, `min_ilvl 40`, `2x3`, when `ilvl >= 40`)
+pub(super) fn full_side_desecrate_with_mode(
+    ctx: &MoveContext,
+    mode: MoveGenMode,
+    warnings: &mut Vec<String>,
+) -> Vec<CandidateMove> {
     let mut moves = Vec::new();
     if ctx.has_veiled || ctx.parsed.mods.iter().any(|m| m.desecrated) {
         return moves;
@@ -1150,6 +1235,18 @@ pub(super) fn full_side_desecrate(ctx: &MoveContext, warnings: &mut Vec<String>)
     let Some(bone_div) = ctx.prices.price_div(bone) else {
         return moves;
     };
+    let echo_div_opt = if mode == MoveGenMode::Full {
+        ctx.prices.price_div("Omen of Abyssal Echoes")
+    } else {
+        None
+    };
+    let anc_opt = if mode == MoveGenMode::Full && ctx.parsed.ilvl >= 40 {
+        slot_ancient_bone_name(ctx.category)
+            .and_then(|ab| ctx.prices.price_div(ab).map(|d| (ab, d)))
+    } else {
+        None
+    };
+
     for (side, _) in ctx.sides() {
         if side.open_slots() > 0 || side.unfractured.is_empty() {
             continue;
@@ -1164,30 +1261,16 @@ pub(super) fn full_side_desecrate(ctx: &MoveContext, warnings: &mut Vec<String>)
             })
             .collect();
         // Only propose full-side replacement when at least one unfractured mod on this side is weak.
-        let has_weak = removals_with_seen.iter().any(|&(i, f, seen)| {
-            let tier = ctx.parsed.mods[i].tier;
-            f <= 1.25 && (tier == 0 || tier >= 2 || (seen && f <= 1.05))
-        });
+        let has_weak = removals_with_seen
+            .iter()
+            .any(|&(i, f, seen)| MoveContext::is_weak_mod_factor(ctx.parsed.mods[i].tier, f, seen));
         if !has_weak {
             continue;
         }
-        let removals: Vec<(usize, f64)> = removals_with_seen.into_iter().map(|(i, f, _)| (i, f)).collect();
+        let removals: Vec<(usize, f64)> =
+            removals_with_seen.into_iter().map(|(i, f, _)| (i, f)).collect();
         let omen = side.necromancy_omen();
         let Some(omen_div) = require_price_div(ctx.prices, omen, warnings) else {
-            continue;
-        };
-        let Some(ev) = evaluate_full_side_desecrate_move(
-            ctx.parsed,
-            ctx.item_text,
-            side.key,
-            0,
-            &removals,
-            "Full-Side Unveil",
-            ctx.pdb,
-            ctx.model,
-            ctx.overrides,
-            ctx.root_div,
-        ) else {
             continue;
         };
         let n = removals.len();
@@ -1201,24 +1284,173 @@ pub(super) fn full_side_desecrate(ctx: &MoveContext, warnings: &mut Vec<String>)
         } else {
             format!("1 of {n} unfractured {}es", side.title)
         };
-        let mut plan_steps = vec![
-            format!("Activate {omen} + apply {bone} (replaces {target_mod} with veiled {})", side.title),
-            "Unveil best of 3 options at Well of Souls".to_string(),
-        ];
-        plan_steps.extend(format_top_odds_line(&ev));
-        moves.push(CandidateMove {
-            move_id: format!("desecrate_full_{}", side.letter.to_ascii_lowercase()),
-            short_name: format!("{} + {bone}", if side.is_prefix() { "Sinistral Necro" } else { "Dextral Necro" }),
-            action_label: format!("{omen} + {bone} (Full {} -> replaces {target_mod})", side.title),
-            badge: "DESECRATE".to_string(),
-            target_slot,
-            target_mod,
-            cost_div: round_4dp(bone_div + omen_div),
-            is_zero_risk: n == 1 && removals[0].1 <= 1.15,
-            outcomes: ev.outcomes,
-            plan_steps,
-            top_mod_odds: ev.top_mod_odds,
-        });
+        let is_zero_risk = n == 1 && removals[0].1 <= 1.15;
+        let necro_short = if side.is_prefix() { "Sinistral Necro" } else { "Dextral Necro" };
+        let side_l = side.letter.to_ascii_lowercase();
+
+        // 1. Preserved bone (1x3) — emitted in both Full and Continuation modes
+        if let Some(ev) = evaluate_full_side_desecrate_move_ex(
+            ctx.parsed,
+            ctx.item_text,
+            side.key,
+            0,
+            &removals,
+            false,
+            "Full-Side Unveil",
+            ctx.pdb,
+            ctx.model,
+            ctx.overrides,
+            ctx.root_div,
+        ) {
+            let mut plan_steps = vec![
+                format!("Activate {omen} + apply {bone} (replaces {target_mod} with veiled {})", side.title),
+                "Unveil best of 3 options at Well of Souls".to_string(),
+            ];
+            plan_steps.extend(format_top_odds_line(&ev));
+            moves.push(CandidateMove {
+                move_id: format!("desecrate_full_{side_l}"),
+                short_name: format!("{necro_short} + {bone}"),
+                action_label: format!("{omen} + {bone} (Full {} -> replaces {target_mod})", side.title),
+                badge: "DESECRATE".to_string(),
+                target_slot: target_slot.clone(),
+                target_mod: target_mod.clone(),
+                cost_div: round_4dp(bone_div + omen_div),
+                is_zero_risk,
+                outcomes: ev.outcomes,
+                plan_steps,
+                top_mod_odds: ev.top_mod_odds,
+            });
+        }
+
+        if mode == MoveGenMode::Continuation {
+            continue;
+        }
+
+        // 2. Ancient bone (min_ilvl 40, 1x3)
+        if let Some((anc_bone, anc_div)) = anc_opt
+            && let Some(ev) = evaluate_full_side_desecrate_move_ex(
+                ctx.parsed,
+                ctx.item_text,
+                side.key,
+                40,
+                &removals,
+                false,
+                "Full-Side Unveil",
+                ctx.pdb,
+                ctx.model,
+                ctx.overrides,
+                ctx.root_div,
+            )
+        {
+            let mut plan_steps = vec![
+                format!(
+                    "Activate {omen} + apply {anc_bone} (min ilvl 40; replaces {target_mod} with veiled {})",
+                    side.title
+                ),
+                "Unveil best of 3 options at Well of Souls".to_string(),
+            ];
+            plan_steps.extend(format_top_odds_line(&ev));
+            moves.push(CandidateMove {
+                move_id: format!("desecrate_ancient_full_{side_l}"),
+                short_name: format!("{necro_short} + {anc_bone}"),
+                action_label: format!(
+                    "{omen} + {anc_bone} (Full {}, min ilvl 40 -> replaces {target_mod})",
+                    side.title
+                ),
+                badge: "DESECRATE".to_string(),
+                target_slot: target_slot.clone(),
+                target_mod: target_mod.clone(),
+                cost_div: round_4dp(anc_div + omen_div),
+                is_zero_risk,
+                outcomes: ev.outcomes,
+                plan_steps,
+                top_mod_odds: ev.top_mod_odds,
+            });
+        }
+
+        // 3. Preserved bone + Omen of Abyssal Echoes (2x3)
+        if let Some(echo_div) = echo_div_opt
+            && let Some(ev) = evaluate_full_side_desecrate_move_ex(
+                ctx.parsed,
+                ctx.item_text,
+                side.key,
+                0,
+                &removals,
+                true,
+                "Full-Side Echo Unveil",
+                ctx.pdb,
+                ctx.model,
+                ctx.overrides,
+                ctx.root_div,
+            )
+        {
+            let mut plan_steps = vec![
+                format!(
+                    "Activate {omen} + apply {bone} (replaces {target_mod} with veiled {})",
+                    side.title
+                ),
+                "Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)".to_string(),
+            ];
+            plan_steps.extend(format_top_odds_line(&ev));
+            moves.push(CandidateMove {
+                move_id: format!("desecrate_echoes_full_{side_l}"),
+                short_name: format!("{necro_short} + Echoes + {bone}"),
+                action_label: format!(
+                    "{omen} + {bone} + Omen of Abyssal Echoes (Full {} -> replaces {target_mod})",
+                    side.title
+                ),
+                badge: "DESECRATE".to_string(),
+                target_slot: target_slot.clone(),
+                target_mod: target_mod.clone(),
+                cost_div: round_4dp(bone_div + omen_div + echo_div),
+                is_zero_risk,
+                outcomes: ev.outcomes,
+                plan_steps,
+                top_mod_odds: ev.top_mod_odds,
+            });
+        }
+
+        // 4. Ancient bone + Omen of Abyssal Echoes (min_ilvl 40, 2x3)
+        if let (Some((anc_bone, anc_div)), Some(echo_div)) = (anc_opt, echo_div_opt)
+            && let Some(ev) = evaluate_full_side_desecrate_move_ex(
+                ctx.parsed,
+                ctx.item_text,
+                side.key,
+                40,
+                &removals,
+                true,
+                "Full-Side Echo Unveil",
+                ctx.pdb,
+                ctx.model,
+                ctx.overrides,
+                ctx.root_div,
+            )
+        {
+            let mut plan_steps = vec![
+                format!(
+                    "Activate {omen} + apply {anc_bone} (min ilvl 40; replaces {target_mod} with veiled {})",
+                    side.title
+                ),
+                "Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)".to_string(),
+            ];
+            plan_steps.extend(format_top_odds_line(&ev));
+            moves.push(CandidateMove {
+                move_id: format!("desecrate_ancient_echoes_full_{side_l}"),
+                short_name: format!("{necro_short} + Echoes + {anc_bone}"),
+                action_label: format!(
+                    "{omen} + {anc_bone} + Omen of Abyssal Echoes (Full {}, min ilvl 40 -> replaces {target_mod})",
+                    side.title
+                ),
+                badge: "DESECRATE".to_string(),
+                target_slot,
+                target_mod,
+                cost_div: round_4dp(anc_div + omen_div + echo_div),
+                is_zero_risk,
+                outcomes: ev.outcomes,
+                plan_steps,
+                top_mod_odds: ev.top_mod_odds,
+            });
+        }
     }
     moves
 }
@@ -1238,7 +1470,7 @@ pub(super) fn omen_of_light(ctx: &MoveContext, _warnings: &mut Vec<String>) -> V
     };
     let (factor, seen) = ctx.mod_factor_with_seen(desec_idx);
     let tier = ctx.parsed.mods[desec_idx].tier;
-    let is_weak = factor <= 1.25 && (tier == 0 || tier >= 2 || (seen && factor <= 1.05));
+    let is_weak = MoveContext::is_weak_mod_factor(tier, factor, seen);
     if !is_weak {
         return moves;
     }

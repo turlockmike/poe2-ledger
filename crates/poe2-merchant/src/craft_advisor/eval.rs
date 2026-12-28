@@ -10,24 +10,71 @@
 
 #![forbid(unsafe_code)]
 
-use crate::craft_advisor::moves::{CandidateMove, OutcomeAlgebra};
+use crate::craft_advisor::moves::{
+    CandidateMove, MoveGenMode, OutcomeAlgebra, generate_candidate_moves_with_mode,
+};
 use crate::craft_advisor::{AdvisorMove, OutcomeDetail};
 use crate::history::hash_item_text;
-use crate::local_model::{load_local_factor_model_cached, load_model_overrides_cached};
+use crate::local_model::{
+    LocalFactorModel, ModelOverridesFile, load_local_factor_model_cached,
+    load_model_overrides_cached,
+};
 use crate::poe2price::{
     normalize_ctrl_alt_c_for_poe2price, project_unfinished_defences_for_poe2price,
 };
 use crate::v3_pricer::{V3PriceSource, V3PriceVerdict};
 use poe2_craft_solver::{
-    Poe2Db, is_attack_weapon_slot, parse_poe2_item, projected_defences, state_from_parsed,
+    Poe2Db, SolverPrices, is_attack_weapon_slot, parse_poe2_item, projected_defences,
+    state_from_parsed,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// Maximum unique synthesized outcome texts priced per Craft Advisor solve (prioritized by
-/// candidate move order). Native local-model scoring runs in `<0.05ms`/item, so 32 outcomes
+/// candidate move order). Native local-model scoring runs in `<0.05ms`/item, so 64 outcomes
 /// covers all legal moves cleanly in `<2ms` without silently dropping Exalt/Forgemark/Chaos.
 pub const MAX_ADVISOR_UNIQUE_OUTCOMES: usize = 64;
+
+/// Default Bellman lookahead depth (`2` = evaluates optimal 1-step continuation `V_1(s')` on
+/// Depth-1 branch states `s'`, resolving any return-to-root self-loops in `O(1)` at `V_0(s0)`).
+pub const DEFAULT_BELLMAN_DEPTH: u8 = 2;
+
+/// Maximum distinct Depth-1 branch states `s'` expanded for Depth-2 Bellman lookahead.
+pub const MAX_CONTINUATION_STATES: usize = 24;
+
+/// Maximum distinct Depth-2 grandchild (plus unpriced Depth-1 Miss) item texts priced in the
+/// single batched lookahead call.
+pub const MAX_CONTINUATION_OUTCOMES: usize = 96;
+
+/// Shared immutable inputs required for Depth-2 Bellman continuation lookahead (`V_1(s')`).
+#[derive(Clone, Copy)]
+pub struct BellmanContext<'a> {
+    pub root_item_text: &'a str,
+    pub pdb: &'a Poe2Db,
+    pub prices: &'a SolverPrices,
+    pub local_model: &'a LocalFactorModel,
+    pub overrides: &'a ModelOverridesFile,
+    pub depth: u8,
+}
+
+/// Optimal 1-step continuation `V_1(s')` discovered for a Depth-1 branch state `s'`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BranchContinuation {
+    /// Post-cost continuation expected value `V_1(s')` in root-anchored Divines.
+    pub v1_div: f64,
+    /// Terminal sell-as-is value `V_0(s')` in root-anchored Divines.
+    pub v0_div: f64,
+    /// `move_id` of the optimal continuation move `m2` on `s'`.
+    pub best_move_id: String,
+    /// Short display name of `m2` (e.g. `"Essence of Horror"`).
+    pub best_short_name: String,
+    /// Full action label of `m2`.
+    pub best_action_label: String,
+    /// Direct currency cost of `m2` (Divines).
+    pub best_cost_div: f64,
+    /// Expected net gain `V_1(s') - V_0(s')` (Divines).
+    pub best_net_div: f64,
+}
 
 /// Deduplicated, budget-capped outcome batch ready for parallel `fetch_poe2price_batch` execution
 /// alongside Stage B live Trade2 comps.
@@ -105,10 +152,24 @@ fn cmp_ranked_moves(a: &AdvisorMove, b: &AdvisorMove) -> std::cmp::Ordering {
 
 fn round_4dp(v: f64) -> f64 {
     if v.is_finite() {
-        (v * 10_000.0).round() * 0.0001
+        let r = (v * 10_000.0).round() * 0.0001;
+        if r == 0.0 { 0.0 } else { r }
     } else {
         0.0
     }
+}
+
+/// PoE2 1.0 No-Arbitrage & One-Way Optionality economic law:
+/// `Void Flux` is a cheap, one-way currency that any buyer can apply themselves post-purchase to
+/// an uncorrupted item (`explicit_chaos_res == 0`, `explicit_ele_res >= 1`) with the exact same
+/// deterministic (`n == 1`) or `1/n` (`n >= 2`) outcome distribution for `cost_div`.
+/// Because the conversion is irreversible (cannot turn Chaos Res back into Elemental Res),
+/// applying it speculatively as a seller destroys buyer optionality (locking out CI buyers and
+/// Elemental-Res buyers). By no-arbitrage, expected post-conversion value cannot exceed
+/// `root_unified + cost_div`, so speculative seller `net_div <= 0.0` and `Void Flux` never
+/// falsely outranks `STOP & Sell As-Is` due to learned-model selection bias.
+fn is_buyer_accessible_one_way_conversion(cand: &CandidateMove) -> bool {
+    cand.move_id == "void_flux" || cand.badge.eq_ignore_ascii_case("FLUX")
 }
 
 /// Compute the bounded ratio-anchor calibration factor mapping `poe2price -m` outcome estimates
@@ -339,6 +400,335 @@ pub fn score_candidates_with_batch_prices_checked(
     )
 }
 
+/// Compute Depth-2 Bellman continuations `V_1(s') = max(V_0(s'), max_{m2} EV_1(m2 | s'))` for
+/// every unique Depth-1 branch state `s'` (including `Miss` branches with `RemoveModFactor`),
+/// pricing all unpriced `s'` + unique grandchild texts `s''` in **ONE** single `batch_eval` call.
+///
+/// Self-loops back to `s0` resolve in `O(1)` at `V_0(s0)` (`root_unified`) with zero recursion.
+pub fn compute_branch_continuations<F>(
+    candidates: &[CandidateMove],
+    pricing: &V3PriceVerdict,
+    min_craft_net_div: f64,
+    collected: &CollectedOutcomes,
+    batch_prices: &[Option<f64>],
+    bellman: &BellmanContext<'_>,
+    mut batch_eval: F,
+) -> HashMap<String, BranchContinuation>
+where
+    F: FnMut(&[&str]) -> Vec<Option<f64>>,
+{
+    if bellman.depth <= 1 || pricing.source == V3PriceSource::Unavailable {
+        return HashMap::new();
+    }
+
+    let root_unified = if pricing.fair_div.is_finite() && pricing.fair_div > 0.0 {
+        pricing.fair_div
+    } else {
+        0.0
+    };
+    let scale = compute_ratio_anchor_scale(pricing);
+
+    // 1. Seed `v0_unified_cache` with `(root_hash, root_unified)` + all priced Depth-1 outcomes.
+    let root_norm = normalize_ctrl_alt_c_for_poe2price(bellman.root_item_text);
+    let root_hash = hash_item_text(&root_norm);
+    let mut v0_unified_cache: HashMap<String, f64> =
+        HashMap::with_capacity(collected.hash_to_idx.len() + MAX_CONTINUATION_OUTCOMES + 4);
+    v0_unified_cache.insert(root_hash.clone(), root_unified);
+    for (h, &idx) in &collected.hash_to_idx {
+        if let Some(ml_v) = batch_prices.get(idx).copied().flatten()
+            && ml_v.is_finite()
+            && ml_v >= 0.0
+        {
+            v0_unified_cache.insert(h.clone(), (ml_v * scale).max(0.0));
+        }
+    }
+
+    // 2. Collect unique Depth-1 branch states `s'` to expand (<= MAX_CONTINUATION_STATES),
+    //    INCLUDING `Miss` branches that carry `OutcomeAlgebra::RemoveModFactor`.
+    struct ExpandedState {
+        hash: String,
+        text: String,
+        est_v0: f64,
+        m2_cands: Vec<CandidateMove>,
+    }
+
+    let mut queued_hashes: HashSet<String> = HashSet::with_capacity(MAX_CONTINUATION_STATES);
+    let mut states: Vec<ExpandedState> = Vec::with_capacity(MAX_CONTINUATION_STATES);
+
+    for (cand_idx, cand) in candidates.iter().enumerate() {
+        if states.len() >= MAX_CONTINUATION_STATES {
+            break;
+        }
+        let is_stop = cand.move_id == "stop" || cand.badge.eq_ignore_ascii_case("STOP");
+        let is_finish = cand.badge.eq_ignore_ascii_case("FINISH");
+        let is_cycle = cand.badge.eq_ignore_ascii_case("CYCLE");
+        let is_unveil = cand.move_id == "unveil_required"
+            || cand.move_id == "unveil_echoes"
+            || cand.badge.eq_ignore_ascii_case("UNVEIL");
+        let is_free_unveil = is_unveil && cand.cost_div <= 1e-9;
+        let has_real_outcomes = cand.outcomes.iter().any(|o| o.synthesized_text.is_some());
+        if is_stop || is_finish || is_cycle || (is_free_unveil && !has_real_outcomes) {
+            continue;
+        }
+        if !is_free_unveil
+            && !collected
+                .included_candidates
+                .get(cand_idx)
+                .copied()
+                .unwrap_or(false)
+        {
+            continue;
+        }
+
+        let prob_sum: f64 = cand
+            .outcomes
+            .iter()
+            .map(|o| if o.prob.is_finite() && o.prob > 0.0 { o.prob } else { 0.0 })
+            .sum();
+        let prob_norm = if prob_sum > 1e-9 { prob_sum } else { 1.0 };
+
+        for out in &cand.outcomes {
+            if states.len() >= MAX_CONTINUATION_STATES {
+                break;
+            }
+            let p = if out.prob.is_finite() && out.prob > 0.0 {
+                out.prob / prob_norm
+            } else {
+                0.0
+            };
+            if p < 0.01 || out.fixed_value_div.is_some() {
+                continue;
+            }
+            let Some(ref txt) = out.synthesized_text else {
+                continue;
+            };
+            let norm = normalize_ctrl_alt_c_for_poe2price(txt);
+            let h = hash_item_text(&norm);
+            if h == root_hash || !queued_hashes.insert(h.clone()) {
+                continue;
+            }
+
+            let est_v0 = v0_unified_cache.get(&h).copied().unwrap_or_else(|| {
+                match out.algebra {
+                    Some(OutcomeAlgebra::RemoveModFactor { removed_factor }) => {
+                        let f = if removed_factor.is_finite() {
+                            removed_factor.clamp(0.5, 25.0)
+                        } else {
+                            1.0
+                        };
+                        (root_unified / f).min(root_unified * 1.15).max(0.01)
+                    }
+                    _ => root_unified.max(0.01),
+                }
+            });
+
+            let Ok(s1_parsed) = parse_poe2_item(txt, bellman.pdb) else {
+                continue;
+            };
+            let child_init_pricing = V3PriceVerdict {
+                fair_div: est_v0,
+                fast_div: est_v0 * 0.90,
+                as_is_ml_div: if scale > 1e-9 { est_v0 / scale } else { est_v0 },
+                projected_ml_div: None,
+                source: V3PriceSource::LocalModel,
+                ml_estimate: None,
+                live_comps: None,
+                ..V3PriceVerdict::default()
+            };
+            let (m2_cands, _) = generate_candidate_moves_with_mode(
+                &s1_parsed,
+                txt,
+                bellman.pdb,
+                bellman.prices,
+                &child_init_pricing,
+                bellman.local_model,
+                bellman.overrides,
+                MoveGenMode::Continuation,
+            );
+            if m2_cands.is_empty() {
+                continue;
+            }
+            states.push(ExpandedState {
+                hash: h,
+                text: txt.clone(),
+                est_v0,
+                m2_cands,
+            });
+        }
+    }
+
+    if states.is_empty() {
+        return HashMap::new();
+    }
+
+    // 3. Collect all unique unpriced `s'` (e.g. algebraic Miss branches) AND grandchild texts `s''`
+    //    not yet in `v0_unified_cache` (<= MAX_CONTINUATION_OUTCOMES) for ONE single batch call.
+    let mut depth2_texts: Vec<String> = Vec::new();
+    let mut depth2_hashes: Vec<String> = Vec::new();
+    let mut depth2_seen: HashSet<String> = HashSet::new();
+
+    for st in &states {
+        if depth2_texts.len() >= MAX_CONTINUATION_OUTCOMES {
+            break;
+        }
+        if !v0_unified_cache.contains_key(&st.hash) && depth2_seen.insert(st.hash.clone()) {
+            depth2_hashes.push(st.hash.clone());
+            depth2_texts.push(st.text.clone());
+        }
+    }
+
+    for st in &states {
+        if depth2_texts.len() >= MAX_CONTINUATION_OUTCOMES {
+            break;
+        }
+        for m2 in &st.m2_cands {
+            let mut needed: Vec<(String, String)> = Vec::new();
+            for out in &m2.outcomes {
+                if out.fixed_value_div.is_some() || out.algebra.is_some() {
+                    continue;
+                }
+                if let Some(ref txt) = out.synthesized_text {
+                    let norm = normalize_ctrl_alt_c_for_poe2price(txt);
+                    let h = hash_item_text(&norm);
+                    if !v0_unified_cache.contains_key(&h)
+                        && !depth2_seen.contains(&h)
+                        && !needed.iter().any(|(nh, _)| nh == &h)
+                    {
+                        needed.push((h, txt.clone()));
+                    }
+                }
+            }
+            if depth2_texts.len() + needed.len() <= MAX_CONTINUATION_OUTCOMES {
+                for (h, txt) in needed {
+                    depth2_seen.insert(h.clone());
+                    depth2_hashes.push(h);
+                    depth2_texts.push(txt);
+                }
+            }
+        }
+    }
+
+    if !depth2_texts.is_empty() {
+        let refs: Vec<&str> = depth2_texts.iter().map(String::as_str).collect();
+        let d2_prices = batch_eval(&refs);
+        for (h, ml_opt) in depth2_hashes.into_iter().zip(d2_prices) {
+            if let Some(ml_v) = ml_opt
+                && ml_v.is_finite()
+                && ml_v >= 0.0
+            {
+                v0_unified_cache.insert(h, (ml_v * scale).max(0.0));
+            }
+        }
+    }
+
+    // 4. Score each expanded state's `m2` moves strictly at depth = 1 using root-anchored
+    //    `v0_unified_cache` (so child `scale == 1.0`, zero double-scaling, zero recursion).
+    let mut continuations: HashMap<String, BranchContinuation> = HashMap::new();
+    let child_hurdle = if min_craft_net_div.is_finite() {
+        min_craft_net_div.max(0.05)
+    } else {
+        0.05
+    };
+
+    for st in &states {
+        let v0_s1 = v0_unified_cache
+            .get(&st.hash)
+            .copied()
+            .unwrap_or(st.est_v0);
+        let child_pricing = V3PriceVerdict {
+            fair_div: v0_s1,
+            fast_div: v0_s1 * 0.90,
+            as_is_ml_div: if scale > 1e-9 { v0_s1 / scale } else { v0_s1 },
+            projected_ml_div: None,
+            source: V3PriceSource::LocalModel,
+            ml_estimate: None,
+            live_comps: None,
+            ..V3PriceVerdict::default()
+        };
+
+        let mut child_hash_to_idx: HashMap<String, usize> = HashMap::new();
+        let mut child_batch_prices: Vec<Option<f64>> = Vec::new();
+        let mut child_included = vec![false; st.m2_cands.len()];
+
+        for (m2_idx, m2) in st.m2_cands.iter().enumerate() {
+            let mut all_available = true;
+            let mut m2_hashes: Vec<String> = Vec::new();
+            for out in &m2.outcomes {
+                if out.fixed_value_div.is_some() || out.algebra.is_some() {
+                    continue;
+                }
+                if let Some(ref txt) = out.synthesized_text {
+                    let norm = normalize_ctrl_alt_c_for_poe2price(txt);
+                    let h = hash_item_text(&norm);
+                    if !v0_unified_cache.contains_key(&h) {
+                        all_available = false;
+                        break;
+                    }
+                    m2_hashes.push(h);
+                }
+            }
+            if all_available {
+                for h in m2_hashes {
+                    if !child_hash_to_idx.contains_key(&h) {
+                        let idx = child_batch_prices.len();
+                        child_hash_to_idx.insert(h.clone(), idx);
+                        child_batch_prices.push(v0_unified_cache.get(&h).copied());
+                    }
+                }
+                child_included[m2_idx] = true;
+            }
+        }
+
+        let child_collected = CollectedOutcomes {
+            unique_texts: Vec::new(),
+            hash_to_idx: child_hash_to_idx,
+            included_candidates: child_included,
+        };
+
+        let (m2_ranked, _) = score_candidates_with_batch_prices_checked_with_policy(
+            &st.m2_cands,
+            &child_pricing,
+            child_hurdle,
+            &child_collected,
+            &child_batch_prices,
+            false,
+        );
+
+        // First move before STOP is the highest-EV passing continuation move (obeying downside
+        // risk hurdle, min_craft_net_div, and Void Flux no-arbitrage).
+        if let Some(best_m2) = m2_ranked.first() {
+            let is_terminal = best_m2.move_id == "stop"
+                || best_m2.move_id == "vendor"
+                || best_m2.badge.eq_ignore_ascii_case("STOP")
+                || best_m2.badge.eq_ignore_ascii_case("VENDOR")
+                || best_m2.badge.eq_ignore_ascii_case("CHECK");
+            let is_placeholder_unveil = best_m2.badge.eq_ignore_ascii_case("UNVEIL")
+                && best_m2.cost_div <= 1e-9
+                && best_m2.outcomes.iter().all(|o| o.synthesized_text.is_none());
+            if !is_terminal
+                && !is_placeholder_unveil
+                && best_m2.ev_div.is_finite()
+                && best_m2.ev_div > v0_s1 + 0.05
+            {
+                continuations.insert(
+                    st.hash.clone(),
+                    BranchContinuation {
+                        v1_div: round_4dp(best_m2.ev_div),
+                        v0_div: round_4dp(v0_s1),
+                        best_move_id: best_m2.move_id.clone(),
+                        best_short_name: best_m2.short_name.clone(),
+                        best_action_label: best_m2.action_label.clone(),
+                        best_cost_div: best_m2.cost_div,
+                        best_net_div: round_4dp(best_m2.ev_div - v0_s1),
+                    },
+                );
+            }
+        }
+    }
+
+    continuations
+}
+
 /// Pure `<1ms` ratio-anchoring, downside-hurdle, and ranking pass with explicit `allow_vendor`
 /// policy (set `false` on uncorrupted Exceptional `+1` socket bases so they are never promoted
 /// to `Vendor for Gold`).
@@ -348,6 +738,30 @@ pub fn score_candidates_with_batch_prices_checked_with_policy(
     min_craft_net_div: f64,
     collected: &CollectedOutcomes,
     batch_prices: &[Option<f64>],
+    allow_vendor: bool,
+) -> (Vec<AdvisorMove>, usize) {
+    let empty_cont: HashMap<String, BranchContinuation> = HashMap::new();
+    score_candidates_with_continuation_and_policy(
+        candidates,
+        pricing,
+        min_craft_net_div,
+        collected,
+        batch_prices,
+        &empty_cont,
+        allow_vendor,
+    )
+}
+
+/// Pure `<1ms` ratio-anchoring, Depth-2 Bellman continuation substitution (`V_1(s')`),
+/// downside-hurdle, and ranking pass with explicit `allow_vendor` policy.
+#[allow(clippy::too_many_arguments)]
+pub fn score_candidates_with_continuation_and_policy(
+    candidates: &[CandidateMove],
+    pricing: &V3PriceVerdict,
+    min_craft_net_div: f64,
+    collected: &CollectedOutcomes,
+    batch_prices: &[Option<f64>],
+    continuations: &HashMap<String, BranchContinuation>,
     allow_vendor: bool,
 ) -> (Vec<AdvisorMove>, usize) {
     if pricing.source == V3PriceSource::Unavailable {
@@ -546,6 +960,68 @@ pub fn score_candidates_with_batch_prices_checked_with_policy(
             }
         }
 
+        // Depth-2 Bellman substitution: AFTER the V_0 monotonicity clamp and BEFORE no-arbitrage /
+        // EV / downside accumulation, substitute V_1(s') whenever an optimal continuation strictly
+        // dominates V_0(s') by > 0.05d.
+        let allow_continuation = !is_stop
+            && !is_placeholder_unveil
+            && !continuations.is_empty()
+            && !cand.badge.eq_ignore_ascii_case("FINISH")
+            && !cand.badge.eq_ignore_ascii_case("CYCLE");
+        let mut applied_conts: Vec<Option<&BranchContinuation>> = vec![None; cand.outcomes.len()];
+        if allow_continuation {
+            for (out_idx, out) in cand.outcomes.iter().enumerate() {
+                if out.fixed_value_div.is_some() {
+                    continue;
+                }
+                if let Some(ref txt) = out.synthesized_text {
+                    let norm = normalize_ctrl_alt_c_for_poe2price(txt);
+                    let h = hash_item_text(&norm);
+                    if let Some(cont) = continuations.get(&h) {
+                        let cont_val = round_4dp((cont.v1_div - out.extra_cost_div).max(0.0));
+                        if cont.v1_div > resolved_vals[out_idx] + 0.05
+                            && cont_val > resolved_vals[out_idx] + 0.05
+                        {
+                            resolved_vals[out_idx] = cont_val;
+                            applied_conts[out_idx] = Some(cont);
+                        }
+                    }
+                }
+            }
+        }
+
+        let cost_div = round_4dp(cand.cost_div.max(0.0));
+        let mut no_arb_capped = false;
+        if !is_stop
+            && !is_placeholder_unveil
+            && is_buyer_accessible_one_way_conversion(cand)
+            && !resolved_vals.is_empty()
+        {
+            let raw_gross_ev: f64 = cand
+                .outcomes
+                .iter()
+                .enumerate()
+                .map(|(i, o)| {
+                    let p = if o.prob.is_finite() && o.prob > 0.0 {
+                        o.prob / prob_norm
+                    } else {
+                        0.0
+                    };
+                    p * resolved_vals[i]
+                })
+                .sum();
+            let no_arb_gross_cap = root_unified + cost_div;
+            if raw_gross_ev > no_arb_gross_cap + 1e-9 && raw_gross_ev > 1e-9 {
+                let cap_scale = no_arb_gross_cap / raw_gross_ev;
+                for v in &mut resolved_vals {
+                    // Floor to 4dp so the weighted sum never overshoots no_arb_gross_cap.
+                    let scaled = (*v * cap_scale).max(0.0);
+                    *v = (scaled * 10_000.0).floor() * 0.0001;
+                }
+                no_arb_capped = true;
+            }
+        }
+
         for (out_idx, out) in cand.outcomes.iter().enumerate() {
             let p = if out.prob.is_finite() && out.prob > 0.0 {
                 out.prob / prob_norm
@@ -553,6 +1029,8 @@ pub fn score_candidates_with_batch_prices_checked_with_policy(
                 0.0
             };
             let val = resolved_vals[out_idx];
+            let cont_opt = applied_conts[out_idx];
+            let used_cont = cont_opt.is_some();
 
             gross_ev += p * val;
             let loss = (root_unified - val).max(0.0);
@@ -561,7 +1039,8 @@ pub fn score_candidates_with_batch_prices_checked_with_policy(
             let branch_is_hit = if is_stop || is_placeholder_unveil {
                 true
             } else {
-                out.is_hit && val >= root_unified * 0.90
+                (out.is_hit && val >= root_unified * 0.90)
+                    || (used_cont && val >= root_unified * 1.05)
             };
             if branch_is_hit {
                 hit_prob += p;
@@ -571,8 +1050,13 @@ pub fn score_candidates_with_batch_prices_checked_with_policy(
                 miss_val_sum += p * val;
             }
 
+            let label = match cont_opt {
+                Some(cont) => format!("{} -> {}", out.label, cont.best_short_name),
+                None => out.label.clone(),
+            };
+
             details.push(OutcomeDetail {
-                label: out.label.clone(),
+                label,
                 prob: round_4dp(p),
                 value_div: val,
                 is_hit: branch_is_hit,
@@ -584,7 +1068,49 @@ pub fn score_candidates_with_batch_prices_checked_with_policy(
             });
         }
 
-        let cost_div = round_4dp(cand.cost_div.max(0.0));
+        let mut plan_steps = cand.plan_steps.clone();
+        if !no_arb_capped && applied_conts.iter().any(Option::is_some) {
+            let all_share_dominant = !applied_conts.is_empty()
+                && applied_conts.iter().all(Option::is_some)
+                && applied_conts
+                    .first()
+                    .and_then(|c| c.map(|b| b.best_move_id.as_str()))
+                    .is_some_and(|first_id| {
+                        applied_conts
+                            .iter()
+                            .all(|c| c.is_some_and(|b| b.best_move_id == first_id))
+                    });
+            if all_share_dominant {
+                if let Some(Some(cont)) = applied_conts.first() {
+                    plan_steps.push(format!(
+                        "Next step: {} (~{:.2}d -> {:.2}d)",
+                        cont.best_action_label, cont.best_cost_div, cont.v1_div
+                    ));
+                }
+            } else {
+                let mut seen_hit_ids: HashSet<&str> = HashSet::new();
+                let mut seen_miss_ids: HashSet<&str> = HashSet::new();
+                for (out_idx, cont_opt) in applied_conts.iter().enumerate() {
+                    let Some(cont) = cont_opt else {
+                        continue;
+                    };
+                    if cand.outcomes[out_idx].is_hit {
+                        if seen_hit_ids.insert(cont.best_move_id.as_str()) {
+                            plan_steps.push(format!(
+                                "Next step: {} (~{:.2}d -> {:.2}d)",
+                                cont.best_action_label, cont.best_cost_div, cont.v1_div
+                            ));
+                        }
+                    } else if seen_miss_ids.insert(cont.best_move_id.as_str()) {
+                        plan_steps.push(format!(
+                            "On miss: Recover with {} (~{:.2}d -> {:.2}d)",
+                            cont.best_action_label, cont.best_cost_div, cont.v1_div
+                        ));
+                    }
+                }
+            }
+        }
+
         // For `finish_q20_iron`, `pricing.fair_div` already reflects the projected post-Q20/
         // Greater-Iron value minus finishing cost; compare against the unprojected `as_is_ml_div`
         // baseline so finishing cost is never double-counted. `finish_q20_perfect_iron` compares
@@ -602,12 +1128,22 @@ pub fn score_candidates_with_batch_prices_checked_with_policy(
         let ev_div = if is_stop || is_placeholder_unveil {
             round_4dp(root_unified)
         } else {
-            round_4dp(gross_ev - cost_div)
+            let raw_ev = round_4dp(gross_ev - cost_div);
+            if no_arb_capped {
+                raw_ev.min(round_4dp(move_baseline))
+            } else {
+                raw_ev
+            }
         };
         let net_div = if is_stop || is_placeholder_unveil {
             0.0
         } else {
-            round_4dp(ev_div - move_baseline)
+            let raw_net = round_4dp(ev_div - move_baseline);
+            if no_arb_capped {
+                round_4dp(raw_net.min(0.0))
+            } else {
+                raw_net
+            }
         };
         let expected_downside_div = if is_stop || is_placeholder_unveil {
             0.0
@@ -638,6 +1174,7 @@ pub fn score_candidates_with_batch_prices_checked_with_policy(
                 hit_val_sum,
                 miss_prob,
                 miss_val_sum,
+                no_arb_capped,
                 &details,
             )
         };
@@ -657,7 +1194,7 @@ pub fn score_candidates_with_batch_prices_checked_with_policy(
                 expected_downside_div,
                 transparent_summary,
                 outcomes: details,
-                plan_steps: cand.plan_steps.clone(),
+                plan_steps,
                 top_mod_odds: cand.top_mod_odds.clone(),
             },
             is_stop,
@@ -878,15 +1415,21 @@ fn build_transparent_summary(
     hit_val_sum: f64,
     miss_prob: f64,
     miss_val_sum: f64,
+    no_arb_capped: bool,
     details: &[OutcomeDetail],
 ) -> String {
     if is_stop {
         return format!("Sell As-Is at {root_unified:.2}d (fast {fast_div:.2}d)");
     }
+    let no_arb_suffix = if no_arb_capped {
+        format!(" (no-arb: buyer can Flux for ~{cost_div:.2}d; one-way)")
+    } else {
+        String::new()
+    };
     if details.len() == 1 {
         let d = &details[0];
         return format!(
-            "{} ({:.1}d) - {:.2}d cost -> Net {:+.2}d",
+            "{} ({:.1}d) - {:.2}d cost -> Net {:+.2}d{no_arb_suffix}",
             d.label, d.value_div, cost_div, net_div
         );
     }
@@ -909,15 +1452,15 @@ fn build_transparent_summary(
     };
     if miss_pct == 0 {
         format!(
-            "100% {hit_word} ({avg_hit:.1}d) - {cost_div:.2}d -> Net {net_div:+.2}d"
+            "100% {hit_word} ({avg_hit:.1}d) - {cost_div:.2}d -> Net {net_div:+.2}d{no_arb_suffix}"
         )
     } else if hit_pct == 0 {
         format!(
-            "0% {hit_word} / 100% miss ({avg_miss:.1}d) -> Net {net_div:+.2}d"
+            "0% {hit_word} / 100% miss ({avg_miss:.1}d) -> Net {net_div:+.2}d{no_arb_suffix}"
         )
     } else {
         format!(
-            "{hit_pct}% {hit_word} ({avg_hit:.1}d) / {miss_pct}% miss ({avg_miss:.1}d) -> Net {net_div:+.2}d"
+            "{hit_pct}% {hit_word} ({avg_hit:.1}d) / {miss_pct}% miss ({avg_miss:.1}d) -> Net {net_div:+.2}d{no_arb_suffix}"
         )
     }
 }

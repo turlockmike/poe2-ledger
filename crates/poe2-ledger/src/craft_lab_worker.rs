@@ -504,7 +504,7 @@ pub fn build_history_record_v3(
         vendor_for_gold,
         source: "desktop_ui".to_string(),
         engine: report.pricing.source.as_str().to_string(),
-        depth: 1,
+        depth: report.depth.max(1),
         elapsed_ms: report.elapsed_ms as f64,
         surface_age_secs: None,
         surface_listings: 0,

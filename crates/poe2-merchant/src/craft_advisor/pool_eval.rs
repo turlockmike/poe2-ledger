@@ -610,18 +610,59 @@ pub fn evaluate_full_side_desecrate_move(
     overrides: &ModelOverridesFile,
     root_unified_div: f64,
 ) -> Option<ExactPoolEval> {
+    evaluate_full_side_desecrate_move_ex(
+        parsed,
+        item_text,
+        side,
+        min_ilvl,
+        removals,
+        false,
+        verb_label,
+        pdb,
+        model,
+        overrides,
+        root_unified_div,
+    )
+}
+
+/// Evaluate a full-side `Omen of Sinistral / Dextral Necromancy` + Bone move with optional
+/// `Omen of Abyssal Echoes` (`use_echoes = true` applies exact `2x3` order-statistic dominance
+/// per removal and passes the combined `1x3` distribution as `single_dist_for_quantiles` so
+/// `2x3 >= 1x3` bucket monotonicity holds identically).
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_full_side_desecrate_move_ex(
+    parsed: &ParsedItem,
+    item_text: &str,
+    side: &str,
+    min_ilvl: u8,
+    removals: &[(usize, f64)],
+    use_echoes: bool,
+    verb_label: &str,
+    pdb: &Poe2Db,
+    model: &LocalFactorModel,
+    overrides: &ModelOverridesFile,
+    root_unified_div: f64,
+) -> Option<ExactPoolEval> {
     if removals.is_empty() {
         return None;
     }
+    let mut single_dist: Vec<(ScoredPoolMod, f64)> = Vec::new();
     let mut dist: Vec<(ScoredPoolMod, f64)> = Vec::new();
     let mut estimates: Vec<&'static Estimate> = Vec::new();
+    let inv_n = 1.0 / (removals.len() as f64);
     for &(idx, factor) in removals {
         let base_div = value_without(root_unified_div, Some(idx), factor);
         let pool = build_scored_pool(
             parsed, side, min_ilvl, Desecrated::AnyLord, Some(idx), pdb, model, overrides, base_div,
         );
         let (odds, draw) = best_offered(pool, false);
-        dist.extend(odds.into_iter().map(|(m, p)| (m, p / removals.len() as f64)));
+        if use_echoes {
+            let echo_odds = apply_abyssal_echoes_best_of_two(&odds);
+            dist.extend(echo_odds.into_iter().map(|(m, p)| (m, p * inv_n)));
+            single_dist.extend(odds.into_iter().map(|(m, p)| (m, p * inv_n)));
+        } else {
+            dist.extend(odds.into_iter().map(|(m, p)| (m, p * inv_n)));
+        }
         for &e in draw.estimates() {
             if !estimates.contains(&e) {
                 estimates.push(e);
@@ -632,6 +673,9 @@ pub fn evaluate_full_side_desecrate_move(
         return None;
     }
     dist.sort_by(|a, b| compare_scored_mods_desc(&a.0, &b.0));
+    if use_echoes {
+        single_dist.sort_by(|a, b| compare_scored_mods_desc(&a.0, &b.0));
+    }
     let factor_of = |idx: Option<usize>| {
         removals.iter().find(|(i, _)| Some(*i) == idx).map_or(1.0, |(_, factor)| *factor)
     };
@@ -657,7 +701,7 @@ pub fn evaluate_full_side_desecrate_move(
         verb_label,
         ref_div,
         min_base_div,
-        None,
+        use_echoes.then_some(single_dist.as_slice()),
     )
 }
 

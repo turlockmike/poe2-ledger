@@ -548,6 +548,11 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
         250.0
     };
 
+    let finish_tag = if parsed.quality < 20 {
+        "Q20 + Iron"
+    } else {
+        "Iron Runes"
+    };
     let mut unfinished_finish_note: Option<String> = None;
     let chosen_ml: Option<Poe2PriceEstimate> = match (as_is_est, proj_est) {
         (Some(as_is), Some(mut proj)) => {
@@ -557,7 +562,7 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
             {
                 let gain = round_4dp((net_proj - as_is.price_div).max(0.0));
                 unfinished_finish_note = Some(format!(
-                    "Unfinished Q{} {}S ({obs} -> {pes} ES after Q20 + Iron): proj {:.2}d (net +{:.2}d after {:.2}d finish)",
+                    "Unfinished Q{} {}S ({obs} -> {pes} ES after {finish_tag}): proj {:.2}d (net +{:.2}d after {:.2}d finish)",
                     parsed.quality, parsed.sockets, proj.price_div, gain, finish_cost_div
                 ));
             }
@@ -579,7 +584,7 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
                 && pes > obs
             {
                 unfinished_finish_note = Some(format!(
-                    "Unfinished Q{} {}S ({obs} -> {pes} ES after Q20 + Iron): proj {:.2}d (net {:.2}d)",
+                    "Unfinished Q{} {}S ({obs} -> {pes} ES after {finish_tag}): proj {:.2}d (net {:.2}d)",
                     parsed.quality, parsed.sockets, proj.price_div, net_proj
                 ));
             }
@@ -597,7 +602,7 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
                 && pes > obs
             {
                 unfinished_finish_note = Some(format!(
-                    "Unfinished Q{} {}S ({obs} -> {pes} ES after Q20 + Iron)",
+                    "Unfinished Q{} {}S ({obs} -> {pes} ES after {finish_tag})",
                     parsed.quality, parsed.sockets
                 ));
             }

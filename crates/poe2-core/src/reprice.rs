@@ -1656,6 +1656,7 @@ mod tests {
             alternatives: vec![verdict],
             warnings: Vec::new(),
             elapsed_ms: 8,
+            depth: 2,
         }
     }
 

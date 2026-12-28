@@ -559,12 +559,68 @@ fn compute_exact_defences(
     (es, ev, ar)
 }
 
+fn is_horror_augment_mod(text: &str) -> bool {
+    let low = text.to_ascii_lowercase();
+    low.contains("effect of socketed augment") || low.contains("effect of socketed items")
+}
+
+fn is_defence_rune_line(line: &str) -> bool {
+    let low = line.trim().to_ascii_lowercase();
+    low.contains("(rune)")
+        && low.contains("increased")
+        && (low.contains("energy shield") || low.contains("evasion") || low.contains("armour"))
+        && !low.contains("recharge")
+        && !low.contains("armour break")
+        && !low.contains("from equipped")
+        && !low.contains("applies to")
+}
+
+/// Scale down any Horror-boosted armour defence `(rune)` line by `/ 1.60` (`round(pct / 1.60)`)
+/// when `Essence of Horror` is removed from an item, returning `(updated_text, Some(total_pct))`.
+fn unboost_horror_defence_runes(text: &str) -> (String, Option<i32>) {
+    let mut total_unboosted: i32 = 0;
+    let mut changed = false;
+    let mut out_lines: Vec<String> = Vec::new();
+    for line in text.lines() {
+        if is_defence_rune_line(line)
+            && let Some(pct) = first_int_in_mod(line)
+            && pct > 0
+        {
+            let unboosted = (f64::from(pct) / 1.60).round().max(1.0) as i32;
+            total_unboosted += unboosted;
+            changed = true;
+            // Replace the first integer token on this rune line with `unboosted`.
+            let bytes = line.as_bytes();
+            let mut start = 0usize;
+            while start < bytes.len() && !bytes[start].is_ascii_digit() {
+                start += 1;
+            }
+            let mut end = start;
+            while end < bytes.len() && bytes[end].is_ascii_digit() {
+                end += 1;
+            }
+            let mut replaced = String::with_capacity(line.len());
+            replaced.push_str(&line[..start]);
+            replaced.push_str(&unboosted.to_string());
+            replaced.push_str(&line[end..]);
+            out_lines.push(replaced);
+        } else {
+            out_lines.push(line.to_string());
+        }
+    }
+    if changed {
+        (out_lines.join("\n"), Some(total_unboosted))
+    } else {
+        (text.to_string(), None)
+    }
+}
+
 /// Deterministically remove an explicit modifier (`remove_idx`) and/or append a new modifier
 /// (`add_mod_line`) with optional `(crafted)` / `(fractured)` / `(desecrated)` tags.
 ///
 /// Rebuilds the explicit modifier block cleanly from `parsed.mods` (preserving header, sockets,
 /// item level, runes, implicits, and footers) and refreshes local armour defence headers whenever
-/// a local ES/EV/AR modifier was added or removed.
+/// a local ES/EV/AR modifier or `Essence of Horror` augment-effect modifier was added or removed.
 pub fn remove_mod_and_add(
     base_text: &str,
     parsed: &ParsedItem,
@@ -577,11 +633,15 @@ pub fn remove_mod_and_add(
     let mut explicit_lines: Vec<String> = Vec::with_capacity(parsed.mods.len() + 2);
     let mut any_fractured = mark_fractured || parsed.fractured_item;
     let mut defence_changed = false;
+    let mut removed_horror = false;
 
     for (idx, m) in parsed.mods.iter().enumerate() {
         if remove_idx == Some(idx) {
             if mod_touches_local_defence(&m.text) {
                 defence_changed = true;
+            }
+            if is_horror_augment_mod(&m.text) {
+                removed_horror = true;
             }
             continue;
         }
@@ -597,6 +657,7 @@ pub fn remove_mod_and_add(
         ));
     }
 
+    let added_horror = add_mod_line.is_some_and(is_horror_augment_mod);
     if let Some(added) = add_mod_line
         && !added.trim().is_empty()
     {
@@ -613,6 +674,20 @@ pub fn remove_mod_and_add(
     }
 
     let rebuilt = rebuild_item_with_explicit_lines(base_text, &explicit_lines, any_fractured);
+    if removed_horror && !added_horror {
+        let is_armour = parsed.energy_shield > 0 || parsed.evasion > 0 || parsed.armour > 0;
+        if is_armour {
+            let (unboosted_text, unboosted_rune_pct) = unboost_horror_defence_runes(&rebuilt);
+            if let Some(rune_pct) = unboosted_rune_pct {
+                return refresh_armour_defence_headers(
+                    &unboosted_text,
+                    parsed,
+                    None,
+                    Some(rune_pct),
+                );
+            }
+        }
+    }
     if defence_changed {
         refresh_armour_defence_headers(&rebuilt, parsed, None, None)
     } else {
@@ -1157,16 +1232,23 @@ pub fn add_horror_and_project_runes(
         false,
     );
 
-    let with_q20 = upsert_quality_line(&with_horror, "Quality: +20% (augmented)");
+    let target_q = parsed.quality.max(20);
+    let with_q = upsert_quality_line(&with_horror, &format!("Quality: +{target_q}% (augmented)"));
     let sockets = parsed.sockets.max(2);
-    // 2x Greater Iron Rune (18% ea = 36%) * 1.60 = 57.6% -> 58% increased Armour, Evasion and Energy Shield
-    let horror_rune_pct = ((sockets as f64) * 18.0 * 1.60).round() as i32;
+    // Preserve already-socketed higher-tier defence runes (e.g. 2x Perfect Iron Rune = 40% -> 64%
+    // with Horror), defaulting to 2x Greater Iron Rune (36% -> 58%) when un-runed.
+    let existing_base_rune = parsed
+        .rune_es_inc
+        .max(parsed.rune_ev_inc)
+        .max(parsed.rune_ar_inc);
+    let base_rune_pct = existing_base_rune.max(i32::from(sockets) * 18);
+    let horror_rune_pct = (f64::from(base_rune_pct) * 1.60).round() as i32;
     let rune_line = format!(
         "{horror_rune_pct}% increased Armour, Evasion and Energy Shield (rune)"
     );
 
-    let with_rune = upsert_defence_rune_line(&with_q20, &rune_line);
-    refresh_armour_defence_headers(&with_rune, parsed, Some(20), Some(horror_rune_pct))
+    let with_rune = upsert_defence_rune_line(&with_q, &rune_line);
+    refresh_armour_defence_headers(&with_rune, parsed, Some(target_q), Some(horror_rune_pct))
 }
 
 fn upsert_defence_rune_line(text: &str, rune_line: &str) -> String {

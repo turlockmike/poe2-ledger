@@ -5,7 +5,7 @@ use super::rules::{
     detect_jewellery_catalyst_plan, has_max_quality_mod, has_pending_forgemark_or_bloodmark,
     is_unrevealed_desecrated_mod, slot_num_label,
 };
-use super::{CandidateMove, CandidateOutcome, MoveContext, format_top_odds_line};
+use super::{CandidateMove, CandidateOutcome, MoveContext, MoveGenMode, format_top_odds_line};
 use crate::craft_advisor::pool_eval::evaluate_well_with_echoes_move;
 use crate::craft_advisor::synth::{
     catalyst_name_for_quality_kind, detect_existing_catalyst_kind, set_catalyst_quality,
@@ -104,11 +104,11 @@ fn find_unrevealed_desecrated(ctx: &MoveContext) -> Option<(&'static str, Option
 
 /// Evaluate real expected value for unveiling an unrevealed `Desecrated Prefix` / `Desecrated Suffix`:
 /// 1. Plain **`Unveil at Well of Souls (1x3)`** (`cost_div = 0.0`, `move_id = "unveil_required"`).
-/// 2. **`Omen of Abyssal Echoes + Unveil (2x3)`** (`cost_div = echo_div`, `move_id = "unveil_echoes"`)
-///    when `Omen of Abyssal Echoes` is priced in `SolverPrices`.
+/// 2. In [`MoveGenMode::Full`]: **`Omen of Abyssal Echoes + Unveil (2x3)`** (`cost_div = echo_div`,
+///    `move_id = "unveil_echoes"`) when `Omen of Abyssal Echoes` is priced in `SolverPrices`.
 ///
 /// Falls back to [`reveal_first`] when `poe2db_1_0.json` is not loaded or the veiled side pool is empty.
-pub(super) fn unveil_desecrated(ctx: &MoveContext) -> Vec<CandidateMove> {
+pub(super) fn unveil_desecrated_with_mode(ctx: &MoveContext, mode: MoveGenMode) -> Vec<CandidateMove> {
     if ctx.pdb.is_empty() {
         return vec![reveal_first(ctx)];
     }
@@ -145,7 +145,8 @@ pub(super) fn unveil_desecrated(ctx: &MoveContext) -> Vec<CandidateMove> {
         top_mod_odds: ev_plain.top_mod_odds,
     }];
 
-    if let Some(echo_div) = ctx.prices.price_div("Omen of Abyssal Echoes")
+    if mode == MoveGenMode::Full
+        && let Some(echo_div) = ctx.prices.price_div("Omen of Abyssal Echoes")
         && let Some(ev_echo) = evaluate_well_with_echoes_move(
             ctx.parsed,
             ctx.item_text,
@@ -236,13 +237,28 @@ pub(super) fn quality_and_iron_runes(ctx: &MoveContext) -> Vec<CandidateMove> {
                 } else {
                     raw_es
                 };
-                let label = match format_defence_delta_label(parsed, proj_es, proj_ev, proj_ar) {
-                    Some(delta) => format!("Q20 + Greater Iron Runes ({delta})"),
-                    None => "Q20 + Greater Iron Runes".to_string(),
+                let needs_q = parsed.quality < 20;
+                let needs_runes = fin.missing_iron_runes > 0 || fin.missing_sockets > 0;
+                let (prefix, short_name) = match (needs_q, needs_runes) {
+                    (true, true) => ("Q20 + Greater Iron Runes", "Q20 + Iron Runes"),
+                    (false, true) => ("Greater Iron Runes", "Iron Runes"),
+                    (true, false) => ("Quality to Q20%", "Quality Q20%"),
+                    (false, false) => ("Greater Iron Runes", "Iron Runes"),
                 };
+                let label = match format_defence_delta_label(parsed, proj_es, proj_ev, proj_ar) {
+                    Some(delta) => format!("{prefix} ({delta})"),
+                    None => prefix.to_string(),
+                };
+                let mut plan_steps = Vec::with_capacity(2);
+                if needs_q {
+                    plan_steps.push("Apply Armourer's Scraps / Whetstones to Q20%".to_string());
+                }
+                if needs_runes || !needs_q {
+                    plan_steps.push("Socket Greater Iron Runes into empty sockets and list".to_string());
+                }
                 moves.push(CandidateMove {
                     move_id: "finish_q20_iron".to_string(),
-                    short_name: "Q20 + Iron Runes".to_string(),
+                    short_name: short_name.to_string(),
                     action_label: format!("Finish: {label}"),
                     badge: "FINISH".to_string(),
                     target_slot: "Header".to_string(),
@@ -250,10 +266,7 @@ pub(super) fn quality_and_iron_runes(ctx: &MoveContext) -> Vec<CandidateMove> {
                     cost_div,
                     is_zero_risk: true,
                     outcomes: vec![CandidateOutcome::certain(label, Some(finished))],
-                    plan_steps: vec![
-                        "Apply Armourer's Scraps / Whetstones to Q20%".to_string(),
-                        "Socket Greater Iron Runes into empty sockets and list".to_string(),
-                    ],
+                    plan_steps,
                     top_mod_odds: Vec::new(),
                 });
             }

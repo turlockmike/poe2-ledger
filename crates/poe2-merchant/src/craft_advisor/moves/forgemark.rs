@@ -6,7 +6,7 @@ use super::rules::{
     is_unrevealed_mod, slot_forgemark_name, slot_num_label, slot_perfect_forgemark_name,
 };
 use super::{
-    CandidateMove, CandidateOutcome, MoveContext, OutcomeAlgebra, format_top_odds_line,
+    CandidateMove, CandidateOutcome, MoveContext, MoveGenMode, OutcomeAlgebra, format_top_odds_line,
     is_combined_hybrid_es_trap, short_mod_snippet,
 };
 use crate::craft_advisor::pool_eval::{ExactPoolEval, evaluate_bloodmark_pool_move};
@@ -140,7 +140,11 @@ fn slot_bloodvials(ctx: &MoveContext) -> Vec<(&'static str, &'static str)> {
     out
 }
 
-pub(super) fn one_or_two(ctx: &MoveContext, warnings: &mut Vec<String>) -> Vec<CandidateMove> {
+pub(super) fn one_or_two_with_mode(
+    ctx: &MoveContext,
+    mode: MoveGenMode,
+    warnings: &mut Vec<String>,
+) -> Vec<CandidateMove> {
     let parsed = ctx.parsed;
     let is_fractured = parsed.fractured_item || parsed.mods.iter().any(|m| m.fractured);
     if is_fractured || (ctx.category != CAT_JEWEL && parsed.ilvl < 65) {
@@ -157,10 +161,16 @@ pub(super) fn one_or_two(ctx: &MoveContext, warnings: &mut Vec<String>) -> Vec<C
     if let Some(unit_div) = unit_div
         && let Some(first) = Mark::new(ctx, weakest)
     {
+        if mode == MoveGenMode::Continuation {
+            moves.push(one_mark(currency, unit_div, first));
+            return moves;
+        }
         let second = weak.get(1).and_then(|&target| Mark::new(ctx, target));
         let two = second.and_then(|second| two_marks(ctx, currency, unit_div, &first, &second));
         moves.push(one_mark(currency, unit_div, first));
         moves.extend(two);
+    } else if mode == MoveGenMode::Continuation {
+        return moves;
     }
 
     // Also evaluate the Perfect Forgemark (min_ilvl 50: Undying Hide / Eternal Gold / Sovereign Iron)
@@ -245,13 +255,11 @@ fn weak_mods(ctx: &MoveContext) -> (Vec<(usize, f64)>, bool) {
             .then_with(|| mods[a].ilvl.cmp(&mods[b].ilvl))
     });
     let replaceable = ranked.len();
-    // Never treat an *unseen* Tier 1 mod (`!seen`, neutral 1.0 by ignorance) as weak; a Tier 1
-    // mod is only eligible for Forgemark replacement when learned market data actually observes
-    // it near neutral (`seen && f <= 1.05`, e.g. T1 Light Radius / Thorns / Stun Threshold).
-    ranked.retain(|&(i, f, seen)| {
-        let tier = mods[i].tier;
-        f <= 1.25 && (tier == 0 || tier >= 2 || (seen && f <= 1.05))
-    });
+    // Never treat an *unseen* Tier 1 mod (`!seen`, neutral 1.0 by ignorance) as weak; once learned
+    // market data has observed a Tier 1 mod (`seen`), apply the same `<= 1.25` weak-mod ceiling so
+    // real observed T1 filler (e.g. `35% reduced Attribute Requirements` or `T1 Light Radius`) is
+    // evaluated honestly against the replacement pool.
+    ranked.retain(|&(i, f, seen)| MoveContext::is_weak_mod_factor(mods[i].tier, f, seen));
     let has_keeper = replaceable > ranked.len() || has_protected_es || mods.iter().any(|m| m.crafted);
     (ranked.into_iter().map(|(i, f, _)| (i, f)).collect(), has_keeper)
 }

@@ -1,4 +1,9 @@
 //! Void Flux: an Elemental Resistance becomes a Chaos Resistance of the same tier.
+//!
+//! Economic law (PoE2 1.0 No-Arbitrage & One-Way Optionality): `Void Flux` is a cheap, one-way
+//! currency that any buyer can apply themselves post-purchase. Speculatively applying it pre-sale
+//! destroys buyer optionality (locking out CI and Elemental-Res buyers), so `eval.rs` enforces the
+//! no-arbitrage upper bound (`E[V(after)] <= V(before) + cost_div`, `net_div <= 0.0`).
 
 use super::prices::require_price_div;
 use super::rules::{has_explicit_chaos_res, is_single_ele_res_suffix, slot_num_label};
@@ -36,12 +41,15 @@ pub(super) fn void_flux(ctx: &MoveContext, warnings: &mut Vec<String>) -> Option
         target_slot: slot_num_label(parsed, first),
         target_mod: short_mod_snippet(&parsed.mods[first].text),
         cost_div,
-        // Void Flux can lower value if Ele Res was more valuable than Chaos Res -> let EV/downside decide!
+        // Void Flux is one-way and destroys buyer optionality; eval.rs enforces the no-arbitrage cap.
         is_zero_risk: false,
         outcomes,
         plan_steps: vec![
             "Apply Void Flux to convert an explicit Elemental Resistance to same-tier Chaos Resistance"
                 .to_string(),
+            format!(
+                "Buyer can Void Flux for ~{cost_div:.2}d; one-way (locks out CI/Ele-Res buyers)"
+            ),
         ],
         top_mod_odds: Vec::new(),
     })
