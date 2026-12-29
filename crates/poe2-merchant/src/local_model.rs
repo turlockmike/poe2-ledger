@@ -1572,6 +1572,42 @@ impl LocalFactorModel {
             .price_div
     }
 
+    /// Normalize clipboard text and extract `(norm_text, features)` once so callers scoring many
+    /// 1-mod perturbations (e.g. Abyssal Lord pools) can call [`Self::predict_from_features_scalar`]
+    /// directly without re-normalizing the item text on every candidate.
+    pub fn extract_features_for_item<'a>(
+        item_text: &'a str,
+        parsed: &ParsedItem,
+    ) -> (std::borrow::Cow<'a, str>, Vec<(String, f64)>) {
+        let norm_text = normalize_ctrl_alt_c_for_poe2price(item_text);
+        let features = extract_model_features_from_norm(&norm_text, parsed);
+        (norm_text, features)
+    }
+
+    /// Fast scalar Divine price prediction directly from pre-extracted `(match_text, features)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn predict_from_features_scalar(
+        &self,
+        overrides: &ModelOverridesFile,
+        slot_key: &str,
+        base_type: &str,
+        match_text: &str,
+        features: &[(String, f64)],
+        ex_per_div: f64,
+    ) -> f64 {
+        self.predict_from_features_inner(
+            overrides,
+            slot_key,
+            base_type,
+            match_text,
+            features,
+            ex_per_div,
+            PredictBlendMode::Hybrid(LOCAL_MODEL_GBDT_ALPHA_MAX),
+            true,
+        )
+        .price_div
+    }
+
     fn predict_from_features(
         &self,
         overrides: &ModelOverridesFile,

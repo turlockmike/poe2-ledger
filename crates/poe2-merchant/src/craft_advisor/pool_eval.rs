@@ -3298,6 +3298,22 @@ pub fn evaluate_lord_pool_move_ex(
     overrides: &ModelOverridesFile,
     root_unified_div: f64,
 ) -> Option<ExactPoolEval> {
+    // Fast pre-check before building the full scored pool or running GBDT re-scoring:
+    // - `lord_n == 0`: no eligible Lord mods left for this slot/side/ilvl.
+    // - `use_echoes && lord_n <= WELL_CHOICES`: roll 1 already shows every Lord mod (never waste Echoes).
+    // - `min_ilvl > 0 && lord_n >= WELL_CHOICES`: all 3 Well slots are Lord mods (`normal_fill_slots == 0`),
+    //   so Ancient (`min_ilvl 40`) cannot improve any ordinary fill slot and Preserved strictly dominates.
+    let held_pre = held_groups(parsed, replacing_idx, pdb);
+    let lord_n_pre = pdb
+        .desecrated_only_pool(&parsed.slot_key, side, Some(lord_key), parsed.ilvl, &held_pre)
+        .len();
+    if lord_n_pre == 0
+        || (use_echoes && lord_n_pre <= WELL_CHOICES)
+        || (min_ilvl > 0 && lord_n_pre >= WELL_CHOICES)
+    {
+        return None;
+    }
+
     let base_div = value_without(root_unified_div, replacing_idx, removed_factor);
     let mut pool = build_scored_pool(
         parsed,
@@ -3311,47 +3327,74 @@ pub fn evaluate_lord_pool_move_ex(
         base_div,
     );
     // When a trained GBDT exists for this slot, re-score the small Lord pool (`<= ~8` mods) using
-    // full item-context `predict_item_local_scalar` so multi-mod synergies rank Lord options
-    // accurately instead of relying solely on 1D additive curves.
+    // full item-context `predict_from_features_scalar` so multi-mod synergies rank Lord options
+    // accurately instead of relying solely on 1D additive curves. Extract base features once and
+    // mutate the tiny feature vector in-place (zero repeated text normalization or item re-parses!)
+    // so Jewellery solve latency stays well below 100ms.
     if model
         .slots
         .get(&parsed.slot_key)
         .and_then(|s| s.gbdt.as_ref())
         .is_some()
     {
-        let root_pred = model.predict_item_local_scalar(
+        let (norm_text, root_feats) = LocalFactorModel::extract_features_for_item(item_text, parsed);
+        let root_pred = model.predict_from_features_scalar(
             overrides,
             &parsed.slot_key,
             &parsed.base_type,
-            item_text,
-            parsed,
+            &norm_text,
+            &root_feats,
             250.0,
         );
         if root_pred.is_finite() && root_pred > 0.0 {
             let scale = root_unified_div.max(0.01) / root_pred;
+            let base_feats: Vec<(String, f64)> = if let Some(idx) = replacing_idx
+                && idx < parsed.mods.len()
+            {
+                let mut base_cand = parsed.clone();
+                base_cand.mods.remove(idx);
+                LocalFactorModel::extract_features_for_item(&norm_text, &base_cand).1
+            } else {
+                root_feats
+            };
+            let mut cand_feats = Vec::with_capacity(base_feats.len() + 3);
             for entry in pool.iter_mut().filter(|e| e.is_lord) {
-                let cand_text = remove_mod_and_add_with_side(
-                    item_text,
-                    parsed,
-                    replacing_idx,
-                    Some(&entry.text),
-                    Some(side),
-                    false,
-                    false,
-                    true,
-                );
-                if let Ok(cand_parsed) = poe2_craft_solver::parse_poe2_item(&cand_text, pdb) {
-                    let cand_pred = model.predict_item_local_scalar(
-                        overrides,
-                        &cand_parsed.slot_key,
-                        &cand_parsed.base_type,
-                        &cand_text,
-                        &cand_parsed,
-                        250.0,
-                    );
-                    if cand_pred.is_finite() && cand_pred > 0.0 {
-                        entry.est_value_div = (cand_pred * scale).max(0.001);
+                cand_feats.clear();
+                cand_feats.extend_from_slice(&base_feats);
+                // Match `extract_model_features_from_norm`: split `" + "` hybrids and increment `__affix_count__`.
+                let mut added_any = false;
+                for part in entry.text.split(" + ").map(str::trim).filter(|s| !s.is_empty()) {
+                    let (key, roll) = normalize_mod_key_and_roll(part);
+                    if key.is_empty() || !roll.is_finite() {
+                        continue;
                     }
+                    added_any = true;
+                    if let Some(existing) = cand_feats
+                        .iter_mut()
+                        .find(|(k, _)| k.eq_ignore_ascii_case(&key))
+                    {
+                        existing.1 += roll;
+                    } else {
+                        cand_feats.push((key, roll));
+                    }
+                }
+                if added_any {
+                    if let Some(ac) = cand_feats.iter_mut().find(|(k, _)| k == "__affix_count__") {
+                        ac.1 += 1.0;
+                    } else {
+                        cand_feats.push(("__affix_count__".to_string(), 1.0));
+                    }
+                }
+                let cand_pred = model.predict_from_features_scalar(
+                    overrides,
+                    &parsed.slot_key,
+                    &parsed.base_type,
+                    &norm_text,
+                    &cand_feats,
+                    250.0,
+                );
+                if cand_pred.is_finite() && cand_pred > 0.0 {
+                    entry.est_value_div = (cand_pred * scale).max(0.001);
                 }
             }
         }

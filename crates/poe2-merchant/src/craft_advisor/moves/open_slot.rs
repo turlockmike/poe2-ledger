@@ -161,7 +161,7 @@ pub(super) fn desecrate_with_mode(
                 omen,
                 cost_div: anc_div + omen_div,
             };
-            if allows_lord_omens {
+            if allows_lord_omens && mode == MoveGenMode::Full {
                 // `Ancient` bone + Lord Omen (`min_ilvl 40`): only emitted when `normal_fill_slots > 0`
                 // (`N < 3`, so the ordinary fill slot genuinely benefits from Ancient's ilvl-40 floor).
                 moves.extend(best_lord(
