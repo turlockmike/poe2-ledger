@@ -11690,6 +11690,12 @@
   unveil_required | UNVEIL | Reveal Forgemark | Reveal Forgemark at Reforging Bench | Veiled | Unrevealed modifier | 0.0000d | zero risk
     hit  1.000000 Reveal Forgemark at Reforging Bench | item unchanged
     step Take item to Reforging Bench and reveal Forgemark before further crafting
+  essence_breach | BREACH | Essence of the Breach | Essence of the Breach (0 Omen — no unfractured Suffixes) | RAND_P | Removes 1 of 2 unfractured Prefixes -> +20% Max Quality | 1.4222d | risky
+    hit  0.500000 Breach deletes +82 to maximum Life (keeps Forgemarked Prefix -> Q40) | extra 0.2220 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Quality (Life Modifiers): +40% (augmented)] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    miss 0.500000 Breach deletes Forgemarked Prefix (keeps +82 to maximum Life -> Q40) | extra 0.2220 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[Forgemarked Prefix] +[Quality (Life Modifiers): +40% (augmented)] +[+114 to maximum Life] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    step Apply Essence of the Breach directly (no unfractured Suffixes -> 0 Omen needed)
+    step Apply ~20x Flesh Catalyst to reach Q40% (Q40% Flesh Catalyst)
+    step RISK: Unrevealed Forgemark/Bloodmark on Prefix is NOT fractured yet (1/2 chance Essence of the Breach erases it!)
   warning Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
 == ring_forgemarked, learned
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
@@ -11698,6 +11704,12 @@
   unveil_required | UNVEIL | Reveal Forgemark | Reveal Forgemark at Reforging Bench | Veiled | Unrevealed modifier | 0.0000d | zero risk
     hit  1.000000 Reveal Forgemark at Reforging Bench | item unchanged
     step Take item to Reforging Bench and reveal Forgemark before further crafting
+  essence_breach | BREACH | Essence of the Breach | Essence of the Breach (0 Omen — no unfractured Suffixes) | RAND_P | Removes 1 of 2 unfractured Prefixes -> +20% Max Quality | 1.4222d | risky
+    hit  0.500000 Breach deletes +82 to maximum Life (keeps Forgemarked Prefix -> Q40) | extra 0.2220 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Quality (Life Modifiers): +40% (augmented)] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    miss 0.500000 Breach deletes Forgemarked Prefix (keeps +82 to maximum Life -> Q40) | extra 0.2220 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[Forgemarked Prefix] +[Quality (Life Modifiers): +40% (augmented)] +[+114 to maximum Life] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    step Apply Essence of the Breach directly (no unfractured Suffixes -> 0 Omen needed)
+    step Apply ~20x Flesh Catalyst to reach Q40% (Q40% Flesh Catalyst)
+    step RISK: Unrevealed Forgemark/Bloodmark on Prefix is NOT fractured yet (1/2 chance Essence of the Breach erases it!)
   warning Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
 == ring_forgemarked, cheap
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
@@ -11706,6 +11718,12 @@
   unveil_required | UNVEIL | Reveal Forgemark | Reveal Forgemark at Reforging Bench | Veiled | Unrevealed modifier | 0.0000d | zero risk
     hit  1.000000 Reveal Forgemark at Reforging Bench | item unchanged
     step Take item to Reforging Bench and reveal Forgemark before further crafting
+  essence_breach | BREACH | Essence of the Breach | Essence of the Breach (0 Omen — no unfractured Suffixes) | RAND_P | Removes 1 of 2 unfractured Prefixes -> +20% Max Quality | 1.4222d | risky
+    hit  0.500000 Breach deletes +82 to maximum Life (keeps Forgemarked Prefix -> Q40) | extra 0.2220 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Quality (Life Modifiers): +40% (augmented)] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    miss 0.500000 Breach deletes Forgemarked Prefix (keeps +82 to maximum Life -> Q40) | extra 0.2220 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[Forgemarked Prefix] +[Quality (Life Modifiers): +40% (augmented)] +[+114 to maximum Life] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    step Apply Essence of the Breach directly (no unfractured Suffixes -> 0 Omen needed)
+    step Apply ~20x Flesh Catalyst to reach Q40% (Q40% Flesh Catalyst)
+    step RISK: Unrevealed Forgemark/Bloodmark on Prefix is NOT fractured yet (1/2 chance Essence of the Breach erases it!)
   warning Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
 == ring_forgemarked, no prices
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
@@ -11715,6 +11733,8 @@
     hit  1.000000 Reveal Forgemark at Reforging Bench | item unchanged
     step Take item to Reforging Bench and reveal Forgemark before further crafting
   warning Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
+  warning Live price missing for Essence of the Breach — dependent move skipped
+  warning Live price missing for Flesh Catalyst — dependent move skipped
 == ring_forgemarked, no pool
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
@@ -11722,6 +11742,12 @@
   unveil_required | UNVEIL | Reveal Forgemark | Reveal Forgemark at Reforging Bench | Veiled | Unrevealed modifier | 0.0000d | zero risk
     hit  1.000000 Reveal Forgemark at Reforging Bench | item unchanged
     step Take item to Reforging Bench and reveal Forgemark before further crafting
+  essence_breach | BREACH | Essence of the Breach | Essence of the Breach (0 Omen — no unfractured Suffixes) | RAND_P | Removes 1 of 2 unfractured Prefixes -> +20% Max Quality | 1.4222d | risky
+    hit  0.500000 Breach deletes +82 to maximum Life (keeps Forgemarked Prefix -> Q40) | extra 0.2220 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Quality (Life Modifiers): +40% (augmented)] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    miss 0.500000 Breach deletes Forgemarked Prefix (keeps +82 to maximum Life -> Q40) | extra 0.2220 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[Forgemarked Prefix] +[Quality (Life Modifiers): +40% (augmented)] +[+114 to maximum Life] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    step Apply Essence of the Breach directly (no unfractured Suffixes -> 0 Omen needed)
+    step Apply ~20x Flesh Catalyst to reach Q40% (Q40% Flesh Catalyst)
+    step RISK: Unrevealed Forgemark/Bloodmark on Prefix is NOT fractured yet (1/2 chance Essence of the Breach erases it!)
   warning Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
 == ring_forgemarked, one price missing
   without adaptive alloy: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
@@ -11756,11 +11782,11 @@
   without essence of hysteria: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without essence of insanity: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without essence of the abyss: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
-  without essence of the breach: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
+  without essence of the breach: -[essence_breach] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting. | Live price missing for Essence of the Breach — dependent move skipped
   without essence of the sanguar: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without eternal gold: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without expansive alloy: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
-  without flesh catalyst: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
+  without flesh catalyst: -[essence_breach] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting. | Live price missing for Flesh Catalyst — dependent move skipped
   without fracturing orb: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without gnawed collarbone: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without gnawed jawbone: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.

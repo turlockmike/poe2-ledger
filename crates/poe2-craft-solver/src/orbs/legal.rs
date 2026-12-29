@@ -294,14 +294,12 @@ pub(crate) fn generate_legal_actions_resolved(
                 caps,
                 open_p,
                 open_s,
-                fractured,
-                has_fm_veiled,
                 filter,
                 cpd,
                 out,
             );
             if !has_fm_veiled {
-                emit_socket_astrid(st, meta, rpr, caps, open_p, open_s, fractured, cpd, out);
+                emit_socket_astrid(st, meta, rpr, caps, open_p, open_s, cpd, out);
             }
             if !fractured {
                 emit_forgemarks(st, meta, rpr, pools, caps, filter, cpd, out);
@@ -543,8 +541,6 @@ fn emit_rare_essences(
     caps: &SlotCapabilities,
     open_p: u8,
     open_s: u8,
-    fractured: bool,
-    has_fm_veiled: bool,
     filter: ActionEmitFilter,
     cpd: f64,
     out: &mut Vec<Action>,
@@ -565,11 +561,11 @@ fn emit_rare_essences(
         if !ess.is_perfect || idx > i8::MAX as usize {
             continue;
         }
-        // Essence of the Breach fractures its own modifier (`Fractured Item`) and CANNOT be
-        // applied to an already-fractured item or an item holding a pending Forgemark veil.
-        if ess.name.eq_ignore_ascii_case("Essence of the Breach") && (fractured || has_fm_veiled) {
-            continue;
-        }
+        // Live-verified PoE2 1.0: `Essence of the Breach` IS legal on both already-fractured items
+        // AND items holding an unrevealed Forgemark/Bloodmark (`FLG_FM_VEILED`), where unrevealed
+        // veils are NOT fractured yet and sit in the `AnyUnfrac` removal pool (protected at 0%
+        // risk only by opposite-side Crystallisation). Duplicate `+20% Max Quality` is blocked by
+        // `already_has` below.
         if filter.inner_ply
             && filter.inner_rare_essence_mask != u128::MAX
             && (idx >= 128 || (filter.inner_rare_essence_mask & (1u128 << idx)) == 0)
@@ -646,7 +642,6 @@ fn emit_socket_astrid(
     caps: &SlotCapabilities,
     open_p: u8,
     open_s: u8,
-    fractured: bool,
     cpd: f64,
     out: &mut Vec<Action>,
 ) {
@@ -683,9 +678,6 @@ fn emit_socket_astrid(
     // be applied WITHOUT deleting the existing Crafted mod.
     let has_second_essence = caps.essences.iter().enumerate().any(|(idx, ess)| {
         if !ess.is_perfect || rpr.essences.get(idx).copied().flatten().is_none() {
-            return false;
-        }
-        if ess.name.eq_ignore_ascii_case("Essence of the Breach") && fractured {
             return false;
         }
         let already_has = (0..(st.len as usize)).any(|i| {

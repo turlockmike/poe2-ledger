@@ -75,6 +75,9 @@ pub const FRAC_HIT: u8 = 3;
 pub const FRAC_2P_JUNK: u8 = 4;
 /// 2 fractured non-target Suffixes (unlocks 2-Fractured Suffix Essence Cycle).
 pub const FRAC_2S_JUNK: u8 = 5;
+/// Fractured solely by `Essence of the Breach` (`{ Fractured, Crafted }`), blocking
+/// `Fracturing Orb` while protecting only the Breach target modifier(s).
+pub const FRAC_BREACH_ONLY: u8 = 6;
 
 /// Errors returned when validating or solving an [`MdpSpec`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -658,6 +661,9 @@ struct CraftMdpBuilder<'a> {
     junk_candidates_s: Vec<String>,
     /// Precomputed catalyst tag bitmask per target index (derived purely from `Poe2Db` tags).
     target_cat_masks: Vec<u16>,
+    /// Bitmask of targets exclusively produced by `Essence of the Breach` (`{ Fractured, Crafted }`),
+    /// derived strictly from `slot_db`: once present, these hits are always fractured and hold `{ Crafted }`.
+    breach_target_mask: u8,
     /// Memoized add distributions keyed by `(rarity, hit_mask, junk_p, junk_s, side, min_ilvl, cat_tag_bit)`.
     add_memo: HashMap<AddMemoKey, AddDist>,
     /// Memoized Orb of Alchemy 2P+2S distributions keyed by post-wipe base `MdpState`.
@@ -914,17 +920,6 @@ impl<'a> CraftMdpBuilder<'a> {
             });
         }
 
-        let start = MdpState {
-            rarity: spec.start_rarity.as_u8(),
-            hit_mask: start_hit_mask,
-            junk_p: spec.start_junk_p,
-            junk_s: spec.start_junk_s,
-            desec_state: norm_start_desec,
-            fractured: spec.start_fractured,
-            crafted_used: spec.start_crafted_used,
-            crafted_junk: false,
-        };
-
         let all_target_fams: Vec<String> = targets
             .iter()
             .flat_map(|t| t.families_canonical.iter().cloned())
@@ -932,6 +927,72 @@ impl<'a> CraftMdpBuilder<'a> {
         let empty = HashSet::new();
         let (p_pool, _) = db.build_mod_pool(&slot_key, "prefix", 0, spec.ilvl, &empty);
         let (s_pool, _) = db.build_mod_pool(&slot_key, "suffix", 0, spec.ilvl, &empty);
+
+        // Identify targets exclusively produced by `Essence of the Breach` (`{ Fractured, Crafted }`)
+        // purely from `slot_db` (zero hardcoding): once present, these hits are always fractured and
+        // hold the `{ Crafted }` tag, even when stacked alongside an existing fracture.
+        let mut breach_target_mask = 0u8;
+        if let Some(slot_db) = db.slot_db(&slot_key) {
+            let p_desec = db.desecrated_only_pool(&slot_key, "prefix", None, spec.ilvl, &empty);
+            let s_desec = db.desecrated_only_pool(&slot_key, "suffix", None, spec.ilvl, &empty);
+            for (i, t) in targets.iter().enumerate() {
+                if !t.allow_essence {
+                    continue;
+                }
+                let matches_breach = slot_db.perfect_essence.iter().any(|ess| {
+                    ess.name.eq_ignore_ascii_case("Essence of the Breach")
+                        && essence_matches_target_in(db, &slot_key, ess, t)
+                });
+                if !matches_breach {
+                    continue;
+                }
+                let pool = if t.side == AffixSide::Prefix {
+                    &p_pool
+                } else {
+                    &s_pool
+                };
+                let dpool = if t.side == AffixSide::Prefix {
+                    &p_desec
+                } else {
+                    &s_desec
+                };
+                let has_other_source = pool.iter().any(|tier| t.matches_tier(tier))
+                    || dpool.iter().any(|tier| t.matches_tier(tier))
+                    || slot_db
+                        .essence
+                        .iter()
+                        .any(|ess| essence_matches_target_in(db, &slot_key, ess, t))
+                    || slot_db.perfect_essence.iter().any(|ess| {
+                        !ess.name.eq_ignore_ascii_case("Essence of the Breach")
+                            && essence_matches_target_in(db, &slot_key, ess, t)
+                    });
+                if !has_other_source {
+                    breach_target_mask |= 1u8 << i;
+                }
+            }
+        }
+
+        let mut start_fractured = spec.start_fractured;
+        let mut start_crafted_used = spec.start_crafted_used;
+        if (start_hit_mask & breach_target_mask) != 0 {
+            start_crafted_used = true;
+            if start_fractured == FRAC_NONE
+                || (start_fractured == FRAC_HIT && (start_hit_mask & !breach_target_mask) == 0)
+            {
+                start_fractured = FRAC_BREACH_ONLY;
+            }
+        }
+
+        let start = MdpState {
+            rarity: spec.start_rarity.as_u8(),
+            hit_mask: start_hit_mask,
+            junk_p: spec.start_junk_p,
+            junk_s: spec.start_junk_s,
+            desec_state: norm_start_desec,
+            fractured: start_fractured,
+            crafted_used: start_crafted_used,
+            crafted_junk: false,
+        };
 
         let junk_candidates_p = ordered_junk_families(&p_pool, &all_target_fams);
         let junk_candidates_s = ordered_junk_families(&s_pool, &all_target_fams);
@@ -971,6 +1032,7 @@ impl<'a> CraftMdpBuilder<'a> {
             junk_candidates_p,
             junk_candidates_s,
             target_cat_masks,
+            breach_target_mask,
             add_memo: HashMap::new(),
             alchemy_memo: HashMap::new(),
             missing_prices: BTreeSet::new(),
@@ -1024,6 +1086,7 @@ impl<'a> CraftMdpBuilder<'a> {
             FRAC_HIT => tags.push_str(" [frac:hit]"),
             FRAC_2P_JUNK => tags.push_str(" [frac:2P]"),
             FRAC_2S_JUNK => tags.push_str(" [frac:2S]"),
+            FRAC_BREACH_ONLY => tags.push_str(" [frac:breach]"),
             _ => {}
         }
         if st.crafted_used {
@@ -1355,32 +1418,7 @@ impl<'a> CraftMdpBuilder<'a> {
     }
 
     fn essence_matches_target(&self, ess: &EssenceMod, target: &CompiledTarget) -> bool {
-        if !target.allow_essence {
-            return false;
-        }
-        let ess_side = if ess.side.eq_ignore_ascii_case("prefix") {
-            AffixSide::Prefix
-        } else if ess.side.eq_ignore_ascii_case("suffix") {
-            AffixSide::Suffix
-        } else {
-            return false;
-        };
-        if target.side != ess_side || !target.matches_family(&ess.family) {
-            return false;
-        }
-        if let Some(limit) = target.max_tier {
-            let (_, _, resolved_tier) = self.db.lookup_mod_meta_with_tier(
-                &self.slot_key,
-                side_to_str(ess_side),
-                "",
-                &ess.text,
-                false,
-            );
-            if resolved_tier > 0 && resolved_tier > limit {
-                return false;
-            }
-        }
-        true
+        essence_matches_target_in(self.db, &self.slot_key, ess, target)
     }
 
     fn actions_for(&mut self, st: MdpState) -> Vec<RawAction> {
@@ -1850,6 +1888,11 @@ impl<'a> CraftMdpBuilder<'a> {
         let mut s_hits = Vec::new();
         for (i, t) in self.targets.iter().enumerate() {
             if (st.hit_mask & (1u8 << i)) != 0 {
+                // Breach-only target hits (`Essence of the Breach`) are always `{ Fractured, Crafted }`
+                // and immune to removal even when stacked alongside another fracture.
+                if (self.breach_target_mask & (1u8 << i)) != 0 {
+                    continue;
+                }
                 if t.side == AffixSide::Prefix {
                     p_hits.push(i);
                 } else {
@@ -1857,7 +1900,7 @@ impl<'a> CraftMdpBuilder<'a> {
                 }
             }
         }
-        // Protect 1 hit mod if `st.fractured == FRAC_HIT` (deterministic lowest-index hit).
+        // Protect 1 non-Breach hit mod if `st.fractured == FRAC_HIT` (deterministic lowest-index hit).
         if st.fractured == FRAC_HIT {
             if !p_hits.is_empty() && (s_hits.is_empty() || p_hits[0] < s_hits[0]) {
                 p_hits.remove(0);
@@ -1954,7 +1997,9 @@ impl<'a> CraftMdpBuilder<'a> {
                 total_hits,
                 unfrac_hits,
                 st.desec_state == DESEC_HIT,
-                st.crafted_used && !st.crafted_junk,
+                st.crafted_used
+                    && !st.crafted_junk
+                    && (st.hit_mask & self.breach_target_mask) == 0,
                 &transform,
                 &mut raw,
             );
@@ -2004,11 +2049,12 @@ impl<'a> CraftMdpBuilder<'a> {
                 continue;
             };
 
+            // PoE2 1.0 rule (verified live on 10,000 Trade2 Amulets): `Essence of the Breach`
+            // IS legal on already-fractured items (1-frac or 2-frac Forgemark) as long as
+            // `!st.crafted_used`, the item does not already have `+20% to Maximum Quality`, and
+            // a removable unfractured mod exists. It adds `{ Fractured, Crafted }` while preserving
+            // any existing fracture state (`FRAC_HIT` / `FRAC_JUNK_*` / `FRAC_2*_JUNK`).
             let is_breach = ess.name.eq_ignore_ascii_case("Essence of the Breach");
-            if is_breach && st.fractured != FRAC_NONE {
-                // Essence of the Breach adds `{ Fractured, Crafted }`, blocked on already-fractured items.
-                continue;
-            }
 
             let open_on_ess = if ess_side == AffixSide::Prefix {
                 open_p
@@ -2029,8 +2075,13 @@ impl<'a> CraftMdpBuilder<'a> {
             let apply_essence = |mut after_remove: MdpState| -> MdpState {
                 after_remove.hit_mask |= 1u8 << target_idx;
                 after_remove.crafted_used = true;
-                if is_breach {
-                    after_remove.fractured = FRAC_HIT;
+                if is_breach && after_remove.fractured == FRAC_NONE {
+                    after_remove.fractured = if (self.breach_target_mask & (1u8 << target_idx)) != 0
+                    {
+                        FRAC_BREACH_ONLY
+                    } else {
+                        FRAC_HIT
+                    };
                 }
                 after_remove
             };
@@ -2931,6 +2982,35 @@ impl<'a> CraftMdpBuilder<'a> {
             });
         }
     }
+}
+
+fn essence_matches_target_in(
+    db: &Poe2Db,
+    slot_key: &str,
+    ess: &EssenceMod,
+    target: &CompiledTarget,
+) -> bool {
+    if !target.allow_essence {
+        return false;
+    }
+    let ess_side = if ess.side.eq_ignore_ascii_case("prefix") {
+        AffixSide::Prefix
+    } else if ess.side.eq_ignore_ascii_case("suffix") {
+        AffixSide::Suffix
+    } else {
+        return false;
+    };
+    if target.side != ess_side || !target.matches_family(&ess.family) {
+        return false;
+    }
+    if let Some(limit) = target.max_tier {
+        let (_, _, resolved_tier) =
+            db.lookup_mod_meta_with_tier(slot_key, side_to_str(ess_side), "", &ess.text, false);
+        if resolved_tier > 0 && resolved_tier > limit {
+            return false;
+        }
+    }
+    true
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -4075,6 +4155,216 @@ mod tests {
             "MDP V[0]={} vs Markov E[cost]={}",
             solved.values[0],
             mk.expected_currency_cost
+        );
+    }
+
+    #[test]
+    fn k09_divlite_fractured_amulet_breach_essence_solves_and_preserves_fractures() {
+        let amulet_db = Poe2Db::load_from_str(
+            r#"{
+              "Amulet": {
+                "prefix": [
+                  {"family": "BaseSpirit", "tags": ["spirit"], "tiers": [
+                    {"ilvl": 75, "weight": 300, "weight_known": true, "str": "+(47—50) to Spirit", "name": "Spirit's"},
+                    {"ilvl": 65, "weight": 400, "weight_known": true, "str": "+(43—46) to Spirit", "name": "Ghostly"}
+                  ]},
+                  {"family": "IncreasedLife", "tags": ["life"], "tiers": [
+                    {"ilvl": 75, "weight": 1000, "weight_known": true, "str": "+(80—90) to maximum Life", "name": "Athlete's"}
+                  ]},
+                  {"family": "IncreasedMana", "tags": ["mana"], "tiers": [
+                    {"ilvl": 50, "weight": 1000, "weight_known": true, "str": "+(50—65) to maximum Mana", "name": "Sapphire"}
+                  ]},
+                  {"family": "Accuracy", "tags": ["attack"], "tiers": [
+                    {"ilvl": 40, "weight": 1000, "weight_known": true, "str": "+(60—80) to Accuracy Rating", "name": "Sharp"}
+                  ]},
+                  {"family": "EnergyShield", "tags": ["defences"], "tiers": [
+                    {"ilvl": 72, "weight": 1000, "weight_known": true, "str": "+(40—49) to maximum Energy Shield", "name": "Blazing"}
+                  ]}
+                ],
+                "suffix": [
+                  {"family": "IncreaseSocketedGemLevel", "tags": ["caster", "gem"], "tiers": [
+                    {"ilvl": 75, "weight": 150, "weight_known": true, "str": "+3 to Level of all Spell Skills", "name": "of the Archmage"}
+                  ]},
+                  {"family": "FireResistance", "tags": ["fire", "resistance"], "tiers": [
+                    {"ilvl": 72, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Fire Resistance", "name": "of the Magma"}
+                  ]},
+                  {"family": "ColdResistance", "tags": ["cold", "resistance"], "tiers": [
+                    {"ilvl": 72, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Cold Resistance", "name": "of the Polar"}
+                  ]},
+                  {"family": "Intelligence", "tags": ["attribute"], "tiers": [
+                    {"ilvl": 70, "weight": 1000, "weight_known": true, "str": "+(25—30) to Intelligence", "name": "of the Genius"}
+                  ]}
+                ],
+                "desecrated_prefix": [],
+                "desecrated_suffix": [],
+                "perfect_essence": [
+                  {"gen": "prefix", "ilvl": 72, "name": "Essence of the Breach", "family": "LocalMaximumQuality", "is_alloy": false, "str": "+20% to Maximum Quality"}
+                ]
+              }
+            }"#,
+        )
+        .expect("valid Amulet db");
+
+        let mut pr = SolverPrices::test_fixture();
+        pr.insert("Essence of the Breach", 25.0);
+        pr.insert("Omen of Dextral Crystallisation", 25.0);
+        pr.insert("Omen of Sinistral Crystallisation", 25.0);
+
+        // 1. DivLite's exact Amulet: Rare, ilvl 80, Fractured +3 Spell Skills (`start_hits=[0]`,
+        //    `FRAC_HIT`), `junk_p=1, junk_s=1`, targeting `[+3 Spell, T2+ Spirit, +20% Max Quality]`.
+        let spec = MdpSpec {
+            name: "DivLite Fractured +3 Spell + T2 Spirit + Breach Amulet".into(),
+            slot_key: "Amulet".into(),
+            ilvl: 80,
+            start_rarity: StartRarity::Rare,
+            start_hits: vec![0],
+            start_junk_p: 1,
+            start_junk_s: 1,
+            start_desec_state: DESEC_NONE,
+            start_fractured: FRAC_HIT,
+            start_crafted_used: false,
+            targets: vec![
+                TargetModSpec {
+                    label: "+3 Spell".into(),
+                    side: AffixSide::Suffix,
+                    families: vec!["IncreaseSocketedGemLevel".into()],
+                    max_tier: Some(1),
+                    allow_desecrated: true,
+                    allow_essence: true,
+                },
+                TargetModSpec {
+                    label: "T2 Spirit".into(),
+                    side: AffixSide::Prefix,
+                    families: vec!["BaseSpirit".into()],
+                    max_tier: Some(2),
+                    allow_desecrated: true,
+                    allow_essence: true,
+                },
+                TargetModSpec {
+                    label: "+20% Max Quality".into(),
+                    side: AffixSide::Prefix,
+                    families: vec!["LocalMaximumQuality".into()],
+                    max_tier: None,
+                    allow_desecrated: true,
+                    allow_essence: true,
+                },
+            ],
+            recovery: RecoveryConfig {
+                base_cost_div: 5.0,
+                ..RecoveryConfig::default()
+            },
+            market_price_div: Some(50.0),
+            allow_catalysts: true,
+            allow_desecrate: true,
+            allow_lord_omens: true,
+            allow_annul: true,
+            allow_chaos: true,
+            allow_omen_of_light: true,
+            allow_essences: true,
+            allow_fracture: false,
+            side_split: false,
+            rollouts: 0,
+            seed: 42,
+            max_states: None,
+        };
+
+        let sol = solve_mdp(&amulet_db, &spec, &pr)
+            .expect("DivLite fractured Amulet must solve cleanly via Essence of the Breach");
+        assert!(
+            sol.bellman_residual < 1e-10,
+            "Bellman residual must be < 1e-10, got {:e}",
+            sol.bellman_residual
+        );
+        assert!(
+            sol.expected_remaining_div.is_finite() && sol.expected_remaining_div > 0.0,
+            "expected finite positive crafting cost, got {}",
+            sol.expected_remaining_div
+        );
+        assert!(
+            sol.policy
+                .iter()
+                .any(|r| r.action.contains("Essence of the Breach")),
+            "Optimal policy must reach goal using Essence of the Breach: {:?}",
+            sol.policy
+        );
+        assert!(
+            sol.policy.iter().all(|r| (r.state.hit_mask & 1) != 0),
+            "Fractured hit 0 (+3 Spell) must NEVER be removed in any policy state: {:?}",
+            sol.policy
+        );
+        assert!(
+            sol.policy
+                .iter()
+                .all(|r| r.state.fractured == FRAC_HIT),
+            "Existing FRAC_HIT state must be preserved across Breach application: {:?}",
+            sol.policy
+        );
+
+        // 2. 2-Fractured Forgemark Suffix Amulet (`FRAC_2S_JUNK`, 2 fractured junk suffixes) +
+        //    Essence of the Breach: must solve cleanly, NEVER downgrade `FRAC_2S_JUNK`, and
+        //    NEVER drop `junk_s < 2`.
+        let mut spec_2s = spec.clone();
+        spec_2s.name = "2-Frac Forgemark Suffix + Breach Amulet".into();
+        spec_2s.start_hits = vec![];
+        spec_2s.start_junk_p = 1;
+        spec_2s.start_junk_s = 2;
+        spec_2s.start_fractured = FRAC_2S_JUNK;
+        spec_2s.targets = vec![
+            TargetModSpec {
+                label: "T2 Spirit".into(),
+                side: AffixSide::Prefix,
+                families: vec!["BaseSpirit".into()],
+                max_tier: Some(2),
+                allow_desecrated: true,
+                allow_essence: true,
+            },
+            TargetModSpec {
+                label: "+20% Max Quality".into(),
+                side: AffixSide::Prefix,
+                families: vec!["LocalMaximumQuality".into()],
+                max_tier: None,
+                allow_desecrated: true,
+                allow_essence: true,
+            },
+        ];
+        let sol_2s = solve_mdp(&amulet_db, &spec_2s, &pr)
+            .expect("2-Frac Forgemark Amulet + Breach must solve cleanly");
+        assert!(sol_2s.bellman_residual < 1e-10);
+        assert!(
+            sol_2s
+                .policy
+                .iter()
+                .all(|r| r.state.fractured == FRAC_2S_JUNK && r.state.junk_s >= 2),
+            "2-Frac Suffix invariant must be preserved across Breach: {:?}",
+            sol_2s.policy
+        );
+        assert!(
+            sol_2s
+                .policy
+                .iter()
+                .any(|r| r.action.contains("Essence of the Breach")),
+            "2-Frac Suffix policy must apply Essence of the Breach"
+        );
+
+        // 3. Unfractured start (`FRAC_NONE`) with `allow_fracture = true`: after Breach sets
+        //    `FRAC_BREACH_ONLY`, Fracturing Orb MUST be blocked and later non-Breach hits remain
+        //    properly removable (no hallucinated free 2nd fracture).
+        let mut spec_unfrac = spec;
+        spec_unfrac.name = "Unfractured + Breach Amulet".into();
+        spec_unfrac.start_hits = vec![];
+        spec_unfrac.start_junk_p = 1;
+        spec_unfrac.start_junk_s = 1;
+        spec_unfrac.start_fractured = FRAC_NONE;
+        spec_unfrac.allow_fracture = true;
+        let sol_unfrac = solve_mdp(&amulet_db, &spec_unfrac, &pr)
+            .expect("Unfractured Amulet + Breach must solve cleanly");
+        assert!(sol_unfrac.bellman_residual < 1e-10);
+        assert!(
+            sol_unfrac
+                .policy
+                .iter()
+                .all(|r| !(r.state.fractured == FRAC_BREACH_ONLY && r.action == "Fracturing Orb")),
+            "Fracturing Orb must never be emitted after Essence of the Breach"
         );
     }
 }

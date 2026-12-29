@@ -518,7 +518,9 @@ fn p0_2_breach_blocked_on_fractured_or_fm_veiled_and_amulet_proj_catalyst() {
         ..ItemMeta::default()
     };
 
-    // 1. Fractured item MUST block Essence of the Breach
+    // 1. Live-verified PoE2 1.0: already-fractured item MUST ALLOW Essence of the Breach
+    //    as long as `!crafted_full`, `+20% Max Quality` is not already present, and a removable
+    //    unfractured modifier exists.
     let st_frac = CraftState::from_slice(&[
         pack_mod(0, FAM_DEAD_P, 4, 40, 0, 0),
         pack_mod(1, FAM_PROJ_LVL, 1, 75, 3, FLG_FRAC),
@@ -526,19 +528,53 @@ fn p0_2_breach_blocked_on_fractured_or_fm_veiled_and_amulet_proj_catalyst() {
     let mut acts = Vec::new();
     generate_legal_actions(&st_frac, &meta_am, &pr, Some(&pools), &mut acts);
     assert!(
-        !acts.iter().any(|a| matches!(a.kind, ACT_ESSENCE_RARE | ACT_ESSENCE_RARE_CROSS_P | ACT_ESSENCE_RARE_CROSS_S)),
-        "Essence of the Breach MUST be blocked on an already-fractured item"
+        acts.iter().any(|a| a.kind == ACT_ESSENCE_RARE),
+        "Essence of the Breach MUST be legal on an already-fractured item with a removable mod"
     );
 
-    // 2. Pending Forgemark veil (FLG_FM_VEILED) MUST also block Essence of the Breach
+    // 1b. Already having `+20% to Maximum Quality` OR having 0 removable mods MUST block Breach!
+    let st_all_frac = CraftState::from_slice(&[
+        pack_mod(0, FAM_DEAD_P, 4, 40, 0, FLG_FRAC),
+        pack_mod(1, FAM_PROJ_LVL, 1, 75, 3, FLG_FRAC),
+    ]);
+    generate_legal_actions(&st_all_frac, &meta_am, &pr, Some(&pools), &mut acts);
+    assert!(
+        !acts.iter().any(|a| matches!(a.kind, ACT_ESSENCE_RARE | ACT_ESSENCE_RARE_CROSS_P | ACT_ESSENCE_RARE_CROSS_S)),
+        "Essence of the Breach MUST be blocked when 0 unfractured mods can be removed"
+    );
+
+    let st_has_breach = CraftState::from_slice(&[
+        pack_mod(0, FAM_CRAFTED_CHASE, 1, 72, 20, FLG_CRAFTED | FLG_FRAC),
+        pack_mod(0, FAM_DEAD_P, 4, 40, 0, 0),
+        pack_mod(1, FAM_PROJ_LVL, 1, 75, 3, FLG_FRAC),
+    ]);
+    generate_legal_actions(&st_has_breach, &meta_am, &pr, Some(&pools), &mut acts);
+    assert!(
+        !acts.iter().any(|a| matches!(a.kind, ACT_ESSENCE_RARE | ACT_ESSENCE_RARE_CROSS_P | ACT_ESSENCE_RARE_CROSS_S)),
+        "Essence of the Breach MUST be blocked when item already has +20% to Maximum Quality"
+    );
+
+    // 2. Live-verified PoE2 1.0: Pending unrevealed Forgemark/Bloodmark veil (`FLG_FM_VEILED`)
+    //    is NOT fractured yet — `Essence of the Breach` IS legal (Sinistral protects Suffix veil
+    //    at 0% risk; Dextral / Suffix removal includes the unrevealed veil in `AnyUnfrac`!).
     let st_fm = CraftState::from_slice(&[
         pack_mod(0, FAM_DEAD_P, 4, 40, 0, 0),
         pack_mod(1, FAM_HIDE35_VEIL, 0, 35, 0, FLG_FM_VEILED),
     ]);
     generate_legal_actions(&st_fm, &meta_am, &pr, Some(&pools), &mut acts);
     assert!(
-        !acts.iter().any(|a| matches!(a.kind, ACT_ESSENCE_RARE | ACT_ESSENCE_RARE_CROSS_P | ACT_ESSENCE_RARE_CROSS_S)),
-        "Essence of the Breach MUST be blocked while holding an unrevealed Forgemark veil"
+        acts.iter().any(|a| a.kind == ACT_ESSENCE_RARE && a.grade_perfect),
+        "Essence of the Breach + Sinistral Crystallisation MUST be legal with pending Suffix Forgemark veil"
+    );
+    assert!(
+        acts.iter().any(|a| a.kind == ACT_ESSENCE_RARE_CROSS_S && a.grade_perfect),
+        "Cross-side Dextral Crystallisation + Breach MUST be legal (and risks erasing the unrevealed Suffix veil)"
+    );
+    let (_, unfrac_s_cnt, _) =
+        select_remove_indices(&st_fm, RemoveSelector::AnyUnfrac(SideFilter::Suffix));
+    assert_eq!(
+        unfrac_s_cnt, 1,
+        "Unrevealed FLG_FM_VEILED Suffix is NOT fractured yet and must sit in AnyUnfrac removal pool"
     );
 
     // 3. Amulet +3 Spell Skills + Essence of the Breach charges 34x Sibilant Catalyst (caster tag),

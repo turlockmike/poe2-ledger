@@ -2369,6 +2369,7 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
 
     // Parse Ctrl+Alt+C advanced modifier blocks
     let mut idx = 0usize;
+    let has_advanced_headers = lines.iter().any(|l| parse_mod_header(l).is_some());
     let mut saw_advanced_headers = false;
     let mut seen_ilvl_adv = false;
     while idx < lines.len() {
@@ -2501,11 +2502,13 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
                 quality_inc_pct,
             });
             idx = j;
-        } else if seen_ilvl_adv && saw_advanced_headers && is_standalone_veil_placeholder(lines[idx])
+        } else if seen_ilvl_adv && has_advanced_headers && is_standalone_veil_placeholder(lines[idx])
         {
             let raw_veil = lines[idx].trim();
             let low_v = raw_veil.to_ascii_lowercase();
-            let side = if low_v.contains("suffix") {
+            let side = if low_v.contains("suffix")
+                || (low_v.contains("bloodmarked") && !low_v.contains("prefix"))
+            {
                 "suffix".to_string()
             } else {
                 "prefix".to_string()

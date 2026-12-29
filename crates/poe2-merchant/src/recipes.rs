@@ -521,8 +521,7 @@ fn validate_trade2_payload(
         }
 
         let needs_unfractured = mats_low.iter().any(|m| {
-            m.contains("essence of the breach")
-                || m.contains("incurable hide")
+            m.contains("incurable hide")
                 || m.contains("undying hide")
                 || m.contains("auric gold")
                 || m.contains("eternal gold")
@@ -538,7 +537,7 @@ fn validate_trade2_payload(
                 .unwrap_or("");
             if !frac_opt.eq_ignore_ascii_case("false") {
                 errs.push(format!(
-                    "{prefix}: recipe uses Breach/Forgemark/Bloodvial so buy_query must set misc_filters.filters.fractured_item.option='false'"
+                    "{prefix}: recipe uses Forgemark/Bloodvial/Fracturing Orb so buy_query must set misc_filters.filters.fractured_item.option='false'"
                 ));
             }
         }

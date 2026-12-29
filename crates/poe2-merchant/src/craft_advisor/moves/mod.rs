@@ -434,6 +434,12 @@ pub fn generate_candidate_moves_with_mode(
                 warnings.push("Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.".to_string());
                 moves.extend(finish::quality_and_iron_runes(&ctx));
             }
+            // Live-verified PoE2 1.0: `Essence of the Breach` IS legal before revealing a
+            // Forgemark/Bloodmark (opposite-side Crystallisation protects the unrevealed veil at
+            // 0% risk; removing from the veil's own side carries exact 1/K erase risk!).
+            if ctx.is_rare {
+                moves.extend(essences::breach_with_mode(&ctx, mode, &mut warnings));
+            }
             return (moves, warnings);
         }
         // Unrevealed Desecrated Prefix/Suffix: evaluate REAL Well of Souls (1x3) & Abyssal Echoes

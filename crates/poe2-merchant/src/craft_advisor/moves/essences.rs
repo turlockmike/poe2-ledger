@@ -43,11 +43,16 @@ fn removals(
     let targets = &side.unfractured;
     let snippet = |i: usize| short_mod_snippet(&ctx.parsed.mods[i].text);
     let factors: Vec<f64> = targets.iter().map(|&i| ctx.mod_factor(i)).collect();
+    let is_unrev: Vec<bool> = targets
+        .iter()
+        .map(|&i| is_unrevealed_mod(&ctx.parsed.mods[i]))
+        .collect();
+    let has_unrev = is_unrev.iter().any(|&u| u);
     // Only the removal of the weakest mod is priced, the others follow from its price and their factors.
     let weakest = (0..factors.len())
         .min_by(|&a, &b| factors[a].total_cmp(&factors[b]))
         .unwrap_or(0);
-    let use_anchor = !ctx.mod_factors.is_empty() && targets.len() >= 2;
+    let use_anchor = !has_unrev && !ctx.mod_factors.is_empty() && targets.len() >= 2;
     let outcomes = targets
         .iter()
         .zip(&factors)
@@ -62,7 +67,7 @@ fn removals(
             CandidateOutcome {
                 label: label(&snippet(removed), &kept.join(" + ")),
                 prob: 1.0 / targets.len() as f64,
-                is_hit: factor <= 1.25,
+                is_hit: !is_unrev[pos] && factor <= 1.25,
                 synthesized_text: Some(text(removed)),
                 extra_cost_div,
                 fixed_value_div: None,
@@ -74,7 +79,7 @@ fn removals(
             }
         })
         .collect();
-    (outcomes, targets.len() == 1 && factors[0] <= 1.15)
+    (outcomes, !has_unrev && targets.len() == 1 && factors[0] <= 1.15)
 }
 
 /// The slot an essence removes from, or `RAND_P` / `RAND_S` when it picks one of several mods.
@@ -193,13 +198,34 @@ pub(super) fn breach_with_mode(
                     "Omen of Sinistral Crystallisation + Essence of the Breach",
                     "Activate Omen of Sinistral Crystallisation so Breach removes a Prefix (protects Suffixes)",
                 )
-            } else {
+            } else if prefixes.open_slots() == 0 {
                 (
                     "Essence of the Breach",
                     "Essence of the Breach (0 Omen — 3/3 Prefixes full)",
                     "Apply Essence of the Breach directly (3/3 Prefixes full -> 0 Omen needed)",
                 )
+            } else {
+                (
+                    "Essence of the Breach",
+                    "Essence of the Breach (0 Omen — no unfractured Suffixes)",
+                    "Apply Essence of the Breach directly (no unfractured Suffixes -> 0 Omen needed)",
+                )
             };
+            let unrev_p_cnt = prefixes
+                .unfractured
+                .iter()
+                .filter(|&&i| is_unrevealed_mod(&parsed.mods[i]))
+                .count();
+            let mut plan_steps = vec![
+                step.to_string(),
+                format!("Apply ~{cat_count}x {catalyst} to reach Q{target_q}% ({target_label})"),
+            ];
+            if unrev_p_cnt > 0 {
+                let k = prefixes.unfractured.len();
+                plan_steps.push(format!(
+                    "RISK: Unrevealed Forgemark/Bloodmark on Prefix is NOT fractured yet ({unrev_p_cnt}/{k} chance Essence of the Breach erases it!)"
+                ));
+            }
             moves.push(CandidateMove {
                 move_id: "essence_breach".to_string(),
                 short_name: short_name.to_string(),
@@ -210,10 +236,7 @@ pub(super) fn breach_with_mode(
                 cost_div: round_4dp(breach_div + omen_div),
                 is_zero_risk,
                 outcomes,
-                plan_steps: vec![
-                    step.to_string(),
-                    format!("Apply ~{cat_count}x {catalyst} to reach Q{target_q}% ({target_label})"),
-                ],
+                plan_steps,
                 top_mod_odds: Vec::new(),
             });
         }
@@ -274,6 +297,21 @@ pub(super) fn breach_with_mode(
                     "Apply Essence of the Breach directly (no unfractured Prefixes -> 100% removes Suffix, fills open Prefix)",
                 )
             };
+            let unrev_s_cnt = suffixes
+                .unfractured
+                .iter()
+                .filter(|&&i| is_unrevealed_mod(&parsed.mods[i]))
+                .count();
+            let mut plan_steps = vec![
+                step.to_string(),
+                format!("Apply ~{cat_count}x {catalyst} to reach Q{target_q}% ({target_label})"),
+            ];
+            if unrev_s_cnt > 0 {
+                let k = suffixes.unfractured.len();
+                plan_steps.push(format!(
+                    "RISK: Unrevealed Forgemark/Bloodmark on Suffix is NOT fractured yet ({unrev_s_cnt}/{k} chance Essence of the Breach erases it!)"
+                ));
+            }
             moves.push(CandidateMove {
                 move_id: "essence_breach_cross".to_string(),
                 short_name: short_name.to_string(),
@@ -284,10 +322,7 @@ pub(super) fn breach_with_mode(
                 cost_div: round_4dp(breach_div + omen_div),
                 is_zero_risk,
                 outcomes,
-                plan_steps: vec![
-                    step.to_string(),
-                    format!("Apply ~{cat_count}x {catalyst} to reach Q{target_q}% ({target_label})"),
-                ],
+                plan_steps,
                 top_mod_odds: Vec::new(),
             });
         }
@@ -1069,8 +1104,6 @@ pub(super) fn socket_astrid(
         return None;
     }
 
-    let is_fractured =
-        ctx.parsed.fractured_item || ctx.parsed.mods.iter().any(|m| m.fractured);
     let held = held_groups(ctx.parsed, None, ctx.pdb);
     let non_crafted_p: Vec<usize> = ctx
         .prefixes
@@ -1107,7 +1140,9 @@ pub(super) fn socket_astrid(
         if entry.name.eq_ignore_ascii_case("Essence of the Abyss") {
             continue;
         }
-        if entry.name.eq_ignore_ascii_case("Essence of the Breach") && is_fractured {
+        if entry.name.eq_ignore_ascii_case("Essence of the Breach")
+            && has_max_quality_mod(ctx.parsed)
+        {
             continue;
         }
         if entry.name.eq_ignore_ascii_case("Essence of Horror")

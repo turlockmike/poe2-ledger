@@ -9623,3 +9623,343 @@ Item Level: 82";
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn k09_fractured_spell_skills_t1_spirit_amulet_emits_breach_and_cross_breach() {
+    let pdb = Poe2Db::empty();
+    let prices = SolverPrices::test_fixture();
+    let pricing = make_verdict(18.0, 18.0, None, None, V3PriceSource::MlPrior);
+
+    // 1. P2/S2 Fractured `+3 to Level of all Spell Skills` + T1 Spirit Amulet:
+    //    must emit BOTH same-side `Sinistral Cryst + Breach` AND cross-side
+    //    `Dextral Cryst + Breach (Cross)` (0% risk to T1 Spirit, never removing fractured +3 Spell!).
+    let amulet_p2s2 = "\
+Item Class: Amulets
+Rarity: Rare
+Wrath Pendant
+Solar Amulet
+--------
+Item Level: 80
+--------
+{ Implicit Modifier }
++14(10-15) to Spirit (implicit)
+--------
+{ Prefix Modifier \"Spirit's\" (Tier: 1) }
++48(47-50) to Spirit
+{ Prefix Modifier \"Lapis\" (Tier: 3) }
++45(35-54) to maximum Mana
+{ Suffix Modifier \"of the Archmage\" (Tier: 1) }
++3 to Level of all Spell Skills (fractured)
+{ Suffix Modifier \"of the Magma\" (Tier: 2) }
++33(31-35)% to Fire Resistance
+--------
+Fractured Item";
+
+    let parsed_p2s2 = parse_poe2_item(amulet_p2s2, &pdb).expect("parse P2/S2 fractured amulet");
+    let (cands_p2s2, _) =
+        generate_candidate_moves(&parsed_p2s2, amulet_p2s2, &pdb, &prices, &pricing);
+
+    let same_p2s2 = cands_p2s2
+        .iter()
+        .find(|c| c.move_id == "essence_breach")
+        .expect("P2/S2 fractured +3 Spell + T1 Spirit Amulet must emit essence_breach");
+    assert!(
+        same_p2s2.action_label.contains("Sinistral Crystallisation"),
+        "P2/S2 same-side Breach must protect unfractured Suffix: {}",
+        same_p2s2.action_label
+    );
+    assert_eq!(same_p2s2.outcomes.len(), 2, "P2/S2 same-side Breach removes 1 of 2 prefixes");
+
+    let cross_p2s2 = cands_p2s2
+        .iter()
+        .find(|c| c.move_id == "essence_breach_cross")
+        .expect("P2/S2 fractured +3 Spell + T1 Spirit Amulet must emit essence_breach_cross");
+    assert!(
+        cross_p2s2.action_label.contains("Dextral Crystallisation"),
+        "P2/S2 cross-side Breach must use Dextral Crystallisation to protect Prefixes: {}",
+        cross_p2s2.action_label
+    );
+    assert_eq!(
+        cross_p2s2.outcomes.len(),
+        1,
+        "P2/S2 cross-side Breach must ONLY target the 1 unfractured Suffix (never fractured +3 Spell)"
+    );
+    assert!(
+        cross_p2s2.outcomes[0]
+            .synthesized_text
+            .as_deref()
+            .unwrap_or("")
+            .contains("+4 to Level of all Spell Skills"),
+        "Cross-side Breach outcome must project Q34 Sibilant Catalyst +4 Spell Skills: {:?}",
+        cross_p2s2.outcomes[0].synthesized_text
+    );
+    assert!(
+        cross_p2s2.outcomes[0]
+            .synthesized_text
+            .as_deref()
+            .unwrap_or("")
+            .contains("+48(47-50) to Spirit")
+            || cross_p2s2.outcomes[0]
+                .synthesized_text
+                .as_deref()
+                .unwrap_or("")
+                .contains("+48 to Spirit"),
+        "Cross-side Breach must preserve T1 Spirit at 0% risk: {:?}",
+        cross_p2s2.outcomes[0].synthesized_text
+    );
+
+    // 2. P2/S3 Fractured `+3 to Level of all Spell Skills` + T1 Spirit Amulet (2 unfractured suffixes):
+    let amulet_p2s3 = "\
+Item Class: Amulets
+Rarity: Rare
+Horror Choker
+Solar Amulet
+--------
+Item Level: 80
+--------
+{ Implicit Modifier }
++14(10-15) to Spirit (implicit)
+--------
+{ Prefix Modifier \"Spirit's\" (Tier: 1) }
++48(47-50) to Spirit
+{ Prefix Modifier \"Lapis\" (Tier: 3) }
++45(35-54) to maximum Mana
+{ Suffix Modifier \"of the Archmage\" (Tier: 1) }
++3 to Level of all Spell Skills (fractured)
+{ Suffix Modifier \"of the Magma\" (Tier: 2) }
++33(31-35)% to Fire Resistance
+{ Suffix Modifier \"of the Polar\" (Tier: 3) }
++28(26-30)% to Cold Resistance
+--------
+Fractured Item";
+
+    let parsed_p2s3 = parse_poe2_item(amulet_p2s3, &pdb).expect("parse P2/S3 fractured amulet");
+    let (cands_p2s3, _) =
+        generate_candidate_moves(&parsed_p2s3, amulet_p2s3, &pdb, &prices, &pricing);
+    let cross_p2s3 = cands_p2s3
+        .iter()
+        .find(|c| c.move_id == "essence_breach_cross")
+        .expect("P2/S3 fractured +3 Spell + T1 Spirit Amulet must emit essence_breach_cross");
+    assert_eq!(
+        cross_p2s3.outcomes.len(),
+        2,
+        "P2/S3 cross-side Breach must enumerate ONLY the 2 unfractured suffixes (never fractured +3 Spell)"
+    );
+    assert!(
+        cross_p2s3.outcomes.iter().all(|o| {
+            o.synthesized_text
+                .as_deref()
+                .unwrap_or("")
+                .contains("+4 to Level of all Spell Skills")
+        }),
+        "All P2/S3 cross-side Breach outcomes must preserve +3 Spell and project Q34 +4 Spell Skills"
+    );
+
+    // 3. Item ALREADY carrying `{ Fractured Crafted } +20% to Maximum Quality` MUST block Breach!
+    let amulet_already_breach = "\
+Item Class: Amulets
+Rarity: Rare
+Wrath Pendant
+Solar Amulet
+--------
+Item Level: 80
+--------
+{ Implicit Modifier }
++14(10-15) to Spirit (implicit)
+--------
+{ Fractured Crafted Prefix Modifier \"Breachlord's\" (Tier: 1) }
++20% to Maximum Quality (fractured) (crafted)
+{ Prefix Modifier \"Spirit's\" (Tier: 1) }
++48(47-50) to Spirit
+{ Suffix Modifier \"of the Archmage\" (Tier: 1) }
++3 to Level of all Spell Skills (fractured)
+{ Suffix Modifier \"of the Magma\" (Tier: 2) }
++33(31-35)% to Fire Resistance
+--------
+Fractured Item";
+
+    let parsed_done = parse_poe2_item(amulet_already_breach, &pdb).expect("parse post-Breach amulet");
+    let (cands_done, _) =
+        generate_candidate_moves(&parsed_done, amulet_already_breach, &pdb, &prices, &pricing);
+    assert!(
+        !cands_done
+            .iter()
+            .any(|c| c.move_id == "essence_breach" || c.move_id == "essence_breach_cross"),
+        "Amulet already holding +20% to Maximum Quality must NOT emit Breach again"
+    );
+}
+
+#[test]
+fn k09_unrevealed_bloodmark_forgemark_breach_models_erase_risk_vs_safe_opposite_side() {
+    let pdb = Poe2Db::empty();
+    let prices = SolverPrices::test_fixture();
+    let pricing = make_verdict(15.0, 15.0, None, None, V3PriceSource::MlPrior);
+
+    // 1. Rare Amulet with unrevealed `Bloodmarked by Rithva` on Suffix (NOT fractured yet!)
+    //    and 2 unfractured Prefixes (T1 Spirit + T3 Mana) + `+3 Spell Skills` Suffix:
+    //    - `Sinistral Crystallisation + Breach` removes a Prefix -> 0% risk to Bloodmark!
+    //    - `Dextral Crystallisation + Breach (Cross)` removes a Suffix -> 1/2 (50%) chance to ERASE
+    //      the unrevealed Bloodmark (`is_hit = false`, `is_zero_risk = false`, risk step emitted)!
+    let amulet_bloodmarked = "\
+Item Class: Amulets
+Rarity: Rare
+Gloom Talisman
+Solar Amulet
+--------
+Item Level: 80
+--------
+{ Implicit Modifier }
++14(10-15) to Spirit (implicit)
+--------
+{ Prefix Modifier \"Spirit's\" (Tier: 1) }
++48(47-50) to Spirit
+{ Prefix Modifier \"Lapis\" (Tier: 3) }
++45(35-54) to maximum Mana
+{ Suffix Modifier \"of the Archmage\" (Tier: 1) }
++3 to Level of all Spell Skills
+Bloodmarked by Rithva";
+
+    let parsed_bm = parse_poe2_item(amulet_bloodmarked, &pdb).expect("parse bloodmarked amulet");
+    let bm_mod = parsed_bm
+        .mods
+        .iter()
+        .find(|m| m.text.to_ascii_lowercase().contains("bloodmarked"))
+        .expect("Bloodmarked by Rithva must parse into parsed.mods");
+    assert_eq!(
+        bm_mod.side, "suffix",
+        "Standalone Bloodmarked by Rithva in Ctrl+Alt+C must parse as Suffix, got {:?}",
+        bm_mod
+    );
+    assert!(
+        !bm_mod.fractured,
+        "Unrevealed Bloodmark is NOT fractured until revealed at Reforging Bench"
+    );
+
+    let (cands_bm, _) =
+        generate_candidate_moves(&parsed_bm, amulet_bloodmarked, &pdb, &prices, &pricing);
+
+    // Same-side Breach (Sinistral Crystallisation -> Prefix removal): 0% risk to Suffix Bloodmark!
+    let same_bm = cands_bm
+        .iter()
+        .find(|c| c.move_id == "essence_breach")
+        .expect("Bloodmarked Amulet MUST still offer same-side Sinistral Cryst + Essence of the Breach");
+    assert!(
+        same_bm.action_label.contains("Sinistral Crystallisation"),
+        "Must require Sinistral Crystallisation to protect unfractured Suffixes (incl. Bloodmark): {}",
+        same_bm.action_label
+    );
+    assert_eq!(same_bm.outcomes.len(), 2, "Only 2 Prefixes in removal pool");
+    assert!(
+        same_bm.outcomes.iter().all(|o| {
+            let txt = o.synthesized_text.as_deref().unwrap_or("");
+            txt.contains("Bloodmarked by Rithva") && txt.contains("+20% to Maximum Quality")
+        }),
+        "Opposite-side Prefix removal must preserve unrevealed Bloodmarked by Rithva at 0% risk: {:?}",
+        same_bm.outcomes
+    );
+    assert!(
+        !same_bm.plan_steps.iter().any(|s| s.contains("RISK:")),
+        "Prefix removal has 0% risk to Suffix Bloodmark: {:?}",
+        same_bm.plan_steps
+    );
+
+    // Cross-side Breach (Dextral Crystallisation -> Suffix removal): exact 1/2 erase risk!
+    let cross_bm = cands_bm
+        .iter()
+        .find(|c| c.move_id == "essence_breach_cross")
+        .expect("Bloodmarked Amulet MUST also offer cross-side Dextral Cryst + Breach with erase risk");
+    assert_eq!(
+        cross_bm.outcomes.len(),
+        2,
+        "Suffix removal pool must include BOTH +3 Spell Skills and unrevealed Bloodmarked by Rithva"
+    );
+    assert!(
+        !cross_bm.is_zero_risk,
+        "Removing from Bloodmark's side must NEVER be marked zero risk"
+    );
+    let erase_branch = cross_bm
+        .outcomes
+        .iter()
+        .find(|o| o.label.starts_with("Cross-Breach deletes Bloodmarked by Rithva"))
+        .expect("Cross-side Breach must include explicit 1/2 branch erasing Bloodmarked by Rithva");
+    assert!(
+        (erase_branch.prob - 0.5).abs() < 1e-6,
+        "Expected exact 1/2 erase probability, got {}",
+        erase_branch.prob
+    );
+    assert!(
+        !erase_branch.is_hit,
+        "Erasing a paid unrevealed Bloodmark must never be flagged as a hit"
+    );
+    assert!(
+        !erase_branch
+            .synthesized_text
+            .as_deref()
+            .unwrap_or("")
+            .contains("Bloodmarked by Rithva"),
+        "Erase branch synthesized text must remove Bloodmarked by Rithva: {:?}",
+        erase_branch.synthesized_text
+    );
+    assert!(
+        cross_bm
+            .plan_steps
+            .iter()
+            .any(|s| s.contains("RISK:") && s.contains("1/2")),
+        "Cross-side plan steps must warn about 1/2 unrevealed Bloodmark erase risk: {:?}",
+        cross_bm.plan_steps
+    );
+
+    // 2. Ring with unrevealed `Forgemarked Prefix` (P1/S2):
+    //    - Same-side `Sinistral Cryst + Breach` removes the sole Prefix -> 1/1 (100%) erases
+    //      `Forgemarked Prefix` (`is_hit = false`, `is_zero_risk = false`)!
+    //    - Cross-side `Dextral Cryst + Breach (Cross)` removes 1 of 2 Suffixes -> 0% risk to
+    //      `Forgemarked Prefix` (both outcomes preserve `Forgemarked Prefix`)!
+    let ring_fm_prefix = "\
+Item Class: Rings
+Rarity: Rare
+Blight Loop
+Gold Ring
+--------
+Item Level: 81
+--------
+{ Implicit Modifier }
+14(6-15)% increased Rarity of Items found (implicit)
+--------
+Forgemarked Prefix
+{ Suffix Modifier \"of the Genius\" (Tier: 1) }
++28(25-30) to Intelligence
+{ Suffix Modifier \"of the Polar\" (Tier: 2) }
++33(31-35)% to Cold Resistance";
+
+    let parsed_fm = parse_poe2_item(ring_fm_prefix, &pdb).expect("parse forgemarked ring");
+    assert!(
+        parsed_fm.mods.iter().any(|m| m.side == "prefix" && !m.fractured && m.text.contains("Forgemarked Prefix")),
+        "Standalone Forgemarked Prefix before Suffix headers must parse as unfractured Prefix: {:?}",
+        parsed_fm.mods
+    );
+    let (cands_fm, _) =
+        generate_candidate_moves(&parsed_fm, ring_fm_prefix, &pdb, &prices, &pricing);
+
+    let same_fm = cands_fm
+        .iter()
+        .find(|c| c.move_id == "essence_breach")
+        .expect("Forgemarked Prefix Ring must emit same-side Breach");
+    assert_eq!(same_fm.outcomes.len(), 1);
+    assert!(!same_fm.is_zero_risk, "100% erasing Forgemarked Prefix is NOT zero risk");
+    assert!(!same_fm.outcomes[0].is_hit, "Erasing Forgemarked Prefix is NOT a hit");
+    assert!(same_fm.outcomes[0].label.contains("Forgemarked Prefix"));
+
+    let cross_fm = cands_fm
+        .iter()
+        .find(|c| c.move_id == "essence_breach_cross")
+        .expect("Forgemarked Prefix Ring must emit cross-side Dextral Cryst + Breach");
+    assert_eq!(cross_fm.outcomes.len(), 2);
+    assert!(
+        cross_fm.outcomes.iter().all(|o| {
+            let txt = o.synthesized_text.as_deref().unwrap_or("");
+            txt.contains("Forgemarked Prefix") && txt.contains("+20% to Maximum Quality")
+        }),
+        "Cross-side Suffix removal must preserve Forgemarked Prefix at 0% risk: {:?}",
+        cross_fm.outcomes
+    );
+}
