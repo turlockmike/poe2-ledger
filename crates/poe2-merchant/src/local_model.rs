@@ -3391,7 +3391,46 @@ fn family_is_essence_only(
     side: &str,
     family: &str,
 ) -> bool {
-    let in_ordinary = if side == "prefix" {
+    let in_ordinary_or_desec = if side == "prefix" {
+        slot_db
+            .prefix
+            .iter()
+            .any(|f| f.family.eq_ignore_ascii_case(family))
+            || slot_db
+                .desecrated_prefix
+                .iter()
+                .any(|d| d.family.eq_ignore_ascii_case(family))
+    } else {
+        slot_db
+            .suffix
+            .iter()
+            .any(|f| f.family.eq_ignore_ascii_case(family))
+            || slot_db
+                .desecrated_suffix
+                .iter()
+                .any(|d| d.family.eq_ignore_ascii_case(family))
+    };
+    if in_ordinary_or_desec {
+        return false;
+    }
+    slot_db
+        .perfect_essence
+        .iter()
+        .chain(slot_db.essence.iter())
+        .any(|e| {
+            !e.name.trim().is_empty()
+                && !e.name.eq_ignore_ascii_case("Essence of the Abyss")
+                && e.side.eq_ignore_ascii_case(side)
+                && e.family.eq_ignore_ascii_case(family)
+        })
+}
+
+fn family_is_desecrated_only(
+    slot_db: &poe2_craft_solver::poe2db::SlotModDb,
+    side: &str,
+    family: &str,
+) -> bool {
+    let in_core = if side == "prefix" {
         slot_db
             .prefix
             .iter()
@@ -3402,14 +3441,33 @@ fn family_is_essence_only(
             .iter()
             .any(|f| f.family.eq_ignore_ascii_case(family))
     };
-    if in_ordinary {
+    if in_core {
         return false;
     }
-    slot_db
+    let in_ess = slot_db
         .perfect_essence
         .iter()
         .chain(slot_db.essence.iter())
-        .any(|e| e.side.eq_ignore_ascii_case(side) && e.family.eq_ignore_ascii_case(family))
+        .any(|e| {
+            !e.name.trim().is_empty()
+                && !e.name.eq_ignore_ascii_case("Essence of the Abyss")
+                && e.side.eq_ignore_ascii_case(side)
+                && e.family.eq_ignore_ascii_case(family)
+        });
+    if in_ess {
+        return false;
+    }
+    if side == "prefix" {
+        slot_db
+            .desecrated_prefix
+            .iter()
+            .any(|d| d.family.eq_ignore_ascii_case(family))
+    } else {
+        slot_db
+            .desecrated_suffix
+            .iter()
+            .any(|d| d.family.eq_ignore_ascii_case(family))
+    }
 }
 
 fn family_is_mdp_obtainable(
@@ -3451,15 +3509,217 @@ fn family_is_mdp_obtainable(
         })
 }
 
-/// Automatically discover up to 2 data-driven profitable crafting archetypes for `slot_key`
+#[derive(Clone)]
+struct DualSideTemplateSpec {
+    p_family: String,
+    p_is_core: bool,
+    p_max_roll: f64,
+    s_family: String,
+    s_is_core: bool,
+    s_max_roll: f64,
+}
+
+/// Build an `O(1)` lookup map of normalized mod templates that exist on BOTH prefix and suffix
+/// MDP-obtainable pools in `slot_db` (e.g., `#% increased rarity of items found` on Rings,
+/// Amulets, and Helmets). Derived purely from `poe2db_1_0.json` with zero hardcoding.
+fn build_dual_side_template_map(
+    slot_db: &poe2_craft_solver::poe2db::SlotModDb,
+) -> HashMap<String, DualSideTemplateSpec> {
+    let mut p_map: HashMap<String, (String, bool, f64)> = HashMap::new();
+    let mut s_map: HashMap<String, (String, bool, f64)> = HashMap::new();
+
+    let insert_entry = |map: &mut HashMap<String, (String, bool, f64)>,
+                        text: &str,
+                        family: &str,
+                        is_core: bool| {
+        if family.trim().is_empty() {
+            return;
+        }
+        let norm = poe2_craft_solver::poe2db::normalize_mod_template(text);
+        if norm.is_empty() {
+            return;
+        }
+        let max_roll = poe2_craft_solver::poe2db::extract_mod_rolled_value(text);
+        map.entry(norm)
+            .and_modify(|prev| {
+                if (is_core && !prev.1) || (is_core == prev.1 && max_roll > prev.2) {
+                    *prev = (family.to_string(), is_core, max_roll);
+                }
+            })
+            .or_insert_with(|| (family.to_string(), is_core, max_roll));
+    };
+
+    for fam in &slot_db.prefix {
+        for tier in &fam.tiers {
+            insert_entry(&mut p_map, &tier.text, &fam.family, true);
+        }
+    }
+    for fam in &slot_db.suffix {
+        for tier in &fam.tiers {
+            insert_entry(&mut s_map, &tier.text, &fam.family, true);
+        }
+    }
+    for d in &slot_db.desecrated_prefix {
+        insert_entry(&mut p_map, &d.text, &d.family, false);
+    }
+    for d in &slot_db.desecrated_suffix {
+        insert_entry(&mut s_map, &d.text, &d.family, false);
+    }
+    for e in slot_db.perfect_essence.iter().chain(slot_db.essence.iter()) {
+        if e.name.trim().is_empty() || e.name.eq_ignore_ascii_case("Essence of the Abyss") {
+            continue;
+        }
+        if e.side.eq_ignore_ascii_case("prefix") {
+            insert_entry(&mut p_map, &e.text, &e.family, false);
+        } else if e.side.eq_ignore_ascii_case("suffix") {
+            insert_entry(&mut s_map, &e.text, &e.family, false);
+        }
+    }
+
+    let mut dual: HashMap<String, DualSideTemplateSpec> = HashMap::new();
+    for (norm, (p_family, p_is_core, p_max_roll)) in p_map {
+        if let Some((s_family, s_is_core, s_max_roll)) = s_map.get(&norm) {
+            dual.insert(
+                norm,
+                DualSideTemplateSpec {
+                    p_family,
+                    p_is_core,
+                    p_max_roll,
+                    s_family: s_family.clone(),
+                    s_is_core: *s_is_core,
+                    s_max_roll: *s_max_roll,
+                },
+            );
+        }
+    }
+    dual
+}
+
+/// Build the set of normalized mod templates that exist ONLY in `slot_db.breach` (drop-only
+/// Breach / Otherworldly modifier pools that cannot be crafted by any currency in `solve_mdp`)
+/// and NOT in any MDP-obtainable pool (`prefix`, `suffix`, `desecrated_*`, `essence`,
+/// `perfect_essence`). Purely derived from `poe2db_1_0.json` with zero hardcoding.
+fn build_breach_only_template_set(
+    slot_db: &poe2_craft_solver::poe2db::SlotModDb,
+) -> HashSet<String> {
+    if slot_db.breach.is_empty() {
+        return HashSet::new();
+    }
+    let mut mdp_norms: HashSet<String> = HashSet::new();
+    for fam in slot_db.prefix.iter().chain(slot_db.suffix.iter()) {
+        for tier in &fam.tiers {
+            let norm = poe2_craft_solver::poe2db::normalize_mod_template(&tier.text);
+            if !norm.is_empty() {
+                mdp_norms.insert(norm);
+            }
+        }
+    }
+    for d in slot_db
+        .desecrated_prefix
+        .iter()
+        .chain(slot_db.desecrated_suffix.iter())
+    {
+        let norm = poe2_craft_solver::poe2db::normalize_mod_template(&d.text);
+        if !norm.is_empty() {
+            mdp_norms.insert(norm);
+        }
+    }
+    for e in slot_db.perfect_essence.iter().chain(slot_db.essence.iter()) {
+        if e.name.trim().is_empty() || e.name.eq_ignore_ascii_case("Essence of the Abyss") {
+            continue;
+        }
+        let norm = poe2_craft_solver::poe2db::normalize_mod_template(&e.text);
+        if !norm.is_empty() {
+            mdp_norms.insert(norm);
+        }
+    }
+    let mut out: HashSet<String> = HashSet::new();
+    for br in &slot_db.breach {
+        let norm = poe2_craft_solver::poe2db::normalize_mod_template(&br.text);
+        if !norm.is_empty() && !mdp_norms.contains(&norm) {
+            out.insert(norm);
+        }
+    }
+    out
+}
+
+fn target_set_is_mdp_compatible(
+    slot_db: &poe2_craft_solver::poe2db::SlotModDb,
+    max_p: u8,
+    max_s: u8,
+    targets: &[(&str, &str)],
+) -> bool {
+    if targets.len() < 2 || targets.len() > 3 {
+        return false;
+    }
+    let mut p_cnt = 0u8;
+    let mut s_cnt = 0u8;
+    let mut ess_only_cnt = 0u8;
+    let mut desec_only_cnt = 0u8;
+    for (idx, &(side, fam)) in targets.iter().enumerate() {
+        if !family_is_mdp_obtainable(slot_db, side, fam) {
+            return false;
+        }
+        if side == "prefix" {
+            p_cnt = p_cnt.saturating_add(1);
+            if p_cnt > max_p {
+                return false;
+            }
+        } else if side == "suffix" {
+            s_cnt = s_cnt.saturating_add(1);
+            if s_cnt > max_s {
+                return false;
+            }
+        } else {
+            return false;
+        }
+        if family_is_essence_only(slot_db, side, fam) {
+            ess_only_cnt = ess_only_cnt.saturating_add(1);
+            if ess_only_cnt > 1 {
+                return false;
+            }
+        }
+        if family_is_desecrated_only(slot_db, side, fam) {
+            desec_only_cnt = desec_only_cnt.saturating_add(1);
+            if desec_only_cnt > 1 {
+                return false;
+            }
+        }
+        for &(_, other_fam) in &targets[..idx] {
+            if poe2_craft_solver::shares_group(other_fam, fam) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+fn archetype_targets_overlap_within_bucket(
+    a: &[(String, String, u8)],
+    b: &[(String, String, u8)],
+) -> bool {
+    let overlap = a
+        .iter()
+        .filter(|(sa, fa, _)| {
+            b.iter()
+                .any(|(sb, fb, _)| sa == sb && fa.eq_ignore_ascii_case(fb))
+        })
+        .count();
+    let min_len = a.len().min(b.len());
+    overlap >= 2 || (min_len > 0 && overlap == min_len)
+}
+
+/// Automatically discover up to 3 data-driven profitable crafting archetypes for `slot_key`
 /// purely from its observed market examples and `poe2db_1_0.json` modifier pools (zero hardcoded
 /// slot names or modifier family names).
 ///
-/// Splits exceptional `+1` socket submarkets (`min_sockets = normal_max + 1`) when `>= 10`
-/// high-value (`price_div >= p75 && price_div >= 8.0`) exceptional listings exist, counts
-/// co-occurring non-junk `poe2db` families (including Perfect Essences when present in `>= 35%`
-/// of top listings), selects the top `2..=3` mutually compatible families, and records real
-/// observed `market_price_div` and `base_cost_div`.
+/// 1. Splits exceptional `+1` socket submarkets (`min_sockets = normal_max + 1`) when `>= 10`
+///    high-value (`price_div >= p75 && price_div >= 8.0`) exceptional listings exist.
+/// 2. Preserves the dominant-enrichment path for homogeneous single-meta buckets.
+/// 3. For heterogeneous multi-build slots (where global `top_freq >= 0.35` finds `< 2` families,
+///    or the dominant archetype covers `< 35%` of `top_q`), runs Apriori-pruned frequent-pair
+///    and frequent-triple co-occurrence mining over MDP-obtainable families, scoring each
+///    non-conflicting itemset by unbiased `sub`-bucket median value and support.
 pub fn discover_slot_archetypes(
     slot_key: &str,
     examples: &[SlotTrainingExample],
@@ -3477,6 +3737,8 @@ pub fn discover_slot_archetypes(
     let slot_id = poe2_craft_solver::state::slot_key_to_id(slot_trim);
     let (max_p, max_s) = poe2_craft_solver::state::slot_max_ps(slot_id);
     let norm_max_sock = normal_max_sockets(slot_trim);
+    let dual_side_map = build_dual_side_template_map(slot_db);
+    let breach_only_templates = build_breach_only_template_set(slot_db);
 
     let flat_es_fam = find_local_def_prefix_family(slot_db, "+# to maximum energy shield");
     let pct_es_fam = find_local_def_prefix_family(slot_db, "#% increased energy shield");
@@ -3531,6 +3793,7 @@ pub fn discover_slot_archetypes(
         let mut obs_ar = 0.0_f64;
         let mut obs_ev = 0.0_f64;
         let mut has_aug_boost = false;
+        let mut has_breach_only_mod = false;
 
         for (mk, roll) in &ex.features {
             if mk == "Energy Shield: #" {
@@ -3556,15 +3819,80 @@ pub fn discover_slot_archetypes(
                 has_aug_boost = true;
             }
             let rendered = render_mod_with_roll(mk, *roll);
+            if !breach_only_templates.is_empty() {
+                let norm = poe2_craft_solver::poe2db::normalize_mod_template(&rendered);
+                if breach_only_templates.contains(&norm) {
+                    // Drop-only Breach/Otherworldly modifier (uncraftable in `solve_mdp`):
+                    // exclude listing from MDP archetype pricing so drop-only jackpot prices
+                    // never inflate ordinary craftable target medians.
+                    has_breach_only_mod = true;
+                    continue;
+                }
+            }
             if let Some((side, fam, _ilvl, tier)) =
                 pdb.infer_mod_side_and_meta(slot_trim, &rendered, false, false)
             {
-                let eff_tier = if family_is_essence_only(slot_db, side, &fam) {
+                let eff_tier = if family_is_essence_only(slot_db, side, &fam)
+                    || family_is_desecrated_only(slot_db, side, &fam)
+                {
                     0
                 } else {
                     tier
                 };
                 insert_fam(&mut families, side, fam, eff_tier);
+            } else if *roll > 0.0 && !dual_side_map.is_empty() {
+                let norm = poe2_craft_solver::poe2db::normalize_mod_template(&rendered);
+                if let Some(ds) = dual_side_map.get(&norm) {
+                    let single_cap = ds.p_max_roll.max(ds.s_max_roll);
+                    let dual_cap = ds.p_max_roll + ds.s_max_roll;
+                    if *roll > single_cap + 0.5 && *roll <= dual_cap + 0.5 {
+                        // Summed dual-side roll (e.g. Ring Prefix + Suffix Rarity): both sides present.
+                        let half_rendered = render_mod_with_roll(mk, *roll * 0.5);
+                        let p_tier = if ds.p_is_core {
+                            pdb.lookup_mod_meta_with_tier(
+                                slot_trim,
+                                "prefix",
+                                "",
+                                &half_rendered,
+                                false,
+                            )
+                            .2
+                        } else {
+                            0
+                        };
+                        let s_tier = if ds.s_is_core {
+                            pdb.lookup_mod_meta_with_tier(
+                                slot_trim,
+                                "suffix",
+                                "",
+                                &half_rendered,
+                                false,
+                            )
+                            .2
+                        } else {
+                            0
+                        };
+                        insert_fam(&mut families, "prefix", ds.p_family.clone(), p_tier);
+                        insert_fam(&mut families, "suffix", ds.s_family.clone(), s_tier);
+                    } else if *roll <= single_cap + 0.5 {
+                        let pick_prefix = if ds.p_is_core != ds.s_is_core {
+                            ds.p_is_core
+                        } else {
+                            ds.p_max_roll >= ds.s_max_roll
+                        };
+                        let (side, fam, is_core) = if pick_prefix {
+                            ("prefix", ds.p_family.clone(), ds.p_is_core)
+                        } else {
+                            ("suffix", ds.s_family.clone(), ds.s_is_core)
+                        };
+                        let eff_tier = if is_core {
+                            pdb.lookup_mod_meta_with_tier(slot_trim, side, "", &rendered, false).2
+                        } else {
+                            0
+                        };
+                        insert_fam(&mut families, side, fam, eff_tier);
+                    }
+                }
             }
         }
 
@@ -3603,6 +3931,10 @@ pub fn discover_slot_archetypes(
             }
         }
 
+        if has_breach_only_mod {
+            continue;
+        }
+
         parsed_exs.push(ParsedEx {
             price_div,
             sockets,
@@ -3619,181 +3951,478 @@ pub fn discover_slot_archetypes(
     all_prices.sort_by(f64::total_cmp);
     let global_p75 = all_prices[(all_prices.len() * 3) / 4];
 
-    let build_for_bucket = |min_sockets: u8, min_top_support: usize| -> Option<LearnedCraftArchetype> {
-        let sub: Vec<&ParsedEx> = parsed_exs
-            .iter()
-            .filter(|e| e.sockets >= min_sockets)
-            .collect();
-        if sub.len() < 12 {
-            return None;
-        }
-        let mut sub_prices: Vec<f64> = sub.iter().map(|e| e.price_div).collect();
-        sub_prices.sort_by(f64::total_cmp);
-        let sub_p25 = sub_prices[sub_prices.len() / 4];
-        let sub_p50 = median_sorted(&sub_prices);
-        let sub_p75 = sub_prices[(sub_prices.len() * 3) / 4];
-        let high_thresh = sub_p75.min(global_p75).max(8.0);
+    let build_for_bucket =
+        |min_sockets: u8, min_top_support: usize, max_emit: usize| -> Vec<LearnedCraftArchetype> {
+            let sub: Vec<&ParsedEx> = parsed_exs
+                .iter()
+                .filter(|e| e.sockets >= min_sockets)
+                .collect();
+            if sub.len() < 12 || max_emit == 0 {
+                return Vec::new();
+            }
+            let mut sub_prices: Vec<f64> = sub.iter().map(|e| e.price_div).collect();
+            sub_prices.sort_by(f64::total_cmp);
+            let sub_p25 = sub_prices[sub_prices.len() / 4];
+            let sub_p50 = median_sorted(&sub_prices);
+            let sub_p75 = sub_prices[(sub_prices.len() * 3) / 4];
 
-        let top_q: Vec<&ParsedEx> = sub
-            .iter()
-            .copied()
-            .filter(|e| e.price_div >= high_thresh)
-            .collect();
-        if top_q.len() < min_top_support {
-            return None;
-        }
+            let mut clean_prices: Vec<f64> = sub
+                .iter()
+                .filter(|e| e.is_clean_base)
+                .map(|e| e.price_div)
+                .collect();
+            let base_cost_div = if clean_prices.len() >= 3 {
+                clean_prices.sort_by(f64::total_cmp);
+                median_sorted(&clean_prices).max(0.05)
+            } else {
+                sub_p25.max(0.05)
+            };
 
-        let bot_half: Vec<&ParsedEx> = sub
-            .iter()
-            .copied()
-            .filter(|e| e.price_div <= sub_p50)
-            .collect();
-
-        let mut clean_prices: Vec<f64> = sub
-            .iter()
-            .filter(|e| e.is_clean_base)
-            .map(|e| e.price_div)
-            .collect();
-        let base_cost_div = if clean_prices.len() >= 3 {
-            clean_prices.sort_by(f64::total_cmp);
-            median_sorted(&clean_prices).max(0.05)
-        } else {
-            sub_p25.max(0.05)
-        };
-
-        let top_n = top_q.len() as f64;
-        let bot_n = (bot_half.len().max(1)) as f64;
-        let mut top_counts: BTreeMap<(String, String), (usize, Vec<u8>)> = BTreeMap::new();
-        for ex in &top_q {
-            for (k, &tier) in &ex.families {
-                let entry = top_counts.entry(k.clone()).or_insert_with(|| (0, Vec::new()));
-                entry.0 += 1;
-                if tier > 0 {
-                    entry.1.push(tier);
+            let strict_thresh = sub_p75.min(global_p75).max(8.0);
+            let mut top_q: Vec<&ParsedEx> = sub
+                .iter()
+                .copied()
+                .filter(|e| e.price_div >= strict_thresh)
+                .collect();
+            // For normal-socket slots whose high-value quartile sits below 8d (e.g. Jewels at
+            // 5d vs 0.05d base), relax the floor adaptively while still requiring >= 2d & 4x base.
+            if top_q.len() < min_top_support && min_sockets == 0 {
+                let relaxed_thresh = sub_p75.max(base_cost_div * 4.0).max(2.0);
+                if relaxed_thresh < strict_thresh {
+                    top_q = sub
+                        .iter()
+                        .copied()
+                        .filter(|e| e.price_div >= relaxed_thresh)
+                        .collect();
                 }
             }
-        }
-        let mut bot_counts: BTreeMap<(String, String), usize> = BTreeMap::new();
-        for ex in &bot_half {
-            for k in ex.families.keys() {
-                *bot_counts.entry(k.clone()).or_insert(0) += 1;
+            if top_q.len() < min_top_support {
+                return Vec::new();
             }
-        }
 
-        let mut ranked: Vec<(f64, usize, String, String, u8)> = Vec::new();
-        for ((side, fam), (cnt, mut tiers)) in top_counts {
-            let top_freq = (cnt as f64) / top_n;
-            if top_freq < 0.35 {
-                continue;
-            }
-            let bot_freq = (bot_counts.get(&(side.clone(), fam.clone())).copied().unwrap_or(0)
-                as f64)
-                / bot_n;
-            // Require enrichment over the lower half unless universally present in top quartile.
-            if top_freq < 0.65 && top_freq <= bot_freq * 1.20 {
-                continue;
-            }
-            let enrichment = (top_freq + 0.05) / (bot_freq + 0.05);
-            let score = top_freq * enrichment.ln_1p();
-            let max_tier = if family_is_essence_only(slot_db, &side, &fam) || tiers.is_empty() {
-                0u8
-            } else {
-                tiers.sort_unstable();
-                // 50th percentile observed tier in top-quartile listings, clamped to T1..=T2
-                // so the MDP targets realistic endgame tiers.
-                tiers[tiers.len() / 2].clamp(1, 2)
-            };
-            ranked.push((score, cnt, side, fam, max_tier));
-        }
-
-        ranked.sort_by(|a, b| {
-            b.0.total_cmp(&a.0)
-                .then_with(|| b.1.cmp(&a.1))
-                .then_with(|| a.2.cmp(&b.2))
-                .then_with(|| a.3.cmp(&b.3))
-        });
-
-        let mut selected: Vec<(String, String, u8)> = Vec::new();
-        let mut p_cnt = 0u8;
-        let mut s_cnt = 0u8;
-        for (_, _, side, fam, max_tier) in ranked {
-            if selected.len() >= 3 {
-                break;
-            }
-            if side == "prefix" && p_cnt >= max_p {
-                continue;
-            }
-            if side == "suffix" && s_cnt >= max_s {
-                continue;
-            }
-            if selected
+            let bot_half: Vec<&ParsedEx> = sub
                 .iter()
-                .any(|(_, sf, _)| poe2_craft_solver::shares_group(sf, &fam))
-            {
-                continue;
-            }
-            if side == "prefix" {
-                p_cnt += 1;
-            } else {
-                s_cnt += 1;
-            }
-            selected.push((side, fam, max_tier));
-        }
+                .copied()
+                .filter(|e| e.price_div <= sub_p50)
+                .collect();
 
-        if selected.len() < 2 {
-            return None;
-        }
+            let top_n = top_q.len() as f64;
+            let bot_n = (bot_half.len().max(1)) as f64;
+            let mut top_counts: BTreeMap<(String, String), (usize, Vec<u8>)> = BTreeMap::new();
+            for ex in &top_q {
+                for (k, &tier) in &ex.families {
+                    let entry = top_counts.entry(k.clone()).or_insert_with(|| (0, Vec::new()));
+                    entry.0 += 1;
+                    if tier > 0 {
+                        entry.1.push(tier);
+                    }
+                }
+            }
+            let mut bot_counts: BTreeMap<(String, String), usize> = BTreeMap::new();
+            for ex in &bot_half {
+                for k in ex.families.keys() {
+                    *bot_counts.entry(k.clone()).or_insert(0) += 1;
+                }
+            }
 
-        // Unbiased median market price across ALL listings in this socket bucket (`sub`, not
-        // left-truncated `top_q`) that match every selected target family at or better than its
-        // target tier. Fall back to `top_q` only if fewer than 3 exact matches exist.
-        let mut exact_prices: Vec<f64> = sub
-            .iter()
-            .filter(|e| {
-                selected.iter().all(|(s, f, mt)| {
-                    e.families
-                        .get(&(s.clone(), f.clone()))
-                        .is_some_and(|&t| *mt == 0 || t == 0 || t <= *mt)
+            // Path A: Dominant-enrichment archetype (exact path for homogeneous single-meta slots).
+            let mut ranked: Vec<(f64, usize, String, String, u8)> = Vec::new();
+            for ((side, fam), (cnt, tiers)) in &top_counts {
+                let top_freq = (*cnt as f64) / top_n;
+                if top_freq < 0.35 {
+                    continue;
+                }
+                let bot_freq =
+                    (bot_counts.get(&(side.clone(), fam.clone())).copied().unwrap_or(0) as f64)
+                        / bot_n;
+                if top_freq < 0.65 && top_freq <= bot_freq * 1.20 {
+                    continue;
+                }
+                let enrichment = (top_freq + 0.05) / (bot_freq + 0.05);
+                let score = top_freq * enrichment.ln_1p();
+                let max_tier = if family_is_essence_only(slot_db, side, fam)
+                    || family_is_desecrated_only(slot_db, side, fam)
+                    || tiers.is_empty()
+                {
+                    0u8
+                } else {
+                    let mut sorted_t = tiers.clone();
+                    sorted_t.sort_unstable();
+                    sorted_t[sorted_t.len() / 2].clamp(1, 2)
+                };
+                ranked.push((score, *cnt, side.clone(), fam.clone(), max_tier));
+            }
+
+            ranked.sort_by(|a, b| {
+                b.0.total_cmp(&a.0)
+                    .then_with(|| b.1.cmp(&a.1))
+                    .then_with(|| a.2.cmp(&b.2))
+                    .then_with(|| a.3.cmp(&b.3))
+            });
+
+            let mut selected: Vec<(String, String, u8)> = Vec::new();
+            let mut p_cnt = 0u8;
+            let mut s_cnt = 0u8;
+            let mut ess_only_cnt = 0u8;
+            let mut desec_only_cnt = 0u8;
+            for (_, _, side, fam, max_tier) in ranked {
+                if selected.len() >= 3 {
+                    break;
+                }
+                if side == "prefix" && p_cnt >= max_p {
+                    continue;
+                }
+                if side == "suffix" && s_cnt >= max_s {
+                    continue;
+                }
+                let is_ess = family_is_essence_only(slot_db, &side, &fam);
+                if is_ess && ess_only_cnt >= 1 {
+                    continue;
+                }
+                let is_desec = family_is_desecrated_only(slot_db, &side, &fam);
+                if is_desec && desec_only_cnt >= 1 {
+                    continue;
+                }
+                if selected
+                    .iter()
+                    .any(|(_, sf, _)| poe2_craft_solver::shares_group(sf, &fam))
+                {
+                    continue;
+                }
+                if side == "prefix" {
+                    p_cnt += 1;
+                } else {
+                    s_cnt += 1;
+                }
+                if is_ess {
+                    ess_only_cnt += 1;
+                }
+                if is_desec {
+                    desec_only_cnt += 1;
+                }
+                selected.push((side, fam, max_tier));
+            }
+
+            let mut bucket_out: Vec<LearnedCraftArchetype> = Vec::new();
+            let mut dominant_top_coverage = 0.0_f64;
+
+            if selected.len() >= 2 {
+                let mut exact_prices: Vec<f64> = sub
+                    .iter()
+                    .filter(|e| {
+                        selected.iter().all(|(s, f, mt)| {
+                            e.families
+                                .get(&(s.clone(), f.clone()))
+                                .is_some_and(|&t| *mt == 0 || t == 0 || t <= *mt)
+                        })
+                    })
+                    .map(|e| e.price_div)
+                    .collect();
+                let support = if exact_prices.len() >= 3 {
+                    exact_prices.len()
+                } else {
+                    exact_prices = top_q.iter().map(|e| e.price_div).collect();
+                    top_q.len()
+                };
+                exact_prices.sort_by(f64::total_cmp);
+                let market_price_div = round_4dp(median_sorted(&exact_prices));
+                let base_rounded = round_4dp(base_cost_div);
+
+                if market_price_div > base_rounded * 2.0 {
+                    let top_hits = top_q
+                        .iter()
+                        .filter(|e| {
+                            selected
+                                .iter()
+                                .all(|(s, f, _)| e.families.contains_key(&(s.clone(), f.clone())))
+                        })
+                        .count();
+                    dominant_top_coverage = (top_hits as f64) / top_n;
+                    bucket_out.push(LearnedCraftArchetype {
+                        min_sockets,
+                        target_families: selected,
+                        market_price_div,
+                        base_cost_div: base_rounded,
+                        support,
+                    });
+                }
+            }
+
+            // Path B: Pure Apriori-pruned frequent-pair / frequent-triple co-occurrence mining
+            // when the bucket is heterogeneous (Path A found no archetype, OR on normal-socket
+            // buckets Path A's dominant archetype covers < 35% of `top_q`).
+            let need_mining = bucket_out.is_empty()
+                || (min_sockets == 0 && dominant_top_coverage < 0.35 && bucket_out.len() < max_emit);
+            if !need_mining {
+                return bucket_out;
+            }
+
+            let min_cand_sup = 5usize.max((top_n * 0.08).ceil() as usize);
+            let min_set_sup = 5usize.max((top_n * 0.05).ceil() as usize);
+
+            let mut cands: Vec<((String, String), usize, f64, f64)> = top_counts
+                .iter()
+                .filter_map(|((side, fam), (cnt, _))| {
+                    if *cnt < min_cand_sup {
+                        return None;
+                    }
+                    let tf = (*cnt as f64) / top_n;
+                    let bf = (bot_counts
+                        .get(&(side.clone(), fam.clone()))
+                        .copied()
+                        .unwrap_or(0) as f64)
+                        / bot_n;
+                    Some(((side.clone(), fam.clone()), *cnt, tf, bf))
                 })
-            })
-            .map(|e| e.price_div)
-            .collect();
-        let support = if exact_prices.len() >= 3 {
-            exact_prices.len()
-        } else {
-            exact_prices = top_q.iter().map(|e| e.price_div).collect();
-            top_q.len()
+                .collect();
+
+            cands.sort_by(|a, b| {
+                b.1.cmp(&a.1)
+                    .then_with(|| {
+                        let ea = (a.2 + 0.05) / (a.3 + 0.05);
+                        let eb = (b.2 + 0.05) / (b.3 + 0.05);
+                        eb.total_cmp(&ea)
+                    })
+                    .then_with(|| a.0.cmp(&b.0))
+            });
+            cands.truncate(20);
+
+            if cands.len() < 2 {
+                return bucket_out;
+            }
+
+            let base_rounded = round_4dp(base_cost_div);
+            let eval_itemset = |indices: &[usize]| -> Option<(f64, LearnedCraftArchetype)> {
+                let mut pairs_ref: Vec<(&str, &str)> = Vec::with_capacity(indices.len());
+                let mut any_enriched = false;
+                for &idx in indices {
+                    let ((side, fam), _, tf, bf) = &cands[idx];
+                    pairs_ref.push((side.as_str(), fam.as_str()));
+                    if *tf > *bf || *tf >= 0.35 {
+                        any_enriched = true;
+                    }
+                }
+                if !any_enriched || !target_set_is_mdp_compatible(slot_db, max_p, max_s, &pairs_ref) {
+                    return None;
+                }
+
+                let mut top_hits: Vec<&ParsedEx> = Vec::new();
+                for ex in &top_q {
+                    if indices.iter().all(|&i| ex.families.contains_key(&cands[i].0)) {
+                        top_hits.push(*ex);
+                    }
+                }
+                if top_hits.len() < min_set_sup {
+                    return None;
+                }
+
+                let bot_hits = bot_half
+                    .iter()
+                    .filter(|ex| indices.iter().all(|&i| ex.families.contains_key(&cands[i].0)))
+                    .count();
+                let set_top_freq = (top_hits.len() as f64) / top_n;
+                let set_bot_freq = (bot_hits as f64) / bot_n;
+                if set_top_freq < 0.50 && set_top_freq <= set_bot_freq * 1.25 {
+                    return None;
+                }
+
+                let mut targets: Vec<(String, String, u8)> = Vec::with_capacity(indices.len());
+                let mut observed_tiers: Vec<u8> = Vec::with_capacity(indices.len());
+                for &idx in indices {
+                    let (side, fam) = &cands[idx].0;
+                    let obs_med_tier = if family_is_essence_only(slot_db, side, fam)
+                        || family_is_desecrated_only(slot_db, side, fam)
+                    {
+                        0u8
+                    } else {
+                        let mut tiers: Vec<u8> = top_hits
+                            .iter()
+                            .filter_map(|ex| ex.families.get(&cands[idx].0).copied())
+                            .filter(|&t| t > 0)
+                            .collect();
+                        if tiers.is_empty() {
+                            0u8
+                        } else {
+                            tiers.sort_unstable();
+                            tiers[tiers.len() / 2]
+                        }
+                    };
+                    observed_tiers.push(obs_med_tier);
+                    let max_tier = if obs_med_tier == 0 {
+                        0u8
+                    } else {
+                        obs_med_tier.clamp(1, 2)
+                    };
+                    targets.push((side.clone(), fam.clone(), max_tier));
+                }
+
+                // Unbiased median across ALL listings in `sub` matching every target family at or
+                // better than its target tier. If clamping to T1..=T2 excludes the observed cluster
+                // (e.g. T3 Attack Speed on 2H Weapons), allow up to observed median tier (capped at T3).
+                let collect_exact = |tgs: &[(String, String, u8)]| -> Vec<f64> {
+                    sub.iter()
+                        .filter(|ex| {
+                            tgs.iter().all(|(s, f, mt)| {
+                                ex.families
+                                    .get(&(s.clone(), f.clone()))
+                                    .is_some_and(|&t| *mt == 0 || t == 0 || t <= *mt)
+                            })
+                        })
+                        .map(|ex| ex.price_div)
+                        .collect()
+                };
+                let mut exact_prices = collect_exact(&targets);
+                if exact_prices.len() < 5 && observed_tiers.iter().any(|&t| t >= 3) {
+                    for (t_entry, &obs_t) in targets.iter_mut().zip(observed_tiers.iter()) {
+                        if obs_t >= 3 {
+                            t_entry.2 = obs_t.clamp(1, 3);
+                        }
+                    }
+                    exact_prices = collect_exact(&targets);
+                }
+                if exact_prices.len() < 5 {
+                    return None;
+                }
+                exact_prices.sort_by(f64::total_cmp);
+                let market_price_div = round_4dp(median_sorted(&exact_prices));
+                if market_price_div <= base_rounded * 2.0 {
+                    return None;
+                }
+                if market_price_div <= sub_p50 * 1.25 && market_price_div < sub_p75 * 0.75 {
+                    return None;
+                }
+
+                let support = exact_prices.len();
+                let score = (support as f64).ln_1p()
+                    * (market_price_div / base_rounded.max(0.1)).ln_1p();
+                Some((
+                    score,
+                    LearnedCraftArchetype {
+                        min_sockets,
+                        target_families: targets,
+                        market_price_div,
+                        base_cost_div: base_rounded,
+                        support,
+                    },
+                ))
+            };
+
+            // Apriori pass 1: frequent 2-family pairs in `top_q`.
+            let n_cands = cands.len();
+            let mut frequent_pair = vec![false; n_cands * n_cands];
+            let mut mined: Vec<(f64, LearnedCraftArchetype)> = Vec::new();
+            for i in 0..n_cands {
+                for j in (i + 1)..n_cands {
+                    let pair_top_cnt = top_q
+                        .iter()
+                        .filter(|ex| {
+                            ex.families.contains_key(&cands[i].0)
+                                && ex.families.contains_key(&cands[j].0)
+                        })
+                        .count();
+                    if pair_top_cnt < min_set_sup {
+                        continue;
+                    }
+                    frequent_pair[i * n_cands + j] = true;
+                    if let Some(item) = eval_itemset(&[i, j]) {
+                        mined.push(item);
+                    }
+                }
+            }
+
+            // Apriori pass 2: frequent 3-family triples whose 3 pairs all passed `min_set_sup`.
+            for i in 0..n_cands {
+                for j in (i + 1)..n_cands {
+                    if !frequent_pair[i * n_cands + j] {
+                        continue;
+                    }
+                    for k in (j + 1)..n_cands {
+                        if !frequent_pair[i * n_cands + k] || !frequent_pair[j * n_cands + k] {
+                            continue;
+                        }
+                        if let Some(item) = eval_itemset(&[i, j, k]) {
+                            mined.push(item);
+                        }
+                    }
+                }
+            }
+
+            mined.sort_by(|a, b| {
+                b.0.total_cmp(&a.0)
+                    .then_with(|| b.1.support.cmp(&a.1.support))
+                    .then_with(|| b.1.market_price_div.total_cmp(&a.1.market_price_div))
+                    .then_with(|| a.1.target_families.cmp(&b.1.target_families))
+            });
+
+            let dominant_price_floor = bucket_out
+                .first()
+                .map_or(0.0, |d| d.market_price_div * 0.25);
+
+            for (_, arch) in mined {
+                if bucket_out.len() >= max_emit {
+                    break;
+                }
+                if dominant_price_floor > 0.0 && arch.market_price_div < dominant_price_floor {
+                    continue;
+                }
+                let overlaps = bucket_out.iter().any(|existing| {
+                    archetype_targets_overlap_within_bucket(
+                        &existing.target_families,
+                        &arch.target_families,
+                    )
+                });
+                if overlaps {
+                    continue;
+                }
+                // Reject redundant pair recombinations whose families are ALREADY all covered
+                // across previously emitted archetypes in this bucket (forces genuine cluster
+                // diversity instead of emitting all 3 pairs `{A,B}, {A,C}, {B,C}` of 3 mods).
+                if !bucket_out.is_empty() {
+                    let introduces_new_family = arch.target_families.iter().any(|(sa, fa, _)| {
+                        !bucket_out.iter().any(|existing| {
+                            existing
+                                .target_families
+                                .iter()
+                                .any(|(sb, fb, _)| sa == sb && fa.eq_ignore_ascii_case(fb))
+                        })
+                    });
+                    if !introduces_new_family {
+                        continue;
+                    }
+                }
+                bucket_out.push(arch);
+            }
+
+            bucket_out
         };
-        exact_prices.sort_by(f64::total_cmp);
-        let market_price_div = round_4dp(median_sorted(&exact_prices));
-        let base_cost_div = round_4dp(base_cost_div);
 
-        if market_price_div <= base_cost_div * 2.0 {
-            return None;
-        }
-
-        Some(LearnedCraftArchetype {
-            min_sockets,
-            target_families: selected,
-            market_price_div,
-            base_cost_div,
-            support,
-        })
-    };
-
+    const MAX_SLOT_ARCHETYPES: usize = 3;
     let mut out: Vec<LearnedCraftArchetype> = Vec::new();
     if norm_max_sock > 0 {
         let ex_sock = norm_max_sock.saturating_add(1);
-        if let Some(arch) = build_for_bucket(ex_sock, 10) {
-            out.push(arch);
+        for arch in build_for_bucket(ex_sock, 10, 2) {
+            if out.len() < MAX_SLOT_ARCHETYPES {
+                out.push(arch);
+            }
         }
     }
-    if let Some(std_arch) = build_for_bucket(0, 5) {
-        let duplicate_targets = out
-            .iter()
-            .any(|a| a.target_families == std_arch.target_families);
-        if !duplicate_targets && out.len() < 2 {
-            out.push(std_arch);
+    let remaining = MAX_SLOT_ARCHETYPES.saturating_sub(out.len());
+    if remaining > 0 {
+        for std_arch in build_for_bucket(0, 5, remaining) {
+            if out.len() >= MAX_SLOT_ARCHETYPES {
+                break;
+            }
+            let duplicate_targets = out.iter().any(|a| {
+                a.target_families == std_arch.target_families
+                    || (a.min_sockets == std_arch.min_sockets
+                        && archetype_targets_overlap_within_bucket(
+                            &a.target_families,
+                            &std_arch.target_families,
+                        ))
+            });
+            if !duplicate_targets {
+                out.push(std_arch);
+            }
         }
     }
     out
@@ -5882,5 +6511,409 @@ Item Level: 82
             p_dex > p_res,
             "T1 +36 TO DEXTERITY ({p_dex:.3}d) must strictly outrank T8 +7% LIGHTNING RES ({p_res:.3}d)"
         );
+    }
+
+    #[test]
+    fn discover_slot_archetypes_mines_multi_cluster_heterogeneous_ring_and_solves_mdp() {
+        let pdb_json = r#"{
+            "Ring": {
+                "prefix": [
+                    {"family": "IncreasedLife", "tags": ["life"], "tiers": [
+                        {"ilvl": 54, "weight": 1000, "weight_known": true, "str": "+(120—139) to maximum Life", "name": "Virile"},
+                        {"ilvl": 44, "weight": 1000, "weight_known": true, "str": "+(100—119) to maximum Life", "name": "Athlete's"}
+                    ]},
+                    {"family": "ItemFoundRarityIncreasePrefix", "tags": ["drop"], "tiers": [
+                        {"ilvl": 47, "weight": 1000, "weight_known": true, "str": "(16—19)% increased Rarity of Items found", "name": "Hoarder's"},
+                        {"ilvl": 31, "weight": 1000, "weight_known": true, "str": "(13—15)% increased Rarity of Items found", "name": "Collector's"}
+                    ]},
+                    {"family": "PhysicalDamage", "tags": ["physical", "attack"], "tiers": [
+                        {"ilvl": 65, "weight": 1000, "weight_known": true, "str": "Adds (12—19) to (22—32) Physical Damage to Attacks", "name": "Flaring"}
+                    ]},
+                    {"family": "IncreasedMana", "tags": ["mana"], "tiers": [
+                        {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(165—179) to maximum Mana", "name": "Zaffre"}
+                    ]},
+                    {"family": "IncreasedAccuracy", "tags": ["attack"], "tiers": [
+                        {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(347—450) to Accuracy Rating", "name": "of the Deadeye"}
+                    ]}
+                ],
+                "suffix": [
+                    {"family": "ChaosResistance", "tags": ["chaos", "resistance"], "tiers": [
+                        {"ilvl": 75, "weight": 1000, "weight_known": true, "str": "+(24—27)% to Chaos Resistance", "name": "of Bameth"},
+                        {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(20—23)% to Chaos Resistance", "name": "of Exile"}
+                    ]},
+                    {"family": "ItemFoundRarityIncrease", "tags": ["drop"], "tiers": [
+                        {"ilvl": 40, "weight": 1000, "weight_known": true, "str": "(15—18)% increased Rarity of Items found", "name": "of Archaeology"}
+                    ]},
+                    {"family": "IncreasedCastSpeed", "tags": ["caster", "speed"], "tiers": [
+                        {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "(19—20)% increased Cast Speed", "name": "of Expertise"}
+                    ]},
+                    {"family": "FireResistance", "tags": ["fire", "resistance"], "tiers": [
+                        {"ilvl": 75, "weight": 1000, "weight_known": true, "str": "+(41—45)% to Fire Resistance", "name": "of Tzteosh"}
+                    ]},
+                    {"family": "Strength", "tags": ["attribute"], "tiers": [
+                        {"ilvl": 74, "weight": 1000, "weight_known": true, "str": "+(31—33) to Strength", "name": "of the Titan"}
+                    ]}
+                ],
+                "desecrated_prefix": [],
+                "desecrated_suffix": [],
+                "essence": [],
+                "perfect_essence": [],
+                "bloodmark": [],
+                "breach": [
+                    {"pool": "breach_minion", "gen": "suffix", "ilvl": 81, "str": "Minions have (45—52)% increased Critical Hit Chance"}
+                ]
+            }
+        }"#;
+        let pdb = Poe2Db::load_from_str(pdb_json).expect("parse synthetic Ring poe2db");
+        let epd = 300.0;
+        let now_s = 1_750_000_000;
+        let mut examples: Vec<SlotTrainingExample> = Vec::new();
+
+        // 70 cheap 0.15d floor rings (Mana + Fire Res / Strength / Accuracy).
+        for i in 0..70 {
+            examples.push(SlotTrainingExample {
+                base_type: "Gold Ring".into(),
+                price_ex: 0.15 * epd,
+                features: vec![
+                    ("+# to maximum Mana".into(), 170.0),
+                    (
+                        if i % 2 == 0 {
+                            "+#% to Fire Resistance".into()
+                        } else {
+                            "+# to Strength".into()
+                        },
+                        if i % 2 == 0 { 42.0 } else { 32.0 },
+                    ),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+        // 10 clean white/magic bases at 0.10d.
+        for _ in 0..10 {
+            examples.push(SlotTrainingExample {
+                base_type: "Amethyst Ring".into(),
+                price_ex: 0.10 * epd,
+                features: vec![("Item Rarity: Normal".into(), 1.0)],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+        // Cluster A (11 listings at 24d = 27.5% of top_q < 35%): T1 Life + Summed Dual-Side Rarity (35%) + Chaos Res.
+        for _ in 0..11 {
+            examples.push(SlotTrainingExample {
+                base_type: "Gold Ring".into(),
+                price_ex: 24.0 * epd,
+                features: vec![
+                    ("+# to maximum Life".into(), 132.0),
+                    ("#% increased Rarity of Items found".into(), 35.0),
+                    ("+#% to Chaos Resistance".into(), 26.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+        // Cluster B (11 listings at 18d = 27.5% of top_q < 35%): Flat Phys + Cast Speed.
+        for _ in 0..11 {
+            examples.push(SlotTrainingExample {
+                base_type: "Amethyst Ring".into(),
+                price_ex: 18.0 * epd,
+                features: vec![
+                    ("Adds # to # Physical Damage to Attacks".into(), 16.0),
+                    ("#% increased Cast Speed".into(), 20.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+        // 18 other expensive filler listings (Accuracy + Strength at 14d) so neither Cluster A nor B reaches 35% of top_q!
+        for _ in 0..18 {
+            examples.push(SlotTrainingExample {
+                base_type: "Gold Ring".into(),
+                price_ex: 14.0 * epd,
+                features: vec![
+                    ("+# to Accuracy Rating".into(), 410.0),
+                    ("+# to Strength".into(), 32.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+        // 20 drop-only Breach Minion rings at 60d carrying Mana + Fire Res: MUST be excluded so
+        // drop-only Breach jackpots never inflate Mana + Fire Res!
+        for _ in 0..20 {
+            examples.push(SlotTrainingExample {
+                base_type: "Breach Ring".into(),
+                price_ex: 60.0 * epd,
+                features: vec![
+                    ("Minions have #% increased Critical Hit Chance".into(), 48.0),
+                    ("+# to maximum Mana".into(), 172.0),
+                    ("+#% to Fire Resistance".into(), 43.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+
+        let archetypes = discover_slot_archetypes("Ring", &examples, epd, &pdb);
+        assert!(
+            archetypes.len() >= 2 && archetypes.len() <= 3,
+            "heterogeneous multi-cluster Ring must discover 2..=3 archetypes, got: {archetypes:?}"
+        );
+
+        let has_cluster_a = archetypes.iter().any(|a| {
+            let has_life = a.target_families.iter().any(|(_, f, _)| f == "IncreasedLife");
+            let has_rar_or_chaos = a.target_families.iter().any(|(_, f, _)| {
+                f == "ChaosResistance"
+                    || f == "ItemFoundRarityIncreasePrefix"
+                    || f == "ItemFoundRarityIncrease"
+            });
+            has_life && has_rar_or_chaos && (a.market_price_div - 24.0).abs() < 1.0
+        });
+        assert!(
+            has_cluster_a,
+            "Cluster A (Life + Dual-Side Rarity / ChaosRes at ~24d) must be discovered: {archetypes:?}"
+        );
+
+        let has_cluster_b = archetypes.iter().any(|a| {
+            a.target_families.iter().any(|(_, f, _)| f == "PhysicalDamage")
+                && a.target_families
+                    .iter()
+                    .any(|(_, f, _)| f == "IncreasedCastSpeed")
+                && (a.market_price_div - 18.0).abs() < 1.0
+        });
+        assert!(
+            has_cluster_b,
+            "Cluster B (PhysicalDamage + IncreasedCastSpeed at ~18d) must be discovered: {archetypes:?}"
+        );
+
+        let inflated_breach_mana = archetypes.iter().any(|a| {
+            a.target_families.iter().any(|(_, f, _)| f == "IncreasedMana")
+                && a.market_price_div > 5.0
+        });
+        assert!(
+            !inflated_breach_mana,
+            "drop-only Breach Minion listings must NOT inflate IncreasedMana archetype prices: {archetypes:?}"
+        );
+
+        // Verify EVERY discovered archetype solves cleanly in `solve_mdp_with_full_policy`.
+        let mut prices = poe2_craft_solver::SolverPrices::test_fixture();
+        prices.insert("Orb of Transmutation", 0.02);
+        prices.insert("Orb of Augmentation", 0.02);
+        prices.insert("Regal Orb", 0.06);
+        prices.insert("Exalted Orb", 0.08);
+        prices.insert("Orb of Alchemy", 0.10);
+        prices.insert("Chaos Orb", 1.0);
+        prices.insert("Orb of Annulment", 1.2);
+
+        for arch in &archetypes {
+            let targets: Vec<poe2_craft_sim::TargetModSpec> = arch
+                .target_families
+                .iter()
+                .map(|(side, fam, mt)| poe2_craft_sim::TargetModSpec {
+                    label: fam.clone(),
+                    side: if side == "prefix" {
+                        poe2_craft_sim::AffixSide::Prefix
+                    } else {
+                        poe2_craft_sim::AffixSide::Suffix
+                    },
+                    families: vec![fam.clone()],
+                    max_tier: (*mt > 0).then_some(*mt),
+                    allow_desecrated: true,
+                    allow_essence: true,
+                })
+                .collect();
+            let spec = poe2_craft_sim::MdpSpec {
+                name: "test ring".into(),
+                slot_key: "Ring".into(),
+                ilvl: 82,
+                start_rarity: poe2_craft_sim::StartRarity::Normal,
+                start_hits: Vec::new(),
+                start_junk_p: 0,
+                start_junk_s: 0,
+                start_desec_state: poe2_craft_sim::DESEC_NONE,
+                start_fractured: poe2_craft_sim::FRAC_NONE,
+                start_crafted_used: false,
+                targets,
+                recovery: poe2_craft_sim::RecoveryConfig {
+                    base_cost_div: arch.base_cost_div.max(0.05),
+                    recycle_3_to_1: true,
+                    corrupted: false,
+                    reforge_fee_div: 0.0,
+                    bailout_value_div: 0.0,
+                    partial_hit_resale_div: Default::default(),
+                },
+                market_price_div: Some(arch.market_price_div),
+                allow_catalysts: true,
+                allow_desecrate: false,
+                allow_lord_omens: false,
+                allow_annul: true,
+                allow_chaos: true,
+                allow_omen_of_light: false,
+                allow_essences: false,
+                allow_fracture: false,
+                side_split: false,
+                rollouts: 0,
+                seed: 42,
+                max_states: Some(12_000),
+            };
+            let (sol, _) = poe2_craft_sim::solve_mdp_with_full_policy(&pdb, &spec, &prices)
+                .unwrap_or_else(|e| {
+                    panic!("discovered archetype {arch:?} failed solve_mdp_with_full_policy: {e}")
+                });
+            assert!(
+                sol.expected_cost_div.is_finite() && sol.expected_cost_div > 0.0,
+                "expected finite positive MDP cost for {arch:?}, got {}",
+                sol.expected_cost_div
+            );
+        }
+    }
+
+    #[test]
+    fn discover_slot_archetypes_unlocks_low_ceiling_jewel_submarket_and_solves_mdp() {
+        let pdb_json = r#"{
+            "Ruby Jewel": {
+                "prefix": [
+                    {"family": "IncreasedPhysicalDamageReductionRatingPercent", "tags": ["defences"], "tiers": [
+                        {"ilvl": 1, "weight": 1000, "weight_known": true, "str": "(12—18)% increased Armour", "name": "Armoured"}
+                    ]},
+                    {"family": "PresenceRadius", "tags": ["aura"], "tiers": [
+                        {"ilvl": 1, "weight": 1000, "weight_known": true, "str": "(16—24)% increased Presence Area of Effect", "name": "Iconic"}
+                    ]},
+                    {"family": "MinionLife", "tags": ["minion"], "tiers": [
+                        {"ilvl": 1, "weight": 1000, "weight_known": true, "str": "Minions have (8—12)% increased maximum Life", "name": "Shepherd's"}
+                    ]}
+                ],
+                "suffix": [
+                    {"family": "CriticalStrikeMultiplier", "tags": ["critical"], "tiers": [
+                        {"ilvl": 1, "weight": 1000, "weight_known": true, "str": "(12—18)% increased Critical Damage Bonus", "name": "of Potency"}
+                    ]},
+                    {"family": "LifeRegenerationRate", "tags": ["life"], "tiers": [
+                        {"ilvl": 1, "weight": 1000, "weight_known": true, "str": "(6—9)% increased Life Regeneration rate", "name": "of Regeneration"}
+                    ]}
+                ],
+                "desecrated_prefix": [],
+                "desecrated_suffix": [],
+                "essence": [],
+                "perfect_essence": [],
+                "bloodmark": [],
+                "breach": []
+            }
+        }"#;
+        let pdb = Poe2Db::load_from_str(pdb_json).expect("parse synthetic Ruby Jewel poe2db");
+        let epd = 300.0;
+        let now_s = 1_750_000_000;
+        let mut examples: Vec<SlotTrainingExample> = Vec::new();
+
+        // 28 floor 0.01d jewels + 12 high-ROI 5.0d jewels (all < 8.0d!).
+        for _ in 0..28 {
+            examples.push(SlotTrainingExample {
+                base_type: "Ruby".into(),
+                price_ex: 0.01 * epd,
+                features: vec![
+                    ("Minions have #% increased maximum Life".into(), 10.0),
+                    ("#% increased Life Regeneration rate".into(), 7.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+        for _ in 0..12 {
+            examples.push(SlotTrainingExample {
+                base_type: "Ruby".into(),
+                price_ex: 5.0 * epd,
+                features: vec![
+                    ("#% increased Armour".into(), 16.0),
+                    ("#% increased Presence Area of Effect".into(), 22.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+
+        let archetypes = discover_slot_archetypes("Ruby Jewel", &examples, epd, &pdb);
+        assert!(
+            !archetypes.is_empty(),
+            "5d Ruby Jewel cluster (100x base cost) must not be blocked by rigid 8d floor"
+        );
+        assert!(
+            archetypes[0]
+                .target_families
+                .iter()
+                .any(|(_, f, _)| f == "IncreasedPhysicalDamageReductionRatingPercent")
+                && archetypes[0]
+                    .target_families
+                    .iter()
+                    .any(|(_, f, _)| f == "PresenceRadius"),
+            "expected Armour + PresenceRadius jewel archetype, got: {:?}",
+            archetypes[0]
+        );
+        assert!(
+            (archetypes[0].market_price_div - 5.0).abs() < 0.1,
+            "expected 5.0d unbiased median, got {}",
+            archetypes[0].market_price_div
+        );
+
+        let mut prices = poe2_craft_solver::SolverPrices::test_fixture();
+        prices.insert("Orb of Transmutation", 0.02);
+        prices.insert("Orb of Augmentation", 0.02);
+        prices.insert("Regal Orb", 0.06);
+        prices.insert("Exalted Orb", 0.08);
+        prices.insert("Orb of Alchemy", 0.10);
+        prices.insert("Chaos Orb", 1.0);
+        prices.insert("Orb of Annulment", 1.2);
+        let targets: Vec<poe2_craft_sim::TargetModSpec> = archetypes[0]
+            .target_families
+            .iter()
+            .map(|(side, fam, mt)| poe2_craft_sim::TargetModSpec {
+                label: fam.clone(),
+                side: if side == "prefix" {
+                    poe2_craft_sim::AffixSide::Prefix
+                } else {
+                    poe2_craft_sim::AffixSide::Suffix
+                },
+                families: vec![fam.clone()],
+                max_tier: (*mt > 0).then_some(*mt),
+                allow_desecrated: false,
+                allow_essence: false,
+            })
+            .collect();
+        let spec = poe2_craft_sim::MdpSpec {
+            name: "test ruby jewel".into(),
+            slot_key: "Ruby Jewel".into(),
+            ilvl: 82,
+            start_rarity: poe2_craft_sim::StartRarity::Normal,
+            start_hits: Vec::new(),
+            start_junk_p: 0,
+            start_junk_s: 0,
+            start_desec_state: poe2_craft_sim::DESEC_NONE,
+            start_fractured: poe2_craft_sim::FRAC_NONE,
+            start_crafted_used: false,
+            targets,
+            recovery: poe2_craft_sim::RecoveryConfig {
+                base_cost_div: archetypes[0].base_cost_div.max(0.05),
+                recycle_3_to_1: true,
+                corrupted: false,
+                reforge_fee_div: 0.0,
+                bailout_value_div: 0.0,
+                partial_hit_resale_div: Default::default(),
+            },
+            market_price_div: Some(archetypes[0].market_price_div),
+            allow_catalysts: false,
+            allow_desecrate: false,
+            allow_lord_omens: false,
+            allow_annul: true,
+            allow_chaos: true,
+            allow_omen_of_light: false,
+            allow_essences: false,
+            allow_fracture: false,
+            side_split: false,
+            rollouts: 0,
+            seed: 42,
+            max_states: Some(12_000),
+        };
+        let (sol, _) = poe2_craft_sim::solve_mdp_with_full_policy(&pdb, &spec, &prices)
+            .expect("discovered Ruby Jewel archetype must solve cleanly via MDP");
+        assert!(sol.expected_cost_div.is_finite() && sol.expected_cost_div > 0.0);
     }
 }
