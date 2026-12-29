@@ -216,6 +216,136 @@ fn build_quantile_thresholds(col: &[f64], max_thresholds: usize) -> Vec<f64> {
     out
 }
 
+/// High-resolution, purely data-driven candidate thresholds (`<= GBDT_HIST_MAX_THRESHOLDS`) for
+/// continuous monotone header quantities (`Energy Shield`, `Armour`, `Evasion`, `Weapon DPS`).
+///
+/// Combines uniform distinct-value quantiles with exact best-first 1D monotone CART splits on
+/// `(col, ys, ws)` so real discrete Trade2 filter breakpoints (e.g. top-end ES / Weapon DPS
+/// cliffs) are discovered straight from the slot's own market data at `<0.1ms` training cost
+/// without ever hardcoding a single threshold number.
+fn build_monotone_header_thresholds(
+    col: &[f64],
+    ys: &[f64],
+    ws: &[f64],
+    l2_reg: f64,
+    min_samples_leaf: usize,
+    max_thresholds: usize,
+) -> Vec<f64> {
+    let base_th = max_thresholds.clamp(2, GBDT_HIST_MAX_THRESHOLDS);
+    let mut vals: Vec<f64> = col.iter().copied().filter(|v| v.is_finite()).collect();
+    if vals.len() < 2 {
+        return Vec::new();
+    }
+    vals.sort_by(f64::total_cmp);
+    vals.dedup_by(|a, b| (*a - *b).abs() <= 1e-12);
+    if vals.len() <= base_th + 1 {
+        return vals.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect();
+    }
+
+    // 1. Exact best-first 1D monotone CART splits on sorted `(x, y, w)` rows (up to 16 exact
+    //    variance-reduction breakpoints across the full distribution, including high-end subtrees).
+    let mut pts: Vec<(f64, usize, f64, f64)> = col
+        .iter()
+        .enumerate()
+        .filter_map(|(i, &x)| {
+            let y = ys.get(i).copied()?;
+            let w = ws.get(i).copied()?;
+            (x.is_finite() && y.is_finite() && w.is_finite() && w > 0.0).then_some((x, i, y, w))
+        })
+        .collect();
+    pts.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+    let min_leaf = min_samples_leaf.max(4);
+    let find_best_1d_split = |lo: usize, hi: usize| -> Option<(f64, usize, f64)> {
+        let len = hi.saturating_sub(lo);
+        if len < 2 * min_leaf {
+            return None;
+        }
+        let (mut tot_wy, mut tot_w) = (0.0_f64, 0.0_f64);
+        for &(_, _, y, w) in &pts[lo..hi] {
+            tot_wy += y * w;
+            tot_w += w;
+        }
+        if tot_w <= 1e-12 {
+            return None;
+        }
+        let mean = tot_wy / tot_w;
+        let (mut gl, mut hl) = (0.0_f64, 0.0_f64);
+        let mut best: Option<(f64, usize, f64)> = None;
+        for i in lo..(hi - 1) {
+            let (x, _, y, w) = pts[i];
+            gl += (y - mean) * w;
+            hl += w;
+            let cl = i - lo + 1;
+            let cr = hi - (i + 1);
+            if cl < min_leaf || cr < min_leaf || pts[i + 1].0 <= x + 1e-12 {
+                continue;
+            }
+            let gr = -gl;
+            let hr = tot_w - hl;
+            let vl = gl / (hl + l2_reg);
+            let vr = gr / (hr + l2_reg);
+            if vl > vr + 1e-12 {
+                continue;
+            }
+            let gain = (gl * gl) / (hl + l2_reg) + (gr * gr) / (hr + l2_reg);
+            if gain <= 1e-9 {
+                continue;
+            }
+            let mid = 0.5 * (x + pts[i + 1].0);
+            let better = match best {
+                None => true,
+                Some((bg, _, bm)) => {
+                    gain > bg + 1e-12 || ((gain - bg).abs() <= 1e-12 && mid < bm)
+                }
+            };
+            if better {
+                best = Some((gain, i + 1, mid));
+            }
+        }
+        best
+    };
+
+    let mut merged: Vec<f64> = Vec::with_capacity(GBDT_HIST_MAX_THRESHOLDS);
+    let cart_budget = 16usize.min(GBDT_HIST_MAX_THRESHOLDS);
+    let mut intervals: Vec<(usize, usize, f64, usize, f64)> = Vec::new();
+    if let Some((g, split_pos, mid)) = find_best_1d_split(0, pts.len()) {
+        intervals.push((0, pts.len(), g, split_pos, mid));
+    }
+    while merged.len() < cart_budget && !intervals.is_empty() {
+        let best_idx = intervals
+            .iter()
+            .enumerate()
+            .max_by(|(_, a), (_, b)| a.2.total_cmp(&b.2).then_with(|| b.4.total_cmp(&a.4)))
+            .map(|(i, _)| i)
+            .unwrap_or(0);
+        let (lo, hi, _, split_pos, mid) = intervals.swap_remove(best_idx);
+        if merged.iter().all(|&t| (t - mid).abs() > 1e-9) {
+            merged.push(mid);
+        }
+        if let Some((g, sp, m)) = find_best_1d_split(lo, split_pos) {
+            intervals.push((lo, split_pos, g, sp, m));
+        }
+        if let Some((g, sp, m)) = find_best_1d_split(split_pos, hi) {
+            intervals.push((split_pos, hi, g, sp, m));
+        }
+    }
+
+    // 2. Fill remaining slots (`<= GBDT_HIST_MAX_THRESHOLDS`) with uniform distinct-value quantiles
+    //    so flat regions retain smooth resolution alongside the exact 1D breakpoints.
+    let q_cap = GBDT_HIST_MAX_THRESHOLDS.saturating_sub(merged.len()).max(base_th);
+    for mid in build_quantile_thresholds(col, q_cap) {
+        if merged.len() >= GBDT_HIST_MAX_THRESHOLDS {
+            break;
+        }
+        if merged.iter().all(|&t| (t - mid).abs() > 1e-9) {
+            merged.push(mid);
+        }
+    }
+    merged.sort_by(f64::total_cmp);
+    merged
+}
+
 impl SlotGbdtModel {
     /// Train a bit-exact deterministic GBDT directly from `slot_key`'s own ground-truth
     /// [`SlotTrainingExample`]s (requires `>= 30` valid examples) with default hyperparameters.
@@ -475,7 +605,21 @@ impl SlotGbdtModel {
             .collect();
         let thresholds_by_feat: Vec<Vec<f64>> = cols
             .iter()
-            .map(|c| build_quantile_thresholds(c, max_thresholds))
+            .enumerate()
+            .map(|(fi, c)| {
+                if monotone_inc[fi] {
+                    build_monotone_header_thresholds(
+                        c,
+                        &ys,
+                        &ws,
+                        l2_reg,
+                        min_samples_leaf,
+                        max_thresholds,
+                    )
+                } else {
+                    build_quantile_thresholds(c, max_thresholds)
+                }
+            })
             .collect();
         let mut bin_cols: Vec<Vec<u8>> = Vec::with_capacity(n_feats);
         for (fi, col) in cols.iter().enumerate() {
@@ -1231,5 +1375,44 @@ Item Level: 82";
             );
             prev_log = pred_log;
         }
+    }
+
+    #[test]
+    fn k39_monotone_header_cart_thresholds_discover_exact_high_end_breakpoint() {
+        // Dense low-range ES observations (40..280, >40 distinct values) would push coarse 12-bin
+        // quantiles far away from a sharp discrete step at 299 -> 300 ES. Best-first 1D monotone
+        // CART threshold discovery must pinpoint 299.5 straight from data with zero hardcoding.
+        let mut col = Vec::new();
+        let mut ys = Vec::new();
+        let mut ws = Vec::new();
+        for es in (40..=280).step_by(5) {
+            col.push(f64::from(es));
+            ys.push((2.0_f64 * 250.0).ln());
+            ws.push(1.0);
+        }
+        for &es in &[290.0, 294.0, 296.0, 298.0, 299.0] {
+            for _ in 0..3 {
+                col.push(es);
+                ys.push((15.0_f64 * 250.0).ln());
+                ws.push(1.0);
+            }
+        }
+        for &es in &[300.0, 302.0, 305.0, 310.0, 320.0, 335.0] {
+            for _ in 0..3 {
+                col.push(es);
+                ys.push((45.0_f64 * 250.0).ln());
+                ws.push(1.0);
+            }
+        }
+        let ths = build_monotone_header_thresholds(&col, &ys, &ws, 4.0, 4, GBDT_MAX_THRESHOLDS);
+        assert!(
+            ths.len() <= GBDT_HIST_MAX_THRESHOLDS,
+            "thresholds must respect stack histogram bound: {}",
+            ths.len()
+        );
+        assert!(
+            ths.iter().any(|&t| (t - 299.5).abs() < 1e-6),
+            "1D monotone CART thresholds must discover exact 299.5 breakpoint from data: {ths:?}"
+        );
     }
 }

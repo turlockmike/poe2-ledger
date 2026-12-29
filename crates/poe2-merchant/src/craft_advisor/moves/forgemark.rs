@@ -739,7 +739,7 @@ fn distinct_non_top<'a>(
 }
 
 /// Evaluate two stacked pending Forgemark / Bloodmark reveals simultaneously by reusing
-/// `two_mark_outcomes` (exact 5-bucket `(Top, Mid, Miss) x (Top, Mid, Miss)` independent product,
+/// `two_mark_outcomes` (exact 3×3 `(Top, Mid, Miss) × (Top, Mid, Miss)` independent product,
 /// synthesizing concrete 2-Fractured outcomes via `remove_two_mods_and_add(..., true)`).
 pub(super) fn evaluate_two_pending_marks(
     ctx: &MoveContext,
@@ -775,9 +775,10 @@ pub(super) fn evaluate_two_pending_marks(
     }
 }
 
-/// Exact independent product over `(Top, Mid, Miss) × (Top, Mid, Miss)` collapsed cleanly into
-/// 5 disjoint probability buckets (`Both Top`, `Top A + non-Top B`, `non-Top A + Top B`, `Mid only`,
-/// `Miss both`), preserving each mark's exact `Top` probability instead of inflating `Top` over `Mid`.
+/// Exact independent 3×3 product over `(Top, Mid, Miss) × (Top, Mid, Miss)` emitting every
+/// non-negligible joint cell (`<= 9` concrete outcomes). Preserving all 9 joint cells ensures
+/// high-value `Mid` outcomes on a high-leverage side (e.g. Hybrid ES prefixes projecting `> 900 ES`
+/// on Body Armour) are NEVER erased into `Miss` when the opposite side has larger `Miss`/`Mid` mass.
 fn two_mark_outcomes(ctx: &MoveContext, a: &Mark, b: &Mark, top_a: &str, top_b: &str) -> Vec<CandidateOutcome> {
     let same_side = ctx.parsed.mods[a.idx]
         .side
@@ -785,23 +786,18 @@ fn two_mark_outcomes(ctx: &MoveContext, a: &Mark, b: &Mark, top_a: &str, top_b: 
     let (pa_top, pa_mid, pa_miss) = a.bucket_probs();
     let (pb_top, pb_mid, pb_miss) = b.bucket_probs();
 
-    let p_both_top = pa_top * pb_top;
-    let p_top_a_only = pa_top * (pb_mid + pb_miss);
-    let p_top_b_only = (pa_mid + pa_miss) * pb_top;
-    let p_mid_both = pa_mid * pb_mid;
-    let p_mid_a_only = pa_mid * pb_miss;
-    let p_mid_b_only = pa_miss * pb_mid;
-    let p_mid_any = p_mid_both + p_mid_a_only + p_mid_b_only;
-    let p_neither = (pa_miss * pb_miss).max(0.0);
+    let p_tt = pa_top * pb_top;
+    let p_tm = pa_top * pb_mid;
+    let p_tx = pa_top * pb_miss;
+    let p_mt = pa_mid * pb_top;
+    let p_mm = pa_mid * pb_mid;
+    let p_mx = pa_mid * pb_miss;
+    let p_xt = pa_miss * pb_top;
+    let p_xm = pa_miss * pb_mid;
+    let p_xx = (pa_miss * pb_miss).max(0.0);
 
-    let sum = (p_both_top + p_top_a_only + p_top_b_only + p_mid_any + p_neither).max(1e-9);
-    let (p_both_top, p_top_a_only, p_top_b_only, p_mid_any, p_neither) = (
-        p_both_top / sum,
-        p_top_a_only / sum,
-        p_top_b_only / sum,
-        p_mid_any / sum,
-        p_neither / sum,
-    );
+    let sum = (p_tt + p_tm + p_tx + p_mt + p_mm + p_mx + p_xt + p_xm + p_xx).max(1e-9);
+    let norm = |p: f64| p / sum;
 
     let with_mods = |new_a: &str, new_b: &str| {
         Some(remove_two_mods_and_add(
@@ -815,64 +811,74 @@ fn two_mark_outcomes(ctx: &MoveContext, a: &Mark, b: &Mark, top_a: &str, top_b: 
         ))
     };
 
-    let mut outcomes = Vec::with_capacity(5);
-    if p_both_top > 1e-4 {
+    let mut outcomes = Vec::with_capacity(9);
+    if norm(p_tt) > 1e-4 {
         let label = format!("Both hit ({} + {})", short_mod_snippet(top_a), short_mod_snippet(top_b));
         outcomes.push(CandidateOutcome {
-            prob: p_both_top,
+            prob: norm(p_tt),
             ..CandidateOutcome::certain(label, with_mods(top_a, top_b))
         });
     }
-    if p_top_a_only > 1e-4 {
-        let pref_b = if pb_mid >= pb_miss { b.mid_mod() } else { b.missed_mod() };
-        let b_other = distinct_non_top(same_side, top_a, pref_b, b);
-        let label = format!("1 of 2 hit ({} + {})", short_mod_snippet(top_a), short_mod_snippet(b_other));
+    if norm(p_tm) > 1e-4 {
+        let mb = distinct_non_top(same_side, top_a, b.mid_mod(), b);
+        let label = format!("1 of 2 hit ({} + {})", short_mod_snippet(top_a), short_mod_snippet(mb));
         outcomes.push(CandidateOutcome {
-            prob: p_top_a_only,
-            ..CandidateOutcome::certain(label, with_mods(top_a, b_other))
+            prob: norm(p_tm),
+            ..CandidateOutcome::certain(label, with_mods(top_a, mb))
         });
     }
-    if p_top_b_only > 1e-4 {
-        let pref_a = if pa_mid >= pa_miss { a.mid_mod() } else { a.missed_mod() };
-        let a_other = distinct_non_top(same_side, top_b, pref_a, a);
-        let label = format!("1 of 2 hit ({} + {})", short_mod_snippet(a_other), short_mod_snippet(top_b));
+    if norm(p_tx) > 1e-4 {
+        let mb = distinct_miss_for_b(same_side, top_a, b);
+        let label = format!("1 of 2 hit ({} + miss {})", short_mod_snippet(top_a), b.slot);
         outcomes.push(CandidateOutcome {
-            prob: p_top_b_only,
-            ..CandidateOutcome::certain(label, with_mods(a_other, top_b))
+            prob: norm(p_tx),
+            ..CandidateOutcome::certain(label, with_mods(top_a, mb))
         });
     }
-    if p_mid_any > 1e-4 {
-        let (ma, mb, label) = if p_mid_both >= p_mid_a_only && p_mid_both >= p_mid_b_only {
-            let ma = a.mid_mod();
-            let mb = distinct_non_top(same_side, ma, b.mid_mod(), b);
-            (
-                ma,
-                mb,
-                format!("Mid ({} + {})", short_mod_snippet(ma), short_mod_snippet(mb)),
-            )
-        } else if p_mid_a_only >= p_mid_b_only {
-            let ma = a.mid_mod();
-            let mb = distinct_non_top(same_side, ma, b.missed_mod(), b);
-            (
-                ma,
-                mb,
-                format!("Mid ({} + miss {})", short_mod_snippet(ma), b.slot),
-            )
-        } else {
-            let mb = b.mid_mod();
-            let ma = distinct_non_top(same_side, mb, a.missed_mod(), a);
-            (
-                ma,
-                mb,
-                format!("Mid (miss {} + {})", a.slot, short_mod_snippet(mb)),
-            )
-        };
+    if norm(p_mt) > 1e-4 {
+        let ma = distinct_non_top(same_side, top_b, a.mid_mod(), a);
+        let label = format!("1 of 2 hit ({} + {})", short_mod_snippet(ma), short_mod_snippet(top_b));
         outcomes.push(CandidateOutcome {
-            prob: p_mid_any,
+            prob: norm(p_mt),
+            ..CandidateOutcome::certain(label, with_mods(ma, top_b))
+        });
+    }
+    if norm(p_mm) > 1e-4 {
+        let ma = a.mid_mod();
+        let mb = distinct_non_top(same_side, ma, b.mid_mod(), b);
+        let label = format!("Mid ({} + {})", short_mod_snippet(ma), short_mod_snippet(mb));
+        outcomes.push(CandidateOutcome {
+            prob: norm(p_mm),
             ..CandidateOutcome::certain(label, with_mods(ma, mb))
         });
     }
-    if p_neither > 1e-4 {
+    if norm(p_mx) > 1e-4 {
+        let ma = a.mid_mod();
+        let mb = distinct_miss_for_b(same_side, ma, b);
+        let label = format!("Mid ({} + miss {})", short_mod_snippet(ma), b.slot);
+        outcomes.push(CandidateOutcome {
+            prob: norm(p_mx),
+            ..CandidateOutcome::certain(label, with_mods(ma, mb))
+        });
+    }
+    if norm(p_xt) > 1e-4 {
+        let ma = distinct_miss_for_b(same_side, top_b, a);
+        let label = format!("1 of 2 hit (miss {} + {})", a.slot, short_mod_snippet(top_b));
+        outcomes.push(CandidateOutcome {
+            prob: norm(p_xt),
+            ..CandidateOutcome::certain(label, with_mods(ma, top_b))
+        });
+    }
+    if norm(p_xm) > 1e-4 {
+        let mb = b.mid_mod();
+        let ma = distinct_miss_for_b(same_side, mb, a);
+        let label = format!("Mid (miss {} + {})", a.slot, short_mod_snippet(mb));
+        outcomes.push(CandidateOutcome {
+            prob: norm(p_xm),
+            ..CandidateOutcome::certain(label, with_mods(ma, mb))
+        });
+    }
+    if norm(p_xx) > 1e-4 {
         let miss_a = a.missed_mod();
         let miss_b = distinct_miss_for_b(same_side, miss_a, b);
         let (synth_miss, algebra) = if !miss_a.is_empty() && !miss_b.is_empty() {
@@ -886,7 +892,7 @@ fn two_mark_outcomes(ctx: &MoveContext, a: &Mark, b: &Mark, top_a: &str, top_b: 
             )
         };
         outcomes.push(CandidateOutcome {
-            prob: p_neither,
+            prob: norm(p_xx),
             is_hit: false,
             algebra,
             ..CandidateOutcome::certain("Miss both reveals".to_string(), synth_miss)

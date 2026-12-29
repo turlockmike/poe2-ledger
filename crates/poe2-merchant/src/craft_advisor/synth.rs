@@ -194,12 +194,12 @@ fn build_synth_mod_entry(
     slot_key: &str,
     side_opt: Option<&str>,
     raw_text: &str,
-    quality_inc_pct: u8,
+    quality_pct: i32,
     crafted: bool,
     fractured: bool,
     desecrated: bool,
 ) -> Option<SynthModEntry> {
-    let lines = format_mod_lines(raw_text, quality_inc_pct, crafted, fractured, desecrated);
+    let lines = format_mod_lines(raw_text, quality_pct, crafted, fractured, desecrated);
     if lines.is_empty() {
         return None;
     }
@@ -243,14 +243,13 @@ fn render_explicit_entries(entries: &[SynthModEntry], slot_key: &str) -> Vec<Str
 
 fn format_mod_lines(
     raw_text: &str,
-    quality_inc_pct: u8,
+    quality_pct: i32,
     crafted: bool,
     fractured: bool,
     desecrated: bool,
 ) -> Vec<String> {
-    let base_clean = if quality_inc_pct > 0 {
-        let mult = 1.0 + (quality_inc_pct as f64) * 0.01;
-        scale_mod_numbers_floor(raw_text, mult)
+    let base_clean = if quality_pct != 0 {
+        poe2_craft_solver::scale_mod_text_by_quality_pct(raw_text, quality_pct)
     } else {
         strip_inline_roll_ranges(raw_text)
     };
@@ -852,7 +851,7 @@ pub fn remove_mod_and_add_with_side(
             &parsed.slot_key,
             Some(&m.side),
             &m.text,
-            m.quality_inc_pct,
+            m.effective_quality_pct(),
             m.crafted,
             m.fractured,
             m.desecrated,
@@ -940,7 +939,7 @@ pub fn add_mods_with_sides(
             &parsed.slot_key,
             Some(&m.side),
             &m.text,
-            m.quality_inc_pct,
+            m.effective_quality_pct(),
             m.crafted,
             m.fractured,
             m.desecrated,
@@ -1034,7 +1033,7 @@ pub fn strip_unfractured_mods_and_add_with_sides(
                 &parsed.slot_key,
                 Some(&m.side),
                 &m.text,
-                m.quality_inc_pct,
+                m.effective_quality_pct(),
                 m.crafted,
                 m.fractured,
                 m.desecrated,
@@ -1103,7 +1102,7 @@ pub fn fracture_existing_mod(base_text: &str, parsed: &ParsedItem, mod_idx: usiz
             &parsed.slot_key,
             Some(&m.side),
             &m.text,
-            m.quality_inc_pct,
+            m.effective_quality_pct(),
             m.crafted,
             is_frac,
             m.desecrated,
@@ -1145,7 +1144,7 @@ pub fn fracture_mod_and_reveal_two_forgemarks(
             &parsed.slot_key,
             Some(&m.side),
             &m.text,
-            m.quality_inc_pct,
+            m.effective_quality_pct(),
             m.crafted,
             is_frac,
             m.desecrated,
@@ -1307,7 +1306,7 @@ pub fn socket_astrids_creativity(base_text: &str, parsed: &ParsedItem) -> String
                 &parsed.slot_key,
                 Some(&m.side),
                 &m.text,
-                m.quality_inc_pct,
+                m.effective_quality_pct(),
                 m.crafted,
                 m.fractured,
                 m.desecrated,
@@ -1407,7 +1406,7 @@ pub fn remove_two_mods_and_add(
             &parsed.slot_key,
             Some(&m.side),
             &m.text,
-            m.quality_inc_pct,
+            m.effective_quality_pct(),
             m.crafted,
             m.fractured,
             m.desecrated,
@@ -1674,6 +1673,40 @@ fn remove_catalyst_quality_line(text: &str) -> String {
         .join("\n--------\n")
 }
 
+/// True when a newly added modifier line (`mod_text`) is scaled by `catalyst_kind` on `slot_key`,
+/// consulting `poe2db_1_0.json` `catalyst_mask` tags first and falling back to
+/// [`mod_matches_catalyst_kind`] when `poe2db` has no match.
+pub(crate) fn mod_text_matches_catalyst_with_db(
+    slot_key: &str,
+    side: &str,
+    mod_text: &str,
+    desecrated: bool,
+    catalyst_kind: &str,
+    pdb: &Poe2Db,
+) -> bool {
+    let low = mod_text.to_ascii_lowercase();
+    if low.contains("to maximum quality") || low.contains("effect of socketed") {
+        return false;
+    }
+    let tag_bit = catalyst_tag_for_quality_kind(catalyst_kind);
+    if !pdb.is_empty() && tag_bit != 0 {
+        let single_side = [side];
+        let sides: &[&str] = if side.is_empty() {
+            &["prefix", "suffix"]
+        } else {
+            &single_side
+        };
+        for &candidate_side in sides {
+            if let Some(mask) =
+                pdb.lookup_mod_catalyst_mask_opt(slot_key, candidate_side, "", mod_text, desecrated)
+            {
+                return (mask & tag_bit) != 0;
+            }
+        }
+    }
+    mod_matches_catalyst_kind(mod_text, catalyst_kind)
+}
+
 /// Remove the jewellery `Quality (<Kind>): +<N>%` header line and restore any catalyst-scaled
 /// explicit modifiers back to their unscaled `Q0%` base roll values (e.g. after
 /// `Omen of Catalysing Exaltation` consumes all jewellery quality on slam).
@@ -1807,7 +1840,7 @@ pub fn set_catalyst_quality_with_db(
             };
             (base_text, 0)
         } else {
-            (m.text.clone(), m.quality_inc_pct)
+            (m.text.clone(), m.effective_quality_pct())
         };
         if let Some(entry) = build_synth_mod_entry(
             &parsed.slot_key,

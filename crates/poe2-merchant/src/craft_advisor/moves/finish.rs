@@ -616,15 +616,17 @@ pub(super) fn catalyse(ctx: &MoveContext, warnings: &mut Vec<String>) -> Option<
 ///
 /// For any uncorrupted defence item (`Energy Shield`, `Armour`, or `Evasion Rating > 0`) or
 /// physical attack weapon (`Weapon DPS > 0`) at `Quality >= 20%`, projects the exact PoE2 local
-/// stat gained at `+1%` (`Q+1`) and `+2%` (`Q+2`) quality while holding `Quality` constant, and
-/// queries `LocalFactorModel::predict_item_local_scalar` (`~2us`). Emits a concise warning only
-/// when the trained model itself exhibits a steep discrete market cliff (`>= +15%` AND `>= +1.5d`).
+/// stat gained at `+1%` (`Q+1`), `+2%` (`Q+2`), and `+3%` (`Q+3`) quality while holding `Quality`
+/// constant, and queries `LocalFactorModel::predict_item_local_scalar` (`~2us`). Emits a concise
+/// warning only when the trained model itself exhibits a steep discrete market cliff
+/// (`>= +1.5d` AND (`>= +10%`, or `>= +3.0d` AND `>= +7%`) — calibrated for monotone GBDTs where
+/// smooth step transitions on high-value items still represent large multi-Divine breakpoints).
 pub(super) fn detect_valuation_cliff_warning(ctx: &MoveContext) -> Option<String> {
     let parsed = ctx.parsed;
     if parsed.corrupted
         || parsed.rarity.eq_ignore_ascii_case("Unique")
         || parsed.quality < 20
-        || parsed.quality > 98
+        || parsed.quality > 97
     {
         return None;
     }
@@ -649,13 +651,15 @@ pub(super) fn detect_valuation_cliff_warning(ctx: &MoveContext) -> Option<String
     }
 
     let cur_q = parsed.quality;
-    let q1 = cur_q.saturating_add(1);
-    let q2 = cur_q.saturating_add(2);
+    let q_steps: [u8; 3] = [
+        cur_q.saturating_add(1),
+        cur_q.saturating_add(2),
+        cur_q.saturating_add(3),
+    ];
     let q_scale = |new_q: u8| -> f64 {
         (1.0 + f64::from(new_q) * 0.01) / (1.0 + f64::from(cur_q) * 0.01)
     };
-    let s1 = q_scale(q1);
-    let s2 = q_scale(q2);
+    let scales = [q_scale(q_steps[0]), q_scale(q_steps[1]), q_scale(q_steps[2])];
 
     struct CliffHit {
         stat_tag: &'static str,
@@ -667,12 +671,19 @@ pub(super) fn detect_valuation_cliff_warning(ctx: &MoveContext) -> Option<String
     }
     let mut best: Option<CliffHit> = None;
 
+    let qualifies = |v: f64| -> bool {
+        if !v.is_finite() {
+            return false;
+        }
+        let delta = v - base_div;
+        delta >= 1.5 && (v >= base_div * 1.10 || (delta >= 3.0 && v >= base_div * 1.07))
+    };
+
     let mut check_stat = |stat_tag: &'static str,
                           cur_val: i32,
-                          val1: i32,
-                          val2: i32,
+                          vals: [i32; 3],
                           apply: fn(&mut ParsedItem, i32)| {
-        if cur_val <= 0 || (val1 <= cur_val && val2 <= cur_val) {
+        if cur_val <= 0 || vals.iter().all(|&v| v <= cur_val) {
             return;
         }
         let eval_at = |v: i32| -> f64 {
@@ -690,18 +701,21 @@ pub(super) fn detect_valuation_cliff_warning(ctx: &MoveContext) -> Option<String
                 epd,
             )
         };
-        let v1 = eval_at(val1);
-        let v2 = eval_at(val2);
-        let q1_qualifies = v1.is_finite() && v1 >= base_div * 1.15 && (v1 - base_div) >= 1.5;
-        let q2_qualifies = v2.is_finite() && v2 >= base_div * 1.15 && (v2 - base_div) >= 1.5;
-
-        let chosen = if q1_qualifies && (!q2_qualifies || v2 <= v1 + 0.25) {
-            Some((q1, val1, v1))
-        } else if q2_qualifies {
-            Some((q2, val2, v2))
-        } else {
-            None
-        };
+        let preds = [eval_at(vals[0]), eval_at(vals[1]), eval_at(vals[2])];
+        // Pick the smallest quality step that crosses the cliff, only advancing to a higher step
+        // when it adds a further meaningful jump (`> +0.25d`).
+        let mut chosen: Option<(u8, i32, f64)> = None;
+        for idx in 0..3 {
+            if qualifies(preds[idx]) {
+                match chosen {
+                    None => chosen = Some((q_steps[idx], vals[idx], preds[idx])),
+                    Some((_, _, prev_v)) if preds[idx] > prev_v + 0.25 => {
+                        chosen = Some((q_steps[idx], vals[idx], preds[idx]));
+                    }
+                    _ => {}
+                }
+            }
+        }
         if let Some((target_q, target_val, cliff_div)) = chosen {
             let delta_div = cliff_div - base_div;
             if best.as_ref().is_none_or(|b| delta_div > b.delta_div) {
@@ -722,8 +736,11 @@ pub(super) fn detect_valuation_cliff_warning(ctx: &MoveContext) -> Option<String
         check_stat(
             "ES",
             cur,
-            (f64::from(cur) * s1).round() as i32,
-            (f64::from(cur) * s2).round() as i32,
+            [
+                (f64::from(cur) * scales[0]).round() as i32,
+                (f64::from(cur) * scales[1]).round() as i32,
+                (f64::from(cur) * scales[2]).round() as i32,
+            ],
             |p, v| p.energy_shield = v,
         );
     }
@@ -732,8 +749,11 @@ pub(super) fn detect_valuation_cliff_warning(ctx: &MoveContext) -> Option<String
         check_stat(
             "Armour",
             cur,
-            (f64::from(cur) * s1).round() as i32,
-            (f64::from(cur) * s2).round() as i32,
+            [
+                (f64::from(cur) * scales[0]).round() as i32,
+                (f64::from(cur) * scales[1]).round() as i32,
+                (f64::from(cur) * scales[2]).round() as i32,
+            ],
             |p, v| p.armour = v,
         );
     }
@@ -742,17 +762,27 @@ pub(super) fn detect_valuation_cliff_warning(ctx: &MoveContext) -> Option<String
         check_stat(
             "Evasion",
             cur,
-            (f64::from(cur) * s1).round() as i32,
-            (f64::from(cur) * s2).round() as i32,
+            [
+                (f64::from(cur) * scales[0]).round() as i32,
+                (f64::from(cur) * scales[1]).round() as i32,
+                (f64::from(cur) * scales[2]).round() as i32,
+            ],
             |p, v| p.evasion = v,
         );
     }
     if has_phys_weapon {
         let cur = parsed.total_dps.round() as i32;
         let ele_dps = (parsed.total_dps - parsed.phys_dps).max(0.0);
-        let d1 = (ele_dps + parsed.phys_dps * s1).round() as i32;
-        let d2 = (ele_dps + parsed.phys_dps * s2).round() as i32;
-        check_stat("DPS", cur, d1, d2, |p, v| p.total_dps = f64::from(v));
+        check_stat(
+            "DPS",
+            cur,
+            [
+                (ele_dps + parsed.phys_dps * scales[0]).round() as i32,
+                (ele_dps + parsed.phys_dps * scales[1]).round() as i32,
+                (ele_dps + parsed.phys_dps * scales[2]).round() as i32,
+            ],
+            |p, v| p.total_dps = f64::from(v),
+        );
     }
 
     best.map(|hit| {

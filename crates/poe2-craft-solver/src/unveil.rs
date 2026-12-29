@@ -372,7 +372,8 @@ pub struct StrippedVeilInfo {
 pub fn strip_veiled_placeholder_detailed(item_text: &str) -> StrippedVeilInfo {
     let raw_lines: Vec<&str> = item_text.lines().collect();
     let mut skip = vec![false; raw_lines.len()];
-    let mut side: Option<&'static str> = None;
+    let mut saw_prefix = false;
+    let mut saw_suffix = false;
     let mut is_forgemark = false;
 
     // Match `has_unrevealed_veil`: when `Item Level:` is present, only scan modifier lines after
@@ -400,12 +401,10 @@ pub fn strip_veiled_placeholder_detailed(item_text: &str) -> StrippedVeilInfo {
         if is_placeholder || is_unrev_hdr {
             skip[i] = true;
             let low = ln.to_ascii_lowercase();
-            if side.is_none() {
-                if low.contains("prefix") {
-                    side = Some("prefix");
-                } else if low.contains("suffix") {
-                    side = Some("suffix");
-                }
+            if low.contains("prefix") {
+                saw_prefix = true;
+            } else if low.contains("suffix") {
+                saw_suffix = true;
             }
             if low.contains("forgemark")
                 || low.contains("bloodmark")
@@ -420,20 +419,22 @@ pub fn strip_veiled_placeholder_detailed(item_text: &str) -> StrippedVeilInfo {
             if is_placeholder && i > 0 {
                 let prev = raw_lines[i - 1].trim();
                 let prev_low = prev.to_ascii_lowercase();
+                // Strip any immediately preceding Ctrl+Alt+C `{ ... Modifier ... }` header for
+                // this placeholder (including live PoE2 1.0 `{ Prefix Modifier "" (Tier: 1) }` /
+                // `{ Suffix Modifier "" (Tier: 1) }` above `Greater Forgemark — Unscalable Value`).
                 if prev.starts_with('{')
                     && prev.ends_with('}')
-                    && (prev_low.contains("desecrated")
+                    && (prev_low.contains("modifier")
+                        || prev_low.contains("desecrated")
                         || prev_low.contains("veiled")
                         || prev_low.contains("forgemark")
                         || prev_low.contains("bloodmark"))
                 {
                     skip[i - 1] = true;
-                    if side.is_none() {
-                        if prev_low.contains("prefix") {
-                            side = Some("prefix");
-                        } else if prev_low.contains("suffix") {
-                            side = Some("suffix");
-                        }
+                    if prev_low.contains("prefix") {
+                        saw_prefix = true;
+                    } else if prev_low.contains("suffix") {
+                        saw_suffix = true;
                     }
                     if prev_low.contains("forgemark") || prev_low.contains("bloodmark") {
                         is_forgemark = true;
@@ -442,6 +443,15 @@ pub fn strip_veiled_placeholder_detailed(item_text: &str) -> StrippedVeilInfo {
             }
         }
     }
+
+    // If stripped placeholders span BOTH sides (e.g. a 2x Forgemark item holding one Prefix mark
+    // and one Suffix mark), leave `side` as `None` so downstream F8 unveiling infers the active
+    // Reforging Bench side from the offered choices rather than forcing Suffix choices onto Prefix.
+    let side = match (saw_prefix, saw_suffix) {
+        (true, false) => Some("prefix"),
+        (false, true) => Some("suffix"),
+        _ => None,
+    };
 
     let mut out = Vec::with_capacity(raw_lines.len());
     for (i, ln) in raw_lines.into_iter().enumerate() {
@@ -1641,7 +1651,81 @@ Item Level: 81
             stripped_rev.contains("{ Desecrated Prefix Modifier }"),
             "revealed Desecrated header must NOT be stripped"
         );
+    }
 
+    #[test]
+    fn strip_veiled_placeholder_strips_ctrl_alt_c_greater_forgemark_headers_and_tracks_side() {
+        // 1. 2x Forgemark spanning BOTH Prefix & Suffix (`Loath Guardian` live PoE2 1.0 text):
+        //    must strip BOTH `{ Prefix/Suffix Modifier "" (Tier: 1) }` headers and BOTH
+        //    `Greater Forgemark — Unscalable Value` lines, set `is_forgemark = true`, and leave
+        //    `side = None` (ambiguous across P+S so F8 infers the active Reforging Bench side).
+        let loath_2x = "\
+Item Class: Body Armours
+Rarity: Rare
+Loath Guardian
+Vile Robe
+--------
+Quality: +20% (augmented)
+Energy Shield: 793 (augmented)
+--------
+Sockets: S S S
+--------
+Item Level: 81
+--------
+54% increased Armour, Evasion and Energy Shield (rune)
+--------
+{ Prefix Modifier \"Unfaltering\" (Tier: 1) — Energy Shield }
+102(101-110)% increased Energy Shield
+{ Desecrated Prefix Modifier \"Incandescent\" (Tier: 2) — Energy Shield }
++87(81-90) to maximum Energy Shield
+{ Prefix Modifier \"\" (Tier: 1) }
+Greater Forgemark — Unscalable Value
+{ Suffix Modifier \"of Suffusion\" (Tier: 1) — Energy Shield }
+26(24-27)% increased Energy Shield Recharge Rate
+{ Suffix Modifier \"of the Virtuoso\" (Tier: 1) — Attribute }
++31(31-33) to Intelligence
+{ Suffix Modifier \"\" (Tier: 1) }
+Greater Forgemark — Unscalable Value";
 
+        let info_2x = strip_veiled_placeholder_detailed(loath_2x);
+        assert!(info_2x.is_forgemark, "2x Greater Forgemark must set is_forgemark=true");
+        assert_eq!(
+            info_2x.side, None,
+            "P+S 2x Forgemark must leave side=None so F8 infers side from offered choices"
+        );
+        assert!(
+            !info_2x.stripped.contains("Greater Forgemark"),
+            "all Greater Forgemark lines must be stripped: {}",
+            info_2x.stripped
+        );
+        assert!(
+            !info_2x.stripped.contains("Modifier \"\""),
+            "orphan empty-name Forgemark headers must be stripped: {}",
+            info_2x.stripped
+        );
+        let parsed_2x = crate::parse_poe2_item(&info_2x.stripped, &crate::Poe2Db::empty())
+            .expect("parse stripped Loath Guardian");
+        assert_eq!(parsed_2x.mods.len(), 4, "4 real revealed mods must survive cleanly");
+
+        // 2. Single-side `Greater Forgemark` under `{ Prefix Modifier "" (Tier: 1) }`:
+        //    must strip header, set `is_forgemark = true`, and preserve `side = Some("prefix")`.
+        let dusk_1x_prefix = "\
+Item Class: Gloves
+Rarity: Rare
+Dusk Knuckle
+Vaal Gloves
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"\" (Tier: 1) }
+Greater Forgemark — Unscalable Value
+{ Suffix Modifier \"of the Virtuoso\" (Tier: 1) — Attribute }
++31(31-33) to Intelligence";
+
+        let info_1x = strip_veiled_placeholder_detailed(dusk_1x_prefix);
+        assert!(info_1x.is_forgemark);
+        assert_eq!(info_1x.side, Some("prefix"));
+        assert!(!info_1x.stripped.contains("Greater Forgemark"));
+        assert!(!info_1x.stripped.contains("Modifier \"\""));
     }
 }

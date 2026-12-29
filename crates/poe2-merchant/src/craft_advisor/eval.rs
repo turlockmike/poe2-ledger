@@ -11,7 +11,7 @@
 #![forbid(unsafe_code)]
 
 use crate::craft_advisor::moves::{
-    CandidateMove, MoveGenMode, OutcomeAlgebra, generate_candidate_moves_with_mode,
+    CandidateMove, CandidateOutcome, MoveGenMode, OutcomeAlgebra, generate_candidate_moves_with_mode,
 };
 use crate::craft_advisor::policy_iter::{
     CycleSummary, MAX_POLICY_STATES, PolicyAction, PolicyNode, PolicyTarget, PolicyTransition,
@@ -669,6 +669,54 @@ pub fn score_candidates_with_batch_prices_checked(
     )
 }
 
+/// Enforce bucket monotonicity (`Miss <= Mid <= Hit`) for 1D ordered pool moves while
+/// respecting the 2D partial order of joint two-mod moves (`Both hit`, `1 of 2 hit`, `Miss both`),
+/// where a `Mid` on the high-leverage side (e.g. Hybrid ES Prefix) is NOT dominated by a `Top`
+/// on the weaker side (e.g. Resistance Suffix).
+fn clamp_bucket_monotonicity(outcomes: &[CandidateOutcome], resolved: &mut [f64]) {
+    if resolved.len() < 2 {
+        return;
+    }
+    let has_mid = outcomes.iter().any(|o| o.label.starts_with("Mid "));
+    let has_miss = outcomes.iter().any(|o| o.label.starts_with("Miss "));
+    if !has_mid && !has_miss {
+        return;
+    }
+    let is_two_mod_joint = outcomes.iter().any(|o| {
+        o.label.starts_with("Both hit")
+            || o.label.starts_with("1 of 2 hit")
+            || o.label.starts_with("Miss both")
+    });
+    if is_two_mod_joint {
+        // In a 2D product, only `Miss both*` is dominated by the best non-miss outcome.
+        let max_non_miss = outcomes
+            .iter()
+            .enumerate()
+            .filter(|(_, o)| !o.label.starts_with("Miss both"))
+            .map(|(i, _)| resolved[i])
+            .fold(0.0_f64, f64::max);
+        for (idx, out) in outcomes.iter().enumerate() {
+            if out.label.starts_with("Miss both") && resolved[idx] > max_non_miss {
+                resolved[idx] = max_non_miss;
+            }
+        }
+        return;
+    }
+    let mut running_cap = resolved[0];
+    for (idx, out) in outcomes.iter().enumerate() {
+        if out.label.starts_with("Mid ") || out.label.starts_with("Miss ") {
+            if idx > 0 {
+                if resolved[idx] > running_cap {
+                    resolved[idx] = running_cap;
+                }
+                running_cap = resolved[idx];
+            }
+        } else {
+            running_cap = resolved[idx];
+        }
+    }
+}
+
 /// Build a [`PolicyAction`] for candidate move `cand` at state `state_v0` using root-anchored
 /// `v0_by_canon_hash`, preserving the exact Pass 1 / Pass 2 / `Mid` / `Miss` `V_0` monotonicity
 /// clamp and mapping every outcome whose canonical hash is in `hash_to_node` to a graph edge
@@ -755,23 +803,7 @@ fn build_policy_action(
         resolved_v0.push(round_4dp(raw_val));
     }
 
-    let has_mid = cand.outcomes.iter().any(|o| o.label.starts_with("Mid "));
-    let has_miss = cand.outcomes.iter().any(|o| o.label.starts_with("Miss "));
-    if (has_mid || has_miss) && resolved_v0.len() >= 2 {
-        let mut running_cap = resolved_v0[0];
-        for (idx, out) in cand.outcomes.iter().enumerate() {
-            if out.label.starts_with("Mid ") || out.label.starts_with("Miss ") {
-                if idx > 0 {
-                    if resolved_v0[idx] > running_cap {
-                        resolved_v0[idx] = running_cap;
-                    }
-                    running_cap = resolved_v0[idx];
-                }
-            } else {
-                running_cap = resolved_v0[idx];
-            }
-        }
-    }
+    clamp_bucket_monotonicity(&cand.outcomes, &mut resolved_v0);
 
     let mut transitions: Vec<PolicyTransition> = Vec::with_capacity(cand.outcomes.len());
     for (out_idx, out) in cand.outcomes.iter().enumerate() {
@@ -1618,22 +1650,8 @@ pub fn score_candidates_with_policy_and_cycles(
             resolved_vals.push(round_4dp(raw_val));
         }
 
-        let has_mid = cand.outcomes.iter().any(|o| o.label.starts_with("Mid "));
-        let has_miss = cand.outcomes.iter().any(|o| o.label.starts_with("Miss "));
-        if !is_stop && !is_placeholder_unveil && (has_mid || has_miss) && resolved_vals.len() >= 2 {
-            let mut running_cap = resolved_vals[0];
-            for (idx, out) in cand.outcomes.iter().enumerate() {
-                if out.label.starts_with("Mid ") || out.label.starts_with("Miss ") {
-                    if idx > 0 {
-                        if resolved_vals[idx] > running_cap {
-                            resolved_vals[idx] = running_cap;
-                        }
-                        running_cap = resolved_vals[idx];
-                    }
-                } else {
-                    running_cap = resolved_vals[idx];
-                }
-            }
+        if !is_stop && !is_placeholder_unveil {
+            clamp_bucket_monotonicity(&cand.outcomes, &mut resolved_vals);
         }
 
         // Exact Howard Policy Iteration / Tarjan SCC continuation substitution: AFTER the V_0

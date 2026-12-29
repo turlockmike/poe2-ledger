@@ -18,7 +18,9 @@ use crate::craft_advisor::moves::{
     CandidateMove, MoveGenMode, generate_candidate_moves_with_mode,
 };
 use crate::craft_advisor::pool_eval::{enter_scoped_pool_cache, evaluate_normal_pool_move};
-use crate::craft_advisor::synth::{remove_mod_and_add_with_side, set_catalyst_quality};
+use crate::craft_advisor::synth::{
+    mod_text_matches_catalyst_with_db, remove_mod_and_add_with_side,
+};
 use crate::history::hash_item_text;
 use crate::local_model::{
     LocalFactorModel, ModelOverridesFile, load_local_factor_model_cached_arc,
@@ -130,20 +132,7 @@ fn detect_catalyst_kind_from_text(text: &str) -> Option<String> {
     None
 }
 
-fn apply_catalyst_and_project(
-    added: String,
-    base_quality: u8,
-    pdb: &Poe2Db,
-    cat_kind: Option<&str>,
-) -> (String, String) {
-    let unprojected = if let Some(kind) = cat_kind
-        && base_quality > 0
-        && let Ok(re_parsed) = parse_poe2_item(&added, pdb)
-    {
-        set_catalyst_quality(&added, &re_parsed, base_quality, kind)
-    } else {
-        added
-    };
+fn project_candidate_defences(unprojected: String, pdb: &Poe2Db) -> (String, String) {
     let projected = if let Ok(re_parsed) = parse_poe2_item(&unprojected, pdb)
         && let Some(proj) = project_unfinished_defences_for_poe2price(&unprojected, &re_parsed)
     {
@@ -152,6 +141,40 @@ fn apply_catalyst_and_project(
         unprojected.clone()
     };
     (unprojected, projected)
+}
+
+/// Scale ONLY a newly unveiled/rolled modifier by an existing jewellery Catalyst quality (`Q%`),
+/// consulting `poe2db_1_0.json` catalyst tags first. Existing `Ctrl+Alt+C` modifiers are already
+/// scaled once by `remove_mod_and_add_with_side` via `m.effective_quality_pct()`, so scaling only
+/// the newly added modifier avoids destructive whole-item unscale/rescale round-trips.
+fn maybe_scale_new_unveil_mod(
+    option_text: &str,
+    slot_key: &str,
+    side: Option<&str>,
+    is_desecrated: bool,
+    base_quality: u8,
+    cat_kind: Option<&str>,
+    pdb: &Poe2Db,
+) -> String {
+    let trimmed = option_text.trim();
+    if base_quality == 0 {
+        return trimmed.to_string();
+    }
+    let Some(kind) = cat_kind else {
+        return trimmed.to_string();
+    };
+    if mod_text_matches_catalyst_with_db(
+        slot_key,
+        side.unwrap_or(""),
+        trimmed,
+        is_desecrated,
+        kind,
+        pdb,
+    ) {
+        poe2_craft_solver::scale_mod_text_by_quality_pct(trimmed, i32::from(base_quality))
+    } else {
+        trimmed.to_string()
+    }
 }
 
 fn synthesize_unveil_candidate(
@@ -163,17 +186,26 @@ fn synthesize_unveil_candidate(
     pdb: &Poe2Db,
     cat_kind: Option<&str>,
 ) -> (String, String) {
+    let scaled_opt = maybe_scale_new_unveil_mod(
+        option_text,
+        &parsed_base.slot_key,
+        side,
+        !is_forgemark,
+        parsed_base.quality,
+        cat_kind,
+        pdb,
+    );
     let added = remove_mod_and_add_with_side(
         stripped_text,
         parsed_base,
         None,
-        Some(option_text.trim()),
+        Some(&scaled_opt),
         side,
         false,
         is_forgemark,
         !is_forgemark,
     );
-    apply_catalyst_and_project(added, parsed_base.quality, pdb, cat_kind)
+    project_candidate_defences(added, pdb)
 }
 
 fn infer_unveil_side(
@@ -584,8 +616,24 @@ where
                 && out.prob > 0.0
                 && let Some(raw_txt) = out.synthesized_text
             {
-                let (unproj, proj) =
-                    apply_catalyst_and_project(raw_txt, parsed_base.quality, ctx.pdb, cat_kind.as_deref());
+                let (unproj, proj) = if cat_kind.is_some()
+                    && parsed_base.quality > 0
+                    && let Ok(re_parsed) = parse_poe2_item(&raw_txt, ctx.pdb)
+                    && let Some(new_mod) = re_parsed.mods.last()
+                    && re_parsed.mods.len() > parsed_base.mods.len()
+                {
+                    synthesize_unveil_candidate(
+                        &stripped_info.stripped,
+                        &parsed_base,
+                        &new_mod.text,
+                        Some(side),
+                        false,
+                        ctx.pdb,
+                        cat_kind.as_deref(),
+                    )
+                } else {
+                    project_candidate_defences(raw_txt, ctx.pdb)
+                };
                 reroll_items.push(RerollOutcomeItem {
                     prob: out.prob,
                     unproj_text: unproj,

@@ -13467,3 +13467,469 @@ Greater Forgemark — Unscalable Value";
         scored_reveal.outcomes
     );
 }
+
+#[test]
+fn k37_forgemark_2x_stacked_joint_reveal_body_armour() {
+    // Regression test for live `Loath Guardian` (craft_history line 931) with realistic Body Armour
+    // (INT) prefix weights (`Spirit` ~7.7%, `Hybrid ES+FlatES` ~15.4%, `Hybrid ES+Life` ~15.4%,
+    // `Life` ~41.0%, `Thorns` ~20.5%) where `pa_miss > pa_mid` AND bricking P3 into Flat Life
+    // lowers GBDT value below unrevealed Fair (6d -> ~2d), while Hybrid ES projects >900 ES!
+    // Verifies:
+    //   1. `two_mark_outcomes` preserves all 3x3 `(Top, Mid, Miss) x (Top, Mid, Miss)` cells so
+    //      Hybrid ES (`Mid_A`, 33.3% mass) is NEVER erased into `Miss_A` (`+89 Life`)!
+    //   2. `eval.rs` 2D monotonicity clamp NEVER chops `Mid_A` (Hybrid ES) down to `(Miss_A, Top_B)`.
+    //   3. Synthesized Hybrid ES outcomes properly project `> 900 ES` AND `Reveal Forgemark (2x)`
+    //      EV strictly exceeds unrevealed Fair (`net_div > 0.0`)!
+    let raw = r#"{
+      "Body Armour (INT)": {
+        "prefix": [
+          {"family":"DefencesPercent","tags":["defences"],"tiers":[{"ilvl":75,"weight":1000,"str":"(101—110)% increased Energy Shield","name":"Unfaltering"}]},
+          {"family":"BaseLocalDefences","tags":["defences"],"tiers":[{"ilvl":75,"weight":1000,"str":"+(81—90) to maximum Energy Shield","name":"Incandescent"}]},
+          {"family":"BaseLocalDefencesAndDefencePercent","tags":["defences"],"tiers":[
+            {"ilvl":78,"weight":1000,"str":"+(26—30) to maximum Energy Shield(39—42)% increased Energy Shield","name":"Seraphim's"},
+            {"ilvl":60,"weight":1000,"str":"+(21—25) to maximum Energy Shield(33—38)% increased Energy Shield","name":"Djinn's"},
+            {"ilvl":46,"weight":1000,"str":"+(17—20) to maximum Energy Shield(27—32)% increased Energy Shield","name":"Naga's"}
+          ]},
+          {"family":"BaseLocalDefencesAndLife","tags":["defences","life"],"tiers":[
+            {"ilvl":78,"weight":1000,"str":"(39—42)% increased Energy Shield+(42—49) to maximum Life","name":"Elysian"},
+            {"ilvl":60,"weight":1000,"str":"(33—38)% increased Energy Shield+(33—41) to maximum Life","name":"Celestial"},
+            {"ilvl":46,"weight":1000,"str":"(27—32)% increased Energy Shield+(26—32) to maximum Life","name":"Saintly"}
+          ]},
+          {"family":"BaseSpirit","tags":["spirit"],"tiers":[
+            {"ilvl":78,"weight":100,"str":"+(57—61) to Spirit","name":"of the Spirit"},
+            {"ilvl":65,"weight":200,"str":"+(54—56) to Spirit","name":"of the Spirit"},
+            {"ilvl":60,"weight":300,"str":"+(51—53) to Spirit","name":"of the Spirit"},
+            {"ilvl":54,"weight":400,"str":"+(47—50) to Spirit","name":"of the Spirit"},
+            {"ilvl":46,"weight":500,"str":"+(43—46) to Spirit","name":"of the Spirit"}
+          ]},
+          {"family":"IncreasedLife","tags":["life"],"tiers":[
+            {"ilvl":75,"weight":2000,"str":"+(200—224) to maximum Life","name":"Vigorous"},
+            {"ilvl":60,"weight":2000,"str":"+(140—159) to maximum Life","name":"Stout"},
+            {"ilvl":46,"weight":2000,"str":"+(100—119) to maximum Life","name":"Sanguine"},
+            {"ilvl":38,"weight":2000,"str":"+(80—99) to maximum Life","name":"Hale"}
+          ]},
+          {"family":"Thorns","tags":["damage"],"tiers":[
+            {"ilvl":74,"weight":2000,"str":"(101—151) to (152—220) Physical Thorns damage","name":"Spiked"},
+            {"ilvl":48,"weight":2000,"str":"(40—60) to (61—92) Physical Thorns damage","name":"Thorned"}
+          ]}
+        ],
+        "suffix": [
+          {"family":"EnergyShieldRegeneration","tags":["defences"],"tiers":[{"ilvl":75,"weight":1000,"str":"(24—27)% increased Energy Shield Recharge Rate","name":"of Suffusion"}]},
+          {"family":"Intelligence","tags":["attribute"],"tiers":[{"ilvl":75,"weight":1000,"str":"+(31—33) to Intelligence","name":"of the Virtuoso"}]},
+          {"family":"ColdResistance","tags":["cold","resistance"],"tiers":[{"ilvl":72,"weight":1000,"str":"+(36—40)% to Cold Resistance","name":"of the Polar"}]},
+          {"family":"LightningResistance","tags":["lightning","resistance"],"tiers":[{"ilvl":72,"weight":1000,"str":"+(36—40)% to Lightning Resistance","name":"of the Storm"}]},
+          {"family":"LifeRegeneration","tags":["life"],"tiers":[{"ilvl":46,"weight":1000,"str":"(9.1—13) Life Regeneration per second","name":"of the Troll"}]}
+        ]
+      }
+    }"#;
+    let pdb = Poe2Db::load_from_str(raw).expect("parse realistic body poe2db");
+
+    // Train a monotone Body Armour (INT) GBDT mirroring the real market:
+    // - 793 ES open/unrevealed = ~6d
+    // - 793 ES bricked with Flat Life (+80..220 Life) = ~2d (lost 3rd prefix!)
+    // - 940+ ES Hybrid ES = ~13–24d
+    // - 793 ES + Spirit (+52) = ~28d
+    let now_s = 1_750_000_000u64;
+    let mut model = LocalFactorModel::new("Conquerors of Wraeclast");
+    let mut examples = Vec::new();
+    for i in 0..72usize {
+        let mode = i % 6;
+        let (es, life, spirit, res, price_div) = match mode {
+            0 => (793.0, 0.0, 0.0, 0.0, 6.0),       // unrevealed/open 3rd prefix
+            1 => (793.0, 90.0, 0.0, 38.0, 2.1),     // life-bricked + res
+            2 => (793.0, 150.0, 0.0, 0.0, 1.9),     // life-bricked + miss suffix
+            3 => (944.0, 0.0, 0.0, 38.0, 14.0),     // Hybrid ES (>900 ES) + res
+            4 => (1010.0, 0.0, 0.0, 0.0, 24.0),     // T1 Hybrid ES (>1000 ES)
+            _ => (793.0, 0.0, 52.0, 38.0, 28.0),    // Spirit hit
+        };
+        let mut feats = vec![
+            ("Energy Shield: #".to_string(), es),
+            ("Rune Sockets: #".to_string(), 3.0),
+            ("+# to Intelligence".to_string(), 31.0),
+            ("#% increased Energy Shield Recharge Rate".to_string(), 26.0),
+        ];
+        if life > 0.0 {
+            feats.push(("+# to maximum Life".to_string(), life));
+        }
+        if spirit > 0.0 {
+            feats.push(("+# to Spirit".to_string(), spirit));
+        }
+        if res > 0.0 {
+            feats.push(("+#% to Cold Resistance".to_string(), res));
+        }
+        examples.push(crate::local_model::SlotTrainingExample {
+            base_type: "Vile Robe".to_string(),
+            price_ex: price_div * 250.0,
+            features: feats,
+            sample_weight: 1.0,
+            timestamp_s: now_s,
+        });
+    }
+    let ov = ModelOverridesFile::default();
+    model.fit_slot_from_examples(&ov, "Body Armour (INT)", &examples, now_s);
+
+    let loath_931 = "\
+Item Class: Body Armours
+Rarity: Rare
+Loath Guardian
+Vile Robe
+--------
+Quality: +20% (augmented)
+Energy Shield: 793 (augmented)
+--------
+Requires: Level 65, 116 (augmented) Int
+--------
+Sockets: S S S
+--------
+Item Level: 81
+--------
+54% increased Armour, Evasion and Energy Shield (rune)
+--------
+{ Prefix Modifier \"Unfaltering\" (Tier: 1) — Energy Shield }
+102(101-110)% increased Energy Shield
+{ Desecrated Prefix Modifier \"Incandescent\" (Tier: 2) — Energy Shield }
++87(81-90) to maximum Energy Shield
+{ Prefix Modifier \"\" (Tier: 1) }
+Greater Forgemark — Unscalable Value
+{ Suffix Modifier \"of Suffusion\" (Tier: 1) — Energy Shield }
+26(24-27)% increased Energy Shield Recharge Rate
+{ Suffix Modifier \"of the Virtuoso\" (Tier: 1) — Attribute }
++31(31-33) to Intelligence
+{ Suffix Modifier \"\" (Tier: 1) }
+Greater Forgemark — Unscalable Value";
+
+    let parsed = parse_poe2_item(loath_931, &pdb).expect("parse Loath Guardian");
+    let root_div = model.predict_item_local_scalar(
+        &ov,
+        &parsed.slot_key,
+        &parsed.base_type,
+        loath_931,
+        &parsed,
+        250.0,
+    );
+    let pricing = V3PriceVerdict {
+        fair_div: root_div,
+        fast_div: root_div * 0.9,
+        as_is_ml_div: root_div,
+        source: V3PriceSource::LocalModel,
+        ..Default::default()
+    };
+    let prices = SolverPrices::from_map(
+        30.0,
+        250.0,
+        [("Perfect Iron Rune", 2.0)]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect(),
+    );
+    let (cands, _) = moves::generate_candidate_moves_with_model(
+        &parsed, loath_931, &pdb, &prices, &pricing, &model, &ov,
+    );
+    let reveal_mv = cands
+        .iter()
+        .find(|m| m.move_id == "unveil_required")
+        .expect("Loath Guardian must emit unveil_required");
+
+    // Verify Hybrid ES outcomes exist AND project > 900 ES on the synthesized Energy Shield header!
+    let mut max_projected_es = 0i32;
+    for o in &reveal_mv.outcomes {
+        if let Some(ref txt) = o.synthesized_text
+            && let Ok(op) = parse_poe2_item(txt, &pdb)
+        {
+            max_projected_es = max_projected_es.max(op.energy_shield);
+        }
+    }
+    assert!(
+        max_projected_es > 900,
+        "2x stacked Forgemark reveal must project > 900 ES on Hybrid ES outcomes, got max {max_projected_es}"
+    );
+
+    let collected = eval::collect_unique_outcome_texts(&cands, eval::MAX_ADVISOR_UNIQUE_OUTCOMES);
+    let refs: Vec<&str> = collected.unique_texts.iter().map(String::as_str).collect();
+    let batch_prices = eval::price_outcome_texts_with_loaded_model(&refs, &model, &ov, 250.0, &pdb);
+    let (ranked, _) = eval::score_candidates_with_batch_prices_checked(
+        &cands,
+        &pricing,
+        0.10,
+        &collected,
+        &batch_prices,
+    );
+    let scored_reveal = ranked
+        .iter()
+        .find(|m| m.move_id == "unveil_required")
+        .expect("scored unveil_required");
+    assert!(
+        scored_reveal.net_div > 0.0 && scored_reveal.ev_div > root_div,
+        "Loath Guardian Reveal Forgemark (2x) EV ({:.2}d, net {:+.2}d) must strictly beat Fair ({:.2}d); outcomes={:?}",
+        scored_reveal.ev_div,
+        scored_reveal.net_div,
+        root_div,
+        scored_reveal.outcomes
+    );
+}
+
+#[test]
+fn k39_data_driven_es_cliff_warning_with_monotone_gbdt() {
+    use crate::local_model::SlotTrainingExample;
+
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture();
+    let empty_ov = ModelOverridesFile::default();
+    let epd = prices.effective_epd();
+
+    // Train a monotone Gloves (INT) GBDT with >40 distinct ES values and a realistic smoothed
+    // monotone step (~28d -> ~32d, +14% / +4d, below the legacy 15% cutoff!) at 299 -> 300 ES.
+    let mut examples: Vec<SlotTrainingExample> = Vec::new();
+    for es in (60..=260).step_by(5) {
+        examples.push(SlotTrainingExample {
+            base_type: "Opulent Gloves".to_string(),
+            price_ex: 8.0 * epd,
+            features: vec![
+                ("Energy Shield: #".to_string(), f64::from(es)),
+                ("Rune Sockets: #".to_string(), 2.0),
+                ("#% increased effect of Socketed Augment Items".to_string(), 60.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+    }
+    for &es in &[288.0, 292.0, 296.0, 298.0, 299.0] {
+        for _ in 0..4 {
+            examples.push(SlotTrainingExample {
+                base_type: "Opulent Gloves".to_string(),
+                price_ex: 27.0 * epd,
+                features: vec![
+                    ("Energy Shield: #".to_string(), es),
+                    ("Rune Sockets: #".to_string(), 2.0),
+                    ("#% increased effect of Socketed Augment Items".to_string(), 60.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: 1_750_000_000,
+            });
+        }
+    }
+    for &es in &[300.0, 302.0, 305.0, 310.0, 318.0, 330.0] {
+        for _ in 0..4 {
+            examples.push(SlotTrainingExample {
+                base_type: "Opulent Gloves".to_string(),
+                price_ex: 32.0 * epd,
+                features: vec![
+                    ("Energy Shield: #".to_string(), es),
+                    ("Rune Sockets: #".to_string(), 2.0),
+                    ("#% increased effect of Socketed Augment Items".to_string(), 60.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: 1_750_000_000,
+            });
+        }
+    }
+
+    let mut model = LocalFactorModel::new("Conquerors of Wraeclast");
+    assert!(model.fit_slot_from_examples(&empty_ov, "Gloves (INT)", &examples, 1_750_000_000) > 0);
+    let pricing = make_verdict(27.0, 24.0, None, None, V3PriceSource::LocalModel);
+
+    let make_brimstone = |es: i32| {
+        format!(
+            "Item Class: Gloves\nRarity: Rare\nBrimstone Knuckle\nOpulent Gloves\n--------\n\
+             Quality: +20% (augmented)\nEnergy Shield: {es} (augmented)\n--------\n\
+             Sockets: S S \n--------\nItem Level: 81\n--------\n\
+             56% increased Armour, Evasion and Energy Shield (rune)\n--------\n\
+             {{ Prefix Modifier \"Blazing\" (Tier: 1) }}\n+53(48-60) to maximum Energy Shield\n\
+             {{ Prefix Modifier \"Exarch's\" (Tier: 2) }}\n38(33-38)% increased Energy Shield\n+40(33-41) to maximum Life\n\
+             {{ Desecrated Prefix Modifier \"Resolute\" (Tier: 5) }}\n53(43-55)% increased Energy Shield\n\
+             {{ Fractured Suffix Modifier \"of the Lightning\" (Tier: 2) }}\n+39(36-40)% to Lightning Resistance\n\
+             {{ Fractured Suffix Modifier \"of the Philosopher\" (Tier: 4) }}\n+24(21-24) to Intelligence\n\
+             {{ Crafted Suffix Modifier \"of the Essence\" (Tier: 1) }}\n60% increased effect of Socketed Augment Items\n\
+             --------\nFractured Item\n"
+        )
+    };
+
+    // (a) 299 ES -> Q21 (301 ES) crosses exact CART-discovered 299.5 breakpoint -> ES CLIFF!
+    let txt_299 = make_brimstone(299);
+    let p_299 = parse_poe2_item(&txt_299, &pdb).expect("parse Brimstone 299");
+    let (_, warn_299) = moves::generate_candidate_moves_with_model(
+        &p_299, &txt_299, &pdb, &prices, &pricing, &model, &empty_ov,
+    );
+    assert!(
+        warn_299.iter().any(|w| w.contains("ES CLIFF") && w.contains("Q21")),
+        "299 ES Q20 Brimstone Knuckle below monotone 299.5 step must emit ES CLIFF (Q21), got: {warn_299:?}"
+    );
+
+    // (b) 296 ES -> Q22 (301 ES) crosses the same monotone breakpoint -> ES CLIFF!
+    let txt_296 = make_brimstone(296);
+    let p_296 = parse_poe2_item(&txt_296, &pdb).expect("parse Brimstone 296");
+    let (_, warn_296) = moves::generate_candidate_moves_with_model(
+        &p_296, &txt_296, &pdb, &prices, &pricing, &model, &empty_ov,
+    );
+    assert!(
+        warn_296.iter().any(|w| w.contains("ES CLIFF") && w.contains("Q22")),
+        "296 ES Q20 Brimstone Knuckle must emit ES CLIFF (Q22), got: {warn_296:?}"
+    );
+
+    // (c) 220 ES in flat region must remain completely silent!
+    let txt_220 = make_brimstone(220);
+    let p_220 = parse_poe2_item(&txt_220, &pdb).expect("parse flat 220");
+    let (_, warn_220) = moves::generate_candidate_moves_with_model(
+        &p_220, &txt_220, &pdb, &prices, &pricing, &model, &empty_ov,
+    );
+    assert!(
+        !warn_220.iter().any(|w| w.contains("CLIFF")),
+        "220 ES in flat region must NOT emit a cliff warning, got: {warn_220:?}"
+    );
+}
+
+#[test]
+fn k33_k36_unveil_f8_parity_catalyzed_ctrl_alt_c_and_2x_forgemark() {
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture();
+    let dir = PathBuf::from(".");
+    let ctx_well = V3UnveilContext {
+        league: "Conquerors of Wraeclast",
+        league_dir: &dir,
+        pdb: &pdb,
+        prices: &prices,
+        no_cache: true,
+        bin_override: None,
+        is_reforging_bench: false,
+    };
+
+    // 1. Ctrl+Alt+C catalyzed Q40% Minion Modifiers Amulet (`— 40% Increased` headers):
+    //    existing mods scale ONCE (`+3 -> +4`, `25% -> 35%`), newly unveiled matching Minion mod
+    //    scales cleanly (`20% -> 28%`, NOT corrupted by unscale round-trip to 21%!), and
+    //    non-matching Fire Resistance stays unscaled (`+35%`).
+    let cat_amulet = "\
+Item Class: Amulets
+Rarity: Rare
+Brimstone Torc
+Gold Amulet
+--------
+Quality (Minion Modifiers): +40% (augmented)
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Lord's\" (Tier: 1) — Minion — 40% Increased }
+Minions deal 25(20-25)% increased Damage
+{ Suffix Modifier \"of the Necromancer\" (Tier: 1) — Minion — 40% Increased }
++3 to Level of all Minion Skills
+{ Desecrated Suffix Modifier }
+Desecrated Suffix";
+
+    let well_opts = [
+        "MINIONS HAVE +20% TO CRITICAL DAMAGE BONUS".to_string(),
+        "+35% TO FIRE RESISTANCE".to_string(),
+        "+12% TO LIGHT RADIUS".to_string(),
+    ];
+    let rep_cat = evaluate_well_unveil_v3_with_evaluator(cat_amulet, &well_opts, &ctx_well, |texts| {
+        texts
+            .iter()
+            .map(|t| {
+                let low = t.to_ascii_lowercase();
+                if low.contains("+28% to critical damage bonus") {
+                    Some(22.0)
+                } else if low.contains("+35% to fire resistance") {
+                    Some(12.0)
+                } else {
+                    Some(8.0)
+                }
+            })
+            .collect()
+    })
+    .expect("catalyzed unveil must succeed");
+    assert_eq!(rep_cat.best_index, 0);
+    let win_txt = &rep_cat.options[0].synthesized_text;
+    assert!(
+        win_txt.contains("Minions deal 35% increased Damage")
+            && win_txt.contains("+4 to Level of all Minion Skills"),
+        "existing Ctrl+Alt+C catalyzed mods must scale exactly once: {win_txt}"
+    );
+    assert!(
+        win_txt
+            .to_ascii_lowercase()
+            .contains("+28% to critical damage bonus"),
+        "newly unveiled Minion mod must scale floor(20 * 1.40) = 28% (not 20% or 21%): {win_txt}"
+    );
+    let res_txt = &rep_cat.options[1].synthesized_text;
+    assert!(
+        res_txt.contains("+35% to Fire Resistance"),
+        "non-matching Fire Resistance must remain unscaled +35%: {res_txt}"
+    );
+
+    // 2. 2x Forgemark item (`Loath Guardian`) at Reforging Bench (F8):
+    //    stripping placeholders removes BOTH `Greater Forgemark` lines and BOTH orphan
+    //    `{ Prefix/Suffix Modifier "" (Tier: 1) }` headers, sets `is_forgemark_reveal = true`,
+    //    infers `"prefix"` from Prefix choices cleanly, and emits ZERO Forgemark GBDT features
+    //    with exact `__affix_count__ == 5.0`!
+    let loath_2x = "\
+Item Class: Body Armours
+Rarity: Rare
+Loath Guardian
+Vile Robe
+--------
+Quality: +20% (augmented)
+Energy Shield: 793 (augmented)
+--------
+Sockets: S S S
+--------
+Item Level: 81
+--------
+54% increased Armour, Evasion and Energy Shield (rune)
+--------
+{ Prefix Modifier \"Unfaltering\" (Tier: 1) — Energy Shield }
+102(101-110)% increased Energy Shield
+{ Desecrated Prefix Modifier \"Incandescent\" (Tier: 2) — Energy Shield }
++87(81-90) to maximum Energy Shield
+{ Prefix Modifier \"\" (Tier: 1) }
+Greater Forgemark — Unscalable Value
+{ Suffix Modifier \"of Suffusion\" (Tier: 1) — Energy Shield }
+26(24-27)% increased Energy Shield Recharge Rate
+{ Suffix Modifier \"of the Virtuoso\" (Tier: 1) — Attribute }
++31(31-33) to Intelligence
+{ Suffix Modifier \"\" (Tier: 1) }
+Greater Forgemark — Unscalable Value";
+
+    let fm_opts = [
+        "+55 TO SPIRIT".to_string(),
+        "+28 TO MAXIMUM ENERGY SHIELD\n40% INCREASED ENERGY SHIELD".to_string(),
+        "+95 TO MAXIMUM LIFE".to_string(),
+    ];
+    let rep_fm = evaluate_well_unveil_v3_with_evaluator(loath_2x, &fm_opts, &ctx_well, |texts| {
+        texts
+            .iter()
+            .map(|t| {
+                if t.contains("+55 to Spirit") {
+                    Some(29.0)
+                } else if t.contains("+28 to maximum Energy Shield") {
+                    Some(24.0)
+                } else {
+                    Some(2.0)
+                }
+            })
+            .collect()
+    })
+    .expect("2x Forgemark F8 unveil must succeed");
+    assert!(rep_fm.is_forgemark_reveal);
+    assert!(!rep_fm.recommend_echoes_reroll);
+    assert_eq!(rep_fm.best_index, 0);
+    for opt in &rep_fm.options {
+        assert!(
+            !opt.synthesized_text.contains("Forgemark") && !opt.synthesized_text.contains("Modifier \"\""),
+            "synthesized F8 option must never leak Forgemark placeholders or orphan headers: {}",
+            opt.synthesized_text
+        );
+        let op = parse_poe2_item(&opt.synthesized_text, &pdb).expect("parse F8 Forgemark cand");
+        let feats = crate::local_model::extract_model_features(&opt.synthesized_text, &op);
+        assert!(
+            !feats.iter().any(|(k, _)| k.to_ascii_lowercase().contains("forgemark")),
+            "GBDT features must contain zero Forgemark pollution: {feats:?}"
+        );
+        let ac = feats
+            .iter()
+            .find(|(k, _)| k == crate::gbdt::GBDT_AFFIX_COUNT_FEAT)
+            .map(|(_, v)| *v)
+            .unwrap_or(-1.0);
+        assert_eq!(
+            ac, 5.0,
+            "4 revealed + 1 unveiled Forgemark choice must yield exact __affix_count__=5.0, got {ac}"
+        );
+    }
+}
