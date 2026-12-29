@@ -570,18 +570,42 @@ pub(super) fn catalyse(ctx: &MoveContext, warnings: &mut Vec<String>) -> Option<
     let cat_count = expected_catalysts_for_quality(missing_q, parsed.ilvl);
     let finished = set_catalyst_quality_with_db(ctx.item_text, parsed, target_q, kind, Some(ctx.pdb));
     let cat_short = catalyst.strip_suffix(" Catalyst").unwrap_or(catalyst);
+    let switching_kind = !same_kind && parsed.quality > 0;
+    let target_mod = if switching_kind {
+        format!(
+            "~{cat_count}x · resets Q{}% · re-applicable before Corrupt/Sanctify",
+            parsed.quality
+        )
+    } else if same_kind && parsed.quality > 0 {
+        format!(
+            "~{cat_count}x (Q{}%->Q{target_q}%) · re-applicable before Corrupt/Sanctify",
+            parsed.quality
+        )
+    } else {
+        format!("~{cat_count}x · re-applicable before Corrupt/Sanctify")
+    };
+    let apply_step = if switching_kind {
+        format!(
+            "Apply ~{cat_count}x {catalyst} to reach Q{target_q}% (switching catalyst resets Q{}% to 0%; re-applicable before Corrupt/Sanctify)",
+            parsed.quality
+        )
+    } else {
+        format!(
+            "Apply ~{cat_count}x {catalyst} to reach Q{target_q}% (re-applicable before Corrupt/Sanctify)"
+        )
+    };
     Some(CandidateMove {
         move_id: "finish_catalyse".to_string(),
         short_name: format!("{cat_short} Catalyst Q{target_q}%"),
         action_label: format!("Finish: {label}"),
         badge: "FINISH".to_string(),
         target_slot: "Quality".to_string(),
-        target_mod: label.clone(),
+        target_mod,
         cost_div: round_4dp(f64::from(cat_count) * unit_div),
         is_zero_risk: true,
         outcomes: vec![CandidateOutcome::certain(label, Some(finished))],
         plan_steps: vec![
-            format!("Apply ~{cat_count}x {catalyst} to reach Q{target_q}%"),
+            apply_step,
             "List catalyzed finished item on Trade2".to_string(),
         ],
         top_mod_odds: Vec::new(),

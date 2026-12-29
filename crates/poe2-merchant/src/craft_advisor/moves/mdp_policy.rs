@@ -1152,6 +1152,184 @@ fn action_slug(action: &str) -> String {
     }
 }
 
+/// Derive a clean human-readable modifier label strictly from resolved `poe2db_1_0.json` mod text
+/// (zero hardcoded mod lists), falling back to a structural PascalCase split on internal family IDs.
+fn compact_resolved_mod_label(mod_text: &str, crafted_essence_name: Option<&str>) -> String {
+    if let Some(ess_name) = crafted_essence_name {
+        let trimmed = ess_name.trim();
+        if !trimmed.is_empty() {
+            for pfx in [
+                "Perfect Essence of the ",
+                "Greater Essence of the ",
+                "Essence of the ",
+                "Perfect Essence of ",
+                "Greater Essence of ",
+                "Essence of ",
+            ] {
+                if let Some(rest) = trimmed.strip_prefix(pfx) {
+                    let short = rest.trim();
+                    if !short.is_empty() {
+                        return short.to_string();
+                    }
+                }
+            }
+            return trimmed.to_string();
+        }
+    }
+
+    let first_line = mod_text.lines().next().unwrap_or(mod_text).trim();
+    let stripped = crate::craft_advisor::synth::strip_inline_roll_ranges(first_line);
+    let starts_with_num = stripped
+        .trim_start()
+        .chars()
+        .next()
+        .is_some_and(|c| c.is_ascii_digit() || c == '#');
+
+    let mut had_pct = false;
+    let mut had_plus = false;
+    let mut cleaned = String::with_capacity(stripped.len());
+    let chars: Vec<char> = stripped.chars().collect();
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '+'
+            && i + 1 < chars.len()
+            && (chars[i + 1].is_ascii_digit() || chars[i + 1] == '#')
+        {
+            had_plus = true;
+            i += 1;
+            continue;
+        }
+        if c.is_ascii_digit() || c == '#' {
+            while i < chars.len()
+                && (chars[i].is_ascii_digit() || matches!(chars[i], '.' | '-' | '#' | '–'))
+            {
+                i += 1;
+            }
+            if i < chars.len() && chars[i] == '%' {
+                had_pct = true;
+                i += 1;
+            }
+            continue;
+        }
+        cleaned.push(c);
+        i += 1;
+    }
+
+    let mut s = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    for pat in [
+        "to maximum ",
+        "to Maximum ",
+        "to Level of all ",
+        "increased ",
+        "Increased ",
+        "additional ",
+        "Additional ",
+        "Adds to ",
+        "Adds ",
+        "to ",
+    ] {
+        if let Some(rest) = s.strip_prefix(pat) {
+            s = rest.trim().to_string();
+        }
+    }
+    s = s
+        .replace(" of Items found", "")
+        .replace(" of items found", "")
+        .replace(" have increased ", " ")
+        .replace(" have to ", " ")
+        .replace(" increased ", " ")
+        .replace(" to maximum ", " Max ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+
+    if s.is_empty() {
+        return first_line.to_string();
+    }
+    if had_pct && starts_with_num && !s.contains('%') && !s.to_ascii_lowercase().contains("resistance") {
+        format!("% {s}")
+    } else if had_plus && !had_pct && !s.starts_with('+') {
+        if s.to_ascii_lowercase().ends_with("skills") {
+            format!("+{s}")
+        } else {
+            format!("Flat {s}")
+        }
+    } else {
+        s
+    }
+}
+
+fn humanize_pascal_family(family: &str) -> String {
+    let trimmed = family.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let mut words: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for ch in trimmed.chars() {
+        if ch == '_' || ch == '-' {
+            if !cur.is_empty() {
+                words.push(std::mem::take(&mut cur));
+            }
+            continue;
+        }
+        if ch.is_ascii_uppercase() && !cur.is_empty() {
+            let prev_upper = cur.chars().last().is_some_and(|p| p.is_ascii_uppercase());
+            if !prev_upper {
+                words.push(std::mem::take(&mut cur));
+            }
+        }
+        cur.push(ch);
+    }
+    if !cur.is_empty() {
+        words.push(cur);
+    }
+    let mut slice = words.as_slice();
+    while let Some(first) = slice.first() {
+        if matches!(
+            first.to_ascii_lowercase().as_str(),
+            "local" | "base" | "additional"
+        ) {
+            slice = &slice[1..];
+        } else {
+            break;
+        }
+    }
+    if slice.is_empty() {
+        return words.join(" ");
+    }
+    if slice[0].eq_ignore_ascii_case("increased") && slice.len() > 1 {
+        format!("% {}", slice[1..].join(" "))
+    } else {
+        slice.join(" ")
+    }
+}
+
+fn human_label_for_archetype_target(
+    ctx: &MoveContext,
+    slot_db: &SlotModDb,
+    side: &str,
+    family: &str,
+    max_tier: u8,
+    ilvl: u8,
+) -> String {
+    let resolved = resolve_archetype_target_mod(ctx, slot_db, side, family, max_tier, ilvl)
+        .or_else(|| {
+            (max_tier > 0)
+                .then(|| resolve_archetype_target_mod(ctx, slot_db, side, family, 0, ilvl))
+                .flatten()
+        });
+    if let Some(m) = resolved {
+        let ess_name = (m.crafted && !m.name.trim().is_empty()).then_some(m.name.as_str());
+        let label = compact_resolved_mod_label(&m.text, ess_name);
+        if !label.is_empty() {
+            return label;
+        }
+    }
+    humanize_pascal_family(family)
+}
+
 fn build_mdp_spec(
     slot_key: &str,
     ilvl: u8,
@@ -1456,14 +1634,23 @@ pub(super) fn optimal_mdp_move(ctx: &MoveContext) -> Option<CandidateMove> {
             &start_cfg.ordered_targets,
         );
 
-        let target_summary = arch
+        let target_labels: Vec<String> = arch
             .target_families
             .iter()
-            .map(|(_, fam, mt)| {
+            .map(|(side, fam, mt)| {
+                human_label_for_archetype_target(ctx, slot_db, side, fam, *mt, parsed.ilvl.max(1))
+            })
+            .collect();
+        let target_summary = target_labels.join(" + ");
+        let target_detail = arch
+            .target_families
+            .iter()
+            .zip(target_labels.iter())
+            .map(|((_, _, mt), lbl)| {
                 if *mt > 0 {
-                    format!("{fam} (T{mt})")
+                    format!("{lbl} (T{mt})")
                 } else {
-                    fam.clone()
+                    lbl.clone()
                 }
             })
             .collect::<Vec<_>>()
@@ -1504,12 +1691,12 @@ pub(super) fn optimal_mdp_move(ctx: &MoveContext) -> Option<CandidateMove> {
 
         let learned_target_step = if frac_count == 0 {
             format!(
-                "Learned target ({}+S): {target_summary} (~{:.1}d grounded vs {:.1}d exact MDP cost, n={})",
+                "Learned target ({}+S): {target_detail} (~{:.1}d grounded vs {:.1}d exact MDP cost, n={})",
                 arch.min_sockets, effective_target_div, cached.expected_cost_div, arch.support
             )
         } else {
             format!(
-                "Learned target ({}+S, fractured): {target_summary} (~{:.1}d grounded vs {:.1}d exact MDP rem., n={})",
+                "Learned target ({}+S, fractured): {target_detail} (~{:.1}d grounded vs {:.1}d exact MDP rem., n={})",
                 arch.min_sockets, effective_target_div, row.expected_remaining_div, arch.support
             )
         };
@@ -1593,4 +1780,43 @@ pub(super) fn optimal_mdp_move(ctx: &MoveContext) -> Option<CandidateMove> {
     }
 
     best_choice.map(|(_, mv)| mv)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn k24a_mdp_target_labels_are_human_readable_and_free_of_raw_pascal_families() {
+        assert_eq!(
+            compact_resolved_mod_label("110% increased Energy Shield", None),
+            "% Energy Shield"
+        );
+        assert_eq!(
+            compact_resolved_mod_label("+85 to maximum Energy Shield", None),
+            "Flat Energy Shield"
+        );
+        assert_eq!(
+            compact_resolved_mod_label("100% increased effect of Socketed Items", Some("Essence of Horror")),
+            "Horror"
+        );
+        assert_eq!(
+            compact_resolved_mod_label("+95 to maximum Life", None),
+            "Flat Life"
+        );
+        assert_eq!(
+            compact_resolved_mod_label("18% increased Rarity of Items found", None),
+            "% Rarity"
+        );
+        assert_eq!(
+            compact_resolved_mod_label("+3 to Level of all Minion Skills", None),
+            "+Minion Skills"
+        );
+        assert_eq!(
+            humanize_pascal_family("LocalIncreasedEnergyShield"),
+            "% Energy Shield"
+        );
+        assert_eq!(humanize_pascal_family("LocalEnergyShield"), "Energy Shield");
+        assert_eq!(humanize_pascal_family("SoulCore"), "Soul Core");
+    }
 }

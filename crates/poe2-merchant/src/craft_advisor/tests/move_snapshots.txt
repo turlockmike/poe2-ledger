@@ -2,9 +2,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Necrotic Catalyst Q34% | Finish: Q34% Necrotic Catalyst | Quality | Q34% Necrotic Catalyst | 0.5814d | zero risk
+  finish_catalyse | FINISH | Necrotic Catalyst Q34% | Finish: Q34% Necrotic Catalyst | Quality | ~17x · re-applicable before Corrupt/Sanctify | 0.5814d | zero risk
     hit  1.000000 Q34% Necrotic Catalyst | -[+3 to Level of all Minion Skills] +[Quality (Minion Modifiers): +34% (augmented)] +[+4 to Level of all Minion Skills]
-    step Apply ~17x Necrotic Catalyst to reach Q34%
+    step Apply ~17x Necrotic Catalyst to reach Q34% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S2 | +38% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +38% to Fire Resistance -> +25% Chaos Res | -[+38% to Fire Resistance] +[+25% to Chaos Resistance]
@@ -106,9 +106,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Necrotic Catalyst Q34% | Finish: Q34% Necrotic Catalyst | Quality | Q34% Necrotic Catalyst | 0.5814d | zero risk
+  finish_catalyse | FINISH | Necrotic Catalyst Q34% | Finish: Q34% Necrotic Catalyst | Quality | ~17x · re-applicable before Corrupt/Sanctify | 0.5814d | zero risk
     hit  1.000000 Q34% Necrotic Catalyst | -[+3 to Level of all Minion Skills] +[Quality (Minion Modifiers): +34% (augmented)] +[+4 to Level of all Minion Skills]
-    step Apply ~17x Necrotic Catalyst to reach Q34%
+    step Apply ~17x Necrotic Catalyst to reach Q34% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S2 | +38% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +38% to Fire Resistance -> +25% Chaos Res | -[+38% to Fire Resistance] +[+25% to Chaos Resistance]
@@ -210,9 +210,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Necrotic Catalyst Q34% | Finish: Q34% Necrotic Catalyst | Quality | Q34% Necrotic Catalyst | 0.5814d | zero risk
+  finish_catalyse | FINISH | Necrotic Catalyst Q34% | Finish: Q34% Necrotic Catalyst | Quality | ~17x · re-applicable before Corrupt/Sanctify | 0.5814d | zero risk
     hit  1.000000 Q34% Necrotic Catalyst | -[+3 to Level of all Minion Skills] +[Quality (Minion Modifiers): +34% (augmented)] +[+4 to Level of all Minion Skills]
-    step Apply ~17x Necrotic Catalyst to reach Q34%
+    step Apply ~17x Necrotic Catalyst to reach Q34% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S2 | +38% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +38% to Fire Resistance -> +25% Chaos Res | -[+38% to Fire Resistance] +[+25% to Chaos Resistance]
@@ -319,9 +319,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Necrotic Catalyst Q34% | Finish: Q34% Necrotic Catalyst | Quality | Q34% Necrotic Catalyst | 0.5814d | zero risk
+  finish_catalyse | FINISH | Necrotic Catalyst Q34% | Finish: Q34% Necrotic Catalyst | Quality | ~17x · re-applicable before Corrupt/Sanctify | 0.5814d | zero risk
     hit  1.000000 Q34% Necrotic Catalyst | -[+3 to Level of all Minion Skills] +[Quality (Minion Modifiers): +34% (augmented)] +[+4 to Level of all Minion Skills]
-    step Apply ~17x Necrotic Catalyst to reach Q34%
+    step Apply ~17x Necrotic Catalyst to reach Q34% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S2 | +38% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +38% to Fire Resistance -> +21% Chaos Res | -[+38% to Fire Resistance] +[+21% to Chaos Resistance]
@@ -343,9 +343,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Necrotic Catalyst Q40% | Finish: Q40% Necrotic Catalyst | Quality | Q40% Necrotic Catalyst | 0.6840d | zero risk
+  finish_catalyse | FINISH | Necrotic Catalyst Q40% | Finish: Q40% Necrotic Catalyst | Quality | ~20x · re-applicable before Corrupt/Sanctify | 0.6840d | zero risk
     hit  1.000000 Q40% Necrotic Catalyst | -[Minions have 35% increased Critical Hit Chance] -[Minions have +20% to Critical Damage Bonus] +[Quality (Minion Modifiers): +40% (augmented)] +[Minions have 49% increased Critical Hit Chance] +[Minions have +28% to Critical Damage Bonus]
-    step Apply ~20x Necrotic Catalyst to reach Q40%
+    step Apply ~20x Necrotic Catalyst to reach Q40% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S3 | +36% to Lightning Resistance | 0.1400d | risky
     hit  1.000000 +36% to Lightning Resistance -> +21% Chaos Res | -[+36% to Lightning Resistance] +[+21% to Chaos Resistance]
@@ -612,9 +612,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Necrotic Catalyst Q40% | Finish: Q40% Necrotic Catalyst | Quality | Q40% Necrotic Catalyst | 0.6840d | zero risk
+  finish_catalyse | FINISH | Necrotic Catalyst Q40% | Finish: Q40% Necrotic Catalyst | Quality | ~20x · re-applicable before Corrupt/Sanctify | 0.6840d | zero risk
     hit  1.000000 Q40% Necrotic Catalyst | -[Minions have 35% increased Critical Hit Chance] -[Minions have +20% to Critical Damage Bonus] +[Quality (Minion Modifiers): +40% (augmented)] +[Minions have 49% increased Critical Hit Chance] +[Minions have +28% to Critical Damage Bonus]
-    step Apply ~20x Necrotic Catalyst to reach Q40%
+    step Apply ~20x Necrotic Catalyst to reach Q40% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S3 | +36% to Lightning Resistance | 0.1400d | risky
     hit  1.000000 +36% to Lightning Resistance -> +21% Chaos Res | -[+36% to Lightning Resistance] +[+21% to Chaos Resistance]
@@ -850,9 +850,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Necrotic Catalyst Q40% | Finish: Q40% Necrotic Catalyst | Quality | Q40% Necrotic Catalyst | 0.6840d | zero risk
+  finish_catalyse | FINISH | Necrotic Catalyst Q40% | Finish: Q40% Necrotic Catalyst | Quality | ~20x · re-applicable before Corrupt/Sanctify | 0.6840d | zero risk
     hit  1.000000 Q40% Necrotic Catalyst | -[Minions have 35% increased Critical Hit Chance] -[Minions have +20% to Critical Damage Bonus] +[Quality (Minion Modifiers): +40% (augmented)] +[Minions have 49% increased Critical Hit Chance] +[Minions have +28% to Critical Damage Bonus]
-    step Apply ~20x Necrotic Catalyst to reach Q40%
+    step Apply ~20x Necrotic Catalyst to reach Q40% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S3 | +36% to Lightning Resistance | 0.1400d | risky
     hit  1.000000 +36% to Lightning Resistance -> +21% Chaos Res | -[+36% to Lightning Resistance] +[+21% to Chaos Resistance]
@@ -1127,9 +1127,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Necrotic Catalyst Q40% | Finish: Q40% Necrotic Catalyst | Quality | Q40% Necrotic Catalyst | 0.6840d | zero risk
+  finish_catalyse | FINISH | Necrotic Catalyst Q40% | Finish: Q40% Necrotic Catalyst | Quality | ~20x · re-applicable before Corrupt/Sanctify | 0.6840d | zero risk
     hit  1.000000 Q40% Necrotic Catalyst | -[Minions have 35% increased Critical Hit Chance] -[Minions have +20% to Critical Damage Bonus] +[Quality (Minion Modifiers): +40% (augmented)] +[Minions have 49% increased Critical Hit Chance] +[Minions have +28% to Critical Damage Bonus]
-    step Apply ~20x Necrotic Catalyst to reach Q40%
+    step Apply ~20x Necrotic Catalyst to reach Q40% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S3 | +36% to Lightning Resistance | 0.1400d | risky
     hit  1.000000 +36% to Lightning Resistance -> +21% Chaos Res | -[+36% to Lightning Resistance] +[+21% to Chaos Resistance]
@@ -3244,9 +3244,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Reaver Catalyst Q20% | Finish: Q20% Reaver Catalyst | Quality | Q20% Reaver Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Reaver Catalyst Q20% | Finish: Q20% Reaver Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Reaver Catalyst | -[+74 to Accuracy Rating] +[Quality (Attack Modifiers): +20% (augmented)] +[+88 to Accuracy Rating]
-    step Apply ~10x Reaver Catalyst to reach Q20%
+    step Apply ~10x Reaver Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S2 | +41% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +41% to Fire Resistance -> +25% Chaos Res | -[+41% to Fire Resistance] +[+25% to Chaos Resistance]
@@ -3377,9 +3377,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Xoph's Catalyst Q20% | Finish: Q20% Xoph's Catalyst | Quality | Q20% Xoph's Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Xoph's Catalyst Q20% | Finish: Q20% Xoph's Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Xoph's Catalyst | -[+41% to Fire Resistance] +[Quality (Fire Modifiers): +20% (augmented)] +[+49% to Fire Resistance]
-    step Apply ~10x Xoph's Catalyst to reach Q20%
+    step Apply ~10x Xoph's Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S2 | +41% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +41% to Fire Resistance -> +25% Chaos Res | -[+41% to Fire Resistance] +[+25% to Chaos Resistance]
@@ -3543,9 +3543,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Reaver Catalyst Q20% | Finish: Q20% Reaver Catalyst | Quality | Q20% Reaver Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Reaver Catalyst Q20% | Finish: Q20% Reaver Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Reaver Catalyst | -[+74 to Accuracy Rating] +[Quality (Attack Modifiers): +20% (augmented)] +[+88 to Accuracy Rating]
-    step Apply ~10x Reaver Catalyst to reach Q20%
+    step Apply ~10x Reaver Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S2 | +41% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +41% to Fire Resistance -> +25% Chaos Res | -[+41% to Fire Resistance] +[+25% to Chaos Resistance]
@@ -3682,9 +3682,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Adaptive Catalyst Q20% | Finish: Q20% Adaptive Catalyst | Quality | Q20% Adaptive Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Adaptive Catalyst Q20% | Finish: Q20% Adaptive Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Adaptive Catalyst | -[+26 to Intelligence] +[Quality (Attribute Modifiers): +20% (augmented)] +[+31 to Intelligence]
-    step Apply ~10x Adaptive Catalyst to reach Q20%
+    step Apply ~10x Adaptive Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S2 | +41% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +41% to Fire Resistance -> +25% Chaos Res | -[+41% to Fire Resistance] +[+25% to Chaos Resistance]
@@ -3716,9 +3716,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Flesh Catalyst | -[+66 to maximum Life] +[Quality (Life Modifiers): +20% (augmented)] +[+79 to maximum Life]
-    step Apply ~10x Flesh Catalyst to reach Q20%
+    step Apply ~10x Flesh Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   essence_breach | BREACH | Essence of the Breach | Essence of the Breach (0 Omen — 3/3 Prefixes full) | RAND_P | Removes 1 of 3 unfractured Prefixes -> +20% Max Quality | 1.4222d | risky
     hit  0.333333 Breach deletes +48 to Spirit (keeps +66 to maximum Life + +38 to maximum Mana -> Q34) | extra 0.5814 | -[+48 to Spirit] -[+3 to Level of all Minion Skills] +[Quality (Minion Modifiers): +34% (augmented)] +[+4 to Level of all Minion Skills] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
@@ -3855,9 +3855,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Tul's Catalyst Q20% | Finish: Q20% Tul's Catalyst | Quality | Q20% Tul's Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Tul's Catalyst Q20% | Finish: Q20% Tul's Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Tul's Catalyst | -[+39% to Cold Resistance] +[Quality (Cold Modifiers): +20% (augmented)] +[+46% to Cold Resistance]
-    step Apply ~10x Tul's Catalyst to reach Q20%
+    step Apply ~10x Tul's Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   essence_breach | BREACH | Essence of the Breach | Essence of the Breach (0 Omen — 3/3 Prefixes full) | RAND_P | Removes 1 of 3 unfractured Prefixes -> +20% Max Quality | 1.4222d | risky
     hit  0.333333 Breach deletes +48 to Spirit (keeps +66 to maximum Life + +38 to maximum Mana -> Q34) | extra 0.5814 | like outcome 1, x0.8000 / x1.1000 | -[+48 to Spirit] -[+3 to Level of all Minion Skills] +[Quality (Minion Modifiers): +34% (augmented)] +[+4 to Level of all Minion Skills] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
@@ -4025,9 +4025,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Flesh Catalyst | -[+66 to maximum Life] +[Quality (Life Modifiers): +20% (augmented)] +[+79 to maximum Life]
-    step Apply ~10x Flesh Catalyst to reach Q20%
+    step Apply ~10x Flesh Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   essence_breach | BREACH | Essence of the Breach | Essence of the Breach (0 Omen — 3/3 Prefixes full) | RAND_P | Removes 1 of 3 unfractured Prefixes -> +20% Max Quality | 1.4222d | risky
     hit  0.333333 Breach deletes +48 to Spirit (keeps +66 to maximum Life + +38 to maximum Mana -> Q34) | extra 0.5814 | -[+48 to Spirit] -[+3 to Level of all Minion Skills] +[Quality (Minion Modifiers): +34% (augmented)] +[+4 to Level of all Minion Skills] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
@@ -4169,9 +4169,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Chayula's Catalyst Q20% | Finish: Q20% Chayula's Catalyst | Quality | Q20% Chayula's Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Chayula's Catalyst Q20% | Finish: Q20% Chayula's Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Chayula's Catalyst | -[+21% to Chaos Resistance] +[Quality (Chaos Modifiers): +20% (augmented)] +[+25% to Chaos Resistance]
-    step Apply ~10x Chayula's Catalyst to reach Q20%
+    step Apply ~10x Chayula's Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   essence_breach | BREACH | Essence of the Breach | Essence of the Breach (0 Omen — 3/3 Prefixes full) | RAND_P | Removes 1 of 3 unfractured Prefixes -> +20% Max Quality | 1.4222d | risky
     hit  0.333333 Breach deletes +48 to Spirit (keeps +66 to maximum Life + +38 to maximum Mana -> Q34) | extra 0.5814 | -[+48 to Spirit] -[+3 to Level of all Minion Skills] +[Quality (Minion Modifiers): +34% (augmented)] +[+4 to Level of all Minion Skills] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
@@ -4198,9 +4198,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Necrotic Catalyst Q20% | Finish: Q20% Necrotic Catalyst | Quality | Q20% Necrotic Catalyst | 0.3420d | zero risk
+  finish_catalyse | FINISH | Necrotic Catalyst Q20% | Finish: Q20% Necrotic Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.3420d | zero risk
     hit  1.000000 Q20% Necrotic Catalyst | -[Minions have 34% increased Critical Hit Chance] -[Minions have +19% to Critical Damage Bonus] +[Quality (Minion Modifiers): +20% (augmented)] +[Minions have 40% increased Critical Hit Chance] +[Minions have +22% to Critical Damage Bonus]
-    step Apply ~10x Necrotic Catalyst to reach Q20%
+    step Apply ~10x Necrotic Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S3 | +39% to Cold Resistance | 0.1400d | risky
     hit  1.000000 +39% to Cold Resistance -> +25% Chaos Res | -[+39% to Cold Resistance] +[+25% to Chaos Resistance]
@@ -4449,9 +4449,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Necrotic Catalyst Q20% | Finish: Q20% Necrotic Catalyst | Quality | Q20% Necrotic Catalyst | 0.3420d | zero risk
+  finish_catalyse | FINISH | Necrotic Catalyst Q20% | Finish: Q20% Necrotic Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.3420d | zero risk
     hit  1.000000 Q20% Necrotic Catalyst | -[Minions have 34% increased Critical Hit Chance] -[Minions have +19% to Critical Damage Bonus] +[Quality (Minion Modifiers): +20% (augmented)] +[Minions have 40% increased Critical Hit Chance] +[Minions have +22% to Critical Damage Bonus]
-    step Apply ~10x Necrotic Catalyst to reach Q20%
+    step Apply ~10x Necrotic Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S3 | +39% to Cold Resistance | 0.1400d | risky
     hit  1.000000 +39% to Cold Resistance -> +25% Chaos Res | -[+39% to Cold Resistance] +[+25% to Chaos Resistance]
@@ -4734,9 +4734,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Necrotic Catalyst Q20% | Finish: Q20% Necrotic Catalyst | Quality | Q20% Necrotic Catalyst | 0.3420d | zero risk
+  finish_catalyse | FINISH | Necrotic Catalyst Q20% | Finish: Q20% Necrotic Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.3420d | zero risk
     hit  1.000000 Q20% Necrotic Catalyst | -[Minions have 34% increased Critical Hit Chance] -[Minions have +19% to Critical Damage Bonus] +[Quality (Minion Modifiers): +20% (augmented)] +[Minions have 40% increased Critical Hit Chance] +[Minions have +22% to Critical Damage Bonus]
-    step Apply ~10x Necrotic Catalyst to reach Q20%
+    step Apply ~10x Necrotic Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S3 | +39% to Cold Resistance | 0.1400d | risky
     hit  1.000000 +39% to Cold Resistance -> +25% Chaos Res | -[+39% to Cold Resistance] +[+25% to Chaos Resistance]
@@ -4947,9 +4947,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Necrotic Catalyst Q20% | Finish: Q20% Necrotic Catalyst | Quality | Q20% Necrotic Catalyst | 0.3420d | zero risk
+  finish_catalyse | FINISH | Necrotic Catalyst Q20% | Finish: Q20% Necrotic Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.3420d | zero risk
     hit  1.000000 Q20% Necrotic Catalyst | -[Minions have 34% increased Critical Hit Chance] -[Minions have +19% to Critical Damage Bonus] +[Quality (Minion Modifiers): +20% (augmented)] +[Minions have 40% increased Critical Hit Chance] +[Minions have +22% to Critical Damage Bonus]
-    step Apply ~10x Necrotic Catalyst to reach Q20%
+    step Apply ~10x Necrotic Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S3 | +39% to Cold Resistance | 0.1400d | risky
     hit  1.000000 +39% to Cold Resistance -> +21% Chaos Res | -[+39% to Cold Resistance] +[+21% to Chaos Resistance]
@@ -4995,9 +4995,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Carapace Catalyst Q20% | Finish: Q20% Carapace Catalyst | Quality | Q20% Carapace Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Carapace Catalyst Q20% | Finish: Q20% Carapace Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Carapace Catalyst | -[+45 to maximum Energy Shield] +[Quality (Defence Modifiers): +20% (augmented)] +[+54 to maximum Energy Shield]
-    step Apply ~10x Carapace Catalyst to reach Q20%
+    step Apply ~10x Carapace Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +42% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +42% to Fire Resistance -> +25% Chaos Res | -[+42% to Fire Resistance] +[+25% to Chaos Resistance]
@@ -5288,9 +5288,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Xoph's Catalyst Q20% | Finish: Q20% Xoph's Catalyst | Quality | Q20% Xoph's Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Xoph's Catalyst Q20% | Finish: Q20% Xoph's Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Xoph's Catalyst | -[+42% to Fire Resistance] +[Quality (Fire Modifiers): +20% (augmented)] +[+50% to Fire Resistance]
-    step Apply ~10x Xoph's Catalyst to reach Q20%
+    step Apply ~10x Xoph's Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +42% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +42% to Fire Resistance -> +25% Chaos Res | -[+42% to Fire Resistance] +[+25% to Chaos Resistance]
@@ -5592,9 +5592,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Carapace Catalyst Q20% | Finish: Q20% Carapace Catalyst | Quality | Q20% Carapace Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Carapace Catalyst Q20% | Finish: Q20% Carapace Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Carapace Catalyst | -[+45 to maximum Energy Shield] +[Quality (Defence Modifiers): +20% (augmented)] +[+54 to maximum Energy Shield]
-    step Apply ~10x Carapace Catalyst to reach Q20%
+    step Apply ~10x Carapace Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +42% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +42% to Fire Resistance -> +25% Chaos Res | -[+42% to Fire Resistance] +[+25% to Chaos Resistance]
@@ -5893,9 +5893,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Adaptive Catalyst Q20% | Finish: Q20% Adaptive Catalyst | Quality | Q20% Adaptive Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Adaptive Catalyst Q20% | Finish: Q20% Adaptive Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Adaptive Catalyst | -[+30 to Intelligence] +[Quality (Attribute Modifiers): +20% (augmented)] +[+36 to Intelligence]
-    step Apply ~10x Adaptive Catalyst to reach Q20%
+    step Apply ~10x Adaptive Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +42% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +42% to Fire Resistance -> +25% Chaos Res | -[+42% to Fire Resistance] +[+25% to Chaos Resistance]
@@ -6131,9 +6131,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Neural Catalyst Q20% | Finish: Q20% Neural Catalyst | Quality | Q20% Neural Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Neural Catalyst Q20% | Finish: Q20% Neural Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Neural Catalyst | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[Quality (Mana Modifiers): +20% (augmented)] +[+66 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance]
-    step Apply ~10x Neural Catalyst to reach Q20%
+    step Apply ~10x Neural Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +38% to Fire Resistance | 0.1400d | risky
     hit  0.500000 +38% to Fire Resistance -> +21% Chaos Res | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Cold Resistance] +[+21% to Chaos Resistance]
@@ -6403,9 +6403,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Tul's Catalyst Q20% | Finish: Q20% Tul's Catalyst | Quality | Q20% Tul's Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Tul's Catalyst Q20% | Finish: Q20% Tul's Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Tul's Catalyst | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[Quality (Cold Modifiers): +20% (augmented)] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+45% to Cold Resistance]
-    step Apply ~10x Tul's Catalyst to reach Q20%
+    step Apply ~10x Tul's Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +38% to Fire Resistance | 0.1400d | risky
     hit  0.500000 +38% to Fire Resistance -> +21% Chaos Res | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Cold Resistance] +[+21% to Chaos Resistance]
@@ -6711,9 +6711,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Neural Catalyst Q20% | Finish: Q20% Neural Catalyst | Quality | Q20% Neural Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Neural Catalyst Q20% | Finish: Q20% Neural Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Neural Catalyst | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[Quality (Mana Modifiers): +20% (augmented)] +[+66 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance]
-    step Apply ~10x Neural Catalyst to reach Q20%
+    step Apply ~10x Neural Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +38% to Fire Resistance | 0.1400d | risky
     hit  0.500000 +38% to Fire Resistance -> +21% Chaos Res | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Cold Resistance] +[+21% to Chaos Resistance]
@@ -6990,9 +6990,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Neural Catalyst Q20% | Finish: Q20% Neural Catalyst | Quality | Q20% Neural Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Neural Catalyst Q20% | Finish: Q20% Neural Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Neural Catalyst | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[Quality (Mana Modifiers): +20% (augmented)] +[+66 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance]
-    step Apply ~10x Neural Catalyst to reach Q20%
+    step Apply ~10x Neural Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +38% to Fire Resistance | 0.1400d | risky
     hit  0.500000 +38% to Fire Resistance -> +21% Chaos Res | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Cold Resistance] +[+21% to Chaos Resistance]
@@ -7033,9 +7033,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Adaptive Catalyst Q20% | Finish: Q20% Adaptive Catalyst | Quality | Q20% Adaptive Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Adaptive Catalyst Q20% | Finish: Q20% Adaptive Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Adaptive Catalyst | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[Quality (Attribute Modifiers): +20% (augmented)] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+32 to Intelligence]
-    step Apply ~10x Adaptive Catalyst to reach Q20%
+    step Apply ~10x Adaptive Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +38% to Fire Resistance | 0.1400d | risky
     hit  0.500000 +38% to Fire Resistance -> +21% Chaos Res | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Cold Resistance] +[+27 to Intelligence] +[+21% to Chaos Resistance]
@@ -7247,9 +7247,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Adaptive Catalyst Q20% | Finish: Q20% Adaptive Catalyst | Quality | Q20% Adaptive Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Adaptive Catalyst Q20% | Finish: Q20% Adaptive Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Adaptive Catalyst | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[Quality (Attribute Modifiers): +20% (augmented)] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+32 to Intelligence]
-    step Apply ~10x Adaptive Catalyst to reach Q20%
+    step Apply ~10x Adaptive Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +38% to Fire Resistance | 0.1400d | risky
     hit  0.500000 +38% to Fire Resistance -> +21% Chaos Res | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Cold Resistance] +[+27 to Intelligence] +[+21% to Chaos Resistance]
@@ -7500,9 +7500,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Adaptive Catalyst Q20% | Finish: Q20% Adaptive Catalyst | Quality | Q20% Adaptive Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Adaptive Catalyst Q20% | Finish: Q20% Adaptive Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Adaptive Catalyst | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[Quality (Attribute Modifiers): +20% (augmented)] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+32 to Intelligence]
-    step Apply ~10x Adaptive Catalyst to reach Q20%
+    step Apply ~10x Adaptive Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +38% to Fire Resistance | 0.1400d | risky
     hit  0.500000 +38% to Fire Resistance -> +21% Chaos Res | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Cold Resistance] +[+27 to Intelligence] +[+21% to Chaos Resistance]
@@ -7721,9 +7721,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Adaptive Catalyst Q20% | Finish: Q20% Adaptive Catalyst | Quality | Q20% Adaptive Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Adaptive Catalyst Q20% | Finish: Q20% Adaptive Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Adaptive Catalyst | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[Quality (Attribute Modifiers): +20% (augmented)] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+32 to Intelligence]
-    step Apply ~10x Adaptive Catalyst to reach Q20%
+    step Apply ~10x Adaptive Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +38% to Fire Resistance | 0.1400d | risky
     hit  0.500000 +38% to Fire Resistance -> +21% Chaos Res | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Cold Resistance] +[+27 to Intelligence] +[+21% to Chaos Resistance]
@@ -7756,9 +7756,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Flesh Catalyst | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[Quality (Life Modifiers): +20% (augmented)] +[+54 to maximum Life] +[+38% to Fire Resistance]
-    step Apply ~10x Flesh Catalyst to reach Q20%
+    step Apply ~10x Flesh Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +38% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +38% to Fire Resistance -> +21% Chaos Res | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+21% to Chaos Resistance]
@@ -8067,9 +8067,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Flesh Catalyst | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[Quality (Life Modifiers): +20% (augmented)] +[+54 to maximum Life] +[+38% to Fire Resistance]
-    step Apply ~10x Flesh Catalyst to reach Q20%
+    step Apply ~10x Flesh Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +38% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +38% to Fire Resistance -> +21% Chaos Res | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+21% to Chaos Resistance]
@@ -8367,9 +8367,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Flesh Catalyst | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[Quality (Life Modifiers): +20% (augmented)] +[+54 to maximum Life] +[+38% to Fire Resistance]
-    step Apply ~10x Flesh Catalyst to reach Q20%
+    step Apply ~10x Flesh Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +38% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +38% to Fire Resistance -> +21% Chaos Res | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+21% to Chaos Resistance]
@@ -8685,9 +8685,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Flesh Catalyst | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[Quality (Life Modifiers): +20% (augmented)] +[+54 to maximum Life] +[+38% to Fire Resistance]
-    step Apply ~10x Flesh Catalyst to reach Q20%
+    step Apply ~10x Flesh Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +38% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +38% to Fire Resistance -> +21% Chaos Res | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+21% to Chaos Resistance]
@@ -8725,9 +8725,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Flesh Catalyst | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[Quality (Life Modifiers): +20% (augmented)] +[+98 to maximum Life] +[4% increased Skill Speed (desecrated)]
-    step Apply ~10x Flesh Catalyst to reach Q20%
+    step Apply ~10x Flesh Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   essence_breach | BREACH | Sinistral Cryst + Breach | Omen of Sinistral Crystallisation + Essence of the Breach | P1 | Removes 1 of 1 unfractured Prefix -> +20% Max Quality | 1.6533d | zero risk
     hit  1.000000 Breach deletes +82 to maximum Life -> Q40% Flesh Catalyst | extra 0.2220 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[Quality (Life Modifiers): +40% (augmented)] +[4% increased Skill Speed (desecrated)] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
@@ -8737,7 +8737,7 @@
     hit  1.000000 Cross-Breach deletes 4% increased Skill Speed -> Q40% Flesh Catalyst | extra 0.2222 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[Quality (Life Modifiers): +40% (augmented)] +[+114 to maximum Life] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
     step Activate Omen of Dextral Crystallisation so Breach removes a Suffix and fills open Prefix (0% risk to Prefixes)
     step Apply ~20x Flesh Catalyst to reach Q40% (Q40% Flesh Catalyst)
-  omen_of_light_annul | LIGHT | Omen of Light (Annul) | Omen of Light + Orb of Annulment (100% removes Desecrated S1: 4% increased Skill Speed -> open Suffix) | S1 | Removes Desecrated 4% increased Skill Speed (opens Suffix, 0% risk to other mods) | 10.3067d | zero risk
+  omen_of_light_annul | LIGHT | Omen of Light (Annul) | Omen of Light + Orb of Annulment (100% removes Desecrated S1: 4% increased Skill Speed -> open Suffix) | S1 | 4% increased Skill Speed | 10.3067d | zero risk
     hit  1.000000 Omen of Light removes Desecrated 4% increased Skill Speed (open Suffix) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life]
     step Activate Omen of Light + Orb of Annulment (100% removes Desecrated S1: 4% increased Skill Speed; clears Desecrated tag and opens Suffix)
   exalt_open_p | EXALT | Sinistral + Gr. Exalt (P) | Omen of Sinistral Exaltation + Greater Exalted Orb (P2) | P2 | Open Prefix (4 mods) | 0.1156d | zero risk
@@ -8969,9 +8969,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Flesh Catalyst | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[Quality (Life Modifiers): +20% (augmented)] +[+98 to maximum Life] +[4% increased Skill Speed (desecrated)]
-    step Apply ~10x Flesh Catalyst to reach Q20%
+    step Apply ~10x Flesh Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   essence_breach | BREACH | Sinistral Cryst + Breach | Omen of Sinistral Crystallisation + Essence of the Breach | P1 | Removes 1 of 1 unfractured Prefix -> +20% Max Quality | 1.6533d | zero risk
     hit  1.000000 Breach deletes +82 to maximum Life -> Q40% Flesh Catalyst | extra 0.2220 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[Quality (Life Modifiers): +40% (augmented)] +[4% increased Skill Speed (desecrated)] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
@@ -8981,10 +8981,10 @@
     hit  1.000000 Cross-Breach deletes 4% increased Skill Speed -> Q40% Flesh Catalyst | extra 0.2222 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[Quality (Life Modifiers): +40% (augmented)] +[+114 to maximum Life] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
     step Activate Omen of Dextral Crystallisation so Breach removes a Suffix and fills open Prefix (0% risk to Prefixes)
     step Apply ~20x Flesh Catalyst to reach Q40% (Q40% Flesh Catalyst)
-  omen_of_light_annul | LIGHT | Omen of Light (Annul) | Omen of Light + Orb of Annulment (100% removes Desecrated S1: 4% increased Skill Speed -> open Suffix) | S1 | Removes Desecrated 4% increased Skill Speed (opens Suffix, 0% risk to other mods) | 10.3067d | zero risk
+  omen_of_light_annul | LIGHT | Omen of Light (Annul) | Omen of Light + Orb of Annulment (100% removes Desecrated S1: 4% increased Skill Speed -> open Suffix) | S1 | 4% increased Skill Speed | 10.3067d | zero risk
     hit  1.000000 Omen of Light removes Desecrated 4% increased Skill Speed (open Suffix) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life]
     step Activate Omen of Light + Orb of Annulment (100% removes Desecrated S1: 4% increased Skill Speed; clears Desecrated tag and opens Suffix)
-  omen_of_light_redesecrate | LIGHT | Omen of Light + Annul | Omen of Light + Annul + Preserved Collarbone on Desecrated S1 (4% increased Skill Speed) | S1 | 4% increased Skill Speed | 10.4684d | zero risk
+  omen_of_light_redesecrate | LIGHT | Omen of Light + Re-Desecrate (Dextral Necro) | Omen of Light + Annul + Omen of Dextral Necromancy + Preserved Collarbone on Desecrated S1 (4% increased Skill Speed) | S1 | 4% increased Skill Speed | 10.4684d | zero risk
     hit  0.787078 Re-Unveil 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[10% increased Light Radius (desecrated)]
     hit  0.154892 Mid +43% to Cold Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[+43% to Cold Resistance (desecrated)]
     miss 0.058030 Miss +15% to all Elemental Resistances | removes x0.8000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[+15% to all Elemental Resistances (desecrated)]
@@ -9218,9 +9218,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Flesh Catalyst | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[Quality (Life Modifiers): +20% (augmented)] +[+98 to maximum Life] +[4% increased Skill Speed (desecrated)]
-    step Apply ~10x Flesh Catalyst to reach Q20%
+    step Apply ~10x Flesh Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   essence_breach | BREACH | Sinistral Cryst + Breach | Omen of Sinistral Crystallisation + Essence of the Breach | P1 | Removes 1 of 1 unfractured Prefix -> +20% Max Quality | 1.6533d | zero risk
     hit  1.000000 Breach deletes +82 to maximum Life -> Q40% Flesh Catalyst | extra 0.2220 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[Quality (Life Modifiers): +40% (augmented)] +[4% increased Skill Speed (desecrated)] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
@@ -9230,7 +9230,7 @@
     hit  1.000000 Cross-Breach deletes 4% increased Skill Speed -> Q40% Flesh Catalyst | extra 0.2222 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[Quality (Life Modifiers): +40% (augmented)] +[+114 to maximum Life] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
     step Activate Omen of Dextral Crystallisation so Breach removes a Suffix and fills open Prefix (0% risk to Prefixes)
     step Apply ~20x Flesh Catalyst to reach Q40% (Q40% Flesh Catalyst)
-  omen_of_light_annul | LIGHT | Omen of Light (Annul) | Omen of Light + Orb of Annulment (100% removes Desecrated S1: 4% increased Skill Speed -> open Suffix) | S1 | Removes Desecrated 4% increased Skill Speed (opens Suffix, 0% risk to other mods) | 10.3067d | zero risk
+  omen_of_light_annul | LIGHT | Omen of Light (Annul) | Omen of Light + Orb of Annulment (100% removes Desecrated S1: 4% increased Skill Speed -> open Suffix) | S1 | 4% increased Skill Speed | 10.3067d | zero risk
     hit  1.000000 Omen of Light removes Desecrated 4% increased Skill Speed (open Suffix) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life]
     step Activate Omen of Light + Orb of Annulment (100% removes Desecrated S1: 4% increased Skill Speed; clears Desecrated tag and opens Suffix)
   exalt_open_p | EXALT | Sinistral + Gr. Exalt (P) | Omen of Sinistral Exaltation + Greater Exalted Orb (P2) | P2 | Open Prefix (4 mods) | 0.1156d | zero risk
@@ -9417,9 +9417,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Flesh Catalyst | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[Quality (Life Modifiers): +20% (augmented)] +[+98 to maximum Life] +[4% increased Skill Speed (desecrated)]
-    step Apply ~10x Flesh Catalyst to reach Q20%
+    step Apply ~10x Flesh Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   essence_breach | BREACH | Sinistral Cryst + Breach | Omen of Sinistral Crystallisation + Essence of the Breach | P1 | Removes 1 of 1 unfractured Prefix -> +20% Max Quality | 1.6533d | zero risk
     hit  1.000000 Breach deletes +82 to maximum Life -> Q25% Skittering Catalyst | extra 0.1443 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[Quality (Speed Modifiers): +25% (augmented)] +[5% increased Skill Speed (desecrated)] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
@@ -9451,9 +9451,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Flesh Catalyst | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[Quality (Life Modifiers): +20% (augmented)] +[+98 to maximum Life] +[+38% to Fire Resistance]
-    step Apply ~10x Flesh Catalyst to reach Q20%
+    step Apply ~10x Flesh Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +38% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +38% to Fire Resistance -> +21% Chaos Res | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+21% to Chaos Resistance]
@@ -9686,9 +9686,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Flesh Catalyst | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[Quality (Life Modifiers): +20% (augmented)] +[+98 to maximum Life] +[+38% to Fire Resistance]
-    step Apply ~10x Flesh Catalyst to reach Q20%
+    step Apply ~10x Flesh Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +38% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +38% to Fire Resistance -> +21% Chaos Res | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+21% to Chaos Resistance]
@@ -9903,9 +9903,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Flesh Catalyst | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[Quality (Life Modifiers): +20% (augmented)] +[+98 to maximum Life] +[+38% to Fire Resistance]
-    step Apply ~10x Flesh Catalyst to reach Q20%
+    step Apply ~10x Flesh Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +38% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +38% to Fire Resistance -> +21% Chaos Res | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+21% to Chaos Resistance]
@@ -10104,9 +10104,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Flesh Catalyst | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[Quality (Life Modifiers): +20% (augmented)] +[+98 to maximum Life] +[+38% to Fire Resistance]
-    step Apply ~10x Flesh Catalyst to reach Q20%
+    step Apply ~10x Flesh Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +38% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +38% to Fire Resistance -> +21% Chaos Res | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+21% to Chaos Resistance]
@@ -13171,9 +13171,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Flesh Catalyst | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[Quality (Life Modifiers): +20% (augmented)] +[+98 to maximum Life (fractured)]
-    step Apply ~10x Flesh Catalyst to reach Q20%
+    step Apply ~10x Flesh Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   desecrate_amanamu_open_p | DESECRATE | Sinistral Necro + Liege + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Liege + Preserved Collarbone (Open Prefix) | P2 | 100% (3 Amanamu): 25% increased Magnitude of Ignite if yo... | 0.4521d | zero risk
     hit  1.000000 Guaranteed (3/3 Amanamu): 25% increased Magnitude of Ignite if yo... | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (desecrated)]
@@ -13519,9 +13519,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Flesh Catalyst | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[Quality (Life Modifiers): +20% (augmented)] +[+98 to maximum Life (fractured)]
-    step Apply ~10x Flesh Catalyst to reach Q20%
+    step Apply ~10x Flesh Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   desecrate_kurgal_open_p | DESECRATE | Sinistral Necro + Blackblooded + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Preserved Collarbone (Open Prefix) | P2 | 14% (2 Kurgal): +44 to maximum Energy Shield | 0.4863d | zero risk
     hit  0.138889 Normal slot (1/3) upgrade: +44 to maximum Energy Shield | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+44 to maximum Energy Shield (desecrated)]
@@ -13851,9 +13851,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Flesh Catalyst | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[Quality (Life Modifiers): +20% (augmented)] +[+98 to maximum Life (fractured)]
-    step Apply ~10x Flesh Catalyst to reach Q20%
+    step Apply ~10x Flesh Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   desecrate_amanamu_open_p | DESECRATE | Sinistral Necro + Liege + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Liege + Preserved Collarbone (Open Prefix) | P2 | 100% (3 Amanamu): 25% increased Magnitude of Ignite if yo... | 0.4521d | zero risk
     hit  1.000000 Guaranteed (3/3 Amanamu): 25% increased Magnitude of Ignite if yo... | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (desecrated)]
@@ -14193,9 +14193,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | ~10x · re-applicable before Corrupt/Sanctify | 0.1110d | zero risk
     hit  1.000000 Q20% Flesh Catalyst | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[Quality (Life Modifiers): +20% (augmented)] +[+98 to maximum Life (fractured)]
-    step Apply ~10x Flesh Catalyst to reach Q20%
+    step Apply ~10x Flesh Catalyst to reach Q20% (re-applicable before Corrupt/Sanctify)
     step List catalyzed finished item on Trade2
   warning poe2db_1_0.json not loaded — pool-based moves (Desecrate, Lord Omens, Exalt, Forgemark, Whittle) skipped.
 == ring_fractured_lone_mod, one price missing

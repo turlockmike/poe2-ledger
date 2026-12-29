@@ -358,7 +358,9 @@ pub fn resolve_move_icon_stack(
         || low.matches("greater exalt").count() > low.matches("greater exaltation").count()
         || low.matches("gr. exalt").count() > low.matches("gr. exaltation").count();
 
-    let currency = if let Some(ess_idx) = low.find("perfect essence of ") {
+    let currency = if kind_low == "finish_catalyse" {
+        extract_catalyst_name(&combined)
+    } else if let Some(ess_idx) = low.find("perfect essence of ") {
         let tail = &combined[ess_idx..];
         Some(extract_item_phrase(tail))
     } else if let Some(ess_idx) = low.find("greater essence of ") {
@@ -451,6 +453,18 @@ pub fn resolve_move_icon_stack(
         Some("Preserved Jawbone".to_string())
     } else if low.contains("preserved collarbone") || low.contains("collarbone") {
         Some("Preserved Collarbone".to_string())
+    } else if low.contains("reveal bloodmark")
+        || (low.contains("bloodmark") && !low.contains("reveal forgemark"))
+    {
+        if low.contains("rithva") {
+            Some("Bloodvial of Rithva".to_string())
+        } else if low.contains("sevira") {
+            Some("Bloodvial of Sevira".to_string())
+        } else if low.contains("komaki") {
+            Some("Bloodvial of Komaki".to_string())
+        } else {
+            Some("Bloodvial of Eldra".to_string())
+        }
     } else if kind_low == "unveil_fm" || low.contains("reveal forgemark") {
         Some("Incurable Hide".to_string())
     } else if kind_low == "unveil_echo"
@@ -489,20 +503,41 @@ pub fn resolve_move_icon_stack(
         Some("Greater Regal Orb".to_string())
     } else if low.contains("regal") {
         Some("Regal Orb".to_string())
-    } else if low.contains("perfect transmute") || low.contains("perfect transmutation") {
+    } else if low.contains("perfect orb of transmutation")
+        || low.contains("perfect transmute")
+        || low.contains("perfect transmutation")
+        || low.contains("perf. transmute")
+    {
         Some("Perfect Orb of Transmutation".to_string())
-    } else if low.contains("greater transmute") || low.contains("greater transmutation") {
+    } else if low.contains("greater orb of transmutation")
+        || low.contains("greater transmute")
+        || low.contains("greater transmutation")
+        || low.contains("gr. transmute")
+    {
         Some("Greater Orb of Transmutation".to_string())
     } else if low.contains("transmut") {
         Some("Orb of Transmutation".to_string())
-    } else if low.contains("perfect augment") || low.contains("perfect augmentation") {
+    } else if low.contains("perfect orb of augmentation")
+        || low.contains("perfect augment")
+        || low.contains("perfect augmentation")
+        || low.contains("perf. aug")
+    {
         Some("Perfect Orb of Augmentation".to_string())
-    } else if low.contains("greater augment") || low.contains("greater augmentation") {
+    } else if low.contains("greater orb of augmentation")
+        || low.contains("greater augment")
+        || low.contains("greater augmentation")
+        || low.contains("gr. aug")
+    {
         Some("Greater Orb of Augmentation".to_string())
     } else if low.contains("augment") {
         Some("Orb of Augmentation".to_string())
     } else if low.contains("alchemy") || low.contains("alch") {
         Some("Orb of Alchemy".to_string())
+    } else if kind_low == "mdp_restart_3to1"
+        || low.contains("3-to-1 reforge")
+        || low.contains("3:1 reforge")
+    {
+        Some("Chaos Orb".to_string())
     } else if low.contains("vaal") || low.contains("corrupt") {
         Some("Vaal Orb".to_string())
     } else if low.contains("divine") {
@@ -513,6 +548,8 @@ pub fn resolve_move_icon_stack(
         Some("Greater Iron Rune".to_string())
     } else if low.contains("iron rune") {
         Some("Iron Rune".to_string())
+    } else if let Some(cat_name) = extract_catalyst_name(&combined) {
+        Some(cat_name)
     } else {
         // Fallback: try short_name directly (stripping leading "2x " / "2× ")
         let trimmed = strip_qty_prefix(short_name);
@@ -548,6 +585,36 @@ fn extract_item_phrase(tail: &str) -> String {
         out.push(ch);
     }
     out.trim().to_string()
+}
+
+/// Extract the canonical `"<Name> Catalyst"` (or `"Refined <Name> Catalyst"`) token dynamically
+/// from an action/short_name string so all 13 PoE2 1.0 catalysts resolve cleanly without suffixes
+/// like `"Q40%"` leaking into the catalog lookup.
+fn extract_catalyst_name(raw: &str) -> Option<String> {
+    let low = raw.to_ascii_lowercase();
+    let cat_pos = low.find(" catalyst")?;
+    let trimmed = raw[..cat_pos].trim_end();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let word_start = trimmed
+        .char_indices()
+        .rfind(|&(_, c)| !c.is_ascii_alphanumeric() && !matches!(c, '\'' | '’' | '-'))
+        .map_or(0, |(idx, c)| idx + c.len_utf8());
+    let prefix = trimmed[word_start..].trim();
+    if prefix.is_empty() {
+        return None;
+    }
+    let before_prefix = trimmed[..word_start].trim_end();
+    let is_refined = before_prefix
+        .rsplit(|c: char| !c.is_ascii_alphabetic())
+        .next()
+        .is_some_and(|w| w.eq_ignore_ascii_case("refined"));
+    if is_refined {
+        Some(format!("Refined {prefix} Catalyst"))
+    } else {
+        Some(format!("{prefix} Catalyst"))
+    }
 }
 
 #[cfg(test)]
@@ -866,5 +933,159 @@ mod tests {
         );
         assert!(o_an.is_empty());
         assert_eq!(c_an.as_deref(), Some("Orb of Annulment"));
+    }
+
+    #[test]
+    fn k23a_pedestal_icons_resolve_catalysts_bloodmarks_transmute_augment_and_3to1_on_disk() {
+        let data_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("data");
+        let cat = IconCatalog::load_from_data_dir(&data_dir)
+            .expect("shipped data/catalog/catalog.json should load");
+
+        // 1. All 13 PoE2 1.0 Catalysts via `finish_catalyse`
+        for catalyst in [
+            "Adaptive Catalyst",
+            "Carapace Catalyst",
+            "Chayula's Catalyst",
+            "Esh's Catalyst",
+            "Flesh Catalyst",
+            "Necrotic Catalyst",
+            "Neural Catalyst",
+            "Reaver Catalyst",
+            "Sibilant Catalyst",
+            "Skittering Catalyst",
+            "Tul's Catalyst",
+            "Uul-Netol's Catalyst",
+            "Xoph's Catalyst",
+        ] {
+            let short_prefix = catalyst.strip_suffix(" Catalyst").unwrap();
+            let action = format!("Finish: Q40% {catalyst}");
+            let short_name = format!("{short_prefix} Catalyst Q40%");
+            let (omens, curr) = resolve_move_icon_stack(&action, &short_name, "finish_catalyse");
+            assert!(omens.is_empty(), "unexpected omens for {catalyst}: {omens:?}");
+            assert_eq!(curr.as_deref(), Some(catalyst));
+            let path = cat.resolve(curr.as_deref().unwrap());
+            assert!(
+                path.as_ref().is_some_and(|p| p.is_file()),
+                "catalog icon missing on disk for {catalyst}: {path:?}"
+            );
+        }
+
+        // 2. Reveal Bloodmark (all 4 Conquerors + generic fallback)
+        for (action, short_name, expected) in [
+            (
+                "Reveal Bloodmark (Eldra) at Reforging Bench (4 mods)",
+                "Reveal Bloodmark",
+                "Bloodvial of Eldra",
+            ),
+            (
+                "Reveal Bloodmark (Rithva) at Reforging Bench (5 mods)",
+                "Reveal Bloodmark",
+                "Bloodvial of Rithva",
+            ),
+            (
+                "Reveal Bloodmark (Sevira) at Reforging Bench (4 mods)",
+                "Reveal Bloodmark",
+                "Bloodvial of Sevira",
+            ),
+            (
+                "Reveal Bloodmark (Komaki) at Reforging Bench (2 mods)",
+                "Reveal Bloodmark",
+                "Bloodvial of Komaki",
+            ),
+            (
+                "Reveal Bloodmark at Reforging Bench (2x stacked)",
+                "Reveal Bloodmark (2x)",
+                "Bloodvial of Eldra",
+            ),
+        ] {
+            let (omens, curr) = resolve_move_icon_stack(action, short_name, "unveil_required");
+            assert!(omens.is_empty());
+            assert_eq!(curr.as_deref(), Some(expected), "failed for {action}");
+            let path = cat.resolve(expected);
+            assert!(
+                path.as_ref().is_some_and(|p| p.is_file()),
+                "catalog icon missing on disk for {expected}: {path:?}"
+            );
+        }
+
+        // 3. Greater / Perfect / Base Orb of Transmutation & Augmentation
+        for (action, short_name, kind, expected) in [
+            (
+                "Perfect Orb of Transmutation (Exact Bellman MDP)",
+                "Perfect Orb of Transmutation",
+                "mdp_perfect_orb_of_transmutation",
+                "Perfect Orb of Transmutation",
+            ),
+            (
+                "Greater Orb of Transmutation (Exact Bellman MDP)",
+                "Greater Orb of Transmutation",
+                "mdp_greater_orb_of_transmutation",
+                "Greater Orb of Transmutation",
+            ),
+            (
+                "Orb of Transmutation (min ilvl 0, Normal -> Magic)",
+                "Transmute",
+                "magic_transmute",
+                "Orb of Transmutation",
+            ),
+            (
+                "Perfect Orb of Augmentation (Exact Bellman MDP)",
+                "Perfect Orb of Augmentation",
+                "mdp_perfect_orb_of_augmentation",
+                "Perfect Orb of Augmentation",
+            ),
+            (
+                "Greater Orb of Augmentation (Exact Bellman MDP)",
+                "Greater Orb of Augmentation",
+                "mdp_greater_orb_of_augmentation",
+                "Greater Orb of Augmentation",
+            ),
+            (
+                "Orb of Augmentation (min ilvl 0)",
+                "Augment",
+                "magic_augment",
+                "Orb of Augmentation",
+            ),
+        ] {
+            let (omens, curr) = resolve_move_icon_stack(action, short_name, kind);
+            assert!(omens.is_empty());
+            assert_eq!(curr.as_deref(), Some(expected), "failed for {action}");
+            let path = cat.resolve(expected);
+            assert!(
+                path.as_ref().is_some_and(|p| p.is_file()),
+                "catalog icon missing on disk for {expected}: {path:?}"
+            );
+        }
+
+        // 4. 3-to-1 Reforge (`mdp_restart_3to1`) resolves to a catalog-verified icon (no blank socket)
+        let (o_3to1, c_3to1) = resolve_move_icon_stack(
+            "3-to-1 Reforge Bench (Restart Base)",
+            "3-to-1 Reforge",
+            "mdp_restart_3to1",
+        );
+        assert!(o_3to1.is_empty());
+        let icon_3to1 = c_3to1.expect("3-to-1 Reforge must map to an icon name");
+        let path_3to1 = cat.resolve(&icon_3to1);
+        assert!(
+            path_3to1.as_ref().is_some_and(|p| p.is_file()),
+            "catalog icon missing on disk for 3-to-1 Reforge ({icon_3to1}): {path_3to1:?}"
+        );
+
+        // 5. Essence of the Breach resolves cleanly on disk
+        let (o_br, c_br) = resolve_move_icon_stack(
+            "Omen of Sinistral Crystallisation + Essence of the Breach",
+            "Sinistral + Breach",
+            "essence_breach",
+        );
+        assert_eq!(o_br, vec!["Omen of Sinistral Crystallisation"]);
+        assert_eq!(c_br.as_deref(), Some("Essence of the Breach"));
+        assert!(
+            cat.resolve("Essence of the Breach")
+                .as_ref()
+                .is_some_and(|p| p.is_file())
+        );
     }
 }

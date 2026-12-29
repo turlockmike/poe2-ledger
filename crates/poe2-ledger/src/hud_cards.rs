@@ -334,29 +334,6 @@ fn build_v3_mod_rows_from_parsed(
     rows
 }
 
-fn build_v3_mod_rows(
-    report: &CraftAdvisorReport,
-    raw_text: &str,
-    poe2db: Option<&Poe2Db>,
-    is_stop: bool,
-) -> Vec<poe2_core::models::HudCraftModRow> {
-    if report.rarity.eq_ignore_ascii_case("normal") || raw_text.trim().is_empty() {
-        return Vec::new();
-    }
-    let empty_db = Poe2Db::empty();
-    let db_ref = poe2db.unwrap_or(&empty_db);
-    let Ok(parsed) = poe2_craft_solver::parse_poe2_item(raw_text, db_ref) else {
-        return Vec::new();
-    };
-    build_v3_mod_rows_from_parsed(
-        &parsed,
-        &report.verdict.target_slot,
-        &report.verdict.target_mod,
-        &report.verdict.move_id,
-        is_stop,
-    )
-}
-
 /// Build an instant (`<1ms`, zero network, zero subprocess) Frame 0 Direct2D skeleton HUD card
 /// immediately when `Ctrl+C` copies a craftable PoE2 item. Displays exact item header, `P/S`,
 /// observed -> projected ES, full tiered mod list (`T1/T2/F/D/C`), `"Est…"` placeholder, and
@@ -519,9 +496,130 @@ pub(crate) fn mark_hud_card_live_comps_failed(
     let short: String = reason.chars().take(72).collect();
     if let Some(ref mut ch) = card.craft_hud {
         ch.valuation_source = "Live Comps Failed".to_string();
-        ch.move_subline = Some(short.clone());
+        // Preserve `ch.move_subline` so the active move target/hint stays readable.
+        if ch.warning_short.is_none() {
+            ch.warning_short = Some("Live comps failed".to_string());
+        }
     }
     card.price_detail = Some(short);
+}
+
+/// Condense a data-driven `detect_valuation_cliff_warning` string (`"<STAT> CLIFF: ..."`) into
+/// a crisp 1-line HUD `cliff_tip` preserving the Q-step and `+Xd` payoff without 40-char truncation
+/// (e.g. `"ES CLIFF: 322 -> Q22 327 ES (+7.8d)"`).
+pub(crate) fn format_cliff_warning_tip(warn: &str) -> Option<String> {
+    let (stat_raw, rest) = warn.split_once(" CLIFF:")?;
+    let stat_tag = stat_raw.trim();
+    if stat_tag.is_empty() {
+        return None;
+    }
+    let rest = rest.trim();
+    let cur_val = rest.split_whitespace().next().unwrap_or("").trim();
+    let q_section = rest
+        .split_once("— Q")
+        .or_else(|| rest.split_once("- Q"))
+        .or_else(|| rest.split_once(" Q"))
+        .map(|(_, tail)| tail);
+    let q_info = q_section.and_then(|tail| {
+        let q_num: String = tail.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if q_num.is_empty() {
+            return None;
+        }
+        let after_q = &tail[q_num.len()..];
+        let target_stat = after_q
+            .split_once('(')
+            .and_then(|(_, inside)| inside.split_once(')'))
+            .map(|(inside, _)| inside.trim())
+            .filter(|s| !s.is_empty());
+        Some((q_num, target_stat))
+    });
+    let delta_str = rest.split_once("by +").and_then(|(_, after_by)| {
+        let tok = after_by
+            .split(|c: char| c.is_whitespace() || matches!(c, '(' | ',' | ')'))
+            .next()
+            .unwrap_or("")
+            .trim();
+        (!tok.is_empty()).then_some(tok)
+    });
+    if !cur_val.is_empty()
+        && let Some((q_num, target_stat)) = q_info
+    {
+        let mut out = match target_stat {
+            Some(ts) => format!("{stat_tag} CLIFF: {cur_val} -> Q{q_num} {ts}"),
+            None => format!("{stat_tag} CLIFF: {cur_val} -> Q{q_num}"),
+        };
+        if let Some(d) = delta_str {
+            out.push_str(&format!(" (+{d})"));
+        }
+        return Some(out);
+    }
+    Some(warn.trim().chars().take(64).collect())
+}
+
+/// Extract a compact continuation cue (e.g. `"-> Reveal after"` / `"-> Essence of Horror"`)
+/// from a move's `plan_steps` `"Next step: ..."` line.
+pub(crate) fn extract_next_step_cue(plan_steps: &[String]) -> Option<String> {
+    let step = plan_steps.iter().find_map(|s| {
+        s.trim()
+            .strip_prefix("Next step:")
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+    })?;
+    let core = step.split(" (~").next().unwrap_or(step).trim();
+    let low = core.to_ascii_lowercase();
+    if low.starts_with("reveal ") {
+        return Some("-> Reveal after".to_string());
+    }
+    if low.starts_with("unveil ") {
+        return Some("-> Unveil after".to_string());
+    }
+    let short = core.split('(').next().unwrap_or(core).trim();
+    let compact: String = short.chars().take(24).collect();
+    if compact.is_empty() {
+        None
+    } else {
+        Some(format!("-> {}", compact.trim()))
+    }
+}
+
+/// Populate the Direct2D HUD `PICK:` banner (`unveil_picks`, `unveil_pick_hint`) from the top
+/// 2–3 `top_mod_odds` hits on unveil/desecrate moves (`unveil_required` / `unveil_echoes` /
+/// `desecrate_*`).
+fn build_unveil_pick_banner(
+    v: &poe2_merchant::craft_advisor::AdvisorMove,
+    echo_recommended: Option<bool>,
+) -> (Vec<String>, Option<String>) {
+    let eligible = v.move_id == "unveil_required"
+        || v.move_id == "unveil_echoes"
+        || v.move_id.starts_with("desecrate_");
+    if !eligible || v.top_mod_odds.is_empty() {
+        return (Vec::new(), None);
+    }
+    let mut picks: Vec<String> = Vec::with_capacity(3);
+    for o in v.top_mod_odds.iter().take(3) {
+        let label = abbreviate_hud_mod_text(&o.mod_text);
+        let short_lbl: String = label.chars().take(22).collect();
+        let pct = (o.prob * 100.0).clamp(0.0, 100.0).round() as u32;
+        picks.push(format!("{} ({pct}%)", short_lbl.trim()));
+    }
+    if picks.is_empty() {
+        return (Vec::new(), None);
+    }
+    let reroll_suffix = if v.move_id == "unveil_echoes" || echo_recommended == Some(true) {
+        " · Reroll if miss"
+    } else {
+        ""
+    };
+    let mut banner = format!("PICK: {}", picks.join(" > "));
+    if banner.chars().count() + reroll_suffix.chars().count() <= 72 {
+        banner.push_str(reroll_suffix);
+    } else if picks.len() >= 3 {
+        let two = format!("PICK: {} > {}{reroll_suffix}", picks[0], picks[1]);
+        if two.chars().count() <= 72 {
+            banner = two;
+        }
+    }
+    (picks, Some(banner))
 }
 
 /// Build the Direct2D `Ctrl+C` Craft/Price HUD card directly from a V3 [`CraftAdvisorReport`].
@@ -740,6 +838,9 @@ pub(crate) fn build_v3_advisor_hud_card(
     let cost_str = fmt_hud_craft_val(v.cost_div, cpd);
 
     // Subtle fast/comp summary or target subline under move_name
+    let next_step_cue = (!is_stop && !is_preview && !is_unavailable)
+        .then(|| extract_next_step_cue(&v.plan_steps))
+        .flatten();
     let move_subline = if is_preview {
         Some(if preview_fetches_live {
             "Live comps + craft EV…".to_string()
@@ -748,10 +849,26 @@ pub(crate) fn build_v3_advisor_hud_card(
         })
     } else if is_unavailable {
         Some("Pricer unavailable — [F9] Live Comps".to_string())
+    } else if !is_stop && v.move_id == "finish_catalyse" && !v.target_mod.is_empty() {
+        // Show count + switch/re-applicable hint cleanly without repeating catalyst name.
+        Some(v.target_mod.chars().take(42).collect())
     } else if !is_stop && !v.target_mod.is_empty() {
-        Some(format!("{} · {}", v.badge, abbreviate_hud_mod_text(&v.target_mod)))
+        let target_abbr = abbreviate_hud_mod_text(&v.target_mod);
+        if let Some(ref cue) = next_step_cue {
+            let max_t = 34usize.saturating_sub(cue.chars().count() + 1);
+            let t_short: String = target_abbr.chars().take(max_t.max(8)).collect();
+            Some(format!("{} {cue}", t_short.trim()))
+        } else {
+            Some(format!("{} · {target_abbr}", v.badge))
+        }
     } else if !is_stop && !v.badge.is_empty() && !v.badge.eq_ignore_ascii_case("CRAFT") {
-        Some(v.badge.clone())
+        if let Some(ref cue) = next_step_cue {
+            Some(format!("{} {cue}", v.badge))
+        } else {
+            Some(v.badge.clone())
+        }
+    } else if !is_stop {
+        next_step_cue
     } else if is_stop {
         if !has_live_comps {
             if comp_parts.is_empty() {
@@ -824,8 +941,33 @@ pub(crate) fn build_v3_advisor_hud_card(
             (None, None, None)
         };
 
-    // Unfinished Q20+Iron finish jump OR ES cliff tip OR on-demand `[F9] Live Comps` hint on craft cards
-    let cliff_tip = if let Some(ref note) = report.pricing.unfinished_finish_note {
+    // Parse once for both mod rows and Perfect Iron Rune ES projection (avoids duplicate parse).
+    let parsed_for_hud = if report.rarity.eq_ignore_ascii_case("normal") || raw_text.trim().is_empty() {
+        None
+    } else {
+        let empty_db = Poe2Db::empty();
+        let db_ref = poe2db.unwrap_or(&empty_db);
+        poe2_craft_solver::parse_poe2_item(raw_text, db_ref).ok()
+    };
+    let projected_es_perfect = parsed_for_hud.as_ref().map_or(report.projected_es, |parsed| {
+        let (root, meta) = poe2_craft_solver::state_from_parsed(parsed);
+        if poe2_craft_solver::is_attack_weapon_slot(meta.slot_id) {
+            0
+        } else {
+            let (perf_es, _, _) = poe2_craft_solver::projected_defences(&root, &meta, true);
+            perf_es.max(report.projected_es)
+        }
+    });
+
+    // Data-driven `CLIFF:` warning prioritized above unfinished Q20+Iron finish note, legacy
+    // ES cliff tip, and on-demand `[F9] Live Comps` hint on craft cards.
+    let data_cliff_tip = report
+        .warnings
+        .iter()
+        .find_map(|w| format_cliff_warning_tip(w));
+    let cliff_tip = if let Some(tip) = data_cliff_tip {
+        Some(tip)
+    } else if let Some(ref note) = report.pricing.unfinished_finish_note {
         let base: String = note.chars().take(54).collect();
         if !is_stop && !is_preview && !has_live_comps {
             Some(format!("{} · [F9] Live", base.chars().take(38).collect::<String>()))
@@ -835,7 +977,7 @@ pub(crate) fn build_v3_advisor_hud_card(
     } else if report.pricing.fair_div >= 3.0 || v.ev_div >= 5.0 {
         let es_tip = poe2_core::models::detect_es_cliff_tip(
             report.projected_es,
-            report.projected_es,
+            projected_es_perfect,
             report.quality,
             report.is_corrupted,
         );
@@ -852,6 +994,42 @@ pub(crate) fn build_v3_advisor_hud_card(
         None
     };
 
+    // Echoes YES/NO callout when comparing `unveil_echoes` vs `unveil_required`, plus promoted
+    // `PICK:` banner from `v.top_mod_odds` on unveil/desecrate moves.
+    let (echo_callout, echo_recommended) = if matches!(
+        v.move_id.as_str(),
+        "unveil_required" | "unveil_echoes"
+    ) {
+        let echo_mv = report
+            .alternatives
+            .iter()
+            .find(|m| m.move_id == "unveil_echoes")
+            .or_else(|| (v.move_id == "unveil_echoes").then_some(v));
+        let plain_mv = report
+            .alternatives
+            .iter()
+            .find(|m| m.move_id == "unveil_required")
+            .or_else(|| (v.move_id == "unveil_required").then_some(v));
+        if let (Some(em), Some(pm)) = (echo_mv, plain_mv) {
+            let delta_d = em.net_div - pm.net_div;
+            let rec = v.move_id == "unveil_echoes" || delta_d > 0.0;
+            let tag = if rec { "YES" } else { "NO" };
+            (
+                Some(format!("ECHO: {tag} ({})", fmt_hud_craft_delta(delta_d, cpd))),
+                Some(rec),
+            )
+        } else {
+            (None, None)
+        }
+    } else {
+        (None, None)
+    };
+    let (unveil_picks, unveil_pick_hint) = if is_stop {
+        (Vec::new(), None)
+    } else {
+        build_unveil_pick_banner(v, echo_recommended)
+    };
+
     let warning_short = if let Some(ref reason) = lock_reason {
         Some(format!("{reason} · LOCKED"))
     } else if let Some(ref sn) = spread_note {
@@ -864,7 +1042,9 @@ pub(crate) fn build_v3_advisor_hud_card(
             .map(|w| w.chars().take(40).collect())
     };
 
-    let mod_rows = build_v3_mod_rows(report, raw_text, poe2db, is_stop);
+    let mod_rows = parsed_for_hud.as_ref().map_or_else(Vec::new, |parsed| {
+        build_v3_mod_rows_from_parsed(parsed, &v.target_slot, &v.target_mod, &v.move_id, is_stop)
+    });
     let target_is_prefix = if is_stop {
         None
     } else if v.target_slot.starts_with('P') || v.target_slot.starts_with('p') {
@@ -962,10 +1142,10 @@ pub(crate) fn build_v3_advisor_hud_card(
         } else {
             report.rarity.clone()
         },
-        echo_callout: None,
-        echo_recommended: None,
-        unveil_picks: Vec::new(),
-        unveil_pick_hint: None,
+        echo_callout,
+        echo_recommended,
+        unveil_picks,
+        unveil_pick_hint,
         listed_ask_div,
         snipe_badge,
         snipe_tier,
@@ -1055,6 +1235,9 @@ pub(crate) fn abbreviate_hud_mod_text(raw: &str) -> String {
         ("to Evasion Rating", "Evasion"),
         ("increased Cast Speed", "Cast Speed"),
         ("increased Attack Speed", "Attack Speed"),
+        ("Energy Shield", "ES"),
+        ("Movement Speed", "Move Spd"),
+        ("Resistance", "Res"),
     ] {
         if s.contains(from) {
             s = s.replace(from, to);
@@ -2269,5 +2452,162 @@ Item Level: 82
         assert_eq!(badge_lbl, "Local · c82");
         assert_eq!(badge_col, "#7dd3fc");
         assert!(!poe2_win::overlay::is_hud_market_live_fresh(craft));
+    }
+
+    #[test]
+    fn k23b_hud_card_wires_cliff_tip_pick_banner_echo_next_step_and_preserves_subline_on_failure() {
+        use poe2_merchant::craft_advisor::{AdvisorMove, ModOddsEntry};
+        use poe2_merchant::v3_pricer::V3PriceVerdict;
+
+        // 1. Data-driven `CLIFF:` warning -> crisp 1-line `cliff_tip` prioritized above legacy tips
+        let cliff_warn = "ES CLIFF: 322 ES sits just below a market breakpoint — Q22 (327 ES) jumps GBDT estimate by +7.8d (14.2d -> 22.0d, +55%).";
+        assert_eq!(
+            format_cliff_warning_tip(cliff_warn).as_deref(),
+            Some("ES CLIFF: 322 -> Q22 327 ES (+7.8d)")
+        );
+
+        let breach_mv = AdvisorMove {
+            move_id: "essence_breach".into(),
+            short_name: "Sinistral + Breach".into(),
+            action_label: "Omen of Sinistral Crystallisation + Essence of the Breach".into(),
+            badge: "ESSENCE".into(),
+            target_slot: "P2".into(),
+            target_mod: "+12 to Accuracy Rating".into(),
+            cost_div: 0.4,
+            ev_div: 24.0,
+            net_div: 6.5,
+            hit_prob: 0.67,
+            transparent_summary: "67% hit · 33% miss".into(),
+            plan_steps: vec![
+                "Apply Sinistral Crystallisation + Essence of the Breach".into(),
+                "Next step: Reveal Bloodmark (Rithva) at Reforging Bench (5 mods) (~0.00d -> 24.40d)"
+                    .into(),
+            ],
+            ..Default::default()
+        };
+        let rep = CraftAdvisorReport {
+            item_name: "Doom Grip".into(),
+            base_type: "Sirenscale Gloves".into(),
+            slot_key: "Gloves (INT)".into(),
+            rarity: "Rare".into(),
+            ilvl: 82,
+            quality: 20,
+            sockets: 2,
+            prefixes: 2,
+            suffixes: 2,
+            max_prefixes: 3,
+            max_suffixes: 3,
+            observed_es: 322,
+            projected_es: 322,
+            pricing: V3PriceVerdict {
+                fair_div: 14.2,
+                fast_div: 12.0,
+                source: V3PriceSource::LocalModel,
+                reliability: PriceReliability::Moderate,
+                unfinished_finish_note: Some("Legacy note".into()),
+                ..Default::default()
+            },
+            verdict: breach_mv.clone(),
+            alternatives: vec![breach_mv],
+            warnings: vec![cliff_warn.to_string()],
+            ..Default::default()
+        };
+        let mut card = build_v3_advisor_hud_card(&rep, "", None, 25.0, 250.0, 400, 400);
+        let ch = card.craft_hud.as_ref().expect("craft_hud");
+        assert_eq!(
+            ch.cliff_tip.as_deref(),
+            Some("ES CLIFF: 322 -> Q22 327 ES (+7.8d)")
+        );
+        let orig_sub = ch.move_subline.clone().expect("move_subline");
+        assert!(
+            orig_sub.contains("-> Reveal after"),
+            "continuation cue must surface in move_subline, got: {orig_sub}"
+        );
+
+        // 2. `mark_hud_card_live_comps_failed` preserves `move_subline` and surfaces badge status
+        mark_hud_card_live_comps_failed(&mut card, "Trade2 timed out (429)");
+        let ch_after = card.craft_hud.as_ref().expect("craft_hud after failure");
+        assert_eq!(ch_after.move_subline.as_deref(), Some(orig_sub.as_str()));
+        assert_eq!(ch_after.valuation_source, "Live Comps Failed");
+        let (badge_lbl, _) = poe2_win::overlay::format_hud_market_badge(ch_after);
+        assert_eq!(badge_lbl, "Live failed");
+        assert_eq!(
+            ch_after.warning_short.as_deref(),
+            Some("Live comps failed")
+        );
+
+        // 3. `unveil_echoes` vs `unveil_required` populates `unveil_pick_hint` + `echo_callout`
+        let echo_mv = AdvisorMove {
+            move_id: "unveil_echoes".into(),
+            short_name: "Echoes + Unveil (2x3)".into(),
+            action_label: "Omen of Abyssal Echoes + Unveil at Well of Souls (2x3 Prefix)".into(),
+            badge: "UNVEIL".into(),
+            target_slot: "P3".into(),
+            target_mod: "Unrevealed Prefix (2x3 Echoes, 12 mods)".into(),
+            cost_div: 1.0,
+            ev_div: 22.0,
+            net_div: 7.0,
+            hit_prob: 0.72,
+            top_mod_odds: vec![
+                ModOddsEntry {
+                    mod_text: "+85 to maximum Energy Shield".into(),
+                    prob: 0.31,
+                    est_value_div: 28.0,
+                    is_lord: false,
+                },
+                ModOddsEntry {
+                    mod_text: "100% increased Energy Shield".into(),
+                    prob: 0.24,
+                    est_value_div: 23.0,
+                    is_lord: false,
+                },
+            ],
+            ..Default::default()
+        };
+        let plain_mv = AdvisorMove {
+            move_id: "unveil_required".into(),
+            short_name: "Unveil at Well (1x3)".into(),
+            action_label: "Unveil at Well of Souls (1x3 Prefix)".into(),
+            badge: "UNVEIL".into(),
+            target_slot: "P3".into(),
+            cost_div: 0.0,
+            ev_div: 19.6,
+            net_div: 4.6,
+            hit_prob: 0.55,
+            ..Default::default()
+        };
+        let unveil_rep = CraftAdvisorReport {
+            item_name: "Soul Mantle".into(),
+            base_type: "Sirenscale Gloves".into(),
+            slot_key: "Gloves (INT)".into(),
+            rarity: "Rare".into(),
+            ilvl: 82,
+            pricing: V3PriceVerdict {
+                fair_div: 15.0,
+                fast_div: 12.0,
+                source: V3PriceSource::LocalModel,
+                ..Default::default()
+            },
+            verdict: echo_mv.clone(),
+            alternatives: vec![echo_mv, plain_mv],
+            ..Default::default()
+        };
+        let ucard = build_v3_advisor_hud_card(&unveil_rep, "", None, 25.0, 250.0, 400, 400);
+        let uch = ucard.craft_hud.expect("unveil craft_hud");
+        assert_eq!(uch.echo_recommended, Some(true));
+        assert!(
+            uch.echo_callout
+                .as_deref()
+                .unwrap_or("")
+                .starts_with("ECHO: YES (+2.40d)"),
+            "got {:?}",
+            uch.echo_callout
+        );
+        let pick = uch.unveil_pick_hint.as_deref().unwrap_or("");
+        assert!(
+            pick.starts_with("PICK:") && pick.contains("Max ES") && pick.contains("31%"),
+            "unexpected unveil_pick_hint: {pick}"
+        );
+        assert!(pick.contains("Reroll if miss"), "got: {pick}");
     }
 }

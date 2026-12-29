@@ -47,15 +47,15 @@ pub(crate) fn render_playbook_view(app: &mut LedgerApp, cx: &mut Context<LedgerA
     let trap_cnt = strategies.iter().filter(|s| s.is_trap()).count();
     let he_cnt = strategies
         .iter()
-        .filter(|s| s.category.eq_ignore_ascii_case("high_end"))
+        .filter(|s| s.matches_filter(PlaybookFilter::HighEnd))
         .count();
     let pr_cnt = strategies
         .iter()
-        .filter(|s| s.category.eq_ignore_ascii_case("profit"))
+        .filter(|s| s.matches_filter(PlaybookFilter::Profit))
         .count();
     let re_cnt = strategies
         .iter()
-        .filter(|s| s.category.eq_ignore_ascii_case("rescue"))
+        .filter(|s| s.matches_filter(PlaybookFilter::Rescue))
         .count();
     let has_style_cats = he_cnt > 0 || pr_cnt > 0 || re_cnt > 0;
 
@@ -123,6 +123,19 @@ pub(crate) fn render_playbook_view(app: &mut LedgerApp, cx: &mut Context<LedgerA
                     cx.notify();
                 })),
             );
+        if trap_cnt > 0 {
+            seg_buttons = seg_buttons.child(
+                seg_btn(
+                    "pb-f-traps",
+                    &format!("Traps ({trap_cnt})"),
+                    filter == PlaybookFilter::Trap,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.merchant_ui.playbook_filter = PlaybookFilter::Trap;
+                    cx.notify();
+                })),
+            );
+        }
     } else {
         seg_buttons = seg_buttons
             .child(
@@ -401,14 +414,15 @@ pub(crate) fn render_playbook_view(app: &mut LedgerApp, cx: &mut Context<LedgerA
                 .justify_between()
                 .gap(px(10.0));
 
+            let roi_fmt = format_playbook_roi(&strat.roi_pct);
             let metrics_left = div()
                 .flex()
                 .flex_wrap()
                 .items_center()
                 .gap(px(14.0))
                 .text_size(px(12.0))
-                .when(!strat.roi_pct.is_empty(), |d| {
-                    d.child(kv_inline("ROI:", &strat.roi_pct, ev_col))
+                .when(!roi_fmt.is_empty(), |d| {
+                    d.child(kv_inline("ROI:", &roi_fmt, ev_col))
                 })
                 .when(!strat.cost_per_attempt.is_empty(), |d| {
                     d.child(kv_inline("Cost:", &strat.cost_per_attempt, TEXT_SOFT))
@@ -567,12 +581,31 @@ pub(crate) fn render_playbook_view(app: &mut LedgerApp, cx: &mut Context<LedgerA
         ]))
 }
 
+pub(crate) fn format_playbook_roi(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if trimmed.contains('%') {
+        trimmed.to_string()
+    } else if trimmed.parse::<f64>().is_ok() {
+        format!("{trimmed}%")
+    } else {
+        trimmed.to_string()
+    }
+}
+
 pub(crate) fn playbook_badge_style(strat: &PlaybookStrategy) -> (String, u32, u32) {
-    if strat.category.eq_ignore_ascii_case("high_end") {
+    let cat = strat.category.trim();
+    if cat.eq_ignore_ascii_case("high_end") {
         ("HIGH-END".to_string(), AMBER, 0x6b5220)
-    } else if strat.category.eq_ignore_ascii_case("profit") {
+    } else if cat.eq_ignore_ascii_case("profit") {
         ("PROFIT".to_string(), GREEN, 0x2c663a)
-    } else if strat.category.eq_ignore_ascii_case("rescue") {
+    } else if cat.eq_ignore_ascii_case("high_roi") {
+        ("HIGH ROI".to_string(), GREEN, 0x2c663a)
+    } else if cat.eq_ignore_ascii_case("volume") {
+        ("VOLUME".to_string(), GREEN, 0x2c663a)
+    } else if cat.eq_ignore_ascii_case("rescue") {
         ("RESCUE".to_string(), BLUE, 0x2a4e6e)
     } else {
         let verdict = strat.parsed_verdict();
@@ -659,5 +692,29 @@ mod tests {
         strat.category.clear();
         strat.verdict = "trap".into();
         assert_eq!(playbook_badge_style(&strat).0, "TRAP");
+
+        // Bare numeric ROI gets `%`, already-formatted strings stay untouched
+        assert_eq!(format_playbook_roi("145"), "145%");
+        assert_eq!(format_playbook_roi("-30.5"), "-30.5%");
+        assert_eq!(format_playbook_roi("+297% ROI"), "+297% ROI");
+        assert_eq!(format_playbook_roi("  "), "");
+
+        // high_roi, volume, and empty-category BUY & CRAFT fold into Profit; trap stays Trap
+        let mut s_hr = PlaybookStrategy {
+            category: "high_roi".into(),
+            verdict: "GO".into(),
+            ..Default::default()
+        };
+        assert!(s_hr.matches_filter(PlaybookFilter::Profit));
+        assert_eq!(playbook_badge_style(&s_hr).0, "HIGH ROI");
+        s_hr.category = "volume".into();
+        assert!(s_hr.matches_filter(PlaybookFilter::Profit));
+        assert_eq!(playbook_badge_style(&s_hr).0, "VOLUME");
+        s_hr.category.clear();
+        s_hr.verdict = "BUY & CRAFT".into();
+        assert!(s_hr.matches_filter(PlaybookFilter::Profit));
+        s_hr.verdict = "TRAP".into();
+        assert!(!s_hr.matches_filter(PlaybookFilter::Profit));
+        assert!(s_hr.matches_filter(PlaybookFilter::Trap));
     }
 }

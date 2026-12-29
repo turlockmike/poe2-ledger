@@ -129,11 +129,86 @@ fn format_ange_sale_time(ts_utc: &str) -> String {
     }
 }
 
+/// Aggregated clearing price summary (count, total, median, average) for a filtered slice of sales.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SlotClearingStats {
+    pub count: usize,
+    pub total_div: f64,
+    pub median_div: f64,
+    pub avg_div: f64,
+}
+
+/// Compute count, total, exact median, and average clearing price (in Divines) for `sales`.
+pub fn compute_slot_clearing_stats(sales: &[&AngeSale]) -> Option<SlotClearingStats> {
+    if sales.is_empty() {
+        return None;
+    }
+    let mut vals: Vec<f64> = sales
+        .iter()
+        .filter_map(|s| (s.price_div.is_finite() && s.price_div > 0.0).then_some(s.price_div))
+        .collect();
+    let count = sales.len();
+    if vals.is_empty() {
+        return Some(SlotClearingStats {
+            count,
+            total_div: 0.0,
+            median_div: 0.0,
+            avg_div: 0.0,
+        });
+    }
+    vals.sort_by(|a, b| a.total_cmp(b));
+    let total_div: f64 = vals.iter().sum();
+    let avg_div = total_div / vals.len() as f64;
+    let mid = vals.len() / 2;
+    let median_div = if vals.len().is_multiple_of(2) {
+        (vals[mid - 1] + vals[mid]) * 0.5
+    } else {
+        vals[mid]
+    };
+    Some(SlotClearingStats {
+        count,
+        total_div,
+        median_div,
+        avg_div,
+    })
+}
+
+/// Build compact `(label, accent_color)` stat pills for an Ange sale row using already-captured
+/// `AngeSale` fields (`2S`/`3S`, `Q21%`/`Q60%`, `335 ES`/`525 AR`/`610 DPS`, `FRAC`/`CORR`).
+pub fn format_ange_sale_stat_pills(sale: &AngeSale) -> Vec<(String, u32)> {
+    let mut pills: Vec<(String, u32)> = Vec::with_capacity(6);
+    if sale.sockets > 0 {
+        pills.push((format!("{}S", sale.sockets), TEXT_SOFT));
+    }
+    if sale.quality > 0 {
+        pills.push((format!("Q{}%", sale.quality), BLUE));
+    }
+    if sale.weapon_dps.is_finite() && sale.weapon_dps >= 1.0 {
+        pills.push((format!("{} DPS", sale.weapon_dps.round() as u32), GOLD_HI));
+    }
+    if sale.energy_shield > 0 {
+        pills.push((format!("{} ES", sale.energy_shield), BLUE));
+    }
+    if sale.armour > 0 {
+        pills.push((format!("{} AR", sale.armour), TEXT_SOFT));
+    }
+    if sale.evasion > 0 {
+        pills.push((format!("{} EV", sale.evasion), GREEN));
+    }
+    if sale.fractured {
+        pills.push(("FRAC".to_string(), GOLD_HI));
+    }
+    if sale.corrupted {
+        pills.push(("CORR".to_string(), RED_BRIGHT));
+    }
+    pills
+}
+
 fn sale_matches_query(sale: &AngeSale, query_low: &str) -> bool {
     if query_low.is_empty() {
         return true;
     }
-    sale.item_name.to_ascii_lowercase().contains(query_low)
+    if sale.item_name.to_ascii_lowercase().contains(query_low)
         || sale.base_type.to_ascii_lowercase().contains(query_low)
         || sale.slot_label.to_ascii_lowercase().contains(query_low)
         || sale.price_label.to_ascii_lowercase().contains(query_low)
@@ -141,6 +216,18 @@ fn sale_matches_query(sale: &AngeSale, query_low: &str) -> bool {
             .mods
             .iter()
             .any(|m| m.to_ascii_lowercase().contains(query_low))
+    {
+        return true;
+    }
+    if sale.fractured && "fractured".contains(query_low) {
+        return true;
+    }
+    if sale.corrupted && "corrupted".contains(query_low) {
+        return true;
+    }
+    format_ange_sale_stat_pills(sale)
+        .iter()
+        .any(|(lbl, _)| lbl.to_ascii_lowercase().contains(query_low))
 }
 
 impl LedgerApp {
@@ -545,7 +632,7 @@ impl LedgerApp {
                     .child("All"),
             );
 
-        for (i, (slot, _cnt, div_val)) in summary.by_slot.iter().take(10).enumerate() {
+        for (i, (slot, cnt, div_val)) in summary.by_slot.iter().take(10).enumerate() {
             let active = selected_slot == Some(slot.as_str());
             let slot_click = slot.clone();
             slot_row = slot_row.child(
@@ -574,7 +661,7 @@ impl LedgerApp {
                         }
                         cx.notify();
                     }))
-                    .child(format!("{slot} {}", fmt_ange_div(*div_val))),
+                    .child(format!("{slot} ({cnt}) · {}", fmt_ange_div(*div_val))),
             );
         }
 
@@ -609,6 +696,33 @@ impl LedgerApp {
                 sale_matches_query(s, &query_low)
             })
             .collect();
+
+        let clearing_pill = compute_slot_clearing_stats(&filtered_sales).map(|st| {
+            let scope = selected_slot.unwrap_or("All Slots");
+            let label = format!(
+                "{scope} · {} sold · med {} · avg {}",
+                st.count,
+                fmt_ange_div(st.median_div),
+                fmt_ange_div(st.avg_div)
+            );
+            div()
+                .flex()
+                .items_center()
+                .child(
+                    div()
+                        .px(px(10.5))
+                        .py(px(4.0))
+                        .rounded_full()
+                        .bg(rgb(0x161411))
+                        .border_1()
+                        .border_color(rgb(0x4a3b24))
+                        .font_family("Consolas")
+                        .text_size(px(12.0))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(GOLD_HI))
+                        .child(label),
+                )
+        });
 
         let table_header = div()
             .w_full()
@@ -698,6 +812,7 @@ impl LedgerApp {
             .gap(px(12.0))
             .child(kpi_strip)
             .child(filter_bar)
+            .when_some(clearing_pill, |d, pill| d.child(pill))
             .child(table_card)
     }
 
@@ -904,6 +1019,9 @@ impl LedgerApp {
         let sale_id = sale.id.clone();
         let has_mods = !sale.mods.is_empty();
 
+        let stat_pills = format_ange_sale_stat_pills(sale);
+        let has_meta_line = !sub_base.is_empty() || !stat_pills.is_empty();
+
         let mut wrapper = div()
             .w_full()
             .bg(rgb(row_bg))
@@ -955,14 +1073,38 @@ impl LedgerApp {
                                 .truncate()
                                 .child(title),
                         )
-                        .when(!sub_base.is_empty(), |d| {
-                            d.child(
-                                div()
-                                    .text_size(px(12.0))
-                                    .text_color(rgb(MUTED))
-                                    .truncate()
-                                    .child(sub_base),
-                            )
+                        .when(has_meta_line, |d| {
+                            let mut meta_row = div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(5.0));
+                            if !sub_base.is_empty() {
+                                meta_row = meta_row.child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .text_color(rgb(MUTED))
+                                        .truncate()
+                                        .child(sub_base),
+                                );
+                            }
+                            for (lbl, col) in stat_pills {
+                                meta_row = meta_row.child(
+                                    div()
+                                        .px(px(5.5))
+                                        .py(px(1.0))
+                                        .rounded(px(3.5))
+                                        .bg(rgba((col << 8) | 0x1a))
+                                        .border_1()
+                                        .border_color(rgba((col << 8) | 0x55))
+                                        .font_family("Consolas")
+                                        .text_size(px(10.5))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(col))
+                                        .child(lbl),
+                                );
+                            }
+                            d.child(meta_row)
                         }),
                 )
                 .child(
@@ -1173,5 +1315,58 @@ mod tests {
         assert!(!state.show_whisper_trades);
         assert!(state.selected_slot.is_none());
         assert!(state.search_query.is_empty());
+    }
+
+    #[test]
+    fn k24b_ange_stat_pills_clearing_stats_and_query_matching() {
+        let mut s1 = mk_sale("g1", "2026-12-22T23:00:00Z", 18.0, "Gloves");
+        s1.sockets = 2;
+        s1.quality = 21;
+        s1.energy_shield = 335;
+        s1.fractured = true;
+
+        let mut s2 = mk_sale("g2", "2026-12-22T23:30:00Z", 23.0, "Gloves");
+        s2.sockets = 3;
+        s2.quality = 60;
+        s2.armour = 525;
+        s2.weapon_dps = 610.4;
+        s2.corrupted = true;
+
+        let mut s3 = mk_sale("g3", "2026-12-23T00:00:00Z", 19.3, "Gloves");
+        s3.evasion = 410;
+
+        let pills1: Vec<String> = format_ange_sale_stat_pills(&s1)
+            .into_iter()
+            .map(|(l, _)| l)
+            .collect();
+        assert_eq!(pills1, vec!["2S", "Q21%", "335 ES", "FRAC"]);
+
+        let pills2: Vec<String> = format_ange_sale_stat_pills(&s2)
+            .into_iter()
+            .map(|(l, _)| l)
+            .collect();
+        assert_eq!(pills2, vec!["3S", "Q60%", "610 DPS", "525 AR", "CORR"]);
+
+        // Search queries match sockets, quality, fractured, corrupted, and stats
+        assert!(sale_matches_query(&s1, "2s"));
+        assert!(sale_matches_query(&s1, "fractured"));
+        assert!(sale_matches_query(&s1, "335 es"));
+        assert!(!sale_matches_query(&s1, "corrupted"));
+        assert!(sale_matches_query(&s2, "q60"));
+        assert!(sale_matches_query(&s2, "corrupted"));
+        assert!(sale_matches_query(&s2, "610 dps"));
+
+        // Per-slot median & average clearing stats (odd and even counts)
+        let refs_odd = vec![&s1, &s2, &s3];
+        let stats_odd = compute_slot_clearing_stats(&refs_odd).expect("stats");
+        assert_eq!(stats_odd.count, 3);
+        assert!((stats_odd.median_div - 19.3).abs() < 1e-6);
+        assert!((stats_odd.avg_div - 20.1).abs() < 1e-6);
+
+        let refs_even = vec![&s1, &s2];
+        let stats_even = compute_slot_clearing_stats(&refs_even).expect("stats");
+        assert_eq!(stats_even.count, 2);
+        assert!((stats_even.median_div - 20.5).abs() < 1e-6);
+        assert!((stats_even.avg_div - 20.5).abs() < 1e-6);
     }
 }

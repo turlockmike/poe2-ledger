@@ -1597,7 +1597,7 @@ pub(super) fn omen_of_light_with_mode(
             ),
             badge: "LIGHT".to_string(),
             target_slot: slot.clone(),
-            target_mod: format!("Removes Desecrated {snippet} (opens {side_title}, 0% risk to other mods)"),
+            target_mod: snippet.clone(),
             cost_div: round_4dp(light_div + annul_div),
             is_zero_risk: factor <= 1.15,
             outcomes: vec![CandidateOutcome::certain(
@@ -1653,10 +1653,23 @@ pub(super) fn omen_of_light_with_mode(
         },
     ];
     plan_steps.extend(format_top_odds_line(&ev));
+    let short_name = match side_omen {
+        Some("Omen of Sinistral Necromancy") => {
+            "Omen of Light + Re-Desecrate (Sinistral Necro)".to_string()
+        }
+        Some("Omen of Dextral Necromancy") => {
+            "Omen of Light + Re-Desecrate (Dextral Necro)".to_string()
+        }
+        _ => "Omen of Light + Re-Desecrate".to_string(),
+    };
+    let action_label = match side_omen {
+        Some(o) => format!("Omen of Light + Annul + {o} + {bone} on Desecrated {slot} ({snippet})"),
+        None => format!("Omen of Light + Annul + {bone} on Desecrated {slot} ({snippet})"),
+    };
     moves.push(CandidateMove {
         move_id: "omen_of_light_redesecrate".to_string(),
-        short_name: "Omen of Light + Annul".to_string(),
-        action_label: format!("Omen of Light + Annul + {bone} on Desecrated {slot} ({snippet})"),
+        short_name,
+        action_label,
         badge: "LIGHT".to_string(),
         target_slot: slot,
         target_mod: snippet,

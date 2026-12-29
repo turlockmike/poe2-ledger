@@ -232,12 +232,22 @@ impl PlaybookStrategy {
 
     /// Returns `true` if this strategy passes `filter` (supporting both style categories
     /// `high_end` / `profit` / `rescue` and legacy verdict filters).
+    ///
+    /// Legacy/extended profit categories (`high_roi`, `volume`) and uncategorized non-TRAP
+    /// strategies (`BUY & CRAFT` with empty `category`) fold cleanly into [`PlaybookFilter::Profit`]
+    /// so every strategy stays reachable under the style-category filter pills.
     pub fn matches_filter(&self, filter: PlaybookFilter) -> bool {
         match filter {
             PlaybookFilter::Favorites => false,
-            PlaybookFilter::HighEnd => self.category.eq_ignore_ascii_case("high_end"),
-            PlaybookFilter::Profit => self.category.eq_ignore_ascii_case("profit"),
-            PlaybookFilter::Rescue => self.category.eq_ignore_ascii_case("rescue"),
+            PlaybookFilter::HighEnd => self.category.trim().eq_ignore_ascii_case("high_end"),
+            PlaybookFilter::Profit => {
+                let c = self.category.trim();
+                c.eq_ignore_ascii_case("profit")
+                    || c.eq_ignore_ascii_case("high_roi")
+                    || c.eq_ignore_ascii_case("volume")
+                    || (c.is_empty() && !self.is_trap())
+            }
+            PlaybookFilter::Rescue => self.category.trim().eq_ignore_ascii_case("rescue"),
             other => other.matches(self.parsed_verdict()),
         }
     }

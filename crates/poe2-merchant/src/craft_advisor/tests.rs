@@ -3104,12 +3104,28 @@ Fractured Item
         .iter()
         .find(|m| m.move_id == "omen_of_light_redesecrate")
         .expect("must emit omen_of_light_redesecrate on fractured item with bad Desecrated mod");
-    assert_eq!(light_mv.short_name, "Omen of Light + Annul");
+    assert_eq!(light_mv.short_name, "Omen of Light + Re-Desecrate");
     assert!(light_mv.is_zero_risk, "Omen of Light must be zero-risk");
     assert!(
         light_mv.target_mod.to_ascii_lowercase().contains("thorns"),
         "Omen of Light must target the Desecrated Thorns mod, got {}",
         light_mv.target_mod
+    );
+    let light_annul = body_moves
+        .iter()
+        .find(|m| m.move_id == "omen_of_light_annul")
+        .expect("must emit standalone omen_of_light_annul");
+    assert_eq!(light_annul.short_name, "Omen of Light (Annul)");
+    assert_ne!(light_annul.short_name, light_mv.short_name);
+    assert!(
+        !light_annul.target_mod.starts_with("Removes Desecrated "),
+        "omen_of_light_annul target_mod must lead directly with mod text, got {}",
+        light_annul.target_mod
+    );
+    assert!(
+        light_annul.target_mod.to_ascii_lowercase().contains("thorns"),
+        "omen_of_light_annul target_mod must contain Thorns mod text, got {}",
+        light_annul.target_mod
     );
     assert!(
         !body_moves.iter().any(|m| m.move_id.starts_with("forgemark")),
@@ -3584,6 +3600,17 @@ Minions have +20% to Critical Damage Bonus
         .find(|m| m.move_id == "finish_catalyse")
         .expect("must emit finish_catalyse");
     assert_eq!(fin_switch.short_name, "Necrotic Catalyst Q40%");
+    assert!(
+        !fin_switch.target_mod.contains("Necrotic Catalyst"),
+        "finish_catalyse target_mod must not repeat catalyst name: {}",
+        fin_switch.target_mod
+    );
+    assert!(
+        fin_switch.target_mod.contains("resets Q20%")
+            && fin_switch.target_mod.contains("re-applicable before Corrupt/Sanctify"),
+        "finish_catalyse switch target_mod must note count, Q reset, and re-applicability: {}",
+        fin_switch.target_mod
+    );
     let full_40_cats =
         poe2_craft_solver::estimates::expected_catalysts_for_quality(40, parsed_switch.ilvl);
     let expected_full_40 = ((f64::from(full_40_cats) * nec_unit) * 10_000.0).round() * 0.0001;

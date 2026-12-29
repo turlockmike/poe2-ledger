@@ -266,6 +266,11 @@ impl CraftSimUiState {
         }
     }
 
+    /// Borrow the mtime-cached `Poe2Db` once loaded.
+    pub(crate) fn db(&self) -> Option<&Poe2Db> {
+        self.db.as_ref()
+    }
+
     fn refresh_families(&mut self) {
         let Some(ref db) = self.db else {
             self.cached_families.clear();

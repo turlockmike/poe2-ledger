@@ -295,8 +295,11 @@ pub(crate) fn render_craft_lab_tab(app: &mut LedgerApp, cx: &mut Context<LedgerA
     let state_dir = app.state_dir.clone();
     let league = app.snap.league.clone();
     let merch_seq = app.snap.merchant_seq;
+    let data_dir_opt = app.data_dir.clone();
     app.merchant_ui
         .ensure_loaded(&state_dir, &league, merch_seq, false);
+    app.sim_ui
+        .ensure_loaded(&state_dir, data_dir_opt.as_deref(), &league, false);
 
     let craft_seq = app.snap.craft_lab.as_ref().map_or(0, |s| s.seq);
     if craft_seq != app.craft_lab_ui.last_seen_seq {
@@ -383,6 +386,7 @@ pub(crate) fn render_craft_lab_tab(app: &mut LedgerApp, cx: &mut Context<LedgerA
                     report,
                     selected_move,
                     craft_snap.last_raw_text.as_deref().unwrap_or(""),
+                    app.sim_ui.db(),
                 ))
                 .child(render_hero_pedestal_right(
                     app,
@@ -893,6 +897,7 @@ fn render_item_card_left(
     report: &CraftAdvisorReport,
     selected_move: &AdvisorMove,
     raw_text: &str,
+    poe2db: Option<&Poe2Db>,
 ) -> Div {
     let title = if report.item_name.trim().is_empty() {
         report.base_type.to_ascii_uppercase()
@@ -999,11 +1004,13 @@ fn render_item_card_left(
     let is_stop = selected_move.move_id == "stop"
         || selected_move.badge.eq_ignore_ascii_case("STOP")
         || selected_move.badge.eq_ignore_ascii_case("VENDOR");
+    let is_unveil_move = selected_move.move_id.contains("unveil");
     let target_slot_up = selected_move.target_slot.trim().to_ascii_uppercase();
     let target_mod_low = selected_move.target_mod.trim().to_ascii_lowercase();
 
     let empty_db = Poe2Db::empty();
-    let parsed_opt = poe2_craft_solver::parse_poe2_item(raw_text, &empty_db).ok();
+    let db_ref = poe2db.unwrap_or(&empty_db);
+    let parsed_opt = poe2_craft_solver::parse_poe2_item(raw_text, db_ref).ok();
     let is_normal = report.rarity.eq_ignore_ascii_case("normal");
     let p_cap = report.max_prefixes.clamp(1, 3) as usize;
     let s_cap = report.max_suffixes.clamp(1, 3) as usize;
@@ -1060,6 +1067,7 @@ fn render_item_card_left(
                 idx == prefixes.len(),
                 true,
                 is_stop,
+                is_unveil_move,
                 &target_slot_up,
                 &target_mod_low,
             ));
@@ -1074,6 +1082,7 @@ fn render_item_card_left(
                 idx == suffixes.len(),
                 false,
                 is_stop,
+                is_unveil_move,
                 &target_slot_up,
                 &target_mod_low,
             ));
@@ -1090,10 +1099,26 @@ fn render_item_card_left(
         .child(gold_hairline())
         .child(mod_list);
 
-    for warn in report.warnings.iter().take(2) {
+    // Always surface any data-driven `CLIFF:` warnings first (never crowded out by `.take(2)`),
+    // followed by up to 2 other warnings.
+    let cliff_warns: Vec<&String> = report
+        .warnings
+        .iter()
+        .filter(|w| w.contains(" CLIFF:"))
+        .collect();
+    let other_warns: Vec<&String> = report
+        .warnings
+        .iter()
+        .filter(|w| !w.contains(" CLIFF:"))
+        .take(2)
+        .collect();
+    for warn in cliff_warns.into_iter().chain(other_warns) {
+        let is_cliff = warn.contains(" CLIFF:");
         let is_danger =
             warn.contains("DO NOT") || warn.contains("TRAP") || warn.contains("Sanctified");
-        let (bg, bdr, col) = if is_danger {
+        let (bg, bdr, col) = if is_cliff {
+            (rgba(0x6be4ff24), rgba(0x6be4ffaa), CYAN)
+        } else if is_danger {
             (rgba(0xb92a2a22), rgba(0xd6454588), 0xffb4b4)
         } else {
             (rgba(0xc8aa6e18), rgba(0xc8aa6e66), GOLD_HI)
@@ -1132,6 +1157,7 @@ fn render_parsed_mod_row(
     is_first_open: bool,
     is_prefix: bool,
     is_stop: bool,
+    is_unveil_move: bool,
     target_slot_up: &str,
     target_mod_low: &str,
 ) -> Div {
@@ -1143,51 +1169,65 @@ fn render_parsed_mod_row(
         && ((is_prefix && target_slot_up == "RAND_P")
             || (!is_prefix && target_slot_up == "RAND_S"));
 
-    let (is_fill, is_strip, is_random_cand, tier_lbl, display_text, is_desec, is_frac, is_crafted) =
-        if let Some(m) = m_opt {
-            let is_target = !is_stop
-                && !rand_side
-                && (slot_matches
-                    || (!target_mod_low.is_empty()
-                        && m.text.to_ascii_lowercase().contains(target_mod_low)));
-            (
-                false,
-                is_target,
-                rand_side && !m.fractured,
-                if m.tier > 0 {
-                    format!("T{}", m.tier)
-                } else {
-                    "—".into()
-                },
-                m.text.clone(),
-                m.desecrated,
-                m.fractured,
-                m.crafted,
-            )
-        } else {
-            let is_fill = !is_stop
-                && is_first_open
-                && (slot_matches
-                    || (is_fill_move
-                        && ((is_prefix && target_slot_up.starts_with('P'))
-                            || (!is_prefix && target_slot_up.starts_with('S')))));
-            (
-                is_fill,
-                false,
-                false,
-                "OPEN".to_string(),
-                if is_prefix {
-                    "Open Prefix Slot".to_string()
-                } else {
-                    "Open Suffix Slot".to_string()
-                },
-                false,
-                false,
-                false,
-            )
-        };
+    let (
+        is_fill,
+        is_unveil,
+        is_strip,
+        is_random_cand,
+        tier_lbl,
+        display_text,
+        is_desec,
+        is_frac,
+        is_crafted,
+    ) = if let Some(m) = m_opt {
+        let is_target = !is_stop
+            && !rand_side
+            && (slot_matches
+                || (!target_mod_low.is_empty()
+                    && m.text.to_ascii_lowercase().contains(target_mod_low)));
+        let unveil_hit = is_target && is_unveil_move;
+        (
+            false,
+            unveil_hit,
+            is_target && !unveil_hit,
+            rand_side && !m.fractured,
+            if m.tier > 0 {
+                format!("T{}", m.tier)
+            } else {
+                "—".into()
+            },
+            m.text.clone(),
+            m.desecrated,
+            m.fractured,
+            m.crafted,
+        )
+    } else {
+        let is_fill = !is_stop
+            && is_first_open
+            && (slot_matches
+                || (is_fill_move
+                    && ((is_prefix && target_slot_up.starts_with('P'))
+                        || (!is_prefix && target_slot_up.starts_with('S')))));
+        (
+            is_fill,
+            false,
+            false,
+            false,
+            "OPEN".to_string(),
+            if is_prefix {
+                "Open Prefix Slot".to_string()
+            } else {
+                "Open Suffix Slot".to_string()
+            },
+            false,
+            false,
+            false,
+        )
+    };
 
-    let (row_bg, row_bdr) = if is_fill {
+    let (row_bg, row_bdr) = if is_unveil {
+        (rgba(0x45e69e24), rgb(0x45e69e))
+    } else if is_fill {
         (rgba(0x2e98b926), rgb(CYAN))
     } else if is_strip {
         (rgba(0xb92a2a2e), rgb(RED))
@@ -1199,7 +1239,9 @@ fn render_parsed_mod_row(
         (rgba(0x131118dd), rgb(0x262018))
     };
 
-    let text_col = if is_fill {
+    let text_col = if is_unveil {
+        0xb8ffd9
+    } else if is_fill {
         CYAN
     } else if is_strip {
         0xffa8a8
@@ -1230,7 +1272,9 @@ fn render_parsed_mod_row(
     if is_crafted {
         rhs = rhs.child(badge_chip("CRAFT", CYAN, 0x0d242e, 0x275f73));
     }
-    if is_fill {
+    if is_unveil {
+        rhs = rhs.child(badge_chip("REVEAL", 0xb8ffd9, 0x0c2b1e, 0x45e69e));
+    } else if is_fill {
         rhs = rhs.child(badge_chip("+ FILL", CYAN, 0x0d262e, CYAN));
     } else if is_strip {
         rhs = rhs.child(badge_chip("TARGET", RED, 0x361217, RED));

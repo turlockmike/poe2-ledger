@@ -26,12 +26,14 @@ use gpui::{
     rgba,
 };
 use poe2_merchant::{
-    AngeSalesCache, AngeSalesSnapshot, MerchantCache, PlaybookFilter, PlaybookStrategy,
-    RepriceAction, RepriceItem, RepriceSheet, coord_compact, load_playbook_favorites,
-    order_strategies_with_favorites, save_playbook_favorites, tile_rect_in_canvas,
+    AngeSalesCache, AngeSalesSnapshot, DEFAULT_PLAYBOOK_POLL_COOLDOWN, MerchantCache,
+    PlaybookFilter, PlaybookStrategy, RepriceAction, RepriceItem, RepriceSheet, coord_compact,
+    load_playbook_favorites, order_strategies_with_favorites, resolve_playbook_favorites_path,
+    save_playbook_favorites, tile_rect_in_canvas,
 };
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::time::{Instant, SystemTime};
 
 const GRID_CANVAS_PX: f32 = 576.0;
 
@@ -80,6 +82,8 @@ pub struct MerchantUiState {
     pub expanded_strategy_id: Option<String>,
     pub playbook_favorites: Vec<String>,
     playbook_favorites_loaded_league: Option<String>,
+    playbook_favorites_cache_key: Option<(PathBuf, Option<SystemTime>)>,
+    playbook_favorites_last_stat: Option<Instant>,
     pub craft_stash: crate::gpui_craft_stash::CraftStashUiState,
     last_seen_refresh_seq: u64,
     last_seen_ange_seq: u64,
@@ -112,17 +116,30 @@ impl MerchantUiState {
         }
 
         let league_key = league.trim();
-        if force
+        let league_or_seq = force
             || seq_changed
             || status.league_changed
-            || self.playbook_favorites_loaded_league.as_deref() != Some(league_key)
-        {
-            self.playbook_favorites = load_playbook_favorites(state_dir, league);
-            self.playbook_favorites_loaded_league = Some(league_key.to_string());
-            if self.playbook_filter == PlaybookFilter::Favorites
-                && self.playbook_favorites.is_empty()
-            {
-                self.playbook_filter = PlaybookFilter::All;
+            || self.playbook_favorites_loaded_league.as_deref() != Some(league_key);
+        let should_stat_favs = league_or_seq
+            || self
+                .playbook_favorites_last_stat
+                .is_none_or(|t| t.elapsed() >= DEFAULT_PLAYBOOK_POLL_COOLDOWN);
+        if should_stat_favs {
+            self.playbook_favorites_last_stat = Some(Instant::now());
+            let fav_path = resolve_playbook_favorites_path(state_dir, league);
+            let fav_mtime = std::fs::metadata(&fav_path)
+                .ok()
+                .and_then(|m| m.modified().ok());
+            let next_key = (fav_path, fav_mtime);
+            if league_or_seq || self.playbook_favorites_cache_key.as_ref() != Some(&next_key) {
+                self.playbook_favorites_cache_key = Some(next_key);
+                self.playbook_favorites = load_playbook_favorites(state_dir, league);
+                self.playbook_favorites_loaded_league = Some(league_key.to_string());
+                if self.playbook_filter == PlaybookFilter::Favorites
+                    && self.playbook_favorites.is_empty()
+                {
+                    self.playbook_filter = PlaybookFilter::All;
+                }
             }
         }
     }
@@ -147,6 +164,12 @@ impl MerchantUiState {
             false
         };
         save_playbook_favorites(state_dir, league, &next)?;
+        let fav_path = resolve_playbook_favorites_path(state_dir, league);
+        let fav_mtime = std::fs::metadata(&fav_path)
+            .ok()
+            .and_then(|m| m.modified().ok());
+        self.playbook_favorites_cache_key = Some((fav_path, fav_mtime));
+        self.playbook_favorites_last_stat = Some(Instant::now());
         self.playbook_favorites = next;
         self.playbook_favorites_loaded_league = Some(league.trim().to_string());
         if !now_pinned
@@ -2048,6 +2071,14 @@ mod tests {
         );
         assert!(ui2.playbook_favorites.is_empty());
         assert_eq!(ui2.playbook_filter, PlaybookFilter::All);
+
+        // External update to `playbook_favorites.json` hot-reloads via mtime check
+        save_playbook_favorites(&tmp, "League Alpha", &["strat_ext".to_string()])
+            .expect("external save favorites");
+        // Clear poll timer so test doesn't sleep 2s for poll cooldown
+        ui2.playbook_favorites_last_stat = None;
+        ui2.ensure_loaded(&tmp, "League Alpha", 0, false);
+        assert_eq!(ui2.playbook_favorites, vec!["strat_ext"]);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

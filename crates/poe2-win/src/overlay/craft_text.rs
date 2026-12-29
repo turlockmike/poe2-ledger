@@ -137,6 +137,9 @@ pub fn format_hud_market_badge(ch: &HudCraftCard) -> (String, &'static str) {
     if ch.valuation_source == "Fetching Live…" {
         return ("Fetching…".to_string(), "#88b8ff");
     }
+    if ch.valuation_source == "Live Comps Failed" {
+        return ("Live failed".to_string(), "#ff7b7b");
+    }
     if ch.valuation_source.starts_with("Local") {
         return (ch.valuation_source.clone(), "#7dd3fc");
     }
