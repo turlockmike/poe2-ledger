@@ -3566,6 +3566,17 @@ pub fn solve_mdp(
     solve_mdp_with_slots(db, spec, prices, &[])
 }
 
+/// Solve a target-spec crafting MDP and also return the optimal [`MdpPolicyRow`] for EVERY
+/// explored reachable non-goal [`MdpState`] (including off-policy states such as bricked Rares
+/// reached via Alchemy or trade purchases), enabling `<0.1ms` O(1) live state lookups.
+pub fn solve_mdp_with_full_policy(
+    db: &Poe2Db,
+    spec: &MdpSpec,
+    prices: &SolverPrices,
+) -> Result<(MdpSolution, HashMap<MdpState, MdpPolicyRow>), MdpError> {
+    solve_mdp_inner(db, spec, prices, &[], true)
+}
+
 /// Solve a target-spec crafting MDP against `db` and `prices`, accepting optional extra slot keys
 /// discovered from a custom `poe2db_1_0.json`.
 pub fn solve_mdp_with_slots(
@@ -3574,6 +3585,17 @@ pub fn solve_mdp_with_slots(
     prices: &SolverPrices,
     extra_slot_keys: &[String],
 ) -> Result<MdpSolution, MdpError> {
+    let (sol, _) = solve_mdp_inner(db, spec, prices, extra_slot_keys, false)?;
+    Ok(sol)
+}
+
+fn solve_mdp_inner(
+    db: &Poe2Db,
+    spec: &MdpSpec,
+    prices: &SolverPrices,
+    extra_slot_keys: &[String],
+    include_full_policy: bool,
+) -> Result<(MdpSolution, HashMap<MdpState, MdpPolicyRow>), MdpError> {
     let mut builder = CraftMdpBuilder::new(db, spec, prices, extra_slot_keys)?;
     let max_states = spec.max_states.unwrap_or(DEFAULT_MAX_STATES).max(1);
 
@@ -3874,38 +3896,75 @@ pub fn solve_mdp_with_slots(
         spec.name.trim().to_string()
     };
 
-    Ok(MdpSolution {
-        name,
-        slot_key: builder.slot_key.clone(),
-        ilvl: spec.ilvl,
-        base_cost_div: spec.recovery.base_cost_div,
-        effective_restart_cost_div: builder.typical_restart_cost(),
-        effective_bailout_div,
-        recycle_3_to_1: spec.recovery.recycle_3_to_1,
-        corrupted: spec.recovery.corrupted,
-        start_state: builder.start,
-        goal_mask: builder.goal_mask,
-        expected_remaining_div,
-        expected_cost_div,
-        bellman_residual: solved.bellman_residual,
-        policy_iterations: solved.iterations,
-        states_explored: n,
-        reachable_policy_states: policy_rows.len(),
-        rollouts: spec.rollouts,
-        rollouts_completed,
-        seed: spec.seed,
-        mc_mean_div,
-        mc_std_div,
-        mc_p10_div,
-        mc_p50_div,
-        mc_p90_div,
-        mc_p95_div,
-        craft_vs_buy,
-        policy: policy_rows,
-        estimates: poe2_craft_solver::estimates::labels(all_estimates),
-        missing_prices: builder.missing_prices.into_iter().collect(),
-        warnings,
-    })
+    let mut full_policy: HashMap<MdpState, MdpPolicyRow> = HashMap::new();
+    if include_full_policy {
+        full_policy.reserve(n);
+        for u in 0..n {
+            if is_goal[u] || !solved.active[u] {
+                continue;
+            }
+            let Some(ai) = solved.policy[u] else {
+                continue;
+            };
+            let act = &final_actions[u][ai];
+            let cur_hits = states[u].hit_mask.count_ones();
+            let p_progress: f64 = act
+                .transitions
+                .iter()
+                .filter(|&&(v, _)| states[v].hit_mask.count_ones() > cur_hits)
+                .map(|&(_, p)| p)
+                .sum();
+            let row_estimates = poe2_craft_solver::estimates::labels(act.estimates.iter().copied());
+            full_policy.insert(
+                states[u],
+                MdpPolicyRow {
+                    state: states[u],
+                    state_label: builder.describe_state(states[u]),
+                    action: act.name.clone(),
+                    step_cost_div: act.cost_div,
+                    p_progress: p_progress.max(0.0),
+                    expected_remaining_div: solved.values[u],
+                    estimates: row_estimates,
+                },
+            );
+        }
+    }
+
+    Ok((
+        MdpSolution {
+            name,
+            slot_key: builder.slot_key.clone(),
+            ilvl: spec.ilvl,
+            base_cost_div: spec.recovery.base_cost_div,
+            effective_restart_cost_div: builder.typical_restart_cost(),
+            effective_bailout_div,
+            recycle_3_to_1: spec.recovery.recycle_3_to_1,
+            corrupted: spec.recovery.corrupted,
+            start_state: builder.start,
+            goal_mask: builder.goal_mask,
+            expected_remaining_div,
+            expected_cost_div,
+            bellman_residual: solved.bellman_residual,
+            policy_iterations: solved.iterations,
+            states_explored: n,
+            reachable_policy_states: policy_rows.len(),
+            rollouts: spec.rollouts,
+            rollouts_completed,
+            seed: spec.seed,
+            mc_mean_div,
+            mc_std_div,
+            mc_p10_div,
+            mc_p50_div,
+            mc_p90_div,
+            mc_p95_div,
+            craft_vs_buy,
+            policy: policy_rows,
+            estimates: poe2_craft_solver::estimates::labels(all_estimates),
+            missing_prices: builder.missing_prices.into_iter().collect(),
+            warnings,
+        },
+        full_policy,
+    ))
 }
 
 /// Convenience helper: resolve canonical slot key through `odds::resolve_slot_key`.

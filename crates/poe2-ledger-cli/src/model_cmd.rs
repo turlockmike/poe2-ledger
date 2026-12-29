@@ -141,14 +141,8 @@ struct ModelStatusOutput {
     worst_disagreements: Vec<DisagreementRow>,
 }
 
-fn load_poe2db_best_effort(data_dir: &Path) -> Poe2Db {
-    let p = data_dir.join("poe2db_1_0.json");
-    if p.is_file()
-        && let Ok(db) = Poe2Db::load_from_file(&p)
-    {
-        return db;
-    }
-    Poe2Db::default()
+fn load_poe2db_best_effort(state_dir: &Path, data_dir: &Path, league: &str) -> Poe2Db {
+    crate::item_cmd::load_poe2db_required(state_dir, data_dir, league).unwrap_or_default()
 }
 
 fn cached_ex_per_div(state_dir: &Path, league: &str) -> f64 {
@@ -203,7 +197,7 @@ pub fn run_model(
         ModelSubcommand::Status { json, .. } => run_status(&league_dir, resolved_league, *json),
         ModelSubcommand::Seed { json, .. } => {
             let epd = cached_ex_per_div(state_dir, resolved_league);
-            let pdb = load_poe2db_best_effort(data_dir);
+            let pdb = load_poe2db_best_effort(state_dir, data_dir, resolved_league);
             let summary = seed_local_model_from_caches(&league_dir, resolved_league, epd, &pdb)?;
             if *json {
                 return Ok(serde_json::to_string_pretty(&summary)?);

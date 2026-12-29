@@ -4079,6 +4079,7 @@ version = "3.0.0"
 dependencies = [
  "anyhow",
  "chrono",
+ "poe2-craft-sim",
  "poe2-craft-solver",
  "serde",
  "serde_json",

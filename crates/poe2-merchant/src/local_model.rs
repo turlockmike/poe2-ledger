@@ -12,6 +12,9 @@
 #![forbid(unsafe_code)]
 
 use crate::ange::load_ange_sales_cache;
+use crate::gbdt::{
+    GBDT_BASE_PRIOR_FEAT, GBDT_MIN_SAMPLES, GBDT_RARITY_RARE_FEAT, SlotGbdtModel,
+};
 use crate::history::CraftHistoryRecord;
 use crate::live_comps::{IngestedLiveCompRecord, PriceReliability, strip_poe2_markup};
 use crate::paths::{
@@ -343,7 +346,29 @@ impl ModFactorCurve {
     }
 }
 
-/// Learned base-intercept & modifier factor curves for a single PoE2 item slot.
+/// Data-driven profitable crafting archetype discovered purely from a slot's top-quartile
+/// market listings and `poe2db_1_0.json` modifier families (zero hardcoded slot/family lists).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LearnedCraftArchetype {
+    /// Minimum rune sockets required (`2` for exceptional 2S+ markets vs `0` for normal).
+    #[serde(default)]
+    pub min_sockets: u8,
+    /// 2–3 target `(side, poe2db_family, max_tier)` tuples (`max_tier == 0` = any tier).
+    #[serde(default)]
+    pub target_families: Vec<(String, String, u8)>,
+    /// Median price of matching top-quartile listings in Divine Orbs.
+    #[serde(default)]
+    pub market_price_div: f64,
+    /// Median price of clean/low-value crafting bases with `>= min_sockets` in Divine Orbs.
+    #[serde(default)]
+    pub base_cost_div: f64,
+    /// Number of top-quartile listings supporting this archetype.
+    #[serde(default)]
+    pub support: usize,
+}
+
+/// Learned base-intercept, modifier factor curves, optional interaction-aware GBDT regressor,
+/// and discovered profitable craft archetypes for a single PoE2 item slot.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SlotFactorModel {
     #[serde(default)]
@@ -354,6 +379,10 @@ pub struct SlotFactorModel {
     pub rolling_abs_log_err: f64,
     #[serde(default)]
     pub eval_count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gbdt: Option<SlotGbdtModel>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub archetypes: Vec<LearnedCraftArchetype>,
 }
 
 impl SlotFactorModel {
@@ -1071,12 +1100,31 @@ fn evaluate_synergy_overrides(
     let mut mult = 1.0_f64;
     let base_low = base_type.to_ascii_lowercase();
     let text_low = item_text.to_ascii_lowercase();
+    let is_normal_or_magic = features.iter().any(|(k, v)| {
+        (k.eq_ignore_ascii_case("Item Rarity: Normal")
+            || k.eq_ignore_ascii_case("Item Rarity: Magic"))
+            && *v > 0.5
+    });
     for rule in &overrides.synergy_rules {
         if !rule.slot.eq_ignore_ascii_case(slot_key) && rule.slot != "*" {
             continue;
         }
         if !rule.multiplier.is_finite() || rule.multiplier <= 0.01 || rule.multiplier >= 1_000.0 {
             continue;
+        }
+        // Never apply Rare-only synergy overrides to Normal or Magic bases unless the rule
+        // explicitly targets `Item Rarity: Normal` / `Item Rarity: Magic`.
+        if is_normal_or_magic {
+            let targets_non_rare = rule.min_features.keys().any(|k| {
+                k.eq_ignore_ascii_case("Item Rarity: Normal")
+                    || k.eq_ignore_ascii_case("Item Rarity: Magic")
+            }) || rule.required_mods.iter().any(|m| {
+                let ml = m.to_ascii_lowercase();
+                ml.contains("item rarity: normal") || ml.contains("item rarity: magic")
+            });
+            if !targets_non_rare {
+                continue;
+            }
         }
         if let Some(ref base_sub) = rule.base_type_contains {
             let sub_low = base_sub.trim().to_ascii_lowercase();
@@ -1327,6 +1375,18 @@ impl LocalFactorModel {
         let mut seen_count = 0usize;
         let mut freshness_sum = 0.0_f64;
 
+        // Track per-feature additive state so GBDT counterfactual LOO blends cleanly with overrides.
+        struct FeatAddInfo<'a> {
+            mod_key: &'a str,
+            roll: f64,
+            add_log: f64,
+            is_override: bool,
+            override_mult: f64,
+            is_redundant_hdr: bool,
+            factor_idx: Option<usize>,
+        }
+        let mut feat_infos: Vec<FeatAddInfo<'_>> = Vec::with_capacity(features.len());
+
         let has_es_hdr = features.iter().any(|(k, v)| k == "Energy Shield: #" && *v > 0.0);
         let has_ar_hdr = features.iter().any(|(k, v)| k == "Armour: #" && *v > 0.0);
         let has_ev_hdr = features.iter().any(|(k, v)| k == "Evasion Rating: #" && *v > 0.0);
@@ -1357,10 +1417,21 @@ impl LocalFactorModel {
             };
 
             if let Some(ov_mult) = lookup_mod_override(overrides, slot_key, mod_key) {
-                total_log_mult += ov_mult.ln();
+                let ov_log = ov_mult.ln();
+                total_log_mult += ov_log;
+                let f_idx = mod_factors.len();
                 mod_factors.push(Poe2PriceModFactor {
                     factor: round_4dp(ov_mult),
                     text: render_mod_with_roll(mod_key, *roll),
+                });
+                feat_infos.push(FeatAddInfo {
+                    mod_key,
+                    roll: *roll,
+                    add_log: ov_log,
+                    is_override: true,
+                    override_mult: ov_mult,
+                    is_redundant_hdr,
+                    factor_idx: Some(f_idx),
                 });
                 seen_weight_num += feat_weight;
                 total_weight_den += feat_weight;
@@ -1391,9 +1462,19 @@ impl LocalFactorModel {
                 };
                 let mult = log_m.exp();
                 total_log_mult += log_m;
+                let f_idx = mod_factors.len();
                 mod_factors.push(Poe2PriceModFactor {
                     factor: round_4dp(mult),
                     text: render_mod_with_roll(canon_key, *roll),
+                });
+                feat_infos.push(FeatAddInfo {
+                    mod_key,
+                    roll: *roll,
+                    add_log: log_m,
+                    is_override: false,
+                    override_mult: 1.0,
+                    is_redundant_hdr,
+                    factor_idx: Some(f_idx),
                 });
                 seen_weight_num += feat_weight;
                 total_weight_den += feat_weight;
@@ -1401,6 +1482,15 @@ impl LocalFactorModel {
                 freshness_sum += freshness;
                 seen_count += 1;
             } else if !is_redundant_hdr {
+                feat_infos.push(FeatAddInfo {
+                    mod_key,
+                    roll: *roll,
+                    add_log: 0.0,
+                    is_override: false,
+                    override_mult: 1.0,
+                    is_redundant_hdr,
+                    factor_idx: None,
+                });
                 // Neutral header features (Quality / Rune Sockets) are omitted by poe2price when
                 // ~1.0x, so only penalize core affixes, defence/DPS headers, and unseen non-Rare
                 // item rarities (Normal/Magic bases lack Rare-trained floor coverage).
@@ -1417,10 +1507,129 @@ impl LocalFactorModel {
             }
         }
 
+        let additive_log_ex = base_ex.ln() + total_log_mult.clamp(-6.0, 12.0);
         let synergy_mult =
             evaluate_synergy_overrides(overrides, slot_key, base_type, match_text, features);
-        let raw_price_ex = (base_ex * total_log_mult.clamp(-6.0, 12.0).exp() * synergy_mult)
-            .clamp(0.1, 2_000_000.0);
+
+        let mut blended_log_ex = additive_log_ex;
+        if !is_peer_fallback
+            && let Some(ref gbdt) = slot.gbdt
+            && gbdt.train_samples >= GBDT_MIN_SAMPLES
+            && !gbdt.trees.is_empty()
+        {
+            // Keep a 15% smooth monotone `ModFactorCurve` residual alongside the 85% interaction-aware
+            // GBDT so secondary/unsplit affixes (e.g. Well of Souls unveil choices or mods outside
+            // the top-48 GBDT split features) preserve continuous roll sensitivity instead of
+            // flattening to identical +0c ties, while GBDT still dominates interaction pricing.
+            let alpha = (((gbdt.train_samples as f64) - 30.0) / 20.0).clamp(0.0, 0.85);
+            let base_prior_raw = base_stat.value.clamp(MIN_BASE_EX, MAX_BASE_EX);
+            let mut feat_vec = vec![0.0_f64; gbdt.feature_names.len()];
+            let mut mapped_idxs: Vec<Option<usize>> = Vec::with_capacity(feat_infos.len());
+            let mut is_non_rare = false;
+
+            for info in &feat_infos {
+                if info.is_redundant_hdr {
+                    mapped_idxs.push(None);
+                    continue;
+                }
+                if (info.mod_key.eq_ignore_ascii_case("Item Rarity: Normal")
+                    || info.mod_key.eq_ignore_ascii_case("Item Rarity: Magic"))
+                    && info.roll > 0.5
+                {
+                    is_non_rare = true;
+                }
+                let matched_idx = gbdt
+                    .feature_names
+                    .iter()
+                    .position(|fnm| fnm.eq_ignore_ascii_case(info.mod_key));
+                if let Some(fi) = matched_idx {
+                    feat_vec[fi] = info.roll;
+                }
+                mapped_idxs.push(matched_idx);
+            }
+            for (fi, fname) in gbdt.feature_names.iter().enumerate() {
+                if fname == GBDT_BASE_PRIOR_FEAT {
+                    feat_vec[fi] = base_prior_raw;
+                } else if fname == GBDT_RARITY_RARE_FEAT {
+                    feat_vec[fi] = if is_non_rare { 0.0 } else { 1.0 };
+                }
+            }
+
+            let min_log = MIN_BASE_EX.ln();
+            let max_log = 2_000_000.0_f64.ln();
+            let raw_gbdt_log = gbdt
+                .predict_log_ex_from_vec(&feat_vec)
+                .clamp(min_log, max_log);
+
+            // Compose explicit `model_overrides.json` multipliers cleanly on top of GBDT.
+            let mut ov_delta_log = base_override_mult.ln();
+            for (info, &mapped_opt) in feat_infos.iter().zip(mapped_idxs.iter()) {
+                if !info.is_override {
+                    continue;
+                }
+                if let Some(fi) = mapped_opt {
+                    let saved = feat_vec[fi];
+                    feat_vec[fi] = 0.0;
+                    let without_log = gbdt
+                        .predict_log_ex_from_vec(&feat_vec)
+                        .clamp(min_log, max_log);
+                    feat_vec[fi] = saved;
+                    let gbdt_loo = (raw_gbdt_log - without_log).clamp(MIN_LOG_MULT, MAX_LOG_MULT);
+                    ov_delta_log += info.override_mult.ln() - gbdt_loo;
+                } else {
+                    ov_delta_log += info.override_mult.ln();
+                }
+            }
+            let gbdt_adj_log = (raw_gbdt_log + ov_delta_log).clamp(min_log, max_log);
+            blended_log_ex = alpha * gbdt_adj_log + (1.0 - alpha) * additive_log_ex;
+
+            // Counterfactual Leave-One-Out (LOO) `mod_factors`: replace additive factors with
+            // exact interaction-aware marginal lift `GBDT(x) - GBDT(x \ m_k)` blended by `alpha`
+            // using zero-allocation dense vector mutation.
+            if alpha > 1e-6 {
+                for (info, &mapped_opt) in feat_infos.iter().zip(mapped_idxs.iter()) {
+                    if info.is_override {
+                        continue;
+                    }
+                    let Some(fi) = mapped_opt else {
+                        if let Some(f_idx) = info.factor_idx {
+                            let eff_log =
+                                ((1.0 - alpha) * info.add_log).clamp(MIN_LOG_MULT, MAX_LOG_MULT);
+                            mod_factors[f_idx].factor = round_4dp(eff_log.exp());
+                        }
+                        continue;
+                    };
+                    let canon_fn = &gbdt.feature_names[fi];
+                    if canon_fn == GBDT_BASE_PRIOR_FEAT || canon_fn == GBDT_RARITY_RARE_FEAT {
+                        continue;
+                    }
+                    let saved = feat_vec[fi];
+                    feat_vec[fi] = 0.0;
+                    let without_log = gbdt
+                        .predict_log_ex_from_vec(&feat_vec)
+                        .clamp(min_log, max_log);
+                    feat_vec[fi] = saved;
+                    let loo_log = (raw_gbdt_log - without_log).clamp(MIN_LOG_MULT, MAX_LOG_MULT);
+                    let eff_log = (alpha * loo_log + (1.0 - alpha) * info.add_log)
+                        .clamp(MIN_LOG_MULT, MAX_LOG_MULT);
+                    if let Some(f_idx) = info.factor_idx {
+                        mod_factors[f_idx].factor = round_4dp(eff_log.exp());
+                    } else {
+                        mod_factors.push(Poe2PriceModFactor {
+                            factor: round_4dp(eff_log.exp()),
+                            text: render_mod_with_roll(canon_fn, info.roll),
+                        });
+                        unseen_mods.retain(|u| !u.eq_ignore_ascii_case(info.mod_key));
+                        seen_weight_num += 1.0;
+                        sample_sum += (gbdt.train_samples.min(20)) as f64;
+                        freshness_sum += 1.0;
+                        seen_count += 1;
+                    }
+                }
+            }
+        }
+
+        let raw_price_ex = (blended_log_ex.exp() * synergy_mult).clamp(0.1, 2_000_000.0);
         let epd = effective_epd(ex_per_div);
         let price_div = round_4dp(raw_price_ex / epd);
 
@@ -2055,6 +2264,7 @@ impl LocalFactorModel {
             slot.mods.clear();
             slot.eval_count = 0;
             slot.rolling_abs_log_err = 0.0;
+            slot.gbdt = None;
         }
         for (bt, (b_log, cnt)) in &log_base_map {
             let b_ex = b_log.exp().clamp(MIN_BASE_EX, MAX_BASE_EX);
@@ -2089,6 +2299,22 @@ impl LocalFactorModel {
                 curve.total_samples = cnt;
             }
             knots_written += 1;
+        }
+
+        // 4b. Fit pure-Rust interaction-aware GBDT regressor when >= 30 valid examples exist
+        //     for this slot (0 hardcoded mod lists/slot names; blends smoothly via alpha).
+        if valid.len() >= GBDT_MIN_SAMPLES {
+            let base_lookup_map = slot.base_ex_by_type.clone();
+            slot.gbdt = SlotGbdtModel::fit(
+                examples,
+                |bt| {
+                    base_lookup_map
+                        .get(bt)
+                        .or_else(|| base_lookup_map.get(DEFAULT_BASE_TYPE_KEY))
+                        .map_or(slot_p10, |s| s.value)
+                },
+                slot_trim,
+            );
         }
 
         // 5. Measure calibrated residual error across all valid examples using actual fitted curves.
@@ -2595,6 +2821,21 @@ fn parsed_item_from_trade2_json(item: &serde_json::Value, slot_key: &str) -> Opt
                 if sv.is_finite() && sv > 0.0 {
                     lines.push(format!("Spirit: {} (augmented)", sv.round() as i32));
                 }
+            } else if pname.eq_ignore_ascii_case("Energy Shield") && parsed.energy_shield == 0 {
+                let (_, v) = normalize_mod_key_and_roll(val_str);
+                if v.is_finite() && v > 0.0 {
+                    parsed.energy_shield = v.round() as i32;
+                }
+            } else if pname.eq_ignore_ascii_case("Armour") && parsed.armour == 0 {
+                let (_, v) = normalize_mod_key_and_roll(val_str);
+                if v.is_finite() && v > 0.0 {
+                    parsed.armour = v.round() as i32;
+                }
+            } else if pname.eq_ignore_ascii_case("Evasion Rating") && parsed.evasion == 0 {
+                let (_, v) = normalize_mod_key_and_roll(val_str);
+                if v.is_finite() && v > 0.0 {
+                    parsed.evasion = v.round() as i32;
+                }
             }
         }
     }
@@ -2638,7 +2879,10 @@ fn parsed_item_from_trade2_json(item: &serde_json::Value, slot_key: &str) -> Opt
         }
     }
 
-    if parsed.mods.is_empty()
+    // Allow Normal and Magic crafting bases through even when unmodded/1S so GBDT learns true
+    // Normal/Magic base floors alongside bricked Rare items.
+    if parsed.rarity.eq_ignore_ascii_case("Rare")
+        && parsed.mods.is_empty()
         && parsed.implicits.is_empty()
         && parsed.sockets <= normal_max_sockets(&parsed.slot_key)
     {
@@ -2702,7 +2946,7 @@ fn project_monotone(vals: &mut [f64], weights: &[f64]) {
     }
 }
 
-fn is_redundant_local_header_mod(
+pub(crate) fn is_redundant_local_header_mod(
     slot_key: &str,
     mod_key: &str,
     has_es: bool,
@@ -2932,6 +3176,14 @@ fn extract_features_from_live_surface_row(
         push("Rune Sockets: #", sockets as f64);
     }
 
+    if let Some(rarity) = row.get("rarity").and_then(serde_json::Value::as_str) {
+        if rarity.eq_ignore_ascii_case("normal") {
+            push("Item Rarity: Normal", 1.0);
+        } else if rarity.eq_ignore_ascii_case("magic") {
+            push("Item Rarity: Magic", 1.0);
+        }
+    }
+
     let q = row.get("quality").and_then(serde_json::Value::as_u64).unwrap_or(0);
     if q > 0 && ((!is_def_slot && !is_atk_weapon) || q > 20) {
         push("Quality: +#%", q as f64);
@@ -3095,6 +3347,456 @@ fn extract_features_from_live_surface_row(
     }
 
     feats
+}
+
+fn median_sorted(sorted: &[f64]) -> f64 {
+    if sorted.is_empty() {
+        return 0.0;
+    }
+    let mid = sorted.len() / 2;
+    if sorted.len() % 2 == 1 {
+        sorted[mid]
+    } else {
+        0.5 * (sorted[mid - 1] + sorted[mid])
+    }
+}
+
+/// Extract the highest-tier rolled max value for a prefix family in `slot_db.prefix` whose
+/// template matches `expected_norm_text` (pure `poe2db_1_0.json` introspection, zero hardcoding).
+fn find_local_def_prefix_family(
+    slot_db: &poe2_craft_solver::poe2db::SlotModDb,
+    expected_norm_text: &str,
+) -> Option<(String, f64)> {
+    let mut best: Option<(String, u8, f64)> = None;
+    for fam in &slot_db.prefix {
+        for tier in &fam.tiers {
+            let norm = poe2_craft_solver::poe2db::normalize_mod_template(&tier.text);
+            if norm != expected_norm_text {
+                continue;
+            }
+            let max_roll = poe2_craft_solver::poe2db::extract_mod_rolled_value(&tier.text);
+            let is_better = best
+                .as_ref()
+                .is_none_or(|(_, bi, br)| tier.ilvl > *bi || (tier.ilvl == *bi && max_roll > *br));
+            if is_better {
+                best = Some((fam.family.clone(), tier.ilvl, max_roll));
+            }
+        }
+    }
+    best.map(|(f, _, r)| (f, r))
+}
+
+fn family_is_essence_only(
+    slot_db: &poe2_craft_solver::poe2db::SlotModDb,
+    side: &str,
+    family: &str,
+) -> bool {
+    let in_ordinary = if side == "prefix" {
+        slot_db
+            .prefix
+            .iter()
+            .any(|f| f.family.eq_ignore_ascii_case(family))
+    } else {
+        slot_db
+            .suffix
+            .iter()
+            .any(|f| f.family.eq_ignore_ascii_case(family))
+    };
+    if in_ordinary {
+        return false;
+    }
+    slot_db
+        .perfect_essence
+        .iter()
+        .chain(slot_db.essence.iter())
+        .any(|e| e.side.eq_ignore_ascii_case(side) && e.family.eq_ignore_ascii_case(family))
+}
+
+fn family_is_mdp_obtainable(
+    slot_db: &poe2_craft_solver::poe2db::SlotModDb,
+    side: &str,
+    family: &str,
+) -> bool {
+    let in_primary = if side == "prefix" {
+        slot_db
+            .prefix
+            .iter()
+            .any(|f| f.family.eq_ignore_ascii_case(family))
+            || slot_db
+                .desecrated_prefix
+                .iter()
+                .any(|d| d.family.eq_ignore_ascii_case(family))
+    } else {
+        slot_db
+            .suffix
+            .iter()
+            .any(|f| f.family.eq_ignore_ascii_case(family))
+            || slot_db
+                .desecrated_suffix
+                .iter()
+                .any(|d| d.family.eq_ignore_ascii_case(family))
+    };
+    if in_primary {
+        return true;
+    }
+    slot_db
+        .perfect_essence
+        .iter()
+        .chain(slot_db.essence.iter())
+        .any(|e| {
+            !e.name.trim().is_empty()
+                && !e.name.eq_ignore_ascii_case("Essence of the Abyss")
+                && e.side.eq_ignore_ascii_case(side)
+                && e.family.eq_ignore_ascii_case(family)
+        })
+}
+
+/// Automatically discover up to 2 data-driven profitable crafting archetypes for `slot_key`
+/// purely from its observed market examples and `poe2db_1_0.json` modifier pools (zero hardcoded
+/// slot names or modifier family names).
+///
+/// Splits exceptional `+1` socket submarkets (`min_sockets = normal_max + 1`) when `>= 10`
+/// high-value (`price_div >= p75 && price_div >= 8.0`) exceptional listings exist, counts
+/// co-occurring non-junk `poe2db` families (including Perfect Essences when present in `>= 35%`
+/// of top listings), selects the top `2..=3` mutually compatible families, and records real
+/// observed `market_price_div` and `base_cost_div`.
+pub fn discover_slot_archetypes(
+    slot_key: &str,
+    examples: &[SlotTrainingExample],
+    ex_per_div: f64,
+    pdb: &Poe2Db,
+) -> Vec<LearnedCraftArchetype> {
+    let slot_trim = slot_key.trim();
+    if slot_trim.is_empty() || examples.len() < GBDT_MIN_SAMPLES {
+        return Vec::new();
+    }
+    let Some(slot_db) = pdb.slot_db(slot_trim) else {
+        return Vec::new();
+    };
+    let epd = effective_epd(ex_per_div);
+    let slot_id = poe2_craft_solver::state::slot_key_to_id(slot_trim);
+    let (max_p, max_s) = poe2_craft_solver::state::slot_max_ps(slot_id);
+    let norm_max_sock = normal_max_sockets(slot_trim);
+
+    let flat_es_fam = find_local_def_prefix_family(slot_db, "+# to maximum energy shield");
+    let pct_es_fam = find_local_def_prefix_family(slot_db, "#% increased energy shield");
+    let flat_ar_fam = find_local_def_prefix_family(slot_db, "+# to armour");
+    let pct_ar_fam = find_local_def_prefix_family(slot_db, "#% increased armour");
+    let flat_ev_fam = find_local_def_prefix_family(slot_db, "+# to evasion rating");
+    let pct_ev_fam = find_local_def_prefix_family(slot_db, "#% increased evasion rating");
+
+    struct ParsedEx {
+        price_div: f64,
+        sockets: u8,
+        is_clean_base: bool,
+        /// `(side, family) -> best_tier` (`0` = untiered / essence / desecrated).
+        families: BTreeMap<(String, String), u8>,
+    }
+
+    let mut parsed_exs: Vec<ParsedEx> = Vec::with_capacity(examples.len());
+    for ex in examples {
+        if !ex.price_ex.is_finite() || ex.price_ex <= 0.0 {
+            continue;
+        }
+        let price_div = ex.price_ex / epd;
+        if !price_div.is_finite() || price_div <= 0.0 || price_div > 2_000.0 {
+            continue;
+        }
+        let sockets = ex
+            .features
+            .iter()
+            .find(|(k, _)| k == "Rune Sockets: #")
+            .map_or(0u8, |(_, v)| v.round().clamp(0.0, 6.0) as u8);
+        let is_clean_base = ex.features.iter().any(|(k, v)| {
+            (k == "Item Rarity: Normal" || k == "Item Rarity: Magic") && *v > 0.5
+        });
+
+        let mut families: BTreeMap<(String, String), u8> = BTreeMap::new();
+        let insert_fam = |fams: &mut BTreeMap<(String, String), u8>, side: &str, fam: String, tier: u8| {
+            if fam.is_empty() || !family_is_mdp_obtainable(slot_db, side, &fam) {
+                return;
+            }
+            let key = (side.to_string(), fam);
+            fams
+                .entry(key)
+                .and_modify(|prev| {
+                    if *prev == 0 || (tier > 0 && tier < *prev) {
+                        *prev = tier;
+                    }
+                })
+                .or_insert(tier);
+        };
+
+        let mut obs_es = 0.0_f64;
+        let mut obs_ar = 0.0_f64;
+        let mut obs_ev = 0.0_f64;
+        let mut has_aug_boost = false;
+
+        for (mk, roll) in &ex.features {
+            if mk == "Energy Shield: #" {
+                obs_es = *roll;
+                continue;
+            }
+            if mk == "Armour: #" {
+                obs_ar = *roll;
+                continue;
+            }
+            if mk == "Evasion Rating: #" {
+                obs_ev = *roll;
+                continue;
+            }
+            if mk.starts_with("Weapon DPS:")
+                || mk.starts_with("Quality")
+                || mk.starts_with("Rune Sockets:")
+                || mk.starts_with("Item Rarity:")
+            {
+                continue;
+            }
+            if mk.to_ascii_lowercase().contains("effect of socketed augment") {
+                has_aug_boost = true;
+            }
+            let rendered = render_mod_with_roll(mk, *roll);
+            if let Some((side, fam, _ilvl, tier)) =
+                pdb.infer_mod_side_and_meta(slot_trim, &rendered, false, false)
+            {
+                let eff_tier = if family_is_essence_only(slot_db, side, &fam) {
+                    0
+                } else {
+                    tier
+                };
+                insert_fam(&mut families, side, fam, eff_tier);
+            }
+        }
+
+        // For summary-header listings (e.g. `live_surface_*.json`) that store aggregate defence
+        // headers instead of individual local defence prefix lines, infer required local defence
+        // prefix families purely from `base_items_1_0.json` + `slot_db.prefix` max rolls.
+        if let Some(base) = lookup_base(ex.base_type.trim()) {
+            let eff_socks = f64::from(sockets.max(norm_max_sock));
+            let iron_pct = eff_socks * 18.0 * if has_aug_boost { 1.6 } else { 1.0 };
+            for (obs_val, base_val, flat_opt, pct_opt) in [
+                (obs_es, base.es, &flat_es_fam, &pct_es_fam),
+                (obs_ar, base.ar, &flat_ar_fam, &pct_ar_fam),
+                (obs_ev, base.ev, &flat_ev_fam, &pct_ev_fam),
+            ] {
+                if obs_val <= 0.0 || base_val <= 0.0 {
+                    continue;
+                }
+                let (Some((f_fam, f_max)), Some((p_fam, p_max))) = (flat_opt, pct_opt) else {
+                    continue;
+                };
+                let already_has_def = families
+                    .keys()
+                    .any(|(s, f)| s == "prefix" && (f == f_fam || f == p_fam));
+                if already_has_def {
+                    continue;
+                }
+                let flat_only = (base_val + *f_max) * (1.0 + iron_pct * 0.01) * 1.20;
+                let pct_only = base_val * (1.0 + (*p_max + iron_pct) * 0.01) * 1.20;
+                let both_t1 = (base_val + *f_max) * (1.0 + (*p_max + iron_pct) * 0.01) * 1.20;
+                let one_mod_max = flat_only.max(pct_only);
+                if obs_val > one_mod_max * 1.05 {
+                    let inferred_tier = if obs_val >= both_t1 * 0.85 { 1u8 } else { 2u8 };
+                    insert_fam(&mut families, "prefix", f_fam.clone(), inferred_tier);
+                    insert_fam(&mut families, "prefix", p_fam.clone(), inferred_tier);
+                }
+            }
+        }
+
+        parsed_exs.push(ParsedEx {
+            price_div,
+            sockets,
+            is_clean_base,
+            families,
+        });
+    }
+
+    if parsed_exs.len() < GBDT_MIN_SAMPLES {
+        return Vec::new();
+    }
+
+    let mut all_prices: Vec<f64> = parsed_exs.iter().map(|e| e.price_div).collect();
+    all_prices.sort_by(f64::total_cmp);
+    let global_p75 = all_prices[(all_prices.len() * 3) / 4];
+
+    let build_for_bucket = |min_sockets: u8, min_top_support: usize| -> Option<LearnedCraftArchetype> {
+        let sub: Vec<&ParsedEx> = parsed_exs
+            .iter()
+            .filter(|e| e.sockets >= min_sockets)
+            .collect();
+        if sub.len() < 12 {
+            return None;
+        }
+        let mut sub_prices: Vec<f64> = sub.iter().map(|e| e.price_div).collect();
+        sub_prices.sort_by(f64::total_cmp);
+        let sub_p25 = sub_prices[sub_prices.len() / 4];
+        let sub_p50 = median_sorted(&sub_prices);
+        let sub_p75 = sub_prices[(sub_prices.len() * 3) / 4];
+        let high_thresh = sub_p75.min(global_p75).max(8.0);
+
+        let top_q: Vec<&ParsedEx> = sub
+            .iter()
+            .copied()
+            .filter(|e| e.price_div >= high_thresh)
+            .collect();
+        if top_q.len() < min_top_support {
+            return None;
+        }
+
+        let bot_half: Vec<&ParsedEx> = sub
+            .iter()
+            .copied()
+            .filter(|e| e.price_div <= sub_p50)
+            .collect();
+
+        let mut clean_prices: Vec<f64> = sub
+            .iter()
+            .filter(|e| e.is_clean_base)
+            .map(|e| e.price_div)
+            .collect();
+        let base_cost_div = if clean_prices.len() >= 3 {
+            clean_prices.sort_by(f64::total_cmp);
+            median_sorted(&clean_prices).max(0.05)
+        } else {
+            sub_p25.max(0.05)
+        };
+
+        let top_n = top_q.len() as f64;
+        let bot_n = (bot_half.len().max(1)) as f64;
+        let mut top_counts: BTreeMap<(String, String), (usize, Vec<u8>)> = BTreeMap::new();
+        for ex in &top_q {
+            for (k, &tier) in &ex.families {
+                let entry = top_counts.entry(k.clone()).or_insert_with(|| (0, Vec::new()));
+                entry.0 += 1;
+                if tier > 0 {
+                    entry.1.push(tier);
+                }
+            }
+        }
+        let mut bot_counts: BTreeMap<(String, String), usize> = BTreeMap::new();
+        for ex in &bot_half {
+            for k in ex.families.keys() {
+                *bot_counts.entry(k.clone()).or_insert(0) += 1;
+            }
+        }
+
+        let mut ranked: Vec<(f64, usize, String, String, u8)> = Vec::new();
+        for ((side, fam), (cnt, mut tiers)) in top_counts {
+            let top_freq = (cnt as f64) / top_n;
+            if top_freq < 0.35 {
+                continue;
+            }
+            let bot_freq = (bot_counts.get(&(side.clone(), fam.clone())).copied().unwrap_or(0)
+                as f64)
+                / bot_n;
+            // Require enrichment over the lower half unless universally present in top quartile.
+            if top_freq < 0.65 && top_freq <= bot_freq * 1.20 {
+                continue;
+            }
+            let enrichment = (top_freq + 0.05) / (bot_freq + 0.05);
+            let score = top_freq * enrichment.ln_1p();
+            let max_tier = if family_is_essence_only(slot_db, &side, &fam) || tiers.is_empty() {
+                0u8
+            } else {
+                tiers.sort_unstable();
+                // 50th percentile observed tier in top-quartile listings, clamped to T1..=T2
+                // so the MDP targets realistic endgame tiers.
+                tiers[tiers.len() / 2].clamp(1, 2)
+            };
+            ranked.push((score, cnt, side, fam, max_tier));
+        }
+
+        ranked.sort_by(|a, b| {
+            b.0.total_cmp(&a.0)
+                .then_with(|| b.1.cmp(&a.1))
+                .then_with(|| a.2.cmp(&b.2))
+                .then_with(|| a.3.cmp(&b.3))
+        });
+
+        let mut selected: Vec<(String, String, u8)> = Vec::new();
+        let mut p_cnt = 0u8;
+        let mut s_cnt = 0u8;
+        for (_, _, side, fam, max_tier) in ranked {
+            if selected.len() >= 3 {
+                break;
+            }
+            if side == "prefix" && p_cnt >= max_p {
+                continue;
+            }
+            if side == "suffix" && s_cnt >= max_s {
+                continue;
+            }
+            if selected
+                .iter()
+                .any(|(_, sf, _)| poe2_craft_solver::shares_group(sf, &fam))
+            {
+                continue;
+            }
+            if side == "prefix" {
+                p_cnt += 1;
+            } else {
+                s_cnt += 1;
+            }
+            selected.push((side, fam, max_tier));
+        }
+
+        if selected.len() < 2 {
+            return None;
+        }
+
+        // Unbiased median market price across ALL listings in this socket bucket (`sub`, not
+        // left-truncated `top_q`) that match every selected target family at or better than its
+        // target tier. Fall back to `top_q` only if fewer than 3 exact matches exist.
+        let mut exact_prices: Vec<f64> = sub
+            .iter()
+            .filter(|e| {
+                selected.iter().all(|(s, f, mt)| {
+                    e.families
+                        .get(&(s.clone(), f.clone()))
+                        .is_some_and(|&t| *mt == 0 || t == 0 || t <= *mt)
+                })
+            })
+            .map(|e| e.price_div)
+            .collect();
+        let support = if exact_prices.len() >= 3 {
+            exact_prices.len()
+        } else {
+            exact_prices = top_q.iter().map(|e| e.price_div).collect();
+            top_q.len()
+        };
+        exact_prices.sort_by(f64::total_cmp);
+        let market_price_div = round_4dp(median_sorted(&exact_prices));
+        let base_cost_div = round_4dp(base_cost_div);
+
+        if market_price_div <= base_cost_div * 2.0 {
+            return None;
+        }
+
+        Some(LearnedCraftArchetype {
+            min_sockets,
+            target_families: selected,
+            market_price_div,
+            base_cost_div,
+            support,
+        })
+    };
+
+    let mut out: Vec<LearnedCraftArchetype> = Vec::new();
+    if norm_max_sock > 0 {
+        let ex_sock = norm_max_sock.saturating_add(1);
+        if let Some(arch) = build_for_bucket(ex_sock, 10) {
+            out.push(arch);
+        }
+    }
+    if let Some(std_arch) = build_for_bucket(0, 5) {
+        let duplicate_targets = out
+            .iter()
+            .any(|a| a.target_families == std_arch.target_families);
+        if !duplicate_targets && out.len() < 2 {
+            out.push(std_arch);
+        }
+    }
+    out
 }
 
 /// Seed `local_factor_model.json` cleanly with **zero API/network calls** from all local
@@ -3437,6 +4139,11 @@ pub fn seed_local_model_from_caches(
             && examples.len() >= 8
         {
             natively_fitted_slots.insert(slot_key.clone());
+        }
+        if examples.len() >= GBDT_MIN_SAMPLES
+            && let Some(slot) = model.slots.get_mut(slot_key)
+        {
+            slot.archetypes = discover_slot_archetypes(slot_key, examples, epd, pdb);
         }
     }
 
@@ -5090,5 +5797,90 @@ Item Level: 82
             last_seen_epoch_s: now_s,
         };
         assert!((single_bool.eval(1.0).unwrap().0 - 0.85).abs() < 1e-9);
+    }
+
+    #[test]
+    fn gbdt_hybrid_blend_preserves_well_of_souls_secondary_suffix_ranking() {
+        let now_s = now_epoch_secs();
+        let mk_knot = |roll: f64, log_mult: f64| ModRollKnot {
+            roll,
+            log_mult,
+            weight: 12.0,
+            samples: 12,
+            last_seen_epoch_s: now_s,
+        };
+        // Fit a shallow GBDT dominated purely by ES + Sockets (`n = 60` -> full alpha cap),
+        // so Dexterity & Lightning Resistance are never split by the GBDT trees.
+        let mut examples = Vec::new();
+        for i in 0..60 {
+            let high = i % 2 == 0;
+            let es = if high { 330.0 } else { 55.0 };
+            let price_ex = if high { 15_000.0 } else { 200.0 };
+            examples.push(SlotTrainingExample {
+                base_type: "Vaal Gloves".into(),
+                price_ex,
+                features: vec![
+                    ("Rune Sockets: #".into(), 2.0),
+                    ("Energy Shield: #".into(), es),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+        let mut model = LocalFactorModel::default();
+        let ov = ModelOverridesFile::default();
+        model.fit_slot_from_examples(&ov, "Gloves (INT)", &examples, now_s);
+
+        // Attach learned secondary suffix curves (simulating real slot curves not split in GBDT).
+        let slot = model.slots.get_mut("Gloves (INT)").unwrap();
+        assert!(slot.gbdt.is_some());
+        slot.mods.insert(
+            "+# to Dexterity".into(),
+            ModFactorCurve {
+                knots: vec![
+                    mk_knot(12.0, 0.05),
+                    mk_knot(30.0, 0.14),
+                    mk_knot(36.0, 0.22),
+                ],
+                total_samples: 35,
+                last_seen_epoch_s: now_s,
+            },
+        );
+        slot.mods.insert(
+            "+#% to Lightning Resistance".into(),
+            ModFactorCurve {
+                knots: vec![mk_knot(14.0, 0.28), mk_knot(35.0, 0.60)],
+                total_samples: 30,
+                last_seen_epoch_s: now_s,
+            },
+        );
+
+        let base_feats = vec![
+            ("Rune Sockets: #".to_string(), 2.0),
+            ("Energy Shield: #".to_string(), 330.0),
+        ];
+        let mut dex_feats = base_feats.clone();
+        dex_feats.push(("+# TO DEXTERITY".to_string(), 36.0));
+        let mut res_feats = base_feats.clone();
+        res_feats.push(("+#% TO LIGHTNING RESISTANCE".to_string(), 7.0));
+
+        let p_base = model
+            .predict_from_features(&ov, "Gloves (INT)", "Vaal Gloves", "", &base_feats, 350.0)
+            .price_div;
+        let p_dex = model
+            .predict_from_features(&ov, "Gloves (INT)", "Vaal Gloves", "", &dex_feats, 350.0)
+            .price_div;
+        let p_res = model
+            .predict_from_features(&ov, "Gloves (INT)", "Vaal Gloves", "", &res_feats, 350.0)
+            .price_div;
+
+        assert!(
+            p_dex > p_base,
+            "T1 +36 TO DEXTERITY ({p_dex:.3}d) must lift above base ({p_base:.3}d) even when GBDT is active"
+        );
+        assert!(
+            p_dex > p_res,
+            "T1 +36 TO DEXTERITY ({p_dex:.3}d) must strictly outrank T8 +7% LIGHTNING RES ({p_res:.3}d)"
+        );
     }
 }

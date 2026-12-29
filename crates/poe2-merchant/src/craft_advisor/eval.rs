@@ -287,6 +287,8 @@ pub fn prune_dominated_candidates(candidates: Vec<CandidateMove>) -> Vec<Candida
         let exempt = cand.move_id == "stop"
             || cand.badge.eq_ignore_ascii_case("STOP")
             || cand.badge.eq_ignore_ascii_case("FINISH")
+            || cand.badge.eq_ignore_ascii_case("MDP")
+            || cand.move_id.starts_with("mdp_")
             || cand.move_id == "unveil_required"
             || cand.move_id == "unveil_echoes"
             || cand.badge.eq_ignore_ascii_case("UNVEIL")
@@ -877,12 +879,13 @@ where
         let is_stop = cand.move_id == "stop" || cand.badge.eq_ignore_ascii_case("STOP");
         let is_finish = cand.badge.eq_ignore_ascii_case("FINISH");
         let is_cycle = cand.badge.eq_ignore_ascii_case("CYCLE");
+        let is_mdp = cand.badge.eq_ignore_ascii_case("MDP") || cand.move_id.starts_with("mdp_");
         let is_unveil = cand.move_id == "unveil_required"
             || cand.move_id == "unveil_echoes"
             || cand.badge.eq_ignore_ascii_case("UNVEIL");
         let is_free_unveil = is_unveil && cand.cost_div <= 1e-9;
         let has_real_outcomes = cand.outcomes.iter().any(|o| o.synthesized_text.is_some());
-        if is_stop || is_finish || is_cycle || (is_free_unveil && !has_real_outcomes) {
+        if is_stop || is_finish || is_cycle || is_mdp || (is_free_unveil && !has_real_outcomes) {
             continue;
         }
         if !is_free_unveil
@@ -1139,12 +1142,13 @@ where
         let is_stop = cand.move_id == "stop" || cand.badge.eq_ignore_ascii_case("STOP");
         let is_finish = cand.badge.eq_ignore_ascii_case("FINISH");
         let is_cycle = cand.badge.eq_ignore_ascii_case("CYCLE");
+        let is_mdp = cand.badge.eq_ignore_ascii_case("MDP") || cand.move_id.starts_with("mdp_");
         let is_unveil = cand.move_id == "unveil_required"
             || cand.move_id == "unveil_echoes"
             || cand.badge.eq_ignore_ascii_case("UNVEIL");
         let is_free_unveil = is_unveil && cand.cost_div <= 1e-9;
         let has_real_outcomes = cand.outcomes.iter().any(|o| o.synthesized_text.is_some());
-        if is_stop || is_finish || is_cycle || (is_free_unveil && !has_real_outcomes) {
+        if is_stop || is_finish || is_cycle || is_mdp || (is_free_unveil && !has_real_outcomes) {
             continue;
         }
         if !is_free_unveil
@@ -1586,8 +1590,10 @@ pub fn score_candidates_with_policy_and_cycles(
         // exact converged `V*(s')` (or `V^{pi_m}(s')` for cyclic root moves) whenever it strictly
         // dominates `V_0(s')` by > 0.05d.
         let rm_eval_opt = policy_cont.root_move_evals.get(&cand.move_id);
+        let is_mdp = cand.badge.eq_ignore_ascii_case("MDP") || cand.move_id.starts_with("mdp_");
         let allow_continuation = !is_stop
             && !is_placeholder_unveil
+            && !is_mdp
             && (!continuations.is_empty() || rm_eval_opt.is_some())
             && !cand.badge.eq_ignore_ascii_case("FINISH")
             && !cand.badge.eq_ignore_ascii_case("CYCLE");

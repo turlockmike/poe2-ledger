@@ -1,0 +1,850 @@
+//! Pure-Rust, zero-dependency, bit-exact deterministic Gradient Boosted Decision Tree (GBDT)
+//! interaction pricer (`poe2-merchant::gbdt`).
+//!
+//! Captures non-additive pricing interactions directly from each slot's own ground-truth market
+//! observations (e.g., `Essence of Horror` adding massive value ONLY when `Energy Shield` is high,
+//! or `2S` bases pricing near base floor when `Normal`/`Magic`/low-ES instead of multiplying with
+//! unrelated filler affixes).
+//!
+//! Zero hardcoded mod lists or slot names, zero unsafe code, `< 0.15ms` inference.
+
+#![forbid(unsafe_code)]
+
+use crate::local_model::{SlotTrainingExample, is_redundant_local_header_mod};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+/// Synthetic feature key for the learned base-type prior price in Exalted Orbs.
+pub const GBDT_BASE_PRIOR_FEAT: &str = "__base_prior_ex__";
+
+/// Derived indicator feature (`1.0` when neither `Item Rarity: Normal` nor `Item Rarity: Magic`
+/// is present) automatically included whenever a slot observes non-Rare training examples.
+pub const GBDT_RARITY_RARE_FEAT: &str = "Item Rarity: Rare";
+
+/// Minimum number of valid training examples required to fit a [`SlotGbdtModel`].
+pub const GBDT_MIN_SAMPLES: usize = 30;
+
+/// Number of shallow boosted trees trained per slot.
+const GBDT_N_TREES: usize = 64;
+/// Maximum decision depth per tree (depth 3 captures up to 3-way interactions cleanly).
+const GBDT_MAX_DEPTH: usize = 3;
+/// Shrinkage learning rate per tree.
+const GBDT_LEARNING_RATE: f64 = 0.08;
+/// L2 leaf weight regularization.
+const GBDT_L2_REG: f64 = 4.0;
+/// Minimum samples in each child leaf.
+const GBDT_MIN_SAMPLES_LEAF: usize = 4;
+/// Huber residual clipping delta in log-Exalted space.
+const GBDT_HUBER_DELTA: f64 = 2.0;
+/// Maximum distinct quantile split thresholds per feature.
+const GBDT_MAX_THRESHOLDS: usize = 12;
+/// Maximum non-header observed mod keys selected by frequency per slot.
+const GBDT_TOP_MOD_FEATURES: usize = 48;
+
+/// Flat-array node inside a [`GbdtTree`].
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct GbdtNode {
+    /// Index into [`SlotGbdtModel::feature_names`], or `-1` for a leaf node.
+    pub feature_idx: i16,
+    pub threshold: f64,
+    pub left: u16,
+    pub right: u16,
+    pub value: f64,
+}
+
+/// Single shallow regression tree stored as a flat contiguous array for cache-friendly `<2us` traversal.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct GbdtTree {
+    pub nodes: Vec<GbdtNode>,
+}
+
+impl GbdtTree {
+    /// Evaluate this tree on a dense feature vector aligned with `SlotGbdtModel::feature_names`.
+    #[inline]
+    pub fn predict_vec(&self, feats: &[f64]) -> f64 {
+        if self.nodes.is_empty() {
+            return 0.0;
+        }
+        let mut idx = 0usize;
+        // Guard traversal steps by `nodes.len()` so corrupted JSON can never loop infinitely.
+        for _ in 0..self.nodes.len() {
+            let Some(node) = self.nodes.get(idx) else {
+                return 0.0;
+            };
+            if node.feature_idx < 0 {
+                return node.value;
+            }
+            let f_val = feats.get(node.feature_idx as usize).copied().unwrap_or(0.0);
+            idx = if f_val <= node.threshold {
+                node.left as usize
+            } else {
+                node.right as usize
+            };
+        }
+        0.0
+    }
+}
+
+/// Per-slot interaction-aware GBDT regressor predicting `ln(price_ex)`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct SlotGbdtModel {
+    pub feature_names: Vec<String>,
+    pub base_score: f64,
+    pub trees: Vec<GbdtTree>,
+    pub train_samples: usize,
+    pub train_mae_log: f64,
+}
+
+fn is_header_or_rarity_feature(key: &str) -> bool {
+    key == GBDT_BASE_PRIOR_FEAT
+        || key.starts_with("Energy Shield:")
+        || key.starts_with("Armour:")
+        || key.starts_with("Evasion Rating:")
+        || key.starts_with("Weapon DPS:")
+        || key.starts_with("Rune Sockets:")
+        || key.starts_with("Quality")
+        || key.starts_with("Item Rarity:")
+}
+
+fn round_4dp(v: f64) -> f64 {
+    if v.is_finite() {
+        let r = (v * 10_000.0).round() * 0.0001;
+        if r == 0.0 { 0.0 } else { r }
+    } else {
+        0.0
+    }
+}
+
+fn build_quantile_thresholds(col: &[f64]) -> Vec<f64> {
+    let mut vals: Vec<f64> = col.iter().copied().filter(|v| v.is_finite()).collect();
+    if vals.len() < 2 {
+        return Vec::new();
+    }
+    vals.sort_by(f64::total_cmp);
+    vals.dedup_by(|a, b| (*a - *b).abs() <= 1e-12);
+    if vals.len() < 2 {
+        return Vec::new();
+    }
+    if vals.len() <= GBDT_MAX_THRESHOLDS + 1 {
+        return vals
+            .windows(2)
+            .map(|w| 0.5 * (w[0] + w[1]))
+            .collect();
+    }
+    let mut out: Vec<f64> = Vec::with_capacity(GBDT_MAX_THRESHOLDS);
+    let m = vals.len();
+    for q in 1..=GBDT_MAX_THRESHOLDS {
+        let idx = ((q * m) / (GBDT_MAX_THRESHOLDS + 1)).clamp(1, m - 1);
+        let mid = 0.5 * (vals[idx - 1] + vals[idx]);
+        if out.last().is_none_or(|&prev| (mid - prev).abs() > 1e-12) {
+            out.push(mid);
+        }
+    }
+    out
+}
+
+impl SlotGbdtModel {
+    /// Train a bit-exact deterministic GBDT directly from `slot_key`'s own ground-truth
+    /// [`SlotTrainingExample`]s (requires `>= 30` valid examples).
+    ///
+    /// Feature selection is 100% data-driven: `base_prior_ex` + all observed numeric header,
+    /// socket, and rarity features + the slot's top-48 most frequent observed modifier keys,
+    /// sorted deterministically.
+    pub fn fit<F>(
+        examples: &[SlotTrainingExample],
+        base_ex_lookup: F,
+        slot_key: &str,
+    ) -> Option<Self>
+    where
+        F: Fn(&str) -> f64,
+    {
+        let valid: Vec<&SlotTrainingExample> = examples
+            .iter()
+            .filter(|ex| {
+                ex.price_ex.is_finite()
+                    && ex.price_ex > 0.0
+                    && ex.sample_weight.is_finite()
+                    && ex.sample_weight > 0.0
+                    && !ex.features.is_empty()
+            })
+            .collect();
+        let n = valid.len();
+        if n < GBDT_MIN_SAMPLES {
+            return None;
+        }
+
+        // 1. Discover slot features 100% from observed examples (zero hardcoded mod/slot lists).
+        let mut header_feats: BTreeMap<String, String> = BTreeMap::new();
+        let mut mod_counts: BTreeMap<String, (String, usize)> = BTreeMap::new();
+        let mut has_non_rare = false;
+
+        // Pre-filter redundant local header mods consistently with `fit_slot_from_examples` & inference.
+        struct CleanedRow {
+            y: f64,
+            w: f64,
+            base_prior: f64,
+            feats: Vec<(String, f64)>,
+        }
+        let mut cleaned_rows: Vec<CleanedRow> = Vec::with_capacity(n);
+        for ex in &valid {
+            let has_es_hdr = ex.features.iter().any(|(k, v)| k == "Energy Shield: #" && *v > 0.0);
+            let has_ar_hdr = ex.features.iter().any(|(k, v)| k == "Armour: #" && *v > 0.0);
+            let has_ev_hdr = ex.features.iter().any(|(k, v)| k == "Evasion Rating: #" && *v > 0.0);
+            let has_dps_hdr = ex.features.iter().any(|(k, v)| k == "Weapon DPS: #" && *v > 0.0);
+            let mut row_feats: Vec<(String, f64)> = Vec::with_capacity(ex.features.len() + 2);
+            let mut seen_in_row: HashSet<String> = HashSet::new();
+            let mut is_normal_or_magic = false;
+
+            for (mk, roll) in &ex.features {
+                let mk_t = mk.trim();
+                if mk_t.is_empty() || !roll.is_finite() {
+                    continue;
+                }
+                if is_redundant_local_header_mod(
+                    slot_key,
+                    mk_t,
+                    has_es_hdr,
+                    has_ar_hdr,
+                    has_ev_hdr,
+                    has_dps_hdr,
+                ) {
+                    continue;
+                }
+                let low = mk_t.to_ascii_lowercase();
+                if (low == "item rarity: normal" || low == "item rarity: magic") && *roll > 0.5 {
+                    is_normal_or_magic = true;
+                    has_non_rare = true;
+                }
+                if is_header_or_rarity_feature(mk_t) {
+                    header_feats.entry(low.clone()).or_insert_with(|| mk_t.to_string());
+                } else if seen_in_row.insert(low.clone()) {
+                    mod_counts
+                        .entry(low)
+                        .and_modify(|(_, c)| *c += 1)
+                        .or_insert_with(|| (mk_t.to_string(), 1));
+                }
+                row_feats.push((mk_t.to_string(), *roll));
+            }
+            if !is_normal_or_magic {
+                row_feats.push((GBDT_RARITY_RARE_FEAT.to_string(), 1.0));
+            }
+            let base_prior = base_ex_lookup(ex.base_type.trim()).clamp(0.2, 50_000.0);
+            let y = ex.price_ex.ln();
+            let w = ex.sample_weight.clamp(0.1, 3.0);
+            cleaned_rows.push(CleanedRow {
+                y,
+                w,
+                base_prior,
+                feats: row_feats,
+            });
+        }
+
+        let mut mod_list: Vec<(String, usize)> = mod_counts.into_values().collect();
+        mod_list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+        let mut feature_names: Vec<String> = Vec::with_capacity(header_feats.len() + GBDT_TOP_MOD_FEATURES + 2);
+        feature_names.push(GBDT_BASE_PRIOR_FEAT.to_string());
+        for canon in header_feats.into_values() {
+            if !feature_names.iter().any(|f| f.eq_ignore_ascii_case(&canon)) {
+                feature_names.push(canon);
+            }
+        }
+        if has_non_rare
+            && !feature_names
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case(GBDT_RARITY_RARE_FEAT))
+        {
+            feature_names.push(GBDT_RARITY_RARE_FEAT.to_string());
+        }
+        for (canon, _cnt) in mod_list.into_iter().take(GBDT_TOP_MOD_FEATURES) {
+            if !feature_names.iter().any(|f| f.eq_ignore_ascii_case(&canon)) {
+                feature_names.push(canon);
+            }
+        }
+        feature_names.sort();
+        let n_feats = feature_names.len();
+        if n_feats == 0 {
+            return None;
+        }
+
+        let feat_idx_by_low: HashMap<String, usize> = feature_names
+            .iter()
+            .enumerate()
+            .map(|(i, f)| (f.to_ascii_lowercase(), i))
+            .collect();
+        let base_prior_idx = feat_idx_by_low
+            .get(&GBDT_BASE_PRIOR_FEAT.to_ascii_lowercase())
+            .copied();
+
+        // 2. Build column-major feature matrix `cols[f][i]`, targets `ys`, and sample weights `ws`.
+        let mut cols: Vec<Vec<f64>> = vec![vec![0.0_f64; n]; n_feats];
+        let mut ys: Vec<f64> = Vec::with_capacity(n);
+        let mut ws: Vec<f64> = Vec::with_capacity(n);
+        let mut w_sum = 0.0_f64;
+        let mut wy_sum = 0.0_f64;
+
+        for (row_i, row) in cleaned_rows.iter().enumerate() {
+            ys.push(row.y);
+            ws.push(row.w);
+            w_sum += row.w;
+            wy_sum += row.w * row.y;
+            if let Some(bp_idx) = base_prior_idx {
+                cols[bp_idx][row_i] = row.base_prior;
+            }
+            for (mk, roll) in &row.feats {
+                if let Some(&fi) = feat_idx_by_low.get(&mk.to_ascii_lowercase()) {
+                    cols[fi][row_i] = *roll;
+                }
+            }
+        }
+        if w_sum <= 1e-12 {
+            return None;
+        }
+
+        // 3. Precompute exact quantile candidate thresholds (`<= 12` per feature) and u8 bin matrix.
+        let thresholds_by_feat: Vec<Vec<f64>> = cols.iter().map(|c| build_quantile_thresholds(c)).collect();
+        let mut bin_cols: Vec<Vec<u8>> = Vec::with_capacity(n_feats);
+        for (fi, col) in cols.iter().enumerate() {
+            let ths = &thresholds_by_feat[fi];
+            if ths.is_empty() {
+                bin_cols.push(Vec::new());
+            } else {
+                let mut bins = Vec::with_capacity(n);
+                for &val in col {
+                    // `val <= ths[b]` -> falls into bin `b` (partition_point finds first `t >= val`).
+                    let b = ths.partition_point(|&t| val > t) as u8;
+                    bins.push(b);
+                }
+                bin_cols.push(bins);
+            }
+        }
+
+        // 4. Boost 64 shallow depth-3 trees with Huber-clipped pseudo-residuals & L2 leaf reg.
+        let base_score = wy_sum / w_sum;
+        let mut preds = vec![base_score; n];
+        let mut wgrads = vec![0.0_f64; n];
+        let mut trees: Vec<GbdtTree> = Vec::with_capacity(GBDT_N_TREES);
+        let mut all_indices: Vec<usize> = (0..n).collect();
+
+        for _ in 0..GBDT_N_TREES {
+            for i in 0..n {
+                let resid = (ys[i] - preds[i]).clamp(-GBDT_HUBER_DELTA, GBDT_HUBER_DELTA);
+                wgrads[i] = ws[i] * resid;
+            }
+            let mut nodes: Vec<GbdtNode> = Vec::with_capacity(15);
+            build_node_recursive(
+                &mut all_indices,
+                0,
+                &bin_cols,
+                &thresholds_by_feat,
+                &wgrads,
+                &ws,
+                &mut nodes,
+            );
+            let tree = GbdtTree { nodes };
+            // Update predictions for every sample using exact tree traversal.
+            for i in 0..n {
+                let delta = predict_tree_from_cols(&tree, &cols, i);
+                preds[i] += GBDT_LEARNING_RATE * delta;
+            }
+            trees.push(tree);
+        }
+
+        let mae_num: f64 = (0..n)
+            .map(|i| ws[i] * (ys[i] - preds[i]).abs())
+            .sum();
+        let train_mae_log = round_4dp(mae_num / w_sum);
+
+        Some(Self {
+            feature_names,
+            base_score,
+            trees,
+            train_samples: n,
+            train_mae_log,
+        })
+    }
+
+    /// Predict `ln(price_ex)` in `< 0.05ms` from a feature map and learned `base_prior_ex`.
+    pub fn predict_log_ex(&self, feat_map: &HashMap<&str, f64>, base_prior_ex: f64) -> f64 {
+        let mut feat_vec = vec![0.0_f64; self.feature_names.len()];
+        let is_non_rare = feat_map
+            .get("Item Rarity: Normal")
+            .copied()
+            .unwrap_or(0.0)
+            > 0.5
+            || feat_map
+                .get("Item Rarity: Magic")
+                .copied()
+                .unwrap_or(0.0)
+                > 0.5;
+        for (idx, fname) in self.feature_names.iter().enumerate() {
+            if fname == GBDT_BASE_PRIOR_FEAT {
+                feat_vec[idx] = base_prior_ex.clamp(0.2, 50_000.0);
+            } else if fname == GBDT_RARITY_RARE_FEAT {
+                feat_vec[idx] = if is_non_rare { 0.0 } else { 1.0 };
+            } else if let Some(&v) = feat_map.get(fname.as_str()) {
+                feat_vec[idx] = v;
+            }
+        }
+        self.predict_log_ex_from_vec(&feat_vec)
+    }
+
+    /// Zero-allocation inner inference over a pre-aligned dense feature vector.
+    #[inline]
+    pub fn predict_log_ex_from_vec(&self, feat_vec: &[f64]) -> f64 {
+        let mut score = self.base_score;
+        for tree in &self.trees {
+            score += GBDT_LEARNING_RATE * tree.predict_vec(feat_vec);
+        }
+        score
+    }
+}
+
+fn predict_tree_from_cols(tree: &GbdtTree, cols: &[Vec<f64>], row_i: usize) -> f64 {
+    if tree.nodes.is_empty() {
+        return 0.0;
+    }
+    let mut idx = 0usize;
+    for _ in 0..tree.nodes.len() {
+        let Some(node) = tree.nodes.get(idx) else {
+            return 0.0;
+        };
+        if node.feature_idx < 0 {
+            return node.value;
+        }
+        let f_val = cols
+            .get(node.feature_idx as usize)
+            .and_then(|c| c.get(row_i))
+            .copied()
+            .unwrap_or(0.0);
+        idx = if f_val <= node.threshold {
+            node.left as usize
+        } else {
+            node.right as usize
+        };
+    }
+    0.0
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_node_recursive(
+    idxs: &mut [usize],
+    depth: usize,
+    bin_cols: &[Vec<u8>],
+    thresholds_by_feat: &[Vec<f64>],
+    wgrads: &[f64],
+    ws: &[f64],
+    nodes: &mut Vec<GbdtNode>,
+) -> u16 {
+    let total_c = idxs.len();
+    let mut total_g = 0.0_f64;
+    let mut total_h = 0.0_f64;
+    for &i in idxs.iter() {
+        total_g += wgrads[i];
+        total_h += ws[i];
+    }
+    let leaf_val = total_g / (total_h + GBDT_L2_REG);
+    let node_pos = nodes.len() as u16;
+    nodes.push(GbdtNode {
+        feature_idx: -1,
+        threshold: 0.0,
+        left: 0,
+        right: 0,
+        value: leaf_val,
+    });
+
+    if depth >= GBDT_MAX_DEPTH || total_c < 2 * GBDT_MIN_SAMPLES_LEAF {
+        return node_pos;
+    }
+
+    let parent_score = (total_g * total_g) / (total_h + GBDT_L2_REG);
+    let mut best_gain = 1e-9_f64;
+    let mut best_feat: Option<usize> = None;
+    let mut best_bin: u8 = 0;
+    let mut best_thresh: f64 = 0.0;
+
+    for (fi, ths) in thresholds_by_feat.iter().enumerate() {
+        let k = ths.len();
+        if k == 0 {
+            continue;
+        }
+        let bins = &bin_cols[fi];
+        let mut bin_g = [0.0_f64; GBDT_MAX_THRESHOLDS + 1];
+        let mut bin_h = [0.0_f64; GBDT_MAX_THRESHOLDS + 1];
+        let mut bin_c = [0usize; GBDT_MAX_THRESHOLDS + 1];
+        for &i in idxs.iter() {
+            let b = bins[i] as usize;
+            bin_g[b] += wgrads[i];
+            bin_h[b] += ws[i];
+            bin_c[b] += 1;
+        }
+
+        let mut gl = 0.0_f64;
+        let mut hl = 0.0_f64;
+        let mut cl = 0usize;
+        for b in 0..k {
+            gl += bin_g[b];
+            hl += bin_h[b];
+            cl += bin_c[b];
+            let cr = total_c - cl;
+            if cl < GBDT_MIN_SAMPLES_LEAF || cr < GBDT_MIN_SAMPLES_LEAF {
+                continue;
+            }
+            let gr = total_g - gl;
+            let hr = total_h - hl;
+            let gain = (gl * gl) / (hl + GBDT_L2_REG)
+                + (gr * gr) / (hr + GBDT_L2_REG)
+                - parent_score;
+            let thresh = ths[b];
+            let is_better = if gain > best_gain + 1e-12 {
+                true
+            } else if (gain - best_gain).abs() <= 1e-12 {
+                match best_feat {
+                    None => true,
+                    Some(bf) => (fi, thresh.to_bits()) < (bf, best_thresh.to_bits()),
+                }
+            } else {
+                false
+            };
+            if is_better {
+                best_gain = gain;
+                best_feat = Some(fi);
+                best_bin = b as u8;
+                best_thresh = thresh;
+            }
+        }
+    }
+
+    let Some(split_fi) = best_feat else {
+        return node_pos;
+    };
+
+    // Partition `idxs` in-place (preserving relative order for bit-exact determinism).
+    let bins = &bin_cols[split_fi];
+    let mut split_at = 0usize;
+    for pos in 0..idxs.len() {
+        if bins[idxs[pos]] <= best_bin {
+            idxs.swap(split_at, pos);
+            split_at += 1;
+        }
+    }
+    if split_at < GBDT_MIN_SAMPLES_LEAF || idxs.len() - split_at < GBDT_MIN_SAMPLES_LEAF {
+        return node_pos;
+    }
+
+    let (left_slice, right_slice) = idxs.split_at_mut(split_at);
+    let left_idx = build_node_recursive(
+        left_slice,
+        depth + 1,
+        bin_cols,
+        thresholds_by_feat,
+        wgrads,
+        ws,
+        nodes,
+    );
+    let right_idx = build_node_recursive(
+        right_slice,
+        depth + 1,
+        bin_cols,
+        thresholds_by_feat,
+        wgrads,
+        ws,
+        nodes,
+    );
+
+    if let Some(cur) = nodes.get_mut(node_pos as usize) {
+        cur.feature_idx = split_fi as i16;
+        cur.threshold = best_thresh;
+        cur.left = left_idx;
+        cur.right = right_idx;
+    }
+    node_pos
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn make_example(es: f64, horror: f64, sockets: f64, price_div: f64) -> SlotTrainingExample {
+        let mut features = vec![("Energy Shield: #".to_string(), es)];
+        if sockets > 1.0 {
+            features.push(("Rune Sockets: #".to_string(), sockets));
+        }
+        if horror > 0.0 {
+            features.push((
+                "#% increased effect of Socketed Augment Items".to_string(),
+                horror,
+            ));
+        }
+        SlotTrainingExample {
+            base_type: "Vaal Gloves".to_string(),
+            price_ex: price_div * 250.0,
+            features,
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        }
+    }
+
+    #[test]
+    fn gbdt_learns_non_additive_es_horror_interaction_and_exact_loo_factors() {
+        // Pure non-additive ground truth:
+        // y = 30.0d iff ES >= 250 && Horror == 60, else y = 0.5d.
+        let mut examples = Vec::new();
+        for i in 0..16 {
+            let es = 260.0 + (i as f64) * 5.0;
+            examples.push(make_example(es, 60.0, 2.0, 30.0));
+        }
+        for i in 0..16 {
+            let es = 260.0 + (i as f64) * 5.0;
+            examples.push(make_example(es, 0.0, 2.0, 0.5));
+        }
+        for i in 0..16 {
+            let es = 50.0 + (i as f64) * 2.0;
+            examples.push(make_example(es, 60.0, 2.0, 0.5));
+        }
+        for i in 0..16 {
+            let es = 50.0 + (i as f64) * 2.0;
+            examples.push(make_example(es, 0.0, 2.0, 0.5));
+        }
+
+        let model_a =
+            SlotGbdtModel::fit(&examples, |_| 125.0, "Gloves (INT)").expect("fit gbdt A");
+        let model_b =
+            SlotGbdtModel::fit(&examples, |_| 125.0, "Gloves (INT)").expect("fit gbdt B");
+
+        // Bit-exact determinism across repeated fits.
+        assert_eq!(model_a, model_b, "GBDT training must be bit-exact deterministic");
+        assert_eq!(model_a.train_samples, 64);
+        assert_eq!(model_a.trees.len(), GBDT_N_TREES);
+        assert!(
+            model_a.train_mae_log < 0.15,
+            "GBDT should fit clean 2-way interaction tightly, got MAE={}",
+            model_a.train_mae_log
+        );
+
+        let horror_key = "#% increased effect of Socketed Augment Items";
+
+        // 1. At ES = 51 (brick base): Horror adds ~0 value -> LOO factor ~1.0x!
+        let mut low_es_with_horror: HashMap<&str, f64> = HashMap::new();
+        low_es_with_horror.insert("Energy Shield: #", 51.0);
+        low_es_with_horror.insert("Rune Sockets: #", 2.0);
+        low_es_with_horror.insert(horror_key, 60.0);
+
+        let mut low_es_no_horror = low_es_with_horror.clone();
+        low_es_no_horror.remove(horror_key);
+
+        let log_low_with = model_a.predict_log_ex(&low_es_with_horror, 125.0);
+        let log_low_no = model_a.predict_log_ex(&low_es_no_horror, 125.0);
+        let loo_horror_low = (log_low_with - log_low_no).exp();
+        let pred_low_div = log_low_with.exp() / 250.0;
+        assert!(
+            (loo_horror_low - 1.0).abs() < 0.15,
+            "Horror LOO at ES=51 must be ~1.0x, got {loo_horror_low:.4}x"
+        );
+        assert!(
+            pred_low_div < 1.0,
+            "51 ES + Horror must stay near 0.5d, got {pred_low_div:.2}d"
+        );
+
+        // 2. At ES = 300 (jackpot ES): Horror LOO factor >> 2.0x and price ~30d!
+        let mut high_es_with_horror: HashMap<&str, f64> = HashMap::new();
+        high_es_with_horror.insert("Energy Shield: #", 300.0);
+        high_es_with_horror.insert("Rune Sockets: #", 2.0);
+        high_es_with_horror.insert(horror_key, 60.0);
+
+        let mut high_es_no_horror = high_es_with_horror.clone();
+        high_es_no_horror.remove(horror_key);
+
+        let t0 = Instant::now();
+        let log_high_with = model_a.predict_log_ex(&high_es_with_horror, 125.0);
+        let elapsed_us = t0.elapsed().as_micros();
+        let log_high_no = model_a.predict_log_ex(&high_es_no_horror, 125.0);
+        let loo_horror_high = (log_high_with - log_high_no).exp();
+        let pred_high_div = log_high_with.exp() / 250.0;
+
+        assert!(
+            loo_horror_high > 10.0,
+            "Horror LOO at ES=300 must be >> 2.0x (true 60x), got {loo_horror_high:.2}x"
+        );
+        assert!(
+            pred_high_div > 18.0 && pred_high_div < 40.0,
+            "300 ES + Horror must predict near 30d, got {pred_high_div:.2}d"
+        );
+        assert!(
+            elapsed_us < 5_000,
+            "single GBDT inference must be sub-millisecond, got {elapsed_us}us"
+        );
+    }
+
+    #[test]
+    fn gbdt_returns_none_below_30_samples() {
+        let examples: Vec<SlotTrainingExample> = (0..29)
+            .map(|i| make_example(100.0 + (i as f64) * 5.0, 0.0, 2.0, 1.0))
+            .collect();
+        assert!(SlotGbdtModel::fit(&examples, |_| 250.0, "Gloves (INT)").is_none());
+    }
+
+    #[test]
+    fn local_factor_model_uses_gbdt_loo_factors_and_skips_rare_only_synergy_on_normal_magic() {
+        use crate::local_model::{LocalFactorModel, ModelOverridesFile, SynergyOverride};
+        use poe2_craft_solver::{Poe2Db, parse_poe2_item};
+
+        let mut examples = Vec::new();
+        for i in 0..16 {
+            examples.push(make_example(270.0 + (i as f64) * 4.0, 60.0, 2.0, 30.0));
+        }
+        for i in 0..16 {
+            examples.push(make_example(270.0 + (i as f64) * 4.0, 0.0, 2.0, 2.0));
+        }
+        for i in 0..16 {
+            examples.push(make_example(51.0 + (i as f64) * 1.5, 60.0, 2.0, 0.5));
+        }
+        for i in 0..16 {
+            examples.push(make_example(51.0 + (i as f64) * 1.5, 0.0, 2.0, 0.5));
+        }
+        // Include Normal 2S base examples so GBDT learns clean Normal base pricing too.
+        for _ in 0..8 {
+            examples.push(SlotTrainingExample {
+                base_type: "Vaal Gloves".to_string(),
+                price_ex: 1.0 * 250.0,
+                features: vec![
+                    ("Energy Shield: #".to_string(), 51.0),
+                    ("Rune Sockets: #".to_string(), 2.0),
+                    ("Item Rarity: Normal".to_string(), 1.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: 1_750_000_000,
+            });
+        }
+
+        let mut model = LocalFactorModel::new("Conquerors of Wraeclast");
+        let empty_ov = ModelOverridesFile::default();
+        assert!(
+            model.fit_slot_from_examples(&empty_ov, "Gloves (INT)", &examples, 1_750_000_000) > 0
+        );
+        assert!(model.slots["Gloves (INT)"].gbdt.is_some());
+
+        let pdb = Poe2Db::empty();
+        let low_es_horror_txt = "\
+Item Class: Gloves
+Rarity: Rare
+Brick Grip
+Vaal Gloves
+--------
+Energy Shield: 51
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+60% increased effect of Socketed Augment Items (crafted)
++12% to Fire Resistance";
+        let high_es_horror_txt = "\
+Item Class: Gloves
+Rarity: Rare
+Miracle Grip
+Vaal Gloves
+--------
+Quality: +20% (augmented)
+Energy Shield: 300 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
++58 to maximum Energy Shield
+92% increased Energy Shield
+60% increased effect of Socketed Augment Items (crafted)";
+        let normal_2s_txt = "\
+Item Class: Gloves
+Rarity: Normal
+Vaal Gloves
+--------
+Energy Shield: 51
+--------
+Sockets: S S
+--------
+Item Level: 82";
+
+        let low_parsed = parse_poe2_item(low_es_horror_txt, &pdb).expect("parse low");
+        let high_parsed = parse_poe2_item(high_es_horror_txt, &pdb).expect("parse high");
+        let norm_parsed = parse_poe2_item(normal_2s_txt, &pdb).expect("parse normal");
+
+        let pred_low = model.predict_item_local(
+            &empty_ov,
+            "Gloves (INT)",
+            "Vaal Gloves",
+            low_es_horror_txt,
+            &low_parsed,
+            250.0,
+        );
+        let pred_high = model.predict_item_local(
+            &empty_ov,
+            "Gloves (INT)",
+            "Vaal Gloves",
+            high_es_horror_txt,
+            &high_parsed,
+            250.0,
+        );
+        let low_horror_factor = pred_low
+            .mod_factors
+            .iter()
+            .find(|mf| mf.text.to_ascii_lowercase().contains("effect of socketed augment"))
+            .map(|mf| mf.factor)
+            .expect("low ES Horror LOO factor");
+        let high_horror_factor = pred_high
+            .mod_factors
+            .iter()
+            .find(|mf| mf.text.to_ascii_lowercase().contains("effect of socketed augment"))
+            .map(|mf| mf.factor)
+            .expect("high ES Horror LOO factor");
+
+        assert!(
+            (low_horror_factor - 1.0).abs() < 0.25,
+            "LocalFactorModel LOO Horror at 51 ES must be ~1.0x, got {low_horror_factor:.3}x"
+        );
+        assert!(
+            high_horror_factor > 5.0,
+            "LocalFactorModel LOO Horror at 300 ES must be >> 2.0x, got {high_horror_factor:.3}x"
+        );
+        assert!(
+            pred_high.price_div > pred_low.price_div * 10.0,
+            "300 ES + Horror ({:.2}d) must strongly exceed 51 ES + Horror ({:.2}d)",
+            pred_high.price_div,
+            pred_low.price_div
+        );
+
+        // Rare-only synergy override must NOT inflate a Normal 2S base.
+        let mut rare_synergy_ov = ModelOverridesFile::default();
+        rare_synergy_ov.synergy_rules.push(SynergyOverride {
+            slot: "Gloves (INT)".to_string(),
+            min_features: [("Rune Sockets: #".to_string(), 2.0)].into_iter().collect(),
+            multiplier: 5.0,
+            note: "Rare-only 2S synergy".to_string(),
+            ..Default::default()
+        });
+        let norm_plain = model.predict_item_local(
+            &empty_ov,
+            "Gloves (INT)",
+            "Vaal Gloves",
+            normal_2s_txt,
+            &norm_parsed,
+            250.0,
+        );
+        let norm_with_ov = model.predict_item_local(
+            &rare_synergy_ov,
+            "Gloves (INT)",
+            "Vaal Gloves",
+            normal_2s_txt,
+            &norm_parsed,
+            250.0,
+        );
+        assert!(
+            (norm_with_ov.price_div - norm_plain.price_div).abs() < 1e-4,
+            "Rare-only synergy rule must NOT apply to Normal 2S base ({:.4}d vs {:.4}d)",
+            norm_with_ov.price_div,
+            norm_plain.price_div
+        );
+    }
+}

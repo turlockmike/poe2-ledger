@@ -21,6 +21,7 @@ mod finish;
 mod flux;
 mod forgemark;
 mod magic;
+mod mdp_policy;
 mod open_slot;
 mod prices;
 mod rules;
@@ -456,6 +457,9 @@ pub fn generate_candidate_moves_with_mode(
     }
 
     if is_full {
+        if let Some(mdp_mv) = mdp_policy::optimal_mdp_move(&ctx) {
+            moves.push(mdp_mv);
+        }
         moves.extend(finish::quality_and_iron_runes(&ctx));
         moves.extend(finish::catalyse(&ctx, &mut warnings));
     }

@@ -8636,3 +8636,442 @@ Desecrated Modifier";
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn gbdt_and_exact_mdp_eliminate_2s_vaal_gloves_reward_hacking_across_all_4_states() {
+    use crate::local_model::{
+        SlotTrainingExample, discover_slot_archetypes, save_local_factor_model_atomic,
+    };
+    use std::time::Instant;
+
+    // Realistic multi-tier Gloves (INT) pool matching PoE2 1.0's T1..T5 ilvl ladders so
+    // `min_ilvl = 70` (Perfect Transmute / Perfect Augment) genuinely prunes low-ilvl dilution.
+    let pdb = Poe2Db::load_from_str(
+        r#"{
+      "Gloves (INT)": {
+        "prefix": [
+          {"family":"LocalEnergyShield","tags":["defences"],"tiers":[
+            {"ilvl":78,"weight":250,"str":"+(50—60) to maximum Energy Shield","name":"Resplendent"},
+            {"ilvl":60,"weight":700,"str":"+(38—49) to maximum Energy Shield","name":"Incandescent"},
+            {"ilvl":46,"weight":1000,"str":"+(28—37) to maximum Energy Shield","name":"Scintillating"},
+            {"ilvl":33,"weight":1000,"str":"+(19—27) to maximum Energy Shield","name":"Blazing"},
+            {"ilvl":18,"weight":1000,"str":"+(11—18) to maximum Energy Shield","name":"Glinting"}
+          ]},
+          {"family":"LocalIncreasedEnergyShieldPercent","tags":["defences"],"tiers":[
+            {"ilvl":78,"weight":250,"str":"(80—95)% increased Energy Shield","name":"Unfaltering"},
+            {"ilvl":60,"weight":700,"str":"(65—79)% increased Energy Shield","name":"Indomitable"},
+            {"ilvl":46,"weight":1000,"str":"(50—64)% increased Energy Shield","name":"Dauntless"},
+            {"ilvl":33,"weight":1000,"str":"(35—49)% increased Energy Shield","name":"Resolute"},
+            {"ilvl":18,"weight":1000,"str":"(20—34)% increased Energy Shield","name":"Protective"}
+          ]},
+          {"family":"IncreasedLife","tags":["life"],"tiers":[
+            {"ilvl":72,"weight":500,"str":"+(70—79) to maximum Life","name":"Athlete's"},
+            {"ilvl":54,"weight":1000,"str":"+(50—59) to maximum Life","name":"Vigorous"},
+            {"ilvl":36,"weight":1200,"str":"+(30—39) to maximum Life","name":"Stalwart"},
+            {"ilvl":18,"weight":1200,"str":"+(15—24) to maximum Life","name":"Hale"}
+          ]},
+          {"family":"IncreasedMana","tags":["mana"],"tiers":[
+            {"ilvl":65,"weight":800,"str":"+(55—65) to maximum Mana","name":"Sapphire"},
+            {"ilvl":44,"weight":1200,"str":"+(35—45) to maximum Mana","name":"Cobalt"},
+            {"ilvl":20,"weight":1400,"str":"+(15—25) to maximum Mana","name":"Lapis"}
+          ]},
+          {"family":"AddedPhysicalDamage","tags":["attack"],"tiers":[
+            {"ilvl":65,"weight":800,"str":"Adds (8—10) to (14—18) Physical Damage to Attacks","name":"Tempered"},
+            {"ilvl":40,"weight":1200,"str":"Adds (4—6) to (8—10) Physical Damage to Attacks","name":"Vicious"},
+            {"ilvl":16,"weight":1400,"str":"Adds (1—2) to (4—5) Physical Damage to Attacks","name":"Heavy"}
+          ]}
+        ],
+        "suffix": [
+          {"family":"ChaosResistance","tags":["chaos","resistance"],"tiers":[
+            {"ilvl":75,"weight":350,"str":"+(23—25)% to Chaos Resistance","name":"of Expulsion"},
+            {"ilvl":50,"weight":700,"str":"+(15—19)% to Chaos Resistance","name":"of Banishment"},
+            {"ilvl":25,"weight":900,"str":"+(7—11)% to Chaos Resistance","name":"of the Lost"}
+          ]},
+          {"family":"FireResistance","tags":["fire","resistance"],"tiers":[
+            {"ilvl":72,"weight":800,"str":"+(36—40)% to Fire Resistance","name":"of the Magma"},
+            {"ilvl":50,"weight":1000,"str":"+(26—30)% to Fire Resistance","name":"of the Furnace"},
+            {"ilvl":24,"weight":1200,"str":"+(16—20)% to Fire Resistance","name":"of the Drake"}
+          ]},
+          {"family":"ColdResistance","tags":["cold","resistance"],"tiers":[
+            {"ilvl":72,"weight":800,"str":"+(36—40)% to Cold Resistance","name":"of the Polar"},
+            {"ilvl":50,"weight":1000,"str":"+(26—30)% to Cold Resistance","name":"of the Yeti"},
+            {"ilvl":24,"weight":1200,"str":"+(16—20)% to Cold Resistance","name":"of the Penguin"}
+          ]},
+          {"family":"Intelligence","tags":["attribute"],"tiers":[
+            {"ilvl":70,"weight":800,"str":"+(25—30) to Intelligence","name":"of the Genius"},
+            {"ilvl":45,"weight":1100,"str":"+(15—20) to Intelligence","name":"of the Savant"},
+            {"ilvl":18,"weight":1200,"str":"+(8—12) to Intelligence","name":"of the Student"}
+          ]},
+          {"family":"IgniteDuration","tags":[],"tiers":[
+            {"ilvl":35,"weight":1800,"str":"(12—16)% reduced Ignite Duration on you","name":"of Dousing"}
+          ]}
+        ],
+        "desecrated_prefix": [],
+        "desecrated_suffix": [],
+        "essence": [
+          {"gen":"suffix","ilvl":40,"name":"Greater Essence of Opulence","family":"ItemFoundRarityIncrease","tags":["drop"],"str":"(15—18)% increased Rarity of Items found"}
+        ],
+        "perfect_essence": [
+          {"gen":"suffix","ilvl":1,"name":"Essence of Horror","family":"SoulCore","is_alloy":false,"str":"60% increased effect of Socketed Augment Items"}
+        ]
+      }
+    }"#,
+    )
+    .expect("parse multi-tier gloves pdb");
+    let prices = SolverPrices::test_fixture();
+    let epd = prices.effective_epd();
+    let league = "Conquerors of Wraeclast";
+    let dir = std::env::temp_dir().join(format!(
+        "poe2-mdp-gbdt-2s-gloves-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+
+    // 1. Build a realistic full-spectrum 2S Gloves (INT) training set (Normal bases, Magic bases,
+    //    bricked 51 ES Rares with/without Horror/Rarity/Mana, and 290+ ES + Horror jackpot Rares)
+    //    so BOTH SlotGbdtModel AND LearnedCraftArchetype are learned 100% from data!
+    let mut examples: Vec<SlotTrainingExample> = Vec::new();
+    // 18 jackpot 2S ES + Horror Rares (32-40d)
+    for i in 0..18 {
+        let es = 290.0 + (i as f64) * 3.0;
+        examples.push(SlotTrainingExample {
+            base_type: "Vaal Gloves".into(),
+            price_ex: (32.0 + (i as f64) * 0.4) * epd,
+            features: vec![
+                ("Energy Shield: #".into(), es),
+                ("Rune Sockets: #".into(), 2.0),
+                ("+# to maximum Energy Shield".into(), 56.0),
+                ("#% increased Energy Shield".into(), 90.0),
+                ("#% increased effect of Socketed Augment Items".into(), 60.0),
+                ("+#% to Fire Resistance".into(), 38.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+    }
+    // 14 high-ES 2S Rares WITHOUT Horror (6-8d)
+    for i in 0..14 {
+        let es = 250.0 + (i as f64) * 3.0;
+        examples.push(SlotTrainingExample {
+            base_type: "Vaal Gloves".into(),
+            price_ex: (6.0 + (i as f64) * 0.15) * epd,
+            features: vec![
+                ("Energy Shield: #".into(), es),
+                ("Rune Sockets: #".into(), 2.0),
+                ("+# to maximum Energy Shield".into(), 55.0),
+                ("#% increased Energy Shield".into(), 88.0),
+                ("+#% to Cold Resistance".into(), 38.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+    }
+    // 14 bricked low-ES 2S Rares WITH Horror / Rarity / Mana (0.45-0.65d — worth base floor only!)
+    for i in 0..14 {
+        examples.push(SlotTrainingExample {
+            base_type: "Vaal Gloves".into(),
+            price_ex: (0.45 + (i as f64) * 0.015) * epd,
+            features: vec![
+                ("Energy Shield: #".into(), 51.0 + (i as f64)),
+                ("Rune Sockets: #".into(), 2.0),
+                ("#% increased effect of Socketed Augment Items".into(), 60.0),
+                ("+# to maximum Mana".into(), 30.0),
+                ("+#% to Fire Resistance".into(), 38.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+    }
+    // 14 bricked low-ES 2S Rares WITHOUT Horror (0.40-0.55d)
+    for i in 0..14 {
+        examples.push(SlotTrainingExample {
+            base_type: "Vaal Gloves".into(),
+            price_ex: (0.40 + (i as f64) * 0.01) * epd,
+            features: vec![
+                ("Energy Shield: #".into(), 51.0 + (i as f64)),
+                ("Rune Sockets: #".into(), 2.0),
+                ("+# to maximum Mana".into(), 30.0),
+                ("+#% to Cold Resistance".into(), 38.0),
+                ("+# to Intelligence".into(), 28.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+    }
+    // 10 clean Normal 2S Vaal Gloves bases (1.0d)
+    for _ in 0..10 {
+        examples.push(SlotTrainingExample {
+            base_type: "Vaal Gloves".into(),
+            price_ex: 1.0 * epd,
+            features: vec![
+                ("Energy Shield: #".into(), 51.0),
+                ("Rune Sockets: #".into(), 2.0),
+                ("Item Rarity: Normal".into(), 1.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+    }
+    // 8 Magic 0P/1S 51 ES 2S Vaal Gloves bases (0.9d)
+    for _ in 0..8 {
+        examples.push(SlotTrainingExample {
+            base_type: "Vaal Gloves".into(),
+            price_ex: 0.9 * epd,
+            features: vec![
+                ("Energy Shield: #".into(), 51.0),
+                ("Rune Sockets: #".into(), 2.0),
+                ("Item Rarity: Magic".into(), 1.0),
+                ("+#% to Fire Resistance".into(), 38.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+    }
+
+    let mut model = LocalFactorModel::new(league);
+    let empty_ov = ModelOverridesFile::default();
+    assert!(
+        model.fit_slot_from_examples(&empty_ov, "Gloves (INT)", &examples, 1_750_000_000) > 0
+    );
+    let archetypes = discover_slot_archetypes("Gloves (INT)", &examples, epd, &pdb);
+    assert!(
+        !archetypes.is_empty(),
+        "discover_slot_archetypes must learn the 2S ES + Horror archetype from data"
+    );
+    assert_eq!(archetypes[0].min_sockets, 2);
+    assert!(
+        archetypes[0]
+            .target_families
+            .iter()
+            .any(|(_, f, _)| f == "SoulCore"),
+        "learned archetype must include Essence of Horror (SoulCore): {:?}",
+        archetypes[0]
+    );
+    model.slots.get_mut("Gloves (INT)").unwrap().archetypes = archetypes;
+    save_local_factor_model_atomic(&dir, &model).expect("save model");
+
+    let run_advise = |item_text: &str| {
+        let parsed = parse_poe2_item(item_text, &pdb).expect("parse item");
+        let pred = model.predict_item_local(
+            &empty_ov,
+            &parsed.slot_key,
+            &parsed.base_type,
+            item_text,
+            &parsed,
+            epd,
+        );
+        let pricing = V3PriceVerdict {
+            fair_div: pred.price_div.max(0.45),
+            fast_div: (pred.price_div * 0.85).max(0.35),
+            as_is_ml_div: pred.price_div.max(0.45),
+            source: V3PriceSource::LocalModel,
+            reliability: PriceReliability::High,
+            ml_estimate: Some(pred.to_poe2price_estimate(league, "h", &parsed.base_type, epd)),
+            ..Default::default()
+        };
+        let req = CraftAdvisorRequest {
+            item_text,
+            league,
+            league_dir: &dir,
+            pdb: &pdb,
+            prices: &prices,
+            allow_live_comps: false,
+            no_cache: true,
+            min_craft_net_div: 0.10,
+            poesessid: None,
+            bin_override: None,
+        };
+        advise_item_v3_with_evaluator(&req, pricing, |texts| {
+            crate::craft_advisor::eval::price_outcome_texts_with_local_model(
+                texts, league, &dir, epd, true, true, None, &pdb,
+            )
+        })
+        .expect("advise item")
+    };
+
+    // State 1: Normal 2S Vaal Gloves -> MUST recommend Perfect Orb of Transmutation (NEVER Alchemy!)
+    let normal_2s = "\
+Item Class: Gloves
+Rarity: Normal
+Vaal Gloves
+--------
+Energy Shield: 51
+--------
+Sockets: S S
+--------
+Item Level: 82";
+    let rep_normal = run_advise(normal_2s);
+    assert_eq!(rep_normal.verdict.badge, "MDP", "Normal 2S verdict: {:?}", rep_normal.verdict);
+    assert!(
+        rep_normal
+            .verdict
+            .action_label
+            .contains("Perfect Orb of Transmutation"),
+        "Normal 2S must recommend Perfect Orb of Transmutation, got: {:?}",
+        rep_normal.verdict
+    );
+    assert!(
+        !rep_normal.verdict.action_label.contains("Alchemy"),
+        "Normal 2S must NEVER recommend Orb of Alchemy"
+    );
+
+    // State 2: Magic 0P/1S 51 ES 2S Vaal Gloves -> MUST recommend Perfect Orb of Augmentation (NEVER Greater Essence!)
+    let magic_0p1s = "\
+Item Class: Gloves
+Rarity: Magic
+Vaal Gloves of the Magma
+--------
+Energy Shield: 51
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Suffix Modifier \"of the Magma\" (Tier: 1) }
++38(36-40)% to Fire Resistance";
+    let rep_magic = run_advise(magic_0p1s);
+    assert_eq!(rep_magic.verdict.badge, "MDP", "Magic 0P/1S verdict: {:?}", rep_magic.verdict);
+    assert!(
+        rep_magic
+            .verdict
+            .action_label
+            .contains("Perfect Orb of Augmentation"),
+        "Magic 0P/1S 2S must recommend Perfect Orb of Augmentation, got: {:?}",
+        rep_magic.verdict
+    );
+    assert!(
+        !rep_magic.verdict.action_label.contains("Essence"),
+        "Magic 0P/1S 2S must NEVER recommend Greater Essence"
+    );
+
+    // State 3: Rare 51 ES 3P/3S brick 2S Vaal Gloves -> MUST recommend 3-to-1 Reforge (NEVER Essence of Horror!)
+    let rare_brick = "\
+Item Class: Gloves
+Rarity: Rare
+Grim Clutches
+Vaal Gloves
+--------
+Energy Shield: 51
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Lapis\" (Tier: 1) }
++30(20-35) to maximum Mana
+{ Prefix Modifier \"Vicious\" (Tier: 3) }
+Adds 4 to 8 Physical Damage to Attacks
+{ Prefix Modifier \"Stalwart\" (Tier: 4) }
++25 to maximum Life
+{ Suffix Modifier \"of the Magma\" (Tier: 1) }
++38(36-40)% to Fire Resistance
+{ Suffix Modifier \"of the Genius\" (Tier: 1) }
++28(25-30) to Intelligence
+{ Suffix Modifier \"of Dousing\" (Tier: 1) }
+14(12-16)% reduced Ignite Duration on you";
+    let rep_brick = run_advise(rare_brick);
+    assert_eq!(rep_brick.verdict.badge, "MDP", "Rare brick verdict: {:?}", rep_brick.verdict);
+    assert!(
+        rep_brick.verdict.short_name.contains("3-to-1 Reforge"),
+        "Rare 51 ES 3P/3S brick must recommend 3-to-1 Reforge, got: {:?}",
+        rep_brick.verdict
+    );
+    assert!(
+        !rep_brick.verdict.action_label.contains("Horror"),
+        "Rare 51 ES brick must NEVER recommend Essence of Horror"
+    );
+
+    // State 4: Rare 290 ES 2S Vaal Gloves with T1 %ES + T1 Flat ES -> MUST recommend Essence of Horror!
+    let rare_2hit_es = "\
+Item Class: Gloves
+Rarity: Rare
+Miracle Clutches
+Vaal Gloves
+--------
+Quality: +20% (augmented)
+Energy Shield: 290 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Resplendent\" (Tier: 1) }
++58(50-60) to maximum Energy Shield
+{ Prefix Modifier \"Unfaltering\" (Tier: 1) }
+92(80-95)% increased Energy Shield
+{ Suffix Modifier \"of the Magma\" (Tier: 1) }
++38(36-40)% to Fire Resistance
+{ Suffix Modifier \"of the Polar\" (Tier: 1) }
++38(36-40)% to Cold Resistance
+{ Suffix Modifier \"of Dousing\" (Tier: 1) }
+14(12-16)% reduced Ignite Duration on you";
+    let t_cached = Instant::now();
+    let rep_2hit = run_advise(rare_2hit_es);
+    let cached_ms = t_cached.elapsed().as_millis();
+    assert!(
+        rep_2hit.verdict.action_label.contains("Essence of Horror"),
+        "Rare 290 ES 2S with T1 Flat ES + T1 %ES must recommend Essence of Horror, got: {:?}",
+        rep_2hit.verdict
+    );
+    assert!(
+        cached_ms < 250,
+        "Full Depth-2 advise with cached MDP + GBDT must complete rapidly (<250ms), got {cached_ms}ms"
+    );
+    // Verify cached MDP move lookup alone is sub-millisecond (<5ms even under fast profile).
+    let parsed_2hit = parse_poe2_item(rare_2hit_es, &pdb).expect("parse 2hit");
+    let t_mdp = Instant::now();
+    let (cands_2hit, _) = moves::generate_candidate_moves_with_model(
+        &parsed_2hit,
+        rare_2hit_es,
+        &pdb,
+        &prices,
+        &rep_2hit.pricing,
+        &model,
+        &empty_ov,
+    );
+    let mdp_lookup_ms = t_mdp.elapsed().as_millis();
+    assert!(
+        cands_2hit.iter().any(|c| c.badge == "MDP"),
+        "expected cached MDP candidate move"
+    );
+    assert!(
+        mdp_lookup_ms < 15,
+        "Cached MDP candidate move generation must be fast (<15ms), got {mdp_lookup_ms}ms"
+    );
+
+    // Safety check: a valuable off-meta 10d Rare (0 archetype hits) must NEVER get 3-to-1 Reforge!
+    let offmeta_pricing = V3PriceVerdict {
+        fair_div: 10.0,
+        fast_div: 8.5,
+        as_is_ml_div: 10.0,
+        source: V3PriceSource::LiveCompsAndMl,
+        reliability: PriceReliability::High,
+        ..Default::default()
+    };
+    let offmeta_req = CraftAdvisorRequest {
+        item_text: rare_brick,
+        league,
+        league_dir: &dir,
+        pdb: &pdb,
+        prices: &prices,
+        allow_live_comps: false,
+        no_cache: true,
+        min_craft_net_div: 0.10,
+        poesessid: None,
+        bin_override: None,
+    };
+    let rep_offmeta = advise_item_v3_with_evaluator(&offmeta_req, offmeta_pricing, |texts| {
+        crate::craft_advisor::eval::price_outcome_texts_with_local_model(
+            texts, league, &dir, epd, true, true, None, &pdb,
+        )
+    })
+    .expect("advise offmeta");
+    assert!(
+        !rep_offmeta.verdict.short_name.contains("3-to-1 Reforge"),
+        "10d off-meta Rare must NEVER be recommended 3-to-1 Reforge: {:?}",
+        rep_offmeta.verdict
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

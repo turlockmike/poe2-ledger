@@ -39,7 +39,7 @@ pub use mdp::{
     MAX_POLICY_ITERS, MAX_ROLLOUT_STEPS, MdpError, MdpPolicyRow, MdpSolution, MdpSpec, MdpState,
     RecoveryConfig, StartRarity, TargetModSpec, effective_bailout_value,
     effective_restart_cost_with_3_to_1, recycle_3_to_1_salvage_value, resolve_mdp_slot_key,
-    solve_mdp, solve_mdp_with_slots,
+    solve_mdp, solve_mdp_with_full_policy, solve_mdp_with_slots,
 };
 pub use odds::{
     AffixSide, BlockImpact, ConfidenceTries, CraftMechanic, CurrencyGrade,

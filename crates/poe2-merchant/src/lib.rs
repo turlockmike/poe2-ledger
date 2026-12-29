@@ -10,6 +10,7 @@ pub mod ange;
 pub mod brief;
 pub mod craft_advisor;
 pub mod craft_stash;
+pub mod gbdt;
 pub mod history;
 pub mod live_comps;
 pub mod local_model;
@@ -123,12 +124,14 @@ pub use paths::{
     resolve_league_dir_with, resolve_playbook_path, trade2_rate_limit_path, trades_export_csv_path,
     trades_path, trades_path_in_league_dir,
 };
+pub use gbdt::{GBDT_BASE_PRIOR_FEAT, GBDT_MIN_SAMPLES, GbdtNode, GbdtTree, SlotGbdtModel};
 pub use local_model::{
     DEFAULT_BASE_TYPE_KEY, DecayedStat, LOCAL_MODEL_FAST_CAP_DIV, LOCAL_MODEL_HALF_LIFE_SECS,
     LOCAL_MODEL_HIGH_CONF_THRESHOLD, LOCAL_MODEL_OUTCOME_CONF_THRESHOLD,
-    LOCAL_MODEL_SCHEMA_VERSION, LocalFactorModel, LocalModelPrediction, LocalModelSeedSummary,
-    ModFactorCurve, ModRollKnot, ModelObservationRecord, ModelOverridesFile, SlotFactorModel,
-    SynergyOverride, append_model_observation, extract_model_features, load_local_factor_model,
+    LOCAL_MODEL_SCHEMA_VERSION, LearnedCraftArchetype, LocalFactorModel, LocalModelPrediction,
+    LocalModelSeedSummary, ModFactorCurve, ModRollKnot, ModelObservationRecord, ModelOverridesFile,
+    SlotFactorModel, SlotTrainingExample, SynergyOverride, append_model_observation,
+    discover_slot_archetypes, extract_model_features, load_local_factor_model,
     load_local_factor_model_cached, load_local_factor_model_strict, load_model_overrides,
     load_model_overrides_cached, load_model_overrides_strict, normalize_mod_key_and_roll,
     quantize_roll, read_model_observations, save_local_factor_model_atomic,
