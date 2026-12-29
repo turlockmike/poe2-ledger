@@ -7,7 +7,8 @@ use poe2_core::market::NinjaClient;
 use poe2_core::state::league_state_dir;
 use poe2_craft_solver::Poe2Db;
 use poe2_merchant::{
-    DEFAULT_BASE_TYPE_KEY, LocalFactorModel, ModelOverridesFile, SynergyOverride,
+    CvVariantScoreboard, DEFAULT_BASE_TYPE_KEY, LocalFactorModel, LocalModelCvReport,
+    ModelOverridesFile, ModelVariantMetrics, SynergyOverride, evaluate_local_model_cv,
     load_local_factor_model, load_model_overrides, load_model_overrides_strict,
     local_factor_model_path, model_observations_path, model_overrides_path,
     read_model_observations, save_model_overrides_atomic, seed_local_model_from_caches,
@@ -93,6 +94,18 @@ pub enum ModelSubcommand {
         /// League name (defaults to configured active league or "Conquerors of Wraeclast").
         #[arg(long)]
         league: Option<String>,
+        /// Emit structured JSON to stdout.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Run reproducible out-of-sample CV (chronological 70/30 time-split + 100% held-out Ange sales).
+    Eval {
+        /// League name (defaults to configured active league or "Conquerors of Wraeclast").
+        #[arg(long)]
+        league: Option<String>,
+        /// Evaluate raw base model without applying `model_overrides.json`.
+        #[arg(long = "no-overrides")]
+        no_overrides: bool,
         /// Emit structured JSON to stdout.
         #[arg(long)]
         json: bool,
@@ -260,6 +273,9 @@ pub fn run_model(
         ModelSubcommand::Inspect { slot, json, .. } => {
             run_inspect(&league_dir, resolved_league, slot, *json)
         }
+        ModelSubcommand::Eval {
+            no_overrides, json, ..
+        } => run_eval(&league_dir, resolved_league, state_dir, data_dir, *no_overrides, *json),
     }
 }
 
@@ -765,6 +781,177 @@ fn run_inspect(league_dir: &Path, league: &str, slot_query: &str, json: bool) ->
     Ok(out)
 }
 
+fn format_variant_row(out: &mut String, label: &str, m: &ModelVariantMetrics) {
+    let _ = writeln!(
+        out,
+        "  {:<16} {:>7} {:>9.4} {:>9.2}% {:>9.2}% {:>+9.4}",
+        label, m.samples, m.mae_log, m.mdape_pct, m.within_50_pct, m.bias_log
+    );
+}
+
+fn format_scoreboard_table(out: &mut String, title: &str, sb: &CvVariantScoreboard) {
+    let _ = writeln!(out, "\n{title}");
+    let _ = writeln!(
+        out,
+        "  {:<16} {:>7} {:>9} {:>10} {:>10} {:>9}",
+        "Variant", "N", "MAE_log", "MdAPE%", "Within50%", "Bias_log"
+    );
+    let _ = writeln!(out, "  {}", "-".repeat(66));
+    format_variant_row(out, "slot_median", &sb.slot_median);
+    format_variant_row(out, "additive_only", &sb.additive_only);
+    format_variant_row(out, "gbdt_only", &sb.gbdt_only);
+    format_variant_row(out, "hybrid", &sb.hybrid);
+}
+
+fn format_eval_report(report: &LocalModelCvReport, used_overrides: bool) -> String {
+    let mut out = String::new();
+    let ov_tag = if used_overrides {
+        "with model_overrides.json"
+    } else {
+        "no overrides (raw base model)"
+    };
+    let _ = writeln!(
+        out,
+        "Local Factor Model Out-of-Sample CV Benchmark — {} ({ov_tag})",
+        report.league
+    );
+    let _ = writeln!(
+        out,
+        "  Sources: {} live_surface + {} live_comps | ex/div={:.1} | elapsed={}ms",
+        report.live_surface_rows, report.live_comps_rows, report.ex_per_div, report.elapsed_ms
+    );
+
+    format_scoreboard_table(
+        &mut out,
+        "(A) Chronological 70/30 Time-Split Overall (oldest 70% train -> newest 30% test):",
+        &report.time_split_overall,
+    );
+
+    if !report.time_split_slots.is_empty() {
+        let _ = writeln!(
+            out,
+            "\n  Per-Slot Chronological 70/30 Breakdown ({} slots):",
+            report.time_split_slots.len()
+        );
+        let _ = writeln!(
+            out,
+            "  {:<22} {:>5} {:>4} {:>4} {:>7} {:>7} {:>7} {:>7} {:>7} {:>6}",
+            "Slot", "Train", "Test", "GBDT", "MedMAE", "AddMAE", "GbdMAE", "HybMAE", "MdAPE%", "<=50%"
+        );
+        let _ = writeln!(out, "  {}", "-".repeat(88));
+        for s in &report.time_split_slots {
+            let _ = writeln!(
+                out,
+                "  {:<22} {:>5} {:>4} {:>4} {:>7.3} {:>7.3} {:>7.3} {:>7.3} {:>6.1}% {:>5.1}%",
+                s.slot_key,
+                s.train_samples,
+                s.test_samples,
+                if s.has_gbdt { "yes" } else { "no" },
+                s.variants.slot_median.mae_log,
+                s.variants.additive_only.mae_log,
+                s.variants.gbdt_only.mae_log,
+                s.variants.hybrid.mae_log,
+                s.variants.hybrid.mdape_pct,
+                s.variants.hybrid.within_50_pct,
+            );
+        }
+    }
+
+    format_scoreboard_table(
+        &mut out,
+        &format!(
+            "(B) 100% Held-Out Ange Confirmed Sales (0 Ange in train | eval={}, skipped_unmodeled={}):",
+            report.ange_evaluated, report.ange_skipped_unmodeled
+        ),
+        &report.ange_overall,
+    );
+
+    if !report.ange_by_slot.is_empty() {
+        let _ = writeln!(
+            out,
+            "\n  Held-Out Ange Sales By Slot ({} slots):",
+            report.ange_by_slot.len()
+        );
+        let _ = writeln!(
+            out,
+            "  {:<22} {:>5} {:>4} {:>4} {:>7} {:>7} {:>7} {:>7} {:>7} {:>6}",
+            "Slot", "Train", "Ange", "GBDT", "MedMAE", "AddMAE", "GbdMAE", "HybMAE", "MdAPE%", "<=50%"
+        );
+        let _ = writeln!(out, "  {}", "-".repeat(88));
+        for s in &report.ange_by_slot {
+            let _ = writeln!(
+                out,
+                "  {:<22} {:>5} {:>4} {:>4} {:>7.3} {:>7.3} {:>7.3} {:>7.3} {:>6.1}% {:>5.1}%",
+                s.slot_key,
+                s.train_samples,
+                s.test_samples,
+                if s.has_gbdt { "yes" } else { "no" },
+                s.variants.slot_median.mae_log,
+                s.variants.additive_only.mae_log,
+                s.variants.gbdt_only.mae_log,
+                s.variants.hybrid.mae_log,
+                s.variants.hybrid.mdape_pct,
+                s.variants.hybrid.within_50_pct,
+            );
+        }
+    }
+
+    if !report.ange_worst_residuals.is_empty() {
+        let _ = writeln!(out, "\n  Top Worst Held-Out Ange Residuals (sorted by Hybrid |ln err|):");
+        let _ = writeln!(
+            out,
+            "  {:>2} {:<18} {:<5} {:<26} {:>7} {:>7} {:>7} {:>7} {:>6}",
+            "#", "Slot", "Rar", "Item / Base", "Act(d)", "Add(d)", "Gbd(d)", "Hyb(d)", "|ln|"
+        );
+        let _ = writeln!(out, "  {}", "-".repeat(93));
+        for (i, r) in report.ange_worst_residuals.iter().take(15).enumerate() {
+            let label = if r.item_name.is_empty() {
+                r.base_type.clone()
+            } else {
+                format!("{} ({})", r.item_name, r.base_type)
+            };
+            let short_label: String = label.chars().take(26).collect();
+            let _ = writeln!(
+                out,
+                "  {:>2} {:<18} {:<5} {:<26} {:>7.2} {:>7.2} {:>7.2} {:>7.2} {:>6.2}",
+                i + 1,
+                r.slot_key.chars().take(18).collect::<String>(),
+                r.rarity.chars().take(5).collect::<String>(),
+                short_label,
+                r.actual_div,
+                r.additive_div,
+                r.gbdt_div,
+                r.hybrid_div,
+                r.hybrid_abs_log_err,
+            );
+        }
+    }
+
+    out
+}
+
+fn run_eval(
+    league_dir: &Path,
+    league: &str,
+    state_dir: &Path,
+    data_dir: &Path,
+    no_overrides: bool,
+    json: bool,
+) -> Result<String> {
+    let epd = cached_ex_per_div(state_dir, league);
+    let pdb = load_poe2db_best_effort(state_dir, data_dir, league);
+    let overrides = if no_overrides {
+        ModelOverridesFile::default()
+    } else {
+        load_model_overrides(league_dir)
+    };
+    let report = evaluate_local_model_cv(league_dir, epd, &pdb, &overrides)?;
+    if json {
+        return Ok(serde_json::to_string_pretty(&report)?);
+    }
+    Ok(format_eval_report(&report, !no_overrides))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -983,5 +1170,51 @@ mod tests {
         let after = load_model_overrides(&lg_dir);
         assert_eq!(after.synergy_rules.len(), 1);
         assert_eq!(after.synergy_rules[0].slot, "Boots (INT)");
+    }
+
+    #[test]
+    fn model_eval_text_and_json_roundtrip() {
+        let tmp = TempState::new("eval");
+        let league = "Conquerors of Wraeclast";
+        let lg_dir = league_state_dir(&tmp.0, league);
+        std::fs::create_dir_all(&lg_dir).unwrap();
+
+        let listings: Vec<serde_json::Value> = (0..50u64)
+            .map(|i| {
+                let high = i % 2 == 0;
+                serde_json::json!({
+                    "base_type": "Vaal Gloves",
+                    "sockets": 2,
+                    "proj_es": if high { 280.0 } else { 55.0 },
+                    "has_horror": high,
+                    "price_div": if high { 20.0 } else { 0.5 },
+                    "corrupted": false,
+                    "indexed_utc_secs": 1_750_000_000u64 + i * 600,
+                })
+            })
+            .collect();
+        std::fs::write(
+            lg_dir.join("live_surface_gloves_int.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "league": league,
+                "slot_key": "Gloves (INT)",
+                "fetched_at_epoch_s": 1_750_050_000u64,
+                "listings": listings,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let text = run_eval(&lg_dir, league, &tmp.0, &tmp.0, false, false).unwrap();
+        assert!(text.contains("Chronological 70/30 Time-Split Overall"));
+        assert!(text.contains("100% Held-Out Ange Confirmed Sales"));
+        assert!(text.contains("Gloves (INT)"));
+
+        let json_out = run_eval(&lg_dir, league, &tmp.0, &tmp.0, true, true).unwrap();
+        let parsed: LocalModelCvReport = serde_json::from_str(&json_out).unwrap();
+        assert_eq!(parsed.time_split_slots.len(), 1);
+        assert_eq!(parsed.time_split_slots[0].train_samples, 35);
+        assert_eq!(parsed.time_split_slots[0].test_samples, 15);
+        assert!(parsed.time_split_slots[0].has_gbdt);
     }
 }

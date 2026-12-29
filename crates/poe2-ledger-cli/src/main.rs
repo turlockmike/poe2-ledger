@@ -899,7 +899,8 @@ fn main() -> Result<()> {
                 ModelSubcommand::Status { league, .. }
                 | ModelSubcommand::Seed { league, .. }
                 | ModelSubcommand::Override { league, .. }
-                | ModelSubcommand::Inspect { league, .. } => league.clone(),
+                | ModelSubcommand::Inspect { league, .. }
+                | ModelSubcommand::Eval { league, .. } => league.clone(),
             };
             let lg = resolve_league(opt_league, &state_dir);
             let out = run_model(&args, &lg, &state_dir, &cli.data_dir)?;

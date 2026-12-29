@@ -124,18 +124,23 @@ pub use paths::{
     resolve_league_dir_with, resolve_playbook_path, trade2_rate_limit_path, trades_export_csv_path,
     trades_path, trades_path_in_league_dir,
 };
-pub use gbdt::{GBDT_BASE_PRIOR_FEAT, GBDT_MIN_SAMPLES, GbdtNode, GbdtTree, SlotGbdtModel};
+pub use gbdt::{
+    GBDT_BASE_PRIOR_FEAT, GBDT_MIN_SAMPLES, GbdtConfig, GbdtNode, GbdtTree, SlotGbdtModel,
+};
 pub use local_model::{
-    DEFAULT_BASE_TYPE_KEY, DecayedStat, LOCAL_MODEL_FAST_CAP_DIV, LOCAL_MODEL_HALF_LIFE_SECS,
+    AngeCvResidual, CvVariantScoreboard, DEFAULT_BASE_TYPE_KEY, DecayedStat,
+    LOCAL_MODEL_FAST_CAP_DIV, LOCAL_MODEL_GBDT_ALPHA_MAX, LOCAL_MODEL_HALF_LIFE_SECS,
     LOCAL_MODEL_HIGH_CONF_THRESHOLD, LOCAL_MODEL_OUTCOME_CONF_THRESHOLD,
-    LOCAL_MODEL_SCHEMA_VERSION, LearnedCraftArchetype, LocalFactorModel, LocalModelPrediction,
-    LocalModelSeedSummary, ModFactorCurve, ModRollKnot, ModelObservationRecord, ModelOverridesFile,
+    LOCAL_MODEL_SCHEMA_VERSION, LearnedCraftArchetype, LocalFactorModel, LocalModelCvReport,
+    LocalModelPrediction, LocalModelSeedSummary, ModFactorCurve, ModRollKnot,
+    ModelObservationRecord, ModelOverridesFile, ModelVariantMetrics, SlotCvMetrics,
     SlotFactorModel, SlotTrainingExample, SynergyOverride, append_model_observation,
-    discover_slot_archetypes, extract_model_features, load_local_factor_model,
-    load_local_factor_model_cached, load_local_factor_model_strict, load_model_overrides,
-    load_model_overrides_cached, load_model_overrides_strict, normalize_mod_key_and_roll,
-    quantize_roll, read_model_observations, save_local_factor_model_atomic,
-    save_model_overrides_atomic, seed_local_model_from_caches, update_local_factor_model_locked,
+    discover_slot_archetypes, evaluate_local_model_cv, evaluate_local_model_cv_with_config,
+    extract_model_features, load_local_factor_model, load_local_factor_model_cached,
+    load_local_factor_model_strict, load_model_overrides, load_model_overrides_cached,
+    load_model_overrides_strict, normalize_mod_key_and_roll, quantize_roll,
+    read_model_observations, save_local_factor_model_atomic, save_model_overrides_atomic,
+    seed_local_model_from_caches, update_local_factor_model_locked,
 };
 pub use playbook::{
     CraftPlaybook, DEFAULT_PLAYBOOK_POLL_COOLDOWN, PlaybookCache, PlaybookCounts, PlaybookFilter,

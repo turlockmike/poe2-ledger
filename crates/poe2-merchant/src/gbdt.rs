@@ -24,22 +24,56 @@ pub const GBDT_RARITY_RARE_FEAT: &str = "Item Rarity: Rare";
 /// Minimum number of valid training examples required to fit a [`SlotGbdtModel`].
 pub const GBDT_MIN_SAMPLES: usize = 30;
 
-/// Number of shallow boosted trees trained per slot.
-const GBDT_N_TREES: usize = 64;
-/// Maximum decision depth per tree (depth 3 captures up to 3-way interactions cleanly).
-const GBDT_MAX_DEPTH: usize = 3;
-/// Shrinkage learning rate per tree.
-const GBDT_LEARNING_RATE: f64 = 0.08;
-/// L2 leaf weight regularization.
-const GBDT_L2_REG: f64 = 4.0;
-/// Minimum samples in each child leaf.
-const GBDT_MIN_SAMPLES_LEAF: usize = 4;
-/// Huber residual clipping delta in log-Exalted space.
-const GBDT_HUBER_DELTA: f64 = 2.0;
-/// Maximum distinct quantile split thresholds per feature.
-const GBDT_MAX_THRESHOLDS: usize = 12;
-/// Maximum non-header observed mod keys selected by frequency per slot.
-const GBDT_TOP_MOD_FEATURES: usize = 48;
+/// Default number of shallow boosted trees trained per slot (validated via out-of-sample CV).
+pub const GBDT_N_TREES: usize = 96;
+/// Default maximum decision depth per tree (depth 3 captures up to 3-way interactions cleanly).
+pub const GBDT_MAX_DEPTH: usize = 3;
+/// Default shrinkage learning rate per tree.
+pub const GBDT_LEARNING_RATE: f64 = 0.08;
+/// Default L2 leaf weight regularization.
+pub const GBDT_L2_REG: f64 = 4.0;
+/// Default minimum samples in each child leaf.
+pub const GBDT_MIN_SAMPLES_LEAF: usize = 4;
+/// Default Huber residual clipping delta in log-Exalted space.
+pub const GBDT_HUBER_DELTA: f64 = 2.0;
+/// Default maximum distinct quantile split thresholds per feature.
+pub const GBDT_MAX_THRESHOLDS: usize = 12;
+/// Hard upper bound for stack-allocated bin histogram arrays.
+const GBDT_HIST_MAX_THRESHOLDS: usize = 32;
+/// Default maximum non-header observed mod keys selected by frequency per slot.
+pub const GBDT_TOP_MOD_FEATURES: usize = 48;
+
+fn default_gbdt_learning_rate() -> f64 {
+    GBDT_LEARNING_RATE
+}
+
+/// Configurable hyperparameters for [`SlotGbdtModel::fit_with_config`].
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct GbdtConfig {
+    pub n_trees: usize,
+    pub max_depth: usize,
+    pub learning_rate: f64,
+    pub l2_reg: f64,
+    pub min_samples_leaf: usize,
+    pub huber_delta: f64,
+    pub max_thresholds: usize,
+    pub top_mod_features: usize,
+}
+
+impl Default for GbdtConfig {
+    fn default() -> Self {
+        Self {
+            n_trees: GBDT_N_TREES,
+            max_depth: GBDT_MAX_DEPTH,
+            learning_rate: GBDT_LEARNING_RATE,
+            l2_reg: GBDT_L2_REG,
+            min_samples_leaf: GBDT_MIN_SAMPLES_LEAF,
+            huber_delta: GBDT_HUBER_DELTA,
+            max_thresholds: GBDT_MAX_THRESHOLDS,
+            top_mod_features: GBDT_TOP_MOD_FEATURES,
+        }
+    }
+}
 
 /// Flat-array node inside a [`GbdtTree`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -90,6 +124,8 @@ impl GbdtTree {
 pub struct SlotGbdtModel {
     pub feature_names: Vec<String>,
     pub base_score: f64,
+    #[serde(default = "default_gbdt_learning_rate")]
+    pub learning_rate: f64,
     pub trees: Vec<GbdtTree>,
     pub train_samples: usize,
     pub train_mae_log: f64,
@@ -115,7 +151,8 @@ fn round_4dp(v: f64) -> f64 {
     }
 }
 
-fn build_quantile_thresholds(col: &[f64]) -> Vec<f64> {
+fn build_quantile_thresholds(col: &[f64], max_thresholds: usize) -> Vec<f64> {
+    let max_th = max_thresholds.clamp(1, GBDT_HIST_MAX_THRESHOLDS);
     let mut vals: Vec<f64> = col.iter().copied().filter(|v| v.is_finite()).collect();
     if vals.len() < 2 {
         return Vec::new();
@@ -125,16 +162,16 @@ fn build_quantile_thresholds(col: &[f64]) -> Vec<f64> {
     if vals.len() < 2 {
         return Vec::new();
     }
-    if vals.len() <= GBDT_MAX_THRESHOLDS + 1 {
+    if vals.len() <= max_th + 1 {
         return vals
             .windows(2)
             .map(|w| 0.5 * (w[0] + w[1]))
             .collect();
     }
-    let mut out: Vec<f64> = Vec::with_capacity(GBDT_MAX_THRESHOLDS);
+    let mut out: Vec<f64> = Vec::with_capacity(max_th);
     let m = vals.len();
-    for q in 1..=GBDT_MAX_THRESHOLDS {
-        let idx = ((q * m) / (GBDT_MAX_THRESHOLDS + 1)).clamp(1, m - 1);
+    for q in 1..=max_th {
+        let idx = ((q * m) / (max_th + 1)).clamp(1, m - 1);
         let mid = 0.5 * (vals[idx - 1] + vals[idx]);
         if out.last().is_none_or(|&prev| (mid - prev).abs() > 1e-12) {
             out.push(mid);
@@ -145,7 +182,7 @@ fn build_quantile_thresholds(col: &[f64]) -> Vec<f64> {
 
 impl SlotGbdtModel {
     /// Train a bit-exact deterministic GBDT directly from `slot_key`'s own ground-truth
-    /// [`SlotTrainingExample`]s (requires `>= 30` valid examples).
+    /// [`SlotTrainingExample`]s (requires `>= 30` valid examples) with default hyperparameters.
     ///
     /// Feature selection is 100% data-driven: `base_prior_ex` + all observed numeric header,
     /// socket, and rarity features + the slot's top-48 most frequent observed modifier keys,
@@ -158,6 +195,39 @@ impl SlotGbdtModel {
     where
         F: Fn(&str) -> f64,
     {
+        Self::fit_with_config(examples, base_ex_lookup, slot_key, GbdtConfig::default())
+    }
+
+    /// Train a bit-exact deterministic GBDT with explicit [`GbdtConfig`] hyperparameters.
+    pub fn fit_with_config<F>(
+        examples: &[SlotTrainingExample],
+        base_ex_lookup: F,
+        slot_key: &str,
+        cfg: GbdtConfig,
+    ) -> Option<Self>
+    where
+        F: Fn(&str) -> f64,
+    {
+        let n_trees = cfg.n_trees.clamp(1, 512);
+        let max_depth = cfg.max_depth.clamp(1, 6);
+        let learning_rate = if cfg.learning_rate.is_finite() && cfg.learning_rate > 0.0 {
+            cfg.learning_rate.clamp(0.005, 0.5)
+        } else {
+            GBDT_LEARNING_RATE
+        };
+        let l2_reg = if cfg.l2_reg.is_finite() && cfg.l2_reg >= 0.0 {
+            cfg.l2_reg.clamp(0.0, 100.0)
+        } else {
+            GBDT_L2_REG
+        };
+        let min_samples_leaf = cfg.min_samples_leaf.max(1);
+        let huber_delta = if cfg.huber_delta.is_finite() && cfg.huber_delta > 0.0 {
+            cfg.huber_delta.clamp(0.25, 10.0)
+        } else {
+            GBDT_HUBER_DELTA
+        };
+        let max_thresholds = cfg.max_thresholds.clamp(2, GBDT_HIST_MAX_THRESHOLDS);
+        let top_mod_features = cfg.top_mod_features.clamp(4, 256);
         let valid: Vec<&SlotTrainingExample> = examples
             .iter()
             .filter(|ex| {
@@ -242,7 +312,7 @@ impl SlotGbdtModel {
         let mut mod_list: Vec<(String, usize)> = mod_counts.into_values().collect();
         mod_list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
-        let mut feature_names: Vec<String> = Vec::with_capacity(header_feats.len() + GBDT_TOP_MOD_FEATURES + 2);
+        let mut feature_names: Vec<String> = Vec::with_capacity(header_feats.len() + top_mod_features + 2);
         feature_names.push(GBDT_BASE_PRIOR_FEAT.to_string());
         for canon in header_feats.into_values() {
             if !feature_names.iter().any(|f| f.eq_ignore_ascii_case(&canon)) {
@@ -256,7 +326,7 @@ impl SlotGbdtModel {
         {
             feature_names.push(GBDT_RARITY_RARE_FEAT.to_string());
         }
-        for (canon, _cnt) in mod_list.into_iter().take(GBDT_TOP_MOD_FEATURES) {
+        for (canon, _cnt) in mod_list.into_iter().take(top_mod_features) {
             if !feature_names.iter().any(|f| f.eq_ignore_ascii_case(&canon)) {
                 feature_names.push(canon);
             }
@@ -301,8 +371,11 @@ impl SlotGbdtModel {
             return None;
         }
 
-        // 3. Precompute exact quantile candidate thresholds (`<= 12` per feature) and u8 bin matrix.
-        let thresholds_by_feat: Vec<Vec<f64>> = cols.iter().map(|c| build_quantile_thresholds(c)).collect();
+        // 3. Precompute exact quantile candidate thresholds (`<= max_thresholds` per feature) and u8 bin matrix.
+        let thresholds_by_feat: Vec<Vec<f64>> = cols
+            .iter()
+            .map(|c| build_quantile_thresholds(c, max_thresholds))
+            .collect();
         let mut bin_cols: Vec<Vec<u8>> = Vec::with_capacity(n_feats);
         for (fi, col) in cols.iter().enumerate() {
             let ths = &thresholds_by_feat[fi];
@@ -319,22 +392,25 @@ impl SlotGbdtModel {
             }
         }
 
-        // 4. Boost 64 shallow depth-3 trees with Huber-clipped pseudo-residuals & L2 leaf reg.
+        // 4. Boost shallow trees with Huber-clipped pseudo-residuals & L2 leaf reg.
         let base_score = wy_sum / w_sum;
         let mut preds = vec![base_score; n];
         let mut wgrads = vec![0.0_f64; n];
-        let mut trees: Vec<GbdtTree> = Vec::with_capacity(GBDT_N_TREES);
+        let mut trees: Vec<GbdtTree> = Vec::with_capacity(n_trees);
         let mut all_indices: Vec<usize> = (0..n).collect();
 
-        for _ in 0..GBDT_N_TREES {
+        for _ in 0..n_trees {
             for i in 0..n {
-                let resid = (ys[i] - preds[i]).clamp(-GBDT_HUBER_DELTA, GBDT_HUBER_DELTA);
+                let resid = (ys[i] - preds[i]).clamp(-huber_delta, huber_delta);
                 wgrads[i] = ws[i] * resid;
             }
-            let mut nodes: Vec<GbdtNode> = Vec::with_capacity(15);
+            let mut nodes: Vec<GbdtNode> = Vec::with_capacity((1usize << (max_depth + 1)) - 1);
             build_node_recursive(
                 &mut all_indices,
                 0,
+                max_depth,
+                l2_reg,
+                min_samples_leaf,
                 &bin_cols,
                 &thresholds_by_feat,
                 &wgrads,
@@ -345,7 +421,7 @@ impl SlotGbdtModel {
             // Update predictions for every sample using exact tree traversal.
             for i in 0..n {
                 let delta = predict_tree_from_cols(&tree, &cols, i);
-                preds[i] += GBDT_LEARNING_RATE * delta;
+                preds[i] += learning_rate * delta;
             }
             trees.push(tree);
         }
@@ -358,6 +434,7 @@ impl SlotGbdtModel {
         Some(Self {
             feature_names,
             base_score,
+            learning_rate,
             trees,
             train_samples: n,
             train_mae_log,
@@ -392,9 +469,14 @@ impl SlotGbdtModel {
     /// Zero-allocation inner inference over a pre-aligned dense feature vector.
     #[inline]
     pub fn predict_log_ex_from_vec(&self, feat_vec: &[f64]) -> f64 {
+        let lr = if self.learning_rate.is_finite() && self.learning_rate > 0.0 {
+            self.learning_rate
+        } else {
+            GBDT_LEARNING_RATE
+        };
         let mut score = self.base_score;
         for tree in &self.trees {
-            score += GBDT_LEARNING_RATE * tree.predict_vec(feat_vec);
+            score += lr * tree.predict_vec(feat_vec);
         }
         score
     }
@@ -430,6 +512,9 @@ fn predict_tree_from_cols(tree: &GbdtTree, cols: &[Vec<f64>], row_i: usize) -> f
 fn build_node_recursive(
     idxs: &mut [usize],
     depth: usize,
+    max_depth: usize,
+    l2_reg: f64,
+    min_samples_leaf: usize,
     bin_cols: &[Vec<u8>],
     thresholds_by_feat: &[Vec<f64>],
     wgrads: &[f64],
@@ -443,7 +528,7 @@ fn build_node_recursive(
         total_g += wgrads[i];
         total_h += ws[i];
     }
-    let leaf_val = total_g / (total_h + GBDT_L2_REG);
+    let leaf_val = total_g / (total_h + l2_reg);
     let node_pos = nodes.len() as u16;
     nodes.push(GbdtNode {
         feature_idx: -1,
@@ -453,11 +538,11 @@ fn build_node_recursive(
         value: leaf_val,
     });
 
-    if depth >= GBDT_MAX_DEPTH || total_c < 2 * GBDT_MIN_SAMPLES_LEAF {
+    if depth >= max_depth || total_c < 2 * min_samples_leaf {
         return node_pos;
     }
 
-    let parent_score = (total_g * total_g) / (total_h + GBDT_L2_REG);
+    let parent_score = (total_g * total_g) / (total_h + l2_reg);
     let mut best_gain = 1e-9_f64;
     let mut best_feat: Option<usize> = None;
     let mut best_bin: u8 = 0;
@@ -469,9 +554,9 @@ fn build_node_recursive(
             continue;
         }
         let bins = &bin_cols[fi];
-        let mut bin_g = [0.0_f64; GBDT_MAX_THRESHOLDS + 1];
-        let mut bin_h = [0.0_f64; GBDT_MAX_THRESHOLDS + 1];
-        let mut bin_c = [0usize; GBDT_MAX_THRESHOLDS + 1];
+        let mut bin_g = [0.0_f64; GBDT_HIST_MAX_THRESHOLDS + 1];
+        let mut bin_h = [0.0_f64; GBDT_HIST_MAX_THRESHOLDS + 1];
+        let mut bin_c = [0usize; GBDT_HIST_MAX_THRESHOLDS + 1];
         for &i in idxs.iter() {
             let b = bins[i] as usize;
             bin_g[b] += wgrads[i];
@@ -487,13 +572,13 @@ fn build_node_recursive(
             hl += bin_h[b];
             cl += bin_c[b];
             let cr = total_c - cl;
-            if cl < GBDT_MIN_SAMPLES_LEAF || cr < GBDT_MIN_SAMPLES_LEAF {
+            if cl < min_samples_leaf || cr < min_samples_leaf {
                 continue;
             }
             let gr = total_g - gl;
             let hr = total_h - hl;
-            let gain = (gl * gl) / (hl + GBDT_L2_REG)
-                + (gr * gr) / (hr + GBDT_L2_REG)
+            let gain = (gl * gl) / (hl + l2_reg)
+                + (gr * gr) / (hr + l2_reg)
                 - parent_score;
             let thresh = ths[b];
             let is_better = if gain > best_gain + 1e-12 {
@@ -528,7 +613,7 @@ fn build_node_recursive(
             split_at += 1;
         }
     }
-    if split_at < GBDT_MIN_SAMPLES_LEAF || idxs.len() - split_at < GBDT_MIN_SAMPLES_LEAF {
+    if split_at < min_samples_leaf || idxs.len() - split_at < min_samples_leaf {
         return node_pos;
     }
 
@@ -536,6 +621,9 @@ fn build_node_recursive(
     let left_idx = build_node_recursive(
         left_slice,
         depth + 1,
+        max_depth,
+        l2_reg,
+        min_samples_leaf,
         bin_cols,
         thresholds_by_feat,
         wgrads,
@@ -545,6 +633,9 @@ fn build_node_recursive(
     let right_idx = build_node_recursive(
         right_slice,
         depth + 1,
+        max_depth,
+        l2_reg,
+        min_samples_leaf,
         bin_cols,
         thresholds_by_feat,
         wgrads,
