@@ -587,3 +587,164 @@ pub(super) fn catalyse(ctx: &MoveContext, warnings: &mut Vec<String>) -> Option<
         top_mod_odds: Vec::new(),
     })
 }
+
+/// Pure data-driven valuation-cliff detector (zero hardcoded thresholds, slot names, or bases).
+///
+/// For any uncorrupted defence item (`Energy Shield`, `Armour`, or `Evasion Rating > 0`) or
+/// physical attack weapon (`Weapon DPS > 0`) at `Quality >= 20%`, projects the exact PoE2 local
+/// stat gained at `+1%` (`Q+1`) and `+2%` (`Q+2`) quality while holding `Quality` constant, and
+/// queries `LocalFactorModel::predict_item_local_scalar` (`~2us`). Emits a concise warning only
+/// when the trained model itself exhibits a steep discrete market cliff (`>= +15%` AND `>= +1.5d`).
+pub(super) fn detect_valuation_cliff_warning(ctx: &MoveContext) -> Option<String> {
+    let parsed = ctx.parsed;
+    if parsed.corrupted
+        || parsed.rarity.eq_ignore_ascii_case("Unique")
+        || parsed.quality < 20
+        || parsed.quality > 98
+    {
+        return None;
+    }
+    let has_def = parsed.energy_shield > 0 || parsed.armour > 0 || parsed.evasion > 0;
+    let has_phys_weapon =
+        parsed.total_dps.is_finite() && parsed.total_dps > 0.0 && parsed.phys_dps > 0.0;
+    if !has_def && !has_phys_weapon {
+        return None;
+    }
+
+    let epd = ctx.prices.effective_epd();
+    let base_div = ctx.model.predict_item_local_scalar(
+        ctx.overrides,
+        &parsed.slot_key,
+        &parsed.base_type,
+        ctx.item_text,
+        parsed,
+        epd,
+    );
+    if !base_div.is_finite() || base_div <= 0.0 {
+        return None;
+    }
+
+    let cur_q = parsed.quality;
+    let q1 = cur_q.saturating_add(1);
+    let q2 = cur_q.saturating_add(2);
+    let q_scale = |new_q: u8| -> f64 {
+        (1.0 + f64::from(new_q) * 0.01) / (1.0 + f64::from(cur_q) * 0.01)
+    };
+    let s1 = q_scale(q1);
+    let s2 = q_scale(q2);
+
+    struct CliffHit {
+        stat_tag: &'static str,
+        cur_val: i32,
+        target_q: u8,
+        target_val: i32,
+        cliff_div: f64,
+        delta_div: f64,
+    }
+    let mut best: Option<CliffHit> = None;
+
+    let mut check_stat = |stat_tag: &'static str,
+                          cur_val: i32,
+                          val1: i32,
+                          val2: i32,
+                          apply: fn(&mut ParsedItem, i32)| {
+        if cur_val <= 0 || (val1 <= cur_val && val2 <= cur_val) {
+            return;
+        }
+        let eval_at = |v: i32| -> f64 {
+            if v <= cur_val {
+                return base_div;
+            }
+            let mut pp = parsed.clone();
+            apply(&mut pp, v);
+            ctx.model.predict_item_local_scalar(
+                ctx.overrides,
+                &pp.slot_key,
+                &pp.base_type,
+                ctx.item_text,
+                &pp,
+                epd,
+            )
+        };
+        let v1 = eval_at(val1);
+        let v2 = eval_at(val2);
+        let q1_qualifies = v1.is_finite() && v1 >= base_div * 1.15 && (v1 - base_div) >= 1.5;
+        let q2_qualifies = v2.is_finite() && v2 >= base_div * 1.15 && (v2 - base_div) >= 1.5;
+
+        let chosen = if q1_qualifies && (!q2_qualifies || v2 <= v1 + 0.25) {
+            Some((q1, val1, v1))
+        } else if q2_qualifies {
+            Some((q2, val2, v2))
+        } else {
+            None
+        };
+        if let Some((target_q, target_val, cliff_div)) = chosen {
+            let delta_div = cliff_div - base_div;
+            if best.as_ref().is_none_or(|b| delta_div > b.delta_div) {
+                best = Some(CliffHit {
+                    stat_tag,
+                    cur_val,
+                    target_q,
+                    target_val,
+                    cliff_div,
+                    delta_div,
+                });
+            }
+        }
+    };
+
+    if parsed.energy_shield > 0 {
+        let cur = parsed.energy_shield;
+        check_stat(
+            "ES",
+            cur,
+            (f64::from(cur) * s1).round() as i32,
+            (f64::from(cur) * s2).round() as i32,
+            |p, v| p.energy_shield = v,
+        );
+    }
+    if parsed.armour > 0 {
+        let cur = parsed.armour;
+        check_stat(
+            "Armour",
+            cur,
+            (f64::from(cur) * s1).round() as i32,
+            (f64::from(cur) * s2).round() as i32,
+            |p, v| p.armour = v,
+        );
+    }
+    if parsed.evasion > 0 {
+        let cur = parsed.evasion;
+        check_stat(
+            "Evasion",
+            cur,
+            (f64::from(cur) * s1).round() as i32,
+            (f64::from(cur) * s2).round() as i32,
+            |p, v| p.evasion = v,
+        );
+    }
+    if has_phys_weapon {
+        let cur = parsed.total_dps.round() as i32;
+        let ele_dps = (parsed.total_dps - parsed.phys_dps).max(0.0);
+        let d1 = (ele_dps + parsed.phys_dps * s1).round() as i32;
+        let d2 = (ele_dps + parsed.phys_dps * s2).round() as i32;
+        check_stat("DPS", cur, d1, d2, |p, v| p.total_dps = f64::from(v));
+    }
+
+    best.map(|hit| {
+        let pct = (hit.delta_div / base_div) * 100.0;
+        format!(
+            "{} CLIFF: {} {} sits just below a market breakpoint — Q{} ({} {}) jumps GBDT estimate by +{:.1}d ({:.1}d -> {:.1}d, +{:.0}%).",
+            hit.stat_tag,
+            hit.cur_val,
+            hit.stat_tag,
+            hit.target_q,
+            hit.target_val,
+            hit.stat_tag,
+            hit.delta_div,
+            base_div,
+            hit.cliff_div,
+            pct
+        )
+    })
+}

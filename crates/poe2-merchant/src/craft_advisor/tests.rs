@@ -12208,3 +12208,400 @@ Fractured Item";
         "1-Fractured Magic base must NEVER emit Restart / 3-to-1 Reforge: {mdp_magic:?}"
     );
 }
+
+#[test]
+fn k19b_data_driven_valuation_cliff_warning_fires_on_gbdt_step_and_stays_silent_when_flat() {
+    use crate::local_model::SlotTrainingExample;
+
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture();
+    let empty_ov = ModelOverridesFile::default();
+    let epd = prices.effective_epd();
+
+    // 1. Train a pure synthetic GBDT on `Gloves (INT)` with a steep discrete step at 250 ES
+    //    (arbitrary non-hardcoded threshold!): 200..=248 ES -> 5.0d, 252..=300 ES -> 25.0d
+    //    (using <= 12 distinct values so quantile thresholds place the exact midpoint at 250.0!).
+    let mut es_examples: Vec<SlotTrainingExample> = Vec::new();
+    for &low_es in &[200.0, 215.0, 230.0, 240.0, 248.0] {
+        for _ in 0..6 {
+            es_examples.push(SlotTrainingExample {
+                base_type: "Vaal Gloves".to_string(),
+                price_ex: 5.0 * epd,
+                features: vec![
+                    ("Energy Shield: #".to_string(), low_es),
+                    ("+#% to Fire Resistance".to_string(), 38.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: 1_750_000_000,
+            });
+        }
+    }
+    for &high_es in &[252.0, 265.0, 280.0, 295.0, 310.0] {
+        for _ in 0..6 {
+            es_examples.push(SlotTrainingExample {
+                base_type: "Vaal Gloves".to_string(),
+                price_ex: 25.0 * epd,
+                features: vec![
+                    ("Energy Shield: #".to_string(), high_es),
+                    ("+#% to Fire Resistance".to_string(), 38.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: 1_750_000_000,
+            });
+        }
+    }
+
+    // 2. Also train a synthetic GBDT on `Crossbow` with a discrete step at 500 Weapon DPS:
+    //    440..=496 DPS -> 4.0d, 504..=580 DPS -> 24.0d (exact midpoint at 500.0).
+    let mut dps_examples: Vec<SlotTrainingExample> = Vec::new();
+    for &low_dps in &[440.0, 460.0, 480.0, 496.0] {
+        for _ in 0..6 {
+            dps_examples.push(SlotTrainingExample {
+                base_type: "Dyad Crossbow".to_string(),
+                price_ex: 4.0 * epd,
+                features: vec![("Weapon DPS: #".to_string(), low_dps)],
+                sample_weight: 1.0,
+                timestamp_s: 1_750_000_000,
+            });
+        }
+    }
+    for &high_dps in &[504.0, 525.0, 550.0, 580.0] {
+        for _ in 0..6 {
+            dps_examples.push(SlotTrainingExample {
+                base_type: "Dyad Crossbow".to_string(),
+                price_ex: 24.0 * epd,
+                features: vec![("Weapon DPS: #".to_string(), high_dps)],
+                sample_weight: 1.0,
+                timestamp_s: 1_750_000_000,
+            });
+        }
+    }
+
+    let mut model = LocalFactorModel::new("Conquerors of Wraeclast");
+    assert!(model.fit_slot_from_examples(&empty_ov, "Gloves (INT)", &es_examples, 1_750_000_000) > 0);
+    assert!(model.fit_slot_from_examples(&empty_ov, "Crossbow", &dps_examples, 1_750_000_000) > 0);
+    assert!(model.slots["Gloves (INT)"].gbdt.is_some());
+    assert!(model.slots["Crossbow"].gbdt.is_some());
+
+    let make_gloves = |q: u8, es: i32, footer: &str| {
+        format!(
+            "Item Class: Gloves\nRarity: Rare\nCliff Test\nVaal Gloves\n--------\n\
+             Quality: +{q}% (augmented)\nEnergy Shield: {es} (augmented)\n--------\n\
+             Item Level: 82\n--------\n\
+             {{ Suffix Modifier \"of the Magma\" (Tier: 1) }}\n+38(36-40)% to Fire Resistance\n{footer}"
+        )
+    };
+    let pricing = make_verdict(5.0, 4.5, None, None, V3PriceSource::LocalModel);
+
+    // (a) Q20 248 ES -> Q21=250 / Q22=252 crosses the trained 250 ES step -> MUST emit ES CLIFF!
+    let near_cliff_txt = make_gloves(20, 248, "");
+    let near_cliff_p = parse_poe2_item(&near_cliff_txt, &pdb).expect("parse near cliff");
+    let (_, warn_near) = moves::generate_candidate_moves_with_model(
+        &near_cliff_p,
+        &near_cliff_txt,
+        &pdb,
+        &prices,
+        &pricing,
+        &model,
+        &empty_ov,
+    );
+    assert!(
+        warn_near
+            .iter()
+            .any(|w| w.contains("ES CLIFF") && w.contains("248 ES") && (w.contains("Q21") || w.contains("Q22"))),
+        "248 ES Q20 gloves right below trained 250 ES step must emit ES CLIFF warning, got: {warn_near:?}"
+    );
+
+    // (b) Q20 215 ES -> Q21=217 / Q22=219 stays in flat 5.0d region -> MUST stay silent!
+    let flat_txt = make_gloves(20, 215, "");
+    let flat_p = parse_poe2_item(&flat_txt, &pdb).expect("parse flat");
+    let (_, warn_flat) = moves::generate_candidate_moves_with_model(
+        &flat_p,
+        &flat_txt,
+        &pdb,
+        &prices,
+        &pricing,
+        &model,
+        &empty_ov,
+    );
+    assert!(
+        !warn_flat.iter().any(|w| w.contains("CLIFF")),
+        "215 ES in flat GBDT region must NOT emit a cliff warning, got: {warn_flat:?}"
+    );
+
+    // (c) Corrupted Q20 248 ES -> locked item must NOT emit cliff warning!
+    let corr_txt = make_gloves(20, 248, "--------\nCorrupted\n");
+    let corr_p = parse_poe2_item(&corr_txt, &pdb).expect("parse corrupted");
+    let (_, warn_corr) = moves::generate_candidate_moves_with_model(
+        &corr_p,
+        &corr_txt,
+        &pdb,
+        &prices,
+        &pricing,
+        &model,
+        &empty_ov,
+    );
+    assert!(
+        !warn_corr.iter().any(|w| w.contains("CLIFF")),
+        "Corrupted item must NOT emit cliff warning, got: {warn_corr:?}"
+    );
+
+    // (d) Unfinished Q18 248 ES -> handled by normal Q20 finishing, must NOT emit Q21/Q22 cliff!
+    let q18_txt = make_gloves(18, 248, "");
+    let q18_p = parse_poe2_item(&q18_txt, &pdb).expect("parse q18");
+    let (_, warn_q18) = moves::generate_candidate_moves_with_model(
+        &q18_p,
+        &q18_txt,
+        &pdb,
+        &prices,
+        &pricing,
+        &model,
+        &empty_ov,
+    );
+    assert!(
+        !warn_q18.iter().any(|w| w.contains("CLIFF")),
+        "Q18 item must NOT emit Q>=20 cliff warning, got: {warn_q18:?}"
+    );
+
+    // (e) Q20 496 DPS physical Crossbow -> Q21=500 / Q22=504 crosses 500 DPS step -> DPS CLIFF!
+    let xbow_txt = "\
+Item Class: Crossbows
+Rarity: Rare
+Cliff Bolt
+Dyad Crossbow
+--------
+Quality: +20% (augmented)
+Physical Damage: 248-372 (augmented)
+Attacks per Second: 1.60
+--------
+Item Level: 82
+--------
+{ Suffix Modifier \"of the Magma\" (Tier: 1) }
++38(36-40)% to Fire Resistance";
+    let xbow_p = parse_poe2_item(xbow_txt, &pdb).expect("parse xbow");
+    assert!((xbow_p.total_dps - 496.0).abs() < 1.0, "expected ~496 DPS, got {}", xbow_p.total_dps);
+    let (_, warn_xbow) = moves::generate_candidate_moves_with_model(
+        &xbow_p,
+        xbow_txt,
+        &pdb,
+        &prices,
+        &pricing,
+        &model,
+        &empty_ov,
+    );
+    assert!(
+        warn_xbow
+            .iter()
+            .any(|w| w.contains("DPS CLIFF") && (w.contains("Q21") || w.contains("Q22"))),
+        "496 DPS Q20 Crossbow below trained 500 DPS step must emit DPS CLIFF warning, got: {warn_xbow:?}"
+    );
+}
+
+#[test]
+fn k21_standalone_omen_of_light_annul_enables_policy_iteration_followup_and_gates_legality() {
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture();
+    let model = LocalFactorModel::default();
+    let empty_ov = ModelOverridesFile::default();
+
+    // 1. Fractured Rare Ring with full 3/3 Prefixes + full 3/3 Suffixes where S3 is a weak
+    //    revealed Desecrated mod (`4% increased Skill Speed`) + `Desecrated` footer.
+    let ring_desec = "\
+Item Class: Rings
+Rarity: Rare
+Light Test Band
+Gold Ring
+--------
+Item Level: 82
+--------
+{ Fractured Prefix Modifier \"Blazing\" (Tier: 1) }
++45(40-49) to maximum Energy Shield (fractured)
+{ Prefix Modifier \"Athlete's\" (Tier: 1) }
++82(80-89) to maximum Life
+{ Prefix Modifier \"Sapphire\" (Tier: 1) }
++55(50-65) to maximum Mana
+{ Suffix Modifier \"of the Polar\" (Tier: 1) }
++42(41-45)% to Cold Resistance
+{ Suffix Modifier \"of the Rainbow\" (Tier: 1) }
++15(15-16)% to all Elemental Resistances
+{ Desecrated Suffix Modifier \"of Ulaman\" (Tier: 3) }
+4(3-6)% increased Skill Speed (desecrated)
+--------
+Fractured Item
+Desecrated";
+
+    let parsed = parse_poe2_item(ring_desec, &pdb).expect("parse ring_desec");
+    assert!(parsed.mods.iter().any(|m| m.desecrated), "fixture must have Desecrated mod");
+
+    // Overrides teach the pool that Ulaman's `Lightning and Chaos Resistances` and `Chaos Resistance`
+    // are high-leverage hits on the newly opened Ring Suffix.
+    let mut ov = ModelOverridesFile::default();
+    ov.mod_mult_overrides
+        .entry("Ring".into())
+        .or_default()
+        .insert("+#% to Lightning and Chaos Resistances".into(), 6.0);
+    ov.mod_mult_overrides
+        .entry("Ring".into())
+        .or_default()
+        .insert("+#% to Chaos Resistance".into(), 6.0);
+
+    let pricing = make_verdict(10.0, 9.0, None, None, V3PriceSource::LocalModel);
+    let (raw_cands, _) = moves::generate_candidate_moves_with_model(
+        &parsed,
+        ring_desec,
+        &pdb,
+        &prices,
+        &pricing,
+        &model,
+        &ov,
+    );
+
+    let light_annul = raw_cands
+        .iter()
+        .find(|m| m.move_id == "omen_of_light_annul")
+        .expect("must emit standalone omen_of_light_annul on Rare item with revealed Desecrated mod");
+    assert_eq!(light_annul.outcomes.len(), 1, "omen_of_light_annul must have 1 deterministic outcome");
+    assert!((light_annul.outcomes[0].prob - 1.0).abs() < 1e-9);
+    let expected_cost =
+        prices.price_div("Omen of Light").expect("light") + prices.price_div("Orb of Annulment").expect("annul");
+    assert!(
+        (light_annul.cost_div - expected_cost).abs() < 1e-3,
+        "cost {} must equal Omen of Light + Annul ({expected_cost})",
+        light_annul.cost_div
+    );
+
+    // Synthesized text removes ONLY the Desecrated mod, clears `desecrated`, strips `Desecrated`
+    // footer, and leaves 2/3 Suffixes (1 open Suffix slot!).
+    let opened_txt = light_annul.outcomes[0]
+        .synthesized_text
+        .as_deref()
+        .expect("omen_of_light_annul synthesized_text")
+        .to_string();
+    assert!(
+        !opened_txt.to_ascii_lowercase().contains("desecrated"),
+        "opened item must clear all Desecrated mod/footer tags:\n{opened_txt}"
+    );
+    let opened_parsed = parse_poe2_item(&opened_txt, &pdb).expect("re-parse opened item");
+    assert!(!opened_parsed.mods.iter().any(|m| m.desecrated), "desecrated flag must be false");
+    assert_eq!(
+        opened_parsed.mods.iter().filter(|m| m.side == "suffix").count(),
+        2,
+        "removing Desecrated S3 must leave 2/3 Suffixes (1 open Suffix)"
+    );
+    assert_eq!(
+        opened_parsed.mods.iter().filter(|m| m.side == "prefix").count(),
+        3,
+        "all 3 Prefixes must remain untouched"
+    );
+
+    // 2. Policy Iteration MUST expand `omen_of_light_annul` (Tier 0) and chain a profitable
+    //    follow-up on the newly opened Suffix (e.g. Omen of the Sovereign Lord Omen -> 60d)!
+    let cands = eval::prune_dominated_candidates(raw_cands);
+    let collected = eval::collect_unique_outcome_texts(&cands, eval::MAX_ADVISOR_UNIQUE_OUTCOMES);
+    let eval_fn = |texts: &[&str]| -> Vec<Option<f64>> {
+        texts
+            .iter()
+            .map(|t| {
+                let low = t.to_ascii_lowercase();
+                if low.contains("maximum energy shield")
+                    && low.contains("cold resistance")
+                    && low.contains("elemental resistances")
+                    && !low.contains("skill speed")
+                    && (low.contains("chaos resistance")
+                        || low.contains("lightning and chaos"))
+                {
+                    Some(60.0)
+                } else {
+                    Some(9.5)
+                }
+            })
+            .collect()
+    };
+    let refs: Vec<&str> = collected.unique_texts.iter().map(String::as_str).collect();
+    let batch_prices = eval_fn(&refs);
+    let bellman = eval::BellmanContext {
+        root_item_text: ring_desec,
+        pdb: &pdb,
+        prices: &prices,
+        local_model: &model,
+        overrides: &ov,
+        depth: eval::DEFAULT_BELLMAN_DEPTH,
+    };
+    let policy_cont = eval::compute_policy_continuations(
+        &cands,
+        &pricing,
+        0.10,
+        &collected,
+        &batch_prices,
+        &bellman,
+        eval_fn,
+    );
+    let opened_hash = eval::canonical_state_hash(&opened_txt);
+    let cont = policy_cont
+        .continuations
+        .get(&opened_hash)
+        .expect("Policy Iteration must expand omen_of_light_annul child state and discover a follow-up!");
+    assert!(
+        cont.v1_div > 25.0,
+        "chained follow-up after Omen of Light + Annul must lift V*(s') > 25d, got {:.2}d via {}",
+        cont.v1_div,
+        cont.best_move_id
+    );
+    let (ranked, _) = eval::score_candidates_with_policy_and_cycles(
+        &cands,
+        &pricing,
+        0.10,
+        &collected,
+        &batch_prices,
+        &policy_cont,
+        true,
+    );
+    let scored_light = ranked
+        .iter()
+        .find(|m| m.move_id == "omen_of_light_annul")
+        .expect("scored omen_of_light_annul");
+    assert!(
+        scored_light.net_div > 10.0,
+        "Omen of Light + Annul with Policy Iteration follow-up must achieve >+10d net EV, got {:.2}d ({})",
+        scored_light.net_div,
+        scored_light.transparent_summary
+    );
+
+    // 3. Strict legality gates: blocked on (a) no Desecrated mod, (b) veiled Desecrated mod,
+    //    (c) Corrupted item, and (d) Magic item.
+    for (label, txt) in [
+        ("no desecrated mod", opened_txt.to_string()),
+        (
+            "veiled desecrated mod",
+            "Item Class: Rings\nRarity: Rare\nVeiled\nGold Ring\n--------\nItem Level: 82\n--------\n\
+             { Prefix Modifier \"Athlete's\" (Tier: 1) }\n+82(80-89) to maximum Life\nDesecrated Suffix\n"
+                .to_string(),
+        ),
+        (
+            "corrupted item",
+            format!("{ring_desec}\nCorrupted"),
+        ),
+        (
+            "magic item",
+            "Item Class: Rings\nRarity: Magic\nGold Ring\n--------\nItem Level: 82\n--------\n\
+             { Desecrated Suffix Modifier \"of Ulaman\" (Tier: 3) }\n4(3-6)% increased Skill Speed (desecrated)\n"
+                .to_string(),
+        ),
+    ] {
+        let p = parse_poe2_item(&txt, &pdb).expect("parse gated fixture");
+        let (mvs, _) = moves::generate_candidate_moves_with_model(
+            &p,
+            &txt,
+            &pdb,
+            &prices,
+            &pricing,
+            &model,
+            &empty_ov,
+        );
+        assert!(
+            !mvs.iter().any(|m| m.move_id == "omen_of_light_annul"),
+            "omen_of_light_annul MUST be strictly blocked on {label}: {:?}",
+            mvs.iter().map(|m| &m.move_id).collect::<Vec<_>>()
+        );
+    }
+}

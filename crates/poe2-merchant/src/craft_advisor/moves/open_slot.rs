@@ -5,7 +5,10 @@ use super::prices::{require_price_div, round_4dp};
 use super::rules::{
     has_max_quality_mod, is_unrevealed_mod, slot_ancient_bone_name, slot_bone_name, slot_num_label,
 };
-use super::{CandidateMove, MoveContext, MoveGenMode, Side, format_top_odds_line, short_mod_snippet};
+use super::{
+    CandidateMove, CandidateOutcome, MoveContext, MoveGenMode, Side, format_top_odds_line,
+    short_mod_snippet,
+};
 use crate::craft_advisor::pool_eval::{
     ExactPoolEval, TwoModSideMode, evaluate_catalysed_exalt_move,
     evaluate_full_side_desecrate_move_ex, evaluate_full_side_lord_desecrate_move,
@@ -13,6 +16,7 @@ use crate::craft_advisor::pool_eval::{
 };
 use crate::craft_advisor::synth::{
     catalyst_name_for_quality_kind, clear_catalyst_quality, detect_existing_catalyst_kind,
+    remove_mod_and_add,
 };
 use poe2_craft_solver::estimates::expected_catalysts_for_quality;
 use poe2_craft_solver::solver::CATALYST_SPECS;
@@ -90,11 +94,10 @@ pub(super) fn desecrate_with_mode(
             moves.extend(best_lord(ctx, &slot, bone_div, omen_div, warnings));
         }
         moves.extend(plain_bone(ctx, &slot));
-        if mode == MoveGenMode::Continuation {
-            continue;
-        }
-        // Also evaluate `Omen of Abyssal Echoes` (2x3 Well choices) on open-slot Desecration when priced.
-        let echo_div_opt = ctx.prices.price_div("Omen of Abyssal Echoes");
+        // Evaluate `Omen of Abyssal Echoes` (2x3 Well choices) on open-slot Desecration in `Full` mode.
+        let echo_div_opt = (mode == MoveGenMode::Full)
+            .then(|| ctx.prices.price_div("Omen of Abyssal Echoes"))
+            .flatten();
         if let Some(echo_div) = echo_div_opt
             && let Some(ev) = evaluate_well_with_echoes_move(
                 ctx.parsed,
@@ -136,7 +139,10 @@ pub(super) fn desecrate_with_mode(
                 top_mod_odds: ev.top_mod_odds,
             });
         }
-        // Also evaluate Ancient bone (`min_ilvl 40`, Family Retention) & Ancient + Echoes when ilvl >= 40 and priced.
+        // Ancient bone (`min_ilvl 40`, Family Retention) is evaluated in BOTH `Full` and
+        // `Continuation` modes so Policy Iteration discovers `Omen of Light + Annul -> Ancient Bone`
+        // automatically alongside Exalt / Perfect Essence / Abyssal Lord Omens (while Ancient +
+        // Echoes stays `Full`-only via `echo_div_opt`).
         if ctx.parsed.ilvl >= 40
             && let Some(anc_bone) = slot_ancient_bone_name(ctx.category)
             && let Some(anc_div) = ctx.prices.price_div(anc_bone)
@@ -1534,11 +1540,24 @@ pub(super) fn full_side_desecrate_with_mode(
     moves
 }
 
-/// `Omen of Light` + `Orb of Annulment` + Bone: deterministically removes a weak revealed
-/// `Desecrated` mod at `0%` risk to all other mods and re-unveils that side at the Well of Souls.
-/// Critical on already-Fractured items where Forgemarks are illegal!
-pub(super) fn omen_of_light(ctx: &MoveContext, _warnings: &mut Vec<String>) -> Vec<CandidateMove> {
+/// `Omen of Light` + `Orb of Annulment`:
+/// 1. Standalone **`omen_of_light_annul`** (in [`MoveGenMode::Full`]): deterministic `100%` single
+///    outcome that removes the revealed `Desecrated` mod, clears `desecrated`, and opens that slot
+///    so Policy Iteration evaluates every legal follow-up (`Exalt`, `Perfect Essence`, `Ancient Bone`,
+///    `Abyssal Lord Omen`) automatically!
+/// 2. Bundled **`omen_of_light_redesecrate`** (`Omen of Light + Annul + Preserved Bone (1x3)`):
+///    deterministically removes a weak revealed `Desecrated` mod at `0%` risk to all other mods and
+///    re-unveils that side at the Well of Souls. Critical on already-Fractured items where Forgemarks
+///    are illegal!
+pub(super) fn omen_of_light_with_mode(
+    ctx: &MoveContext,
+    mode: MoveGenMode,
+    _warnings: &mut Vec<String>,
+) -> Vec<CandidateMove> {
     let mut moves = Vec::new();
+    if !ctx.is_rare || ctx.parsed.corrupted || ctx.has_veiled {
+        return moves;
+    }
     let Some(desec_idx) = ctx
         .parsed
         .mods
@@ -1547,21 +1566,61 @@ pub(super) fn omen_of_light(ctx: &MoveContext, _warnings: &mut Vec<String>) -> V
     else {
         return moves;
     };
+    let Some(light_div) = ctx.prices.price_div("Omen of Light") else {
+        return moves;
+    };
     let (factor, seen) = ctx.mod_factor_with_seen(desec_idx);
     let tier = ctx.parsed.mods[desec_idx].tier;
+    let side_key = ctx.parsed.mods[desec_idx].side.as_str();
+    let side_title = if side_key == "prefix" { "Prefix" } else { "Suffix" };
+    let slot = slot_num_label(ctx.parsed, desec_idx);
+    let snippet = short_mod_snippet(&ctx.parsed.mods[desec_idx].text);
+
+    // 1. Standalone deterministic `Omen of Light + Orb of Annulment` continuation setup (`Full` mode).
+    if mode == MoveGenMode::Full
+        && let Some(annul_div) = ctx.prices.price_div("Orb of Annulment")
+    {
+        let opened_text = remove_mod_and_add(
+            ctx.item_text,
+            ctx.parsed,
+            Some(desec_idx),
+            None,
+            false,
+            false,
+            false,
+        );
+        moves.push(CandidateMove {
+            move_id: "omen_of_light_annul".to_string(),
+            short_name: "Omen of Light (Annul)".to_string(),
+            action_label: format!(
+                "Omen of Light + Orb of Annulment (100% removes Desecrated {slot}: {snippet} -> open {side_title})"
+            ),
+            badge: "LIGHT".to_string(),
+            target_slot: slot.clone(),
+            target_mod: format!("Removes Desecrated {snippet} (opens {side_title}, 0% risk to other mods)"),
+            cost_div: round_4dp(light_div + annul_div),
+            is_zero_risk: factor <= 1.15,
+            outcomes: vec![CandidateOutcome::certain(
+                format!("Omen of Light removes Desecrated {snippet} (open {side_title})"),
+                Some(opened_text),
+            )],
+            plan_steps: vec![format!(
+                "Activate Omen of Light + Orb of Annulment (100% removes Desecrated {slot}: {snippet}; clears Desecrated tag and opens {side_title})"
+            )],
+            top_mod_odds: Vec::new(),
+        });
+    }
+
+    // 2. Bundled `Omen of Light + Annul + Preserved Bone (1x3)` on weak revealed Desecrated mods.
     let is_weak = MoveContext::is_weak_mod_factor(tier, factor, seen);
     if !is_weak {
         return moves;
     }
-    let Some(light_div) = ctx.prices.price_div("Omen of Light") else {
-        return moves;
-    };
     let annul_div = ctx.prices.price_div("Orb of Annulment").unwrap_or(0.0);
     let bone = slot_bone_name(ctx.category);
     let Some(bone_div) = ctx.prices.price_div(bone) else {
         return moves;
     };
-    let side_key = ctx.parsed.mods[desec_idx].side.as_str();
     let other_open = if side_key == "prefix" {
         ctx.suffixes.open_slots() > 0
     } else {
@@ -1586,8 +1645,6 @@ pub(super) fn omen_of_light(ctx: &MoveContext, _warnings: &mut Vec<String>) -> V
     let Some(ev) = ctx.best_at_well(side_key, Some((desec_idx, factor)), "Re-Unveil") else {
         return moves;
     };
-    let slot = slot_num_label(ctx.parsed, desec_idx);
-    let snippet = short_mod_snippet(&ctx.parsed.mods[desec_idx].text);
     let mut plan_steps = vec![
         format!("Activate Omen of Light + Orb of Annulment (100% removes Desecrated {slot}: {snippet})"),
         match side_omen {

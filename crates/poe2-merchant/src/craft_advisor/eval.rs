@@ -921,7 +921,8 @@ where
         let is_pure_setup = b.eq_ignore_ascii_case("FRACTURE")
             || b.eq_ignore_ascii_case("ASTRID")
             || b.eq_ignore_ascii_case("ANNUL")
-            || b.eq_ignore_ascii_case("ABYSS");
+            || b.eq_ignore_ascii_case("ABYSS")
+            || cand.move_id == "omen_of_light_annul";
         let is_fm_setup = cand.move_id == "forgemark_2x"
             || cand.move_id == "forgemark_2x_p"
             || cand.move_id == "forgemark_2x_s"

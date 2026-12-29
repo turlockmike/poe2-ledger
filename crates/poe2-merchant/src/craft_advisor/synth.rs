@@ -459,6 +459,31 @@ fn rebuild_item_with_explicit_lines(
         .join("\n--------\n")
 }
 
+/// Remove any standalone `Desecrated` footer line once the item's last Desecrated modifier has been
+/// removed (e.g. via `Omen of Light + Orb of Annulment`).
+fn strip_desecrated_footer(text: &str) -> String {
+    let sections = split_sections(text);
+    let mut out_sections: Vec<Vec<String>> = Vec::with_capacity(sections.len());
+    for sec in sections {
+        let kept: Vec<String> = if is_footer_section(&sec) {
+            sec.into_iter()
+                .filter(|l| !l.trim().eq_ignore_ascii_case("desecrated"))
+                .map(str::to_string)
+                .collect()
+        } else {
+            sec.into_iter().map(str::to_string).collect()
+        };
+        if !kept.is_empty() {
+            out_sections.push(kept);
+        }
+    }
+    out_sections
+        .into_iter()
+        .map(|sec| sec.join("\n"))
+        .collect::<Vec<_>>()
+        .join("\n--------\n")
+}
+
 fn mod_touches_local_defence(text: &str) -> bool {
     let low = text.to_ascii_lowercase();
     (low.contains("energy shield")
@@ -799,11 +824,16 @@ pub fn remove_mod_and_add_with_side(
 ) -> String {
     let mut entries: Vec<SynthModEntry> = Vec::with_capacity(parsed.mods.len() + 1);
     let mut any_fractured = mark_fractured || parsed.fractured_item;
+    let mut any_desecrated = mark_desecrated;
+    let mut removed_desecrated = false;
     let mut defence_changed = false;
     let mut removed_horror = false;
 
     for (idx, m) in parsed.mods.iter().enumerate() {
         if remove_idx == Some(idx) {
+            if m.desecrated {
+                removed_desecrated = true;
+            }
             if mod_touches_local_defence(&m.text) {
                 defence_changed = true;
             }
@@ -814,6 +844,9 @@ pub fn remove_mod_and_add_with_side(
         }
         if m.fractured {
             any_fractured = true;
+        }
+        if m.desecrated {
+            any_desecrated = true;
         }
         if let Some(entry) = build_synth_mod_entry(
             &parsed.slot_key,
@@ -850,6 +883,9 @@ pub fn remove_mod_and_add_with_side(
 
     let explicit_lines = render_explicit_entries(&entries, &parsed.slot_key);
     let mut rebuilt = rebuild_item_with_explicit_lines(base_text, &explicit_lines, any_fractured);
+    if removed_desecrated && !any_desecrated {
+        rebuilt = strip_desecrated_footer(&rebuilt);
+    }
     // When modifying a Magic item (Augment / Annul+Augment), normalize the stale affixed Magic
     // title (e.g. `Unassailable Vaal Gloves`) to canonical `base_type` (`Vaal Gloves`) so
     // `parse_poe2_item::merge_plain_hybrid_mods` never mistakes a 2-mod Magic item for a 1-mod

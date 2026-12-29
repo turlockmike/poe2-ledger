@@ -425,6 +425,10 @@ pub fn generate_candidate_moves_with_mode(
 
     let ctx = MoveContext::new(parsed, item_text, pdb, prices, pricing, local_model, overrides);
 
+    if is_full && let Some(cliff_warn) = finish::detect_valuation_cliff_warning(&ctx) {
+        warnings.push(cliff_warn);
+    }
+
     let is_fractured = parsed.fractured_item || parsed.mods.iter().any(|m| m.fractured);
     if !is_fractured && parsed.ilvl >= 65 && is_combined_hybrid_es_trap(parsed) {
         warnings.push("Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.".to_string());
@@ -511,7 +515,7 @@ pub fn generate_candidate_moves_with_mode(
     moves.extend(essences::socket_astrid(&ctx, mode, &mut warnings));
     moves.extend(open_slot::desecrate_with_mode(&ctx, mode, &mut warnings));
     moves.extend(open_slot::full_side_desecrate_with_mode(&ctx, mode, &mut warnings));
-    moves.extend(open_slot::omen_of_light(&ctx, &mut warnings));
+    moves.extend(open_slot::omen_of_light_with_mode(&ctx, mode, &mut warnings));
     moves.extend(open_slot::greater_exalt_with_mode(&ctx, mode, &mut warnings));
     moves.extend(open_slot::greater_exaltation_with_mode(&ctx, mode, &mut warnings));
     if is_full {

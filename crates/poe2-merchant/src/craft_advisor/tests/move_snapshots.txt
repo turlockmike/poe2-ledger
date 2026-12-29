@@ -8737,6 +8737,9 @@
     hit  1.000000 Cross-Breach deletes 4% increased Skill Speed -> Q40% Flesh Catalyst | extra 0.2222 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[Quality (Life Modifiers): +40% (augmented)] +[+114 to maximum Life] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
     step Activate Omen of Dextral Crystallisation so Breach removes a Suffix and fills open Prefix (0% risk to Prefixes)
     step Apply ~20x Flesh Catalyst to reach Q40% (Q40% Flesh Catalyst)
+  omen_of_light_annul | LIGHT | Omen of Light (Annul) | Omen of Light + Orb of Annulment (100% removes Desecrated S1: 4% increased Skill Speed -> open Suffix) | S1 | Removes Desecrated 4% increased Skill Speed (opens Suffix, 0% risk to other mods) | 10.3067d | zero risk
+    hit  1.000000 Omen of Light removes Desecrated 4% increased Skill Speed (open Suffix) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life]
+    step Activate Omen of Light + Orb of Annulment (100% removes Desecrated S1: 4% increased Skill Speed; clears Desecrated tag and opens Suffix)
   exalt_open_p | EXALT | Sinistral + Gr. Exalt (P) | Omen of Sinistral Exaltation + Greater Exalted Orb (P2) | P2 | Open Prefix (4 mods) | 0.1156d | zero risk
     hit  0.416667 Exalt +57 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[+57 to maximum Mana]
     hit  0.333333 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[Adds 22 to 34 Fire damage to Attacks]
@@ -8978,6 +8981,9 @@
     hit  1.000000 Cross-Breach deletes 4% increased Skill Speed -> Q40% Flesh Catalyst | extra 0.2222 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[Quality (Life Modifiers): +40% (augmented)] +[+114 to maximum Life] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
     step Activate Omen of Dextral Crystallisation so Breach removes a Suffix and fills open Prefix (0% risk to Prefixes)
     step Apply ~20x Flesh Catalyst to reach Q40% (Q40% Flesh Catalyst)
+  omen_of_light_annul | LIGHT | Omen of Light (Annul) | Omen of Light + Orb of Annulment (100% removes Desecrated S1: 4% increased Skill Speed -> open Suffix) | S1 | Removes Desecrated 4% increased Skill Speed (opens Suffix, 0% risk to other mods) | 10.3067d | zero risk
+    hit  1.000000 Omen of Light removes Desecrated 4% increased Skill Speed (open Suffix) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life]
+    step Activate Omen of Light + Orb of Annulment (100% removes Desecrated S1: 4% increased Skill Speed; clears Desecrated tag and opens Suffix)
   omen_of_light_redesecrate | LIGHT | Omen of Light + Annul | Omen of Light + Annul + Preserved Collarbone on Desecrated S1 (4% increased Skill Speed) | S1 | 4% increased Skill Speed | 10.4684d | zero risk
     hit  0.787078 Re-Unveil 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[10% increased Light Radius (desecrated)]
     hit  0.154892 Mid +43% to Cold Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[+43% to Cold Resistance (desecrated)]
@@ -9224,6 +9230,9 @@
     hit  1.000000 Cross-Breach deletes 4% increased Skill Speed -> Q40% Flesh Catalyst | extra 0.2222 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[Quality (Life Modifiers): +40% (augmented)] +[+114 to maximum Life] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
     step Activate Omen of Dextral Crystallisation so Breach removes a Suffix and fills open Prefix (0% risk to Prefixes)
     step Apply ~20x Flesh Catalyst to reach Q40% (Q40% Flesh Catalyst)
+  omen_of_light_annul | LIGHT | Omen of Light (Annul) | Omen of Light + Orb of Annulment (100% removes Desecrated S1: 4% increased Skill Speed -> open Suffix) | S1 | Removes Desecrated 4% increased Skill Speed (opens Suffix, 0% risk to other mods) | 10.3067d | zero risk
+    hit  1.000000 Omen of Light removes Desecrated 4% increased Skill Speed (open Suffix) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life]
+    step Activate Omen of Light + Orb of Annulment (100% removes Desecrated S1: 4% increased Skill Speed; clears Desecrated tag and opens Suffix)
   exalt_open_p | EXALT | Sinistral + Gr. Exalt (P) | Omen of Sinistral Exaltation + Greater Exalted Orb (P2) | P2 | Open Prefix (4 mods) | 0.1156d | zero risk
     hit  0.416667 Exalt +57 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[+57 to maximum Mana]
     hit  0.333333 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[Adds 22 to 34 Fire damage to Attacks]
@@ -9430,10 +9439,12 @@
   without omen of dextral crystallisation: -[essence_breach_cross] +[] 
   without omen of dextral exaltation: -[exalt_open_s perfect_exalt_open_s greater_exaltation_dex_2s perfect_greater_exaltation_dex_2s catalysed_exalt_open_s catalysed_greater_exaltation_dex_2s] +[] Live price missing for Omen of Dextral Exaltation — dependent move skipped
   without omen of greater exaltation: -[greater_exaltation_mixed perfect_greater_exaltation_mixed greater_exaltation_sin_2p perfect_greater_exaltation_sin_2p greater_exaltation_dex_2s perfect_greater_exaltation_dex_2s catalysed_greater_exaltation_mixed catalysed_greater_exaltation_sin_2p catalysed_greater_exaltation_dex_2s] +[] 
+  without omen of light: -[omen_of_light_annul] +[] 
   without omen of sinistral crystallisation: -[essence_breach] +[] Live price missing for Omen of Sinistral Crystallisation — dependent move skipped
   without omen of sinistral erasure: -[whittle_sinistral_greater_chaos whittle_sinistral_perfect_chaos] +[] 
   without omen of sinistral exaltation: -[exalt_open_p perfect_exalt_open_p greater_exaltation_sin_2p perfect_greater_exaltation_sin_2p catalysed_exalt_open_p catalysed_greater_exaltation_sin_2p] +[] Live price missing for Omen of Sinistral Exaltation — dependent move skipped
   without omen of whittling: -[whittle_greater_chaos whittle_perfect_chaos whittle_sinistral_greater_chaos whittle_sinistral_perfect_chaos] +[] Live price missing for Omen of Whittling — dependent move skipped
+  without orb of annulment: -[omen_of_light_annul] +[] 
   without perfect chaos orb: -[whittle_perfect_chaos whittle_sinistral_perfect_chaos] +[] 
   without perfect exalted orb: -[perfect_exalt_open_p perfect_exalt_open_s perfect_greater_exaltation_mixed perfect_greater_exaltation_sin_2p perfect_greater_exaltation_dex_2s] +[] 
 == amulet_plain, base
