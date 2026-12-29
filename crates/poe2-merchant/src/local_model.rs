@@ -3074,7 +3074,11 @@ pub(crate) fn is_redundant_local_header_mod(
 /// Project finished Q20 + Greater Iron Rune defence totals for a completed Ange sale
 /// purely from `base_items_1_0.json` + its modifier lines so Ange sales live in the exact same
 /// feature space (`Energy Shield: #`, `Armour: #`, `Evasion Rating: #`) as live Trade2 listings.
-fn project_ange_sale_defences(base_type: &str, mods: &[String]) -> (i32, i32, i32, u8) {
+fn project_ange_sale_defences(
+    base_type: &str,
+    mods: &[String],
+    known_sockets: u8,
+) -> (i32, i32, i32, u8) {
     let Some(b) = lookup_base(base_type) else {
         return (0, 0, 0, 0);
     };
@@ -3120,10 +3124,15 @@ fn project_ange_sale_defences(base_type: &str, mods: &[String]) -> (i32, i32, i3
     } else {
         1
     };
-    let iron_pct = if has_horror {
-        (default_sockets as f64) * 18.0 * 1.6
+    let eff_sockets = if known_sockets > 0 {
+        known_sockets
     } else {
-        (default_sockets as f64) * 18.0
+        default_sockets
+    };
+    let iron_pct = if has_horror {
+        (eff_sockets as f64) * 18.0 * 1.6
+    } else {
+        (eff_sockets as f64) * 18.0
     };
     let calc = |base: f64, flat: f64, pct: f64| -> i32 {
         if base <= 0.0 {
@@ -3136,7 +3145,7 @@ fn project_ange_sale_defences(base_type: &str, mods: &[String]) -> (i32, i32, i3
         calc(b.es, flat_es, pct_es),
         calc(b.ar, flat_ar, pct_ar),
         calc(b.ev, flat_ev, pct_ev),
-        default_sockets,
+        eff_sockets,
     )
 }
 
@@ -4841,6 +4850,7 @@ fn extract_ange_sale_example(
         || sale.price_div <= 0.02
         || sale.price_div > 1_000.0
         || sale.mods.is_empty()
+        || sale.corrupted
         || sale.rarity.eq_ignore_ascii_case("Unique")
         || sale.rarity.eq_ignore_ascii_case("Normal")
     {
@@ -4881,25 +4891,40 @@ fn extract_ange_sale_example(
     if is_magic {
         push_sale_feat("Item Rarity: Magic".to_string(), 1.0);
     }
-    let (proj_es, proj_ar, proj_ev, est_socks) = project_ange_sale_defences(base_type, &sale.mods);
-    if is_defence_header_slot(&slot_key) {
-        if is_es_defence_slot(&slot_key) && proj_es > 0 {
-            push_sale_feat("Energy Shield: #".to_string(), proj_es as f64);
+    let (proj_es, proj_ar, proj_ev, est_socks) =
+        project_ange_sale_defences(base_type, &sale.mods, sale.sockets);
+    let is_def_slot = is_defence_header_slot(&slot_key);
+    let is_atk_weapon = is_attack_weapon_slot(&slot_key);
+    if is_def_slot {
+        let eff_es = (sale.energy_shield.min(i32::MAX as u32) as i32).max(proj_es);
+        let eff_ar = (sale.armour.min(i32::MAX as u32) as i32).max(proj_ar);
+        let eff_ev = (sale.evasion.min(i32::MAX as u32) as i32).max(proj_ev);
+        if is_es_defence_slot(&slot_key) && eff_es > 0 {
+            push_sale_feat("Energy Shield: #".to_string(), eff_es as f64);
         }
-        if proj_ar > 0 {
-            push_sale_feat("Armour: #".to_string(), proj_ar as f64);
+        if eff_ar > 0 {
+            push_sale_feat("Armour: #".to_string(), eff_ar as f64);
         }
-        if proj_ev > 0 {
-            push_sale_feat("Evasion Rating: #".to_string(), proj_ev as f64);
-        }
-        if est_socks > normal_max_sockets(&slot_key) {
-            push_sale_feat("Rune Sockets: #".to_string(), est_socks as f64);
+        if eff_ev > 0 {
+            push_sale_feat("Evasion Rating: #".to_string(), eff_ev as f64);
         }
     }
-    if is_attack_weapon_slot(&slot_key) {
-        let proj_dps = project_ange_sale_weapon_dps(base_type, &slot_key, &sale.mods);
-        if proj_dps > 0.0 {
-            push_sale_feat("Weapon DPS: #".to_string(), proj_dps);
+    let norm_max_socks = normal_max_sockets(&slot_key);
+    if sale.sockets > 0 {
+        if sale.sockets > norm_max_socks {
+            push_sale_feat("Rune Sockets: #".to_string(), f64::from(sale.sockets));
+        }
+    } else if is_def_slot && est_socks > norm_max_socks {
+        push_sale_feat("Rune Sockets: #".to_string(), f64::from(est_socks));
+    }
+    if is_atk_weapon {
+        let dps = if sale.weapon_dps.is_finite() && sale.weapon_dps > 0.0 {
+            sale.weapon_dps.round()
+        } else {
+            project_ange_sale_weapon_dps(base_type, &slot_key, &sale.mods)
+        };
+        if dps > 0.0 {
+            push_sale_feat("Weapon DPS: #".to_string(), dps);
         }
     }
     let is_sceptre = slot_key == "Sceptre";
@@ -4942,18 +4967,31 @@ fn extract_ange_sale_example(
             features.push((uk.to_string(), max_spec_spell));
         }
     }
-    let max_qual_bonus = feat_idx
-        .get("+#% to Maximum Quality")
-        .and_then(|&idx| features.get(idx))
-        .map_or(0.0, |(_, v)| *v);
-    let inferred_q = infer_ange_sale_catalyst_quality(&slot_key, &sale.mods, max_qual_bonus, pdb);
-    if inferred_q > 0.0 {
-        if let Some(&idx) = feat_idx.get("Quality: +#%") {
-            if inferred_q > features[idx].1 {
-                features[idx].1 = inferred_q;
+    if sale.quality > 0 {
+        if (!is_def_slot && !is_atk_weapon) || sale.quality > 20 {
+            let real_q = f64::from(sale.quality);
+            if let Some(&idx) = feat_idx.get("Quality: +#%") {
+                features[idx].1 = real_q;
+            } else {
+                feat_idx.insert("Quality: +#%".to_string(), features.len());
+                features.push(("Quality: +#%".to_string(), real_q));
             }
-        } else {
-            features.push(("Quality: +#%".to_string(), inferred_q));
+        }
+    } else {
+        let max_qual_bonus = feat_idx
+            .get("+#% to Maximum Quality")
+            .and_then(|&idx| features.get(idx))
+            .map_or(0.0, |(_, v)| *v);
+        let inferred_q = infer_ange_sale_catalyst_quality(&slot_key, &sale.mods, max_qual_bonus, pdb);
+        if inferred_q > 0.0 {
+            if let Some(&idx) = feat_idx.get("Quality: +#%") {
+                if inferred_q > features[idx].1 {
+                    features[idx].1 = inferred_q;
+                }
+            } else {
+                feat_idx.insert("Quality: +#%".to_string(), features.len());
+                features.push(("Quality: +#%".to_string(), inferred_q));
+            }
         }
     }
     if features.is_empty() {
@@ -8088,6 +8126,7 @@ Item Level: 82
                         "92% increased Energy Shield".into(),
                         "60% increased effect of Socketed Augment Items (craft)".into(),
                     ],
+                    ..Default::default()
                 },
                 AngeSale {
                     id: "sale-brick".into(),
@@ -8105,6 +8144,7 @@ Item Level: 82
                         "+12% to Fire Resistance".into(),
                         "60% increased effect of Socketed Augment Items (craft)".into(),
                     ],
+                    ..Default::default()
                 },
                 AngeSale {
                     id: "sale-tablet".into(),
@@ -8119,6 +8159,7 @@ Item Level: 82
                     price_label: "10d".into(),
                     price_div: 10.0,
                     mods: vec!["10% increased Rarity of Items found in Map".into()],
+                    ..Default::default()
                 },
             ],
         };
@@ -8158,5 +8199,234 @@ Item Level: 82
 
         // 4. Strictly read-only: evaluate_local_model_cv must NOT create local_factor_model.json
         assert!(!local_factor_model_path(&dir.0).exists());
+    }
+
+    #[test]
+    fn extract_ange_sale_example_uses_real_sockets_quality_defences_dps_and_preserves_legacy_fallback() {
+        let epd = 300.0;
+        let now_s = 1_798_500_000u64;
+        let empty_pdb = Poe2Db::empty();
+
+        // 1. Enriched 2S Magic Ancestral Tiara (sockets=2, energy_shield=220)
+        let tiara_sale = AngeSale {
+            id: "tiara-2s".into(),
+            time_utc: "2026-12-28T15:00:00Z".into(),
+            base_type: "Ancestral Tiara".into(),
+            slot_label: "Helmet".into(),
+            ilvl: 82,
+            rarity: "Magic".into(),
+            sockets: 2,
+            energy_shield: 220,
+            price_amount: 15.0,
+            price_currency: "divine".into(),
+            price_label: "15d".into(),
+            price_div: 15.0,
+            mods: vec!["+41% to Fire Resistance".into()],
+            ..Default::default()
+        };
+        let tiara_ex = extract_ange_sale_example(&tiara_sale, epd, &empty_pdb, now_s, true)
+            .expect("2S Magic tiara must extract");
+        assert_eq!(tiara_ex.slot_key, "Helmet (INT)");
+        assert!(
+            tiara_ex
+                .example
+                .features
+                .iter()
+                .any(|(k, v)| k == "Rune Sockets: #" && (*v - 2.0).abs() < 1e-6),
+            "must emit real Rune Sockets: # = 2.0, got {:?}",
+            tiara_ex.example.features
+        );
+        assert!(
+            tiara_ex
+                .example
+                .features
+                .iter()
+                .any(|(k, v)| k == "Energy Shield: #" && (*v - 220.0).abs() < 1e-6),
+            "must emit real Energy Shield: # = 220.0, got {:?}",
+            tiara_ex.example.features
+        );
+        assert!(
+            tiara_ex
+                .example
+                .features
+                .iter()
+                .any(|(k, v)| k == "Item Rarity: Magic" && (*v - 1.0).abs() < 1e-6),
+        );
+
+        // 2. Enriched Q40% catalyzed Breach Ring emits Quality: +#% = 40.0 directly without Poe2Db inference
+        let ring_sale = AngeSale {
+            id: "ring-q40".into(),
+            time_utc: "2026-12-28T14:00:00Z".into(),
+            item_name: "Torment Turn".into(),
+            base_type: "Breach Ring".into(),
+            slot_label: "Ring".into(),
+            ilvl: 81,
+            rarity: "Rare".into(),
+            quality: 40,
+            price_amount: 25.0,
+            price_currency: "divine".into(),
+            price_label: "25d".into(),
+            price_div: 25.0,
+            mods: vec![
+                "+20% to Maximum Quality (craft)".into(),
+                "Minions deal 30% increased Damage".into(),
+            ],
+            ..Default::default()
+        };
+        let ring_ex = extract_ange_sale_example(&ring_sale, epd, &empty_pdb, now_s, true)
+            .expect("Q40 Breach Ring must extract");
+        assert!(
+            ring_ex
+                .example
+                .features
+                .iter()
+                .any(|(k, v)| k == "Quality: +#%" && (*v - 40.0).abs() < 1e-6),
+            "must emit real Quality: +#% = 40.0 directly, got {:?}",
+            ring_ex.example.features
+        );
+
+        // 3. Enriched 3S Quarterstaff uses real extended weapon_dps=650.0 and Rune Sockets=3.0,
+        //    and omits redundant Q20 on attack weapons while emitting exceptional Q26.
+        let qs_sale = AngeSale {
+            id: "qs-650".into(),
+            time_utc: "2026-12-28T13:00:00Z".into(),
+            item_name: "Doom Spire".into(),
+            base_type: "Skullcrusher Quarterstaff".into(),
+            slot_label: "Quarterstaff".into(),
+            ilvl: 82,
+            rarity: "Rare".into(),
+            sockets: 3,
+            quality: 20,
+            weapon_dps: 650.0,
+            price_amount: 18.0,
+            price_currency: "divine".into(),
+            price_label: "18d".into(),
+            price_div: 18.0,
+            mods: vec![
+                "165% increased Physical Damage".into(),
+                "14% increased Attack Speed".into(),
+            ],
+            ..Default::default()
+        };
+        let qs_ex = extract_ange_sale_example(&qs_sale, epd, &empty_pdb, now_s, true)
+            .expect("enriched Quarterstaff must extract");
+        assert!(
+            qs_ex
+                .example
+                .features
+                .iter()
+                .any(|(k, v)| k == "Weapon DPS: #" && (*v - 650.0).abs() < 1e-6),
+            "must emit real Weapon DPS: # = 650.0 directly, got {:?}",
+            qs_ex.example.features
+        );
+        assert!(
+            qs_ex
+                .example
+                .features
+                .iter()
+                .any(|(k, v)| k == "Rune Sockets: #" && (*v - 3.0).abs() < 1e-6),
+            "must emit real Rune Sockets: # = 3.0 for 3S 2H weapon, got {:?}",
+            qs_ex.example.features
+        );
+        assert!(
+            !qs_ex.example.features.iter().any(|(k, _)| k == "Quality: +#%"),
+            "standard Q20 on attack weapon must not emit redundant Quality: +#%"
+        );
+
+        let mut qs_q26 = qs_sale.clone();
+        qs_q26.quality = 26;
+        let qs_q26_ex = extract_ange_sale_example(&qs_q26, epd, &empty_pdb, now_s, true)
+            .expect("Q26 Quarterstaff must extract");
+        assert!(
+            qs_q26_ex
+                .example
+                .features
+                .iter()
+                .any(|(k, v)| k == "Quality: +#%" && (*v - 26.0).abs() < 1e-6),
+            "exceptional Q26 on weapon must emit Quality: +#% = 26.0"
+        );
+
+        // 4. Corrupted Ange sales are excluded cleanly (matching live_surface_*.json)
+        let mut corrupt_sale = qs_sale;
+        corrupt_sale.corrupted = true;
+        assert!(
+            extract_ange_sale_example(&corrupt_sale, epd, &empty_pdb, now_s, true).is_none(),
+            "corrupted Ange sale must be skipped"
+        );
+
+        // 5. Legacy 0-field JSON AngeSale still projects ES, 2S Horror sockets, Weapon DPS, and T1-cap Quality
+        let legacy_ring: AngeSale = serde_json::from_str(
+            r#"{
+                "id": "legacy-ring",
+                "time_utc": "2026-12-20T10:00:00Z",
+                "item_name": "Legacy Loop",
+                "base_type": "Amethyst Ring",
+                "slot_label": "Ring",
+                "ilvl": 81,
+                "rarity": "Rare",
+                "price_amount": 12.0,
+                "price_currency": "divine",
+                "price_label": "12d",
+                "price_div": 12.0,
+                "mods": ["+20% to Maximum Quality", "Minions deal 33% increased Damage"]
+            }"#,
+        )
+        .expect("deserialize legacy ring sale");
+        let mini_pdb = Poe2Db::load_from_str(
+            r#"{
+                "Ring": {
+                    "prefix": [
+                        { "family": "MinionDamage", "tiers": [{ "ilvl": 75, "weight": 500, "str": "Minions deal (19-23)% increased Damage" }] }
+                    ],
+                    "suffix": []
+                }
+            }"#,
+        )
+        .expect("parse mini poe2db");
+        let legacy_ring_ex = extract_ange_sale_example(&legacy_ring, epd, &mini_pdb, now_s, true)
+            .expect("legacy ring must extract");
+        assert!(
+            legacy_ring_ex
+                .example
+                .features
+                .iter()
+                .any(|(k, v)| k == "Quality: +#%" && (*v - 40.0).abs() < 1e-6),
+            "legacy 0-quality ring must still infer Q40 from poe2db T1 caps, got {:?}",
+            legacy_ring_ex.example.features
+        );
+
+        let legacy_qs: AngeSale = serde_json::from_str(
+            r#"{
+                "id": "legacy-qs",
+                "time_utc": "2026-12-20T10:00:00Z",
+                "item_name": "Legacy Staff",
+                "base_type": "Skullcrusher Quarterstaff",
+                "slot_label": "Quarterstaff",
+                "ilvl": 82,
+                "rarity": "Rare",
+                "price_amount": 10.0,
+                "price_currency": "divine",
+                "price_label": "10d",
+                "price_div": 10.0,
+                "mods": [
+                    "Adds 84 to 137 Fire Damage",
+                    "169% increased Physical Damage",
+                    "Adds 15 to 232 Lightning Damage",
+                    "5% increased Attack Speed"
+                ]
+            }"#,
+        )
+        .expect("deserialize legacy qs sale");
+        let legacy_qs_ex = extract_ange_sale_example(&legacy_qs, epd, &empty_pdb, now_s, true)
+            .expect("legacy qs must extract");
+        assert!(
+            legacy_qs_ex
+                .example
+                .features
+                .iter()
+                .any(|(k, v)| k == "Weapon DPS: #" && *v > 650.0 && *v < 800.0),
+            "legacy 0-dps weapon must still project DPS from base_items_1_0.json, got {:?}",
+            legacy_qs_ex.example.features
+        );
     }
 }

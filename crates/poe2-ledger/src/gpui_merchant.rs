@@ -1955,6 +1955,7 @@ mod tests {
                 price_label: "12d".into(),
                 price_div: 12.0,
                 mods: vec!["35% increased Movement Speed".into()],
+                ..Default::default()
             }],
         };
         poe2_merchant::save_ange_sales_cache_atomic(

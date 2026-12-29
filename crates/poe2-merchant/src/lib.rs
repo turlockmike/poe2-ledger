@@ -30,8 +30,8 @@ pub use ange::{
     AngeSalesSnapshot, AngeSalesSummary, DEFAULT_ANGE_POLL_COOLDOWN,
     ange_history_cooldown_remaining_secs, fetch_ange_sales,
     fetch_ange_sales_with_options, infer_slot_label, is_ange_cache_fresh, load_ange_sales_cache,
-    parse_ange_history_json, save_ange_sales_cache_atomic, summarize_ange_sales,
-    verify_and_cache_ange_session,
+    merge_ange_sales_cache, parse_ange_history_json, save_ange_sales_cache_atomic,
+    summarize_ange_sales, verify_and_cache_ange_session,
 };
 pub use brief::{
     BriefCompListing, BriefCompSummary, BriefItemFlags, BriefItemState, BriefLegalMove,

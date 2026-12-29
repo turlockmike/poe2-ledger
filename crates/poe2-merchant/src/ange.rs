@@ -96,6 +96,22 @@ impl fmt::Display for AngeError {
 
 impl std::error::Error for AngeError {}
 
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
+}
+
+fn is_zero_u32(v: &u32) -> bool {
+    *v == 0
+}
+
+fn is_zero_f64(v: &f64) -> bool {
+    !v.is_finite() || *v <= 0.0
+}
+
+fn is_false(v: &bool) -> bool {
+    !*v
+}
+
 /// One completed Ange Merchant sale from `/api/trade2/history/{league}`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AngeSale {
@@ -107,6 +123,22 @@ pub struct AngeSale {
     pub ilvl: u8,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub rarity: String,
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub sockets: u8,
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub quality: u8,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub energy_shield: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub armour: u32,
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub evasion: u32,
+    #[serde(default, skip_serializing_if = "is_zero_f64")]
+    pub weapon_dps: f64,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub corrupted: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub fractured: bool,
     pub price_amount: f64,
     pub price_currency: String,
     pub price_label: String,
@@ -443,6 +475,148 @@ fn extract_item_mods(item: &serde_json::Value) -> Vec<String> {
     mods
 }
 
+fn parse_property_number(val_str: &str) -> Option<f64> {
+    let mut buf = String::new();
+    let mut started = false;
+    let mut has_dot = false;
+    for ch in val_str.chars() {
+        if ch.is_ascii_digit() {
+            buf.push(ch);
+            started = true;
+        } else if started && ch == ',' {
+            continue;
+        } else if started && ch == '.' && !has_dot {
+            buf.push(ch);
+            has_dot = true;
+        } else if started {
+            break;
+        }
+    }
+    if buf.is_empty() {
+        return None;
+    }
+    buf.trim_end_matches('.')
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v > 0.0)
+}
+
+#[derive(Default)]
+struct ExtractedItemStats {
+    sockets: u8,
+    quality: u8,
+    energy_shield: u32,
+    armour: u32,
+    evasion: u32,
+    weapon_dps: f64,
+    corrupted: bool,
+    fractured: bool,
+}
+
+fn extract_item_stats(item: &serde_json::Value) -> ExtractedItemStats {
+    let mut out = ExtractedItemStats {
+        sockets: item
+            .get("sockets")
+            .and_then(|v| v.as_array())
+            .map(|arr| arr.len().min(u8::MAX as usize) as u8)
+            .unwrap_or(0),
+        corrupted: item
+            .get("corrupted")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false),
+        fractured: item
+            .get("fractured")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+            || item
+                .get("fracturedMods")
+                .and_then(|v| v.as_array())
+                .is_some_and(|a| !a.is_empty()),
+        ..Default::default()
+    };
+
+    if let Some(ext) = item.get("extended") {
+        if let Some(v) = ext.get("es").and_then(|v| v.as_f64())
+            && v.is_finite()
+            && v > 0.0
+        {
+            out.energy_shield = v.round().clamp(0.0, u32::MAX as f64) as u32;
+        }
+        if let Some(v) = ext.get("ar").and_then(|v| v.as_f64())
+            && v.is_finite()
+            && v > 0.0
+        {
+            out.armour = v.round().clamp(0.0, u32::MAX as f64) as u32;
+        }
+        if let Some(v) = ext.get("ev").and_then(|v| v.as_f64())
+            && v.is_finite()
+            && v > 0.0
+        {
+            out.evasion = v.round().clamp(0.0, u32::MAX as f64) as u32;
+        }
+        if let Some(dps) = ext.get("dps").and_then(|v| v.as_f64())
+            && dps.is_finite()
+            && dps > 0.0
+        {
+            out.weapon_dps = round4(dps);
+        } else {
+            let pdps = ext
+                .get("pdps")
+                .and_then(|v| v.as_f64())
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .unwrap_or(0.0);
+            let edps = ext
+                .get("edps")
+                .and_then(|v| v.as_f64())
+                .filter(|v| v.is_finite() && *v > 0.0)
+                .unwrap_or(0.0);
+            if pdps + edps > 0.0 {
+                out.weapon_dps = round4(pdps + edps);
+            }
+        }
+    }
+
+    if let Some(props) = item.get("properties").and_then(|v| v.as_array()) {
+        for prop in props {
+            let raw_name = prop.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let pname = strip_poe2_markup(raw_name);
+            let pname_low = pname.trim().to_ascii_lowercase();
+            let val_str = prop
+                .get("values")
+                .and_then(|v| v.as_array())
+                .and_then(|arr| arr.first())
+                .and_then(|pair| pair.as_array())
+                .and_then(|pair| pair.first())
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .trim();
+            if val_str.is_empty() {
+                continue;
+            }
+            let Some(num) = parse_property_number(val_str) else {
+                continue;
+            };
+            if pname_low == "quality"
+                || pname_low.starts_with("quality ")
+                || pname_low.starts_with("quality(")
+            {
+                let q = num.round().clamp(0.0, u8::MAX as f64) as u8;
+                if q > out.quality {
+                    out.quality = q;
+                }
+            } else if pname_low == "energy shield" && out.energy_shield == 0 {
+                out.energy_shield = num.round().clamp(0.0, u32::MAX as f64) as u32;
+            } else if pname_low == "armour" && out.armour == 0 {
+                out.armour = num.round().clamp(0.0, u32::MAX as f64) as u32;
+            } else if pname_low == "evasion rating" && out.evasion == 0 {
+                out.evasion = num.round().clamp(0.0, u32::MAX as f64) as u32;
+            }
+        }
+    }
+
+    out
+}
+
 /// Parse a raw `/api/trade2/history/{league}` JSON payload into an [`AngeSalesSnapshot`].
 pub fn parse_ange_history_json(
     raw: &serde_json::Value,
@@ -521,6 +695,7 @@ pub fn parse_ange_history_json(
             .to_string();
             let slot_label = infer_slot_label(item);
             let mods = extract_item_mods(item);
+            let stats = extract_item_stats(item);
 
             sales.push(AngeSale {
                 id,
@@ -530,6 +705,14 @@ pub fn parse_ange_history_json(
                 slot_label,
                 ilvl,
                 rarity,
+                sockets: stats.sockets,
+                quality: stats.quality,
+                energy_shield: stats.energy_shield,
+                armour: stats.armour,
+                evasion: stats.evasion,
+                weapon_dps: stats.weapon_dps,
+                corrupted: stats.corrupted,
+                fractured: stats.fractured,
                 price_amount: amount,
                 price_currency: currency,
                 price_label,
@@ -551,6 +734,84 @@ pub fn parse_ange_history_json(
         ex_per_div: eff_epd,
         sales,
     }
+}
+
+fn merge_ange_sale(prev: &AngeSale, mut fresh: AngeSale) -> AngeSale {
+    if fresh.rarity.is_empty() && !prev.rarity.is_empty() {
+        fresh.rarity = prev.rarity.clone();
+    }
+    if fresh.sockets == 0 && prev.sockets > 0 {
+        fresh.sockets = prev.sockets;
+    }
+    if fresh.quality == 0 && prev.quality > 0 {
+        fresh.quality = prev.quality;
+    }
+    if fresh.energy_shield == 0 && prev.energy_shield > 0 {
+        fresh.energy_shield = prev.energy_shield;
+    }
+    if fresh.armour == 0 && prev.armour > 0 {
+        fresh.armour = prev.armour;
+    }
+    if fresh.evasion == 0 && prev.evasion > 0 {
+        fresh.evasion = prev.evasion;
+    }
+    if (!fresh.weapon_dps.is_finite() || fresh.weapon_dps <= 0.0)
+        && prev.weapon_dps.is_finite()
+        && prev.weapon_dps > 0.0
+    {
+        fresh.weapon_dps = prev.weapon_dps;
+    }
+    fresh.corrupted |= prev.corrupted;
+    fresh.fractured |= prev.fractured;
+    if fresh.mods.is_empty() && !prev.mods.is_empty() {
+        fresh.mods = prev.mods.clone();
+    }
+    if (fresh.slot_label.is_empty() || fresh.slot_label == "Other")
+        && !prev.slot_label.is_empty()
+        && prev.slot_label != "Other"
+    {
+        fresh.slot_label = prev.slot_label.clone();
+    }
+    fresh
+}
+
+/// Merge a freshly fetched [`AngeSalesSnapshot`] with an existing cached snapshot for the same
+/// league:
+/// - Matching sale IDs are replaced with the fresh enriched fields (`sockets`, `quality`,
+///   `energy_shield`, `armour`, `evasion`, `weapon_dps`, `corrupted`, `fractured`, `rarity`)
+///   so re-fetching automatically backfills legacy `0`-field records without discarding any
+///   already-populated fields.
+/// - Older cached sales from the same league that have rolled off GGG's recent history window
+///   are preserved.
+/// - Snapshots from a different league are never mixed.
+pub fn merge_ange_sales_cache(
+    existing: Option<&AngeSalesSnapshot>,
+    mut fresh: AngeSalesSnapshot,
+) -> AngeSalesSnapshot {
+    let Some(prev) = existing.filter(|p| p.league.eq_ignore_ascii_case(fresh.league.trim())) else {
+        return fresh;
+    };
+
+    let mut by_id: HashMap<String, AngeSale> = HashMap::with_capacity(prev.sales.len() + fresh.sales.len());
+    for old_sale in &prev.sales {
+        by_id
+            .entry(old_sale.id.clone())
+            .or_insert_with(|| old_sale.clone());
+    }
+    for new_sale in fresh.sales {
+        let id = new_sale.id.clone();
+        if let Some(old_sale) = by_id.get(&id) {
+            let merged = merge_ange_sale(old_sale, new_sale);
+            by_id.insert(id, merged);
+        } else {
+            by_id.insert(id, new_sale);
+        }
+    }
+
+    let mut merged_sales: Vec<AngeSale> = by_id.into_values().collect();
+    merged_sales.sort_by(|a, b| b.time_utc.cmp(&a.time_utc).then_with(|| a.id.cmp(&b.id)));
+    fresh.sales = merged_sales;
+    fresh
 }
 
 /// Load a previously saved [`AngeSalesSnapshot`] from `cache_path`.
@@ -730,12 +991,16 @@ pub fn fetch_ange_sales_with_options(
         .map_err(|e| AngeError::Parse(e.to_string()))?;
     require_result_array(&raw_json)?;
 
-    let snapshot = parse_ange_history_json(
-        &raw_json,
-        eff_league,
-        ex_per_div,
-        chaos_per_div,
-        Utc::now(),
+    let prev = load_ange_sales_cache(cache_path);
+    let snapshot = merge_ange_sales_cache(
+        prev.as_ref(),
+        parse_ange_history_json(
+            &raw_json,
+            eff_league,
+            ex_per_div,
+            chaos_per_div,
+            Utc::now(),
+        ),
     );
     save_ange_sales_cache_atomic(cache_path, &snapshot)?;
     Ok(snapshot)
@@ -1179,5 +1444,198 @@ mod tests {
         ] {
             assert!(!session_accepted(&Err(err)));
         }
+    }
+
+    #[test]
+    fn parses_sockets_quality_defences_dps_flags_and_backfills_legacy_cache() {
+        let enriched_json = serde_json::json!({
+            "result": [
+                {
+                    "item_id": "tiara-2s",
+                    "time": "2026-12-28T15:00:00Z",
+                    "price": { "amount": 15, "currency": "divine" },
+                    "item": {
+                        "id": "it-tiara",
+                        "frameType": 1,
+                        "name": "",
+                        "baseType": "Ancestral Tiara",
+                        "ilvl": 82,
+                        "sockets": [{ "group": 0, "type": "rune" }, { "group": 1, "type": "rune" }],
+                        "fractured": true,
+                        "extended": { "category": "armour", "subcategories": ["helmet"], "es": 220, "es_aug": true },
+                        "properties": [
+                            { "name": "[EnergyShield|Energy Shield]", "values": [["220", 1]] }
+                        ],
+                        "fracturedMods": ["+55 to maximum Energy Shield"],
+                        "explicitMods": ["+41% to Fire Resistance"]
+                    }
+                },
+                {
+                    "item_id": "ring-q40",
+                    "time": "2026-12-28T14:00:00Z",
+                    "price": { "amount": 25, "currency": "divine" },
+                    "item": {
+                        "id": "it-ring",
+                        "frameType": 2,
+                        "name": "Torment Turn",
+                        "baseType": "Breach Ring",
+                        "ilvl": 81,
+                        "extended": { "category": "accessories", "subcategories": ["ring"] },
+                        "properties": [
+                            { "name": "Quality ([Minion|Minion] Modifiers)", "values": [["+40%", 1]] }
+                        ],
+                        "craftedMods": ["+20% to Maximum Quality"],
+                        "explicitMods": ["Minions deal 30% increased Damage"]
+                    }
+                },
+                {
+                    "item_id": "qstaff-dps",
+                    "time": "2026-12-28T13:00:00Z",
+                    "price": { "amount": 18, "currency": "divine" },
+                    "item": {
+                        "id": "it-qs",
+                        "frameType": 2,
+                        "name": "Doom Spire",
+                        "baseType": "Skullcrusher Quarterstaff",
+                        "ilvl": 82,
+                        "sockets": [{ "group": 0 }, { "group": 1 }, { "group": 2 }],
+                        "extended": {
+                            "category": "weapons",
+                            "subcategories": ["warstaff"],
+                            "dps": 650.0,
+                            "pdps": 420.5,
+                            "edps": 229.5
+                        },
+                        "properties": [
+                            { "name": "Quality", "values": [["+20%", 1]] }
+                        ],
+                        "explicitMods": ["165% increased Physical Damage", "14% increased Attack Speed"]
+                    }
+                },
+                {
+                    "item_id": "prop-fallback-corrupt",
+                    "time": "2026-12-28T12:00:00Z",
+                    "price": { "amount": 4, "currency": "divine" },
+                    "item": {
+                        "id": "it-prop",
+                        "frameType": 2,
+                        "name": "Vortex Shelter",
+                        "baseType": "Vaal Regalia",
+                        "ilvl": 82,
+                        "corrupted": true,
+                        "extended": { "category": "armour", "subcategories": ["chest"], "pdps": 120.0, "edps": 80.0 },
+                        "properties": [
+                            { "name": "[Armour|Armour]", "values": [["1,050", 1]] },
+                            { "name": "[Evasion|Evasion Rating]", "values": [["480", 1]] },
+                            { "name": "[EnergyShield|Energy Shield]", "values": [["390", 1]] }
+                        ],
+                        "fracturedMods": ["+24% to Chaos Resistance"]
+                    }
+                }
+            ]
+        });
+
+        let now = Utc.with_ymd_and_hms(2026, 12, 28, 16, 0, 0).unwrap();
+        let fresh = parse_ange_history_json(&enriched_json, "Conquerors of Wraeclast", 300.0, 25.0, now);
+        assert_eq!(fresh.sales.len(), 4);
+
+        // (a) 2S Magic Ancestral Tiara
+        let tiara = &fresh.sales[0];
+        assert_eq!(tiara.id, "tiara-2s");
+        assert_eq!(tiara.rarity, "Magic");
+        assert_eq!(tiara.sockets, 2);
+        assert_eq!(tiara.energy_shield, 220);
+        assert_eq!(tiara.quality, 0);
+        assert!(tiara.fractured);
+        assert!(!tiara.corrupted);
+
+        // (b) Q40% catalyzed Breach Ring
+        let ring = &fresh.sales[1];
+        assert_eq!(ring.id, "ring-q40");
+        assert_eq!(ring.rarity, "Rare");
+        assert_eq!(ring.quality, 40);
+        assert_eq!(ring.sockets, 0);
+        assert!(!ring.fractured);
+
+        // (c) 3S Quarterstaff with extended.dps = 650.0
+        let qs = &fresh.sales[2];
+        assert_eq!(qs.id, "qstaff-dps");
+        assert_eq!(qs.sockets, 3);
+        assert_eq!(qs.quality, 20);
+        assert!((qs.weapon_dps - 650.0).abs() < 1e-6);
+
+        // (d) properties fallback + corrupted + fracturedMods inference + pdps+edps fallback
+        let prop_item = &fresh.sales[3];
+        assert_eq!(prop_item.armour, 1050);
+        assert_eq!(prop_item.evasion, 480);
+        assert_eq!(prop_item.energy_shield, 390);
+        assert!((prop_item.weapon_dps - 200.0).abs() < 1e-6);
+        assert!(prop_item.corrupted);
+        assert!(prop_item.fractured);
+
+        // Legacy JSON without new fields must deserialize cleanly with 0/false defaults
+        let legacy_snap_json = r#"{
+            "schema_version": 1,
+            "fetched_at_utc": "2026-12-27T00:00:00Z",
+            "fetched_at_epoch_s": 1798329600,
+            "league": "Conquerors of Wraeclast",
+            "chaos_per_div": 25.0,
+            "ex_per_div": 300.0,
+            "sales": [
+                {
+                    "id": "tiara-2s",
+                    "time_utc": "2026-12-28T15:00:00Z",
+                    "item_name": "",
+                    "base_type": "Ancestral Tiara",
+                    "slot_label": "Helmet",
+                    "ilvl": 82,
+                    "rarity": "Magic",
+                    "price_amount": 15.0,
+                    "price_currency": "divine",
+                    "price_label": "15d",
+                    "price_div": 15.0,
+                    "mods": ["+41% to Fire Resistance"]
+                },
+                {
+                    "id": "older-archived-sale",
+                    "time_utc": "2026-12-20T10:00:00Z",
+                    "item_name": "Old Boots",
+                    "base_type": "Sekhema Sandals",
+                    "slot_label": "Boots",
+                    "ilvl": 82,
+                    "price_amount": 8.0,
+                    "price_currency": "divine",
+                    "price_label": "8d",
+                    "price_div": 8.0,
+                    "mods": ["35% increased Movement Speed"]
+                }
+            ]
+        }"#;
+        let legacy_snap: AngeSalesSnapshot =
+            serde_json::from_str(legacy_snap_json).expect("deserialize legacy ange_sales.json");
+        assert_eq!(legacy_snap.sales[0].sockets, 0);
+        assert_eq!(legacy_snap.sales[0].energy_shield, 0);
+        assert_eq!(legacy_snap.sales[0].quality, 0);
+        assert_eq!(legacy_snap.sales[0].weapon_dps, 0.0);
+        assert!(!legacy_snap.sales[0].corrupted);
+        assert!(!legacy_snap.sales[0].fractured);
+
+        // Merging fresh onto legacy MUST backfill tiara-2s with enriched fields AND preserve older-archived-sale
+        let merged = merge_ange_sales_cache(Some(&legacy_snap), fresh.clone());
+        assert_eq!(merged.sales.len(), 5);
+        let merged_tiara = merged.sales.iter().find(|s| s.id == "tiara-2s").expect("tiara-2s");
+        assert_eq!(merged_tiara.sockets, 2);
+        assert_eq!(merged_tiara.energy_shield, 220);
+        assert!(merged_tiara.fractured);
+        assert!(
+            merged.sales.iter().any(|s| s.id == "older-archived-sale"),
+            "older historical sales not in the latest window must be preserved"
+        );
+
+        // Different league must never mix
+        let mut other_league = legacy_snap;
+        other_league.league = "Standard".to_string();
+        let no_mix = merge_ange_sales_cache(Some(&other_league), fresh);
+        assert_eq!(no_mix.sales.len(), 4);
     }
 }

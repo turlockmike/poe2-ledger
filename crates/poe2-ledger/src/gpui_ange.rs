@@ -1136,6 +1136,7 @@ mod tests {
             price_label: format!("{div}d"),
             price_div: div,
             mods: vec!["35% increased Movement Speed".into()],
+            ..Default::default()
         }
     }
 
