@@ -3152,18 +3152,33 @@ fn parse_utc_to_epoch(ts: &str, fallback: u64) -> u64 {
         .unwrap_or(fallback)
 }
 
-fn currency_to_ex(amount: f64, currency: &str, ex_per_div: f64) -> Option<f64> {
+fn currency_to_ex_with_cpd(
+    amount: f64,
+    currency: &str,
+    ex_per_div: f64,
+    chaos_per_div: f64,
+) -> Option<f64> {
     if !amount.is_finite() || amount <= 0.0 {
         return None;
     }
     let epd = effective_epd(ex_per_div);
+    let cpd = if chaos_per_div.is_finite() && chaos_per_div > 0.0 {
+        chaos_per_div
+    } else {
+        25.0
+    };
     let low = currency.trim().to_ascii_lowercase();
     match low.as_str() {
         "exalted" | "ex" | "exa" => Some(amount),
         "divine" | "div" | "d" => Some(amount * epd),
-        "chaos" | "c" => Some(amount * (epd / 25.0)),
+        "chaos" | "c" => Some(amount * (epd / cpd)),
         _ => None,
     }
+}
+
+#[cfg(test)]
+fn currency_to_ex(amount: f64, currency: &str, ex_per_div: f64) -> Option<f64> {
+    currency_to_ex_with_cpd(amount, currency, ex_per_div, 25.0)
 }
 
 fn parsed_item_from_trade2_json(item: &serde_json::Value, slot_key: &str) -> Option<(String, ParsedItem)> {
@@ -3236,7 +3251,9 @@ fn parsed_item_from_trade2_json(item: &serde_json::Value, slot_key: &str) -> Opt
 
     if let Some(props) = item.get("properties").and_then(|v| v.as_array()) {
         for prop in props {
-            let pname = prop.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let pname_raw = prop.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let pname_clean = strip_poe2_markup(pname_raw);
+            let pname = pname_clean.trim();
             let val_str = prop
                 .get("values")
                 .and_then(|v| v.as_array())
@@ -5576,6 +5593,7 @@ fn load_market_sources(
     // 3. Collect confirmed Rare & Magic sales from `ange_sales.json` (kept strictly separate
     //    from `non_ange_by_slot` so held-out Ange CV has zero train/test leakage!).
     let mut ange_sales: Vec<AngeEvalExample> = Vec::new();
+    let mut live_chaos_per_div = 25.0_f64;
     let sales_path = ange_sales_path(league_dir);
     if let Some(snap) = load_ange_sales_cache(&sales_path) {
         let league_ok = snap.league.trim().is_empty()
@@ -5583,6 +5601,9 @@ fn load_market_sources(
                 .as_deref()
                 .is_none_or(|slug| league_slug(&snap.league) == slug);
         if league_ok {
+            if snap.chaos_per_div.is_finite() && snap.chaos_per_div > 0.0 {
+                live_chaos_per_div = snap.chaos_per_div;
+            }
             if detected_league.is_empty() && !snap.league.trim().is_empty() {
                 detected_league = snap.league.trim().to_string();
             }
@@ -5610,9 +5631,17 @@ fn load_market_sources(
             {
                 continue;
             }
-            let Some(price_ex) = currency_to_ex(rec.price_amount, &rec.price_currency, epd) else {
+            let Some(price_ex) = currency_to_ex_with_cpd(
+                rec.price_amount,
+                &rec.price_currency,
+                epd,
+                live_chaos_per_div,
+            ) else {
                 continue;
             };
+            if price_ex > 1_000.0 * epd {
+                continue;
+            }
             let ts = rec
                 .listing
                 .get("indexed")
@@ -5622,6 +5651,7 @@ fn load_market_sources(
                 .unwrap_or_else(|| parse_utc_to_epoch(&rec.ingested_at_utc, now_s));
             if let Some((synth_text, parsed)) =
                 parsed_item_from_trade2_json(&rec.item, &rec.slot_key)
+                && !parsed.corrupted
                 && !parsed.rarity.eq_ignore_ascii_case("Unique")
             {
                 let features = extract_model_features(&synth_text, &parsed);
@@ -5658,7 +5688,7 @@ fn load_market_sources(
         }
         let Some(live_div) = rec
             .live_comps_median_div
-            .filter(|v| v.is_finite() && *v > 0.0)
+            .filter(|v| v.is_finite() && *v > 0.0 && *v <= 1_000.0)
         else {
             continue;
         };
@@ -5666,7 +5696,7 @@ fn load_market_sources(
             continue;
         }
         if let Ok(parsed) = parse_poe2_item(&rec.raw_text, pdb) {
-            if parsed.rarity.eq_ignore_ascii_case("Unique") {
+            if parsed.corrupted || parsed.rarity.eq_ignore_ascii_case("Unique") {
                 continue;
             }
             let ts = parse_utc_to_epoch(&rec.timestamp_utc, now_s);
@@ -9320,6 +9350,128 @@ Item Level: 80
         assert!(
             best_scalar_ns < best_full_ns,
             "predict_item_local_scalar ({best_scalar_ns}ns) must be faster than full LOO predict_item_local ({best_full_ns}ns)"
+        );
+    }
+
+    #[test]
+    fn trade2_bracketed_properties_and_live_cpd_and_corrupted_filtering() {
+        // 1. Bracketed Trade2 properties (`[Quality]`, `[Spirit]`, `[EnergyShield|Energy Shield]`)
+        let sceptre_json = serde_json::json!({
+            "baseType": "Rattling Sceptre",
+            "frameType": 2,
+            "ilvl": 82,
+            "properties": [
+                {"name": "[Quality]", "values": [["+20%", 1]]},
+                {"name": "[Spirit]", "values": [["168", 1]]}
+            ],
+            "explicitMods": ["+4 to Level of all Minion Skills"]
+        });
+        let (stxt, sparsed) =
+            parsed_item_from_trade2_json(&sceptre_json, "Sceptre").expect("parse sceptre");
+        assert_eq!(sparsed.quality, 20);
+        assert!(
+            stxt.contains("Spirit: 168 (augmented)"),
+            "expected stripped [Spirit] header, got: {stxt}"
+        );
+        let sfeats = extract_model_features(&stxt, &sparsed);
+        assert!(
+            sfeats
+                .iter()
+                .any(|(k, v)| k == "+# to Spirit" && (*v - 168.0).abs() < 1e-6),
+            "expected +168 Spirit feature, got {sfeats:?}"
+        );
+
+        let robe_json = serde_json::json!({
+            "baseType": "Vile Robe",
+            "frameType": 2,
+            "ilvl": 82,
+            "properties": [
+                {"name": "[Quality]", "values": [["+28%", 1]]},
+                {"name": "[EnergyShield|Energy Shield]", "values": [["950", 1]]}
+            ],
+            "explicitMods": ["90% increased Energy Shield"]
+        });
+        let (rtxt, rparsed) =
+            parsed_item_from_trade2_json(&robe_json, "Body Armour (INT)").expect("parse robe");
+        assert_eq!(rparsed.quality, 28);
+        assert_eq!(rparsed.energy_shield, 950);
+        let rfeats = extract_model_features(&rtxt, &rparsed);
+        assert!(
+            rfeats
+                .iter()
+                .any(|(k, v)| k == "Quality: +#%" && (*v - 28.0).abs() < 1e-6),
+            "expected Quality: +#% = 28.0, got {rfeats:?}"
+        );
+
+        // 2. Live chaos_per_div conversion vs legacy 25.0 fallback
+        let ex_live = currency_to_ex_with_cpd(10.0, "chaos", 360.0, 18.0).unwrap();
+        assert!((ex_live - 200.0).abs() < 1e-6, "expected 200 ex, got {ex_live}");
+        let ex_fb = currency_to_ex(10.0, "chaos", 360.0).unwrap();
+        assert!((ex_fb - 144.0).abs() < 1e-6, "expected 144 ex fallback, got {ex_fb}");
+
+        // 3. load_market_sources filters corrupted & >1000d troll rows from live_comps_ingested
+        //    and applies ange_sales.json chaos_per_div cleanly.
+        let dir = TestDir::new("lc-filter-cpd");
+        let ange = serde_json::json!({
+            "schema_version": 1,
+            "fetched_at_utc": "2026-12-29T00:00:00Z",
+            "fetched_at_epoch_s": now_epoch_secs(),
+            "league": "Conquerors of Wraeclast",
+            "chaos_per_div": 18.0,
+            "ex_per_div": 360.0,
+            "sales": []
+        });
+        fs::write(dir.0.join("ange_sales.json"), serde_json::to_string(&ange).unwrap()).unwrap();
+        let rows = [
+            serde_json::json!({
+                "schema_version": 1,
+                "id": "t1",
+                "ingested_at_utc": "2026-12-29T00:00:00Z",
+                "league": "Conquerors of Wraeclast",
+                "slot_key": "Ring",
+                "query_hash": "q1",
+                "price_amount": 1.0,
+                "price_currency": "chaos",
+                "listing": {},
+                "item": {"baseType": "Amethyst Ring", "frameType": 2, "ilvl": 80, "explicitMods": ["+20 to Strength"]}
+            }),
+            serde_json::json!({
+                "schema_version": 1,
+                "id": "t2",
+                "ingested_at_utc": "2026-12-29T00:00:00Z",
+                "league": "Conquerors of Wraeclast",
+                "slot_key": "Ring",
+                "query_hash": "q2",
+                "price_amount": 5.0,
+                "price_currency": "divine",
+                "listing": {},
+                "item": {"baseType": "Amethyst Ring", "frameType": 2, "ilvl": 80, "corrupted": true, "explicitMods": ["+20 to Strength"]}
+            }),
+            serde_json::json!({
+                "schema_version": 1,
+                "id": "t3",
+                "ingested_at_utc": "2026-12-29T00:00:00Z",
+                "league": "Conquerors of Wraeclast",
+                "slot_key": "Ring",
+                "query_hash": "q3",
+                "price_amount": 5000.0,
+                "price_currency": "divine",
+                "listing": {},
+                "item": {"baseType": "Amethyst Ring", "frameType": 2, "ilvl": 80, "explicitMods": ["+20 to Strength"]}
+            }),
+        ];
+        fs::write(
+            dir.0.join("live_comps_ingested.jsonl"),
+            rows.iter().map(|v| serde_json::to_string(v).unwrap()).collect::<Vec<_>>().join("\n"),
+        )
+        .unwrap();
+        let src = load_market_sources(&dir.0, Some("Conquerors of Wraeclast"), 360.0, &Poe2Db::default(), now_epoch_secs());
+        let ring_exs = &src.non_ange_by_slot["Ring"];
+        assert_eq!(ring_exs.len(), 1, "corrupted and >1000d rows must be skipped");
+        assert!(
+            (ring_exs[0].price_ex - 20.0).abs() < 1e-6,
+            "1c at cpd=18, epd=360 must equal 20 ex, got {}",
+            ring_exs[0].price_ex
         );
     }
 }
