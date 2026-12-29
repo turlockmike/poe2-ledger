@@ -12,6 +12,8 @@ use crate::sheet::{
     QUAD_GRID_DIM, atomic_write_bytes, normalize_grid_dim,
 };
 use anyhow::{Context, Result};
+use poe2_craft_solver::state::{SLOT_AMULET, SLOT_RING};
+use poe2_craft_solver::{Poe2Db, parse_poe2_item, resolve_slot_key, slot_key_to_id};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -24,7 +26,17 @@ pub const CRAFT_STASH_SCHEMA_VERSION: u32 = 1;
 /// Returns `true` if a cached PoE2 clipboard `item_text` is corrupted or incomplete
 /// (e.g. contains raw Python dict-repr strings like `{'description':`, has `Item Class: Unknown`,
 /// or is a Magic item missing all mod lines after `Item Level:`).
+///
+/// For data-driven stale merged-prefix eviction backed by `poe2db_1_0.json`, prefer
+/// [`is_corrupted_item_text_with_db`].
 pub fn is_corrupted_item_text(text: &str) -> bool {
+    is_corrupted_item_text_with_db(text, &Poe2Db::empty())
+}
+
+/// Returns `true` if a cached PoE2 clipboard `item_text` is corrupted, incomplete, or has a stale
+/// Trade2 merged prefix exceeding the single-tier `% increased Energy Shield` or `+# to maximum
+/// Mana` cap derived directly from `pdb` (`poe2db_1_0.json`) for the item's `slot_key`.
+pub fn is_corrupted_item_text_with_db(text: &str, pdb: &Poe2Db) -> bool {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return true;
@@ -70,10 +82,9 @@ pub fn is_corrupted_item_text(text: &str) -> bool {
         }
     }
     // Stale Trade2 merged-mod items cached before `mods[1..]` preservation have `< 3` explicit
-    // Prefix headers while carrying a single combined stat line exceeding any single-mod T1 cap
-    // (e.g. `125% increased Energy Shield` on Body Armour > 110%, `108%` on Helm/Gloves/Boots/Focus > 100%,
-    // or `+171 to maximum Mana` > single-mod T1 Mana cap). Evict so refresh re-fetches exact 3P/3S.
-    has_stale_merged_prefix_line(trimmed)
+    // Prefix headers while carrying a single combined stat line exceeding the slot's single-tier
+    // cap in `poe2db_1_0.json`. Evict so refresh re-fetches exact 3P/3S.
+    has_stale_merged_prefix_line(trimmed, pdb)
 }
 
 fn extract_leading_u32(s: &str) -> Option<u32> {
@@ -92,18 +103,148 @@ fn extract_leading_u32(s: &str) -> Option<u32> {
     s[start..i].parse::<u32>().ok()
 }
 
-fn has_stale_merged_prefix_line(trimmed: &str) -> bool {
-    if trimmed.to_ascii_lowercase().contains("(merged modifier") {
+/// Extract the upper bound integer directly before `needle_pos` in a `poe2db` mod string,
+/// e.g. `"(101—110)% increased Energy Shield"` -> `Some(110)` or
+/// `"+(150—164) to maximum Mana"` -> `Some(164)`.
+fn extract_range_hi_before(text: &str, needle_pos: usize) -> Option<u32> {
+    let prefix = text[..needle_pos].trim_end();
+    let bytes = prefix.as_bytes();
+    let mut end = bytes.len();
+    while end > 0 && matches!(bytes[end - 1], b'%' | b')' | b' ') {
+        end -= 1;
+    }
+    let mut start = end;
+    while start > 0 && bytes[start - 1].is_ascii_digit() {
+        start -= 1;
+    }
+    if start == end {
+        return None;
+    }
+    prefix[start..end].parse::<u32>().ok()
+}
+
+/// Scan a single `poe2db` prefix mod template for local `% increased ... Energy Shield` and
+/// flat `+# to maximum Mana` upper bounds (ignoring multi-clause trailing stats like Stun
+/// Threshold, ES Recharge Rate, and Amulet global `% increased maximum Energy Shield`).
+fn accumulate_single_tier_caps_from_text(
+    text: &str,
+    es_pct_max: &mut Option<u32>,
+    mana_max: &mut Option<u32>,
+) {
+    let low = text.to_ascii_lowercase();
+
+    let mut search_from = 0;
+    while let Some(rel) = low[search_from..].find("% increased ") {
+        let pct_pos = search_from + rel;
+        let after_inc = pct_pos + "% increased ".len();
+        let clause_end = low[after_inc..]
+            .find(['+', '(', '\n'])
+            .map_or(low.len(), |off| after_inc + off);
+        let clause = &low[after_inc..clause_end];
+        if clause.contains("energy shield")
+            && !clause.contains("recharge")
+            && !clause.contains("maximum")
+            && let Some(hi) = extract_range_hi_before(&low, pct_pos)
+        {
+            *es_pct_max = Some(es_pct_max.map_or(hi, |cur| cur.max(hi)));
+        }
+        search_from = after_inc;
+    }
+
+    let mut mana_from = 0;
+    while let Some(rel) = low[mana_from..].find(" to maximum mana") {
+        let mana_pos = mana_from + rel;
+        let before = low[..mana_pos].trim_end();
+        let after_pos = mana_pos + " to maximum mana".len();
+        let tail_end = low[after_pos..]
+            .find(['+', '(', '\n'])
+            .map_or(low.len(), |off| after_pos + off);
+        let tail = &low[after_pos..tail_end];
+        if !before.ends_with('%')
+            && !tail.contains("regen")
+            && !tail.contains("leech")
+            && let Some(hi) = extract_range_hi_before(&low, mana_pos)
+        {
+            *mana_max = Some(mana_max.map_or(hi, |cur| cur.max(hi)));
+        }
+        mana_from = after_pos;
+    }
+}
+
+/// Derive the exact single-tier local `% increased Energy Shield` and flat `+# to maximum Mana`
+/// prefix caps for `slot_key` directly from `pdb` (`poe2db_1_0.json`), scaling flat Mana by
+/// Catalyst quality on Rings and Amulets. Returns `(None, None)` gracefully when `pdb.is_empty()`
+/// or `slot_key` is absent from `pdb`.
+pub(crate) fn derive_single_tier_es_and_mana_caps(
+    pdb: &Poe2Db,
+    slot_key: &str,
+    quality: u32,
+) -> (Option<u32>, Option<u32>) {
+    if pdb.is_empty() {
+        return (None, None);
+    }
+    let Some(slot_db) = pdb.slot_db(slot_key) else {
+        return (None, None);
+    };
+
+    let mut es_pct_max: Option<u32> = None;
+    let mut mana_max: Option<u32> = None;
+
+    for fam in &slot_db.prefix {
+        for tier in &fam.tiers {
+            accumulate_single_tier_caps_from_text(&tier.text, &mut es_pct_max, &mut mana_max);
+        }
+    }
+    for d in &slot_db.desecrated_prefix {
+        accumulate_single_tier_caps_from_text(&d.text, &mut es_pct_max, &mut mana_max);
+    }
+    for bm in &slot_db.bloodmark {
+        if bm.side.eq_ignore_ascii_case("prefix") {
+            accumulate_single_tier_caps_from_text(&bm.text, &mut es_pct_max, &mut mana_max);
+        }
+    }
+    for e in slot_db.essence.iter().chain(slot_db.perfect_essence.iter()) {
+        if e.side.eq_ignore_ascii_case("prefix") {
+            accumulate_single_tier_caps_from_text(&e.text, &mut es_pct_max, &mut mana_max);
+        }
+    }
+
+    // Breach Catalysts scale flat Mana on Rings & Amulets by `1 + quality / 100`.
+    let slot_id = slot_key_to_id(slot_key);
+    let scaled_mana = mana_max.map(|raw| {
+        if (slot_id == SLOT_RING || slot_id == SLOT_AMULET) && quality > 0 {
+            let q_scale = 1.0 + (quality as f64) * 0.01;
+            ((raw as f64) * q_scale).ceil() as u32
+        } else {
+            raw
+        }
+    });
+
+    (es_pct_max, scaled_mana)
+}
+
+fn is_local_es_pct_line(ln: &str) -> bool {
+    let Some(pct_pos) = ln.find("% increased ") else {
+        return false;
+    };
+    let tail = &ln[pct_pos + "% increased ".len()..];
+    tail.contains("energy shield") && !tail.contains("recharge") && !tail.contains("maximum")
+}
+
+fn has_stale_merged_prefix_line(trimmed: &str, pdb: &Poe2Db) -> bool {
+    if pdb.is_empty() || trimmed.to_ascii_lowercase().contains("(merged modifier") {
         return false;
     }
 
-    let mut item_class_low = String::new();
+    let mut item_class = String::new();
+    let mut header_lines: Vec<&str> = Vec::new();
     let mut quality: u32 = 0;
     let mut saw_mod_headers = false;
     let mut prefix_blocks: Vec<String> = Vec::new();
     let mut in_implicit = false;
     let mut cur_is_prefix = false;
     let mut past_ilvl = false;
+    let mut in_header_section = true;
 
     for raw in trimmed.lines() {
         let ln = raw.trim();
@@ -111,8 +252,15 @@ fn has_stale_merged_prefix_line(trimmed: &str) -> bool {
             return false;
         }
         if let Some(rest) = ln.strip_prefix("Item Class:") {
-            item_class_low = rest.trim().to_ascii_lowercase();
+            item_class = rest.trim().to_string();
             continue;
+        }
+        if in_header_section {
+            if ln.starts_with("--------") {
+                in_header_section = false;
+            } else if !ln.is_empty() && !ln.starts_with("Rarity:") {
+                header_lines.push(ln);
+            }
         }
         if ln.starts_with("Quality:") {
             if let Some(q) = extract_leading_u32(ln) {
@@ -164,47 +312,22 @@ fn has_stale_merged_prefix_line(trimmed: &str) -> bool {
         return false;
     }
 
-    let es_pct_cap: Option<u32> = if item_class_low.contains("body armour") {
-        Some(110)
-    } else if item_class_low.contains("helmet")
-        || item_class_low.contains("glove")
-        || item_class_low.contains("boot")
-        || item_class_low.contains("foci")
-        || item_class_low.contains("focus")
-    {
-        Some(100)
-    } else {
-        None
-    };
-
-    let q_scale = 1.0 + (quality as f64) * 0.01;
-    let mana_cap: Option<u32> = if item_class_low.contains("boot")
-        || item_class_low.contains("glove")
-        || item_class_low.contains("belt")
-    {
-        Some(124)
-    } else if item_class_low.contains("helmet") {
-        Some(149)
-    } else if item_class_low.contains("foci")
-        || item_class_low.contains("focus")
-        || item_class_low.contains("wand")
-        || item_class_low.contains("sceptre")
-    {
-        Some(164)
-    } else if item_class_low.contains("staff") || item_class_low.contains("staves") {
-        Some(328)
-    } else if item_class_low.contains("ring") {
-        Some((179.0 * q_scale).ceil() as u32)
-    } else if item_class_low.contains("amulet") {
-        Some((189.0 * q_scale).ceil() as u32)
-    } else {
-        None
-    };
+    let slot_key = parse_poe2_item(trimmed, pdb)
+        .ok()
+        .map(|p| p.slot_key)
+        .unwrap_or_else(|| {
+            let base_type = header_lines.last().copied().unwrap_or("");
+            resolve_slot_key(&item_class, base_type, 0, 0, 0)
+        });
+    let (es_pct_cap, mana_cap) = derive_single_tier_es_and_mana_caps(pdb, &slot_key, quality);
+    if es_pct_cap.is_none() && mana_cap.is_none() {
+        return false;
+    }
 
     let es_capable_headers = prefix_blocks
         .iter()
         .filter(|b| {
-            b.contains("% increased energy shield")
+            b.lines().any(is_local_es_pct_line)
                 || b.contains("stun threshold")
                 || b.contains("maximum life")
                 || b.contains("maximum mana")
@@ -217,7 +340,7 @@ fn has_stale_merged_prefix_line(trimmed: &str) -> bool {
                 || b.contains("spell damage")
                 || b.contains("increased rarity")
                 || b.lines().any(|ln| {
-                    (ln.contains("% increased energy shield")
+                    (is_local_es_pct_line(ln)
                         || ln.contains("% increased armour")
                         || ln.contains("% increased evasion"))
                         && extract_leading_u32(ln).is_some_and(|v| v <= 55)
@@ -228,8 +351,7 @@ fn has_stale_merged_prefix_line(trimmed: &str) -> bool {
     for block in &prefix_blocks {
         for ln in block.lines() {
             if let Some(cap) = es_pct_cap
-                && ln.contains("% increased energy shield")
-                && !ln.contains("recharge")
+                && is_local_es_pct_line(ln)
                 && let Some(val) = extract_leading_u32(ln)
                 && val > cap
                 && (prefix_headers < 2 || es_capable_headers < 2)
@@ -410,7 +532,9 @@ impl OrbBucket {
 
         let k = top_kind.trim().to_ascii_uppercase();
         match k.as_str() {
-            "TRANSMUTE" | "AUGMENT" | "REGAL" | "ALCHEMY" => return Self::TransmuteAug,
+            "TRANSMUTE" | "AUGMENT" | "REGAL" | "ALCHEMY" | "REFORGE_3TO1" => {
+                return Self::TransmuteAug;
+            }
             "ESSENCE_RARE"
             | "ESSENCE_RARE_CROSS_P"
             | "ESSENCE_RARE_CROSS_S"
@@ -424,8 +548,9 @@ impl OrbBucket {
                 return Self::Essence;
             }
             "EXALT_P" | "EXALT_S" | "EXALT_P2" | "EXALT_S2" | "CATALYSE_P" | "CATALYSE_S"
-            | "ELDRA" | "OMEN_LIGHT" | "FRACTURE" | "SOV_ALLOY" | "SOCKET_ASTRID" | "VOID_FLUX"
-            | "BLAZING_FLUX" | "CHILLING_FLUX" | "CRACKLING_FLUX" => return Self::ExaltOmen,
+            | "CATALYSE" | "FINISH" | "ELDRA" | "OMEN_LIGHT" | "FRACTURE" | "SOV_ALLOY"
+            | "SOCKET_ASTRID" | "VOID_FLUX" | "BLAZING_FLUX" | "CHILLING_FLUX"
+            | "CRACKLING_FLUX" => return Self::ExaltOmen,
             "RIB_P" | "RIB_S" | "ANCIENT_RIB_P" | "ANCIENT_RIB_S" | "GNAWED_RIB_P"
             | "GNAWED_RIB_S" | "LORD_DESEC" | "HIDE_1" | "HIDE_35" | "HIDE_50" | "HIDE_S_1"
             | "HIDE_S_35" | "HIDE_S_50" | "HIDE_2X_P" | "HIDE_2X_S" | "UNVEIL_NO_ECHO"
@@ -524,6 +649,9 @@ pub fn short_tag_for_move(verdict: CraftVerdict, top_kind: &str, best_move: &str
         }
         "REGAL" => "REGAL",
         "ALCHEMY" => "ALCH",
+        "REFORGE_3TO1" => "3:1",
+        "FINISH" => "FINISH",
+        "CATALYSE" => "CATAL",
         "ESSENCE_RARE" | "ESSENCE_RARE_CROSS_P" | "ESSENCE_RARE_CROSS_S" => {
             if low.contains("horror") {
                 "HORROR"
@@ -1356,6 +1484,61 @@ mod tests {
 
     #[test]
     fn is_corrupted_item_text_evicts_stale_merged_es_and_mana_prefixes() {
+        let pdb = Poe2Db::load_from_str(
+            r#"{
+              "Body Armour (INT)": {
+                "prefix": [
+                  { "family": "DefencesPercent", "tiers": [{ "ilvl": 75, "weight": 1000, "str": "(101—110)% increased Energy Shield" }] },
+                  { "family": "DefencesPercentAndStunThreshold", "tiers": [{ "ilvl": 74, "weight": 1000, "str": "(39—42)% increased Energy Shield+(95—136) to Stun Threshold" }] }
+                ],
+                "suffix": []
+              },
+              "Helmet (INT)": {
+                "prefix": [
+                  { "family": "DefencesPercent", "tiers": [{ "ilvl": 65, "weight": 1000, "str": "(92—100)% increased Energy Shield" }] },
+                  { "family": "IncreasedMana", "tiers": [{ "ilvl": 65, "weight": 1000, "str": "+(125—149) to maximum Mana" }] }
+                ],
+                "suffix": []
+              },
+              "Focus": {
+                "prefix": [
+                  { "family": "DefencesPercent", "tiers": [{ "ilvl": 65, "weight": 1000, "str": "(92—100)% increased Energy Shield" }] },
+                  { "family": "IncreasedMana", "tiers": [{ "ilvl": 70, "weight": 1000, "str": "+(150—164) to maximum Mana" }] }
+                ],
+                "suffix": []
+              },
+              "Ring": {
+                "prefix": [
+                  { "family": "IncreasedMana", "tiers": [{ "ilvl": 75, "weight": 1000, "str": "+(165—179) to maximum Mana" }] }
+                ],
+                "suffix": []
+              }
+            }"#,
+        )
+        .expect("load test Poe2Db");
+
+        // Verify exact data-driven caps derived straight from Poe2Db
+        assert_eq!(
+            derive_single_tier_es_and_mana_caps(&pdb, "Body Armour (INT)", 20),
+            (Some(110), None)
+        );
+        assert_eq!(
+            derive_single_tier_es_and_mana_caps(&pdb, "Helmet (INT)", 20),
+            (Some(100), Some(149))
+        );
+        assert_eq!(
+            derive_single_tier_es_and_mana_caps(&pdb, "Focus", 0),
+            (Some(100), Some(164))
+        );
+        assert_eq!(
+            derive_single_tier_es_and_mana_caps(&pdb, "Ring", 20),
+            (None, Some(215))
+        );
+        assert_eq!(
+            derive_single_tier_es_and_mana_caps(&Poe2Db::empty(), "Body Armour (INT)", 20),
+            (None, None)
+        );
+
         let stale_body = "Item Class: Body Armours\n\
 Rarity: Rare\n\
 Corpse Sanctuary\n\
@@ -1370,15 +1553,36 @@ Item Level: 82\n\
 { Suffix Modifier \"of Tzteosh\" (Tier: 1) }\n\
 +43% to Fire Resistance\n";
         assert!(
-            is_corrupted_item_text(stale_body),
-            "Body Armour with 125% ES (> 110%) and only 2 prefix headers must be evicted"
+            is_corrupted_item_text_with_db(stale_body, &pdb),
+            "Body Armour with 125% ES (> 110% Poe2Db cap) and only 2 prefix headers must be evicted"
+        );
+        // With empty Poe2Db, degrades gracefully (no hardcoded per-slot cap table).
+        assert!(
+            !is_corrupted_item_text_with_db(stale_body, &Poe2Db::empty()),
+            "Empty Poe2Db must fall back gracefully instead of using a hardcoded cap table"
+        );
+        // Proves the cap is read dynamically from Poe2Db: raising the slot's T1 cap to 130% stops eviction.
+        let higher_cap_pdb = Poe2Db::load_from_str(
+            r#"{
+              "Body Armour (INT)": {
+                "prefix": [
+                  { "family": "DefencesPercent", "tiers": [{ "ilvl": 75, "weight": 1000, "str": "(120—130)% increased Energy Shield" }] }
+                ],
+                "suffix": []
+              }
+            }"#,
+        )
+        .expect("load higher-cap Poe2Db");
+        assert!(
+            !is_corrupted_item_text_with_db(stale_body, &higher_cap_pdb),
+            "125% ES must NOT be evicted when Poe2Db defines a 130% T1 cap for Body Armour (INT)"
         );
 
         let fixed_body = format!(
             "{stale_body}{{ Prefix Modifier \"Seraphim's\" (Tier: 2) }}\n(merged modifier — value included above)\n"
         );
         assert!(
-            !is_corrupted_item_text(&fixed_body),
+            !is_corrupted_item_text_with_db(&fixed_body, &pdb),
             "Body Armour with all 3 prefix headers preserved must NOT be flagged corrupted"
         );
 
@@ -1394,8 +1598,8 @@ Item Level: 82\n\
 { Suffix Modifier \"of Tzteosh\" (Tier: 1) }\n\
 +40% to Fire Resistance\n";
         assert!(
-            is_corrupted_item_text(stale_helm),
-            "Helmet with 108% ES (> 100%) and < 3 prefixes must be evicted"
+            is_corrupted_item_text_with_db(stale_helm, &pdb),
+            "Helmet with 108% ES (> 100% Poe2Db cap) and < 3 prefixes must be evicted"
         );
 
         let stale_mana = "Item Class: Foci\n\
@@ -1410,8 +1614,8 @@ Item Level: 82\n\
 { Prefix Modifier \"Unassailable\" (Tier: 1) }\n\
 95% increased Energy Shield\n";
         assert!(
-            is_corrupted_item_text(stale_mana),
-            "Focus with +171 Mana (> 164 T1 cap) and < 3 prefixes must be evicted"
+            is_corrupted_item_text_with_db(stale_mana, &pdb),
+            "Focus with +171 Mana (> 164 Poe2Db T1 cap) and < 3 prefixes must be evicted"
         );
 
         let clean_focus = "Item Class: Foci\n\
@@ -1426,7 +1630,7 @@ Item Level: 82\n\
 { Prefix Modifier \"Unassailable\" (Tier: 1) }\n\
 98% increased Energy Shield\n";
         assert!(
-            !is_corrupted_item_text(clean_focus),
+            !is_corrupted_item_text_with_db(clean_focus, &pdb),
             "Valid 2P Focus within T1 single-mod caps must NOT be evicted"
         );
 
@@ -1434,12 +1638,12 @@ Item Level: 82\n\
         // legitimate 2-prefix hybrid merges must NEVER trigger infinite re-fetch loops.
         let sanctified_helm = format!("{stale_helm}--------\nSanctified\n");
         assert!(
-            !is_corrupted_item_text(&sanctified_helm),
+            !is_corrupted_item_text_with_db(&sanctified_helm, &pdb),
             "Sanctified item exceeding un-sanctified T1 cap must NOT be evicted"
         );
         let corrupted_helm = format!("{stale_helm}--------\nCorrupted\n");
         assert!(
-            !is_corrupted_item_text(&corrupted_helm),
+            !is_corrupted_item_text_with_db(&corrupted_helm, &pdb),
             "Corrupted item exceeding normal T1 cap must NOT be evicted"
         );
         let legit_2p_merged_es = "Item Class: Body Armours\n\
@@ -1454,7 +1658,7 @@ Item Level: 82\n\
 { Prefix Modifier \"Seraphim's\" (Tier: 2) }\n\
 +110 to Stun Threshold\n";
         assert!(
-            !is_corrupted_item_text(legit_2p_merged_es),
+            !is_corrupted_item_text_with_db(legit_2p_merged_es, &pdb),
             "Legitimate 2P Body Armour (%ES + Hybrid %ES/Stun) must NOT be flagged corrupted"
         );
     }

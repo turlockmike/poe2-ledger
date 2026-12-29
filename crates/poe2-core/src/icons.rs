@@ -358,7 +358,7 @@ pub fn resolve_move_icon_stack(
         || low.matches("greater exalt").count() > low.matches("greater exaltation").count()
         || low.matches("gr. exalt").count() > low.matches("gr. exaltation").count();
 
-    let currency = if kind_low == "finish_catalyse" {
+    let currency = if kind_low == "finish_catalyse" || kind_low == "catalyse" {
         extract_catalyst_name(&combined)
     } else if let Some(ess_idx) = low.find("perfect essence of ") {
         let tail = &combined[ess_idx..];

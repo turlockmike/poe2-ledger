@@ -16,8 +16,8 @@ use crate::live_comps::{
     is_chase_implicit_base, lookup_cached_live_comps, lookup_cached_unique_high_roll_comps,
 };
 use crate::local_model::{
-    ModelObservationRecord, append_model_observation, extract_model_features,
-    load_local_factor_model_cached_arc, load_model_overrides_cached_arc,
+    LocalFactorModel, ModelObservationRecord, ModelOverridesFile, append_model_observation,
+    extract_model_features, load_local_factor_model_cached_arc, load_model_overrides_cached_arc,
     update_local_factor_model_locked,
 };
 use crate::paths::live_comps_cache_path;
@@ -34,6 +34,7 @@ use poe2_craft_solver::{
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// Primary valuation source selected by the V3 Unified Live Pricer.
@@ -96,6 +97,11 @@ pub struct V3PriceRequest {
     /// Optional pre-computed finishing cost in Divines (Q20 + Greater Iron Runes + Artificer's Orbs).
     /// When `None`, estimated conservatively from `chaos_per_div` + missing quality/sockets/runes.
     pub finishing_cost_div: Option<f64>,
+    /// Optional pre-loaded `LocalFactorModel` so batch scanners avoid redundant cache mutex /
+    /// `fs::metadata` checks per item.
+    pub preloaded_model: Option<Arc<LocalFactorModel>>,
+    /// Optional pre-loaded `ModelOverridesFile` paired with `preloaded_model`.
+    pub preloaded_overrides: Option<Arc<ModelOverridesFile>>,
 }
 
 impl V3PriceRequest {
@@ -120,6 +126,8 @@ impl V3PriceRequest {
             poe2price_bin: None,
             parsed: None,
             finishing_cost_div: None,
+            preloaded_model: None,
+            preloaded_overrides: None,
         }
     }
 }
@@ -466,8 +474,14 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
 
     // Stage A: Local Factor Model (<0.2ms fast path for confident <5d items) with poe2price -m backup
     let proj_text_opt = project_unfinished_defences_for_poe2price(&req.item_text, &parsed);
-    let local_model = load_local_factor_model_cached_arc(&req.league_dir, &req.league);
-    let overrides = load_model_overrides_cached_arc(&req.league_dir);
+    let local_model = req
+        .preloaded_model
+        .clone()
+        .unwrap_or_else(|| load_local_factor_model_cached_arc(&req.league_dir, &req.league));
+    let overrides = req
+        .preloaded_overrides
+        .clone()
+        .unwrap_or_else(|| load_model_overrides_cached_arc(&req.league_dir));
 
     let local_as_is = local_model.predict_item_local(
         &overrides,

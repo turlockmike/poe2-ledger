@@ -10,17 +10,23 @@ use crate::state::{HudTheme, league_state_dir};
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use poe2_craft_solver::{Poe2Db, SolverPrices, parse_poe2_item};
+use poe2_merchant::craft_advisor::eval::price_outcome_texts_with_loaded_model;
+use poe2_merchant::local_model::{
+    LocalFactorModel, ModelOverridesFile, load_local_factor_model_cached_arc,
+    load_model_overrides_cached_arc,
+};
 use poe2_merchant::{
     AdvisorMove, CRAFT_STASH_SCHEMA_VERSION, CraftAdvisorReport, CraftAdvisorRequest,
     CraftStashConfig, CraftStashItem, CraftStashSheet, CraftStashTabMeta, CraftVerdict,
     DEFAULT_GRID_DIM, DoneState, OrbBucket, QUAD_GRID_DIM, V3PriceSource, advise_item_v3,
     craft_stash_config_path, craft_stash_done_path, craft_stash_sheet_path, format_listable_price,
-    is_corrupted_item_text, normalize_grid_dim, project_unfinished_defences_for_poe2price,
-    short_tag_for_move,
+    is_corrupted_item_text_with_db, local_factor_model_path, model_overrides_path,
+    normalize_grid_dim, short_tag_for_move,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Minimum net EV gain (in Divines) over stopping required to recommend crafting (`~1c`).
@@ -45,6 +51,11 @@ pub struct CraftStashVerdictMeta {
     pub priced_at_epoch_s: i64,
     #[serde(default)]
     pub price_source: String,
+    /// Mtime/size fingerprint of `local_factor_model.json` and `model_overrides.json` when this
+    /// verdict was computed so retraining GBDT or editing overrides immediately invalidates
+    /// cached 6h verdicts.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub model_fingerprint: String,
 }
 
 /// Path to the per-league verdict freshness/provenance sidecar (`craft_stash_verdict_meta.json`).
@@ -212,6 +223,44 @@ pub(crate) fn is_verdict_expired(priced_at_epoch_s: i64, now_epoch_s: i64) -> bo
         || now_epoch_s.saturating_sub(priced_at_epoch_s) >= CRAFT_STASH_VERDICT_TTL_SECS
 }
 
+fn file_mtime_secs_nanos_len(path: &Path) -> (i64, u32, u64) {
+    let Ok(meta) = std::fs::metadata(path) else {
+        return (0, 0, 0);
+    };
+    let len = meta.len();
+    let Ok(mtime) = meta.modified() else {
+        return (0, 0, len);
+    };
+    match mtime.duration_since(UNIX_EPOCH) {
+        Ok(d) => (d.as_secs() as i64, d.subsec_nanos(), len),
+        Err(_) => (0, 0, len),
+    }
+}
+
+/// Compute the current `(fingerprint, latest_mtime_s)` of `local_factor_model.json` and
+/// `model_overrides.json` inside `league_dir`.
+pub(crate) fn current_model_mtime_state(league_dir: &Path) -> (String, i64) {
+    let model_path = local_factor_model_path(league_dir);
+    let overrides_path = model_overrides_path(league_dir);
+    let (ms, mns, mlen) = file_mtime_secs_nanos_len(&model_path);
+    let (os, ons, olen) = file_mtime_secs_nanos_len(&overrides_path);
+    (format!("{ms}.{mns}:{mlen}|{os}.{ons}:{olen}"), ms.max(os))
+}
+
+/// Returns `true` when `local_factor_model.json` or `model_overrides.json` changed since the
+/// cached verdict was produced.
+pub(crate) fn is_verdict_model_stale(
+    meta: &CraftStashVerdictMeta,
+    current_model_fingerprint: &str,
+    latest_model_mtime_s: i64,
+) -> bool {
+    if !meta.model_fingerprint.is_empty() {
+        meta.model_fingerprint != current_model_fingerprint
+    } else {
+        latest_model_mtime_s > 0 && latest_model_mtime_s > meta.priced_at_epoch_s
+    }
+}
+
 fn load_verdict_meta(path: &Path) -> HashMap<String, CraftStashVerdictMeta> {
     match std::fs::read_to_string(path) {
         Ok(raw) => match serde_json::from_str::<HashMap<String, CraftStashVerdictMeta>>(&raw) {
@@ -273,44 +322,14 @@ fn legacy_sheet_epoch_s(league_dir: &Path) -> Option<i64> {
         .map(|d| d.as_secs() as i64)
 }
 
-/// Collect normalized/projected item texts for a single parallel Pass 1 `fetch_poe2price_batch`
-/// call, returning `(batch_texts, per_item_indices)` where each entry maps `(raw_idx, proj_idx)`
-/// into `batch_texts`.
-pub(crate) fn collect_poe2price_warm_texts(
-    item_texts: &[&str],
-    pdb: &Poe2Db,
-) -> (Vec<String>, Vec<(usize, Option<usize>)>) {
-    let mut batch_texts: Vec<String> = Vec::with_capacity(item_texts.len() * 2);
-    let mut index_map: HashMap<String, usize> = HashMap::with_capacity(item_texts.len() * 2);
-    let mut per_item: Vec<(usize, Option<usize>)> = Vec::with_capacity(item_texts.len());
-
-    let mut intern = |txt: String| -> usize {
-        if let Some(&idx) = index_map.get(&txt) {
-            idx
-        } else {
-            let idx = batch_texts.len();
-            index_map.insert(txt.clone(), idx);
-            batch_texts.push(txt);
-            idx
-        }
-    };
-
-    for &raw in item_texts {
-        let raw_idx = intern(raw.to_string());
-        let proj_idx = parse_poe2_item(raw, pdb)
-            .ok()
-            .and_then(|parsed| project_unfinished_defences_for_poe2price(raw, &parsed))
-            .map(&mut intern);
-        per_item.push((raw_idx, proj_idx));
-    }
-
-    (batch_texts, per_item)
-}
-
-/// Run the V3 Craft Advisor strictly offline (`offline = true` for Stage A `poe2price` / local
-/// model, Stage B disk-cached live comps only, and Stage C outcome pricing), making ZERO
-/// subprocess or network calls so `--cached` runs complete in `<1s` without tripping HTTP 429.
-pub(crate) fn advise_item_v3_offline(req: &CraftAdvisorRequest<'_>) -> Result<CraftAdvisorReport> {
+/// Run the V3 Craft Advisor strictly offline using pre-loaded `LocalFactorModel` +
+/// `ModelOverridesFile` `Arc`s so bulk stash/merchant scans avoid per-batch cache mutex +
+/// `fs::metadata` overhead across Depth-1 and Depth-2 continuation batches.
+pub(crate) fn advise_item_v3_offline_with_model(
+    req: &CraftAdvisorRequest<'_>,
+    local_model: &Arc<LocalFactorModel>,
+    model_overrides: &Arc<ModelOverridesFile>,
+) -> Result<CraftAdvisorReport> {
     let parsed = parse_poe2_item(req.item_text, req.pdb)
         .map_err(|e| anyhow::anyhow!("Failed to parse PoE2 item: {e}"))?;
     let (_, meta) = poe2_craft_solver::state_from_parsed(&parsed);
@@ -330,20 +349,24 @@ pub(crate) fn advise_item_v3_offline(req: &CraftAdvisorRequest<'_>) -> Result<Cr
     price_req.poe2price_bin = req.bin_override.map(Path::to_path_buf);
     price_req.parsed = Some(parsed);
     price_req.finishing_cost_div = Some(fin.total_div);
+    price_req.preloaded_model = Some(Arc::clone(local_model));
+    price_req.preloaded_overrides = Some(Arc::clone(model_overrides));
 
     let pricing = poe2_merchant::price_item_v3(&price_req)?;
+    let epd = req.prices.effective_epd();
     poe2_merchant::advise_item_v3_with_evaluator(req, pricing, |texts| {
-        poe2_merchant::craft_advisor::price_outcome_texts_with_local_model(
-            texts,
-            req.league,
-            req.league_dir,
-            req.prices.effective_epd(),
-            true,
-            req.no_cache,
-            req.bin_override,
-            req.pdb,
-        )
+        price_outcome_texts_with_loaded_model(texts, local_model, model_overrides, epd, req.pdb)
     })
+}
+
+/// Run the V3 Craft Advisor strictly offline (`offline = true` for Stage A local model, Stage B
+/// disk-cached live comps only, and Stage C outcome pricing), making ZERO subprocess or network
+/// calls so `--cached` runs complete in `<1s` without tripping HTTP 429.
+#[allow(dead_code)]
+pub(crate) fn advise_item_v3_offline(req: &CraftAdvisorRequest<'_>) -> Result<CraftAdvisorReport> {
+    let local_model = load_local_factor_model_cached_arc(req.league_dir, req.league);
+    let model_overrides = load_model_overrides_cached_arc(req.league_dir);
+    advise_item_v3_offline_with_model(req, &local_model, &model_overrides)
 }
 
 /// Returns `true` if `top_kind` represents a Forgemark (`Hide` / `Gold` / `Iron`) crafting move
@@ -376,11 +399,14 @@ pub(crate) fn map_advisor_move_to_kind(mv: &AdvisorMove) -> &'static str {
     if id == "vendor" || badge == "VENDOR" {
         return "VENDOR";
     }
-    if id == "fracturing_orb" || badge == "FRACTURE" {
+    if id == "fracturing_orb" || id.contains("fractur") || badge == "FRACTURE" {
         return "FRACTURE";
     }
     if id == "socket_astrid" || badge == "ASTRID" {
         return "SOCKET_ASTRID";
+    }
+    if id.starts_with("omen_of_light") || id.contains("omen_of_light") || badge == "LIGHT" {
+        return "OMEN_LIGHT";
     }
     if id.starts_with("essence_horror") || badge == "HORROR" {
         return "HORROR";
@@ -388,7 +414,7 @@ pub(crate) fn map_advisor_move_to_kind(mv: &AdvisorMove) -> &'static str {
     if id.starts_with("essence_") || badge == "BREACH" || badge == "ESSENCE" || badge == "ALLOY" {
         return "ESSENCE_RARE";
     }
-    if id.starts_with("magic_alchemy") || badge == "ALCHEMY" {
+    if id.starts_with("magic_alchemy") || id.contains("alchemy") || badge == "ALCHEMY" {
         return "ALCHEMY";
     }
     if id.starts_with("annul_") || badge == "ANNUL" {
@@ -397,14 +423,29 @@ pub(crate) fn map_advisor_move_to_kind(mv: &AdvisorMove) -> &'static str {
     if id == "void_flux" || badge == "FLUX" {
         return "VOID_FLUX";
     }
-    if id == "desecrate_liege_open_p" {
+    // Match ALL Abyssal Lord Omen desecrates (`liege`, `sovereign`, `blackblooded`) across open
+    // and full-side variants while excluding Sovereign Iron / Sovereign Alloy.
+    if id.contains("liege")
+        || id.contains("blackblooded")
+        || (id.contains("sovereign") && !id.contains("iron") && !id.contains("alloy"))
+    {
         return "LORD_DESEC";
     }
-    if id == "desecrate_open_p" {
-        return "RIB_P";
+    if id.starts_with("desecrate_") {
+        let is_suffix = id.ends_with("_s");
+        if id.contains("ancient") {
+            return if is_suffix {
+                "ANCIENT_RIB_S"
+            } else {
+                "ANCIENT_RIB_P"
+            };
+        }
+        return if is_suffix { "RIB_S" } else { "RIB_P" };
     }
-    if id == "desecrate_open_s" {
-        return "RIB_S";
+    // Handle Bloodvial combo moves explicitly BEFORE `id.starts_with("forgemark")` so
+    // `forgemark_plus_bloodvial` is never mislabeled plain `HIDE_35`.
+    if id == "forgemark_plus_bloodvial" || id.contains("bloodvial") {
+        return "ELDRA";
     }
     if id == "forgemark_2x" {
         return "HIDE_2X_P";
@@ -415,11 +456,17 @@ pub(crate) fn map_advisor_move_to_kind(mv: &AdvisorMove) -> &'static str {
     if id.starts_with("whittle") || badge == "WHITTLE" {
         return "WHITTLE";
     }
+    if id == "finish_catalyse" {
+        return "CATALYSE";
+    }
     if id.starts_with("finish") || badge == "FINISH" {
         return "FINISH";
     }
     if badge == "EXALT" || id.contains("exalt") {
         return "EXALT_P";
+    }
+    if id.contains("3to1") || id.contains("reforge") {
+        return "REFORGE_3TO1";
     }
 
     let low = mv.short_name.to_ascii_lowercase();
@@ -435,9 +482,17 @@ pub(crate) fn map_advisor_move_to_kind(mv: &AdvisorMove) -> &'static str {
         || low.contains("crimson iron")
         || low.contains("hide");
 
-    if low.contains("horror") {
+    if low.contains("3-to-1") || low.contains("reforge") {
+        "REFORGE_3TO1"
+    } else if low.contains("fractur") {
+        "FRACTURE"
+    } else if low.contains("alchemy") {
+        "ALCHEMY"
+    } else if id.contains("horror") || low.contains("horror") {
         "HORROR"
-    } else if low.contains("essence") {
+    } else if id.contains("alloy") || low.contains("alloy") {
+        "SOV_ALLOY"
+    } else if id.contains("essence") || low.contains("essence") {
         "ESSENCE_RARE"
     } else if low.contains("omen of light") {
         "OMEN_LIGHT"
@@ -450,11 +505,11 @@ pub(crate) fn map_advisor_move_to_kind(mv: &AdvisorMove) -> &'static str {
         "ELDRA"
     } else if low.contains("void flux") {
         "VOID_FLUX"
-    } else if low.contains("whittl") {
+    } else if id.contains("whittl") || low.contains("whittl") {
         "WHITTLE"
-    } else if low.contains("annul") {
+    } else if id.contains("annul") || low.contains("annul") {
         "ANNUL"
-    } else if low.contains("chaos") {
+    } else if id.contains("chaos") || low.contains("chaos") {
         "CHAOS_1C"
     } else if low.contains("exalt") {
         "EXALT_P"
@@ -464,17 +519,25 @@ pub(crate) fn map_advisor_move_to_kind(mv: &AdvisorMove) -> &'static str {
         } else {
             "HIDE_35"
         }
+    } else if low.contains("ulaman")
+        || low.contains("amanamu")
+        || low.contains("kurgal")
+        || low.contains("omen of the liege")
+        || low.contains("omen of the sovereign")
+        || low.contains("omen of the blackblooded")
+    {
+        "LORD_DESEC"
     } else if low.contains("desecrat")
         || low.contains("unveil")
         || badge == "DESECRATE"
         || badge == "CYCLE"
     {
         "RIB_P"
-    } else if low.contains("transmut") {
+    } else if id.contains("transmut") || low.contains("transmut") {
         "TRANSMUTE"
-    } else if low.contains("augment") {
+    } else if id.contains("augment") || low.contains("augment") {
         "AUGMENT"
-    } else if low.contains("regal") {
+    } else if id.contains("regal") || low.contains("regal") {
         "REGAL"
     } else {
         "CRAFT"
@@ -1173,6 +1236,7 @@ pub(crate) fn evaluate_trade_stash_entries_v3_at(
     }
 
     let now_epoch_s = now.timestamp();
+    let (current_model_fp, latest_model_mtime_s) = current_model_mtime_state(league_dir);
     let meta_path = craft_stash_verdict_meta_path(league_dir);
     let meta_file_exists = meta_path.is_file();
     let prev_meta = load_verdict_meta(&meta_path);
@@ -1208,15 +1272,19 @@ pub(crate) fn evaluate_trade_stash_entries_v3_at(
                 if is_unavailable_or_check_verdict(prev, item_meta) {
                     return None;
                 }
-                // Enforce the 6h price TTL against the item's true original pricing timestamp
-                // (never re-stamped on reuse).
+                // Enforce the 6h price TTL AND local model / overrides mtime freshness against
+                // the item's true original pricing metadata (never re-stamped on reuse).
                 let resolved_meta = if let Some(m) = item_meta {
-                    if is_verdict_expired(m.priced_at_epoch_s, now_epoch_s) {
+                    if is_verdict_expired(m.priced_at_epoch_s, now_epoch_s)
+                        || is_verdict_model_stale(m, &current_model_fp, latest_model_mtime_s)
+                    {
                         return None;
                     }
                     m.clone()
                 } else if let Some(sheet_ts) = legacy_sheet_ts {
-                    if is_verdict_expired(sheet_ts, now_epoch_s) {
+                    if is_verdict_expired(sheet_ts, now_epoch_s)
+                        || (latest_model_mtime_s > 0 && latest_model_mtime_s > sheet_ts)
+                    {
                         return None;
                     }
                     CraftStashVerdictMeta {
@@ -1226,6 +1294,7 @@ pub(crate) fn evaluate_trade_stash_entries_v3_at(
                         } else {
                             "LegacyCached".to_string()
                         },
+                        model_fingerprint: current_model_fp.clone(),
                     }
                 } else if meta_file_exists {
                     // Sidecar exists on disk but lacks provenance for this item -> force re-price.
@@ -1235,6 +1304,7 @@ pub(crate) fn evaluate_trade_stash_entries_v3_at(
                     CraftStashVerdictMeta {
                         priced_at_epoch_s: now_epoch_s,
                         price_source: "Cached".to_string(),
+                        model_fingerprint: current_model_fp.clone(),
                     }
                 };
                 Some((prev, resolved_meta))
@@ -1278,9 +1348,11 @@ pub(crate) fn evaluate_trade_stash_entries_v3_at(
             );
         }
 
-        // Pass 1: Run V3 Craft Advisor with `allow_live_comps: false` directly against our
-        // in-memory cached native LocalFactorModel (`<2ms`/item, zero external subprocesses).
-        let offline_mode = !allow_live_comps;
+        // Pass 1: Run V3 Craft Advisor with `allow_live_comps: false` directly against ONE
+        // pre-loaded `Arc<LocalFactorModel>` + `Arc<ModelOverridesFile>` (zero per-batch cache
+        // mutex / `fs::metadata` overhead across Depth-1 & Depth-2).
+        let local_model = load_local_factor_model_cached_arc(league_dir, league);
+        let model_overrides = load_model_overrides_cached_arc(league_dir);
         let mut reports: Vec<std::result::Result<CraftAdvisorReport, String>> =
             Vec::with_capacity(total_unique);
         for (idx, group) in unsolved_groups.iter().enumerate() {
@@ -1296,12 +1368,8 @@ pub(crate) fn evaluate_trade_stash_entries_v3_at(
                 poesessid,
                 bin_override: None,
             };
-            let res = if offline_mode {
-                advise_item_v3_offline(&req)
-            } else {
-                advise_item_v3(&req)
-            }
-            .map_err(|e| format!("{e:#}"));
+            let res = advise_item_v3_offline_with_model(&req, &local_model, &model_overrides)
+                .map_err(|e| format!("{e:#}"));
             reports.push(res);
             let done = idx + 1;
             if total_unique >= 8 && (done.is_multiple_of(25) || done == total_unique) {
@@ -1357,6 +1425,8 @@ pub(crate) fn evaluate_trade_stash_entries_v3_at(
             }
         }
 
+        // Re-read model mtime fingerprint after Pass 2 in case live comps updated `local_factor_model.json`.
+        let (final_model_fp, _) = current_model_mtime_state(league_dir);
         for (group, rep) in unsolved_groups.into_iter().zip(reports) {
             match rep {
                 Ok(report) => {
@@ -1373,6 +1443,7 @@ pub(crate) fn evaluate_trade_stash_entries_v3_at(
                             CraftStashVerdictMeta {
                                 priced_at_epoch_s: now_epoch_s,
                                 price_source: src_label.clone(),
+                                model_fingerprint: final_model_fp.clone(),
                             },
                         );
                         results[orig_idx] = Some(classified);
@@ -1386,6 +1457,7 @@ pub(crate) fn evaluate_trade_stash_entries_v3_at(
                             CraftStashVerdictMeta {
                                 priced_at_epoch_s: now_epoch_s,
                                 price_source: "Skipped".to_string(),
+                                model_fingerprint: final_model_fp.clone(),
                             },
                         );
                         results[orig_idx] = Some(skipped);
@@ -1552,6 +1624,7 @@ pub(crate) fn reconcile_degraded_craft_stash_sheet(
                 } else {
                     "Cached".to_string()
                 },
+                model_fingerprint: String::new(),
             });
         if !is_verdict_expired(orig_meta.priced_at_epoch_s, now_epoch_s) {
             preserved_non_expired += 1;
@@ -1599,8 +1672,17 @@ pub(crate) fn reconcile_degraded_craft_stash_sheet(
 /// `Item Class: Unknown`, or Magic items whose explicit mod lines were stripped) so `--refresh`
 /// re-fetches and rebuilds them cleanly. Returns the number of evicted entries.
 pub fn purge_corrupted_item_cache(cache: &mut HashMap<String, TradeStashEntry>) -> usize {
+    purge_corrupted_item_cache_with_db(cache, &Poe2Db::empty())
+}
+
+/// Evict stale or corrupted `craft_stash_item_cache.json` entries using `pdb` (`poe2db_1_0.json`)
+/// for data-driven stale merged-prefix eviction. Returns the number of evicted entries.
+pub fn purge_corrupted_item_cache_with_db(
+    cache: &mut HashMap<String, TradeStashEntry>,
+    pdb: &Poe2Db,
+) -> usize {
     let before = cache.len();
-    cache.retain(|_, entry| !is_corrupted_item_text(&entry.item_text));
+    cache.retain(|_, entry| !is_corrupted_item_text_with_db(&entry.item_text, pdb));
     before.saturating_sub(cache.len())
 }
 
@@ -1608,6 +1690,7 @@ fn load_craft_stash_item_cache(
     path: &Path,
     from_cache_only: bool,
     force_rescan: bool,
+    pdb: &Poe2Db,
 ) -> HashMap<String, TradeStashEntry> {
     if force_rescan && !from_cache_only {
         eprintln!(
@@ -1637,7 +1720,7 @@ fn load_craft_stash_item_cache(
             HashMap::new()
         }
     };
-    let purged = purge_corrupted_item_cache(&mut item_cache);
+    let purged = purge_corrupted_item_cache_with_db(&mut item_cache, pdb);
     if purged > 0 {
         eprintln!(
             "[craft-stash] purged {purged} corrupted/stale item_cache entries for clean re-fetch"
@@ -1684,9 +1767,21 @@ pub fn run_craft_stash_scan(
     }
 
     let league_dir = league_state_dir(&opts.state_dir, &opts.league);
+    let poe2db_path = resolve_solver_artifact(
+        &opts.state_dir,
+        &opts.data_dir,
+        &opts.league,
+        "poe2db_1_0.json",
+    );
+    let pdb = load_poe2db_checked(poe2db_path.as_deref())?;
+
     let item_cache_path = league_dir.join("craft_stash_item_cache.json");
-    let mut item_cache: HashMap<String, TradeStashEntry> =
-        load_craft_stash_item_cache(&item_cache_path, opts.from_cache_only, opts.force_rescan);
+    let mut item_cache: HashMap<String, TradeStashEntry> = load_craft_stash_item_cache(
+        &item_cache_path,
+        opts.from_cache_only,
+        opts.force_rescan,
+        &pdb,
+    );
 
     let poesessid: Option<String> = trade.and_then(TradeClient::current_session_cookie);
 
@@ -1762,14 +1857,6 @@ pub fn run_craft_stash_scan(
         eprintln!("[craft-stash] {diag}");
     }
 
-    let poe2db_path = resolve_solver_artifact(
-        &opts.state_dir,
-        &opts.data_dir,
-        &opts.league,
-        "poe2db_1_0.json",
-    );
-    let pdb = load_poe2db_checked(poe2db_path.as_deref())?;
-
     let ninja = NinjaClient::new(opts.state_dir.join("ninja"));
     let book = ninja.load_cached_book(&opts.league);
     let solver_prices = solver_prices_from_book(&book);
@@ -1781,7 +1868,7 @@ pub fn run_craft_stash_scan(
 
     let existing_items: Option<HashMap<String, CraftStashItem>> =
         if !opts.from_cache_only && !opts.force_rescan {
-            load_reusable_existing_items(&sheet_path, poe2db_path.as_deref())
+            load_reusable_existing_items(&sheet_path, poe2db_path.as_deref(), &league_dir)
         } else {
             None
         };
@@ -1866,15 +1953,29 @@ pub(crate) fn discover_cached_tabs_and_tags(cache_path: &Path) -> (Vec<String>, 
 }
 
 /// Load existing `craft_stash_sheet.json` items for incremental reuse, invalidating the cache if
-/// `poe2db_1_0.json` is newer than `sheet_path`.
+/// `poe2db_1_0.json`, `local_factor_model.json`, or `model_overrides.json` is newer than
+/// `sheet_path`.
 fn load_reusable_existing_items(
     sheet_path: &Path,
     poe2db_path: Option<&Path>,
+    league_dir: &Path,
 ) -> Option<HashMap<String, CraftStashItem>> {
     let sheet_mtime = path_mtime(sheet_path)?;
     if let Some(pdb) = poe2db_path
         && let Some(pdb_mtime) = path_mtime(pdb)
         && pdb_mtime > sheet_mtime
+    {
+        return None;
+    }
+    let model_path = local_factor_model_path(league_dir);
+    if let Some(model_mtime) = path_mtime(&model_path)
+        && model_mtime > sheet_mtime
+    {
+        return None;
+    }
+    let overrides_path = model_overrides_path(league_dir);
+    if let Some(overrides_mtime) = path_mtime(&overrides_path)
+        && overrides_mtime > sheet_mtime
     {
         return None;
     }
@@ -2559,9 +2660,10 @@ mod tests {
         entries.insert("cs-1".into(), sample_entry("cs-1", "Wisdom1", 0, 0));
         std::fs::write(&cache_path, serde_json::to_vec(&entries).unwrap()).unwrap();
 
-        assert_eq!(load_craft_stash_item_cache(&cache_path, false, false).len(), 1);
+        let pdb = Poe2Db::empty();
+        assert_eq!(load_craft_stash_item_cache(&cache_path, false, false, &pdb).len(), 1);
         assert!(
-            load_craft_stash_item_cache(&cache_path, false, true).is_empty(),
+            load_craft_stash_item_cache(&cache_path, false, true, &pdb).is_empty(),
             "force_rescan=true must bypass craft_stash_item_cache.json"
         );
         let _ = std::fs::remove_dir_all(&dir);
@@ -2813,6 +2915,7 @@ Item Level: 75
             CraftStashVerdictMeta {
                 priced_at_epoch_s: t0.timestamp(),
                 price_source: "Unavailable".to_string(),
+                model_fingerprint: String::new(),
             },
         );
         save_verdict_meta(&craft_stash_verdict_meta_path(&dir), &meta);
@@ -2882,6 +2985,7 @@ Item Level: 75
             CraftStashVerdictMeta {
                 priced_at_epoch_s: t0.timestamp(),
                 price_source: "LiveCompsAndMl".to_string(),
+                model_fingerprint: String::new(),
             },
         );
         save_verdict_meta(&meta_path, &initial_meta);
@@ -3215,6 +3319,256 @@ Item Level: 75
         let disk_sheet = CraftStashSheet::load(&sheet_path).expect("reload saved sheet");
         assert_eq!(disk_sheet.tabs["Wisdom1"].craft, 1);
         assert_eq!(disk_sheet.tabs["Wisdom1"].sell, 2);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn k27_map_advisor_move_to_kind_classifies_lords_bloodvial_mdp_light_and_catalyse() {
+        let cases: &[(&str, &str, &str, &str, OrbBucket, &str)] = &[
+            (
+                "desecrate_sovereign_full_s",
+                "DESECRATE",
+                "Sovereign (Ulaman) + D.Necro",
+                "LORD_DESEC",
+                OrbBucket::Desecrate,
+                "LORD",
+            ),
+            (
+                "desecrate_blackblooded_open_p",
+                "DESECRATE",
+                "Blackblooded (Kurgal) Prefix",
+                "LORD_DESEC",
+                OrbBucket::Desecrate,
+                "LORD",
+            ),
+            (
+                "desecrate_liege_full_p",
+                "DESECRATE",
+                "Liege (Amanamu) + S.Necro",
+                "LORD_DESEC",
+                OrbBucket::Desecrate,
+                "LORD",
+            ),
+            (
+                "forgemark_plus_bloodvial",
+                "HIDE",
+                "Incurable Hide + Bloodvial of Eldra",
+                "ELDRA",
+                OrbBucket::ExaltOmen,
+                "ELDRA",
+            ),
+            (
+                "mdp_restart_3to1",
+                "MDP",
+                "3-to-1 Reforge",
+                "REFORGE_3TO1",
+                OrbBucket::TransmuteAug,
+                "3:1",
+            ),
+            (
+                "mdp_fracturing_orb",
+                "MDP",
+                "Fracturing Orb",
+                "FRACTURE",
+                OrbBucket::ExaltOmen,
+                "FRAC",
+            ),
+            (
+                "mdp_orb_of_alchemy",
+                "MDP",
+                "Orb of Alchemy",
+                "ALCHEMY",
+                OrbBucket::TransmuteAug,
+                "ALCH",
+            ),
+            (
+                "omen_of_light_annul",
+                "LIGHT",
+                "Light + Annul",
+                "OMEN_LIGHT",
+                OrbBucket::ExaltOmen,
+                "LIGHT",
+            ),
+            (
+                "finish_catalyse",
+                "FINISH",
+                "Adaptive Catalyst Q20%",
+                "CATALYSE",
+                OrbBucket::ExaltOmen,
+                "CATAL",
+            ),
+        ];
+
+        for &(move_id, badge, short_name, exp_kind, exp_bucket, exp_tag) in cases {
+            let mv = AdvisorMove {
+                move_id: move_id.into(),
+                badge: badge.into(),
+                short_name: short_name.into(),
+                ..Default::default()
+            };
+            let kind = map_advisor_move_to_kind(&mv);
+            assert_eq!(kind, exp_kind, "move_id={move_id} mapped to wrong kind");
+            assert_ne!(kind, "CRAFT", "move_id={move_id} must not fall through to CRAFT");
+            let bucket = OrbBucket::classify(CraftVerdict::Craft, kind, short_name);
+            assert_eq!(bucket, exp_bucket, "move_id={move_id} mapped to wrong OrbBucket");
+            assert_ne!(
+                bucket,
+                OrbBucket::Other,
+                "move_id={move_id} must not fall through to OrbBucket::Other"
+            );
+            let tag = short_tag_for_move(CraftVerdict::Craft, kind, short_name);
+            assert_eq!(tag, exp_tag, "move_id={move_id} mapped to wrong short tag");
+        }
+    }
+
+    #[test]
+    fn k27_verdict_cache_invalidates_when_local_model_or_overrides_mtime_advances() {
+        let dir = std::env::temp_dir().join(format!(
+            "poe2_craft_stash_model_mtime_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let model_path = local_factor_model_path(&dir);
+        let overrides_path = model_overrides_path(&dir);
+        std::fs::write(&model_path, "{}").unwrap();
+        std::fs::write(&overrides_path, "{}").unwrap();
+
+        let base_time = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_766_700_000);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&model_path)
+            .unwrap()
+            .set_modified(base_time)
+            .unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&overrides_path)
+            .unwrap()
+            .set_modified(base_time)
+            .unwrap();
+
+        let (fp_initial, _) = current_model_mtime_state(&dir);
+
+        let mut e0 = sample_entry("item-mtime", "Wisdom1", 0, 0);
+        e0.item_text = "Item Class: Boots\nRarity: Rare\nStorm Stride\nSekhema Sandals\n--------\nItem Level: 82\n--------\n+30 to maximum Energy Shield".into();
+
+        let mut cached_item = classify_v3_advisor_item(
+            &e0,
+            &make_v3_report(
+                2.5,
+                "stop",
+                "STOP",
+                "Sell As-Is",
+                2.5,
+                0.0,
+                V3PriceSource::LocalModel,
+            ),
+            Some(&SolverPrices::empty(25.0, 250.0)),
+        );
+        cached_item.summary_line = "CACHED_MODEL_SENTINEL".into();
+        let mut cached_map = HashMap::new();
+        cached_map.insert(cached_item.id.clone(), cached_item);
+
+        let t0 = DateTime::parse_from_rfc3339("2026-12-26T00:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let meta_path = craft_stash_verdict_meta_path(&dir);
+        let mut initial_meta = HashMap::new();
+        initial_meta.insert(
+            "item-mtime".to_string(),
+            CraftStashVerdictMeta {
+                priced_at_epoch_s: t0.timestamp(),
+                price_source: "LocalModel".to_string(),
+                model_fingerprint: fp_initial,
+            },
+        );
+        save_verdict_meta(&meta_path, &initial_meta);
+
+        let pdb = Poe2Db::empty();
+        let prices = SolverPrices::empty(25.0, 250.0);
+
+        // 1. Unchanged model & overrides within 6h TTL -> reused
+        let sheet_same = evaluate_trade_stash_entries_v3_at(
+            vec![e0.clone()],
+            "Conquerors of Wraeclast",
+            &dir,
+            "TestExile#1234",
+            &HashMap::new(),
+            &pdb,
+            &prices,
+            Some(&cached_map),
+            0.0,
+            false,
+            None,
+            t0 + chrono::Duration::minutes(10),
+        );
+        assert_eq!(sheet_same.items[0].summary_line, "CACHED_MODEL_SENTINEL");
+
+        // 2. Advance `local_factor_model.json` mtime -> MUST invalidate immediately even at T0+15m
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&model_path)
+            .unwrap()
+            .set_modified(base_time + std::time::Duration::from_secs(60))
+            .unwrap();
+        let sheet_after_model = evaluate_trade_stash_entries_v3_at(
+            vec![e0.clone()],
+            "Conquerors of Wraeclast",
+            &dir,
+            "TestExile#1234",
+            &HashMap::new(),
+            &pdb,
+            &prices,
+            Some(&cached_map),
+            0.0,
+            false,
+            None,
+            t0 + chrono::Duration::minutes(15),
+        );
+        assert_ne!(
+            sheet_after_model.items[0].summary_line, "CACHED_MODEL_SENTINEL",
+            "advancing local_factor_model.json mtime MUST invalidate cached 6h verdict"
+        );
+
+        // 3. Re-seed sidecar with post-model fingerprint, then advance `model_overrides.json` mtime
+        let (fp_post_model, _) = current_model_mtime_state(&dir);
+        let mut meta_post_model = HashMap::new();
+        meta_post_model.insert(
+            "item-mtime".to_string(),
+            CraftStashVerdictMeta {
+                priced_at_epoch_s: t0.timestamp(),
+                price_source: "LocalModel".to_string(),
+                model_fingerprint: fp_post_model,
+            },
+        );
+        save_verdict_meta(&meta_path, &meta_post_model);
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&overrides_path)
+            .unwrap()
+            .set_modified(base_time + std::time::Duration::from_secs(120))
+            .unwrap();
+        let sheet_after_overrides = evaluate_trade_stash_entries_v3_at(
+            vec![e0],
+            "Conquerors of Wraeclast",
+            &dir,
+            "TestExile#1234",
+            &HashMap::new(),
+            &pdb,
+            &prices,
+            Some(&cached_map),
+            0.0,
+            false,
+            None,
+            t0 + chrono::Duration::minutes(20),
+        );
+        assert_ne!(
+            sheet_after_overrides.items[0].summary_line, "CACHED_MODEL_SENTINEL",
+            "advancing model_overrides.json mtime MUST invalidate cached 6h verdict"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

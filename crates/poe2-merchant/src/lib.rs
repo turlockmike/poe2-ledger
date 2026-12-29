@@ -59,7 +59,8 @@ pub use craft_stash::{
     CRAFT_STASH_SCHEMA_VERSION, CraftStashCache, CraftStashConfig, CraftStashItem,
     CraftStashLoadStatus, CraftStashSheet, CraftStashSweepFilter, CraftStashTabMeta,
     CraftTabSummary, CraftVerdict, DEFAULT_CRAFT_STASH_CPD, OrbBucket, is_corrupted_item_text,
-    mark_craft_stash_batch_done_atomic, short_tag_for_move, toggle_craft_stash_done_atomic,
+    is_corrupted_item_text_with_db, mark_craft_stash_batch_done_atomic, short_tag_for_move,
+    toggle_craft_stash_done_atomic,
 };
 
 pub use history::{

@@ -10,9 +10,9 @@
 
 pub use crate::craft_stash::format_empty_tab_diagnostic;
 use crate::craft_stash::{
-    advise_item_v3_offline, collect_poe2price_warm_texts, discover_cached_tabs_and_tags,
-    format_compact_val, load_craft_stash_config_checked, load_done_state_checked,
-    load_poe2db_checked, map_advisor_move_to_kind, resolve_solver_artifact, solver_prices_from_book,
+    advise_item_v3_offline_with_model, discover_cached_tabs_and_tags, format_compact_val,
+    load_craft_stash_config_checked, load_done_state_checked, load_poe2db_checked,
+    map_advisor_move_to_kind, resolve_solver_artifact, solver_prices_from_book,
 };
 use crate::market::{
     NinjaClient, TradeClient, TradeMerchantEntry, atomic_write_bytes, filter_merchant_entries,
@@ -22,7 +22,10 @@ use crate::state::{HudTheme, league_state_dir};
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Utc};
 use poe2_craft_solver::{Poe2Db, SolverPrices};
-use poe2_merchant::craft_advisor::eval::price_outcome_texts_with_local_model;
+use poe2_merchant::craft_advisor::eval::price_outcome_texts_with_loaded_model;
+use poe2_merchant::local_model::{
+    load_local_factor_model_cached_arc, load_model_overrides_cached_arc,
+};
 use poe2_merchant::{
     CraftAdvisorReport, CraftAdvisorRequest, DEFAULT_GRID_DIM, DoneState,
     INFLATION_BLEED_ALERT_PCT, QUAD_GRID_DIM, RateHistory, RepriceAction,
@@ -37,6 +40,10 @@ pub use poe2_merchant::{
     DEFAULT_GRID_H, DEFAULT_GRID_W, DEFAULT_GRID_X, DEFAULT_GRID_Y, GridRect, RepriceItem,
     RepriceSheet, RepriceTabMeta, ordered_tabs, reprice_sheet_path,
 };
+
+/// Maximum number of merchant listing groups per scan promoted to Pass 2 live Trade2 comp
+/// confirmation so large stale merchant tabs stay polite on GGG Trade2 rate limits.
+pub const MAX_MERCHANT_LIVE_COMP_CONFIRMATIONS: usize = 12;
 
 /// Parameters for running a native Merchant Tab Trade2 scan + V3 velocity reprice pass.
 #[derive(Debug, Clone)]
@@ -382,6 +389,17 @@ pub fn classify_merchant_item_with_rates(
     let high_roll_unique =
         poe2_merchant::analyze_unique_rolls(&entry.item_text).filter(|r| r.is_high_roll);
 
+    let craft_net_floor = if min_craft_net_div.is_finite() && min_craft_net_div > 1.5 {
+        min_craft_net_div
+    } else {
+        1.5
+    };
+    let qualifies_for_craft = opt_ev_d >= ask_div * 1.05
+        && craft_net_d >= craft_net_floor
+        && top_kind != "STOP"
+        && top_kind != "VENDOR"
+        && !craft_tip.is_empty();
+
     let (action, new_price, reason) = if ask_div <= 0.0 {
         (
             RepriceAction::Hold,
@@ -443,6 +461,10 @@ pub fn classify_merchant_item_with_rates(
                 ),
             )
         }
+    } else if qualifies_for_craft {
+        // Prioritize profitable craft-and-relist BEFORE stale-age CUT branches so unfinished
+        // items with strong +EV crafts are pulled to craft instead of dumped below craft value.
+        (RepriceAction::Craft, current_price.clone(), craft_tip)
     } else if age_hours >= 24.0 {
         // Pass 3: Listing-Age Velocity Decay toward `fast_div` / live `q25` floor (24h / 48h / 72h).
         let target_div =
@@ -552,18 +574,6 @@ pub fn classify_merchant_item_with_rates(
                 ),
             )
         }
-    } else if opt_ev_d >= ask_div * 1.05
-        && craft_net_d
-            >= if min_craft_net_div.is_finite() && min_craft_net_div > 1.5 {
-                min_craft_net_div
-            } else {
-                1.5
-            }
-        && top_kind != "STOP"
-        && top_kind != "VENDOR"
-        && !craft_tip.is_empty()
-    {
-        (RepriceAction::Craft, current_price.clone(), craft_tip)
     } else {
         let why = if age_hours < 4.0 {
             format!(
@@ -632,13 +642,59 @@ pub fn classify_merchant_item_with_rates(
     }
 }
 
+/// Select up to `cap` merchant listing group indices for Pass 2 live Trade2 comp confirmation.
+///
+/// Each tuple in `candidates` is `(group_idx, ml_div, max_ask_div, max_age_hours)`.
+/// Only groups qualifying under `ml_div >= 2.0 || max_age_hours >= 24.0` are eligible, prioritized
+/// by `ml_div.max(max_ask_div)` descending (highest-value listings confirmed first, with
+/// deterministic tie-breaking on `max_age_hours` descending then `group_idx` ascending).
+pub(crate) fn select_merchant_live_comp_group_indices(
+    candidates: &[(usize, f64, f64, f64)],
+    allow_live_comps: bool,
+    cap: usize,
+) -> HashSet<usize> {
+    if !allow_live_comps || cap == 0 {
+        return HashSet::new();
+    }
+    let mut eligible: Vec<(usize, f64, f64)> = candidates
+        .iter()
+        .filter_map(|&(g_idx, ml_div, max_ask_div, max_age_hours)| {
+            let clean_ml = if ml_div.is_finite() { ml_div.max(0.0) } else { 0.0 };
+            let clean_ask = if max_ask_div.is_finite() {
+                max_ask_div.max(0.0)
+            } else {
+                0.0
+            };
+            let clean_age = if max_age_hours.is_finite() {
+                max_age_hours.max(0.0)
+            } else {
+                0.0
+            };
+            if clean_ml >= 2.0 || clean_age >= 24.0 {
+                Some((g_idx, clean_ml.max(clean_ask), clean_age))
+            } else {
+                None
+            }
+        })
+        .collect();
+    eligible.sort_by(|a, b| {
+        b.1.total_cmp(&a.1)
+            .then_with(|| b.2.total_cmp(&a.2))
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    eligible.truncate(cap);
+    eligible.into_iter().map(|(g_idx, _, _)| g_idx).collect()
+}
+
 /// Evaluate all fetched [`TradeMerchantEntry`] items with the 3-pass V3 Velocity-Driven Repricer:
-/// - **Pass 1 (`0` Trade2 calls):** Run `fetch_poe2price_batch` across all unique listed items
-///   (including normalized/projected unfinished defence variants).
-/// - **Pass 2 (Selective Live Trade2 Comps):** For items where `ml_div >= 2.0` OR `age_hours >= 24.0`
-///   (and `allow_live_comps == true`), run `advise_item_v3` with `allow_live_comps: true` (using
-///   `poesessid` if available); cheap fresh items (`ml_div < 2.0 && age_hours < 24.0`) run with
-///   `allow_live_comps: false` directly off the Pass 1 batch cache.
+/// - **Pass 1 (`0` Trade2 calls):** Score all unique listed items once via a pre-loaded
+///   `Arc<LocalFactorModel>` + `Arc<ModelOverridesFile>` (`predict_item_local_scalar`, including
+///   exact `Q20 + Greater Iron Runes` unfinished defence projection).
+/// - **Pass 2 (Capped Selective Live Trade2 Comps):** Among items where `ml_div >= 2.0` OR
+///   `age_hours >= 24.0` (and `allow_live_comps == true`), confirm the top
+///   [`MAX_MERCHANT_LIVE_COMP_CONFIRMATIONS`] (`12`) highest-value groups (sorted by
+///   `ml_div.max(ask_div)` descending) via `advise_item_v3` with `allow_live_comps: true`; all
+///   other items run offline directly against the pre-loaded local model + disk-cached comps.
 /// - **Pass 3 (Listing-Age Price Decay):** Apply 24h / 48h / 72h velocity decay toward `fast_div` /
 ///   live `q25` floor + clean PoE2 price rounding (`1c` floor) + auto-detected `12`/`24` quad grids.
 #[allow(clippy::too_many_arguments)]
@@ -662,6 +718,7 @@ pub fn evaluate_merchant_entries_v3(
     struct ListingGroup<'a> {
         text: &'a str,
         max_age_hours: f64,
+        max_ask_div: f64,
         indices: Vec<usize>,
     }
 
@@ -669,8 +726,10 @@ pub fn evaluate_merchant_entries_v3(
     let mut text_to_group: HashMap<&str, usize> = HashMap::new();
     for (idx, entry) in entries.iter().enumerate() {
         let age_h = compute_age_hours(&entry.indexed_utc, now).unwrap_or(0.0);
+        let ask_d = ask_to_div(entry.price_amount, &entry.price_currency, cpd, epd);
         if let Some(&g_idx) = text_to_group.get(entry.item_text.as_str()) {
             groups[g_idx].max_age_hours = groups[g_idx].max_age_hours.max(age_h);
+            groups[g_idx].max_ask_div = groups[g_idx].max_ask_div.max(ask_d);
             groups[g_idx].indices.push(idx);
         } else {
             let g_idx = groups.len();
@@ -678,12 +737,12 @@ pub fn evaluate_merchant_entries_v3(
             groups.push(ListingGroup {
                 text: entry.item_text.as_str(),
                 max_age_hours: age_h,
+                max_ask_div: ask_d,
                 indices: vec![idx],
             });
         }
     }
 
-    let offline_mode = !allow_live_comps;
     let mut reports_by_idx: Vec<Option<CraftAdvisorReport>> = vec![None; total_entries];
     if !groups.is_empty() {
         let total_unique = groups.len();
@@ -693,41 +752,42 @@ pub fn evaluate_merchant_entries_v3(
             );
         }
 
-        // Pass 1: Native LocalFactorModel prior (`0` Trade2 calls, `<5ms` across all unique items).
+        // Load LocalFactorModel + ModelOverridesFile ONCE for the entire sheet (zero per-item
+        // double-projection or cache mutex/metadata thrash).
+        let local_model = load_local_factor_model_cached_arc(league_dir, league);
+        let model_overrides = load_model_overrides_cached_arc(league_dir);
+
+        // Pass 1: Native LocalFactorModel prior (`0` Trade2 calls, `<5ms` across all unique items,
+        // preserving exact `Q20 + Greater Iron Runes` projection via `predict_item_local_scalar`).
         let unique_texts: Vec<&str> = groups.iter().map(|g| g.text).collect();
-        let (warm_texts, per_group_indices) = collect_poe2price_warm_texts(&unique_texts, pdb);
-        let warm_refs: Vec<&str> = warm_texts.iter().map(String::as_str).collect();
-        let batch_divs = price_outcome_texts_with_local_model(
-            &warm_refs,
-            league,
-            league_dir,
+        let group_ml_divs: Vec<f64> = price_outcome_texts_with_loaded_model(
+            &unique_texts,
+            &local_model,
+            &model_overrides,
             epd,
-            offline_mode,
-            false,
-            None,
             pdb,
-        );
+        )
+        .into_iter()
+        .map(|opt| opt.unwrap_or(0.0))
+        .collect();
 
-        let group_ml_divs: Vec<f64> = per_group_indices
+        // Pass 2: Capped selective live Trade2 comp confirmation (top `MAX_MERCHANT_LIVE_COMP_CONFIRMATIONS`
+        // prioritized by `ml_div.max(ask_div)` descending among `ml_div >= 2.0 || age_hours >= 24.0`).
+        let live_candidates: Vec<(usize, f64, f64, f64)> = groups
             .iter()
-            .map(|&(raw_idx, proj_idx)| {
-                let raw_d = batch_divs.get(raw_idx).copied().flatten().unwrap_or(0.0);
-                let proj_d = proj_idx
-                    .and_then(|pi| batch_divs.get(pi).copied().flatten())
-                    .unwrap_or(0.0);
-                raw_d.max(proj_d)
-            })
+            .enumerate()
+            .filter(|(_, g)| !g.text.trim().is_empty())
+            .map(|(g_idx, g)| (g_idx, group_ml_divs[g_idx], g.max_ask_div, g.max_age_hours))
             .collect();
-
-        // Pass 2: Selective Live Trade2 Comps (`ml_div >= 2.0 || age_hours >= 24.0`)
-        let live_targets = groups
-            .iter()
-            .zip(&group_ml_divs)
-            .filter(|(g, ml_d)| allow_live_comps && (**ml_d >= 2.0 || g.max_age_hours >= 24.0))
-            .count();
+        let live_group_indices = select_merchant_live_comp_group_indices(
+            &live_candidates,
+            allow_live_comps,
+            MAX_MERCHANT_LIVE_COMP_CONFIRMATIONS,
+        );
+        let live_targets = live_group_indices.len();
         if live_targets > 0 {
             eprintln!(
-                "[merchant] V3 Pass 2 fetching live Trade2 comps for {live_targets}/{total_unique} high-value or stale (>=24h) listings..."
+                "[merchant] V3 Pass 2 fetching live Trade2 comps for {live_targets}/{total_unique} top high-value or stale (>=24h) listings (cap {MAX_MERCHANT_LIVE_COMP_CONFIRMATIONS})..."
             );
         }
 
@@ -735,8 +795,7 @@ pub fn evaluate_merchant_entries_v3(
             if group.text.trim().is_empty() {
                 continue;
             }
-            let ml_div = group_ml_divs[g_idx];
-            let want_live = allow_live_comps && (ml_div >= 2.0 || group.max_age_hours >= 24.0);
+            let want_live = live_group_indices.contains(&g_idx);
             let req = CraftAdvisorRequest {
                 item_text: group.text,
                 league,
@@ -749,10 +808,10 @@ pub fn evaluate_merchant_entries_v3(
                 poesessid,
                 bin_override: None,
             };
-            let advised = if offline_mode {
-                advise_item_v3_offline(&req)
-            } else {
+            let advised = if want_live {
                 advise_item_v3(&req)
+            } else {
+                advise_item_v3_offline_with_model(&req, &local_model, &model_overrides)
             };
             if let Ok(report) = advised {
                 for &orig_idx in &group.indices {
@@ -2443,5 +2502,119 @@ Item Level: 70
         assert_eq!(preserved_h, 0);
         assert!(!skip_h);
         assert_eq!(healthy.items[0].action, "HOLD");
+    }
+
+    #[test]
+    fn k27_pass2_live_comp_selection_caps_at_12_prioritized_by_value_desc() {
+        // 30 stale (>=24h) groups with varying ml_div and ask_div values, plus fresh ineligible items
+        let mut candidates: Vec<(usize, f64, f64, f64)> = Vec::new();
+        for i in 0..30usize {
+            let ml_div = (i as f64) * 0.5;
+            let ask_div = if i == 3 { 40.0 } else { (i as f64) * 0.25 };
+            candidates.push((i, ml_div, ask_div, 36.0));
+        }
+        // Fresh low-value item should never qualify
+        candidates.push((100, 0.5, 100.0, 2.0));
+
+        let selected = select_merchant_live_comp_group_indices(
+            &candidates,
+            true,
+            MAX_MERCHANT_LIVE_COMP_CONFIRMATIONS,
+        );
+        assert_eq!(selected.len(), MAX_MERCHANT_LIVE_COMP_CONFIRMATIONS);
+        assert_eq!(MAX_MERCHANT_LIVE_COMP_CONFIRMATIONS, 12);
+
+        // Group 3 has ask_div=40.0 (highest value via ml_div.max(ask_div)), and groups 19..=29
+        // have ml_div 9.5..=14.5 (next 11 highest). Together those 12 must be selected!
+        assert!(selected.contains(&3), "high ask_div item (40d) must be prioritized");
+        for hi in 19..30 {
+            assert!(selected.contains(&hi), "top-value group {hi} must be selected");
+        }
+        assert!(
+            !selected.contains(&18),
+            "13th-ranked group 18 must be excluded by cap=12"
+        );
+        assert!(
+            !selected.contains(&100),
+            "fresh item with ml_div < 2.0 must never qualify for Pass 2 live comps"
+        );
+
+        // Disabled live comps -> empty selection
+        assert!(
+            select_merchant_live_comp_group_indices(
+                &candidates,
+                false,
+                MAX_MERCHANT_LIVE_COMP_CONFIRMATIONS
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn k27_stale_unfinished_item_with_strong_craft_ev_recommends_craft_not_cut() {
+        let now = DateTime::parse_from_rfc3339("2026-12-26T18:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+
+        // 1. Stale 36h (>=24h) unfinished item listed at 5d, fair 4.5d, with +10d craft EV -> CRAFT (not CUT!)
+        let e_stale_craft =
+            make_merchant_entry("stale-craft-36h", "Boots", 0, 0, 5.0, "divine", "2026-12-25T06:00:00Z");
+        let r_strong_craft = make_advisor_report(
+            4.5,
+            3.8,
+            "essence_horror",
+            "HORROR",
+            "Essence of Horror",
+            14.5,
+            V3PriceSource::LiveCompsAndMl,
+        );
+        let res_36h = classify_merchant_item(&e_stale_craft, Some(&r_strong_craft), now, 25.0, 200.0);
+        assert_eq!(
+            res_36h.parsed_action(),
+            RepriceAction::Craft,
+            "stale 36h listing with +10d craft EV must recommend CRAFT instead of CUT: {:?}",
+            res_36h
+        );
+        assert!(res_36h.reason.contains("Essence of Horror"));
+
+        // 2. Also across 6h overpriced and 14h stale branches -> CRAFT
+        let e_6h_over =
+            make_merchant_entry("over-6h-craft", "Boots", 2, 0, 6.0, "divine", "2026-12-26T12:00:00Z");
+        let res_6h = classify_merchant_item(&e_6h_over, Some(&r_strong_craft), now, 25.0, 200.0);
+        assert_eq!(res_6h.parsed_action(), RepriceAction::Craft);
+
+        let e_14h_stale =
+            make_merchant_entry("stale-14h-craft", "Boots", 4, 0, 5.0, "divine", "2026-12-26T04:00:00Z");
+        let res_14h = classify_merchant_item(&e_14h_stale, Some(&r_strong_craft), now, 25.0, 200.0);
+        assert_eq!(res_14h.parsed_action(), RepriceAction::Craft);
+
+        // 3. Stale 36h item whose craft is STOP (locked/finished) or below threshold still routes to CUT
+        let r_stop = make_advisor_report(
+            4.5,
+            3.8,
+            "stop",
+            "STOP",
+            "Sell As-Is",
+            4.5,
+            V3PriceSource::LiveCompsAndMl,
+        );
+        let res_stop = classify_merchant_item(&e_stale_craft, Some(&r_stop), now, 25.0, 200.0);
+        assert_eq!(res_stop.parsed_action(), RepriceAction::Cut);
+
+        let r_weak_craft = make_advisor_report(
+            4.5,
+            3.8,
+            "exalt_open_p",
+            "EXALT",
+            "Exalted Orb",
+            5.4,
+            V3PriceSource::LiveCompsAndMl,
+        );
+        let res_weak = classify_merchant_item(&e_stale_craft, Some(&r_weak_craft), now, 25.0, 200.0);
+        assert_eq!(
+            res_weak.parsed_action(),
+            RepriceAction::Cut,
+            "stale 36h item with craft net below 1.5d floor must still CUT"
+        );
     }
 }
