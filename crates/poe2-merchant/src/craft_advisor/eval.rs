@@ -991,7 +991,15 @@ where
             } else {
                 0.0
             };
-            if p < 0.002 || out.fixed_value_div.is_some() {
+            // On multi-cell Cartesian moves (e.g. 3x3 stacked Forgemark reveal = 9 cells),
+            // small tail cells (< 8% probability) keep exact V_0 GBDT pricing without
+            // spending Depth-2 Continuation budget for tiny EV impact.
+            let min_cont_prob = if setup_tier > 0 && candidates[cand_idx].outcomes.len() > 5 {
+                0.08
+            } else {
+                0.002
+            };
+            if p < min_cont_prob || out.fixed_value_div.is_some() {
                 return true;
             }
             let Some(ref txt) = out.synthesized_text else {
