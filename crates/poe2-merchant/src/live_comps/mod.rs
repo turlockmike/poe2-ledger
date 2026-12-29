@@ -51,6 +51,7 @@ const TRADE2_USER_AGENT: &str = "poe2-crafting-bench/2.0 (live-comps)";
 
 // Verified PoE2 1.0 Trade2 stat IDs
 const STAT_MINION_LVL_EXP: &str = "explicit.stat_2162097452";
+#[cfg(test)]
 const STAT_MINION_LVL_DES: &str = "desecrated.stat_2162097452";
 const STAT_MELEE_LVL_EXP: &str = "explicit.stat_9187492";
 const STAT_SPELL_LVL_EXP: &str = "explicit.stat_124131830";
@@ -67,8 +68,8 @@ const STAT_MINION_CRIT_DMG_EXP: &str = "explicit.stat_1854213750";
 const STAT_MINION_SPEED_EXP: &str = "explicit.stat_3091578504";
 const STAT_MINION_ALL_RES_EXP: &str = "explicit.stat_1423639565";
 const STAT_MINION_DMG_EXP: &str = "explicit.stat_1589917703";
-const STAT_MINION_DMG_DES: &str = "desecrated.stat_1589917703";
 const STAT_MINION_DMG_RECENT_EXP: &str = "explicit.stat_2337295272";
+#[cfg(test)]
 const STAT_MINION_DMG_RECENT_DES: &str = "desecrated.stat_2337295272";
 const STAT_MAX_QUALITY_CRAFT: &str = "crafted.stat_2039822488";
 const STAT_HORROR_CRAFT: &str = "crafted.stat_2081918629";
@@ -81,6 +82,7 @@ const STAT_MORE_SPELL_DMG_IDS: [&str; 3] = [
     "explicit.stat_3217704906",
 ];
 const STAT_SPIRIT_EXP: &str = "explicit.stat_3981240776";
+const STAT_SPIRIT_IMP: &str = "implicit.stat_3981240776";
 const STAT_PCT_SPIRIT_EXP: &str = "explicit.stat_3984865854";
 const STAT_RARITY_EXP: &str = "explicit.stat_3917489142";
 const STAT_RARITY_IMP: &str = "implicit.stat_3917489142";
@@ -90,6 +92,8 @@ const STAT_CHAOS_DMG_EXP: &str = "explicit.stat_736967255";
 const STAT_PHYS_DMG_EXP: &str = "explicit.stat_1509134228";
 const STAT_ATK_SPEED_EXP: &str = "explicit.stat_681332047";
 const STAT_CRIT_CHANCE_EXP: &str = "explicit.stat_587431675";
+const STAT_WEAPON_LOCAL_CRIT_CHANCE_EXP: &str = "explicit.stat_2375316951";
+const STAT_ATK_CRIT_CHANCE_EXP: &str = "explicit.stat_2194114101";
 const STAT_LOCAL_CRIT_CHANCE_EXP: &str = "explicit.stat_518292764";
 const STAT_SPELL_CRIT_CHANCE_EXP: &str = "explicit.stat_737908626";
 const STAT_CRIT_DMG_EXP: &str = "explicit.stat_3556824919";
@@ -204,10 +208,16 @@ pub struct LiveCompQueryInput {
     pub ilvl: u8,
     #[serde(default)]
     pub corrupted: bool,
+    /// True when the item is `Sanctified` (distinct from `Corrupted` on Trade2 `misc_filters`).
+    #[serde(default)]
+    pub is_sanctified: bool,
     pub es: f64,
     pub ev: f64,
     pub ar: f64,
     pub total_dps: f64,
+    /// Physical DPS for martial weapons (used for `pdps` filter; falls back to `total_dps` only if `<= 0.0`).
+    #[serde(default)]
+    pub phys_dps: f64,
     pub mods: Vec<String>,
     /// Optional `(mod_text, multiplier)` pairs from `poe2price -m` used to dynamically boost
     /// high-leverage stat filters into GGG's 4-filter unauthenticated cap.

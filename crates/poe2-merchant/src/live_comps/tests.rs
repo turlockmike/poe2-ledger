@@ -1182,3 +1182,185 @@ fn two_step_relaxation_handles_ghoul_knuckle_storm_whorl_and_brimstone_torc() {
         .unwrap();
     assert_eq!(spirit_r, 31);
 }
+
+#[test]
+fn poe2_1_0_1_crit_ids_sanctified_desecrated_swap_dual_res_pdps_and_outlier_trim() {
+    // 1. Martial weapon local crit -> explicit.stat_2375316951; Quiver -> explicit.stat_2194114101;
+    //    Caster / Ring -> global explicit.stat_587431675
+    let qs = LiveCompQueryInput {
+        league: "Conquerors of Wraeclast".into(),
+        slot_key: "Quarterstaff".into(),
+        base_type: "Gothic Quarterstaff".into(),
+        ilvl: 82,
+        total_dps: 650.0,
+        phys_dps: 420.0,
+        mods: vec![
+            "120% increased Physical Damage".into(),
+            "52% increased Critical Hit Chance".into(),
+        ],
+        ..Default::default()
+    };
+    let q_qs = build_live_comp_search_query(&qs);
+    let qs_ids: Vec<&str> = q_qs.query_body["query"]["stats"][0]["filters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["id"].as_str())
+        .collect();
+    assert!(
+        qs_ids.contains(&STAT_WEAPON_LOCAL_CRIT_CHANCE_EXP),
+        "martial weapon crit must emit explicit.stat_2375316951: {qs_ids:?}"
+    );
+    assert!(!qs_ids.contains(&STAT_CRIT_CHANCE_EXP));
+    // Real phys_dps (420 * 0.80 = 336) instead of total_dps (650 * 0.80 = 520)!
+    assert_eq!(
+        q_qs.query_body["query"]["filters"]["equipment_filters"]["filters"]["pdps"]["min"],
+        336
+    );
+    // Clean item emits BOTH corrupted=false AND sanctified=false
+    let clean_misc = &q_qs.query_body["query"]["filters"]["misc_filters"]["filters"];
+    assert_eq!(clean_misc["corrupted"]["option"], "false");
+    assert_eq!(clean_misc["sanctified"]["option"], "false");
+
+    let quiver = LiveCompQueryInput {
+        league: "Conquerors of Wraeclast".into(),
+        slot_key: "Quiver".into(),
+        base_type: "Primed Quiver".into(),
+        ilvl: 82,
+        mods: vec!["34% increased Critical Hit Chance for Attacks".into()],
+        ..Default::default()
+    };
+    let q_quiv = build_live_comp_search_query(&quiver);
+    let quiv_ids: Vec<&str> = q_quiv.query_body["query"]["stats"][0]["filters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["id"].as_str())
+        .collect();
+    assert!(
+        quiv_ids.contains(&STAT_ATK_CRIT_CHANCE_EXP),
+        "Quiver crit must emit explicit.stat_2194114101: {quiv_ids:?}"
+    );
+
+    let wand = LiveCompQueryInput {
+        league: "Conquerors of Wraeclast".into(),
+        slot_key: "Wand".into(),
+        base_type: "Siphoning Wand".into(),
+        ilvl: 82,
+        mods: vec!["35% increased Critical Hit Chance".into()],
+        ..Default::default()
+    };
+    let q_wand = build_live_comp_search_query(&wand);
+    let wand_ids: Vec<&str> = q_wand.query_body["query"]["stats"][0]["filters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["id"].as_str())
+        .collect();
+    assert!(
+        wand_ids.contains(&STAT_CRIT_CHANCE_EXP),
+        "Caster global crit must keep explicit.stat_587431675: {wand_ids:?}"
+    );
+
+    // 2. Sanctified item emits sanctified=true instead of corrupted=true
+    let mut sanc = wand.clone();
+    sanc.is_sanctified = true;
+    let q_sanc = build_live_comp_search_query(&sanc);
+    let sanc_misc = &q_sanc.query_body["query"]["filters"]["misc_filters"]["filters"];
+    assert_eq!(sanc_misc["sanctified"]["option"], "true");
+    assert!(sanc_misc.get("corrupted").is_none());
+
+    // 3. Generalized explicit. -> desecrated. swap on Focus +1 Spell Skills without flipping explicit mods
+    let foc_desec = LiveCompQueryInput {
+        league: "Conquerors of Wraeclast".into(),
+        slot_key: "Focus".into(),
+        base_type: "Tasalian Focus".into(),
+        ilvl: 82,
+        es: 360.0,
+        is_desecrated: true,
+        mods: vec![
+            "+1 to Level of all Spell Skills (desecrated)".into(),
+            "72% increased Spell Damage".into(),
+            "24% increased Cast Speed".into(),
+        ],
+        ..Default::default()
+    };
+    let q_foc = build_live_comp_search_query(&foc_desec);
+    let foc_ids: Vec<&str> = q_foc.query_body["query"]["stats"][0]["filters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|f| f["id"].as_str())
+        .collect();
+    assert!(
+        foc_ids.contains(&"desecrated.stat_124131830"),
+        "desecrated +1 Spell Skills must swap to desecrated.stat_124131830: {foc_ids:?}"
+    );
+    assert!(
+        foc_ids.contains(&STAT_SPELL_DMG_EXP),
+        "explicit Spell Damage must NOT be flipped to desecrated: {foc_ids:?}"
+    );
+    assert!(
+        foc_ids.contains(&STAT_CAST_SPEED_EXP),
+        "explicit Cast Speed must NOT be flipped to desecrated: {foc_ids:?}"
+    );
+
+    // Non-desecrated MinionDmgRecent on an item whose *other* mod is desecrated must stay explicit!
+    let ring_exp_recent = LiveCompQueryInput {
+        league: "Conquerors of Wraeclast".into(),
+        slot_key: "Ring".into(),
+        base_type: "Unset Ring".into(),
+        ilvl: 82,
+        is_desecrated: true,
+        mods: vec![
+            "Minions deal 28% increased Damage if you've Hit Recently".into(),
+            "+16% to Fire and Cold Resistances (implicit)".into(),
+        ],
+        ..Default::default()
+    };
+    let q_ring_rec = build_live_comp_search_query(&ring_exp_recent);
+    let ring_rec_filters = q_ring_rec.query_body["query"]["stats"][0]["filters"]
+        .as_array()
+        .unwrap();
+    let ring_rec_ids: Vec<&str> = ring_rec_filters
+        .iter()
+        .filter_map(|f| f["id"].as_str())
+        .collect();
+    assert!(
+        ring_rec_ids.contains(&STAT_MINION_DMG_RECENT_EXP),
+        "explicit MinionDmgRecent must NOT flip to desecrated via item-level is_desecrated: {ring_rec_ids:?}"
+    );
+    assert!(!ring_rec_ids.contains(&STAT_MINION_DMG_RECENT_DES));
+
+    // 4. Dual-element res ("+16% to Fire and Cold Resistances") counts 2 * 16 = 32 -> floor(32 * 0.80) = 25
+    let ele_res_f = ring_rec_filters
+        .iter()
+        .find(|f| f["id"] == STAT_ELE_RES)
+        .expect("dual-element res must emit pseudo_total_elemental_resistance");
+    assert_eq!(ele_res_f["value"]["min"], 25);
+
+    // 5. Statistical bottom-outlier trimming + defensive corrupted/sanctified item skip
+    assert_eq!(
+        trim_bottom_price_outliers(&[0.004, 8.0, 8.5, 9.0, 10.0]),
+        &[8.0, 8.5, 9.0, 10.0]
+    );
+    assert_eq!(
+        trim_bottom_price_outliers(&[2.0, 3.0, 4.0, 5.0]),
+        &[2.0, 3.0, 4.0, 5.0]
+    );
+    assert!(should_skip_fetched_item(
+        &serde_json::json!({ "corrupted": true }),
+        true,
+        true
+    ));
+    assert!(should_skip_fetched_item(
+        &serde_json::json!({ "sanctified": true }),
+        true,
+        true
+    ));
+    assert!(!should_skip_fetched_item(
+        &serde_json::json!({ "sanctified": true }),
+        false,
+        false
+    ));
+}

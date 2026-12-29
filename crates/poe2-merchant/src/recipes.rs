@@ -371,18 +371,22 @@ pub fn validate_recipe_catalog(cat: &CraftRecipeCatalog) -> Vec<String> {
             ));
         }
 
-        // Abyssal Lord Omens (Sovereign / Liege / Blackblooded) CANNOT be used with Ribs or Craniums
+        // Abyssal Lord Omens (Sovereign / Liege / Blackblooded) CANNOT be used with Ribs, Craniums,
+        // Altered Collarbones, or Gnawed bones (`allows_lord_omens = false`).
         let uses_lord_omen = mat_names_low.iter().any(|m| {
             m.contains("omen of the sovereign")
                 || m.contains("omen of the liege")
                 || m.contains("omen of the blackblooded")
         });
-        let uses_rib_or_cranium = mat_names_low
-            .iter()
-            .any(|m| m.ends_with(" rib") || m.contains("cranium"));
-        if uses_lord_omen && uses_rib_or_cranium {
+        let uses_ineligible_bone = mat_names_low.iter().any(|m| {
+            m.ends_with(" rib")
+                || m.contains("cranium")
+                || m.contains("altered collarbone")
+                || m.contains("gnawed ")
+        });
+        if uses_lord_omen && uses_ineligible_bone {
             errs.push(format!(
-                "{label}: Abyssal Lord Omens (Sovereign/Liege/Blackblooded) cannot be combined with Rib/Cranium bones"
+                "{label}: Abyssal Lord Omens (Sovereign/Liege/Blackblooded) cannot be combined with Rib/Cranium/Altered Collarbone/Gnawed bones"
             ));
         }
     }
@@ -504,6 +508,13 @@ fn validate_trade2_payload(
         let needs_uncrafted = mats_low.iter().any(|m| {
             m.contains("essence of horror")
                 || m.contains("essence of the breach")
+                || m.contains("essence of the sanguar")
+                || m.contains("bloodbound essence")
+                || m.contains("essence of insanity")
+                || m.contains("essence of delirium")
+                || m.contains("essence of hysteria")
+                || m.contains("essence of the abyss")
+                || m.contains("essence of abyss")
                 || m.contains("perfect essence")
                 || m.contains("alloy")
                 || m.contains("crystallisation")
@@ -522,13 +533,17 @@ fn validate_trade2_payload(
 
         let needs_unfractured = mats_low.iter().any(|m| {
             m.contains("essence of the breach")
+                || m.contains("scarlet hide")
                 || m.contains("incurable hide")
                 || m.contains("undying hide")
+                || m.contains("vermilion gold")
                 || m.contains("auric gold")
                 || m.contains("eternal gold")
+                || m.contains("crimson iron")
                 || m.contains("sanguine iron")
                 || m.contains("sovereign iron")
                 || m.contains("bloodvial")
+                || m.contains("bloodstone of sevira")
                 || m.contains("fracturing orb")
         });
         if needs_unfractured {
@@ -538,7 +553,7 @@ fn validate_trade2_payload(
                 .unwrap_or("");
             if !frac_opt.eq_ignore_ascii_case("false") {
                 errs.push(format!(
-                    "{prefix}: recipe uses Breach/Forgemark/Bloodvial so buy_query must set misc_filters.filters.fractured_item.option='false'"
+                    "{prefix}: recipe uses Breach/Forgemark/Bloodvial/Bloodstone so buy_query must set misc_filters.filters.fractured_item.option='false'"
                 ));
             }
         }
@@ -815,6 +830,7 @@ fn fetch_trade2_side_stats(
     cookie_header: Option<&str>,
     cpd: f64,
     epd: f64,
+    orb_prices_div: &HashMap<String, f64>,
 ) -> Result<Trade2SideStats> {
     let authenticated = cookie_header.is_some();
     wait_for_search_rate_limit_with_max(rl_path, 10_000)?;
@@ -893,7 +909,11 @@ fn fetch_trade2_side_stats(
             if !amount.is_finite() || amount <= 0.0 {
                 continue;
             }
-            let p_div = round4(convert_price_to_div(amount, currency, cpd, epd));
+            let Some(raw_div) = convert_price_to_div(amount, currency, cpd, epd, orb_prices_div)
+            else {
+                continue;
+            };
+            let p_div = round4(raw_div);
             if p_div.is_finite() && p_div > 0.0 {
                 prices_div.push(p_div);
             }
@@ -972,6 +992,7 @@ pub fn evaluate_recipe_live(
         cookie_header.as_deref(),
         cpd,
         epd,
+        orb_prices_div,
     ) {
         Ok(s) => s,
         Err(err) => {
@@ -993,6 +1014,7 @@ pub fn evaluate_recipe_live(
         cookie_header.as_deref(),
         cpd,
         epd,
+        orb_prices_div,
     ) {
         Ok(s) => s,
         Err(err) => {
@@ -1042,24 +1064,27 @@ pub fn evaluate_recipe_live(
     Ok(eval)
 }
 
-fn convert_price_to_div(amount: f64, currency: &str, cpd: f64, epd: f64) -> f64 {
-    let eff_cpd = if cpd.is_finite() && cpd > 0.0 {
-        cpd
-    } else {
-        22.5
-    };
-    let eff_epd = if epd.is_finite() && epd > 0.0 {
-        epd
-    } else {
-        250.0
-    };
+fn convert_price_to_div(
+    amount: f64,
+    currency: &str,
+    cpd: f64,
+    epd: f64,
+    orb_prices_div: &HashMap<String, f64>,
+) -> Option<f64> {
+    if !amount.is_finite() || amount <= 0.0 {
+        return None;
+    }
     match currency.trim().to_ascii_lowercase().as_str() {
-        "divine" | "div" | "d" => amount,
-        "chaos" | "c" => amount / eff_cpd,
-        "exalted" | "ex" | "exalt" => amount / eff_epd,
-        "mirror" => amount * 1_000.0,
-        "alch" | "alchemy" | "vaal" | "regal" | "augment" | "transmute" => amount / (eff_epd * 4.0),
-        _ => amount / eff_epd,
+        "divine" | "div" | "d" => Some(amount),
+        "chaos" | "c" => (cpd.is_finite() && cpd > 0.0).then_some(amount / cpd),
+        "exalted" | "ex" | "exalt" => (epd.is_finite() && epd > 0.0).then_some(amount / epd),
+        "mirror" => lookup_orb_price(orb_prices_div, "Mirror of Kalandra")
+            .or_else(|| lookup_orb_price(orb_prices_div, "mirror"))
+            .filter(|p| *p > 0.0)
+            .map(|p| amount * p),
+        other => lookup_orb_price(orb_prices_div, other)
+            .filter(|p| *p > 0.0)
+            .map(|p| amount * p),
     }
 }
 
@@ -1271,6 +1296,108 @@ mod tests {
         assert_eq!(
             cache_key("Conquerors of Wraeclast", "boots_2s_i82_35ms_horror"),
             "conquerors_of_wraeclast::boots_2s_i82_35ms_horror"
+        );
+    }
+
+    #[test]
+    fn validator_rejects_1_0_1_essences_bloodstone_forgemarks_and_ineligible_lord_omen_bones() {
+        let path = workspace_recipes_path();
+        let base_cat = load_recipe_catalog(&path).expect("load catalog");
+
+        // 1. Essence of the Sanguar / Bloodbound Essence / Corrupted Essences require crafted=false
+        for mat_name in [
+            "Essence of the Sanguar",
+            "Bloodbound Essence",
+            "Essence of Insanity",
+            "Essence of Delirium",
+            "Essence of Hysteria",
+            "Essence of the Abyss",
+        ] {
+            let mut cat = base_cat.clone();
+            cat.recipes[0].buy_query["query"]["filters"]["misc_filters"]["filters"]
+                .as_object_mut()
+                .unwrap()
+                .remove("crafted");
+            cat.recipes[0].mat_costs = vec![CraftRecipeMat {
+                name: mat_name.into(),
+                qty: 1.0,
+            }];
+            let errs = validate_recipe_catalog(&cat);
+            assert!(
+                errs.iter().any(|e| e.contains("crafted.option='false'")),
+                "{mat_name} without crafted=false must fail validation: {errs:?}"
+            );
+        }
+
+        // 2. Bloodstone of Sevira & base Forgemarks require fractured_item=false
+        for mat_name in [
+            "Bloodstone of Sevira",
+            "Scarlet Hide",
+            "Vermilion Gold",
+            "Crimson Iron",
+        ] {
+            let mut cat = base_cat.clone();
+            cat.recipes[0].buy_query["query"]["filters"]["misc_filters"]["filters"]
+                .as_object_mut()
+                .unwrap()
+                .remove("fractured_item");
+            cat.recipes[0].mat_costs = vec![CraftRecipeMat {
+                name: mat_name.into(),
+                qty: 1.0,
+            }];
+            let errs = validate_recipe_catalog(&cat);
+            assert!(
+                errs.iter()
+                    .any(|e| e.contains("fractured_item.option='false'")),
+                "{mat_name} without fractured_item=false must fail validation: {errs:?}"
+            );
+        }
+
+        // 3. Abyssal Lord Omens + Gnawed bones or Altered Collarbone must be rejected
+        for bad_bone in ["Gnawed Jawbone", "Gnawed Collarbone", "Altered Collarbone"] {
+            let mut cat = base_cat.clone();
+            cat.recipes[0].mat_costs = vec![
+                CraftRecipeMat {
+                    name: "Omen of the Sovereign".into(),
+                    qty: 1.0,
+                },
+                CraftRecipeMat {
+                    name: bad_bone.into(),
+                    qty: 1.0,
+                },
+            ];
+            let errs = validate_recipe_catalog(&cat);
+            assert!(
+                errs.iter().any(|e| e.contains("Abyssal Lord Omens")),
+                "Lord Omen + {bad_bone} must be rejected: {errs:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn convert_price_to_div_returns_none_on_unknown_currency_and_unpriced_mirror() {
+        let mut orb_prices = HashMap::new();
+        assert_eq!(convert_price_to_div(5.0, "divine", 25.0, 250.0, &orb_prices), Some(5.0));
+        assert_eq!(convert_price_to_div(50.0, "chaos", 25.0, 250.0, &orb_prices), Some(2.0));
+        assert_eq!(convert_price_to_div(125.0, "exalted", 25.0, 250.0, &orb_prices), Some(0.5));
+        assert_eq!(
+            convert_price_to_div(10.0, "unknown_currency", 25.0, 250.0, &orb_prices),
+            None
+        );
+        // Mirror with no live price in orb_prices returns None (zero hardcoded 1_000.0!)
+        assert_eq!(
+            convert_price_to_div(1.0, "mirror", 25.0, 250.0, &orb_prices),
+            None
+        );
+        // Invalid cpd/epd returns None instead of silently substituting hardcoded ratios
+        assert_eq!(convert_price_to_div(50.0, "chaos", 0.0, 250.0, &orb_prices), None);
+        assert_eq!(convert_price_to_div(50.0, "exalted", 25.0, 0.0, &orb_prices), None);
+
+        // Mirror priced from live orb_prices_div converts accurately
+        orb_prices.insert("Mirror of Kalandra".into(), 680.0);
+        assert_eq!(
+            convert_price_to_div(2.0, "mirror", 25.0, 250.0, &orb_prices),
+            Some(1360.0)
         );
     }
 }

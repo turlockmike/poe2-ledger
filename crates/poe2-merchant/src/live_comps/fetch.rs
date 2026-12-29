@@ -81,6 +81,48 @@ where
     Ok(Trade2JsonOutcome::Json(parsed))
 }
 
+/// Drop extreme leading bait / price-fixer listings from an ascending price slice when at least
+/// 4 listings remain. Pure statistical outlier trimming (zero hardcoded thresholds): drops leading
+/// `p` while `remaining.len() >= 4 && p < median * 0.25 && p < next * 0.40`.
+pub fn trim_bottom_price_outliers(sorted_prices: &[f64]) -> &[f64] {
+    let mut slice = sorted_prices;
+    while slice.len() >= 4 {
+        let Some(&p) = slice.first() else {
+            break;
+        };
+        let Some(&next) = slice.get(1) else {
+            break;
+        };
+        let Some(median) = sorted_percentile(slice, 0.50) else {
+            break;
+        };
+        if median > 0.0 && p < median * 0.25 && p < next * 0.40 {
+            slice = &slice[1..];
+        } else {
+            break;
+        }
+    }
+    slice
+}
+
+/// Defensively check whether a fetched Trade2 `item` violates a clean-item filter (`corrupted` or
+/// `sanctified` listing returned when the query requested clean items).
+pub(crate) fn should_skip_fetched_item(
+    item: &serde_json::Value,
+    skip_corrupted: bool,
+    skip_sanctified: bool,
+) -> bool {
+    let item_corrupted = item
+        .get("corrupted")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let item_sanctified = item
+        .get("sanctified")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    (skip_corrupted && item_corrupted) || (skip_sanctified && item_sanctified)
+}
+
 /// Execute a built Trade2 search + fetch query with 15-minute disk cache (`live_comps_cache.json`),
 /// cross-process pacing (`trade2_rate_limit.json`), optional `POESESSID` auth (`45/305s` fetch
 /// budget vs `14/305s` unauth), graceful stale fallback on HTTP 429, and durable JSONL auto-ingest.
@@ -230,6 +272,16 @@ fn execute_trade2_comp_query(
             Trade2JsonOutcome::Stale(stale) => return Ok(*stale),
         };
 
+        let corrupted_opt = query_body
+            .pointer("/query/filters/misc_filters/filters/corrupted/option")
+            .and_then(|v| v.as_str());
+        let sanctified_opt = query_body
+            .pointer("/query/filters/misc_filters/filters/sanctified/option")
+            .and_then(|v| v.as_str());
+        let skip_corrupted = corrupted_opt.is_some_and(|s| s.eq_ignore_ascii_case("false"));
+        let skip_sanctified = sanctified_opt.is_some_and(|s| s.eq_ignore_ascii_case("false"))
+            || (skip_corrupted && !sanctified_opt.is_some_and(|s| s.eq_ignore_ascii_case("true")));
+
         if let Some(arr) = fetch_json.get("result").and_then(|v| v.as_array()) {
             for entry in arr {
                 let Some(id) = entry.get("id").and_then(|v| v.as_str()) else {
@@ -238,6 +290,9 @@ fn execute_trade2_comp_query(
                 let Some(item) = entry.get("item") else {
                     continue;
                 };
+                if should_skip_fetched_item(item, skip_corrupted, skip_sanctified) {
+                    continue;
+                }
                 let Some(listing) = entry.get("listing") else {
                     continue;
                 };
@@ -314,10 +369,11 @@ fn execute_trade2_comp_query(
         .filter(|p| p.is_finite() && *p > 0.0)
         .collect();
     div_prices.sort_by(f64::total_cmp);
-    let floor_div = div_prices.first().copied();
-    let q25_div = sorted_percentile(&div_prices, 0.25);
-    let median_div = sorted_percentile(&div_prices, 0.50);
-    let q75_div = sorted_percentile(&div_prices, 0.75);
+    let trimmed_prices = trim_bottom_price_outliers(&div_prices);
+    let floor_div = trimmed_prices.first().copied();
+    let q25_div = sorted_percentile(trimmed_prices, 0.25);
+    let median_div = sorted_percentile(trimmed_prices, 0.50);
+    let q75_div = sorted_percentile(trimmed_prices, 0.75);
     let median_age_hours = compute_median_age_hours(&listings, now_s);
     let reliability = compute_price_reliability(
         listings.len(),

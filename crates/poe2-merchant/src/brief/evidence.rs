@@ -233,12 +233,13 @@ pub fn live_comp_input_from_parsed(parsed: &ParsedItem, league: &str) -> LiveCom
     let (root, meta) = state_from_parsed(parsed);
     let (proj_a, proj_b, proj_c) = projected_defences(&root, &meta, false);
     let is_atk_weapon = is_attack_weapon_slot(meta.slot_id);
-    let (es, ev, ar, total_dps) = if parsed.corrupted {
+    let (es, ev, ar, total_dps, phys_dps) = if parsed.corrupted {
         (
             parsed.energy_shield.max(0) as f64,
             parsed.evasion.max(0) as f64,
             parsed.armour.max(0) as f64,
             parsed.total_dps,
+            parsed.phys_dps,
         )
     } else if is_atk_weapon {
         (
@@ -246,6 +247,7 @@ pub fn live_comp_input_from_parsed(parsed: &ParsedItem, league: &str) -> LiveCom
             0.0,
             0.0,
             (proj_a.max(0) as f64).max(parsed.total_dps),
+            (proj_b.max(0) as f64).max(parsed.phys_dps),
         )
     } else {
         (
@@ -253,10 +255,11 @@ pub fn live_comp_input_from_parsed(parsed: &ParsedItem, league: &str) -> LiveCom
             proj_b.max(parsed.evasion).max(0) as f64,
             proj_c.max(parsed.armour).max(0) as f64,
             parsed.total_dps,
+            parsed.phys_dps,
         )
     };
 
-    let mods: Vec<String> = parsed
+    let mut mods: Vec<String> = parsed
         .mods
         .iter()
         .filter(|m| !m.text.trim().is_empty())
@@ -273,6 +276,17 @@ pub fn live_comp_input_from_parsed(parsed: &ParsedItem, league: &str) -> LiveCom
             }
         })
         .collect();
+    for imp in &parsed.implicits {
+        let trimmed = imp.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if trimmed.to_ascii_lowercase().contains("(implicit)") {
+            mods.push(trimmed.to_string());
+        } else {
+            mods.push(format!("{trimmed} (implicit)"));
+        }
+    }
 
     let min_quality = if parsed.quality >= 50 {
         Some(50u8)
@@ -320,16 +334,24 @@ pub fn live_comp_input_from_parsed(parsed: &ParsedItem, league: &str) -> LiveCom
             .iter()
             .any(|m| m.text.to_ascii_lowercase().contains("to maximum quality"));
 
+    let is_sanctified = parsed
+        .lock_reason
+        .as_deref()
+        .is_some_and(|r| r.eq_ignore_ascii_case("SANCTIFIED"));
+    let is_corrupted = parsed.corrupted && !is_sanctified;
+
     LiveCompQueryInput {
         league: league.to_string(),
         slot_key: parsed.slot_key.clone(),
         base_type: parsed.base_type.clone(),
         ilvl: parsed.ilvl,
-        corrupted: parsed.corrupted,
+        corrupted: is_corrupted,
+        is_sanctified,
         es,
         ev,
         ar,
         total_dps,
+        phys_dps,
         mods,
         mod_factors: Vec::new(),
         min_quality,
@@ -433,5 +455,64 @@ mod tests {
             None,
             "non-top-tier 2S Gloves should not pin exact_base_type"
         );
+    }
+
+    #[test]
+    fn live_comp_input_includes_implicits_sanctified_and_phys_dps() {
+        let pdb = Poe2Db::default();
+
+        // 1. Gold Amulet with implicit + explicit Rarity -> implicit included in mods + Rarity weight group
+        let gold_amu = "Item Class: Amulets\nRarity: Rare\nDoom Collar\nGold Amulet\n--------\nItem Level: 82\n--------\n18% increased Rarity of Items found (implicit)\n--------\n22% increased Rarity of Items found\n+75 to maximum Life\n";
+        let p_gold = parse_poe2_item(gold_amu, &pdb).expect("parse Gold Amulet");
+        assert!(!p_gold.implicits.is_empty(), "parser must capture implicit");
+        let inp_gold = live_comp_input_from_parsed(&p_gold, "Conquerors of Wraeclast");
+        assert!(
+            inp_gold
+                .mods
+                .iter()
+                .any(|m| m.contains("Rarity of Items found") && m.contains("(implicit)")),
+            "live_comp_input_from_parsed must append parsed.implicits: {:?}",
+            inp_gold.mods
+        );
+        let q_gold = crate::live_comps::build_live_comp_search_query(&inp_gold);
+        let stats_arr = q_gold.query_body["query"]["stats"].as_array().unwrap();
+        assert!(
+            stats_arr
+                .iter()
+                .any(|g| g["type"] == "weight" && g["value"]["min"] == 34),
+            "expected weight sum for 18% implicit + 22% explicit rarity (40*0.85=34): {stats_arr:?}"
+        );
+
+        // 2. Solar Amulet with implicit +15 Spirit + explicit +45 Spirit -> Spirit weight sum (min 60), NOT impossible explicit>=60
+        let solar_amu = "Item Class: Amulets\nRarity: Rare\nSun Pendant\nSolar Amulet\n--------\nItem Level: 82\n--------\n+15 to Spirit (implicit)\n--------\n+45 to Spirit\n+30% to Fire Resistance\n";
+        let p_solar = parse_poe2_item(solar_amu, &pdb).expect("parse Solar Amulet");
+        let inp_solar = live_comp_input_from_parsed(&p_solar, "Conquerors of Wraeclast");
+        assert!(
+            inp_solar
+                .mods
+                .iter()
+                .any(|m| m.contains("to Spirit") && m.contains("(implicit)")),
+            "Solar Amulet Spirit implicit must be appended: {:?}",
+            inp_solar.mods
+        );
+        let q_solar = crate::live_comps::build_live_comp_search_query(&inp_solar);
+        let solar_stats = q_solar.query_body["query"]["stats"].as_array().unwrap();
+        assert!(
+            solar_stats
+                .iter()
+                .any(|g| g["type"] == "weight" && g["value"]["min"] == 60),
+            "Solar Amulet must emit implicit+explicit Spirit weight sum >=60: {solar_stats:?}"
+        );
+
+        // 3. Sanctified Helmet -> is_sanctified=true, corrupted=false, query emits sanctified=true (not corrupted=true)
+        let sanc_helm = "Item Class: Helmets\nRarity: Rare\nWoe Crown\nKamasan Tiara\n--------\nEnergy Shield: 350 (augmented)\n--------\nItem Level: 82\n--------\n+80 to maximum Energy Shield\n+35% to Fire Resistance\n--------\nSanctified\n";
+        let p_sanc = parse_poe2_item(sanc_helm, &pdb).expect("parse Sanctified Helmet");
+        let inp_sanc = live_comp_input_from_parsed(&p_sanc, "Conquerors of Wraeclast");
+        assert!(inp_sanc.is_sanctified, "Sanctified item must set is_sanctified");
+        assert!(!inp_sanc.corrupted, "Sanctified item must not set corrupted=true");
+        let q_sanc = crate::live_comps::build_live_comp_search_query(&inp_sanc);
+        let sanc_misc = &q_sanc.query_body["query"]["filters"]["misc_filters"]["filters"];
+        assert_eq!(sanc_misc["sanctified"]["option"], "true");
+        assert!(sanc_misc.get("corrupted").is_none());
     }
 }

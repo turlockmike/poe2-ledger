@@ -211,6 +211,9 @@ pub(super) fn select_whittle_outcome_candidates(
             sim.mods = base_mods;
             sim.mod_factors = base_factors;
             sim.total_dps = (as_is_input.total_dps * dps_mult).round();
+            if as_is_input.phys_dps > 0.0 {
+                sim.phys_dps = (as_is_input.phys_dps * dps_mult).round();
+            }
             let built = build_live_comp_search_query(&sim);
             if seen_hashes.insert(built.query_hash) {
                 out.push((format!("{} -> hit {dps_lbl}", whittle_mv.name), sim));
@@ -436,6 +439,9 @@ pub(super) fn select_outcome_comp_candidates(
     {
         let mut sim = as_is_input.clone();
         sim.total_dps = (as_is_input.total_dps * 1.25).round();
+        if as_is_input.phys_dps > 0.0 {
+            sim.phys_dps = (as_is_input.phys_dps * 1.25).round();
+        }
         let built = build_live_comp_search_query(&sim);
         if built.query_hash != as_is_query_hash {
             return vec![(

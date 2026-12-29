@@ -226,7 +226,7 @@ pub fn is_exceptional_uncorrupted(parsed: &ParsedItem) -> bool {
 /// Returns `true` when ANY of the following holds:
 /// - `ml_div >= 0.50` (meaningful value)
 /// - `ml_conf < 60` (low ML confidence or unavailable ML estimate)
-/// - `parsed.sockets >= 2` (exceptional 2S/3S craft/endgame base)
+/// - `is_exceptional_uncorrupted(parsed)` (exceptional `+1` socket uncorrupted base)
 /// - `parsed.quality >= 34` (catalyzed Q34+ Amulet / Q40-60 Breach Ring)
 /// - `parsed.fractured_item` (fractured / Forgemark / Bloodmark item)
 /// - [`is_chase_implicit_base`] (`Unset Ring`, `Breach Ring`, `Solar Amulet`, `Gold Amulet`,
@@ -239,7 +239,7 @@ pub fn should_auto_fetch_live_comps(parsed: &ParsedItem, ml_div: f64, ml_conf: u
     if !ml_div.is_finite() || ml_div >= 0.50 || ml_conf < 60 {
         return true;
     }
-    if parsed.sockets >= 2 || parsed.quality >= 34 || parsed.fractured_item {
+    if is_exceptional_uncorrupted(parsed) || parsed.quality >= 34 || parsed.fractured_item {
         return true;
     }
     if is_chase_implicit_base(&parsed.base_type) {
@@ -311,7 +311,7 @@ pub fn reconcile_v3_price(
             } else {
                 median
             };
-            let fast_cap = if floor > 0.0 {
+            let fast_cap = if floor > 0.0 && (q25 <= 0.0 || floor >= q25 * 0.35) {
                 q25.min(floor * 1.15)
             } else {
                 q25
@@ -335,7 +335,7 @@ pub fn reconcile_v3_price(
         if live_anchor > 0.0 {
             let fair_raw = if !is_unique && eff_ml > 0.0 {
                 let blended = (0.55 * live_anchor.ln() + 0.45 * eff_ml.ln()).exp();
-                let lo_bound = if floor > 0.0 {
+                let lo_bound = if floor > 0.0 && (q25 <= 0.0 || floor >= q25 * 0.35) {
                     (floor * 0.55).min(live_anchor * 0.60)
                 } else {
                     live_anchor * 0.55
@@ -345,8 +345,10 @@ pub fn reconcile_v3_price(
             } else {
                 live_anchor
             };
-            let fast_raw = if floor > 0.0 {
+            let fast_raw = if floor > 0.0 && (q25 <= 0.0 || floor >= q25 * 0.35) {
                 (fair_raw * 0.82).min(floor * 1.05).min(fair_raw)
+            } else if q25 > 0.0 {
+                (fair_raw * 0.82).min(q25).min(fair_raw)
             } else {
                 fair_raw * 0.80
             };
@@ -420,6 +422,9 @@ pub struct StageAPriceResult {
     pub parsed: ParsedItem,
     pub is_unique: bool,
     pub preliminary_verdict: V3PriceVerdict,
+    proj_text: Option<String>,
+    proj_parsed: Option<ParsedItem>,
+    finish_cost_div: f64,
     started_at: Instant,
 }
 
@@ -461,6 +466,9 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
             parsed,
             is_unique: true,
             preliminary_verdict,
+            proj_text: None,
+            proj_parsed: None,
+            finish_cost_div: 0.0,
             started_at: t0,
         });
     }
@@ -664,8 +672,188 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
         parsed,
         is_unique: false,
         preliminary_verdict,
+        proj_text: proj_text_opt,
+        proj_parsed: proj_parsed_opt,
+        finish_cost_div,
         started_at: t0,
     })
+}
+
+/// Apply Stage B live-comp reconciliation, online teacher observation (always on the projected
+/// finished item when Stage B queried projected defences), and unfinished-item `finish_cost_div`
+/// deduction.
+#[allow(clippy::too_many_arguments)]
+fn reconcile_and_observe_stage_b(
+    req: &V3PriceRequest,
+    parsed: &ParsedItem,
+    preliminary_verdict: &mut V3PriceVerdict,
+    proj_text: Option<&str>,
+    proj_parsed: Option<&ParsedItem>,
+    finish_cost_div: f64,
+    live_comps: Option<LiveCompsResult>,
+    started_at: Instant,
+) {
+    let eff_ml_div = preliminary_verdict
+        .ml_estimate
+        .as_ref()
+        .map_or(0.0, |e| e.price_div);
+    let eff_ml_low = preliminary_verdict
+        .ml_estimate
+        .as_ref()
+        .map_or(0.0, |e| e.low_div);
+    let eff_ml_high = preliminary_verdict
+        .ml_estimate
+        .as_ref()
+        .map_or(0.0, |e| e.high_div);
+    let eff_ml_conf = preliminary_verdict
+        .ml_estimate
+        .as_ref()
+        .map_or(0, |e| e.confidence);
+
+    let is_exceptional = is_exceptional_uncorrupted(parsed);
+    let has_live_comps = live_comps.as_ref().is_some_and(|lc| lc.comp_count > 0);
+    let stage_b_projected = proj_text.is_some() && proj_parsed.is_some();
+    let was_local_model = preliminary_verdict.source == V3PriceSource::LocalModel;
+
+    // When Stage B queried projected finished defences on an unfinished item, reconcile against
+    // the projected finished ML prior so the reconciled anchor is on the same finished basis.
+    let reconcile_ml_div = if has_live_comps && stage_b_projected {
+        preliminary_verdict.projected_ml_div.unwrap_or(eff_ml_div)
+    } else {
+        eff_ml_div
+    };
+    let (live_fair_div, live_fast_div, mut source, mut reliability) = reconcile_v3_price(
+        reconcile_ml_div,
+        eff_ml_low,
+        eff_ml_high,
+        eff_ml_conf,
+        live_comps.as_ref(),
+        false,
+    );
+    if was_local_model
+        && (source == V3PriceSource::MlPrior
+            || (is_exceptional && source == V3PriceSource::Vendor))
+    {
+        source = V3PriceSource::LocalModel;
+    } else if is_exceptional && source == V3PriceSource::Vendor {
+        source = V3PriceSource::MlPrior;
+    }
+    if is_exceptional && !has_live_comps && !parsed.rarity.eq_ignore_ascii_case("Rare") {
+        reliability = PriceReliability::Low;
+    }
+
+    // Online teacher update from fresh high/moderate-reliability live Trade2 comps.
+    // Whenever Stage B queried projected finished defences, teach `LocalFactorModel` on the
+    // projected finished `(proj_text, proj_parsed)` with the pre-deduction finished `live_fair_div`
+    // so unfinished items never corrupt finished-item weights.
+    if let Some(ref lc) = live_comps
+        && !lc.from_cache
+        && !lc.stale
+        && lc.comp_count >= 4
+        && lc.reliability != PriceReliability::Low
+        && live_fair_div.is_finite()
+        && live_fair_div > 0.0
+    {
+        let (obs_text, obs_parsed) = match (proj_text, proj_parsed) {
+            (Some(pt), Some(pp)) => (pt, pp),
+            _ => (req.item_text.as_str(), parsed),
+        };
+        let epd = if req.ex_per_div.is_finite() && req.ex_per_div > 0.0 {
+            req.ex_per_div
+        } else {
+            250.0
+        };
+        let live_fair_ex = live_fair_div * epd;
+        let now_s = now_epoch_secs();
+        let overrides = load_model_overrides_cached_arc(&req.league_dir);
+        let mut prior_pred_ex = 0.0f64;
+        let mut prior_conf = 0u32;
+        let mut observed_live = false;
+        if let Err(err) =
+            update_local_factor_model_locked(&req.league_dir, &req.league, |model| {
+                let prior = model.predict_item_local_fast(
+                    &overrides,
+                    &obs_parsed.slot_key,
+                    &obs_parsed.base_type,
+                    obs_text,
+                    obs_parsed,
+                    epd,
+                );
+                prior_pred_ex = prior.price_ex;
+                prior_conf = prior.confidence;
+                observed_live = model.observe_live_comps(
+                    &overrides,
+                    &obs_parsed.slot_key,
+                    &obs_parsed.base_type,
+                    obs_text,
+                    obs_parsed,
+                    live_fair_ex,
+                    lc.reliability,
+                    lc.comp_count,
+                    now_s,
+                );
+                observed_live
+            })
+        {
+            eprintln!(
+                "[poe2-merchant] warning: failed to save Stage B live comps model update: {err}"
+            );
+        }
+        if observed_live {
+            let norm_hash = hash_item_text(&normalize_ctrl_alt_c_for_poe2price(obs_text));
+            let item_title = if obs_parsed.name.trim().is_empty() {
+                obs_parsed.base_type.clone()
+            } else {
+                format!("{}, {}", obs_parsed.name.trim(), obs_parsed.base_type.trim())
+            };
+            let mod_keys: Vec<String> = extract_model_features(obs_text, obs_parsed)
+                .into_iter()
+                .filter(|(k, _)| !crate::gbdt::is_gbdt_structural_feature(k))
+                .map(|(k, _)| k)
+                .collect();
+            if let Err(err) = append_model_observation(
+                &req.league_dir,
+                &ModelObservationRecord {
+                    timestamp_utc: Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+                    item_hash: norm_hash,
+                    slot_key: obs_parsed.slot_key.clone(),
+                    base_type: obs_parsed.base_type.clone(),
+                    item_name: item_title,
+                    local_pred_ex: (prior_pred_ex > 0.0).then_some(prior_pred_ex),
+                    local_conf: prior_conf,
+                    poe2price_ex: (!was_local_model)
+                        .then(|| preliminary_verdict.ml_estimate.as_ref().map(|e| e.price_ex))
+                        .flatten(),
+                    live_comps_fair_ex: Some(live_fair_ex),
+                    live_comps_count: lc.comp_count,
+                    mod_keys,
+                },
+            ) {
+                eprintln!(
+                    "[poe2-merchant] warning: failed to append Stage B model observation: {err}"
+                );
+            }
+        }
+    }
+
+    // Deduct finishing cost from Stage B's unfinished-item verdict (Stage B queried projected
+    // Q20 + Greater Iron Rune finished defences; Stage A already deducted finish_cost_div when
+    // no live comps were used).
+    let (fair_div, fast_div) =
+        if has_live_comps && stage_b_projected && finish_cost_div > 0.0 && live_fair_div > 0.0 {
+            let net_fair = round_4dp((live_fair_div - finish_cost_div).max(0.01));
+            let net_fast = round_4dp((live_fast_div - finish_cost_div).max(0.01)).min(net_fair);
+            (net_fair, net_fast)
+        } else {
+            (live_fair_div, live_fast_div)
+        };
+
+    preliminary_verdict.fair_div = fair_div;
+    preliminary_verdict.fast_div = fast_div;
+    preliminary_verdict.live_comps = live_comps;
+    preliminary_verdict.source = source;
+    preliminary_verdict.reliability = reliability;
+    preliminary_verdict.elapsed_ms = started_at.elapsed().as_millis() as u64;
 }
 
 /// Complete Stage B of the V3 Unified Live Pricer: run gated live Trade2 comp lookup
@@ -679,6 +867,9 @@ pub fn finish_stage_b_live_comps(
         parsed,
         is_unique,
         mut preliminary_verdict,
+        proj_text,
+        proj_parsed,
+        finish_cost_div,
         started_at,
     } = stage_a;
 
@@ -731,14 +922,6 @@ pub fn finish_stage_b_live_comps(
         .ml_estimate
         .as_ref()
         .map_or(0.0, |e| e.price_div);
-    let eff_ml_low = preliminary_verdict
-        .ml_estimate
-        .as_ref()
-        .map_or(0.0, |e| e.low_div);
-    let eff_ml_high = preliminary_verdict
-        .ml_estimate
-        .as_ref()
-        .map_or(0.0, |e| e.high_div);
     let eff_ml_conf = preliminary_verdict
         .ml_estimate
         .as_ref()
@@ -812,118 +995,16 @@ pub fn finish_stage_b_live_comps(
         None
     };
 
-    let is_exceptional = is_exceptional_uncorrupted(&parsed);
-    let has_live_comps = live_comps.as_ref().is_some_and(|lc| lc.comp_count > 0);
-    let was_local_model = preliminary_verdict.source == V3PriceSource::LocalModel;
-    let (fair_div, fast_div, mut source, mut reliability) = reconcile_v3_price(
-        eff_ml_div,
-        eff_ml_low,
-        eff_ml_high,
-        eff_ml_conf,
-        live_comps.as_ref(),
-        false,
+    reconcile_and_observe_stage_b(
+        req,
+        &parsed,
+        &mut preliminary_verdict,
+        proj_text.as_deref(),
+        proj_parsed.as_ref(),
+        finish_cost_div,
+        live_comps,
+        started_at,
     );
-    if was_local_model
-        && (source == V3PriceSource::MlPrior
-            || (is_exceptional && source == V3PriceSource::Vendor))
-    {
-        source = V3PriceSource::LocalModel;
-    } else if is_exceptional && source == V3PriceSource::Vendor {
-        source = V3PriceSource::MlPrior;
-    }
-    if is_exceptional && !has_live_comps && !parsed.rarity.eq_ignore_ascii_case("Rare") {
-        reliability = PriceReliability::Low;
-    }
-
-    // Online teacher update from fresh high/moderate-reliability live Trade2 comps
-    if let Some(ref lc) = live_comps
-        && !lc.from_cache
-        && !lc.stale
-        && lc.comp_count >= 4
-        && lc.reliability != PriceReliability::Low
-        && fair_div.is_finite()
-        && fair_div > 0.0
-    {
-        let epd = if req.ex_per_div.is_finite() && req.ex_per_div > 0.0 {
-            req.ex_per_div
-        } else {
-            250.0
-        };
-        let live_fair_ex = fair_div * epd;
-        let now_s = now_epoch_secs();
-        let overrides = load_model_overrides_cached_arc(&req.league_dir);
-        let mut prior_pred_ex = 0.0f64;
-        let mut prior_conf = 0u32;
-        let mut observed_live = false;
-        if let Err(err) =
-            update_local_factor_model_locked(&req.league_dir, &req.league, |model| {
-                let prior = model.predict_item_local_fast(
-                    &overrides,
-                    &parsed.slot_key,
-                    &parsed.base_type,
-                    &req.item_text,
-                    &parsed,
-                    epd,
-                );
-                prior_pred_ex = prior.price_ex;
-                prior_conf = prior.confidence;
-                observed_live = model.observe_live_comps(
-                    &overrides,
-                    &parsed.slot_key,
-                    &parsed.base_type,
-                    &req.item_text,
-                    &parsed,
-                    live_fair_ex,
-                    lc.reliability,
-                    lc.comp_count,
-                    now_s,
-                );
-                observed_live
-            })
-        {
-            eprintln!("[poe2-merchant] warning: failed to save Stage B live comps model update: {err}");
-        }
-        if observed_live {
-            let norm_hash = hash_item_text(&normalize_ctrl_alt_c_for_poe2price(&req.item_text));
-            let item_title = if parsed.name.trim().is_empty() {
-                parsed.base_type.clone()
-            } else {
-                format!("{}, {}", parsed.name.trim(), parsed.base_type.trim())
-            };
-            let mod_keys: Vec<String> = extract_model_features(&req.item_text, &parsed)
-                .into_iter()
-                .filter(|(k, _)| !crate::gbdt::is_gbdt_structural_feature(k))
-                .map(|(k, _)| k)
-                .collect();
-            if let Err(err) = append_model_observation(
-                &req.league_dir,
-                &ModelObservationRecord {
-                    timestamp_utc: Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
-                    item_hash: norm_hash,
-                    slot_key: parsed.slot_key.clone(),
-                    base_type: parsed.base_type.clone(),
-                    item_name: item_title,
-                    local_pred_ex: (prior_pred_ex > 0.0).then_some(prior_pred_ex),
-                    local_conf: prior_conf,
-                    poe2price_ex: (!was_local_model)
-                        .then(|| preliminary_verdict.ml_estimate.as_ref().map(|e| e.price_ex))
-                        .flatten(),
-                    live_comps_fair_ex: Some(live_fair_ex),
-                    live_comps_count: lc.comp_count,
-                    mod_keys,
-                },
-            ) {
-                eprintln!("[poe2-merchant] warning: failed to append Stage B model observation: {err}");
-            }
-        }
-    }
-
-    preliminary_verdict.fair_div = fair_div;
-    preliminary_verdict.fast_div = fast_div;
-    preliminary_verdict.live_comps = live_comps;
-    preliminary_verdict.source = source;
-    preliminary_verdict.reliability = reliability;
-    preliminary_verdict.elapsed_ms = started_at.elapsed().as_millis() as u64;
     Ok(preliminary_verdict)
 }
 
@@ -1233,9 +1314,9 @@ Item Level: 82
             verdict.as_is_ml_div
         );
         assert!(verdict.unfinished_finish_note.is_some());
-        // Live comps High anchor: 0.60 * 8.0 + 0.40 * 9.0 = 8.4d
-        assert!((verdict.fair_div - 8.4).abs() < 1e-4, "got {}", verdict.fair_div);
-        assert!((verdict.fast_div - 8.0).abs() < 1e-4, "got {}", verdict.fast_div);
+        // Live comps High anchor: 0.60 * 8.0 + 0.40 * 9.0 = 8.4d finished, minus 0.10d finish cost = 8.3d / 7.9d
+        assert!((verdict.fair_div - 8.3).abs() < 1e-4, "got {}", verdict.fair_div);
+        assert!((verdict.fast_div - 7.9).abs() < 1e-4, "got {}", verdict.fast_div);
 
         // Unique offline cached path
         let ingenuity = "\
@@ -1388,5 +1469,209 @@ Minions have 20% increased Critical Hit Chance";
         save_local_factor_model_atomic(&dir.0, &empty_model).unwrap();
         let v_untrained = price_item_v3(&req).expect("untrained verdict");
         assert_eq!(v_untrained.source, V3PriceSource::Unavailable);
+    }
+
+    #[test]
+    fn stage_b_unfinished_deducts_finish_cost_and_observes_projected_finished_item() {
+        let dir = TestDir::new("stage-b-proj-observe");
+        let league = "Conquerors of Wraeclast";
+        let phoenix = "\
+Item Class: Gloves
+Rarity: Rare
+Phoenix Clutches
+Sirenscale Gloves
+--------
+Energy Shield: 170 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
++81 to maximum Energy Shield
+25% increased Energy Shield
++38% to Fire Resistance";
+
+        let pdb = Poe2Db::default();
+        let parsed = parse_poe2_item(phoenix, &pdb).expect("parse Phoenix Clutches");
+        let proj_text = project_unfinished_defences_for_poe2price(phoenix, &parsed)
+            .expect("unfinished Q0 2S must project");
+        let now_s = now_epoch_secs();
+
+        // Seed LocalFactorModel on Gloves (INT) so Stage A runs cleanly and observe_live_comps accepts updates
+        let mut model = LocalFactorModel::new(league);
+        let train_est = |price_div: f64, es: f64, es_f: f64| Poe2PriceEstimate {
+            price_ex: price_div * 250.0,
+            price_div,
+            confidence: 78,
+            mod_factors: vec![
+                Poe2PriceModFactor {
+                    factor: es_f,
+                    text: format!("Energy Shield: {es}"),
+                },
+                Poe2PriceModFactor {
+                    factor: 2.0,
+                    text: "+38% to Fire Resistance".into(),
+                },
+            ],
+            ..Default::default()
+        };
+        for i in 0..5u64 {
+            model.observe_poe2price(
+                &parsed.slot_key,
+                &parsed.base_type,
+                &train_est(1.2, 170.0, 1.0),
+                now_s.saturating_sub(300) + i * 10,
+            );
+            model.observe_poe2price(
+                &parsed.slot_key,
+                &parsed.base_type,
+                &train_est(8.5, 264.0, 6.5),
+                now_s.saturating_sub(200) + i * 10,
+            );
+        }
+        save_local_factor_model_atomic(&dir.0, &model).unwrap();
+
+        let mut req = V3PriceRequest::new(phoenix, league, dir.0.clone(), 25.0, 250.0);
+        req.offline = true;
+        req.finishing_cost_div = Some(0.25);
+
+        let stage_a = stage_a_price_item_v3(&req).expect("stage A");
+        let mut verdict = stage_a.preliminary_verdict.clone();
+        // Fresh (from_cache: false) High live comps: finished fair = 0.60*8.5 + 0.40*9.5 = 8.9d, fast = 8.5d
+        let fresh_lc = LiveCompsResult {
+            schema_version: LIVE_COMPS_SCHEMA_VERSION,
+            league: league.into(),
+            slot_key: parsed.slot_key.clone(),
+            fetched_at_epoch_s: now_s,
+            from_cache: false,
+            stale: false,
+            comp_count: 8,
+            floor_div: Some(8.0),
+            q25_div: Some(8.5),
+            median_div: Some(9.5),
+            q75_div: Some(11.0),
+            reliability: PriceReliability::High,
+            ..Default::default()
+        };
+        reconcile_and_observe_stage_b(
+            &req,
+            &stage_a.parsed,
+            &mut verdict,
+            stage_a.proj_text.as_deref(),
+            stage_a.proj_parsed.as_ref(),
+            stage_a.finish_cost_div,
+            Some(fresh_lc.clone()),
+            stage_a.started_at,
+        );
+
+        // Stage B unfinished verdict deducts finish_cost_div (0.25d): 8.9 - 0.25 = 8.65d, 8.5 - 0.25 = 8.25d
+        assert!((verdict.fair_div - 8.65).abs() < 1e-4, "got {}", verdict.fair_div);
+        assert!((verdict.fast_div - 8.25).abs() < 1e-4, "got {}", verdict.fast_div);
+
+        // Verify observation log recorded the PROJECTED finished item hash & pre-deduction finished fair_ex (8.9 * 250)
+        let obs_path = crate::paths::model_observations_path(&dir.0);
+        let obs_raw = fs::read_to_string(&obs_path).expect("model observations written");
+        let last_line = obs_raw.lines().last().expect("at least one observation");
+        let obs_rec: ModelObservationRecord =
+            serde_json::from_str(last_line).expect("parse observation record");
+        let expected_proj_hash = hash_item_text(&normalize_ctrl_alt_c_for_poe2price(&proj_text));
+        let unfinished_hash = hash_item_text(&normalize_ctrl_alt_c_for_poe2price(phoenix));
+        assert_ne!(expected_proj_hash, unfinished_hash);
+        assert_eq!(
+            obs_rec.item_hash, expected_proj_hash,
+            "Stage B teacher observation must record projected finished item, not unfinished item"
+        );
+        assert!(
+            (obs_rec.live_comps_fair_ex.unwrap_or(0.0) - 8.9 * 250.0).abs() < 1e-3,
+            "teacher target must be finished live fair_ex (8.9 * 250), got {:?}",
+            obs_rec.live_comps_fair_ex
+        );
+
+        // Clamp check: if finish_cost_div exceeds finished live price, fair_div/fast_div clamp cleanly >= 0.01
+        let mut clamp_verdict = stage_a.preliminary_verdict.clone();
+        reconcile_and_observe_stage_b(
+            &req,
+            &stage_a.parsed,
+            &mut clamp_verdict,
+            stage_a.proj_text.as_deref(),
+            stage_a.proj_parsed.as_ref(),
+            20.0,
+            Some(LiveCompsResult {
+                from_cache: true,
+                ..fresh_lc
+            }),
+            stage_a.started_at,
+        );
+        assert!((clamp_verdict.fair_div - 0.01).abs() < 1e-6);
+        assert!((clamp_verdict.fast_div - 0.01).abs() < 1e-6);
+    }
+
+    #[test]
+    fn bottom_outlier_bait_does_not_collapse_fast_div_and_normal_2s_body_not_exceptional() {
+        // 1. High-reliability comps with a stray 1ex (0.004d) price-fixer floor vs 8.0d q25:
+        //    fast_div must anchor on q25 (8.0d), NEVER collapse to 0.004 * 1.15 = 0.0046d!
+        let bait_high = LiveCompsResult {
+            comp_count: 8,
+            floor_div: Some(0.004),
+            q25_div: Some(8.0),
+            median_div: Some(9.0),
+            q75_div: Some(10.5),
+            reliability: PriceReliability::High,
+            ..Default::default()
+        };
+        let (fair, fast, _, _) = reconcile_v3_price(8.5, 6.0, 11.0, 80, Some(&bait_high), false);
+        assert!((fair - 8.4).abs() < 1e-4, "got {fair}");
+        assert!(
+            (fast - 8.0).abs() < 1e-4,
+            "stray 1ex floor must not collapse fast_div, got {fast}"
+        );
+
+        // 2. Sparse comps with a stray 1ex floor: fast_div must anchor on q25/fair, not 0.0042d
+        let bait_sparse = LiveCompsResult {
+            comp_count: 3,
+            floor_div: Some(0.004),
+            q25_div: Some(5.0),
+            median_div: Some(8.0),
+            q75_div: Some(10.0),
+            reliability: PriceReliability::Low,
+            ..Default::default()
+        };
+        let (fair_sp, fast_sp, _, _) =
+            reconcile_v3_price(8.0, 6.0, 10.0, 75, Some(&bait_sparse), false);
+        assert!(
+            fast_sp >= 4.5 && fast_sp <= fair_sp,
+            "sparse stray 1ex floor must not collapse fast_div, got fast={fast_sp}, fair={fair_sp}"
+        );
+
+        // 3. Normal 2S Body Armour (normal_max_sockets == 2) must NOT be exceptional or trigger Stage B
+        let normal_2s_body = ParsedItem {
+            slot_key: "Body Armour (INT)".into(),
+            base_type: "Vile Robe".into(),
+            sockets: 2,
+            corrupted: false,
+            ..Default::default()
+        };
+        assert!(!is_exceptional_uncorrupted(&normal_2s_body));
+        assert!(
+            !should_auto_fetch_live_comps(&normal_2s_body, 0.10, 90),
+            "normal 2S Body Armour must NOT over-trigger Stage B"
+        );
+
+        // 3S uncorrupted Body Armour IS exceptional and triggers Stage B
+        let mut exc_3s_body = normal_2s_body.clone();
+        exc_3s_body.sockets = 3;
+        assert!(is_exceptional_uncorrupted(&exc_3s_body));
+        assert!(should_auto_fetch_live_comps(&exc_3s_body, 0.10, 90));
+
+        // Corrupted 2S Gloves are NOT exceptional uncorrupted bases
+        let corr_2s_gloves = ParsedItem {
+            slot_key: "Gloves (INT)".into(),
+            base_type: "Sirenscale Gloves".into(),
+            sockets: 2,
+            corrupted: true,
+            ..Default::default()
+        };
+        assert!(!is_exceptional_uncorrupted(&corr_2s_gloves));
+        assert!(!should_auto_fetch_live_comps(&corr_2s_gloves, 0.10, 90));
     }
 }

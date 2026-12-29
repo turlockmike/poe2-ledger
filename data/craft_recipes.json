@@ -806,6 +806,14 @@
                 {
                   "id": "fractured.stat_124131830",
                   "value": { "min": 1 }
+                },
+                {
+                  "id": "desecrated.stat_124131830",
+                  "value": { "min": 1 }
+                },
+                {
+                  "id": "desecrated.stat_2162097452",
+                  "value": { "min": 1 }
                 }
               ]
             }
@@ -917,7 +925,7 @@
         { "name": "Preserved Rib", "qty": 1.0 },
         { "name": "Void Flux", "qty": 1.0 },
         { "name": "Armourer's Scrap", "qty": 20.0 },
-        { "name": "Greater Iron Rune", "qty": 2.0 }
+        { "name": "Greater Iron Rune", "qty": 1.0 }
       ],
       "hit_prob": 0.68,
       "miss_salvage_ratio": 0.55,
@@ -926,7 +934,7 @@
         "Buy an uncorrupted, uncrafted, unfractured i81+ Tower Shield (Tawhoan/Vaal/Fortress preferred) with >=950 Armour.",
         "Stack Bloodvial of Eldra on a dead Suffix AND Incurable Hide on a dead Prefix BEFORE clicking Reveal once (locks both simultaneously as Fractured).",
         "Desecrate remaining open/dead Suffix with Preserved Rib (targeting +Max Res / Armour-to-Elemental / Block), and optionally Void Flux a spare Ele Res into matching-tier Chaos Res if Chaos Res is 0.",
-        "Finish with 20x Armourer's Scrap and Greater Iron Runes to push 1200+ Armour."
+        "Finish with 20x Armourer's Scrap and a Greater Iron Rune (1S normal max) to push 1200+ Armour."
       ],
       "notes": "Verified 1.0.1: Bloodvial of Eldra is eligible on Tower Shield, Crest Shield, Targe, and Buckler (4 chase mods). Preserved Rib does NOT accept Lord Omens.",
       "tags": ["shield", "tower_shield", "armour", "eldra", "hide"]
@@ -1011,9 +1019,19 @@
                 {
                   "id": "explicit.stat_3984865854",
                   "value": { "min": 45 }
-                },
+                }
+              ]
+            },
+            {
+              "type": "count",
+              "value": { "min": 1 },
+              "filters": [
                 {
                   "id": "explicit.stat_1998951374",
+                  "value": { "min": 15 }
+                },
+                {
+                  "id": "desecrated.stat_1998951374",
                   "value": { "min": 15 }
                 }
               ]
@@ -1078,12 +1096,12 @@
               "type": "and",
               "filters": [
                 {
-                  "id": "explicit.stat_518292764",
-                  "value": { "min": 2 }
+                  "id": "explicit.stat_2375316951",
+                  "value": { "min": 45 }
                 },
                 {
                   "id": "pseudo.pseudo_number_of_empty_suffix_mods",
-                  "value": { "min": 1 }
+                  "value": { "min": 2 }
                 }
               ]
             }
@@ -1118,8 +1136,8 @@
               "type": "and",
               "filters": [
                 {
-                  "id": "explicit.stat_518292764",
-                  "value": { "min": 2 }
+                  "id": "explicit.stat_2375316951",
+                  "value": { "min": 45 }
                 }
               ]
             },
@@ -1158,9 +1176,9 @@
       "miss_salvage_ratio": 0.55,
       "avg_cycles": 1.0,
       "steps": [
-        "Buy an uncorrupted, uncrafted, undesecrated, unfractured 2S i81+ Quarterstaff with >=520 pDPS, >=2% Local Crit Chance, and >=1 Empty Suffix.",
-        "Activate Omen of Sinistral Crystallisation + Perfect Essence of Battle to add +3 to Level of all Attack Skills into the open Suffix (removes a dead Prefix, protecting Local Crit).",
-        "Activate Omen of Dextral Necromancy + Omen of the Sovereign + Preserved Jawbone to target high-leverage Ulaman weapon Suffixes.",
+        "Buy an uncorrupted, uncrafted, undesecrated, unfractured 2S i81+ Quarterstaff with >=520 pDPS, >=45% increased Local Crit Chance, and >=2 Empty Suffixes.",
+        "Activate Omen of Sinistral Crystallisation + Perfect Essence of Battle to add +3 to Level of all Attack Skills into an open Suffix (removes a dead Prefix, protecting Local Crit).",
+        "Activate Omen of Dextral Necromancy + Omen of the Sovereign + Preserved Jawbone into the remaining open Suffix to target high-leverage Ulaman weapon Suffixes.",
         "Quality to Q20 with 20x Blacksmith's Whetstone and socket 2x Greater Iron Rune (or Perfect Iron Runes on 750+ pDPS hits) to cross 700+ pDPS."
       ],
       "notes": "Omen of the Sovereign IS legal on Preserved Jawbone (Weapons). Never use Perfect Essence of Haste expecting local Attack Speed on Quarterstaves (it grants Onslaught on Kill).",
