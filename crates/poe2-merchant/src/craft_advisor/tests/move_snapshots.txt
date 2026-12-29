@@ -293,7 +293,6 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  warning Live price missing for Necrotic Catalyst — dependent move skipped
   warning Live price missing for Void Flux — dependent move skipped
 == brimstone_torc, no pool
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
@@ -310,7 +309,6 @@
   warning poe2db_1_0.json not loaded — pool-based moves (Desecrate, Lord Omens, Exalt, Forgemark, Whittle) skipped.
 == brimstone_torc, one price missing
   without ancient collarbone: -[desecrate_ancient_full_p desecrate_ancient_echoes_full_p desecrate_ancient_full_s desecrate_ancient_echoes_full_s] +[] 
-  without necrotic catalyst: -[finish_catalyse] +[] Live price missing for Necrotic Catalyst — dependent move skipped
   without omen of abyssal echoes: -[desecrate_echoes_full_p desecrate_ancient_echoes_full_p desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] 
   without omen of dextral annulment: -[annul_dextral] +[] 
   without omen of dextral necromancy: -[desecrate_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Omen of Dextral Necromancy — dependent move skipped
@@ -1072,10 +1070,7 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  warning Live price missing for Necrotic Catalyst — dependent move skipped
   warning Live price missing for Void Flux — dependent move skipped
-  warning Live price missing for Essence of the Breach — dependent move skipped
-  warning Live price missing for Omen of Sinistral Crystallisation — dependent move skipped
   warning Live price missing for Preserved Collarbone — dependent move skipped
   warning Live price missing for Greater Exalted Orb — dependent move skipped
   warning Live price missing for Auric Gold — dependent move skipped
@@ -1110,7 +1105,6 @@
   without eternal gold: -[forgemark_perfect_1x] +[] 
   without fracturing orb: -[forgemark_2x_pre_fracture_p forgemark_2x_pre_fracture_s fracturing_orb] +[] 
   without greater exalted orb: -[exalt_open_p] +[] Live price missing for Greater Exalted Orb — dependent move skipped
-  without necrotic catalyst: -[finish_catalyse essence_breach essence_breach_cross] +[] Live price missing for Necrotic Catalyst — dependent move skipped
   without omen of abyssal echoes: -[desecrate_echoes_open_p desecrate_ancient_echoes_open_p desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] 
   without omen of catalysing exaltation: -[catalysed_exalt_open_p] +[] 
   without omen of dextral annulment: -[annul_dextral] +[] 
@@ -3119,9 +3113,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Necrotic Catalyst Q20% | Finish: Q20% Necrotic Catalyst | Quality | Q20% Necrotic Catalyst | 0.3420d | zero risk
-    hit  1.000000 Q20% Necrotic Catalyst | +[Quality (Minion Modifiers): +20% (augmented)]
-    step Apply ~10x Necrotic Catalyst to reach Q20%
+  finish_catalyse | FINISH | Reaver Catalyst Q20% | Finish: Q20% Reaver Catalyst | Quality | Q20% Reaver Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Reaver Catalyst | -[+74 to Accuracy Rating] +[Quality (Attack Modifiers): +20% (augmented)] +[+88 to Accuracy Rating]
+    step Apply ~10x Reaver Catalyst to reach Q20%
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S2 | +41% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +41% to Fire Resistance -> +25% Chaos Res | -[+41% to Fire Resistance] +[+25% to Chaos Resistance]
@@ -3244,9 +3238,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Necrotic Catalyst Q20% | Finish: Q20% Necrotic Catalyst | Quality | Q20% Necrotic Catalyst | 0.3420d | zero risk
-    hit  1.000000 Q20% Necrotic Catalyst | +[Quality (Minion Modifiers): +20% (augmented)]
-    step Apply ~10x Necrotic Catalyst to reach Q20%
+  finish_catalyse | FINISH | Xoph's Catalyst Q20% | Finish: Q20% Xoph's Catalyst | Quality | Q20% Xoph's Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Xoph's Catalyst | -[+41% to Fire Resistance] +[Quality (Fire Modifiers): +20% (augmented)] +[+49% to Fire Resistance]
+    step Apply ~10x Xoph's Catalyst to reach Q20%
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S2 | +41% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +41% to Fire Resistance -> +25% Chaos Res | -[+41% to Fire Resistance] +[+25% to Chaos Resistance]
@@ -3403,9 +3397,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Necrotic Catalyst Q20% | Finish: Q20% Necrotic Catalyst | Quality | Q20% Necrotic Catalyst | 0.3420d | zero risk
-    hit  1.000000 Q20% Necrotic Catalyst | +[Quality (Minion Modifiers): +20% (augmented)]
-    step Apply ~10x Necrotic Catalyst to reach Q20%
+  finish_catalyse | FINISH | Reaver Catalyst Q20% | Finish: Q20% Reaver Catalyst | Quality | Q20% Reaver Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Reaver Catalyst | -[+74 to Accuracy Rating] +[Quality (Attack Modifiers): +20% (augmented)] +[+88 to Accuracy Rating]
+    step Apply ~10x Reaver Catalyst to reach Q20%
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S2 | +41% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +41% to Fire Resistance -> +25% Chaos Res | -[+41% to Fire Resistance] +[+25% to Chaos Resistance]
@@ -3528,17 +3522,15 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  warning Live price missing for Necrotic Catalyst — dependent move skipped
   warning Live price missing for Void Flux — dependent move skipped
-  warning Live price missing for Essence of the Breach — dependent move skipped
   warning Live price missing for Auric Gold — dependent move skipped
 == grim_collar, no pool
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Necrotic Catalyst Q20% | Finish: Q20% Necrotic Catalyst | Quality | Q20% Necrotic Catalyst | 0.3420d | zero risk
-    hit  1.000000 Q20% Necrotic Catalyst | +[Quality (Minion Modifiers): +20% (augmented)]
-    step Apply ~10x Necrotic Catalyst to reach Q20%
+  finish_catalyse | FINISH | Adaptive Catalyst Q20% | Finish: Q20% Adaptive Catalyst | Quality | Q20% Adaptive Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Adaptive Catalyst | -[+26 to Intelligence] +[Quality (Attribute Modifiers): +20% (augmented)] +[+31 to Intelligence]
+    step Apply ~10x Adaptive Catalyst to reach Q20%
     step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S2 | +41% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +41% to Fire Resistance -> +25% Chaos Res | -[+41% to Fire Resistance] +[+25% to Chaos Resistance]
@@ -3557,7 +3549,6 @@
   without essence of the breach: -[essence_breach] +[] Live price missing for Essence of the Breach — dependent move skipped
   without eternal gold: -[forgemark_perfect_1x] +[] 
   without fracturing orb: -[fracturing_orb] +[] 
-  without necrotic catalyst: -[finish_catalyse essence_breach] +[] Live price missing for Necrotic Catalyst — dependent move skipped
   without omen of abyssal echoes: -[desecrate_echoes_full_p desecrate_ancient_echoes_full_p desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] 
   without omen of dextral annulment: -[annul_dextral] +[] 
   without omen of dextral necromancy: -[desecrate_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Omen of Dextral Necromancy — dependent move skipped
@@ -3570,9 +3561,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Necrotic Catalyst Q20% | Finish: Q20% Necrotic Catalyst | Quality | Q20% Necrotic Catalyst | 0.3420d | zero risk
-    hit  1.000000 Q20% Necrotic Catalyst | +[Quality (Minion Modifiers): +20% (augmented)]
-    step Apply ~10x Necrotic Catalyst to reach Q20%
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Flesh Catalyst | -[+66 to maximum Life] +[Quality (Life Modifiers): +20% (augmented)] +[+79 to maximum Life]
+    step Apply ~10x Flesh Catalyst to reach Q20%
     step List catalyzed finished item on Trade2
   essence_breach | BREACH | Essence of the Breach | Essence of the Breach (0 Omen — 3/3 Prefixes full) | RAND_P | Removes 1 of 3 unfractured Prefixes -> +20% Max Quality | 1.4222d | risky
     hit  0.333333 Breach deletes +48 to Spirit (keeps +66 to maximum Life + +38 to maximum Mana -> Q34) | extra 0.5814 | -[+48 to Spirit] -[+3 to Level of all Minion Skills] +[Quality (Minion Modifiers): +34% (augmented)] +[+4 to Level of all Minion Skills] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
@@ -3701,9 +3692,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Necrotic Catalyst Q20% | Finish: Q20% Necrotic Catalyst | Quality | Q20% Necrotic Catalyst | 0.3420d | zero risk
-    hit  1.000000 Q20% Necrotic Catalyst | +[Quality (Minion Modifiers): +20% (augmented)]
-    step Apply ~10x Necrotic Catalyst to reach Q20%
+  finish_catalyse | FINISH | Tul's Catalyst Q20% | Finish: Q20% Tul's Catalyst | Quality | Q20% Tul's Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Tul's Catalyst | -[+39% to Cold Resistance] +[Quality (Cold Modifiers): +20% (augmented)] +[+46% to Cold Resistance]
+    step Apply ~10x Tul's Catalyst to reach Q20%
     step List catalyzed finished item on Trade2
   essence_breach | BREACH | Essence of the Breach | Essence of the Breach (0 Omen — 3/3 Prefixes full) | RAND_P | Removes 1 of 3 unfractured Prefixes -> +20% Max Quality | 1.4222d | risky
     hit  0.333333 Breach deletes +48 to Spirit (keeps +66 to maximum Life + +38 to maximum Mana -> Q34) | extra 0.5814 | like outcome 1, x0.8000 / x1.1000 | -[+48 to Spirit] -[+3 to Level of all Minion Skills] +[Quality (Minion Modifiers): +34% (augmented)] +[+4 to Level of all Minion Skills] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
@@ -3864,9 +3855,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Necrotic Catalyst Q20% | Finish: Q20% Necrotic Catalyst | Quality | Q20% Necrotic Catalyst | 0.3420d | zero risk
-    hit  1.000000 Q20% Necrotic Catalyst | +[Quality (Minion Modifiers): +20% (augmented)]
-    step Apply ~10x Necrotic Catalyst to reach Q20%
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Flesh Catalyst | -[+66 to maximum Life] +[Quality (Life Modifiers): +20% (augmented)] +[+79 to maximum Life]
+    step Apply ~10x Flesh Catalyst to reach Q20%
     step List catalyzed finished item on Trade2
   essence_breach | BREACH | Essence of the Breach | Essence of the Breach (0 Omen — 3/3 Prefixes full) | RAND_P | Removes 1 of 3 unfractured Prefixes -> +20% Max Quality | 1.4222d | risky
     hit  0.333333 Breach deletes +48 to Spirit (keeps +66 to maximum Life + +38 to maximum Mana -> Q34) | extra 0.5814 | -[+48 to Spirit] -[+3 to Level of all Minion Skills] +[Quality (Minion Modifiers): +34% (augmented)] +[+4 to Level of all Minion Skills] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
@@ -3995,16 +3986,14 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  warning Live price missing for Necrotic Catalyst — dependent move skipped
-  warning Live price missing for Essence of the Breach — dependent move skipped
   warning Live price missing for Auric Gold — dependent move skipped
 == horror_heart, no pool
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  finish_catalyse | FINISH | Necrotic Catalyst Q20% | Finish: Q20% Necrotic Catalyst | Quality | Q20% Necrotic Catalyst | 0.3420d | zero risk
-    hit  1.000000 Q20% Necrotic Catalyst | +[Quality (Minion Modifiers): +20% (augmented)]
-    step Apply ~10x Necrotic Catalyst to reach Q20%
+  finish_catalyse | FINISH | Chayula's Catalyst Q20% | Finish: Q20% Chayula's Catalyst | Quality | Q20% Chayula's Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Chayula's Catalyst | -[+21% to Chaos Resistance] +[Quality (Chaos Modifiers): +20% (augmented)] +[+25% to Chaos Resistance]
+    step Apply ~10x Chayula's Catalyst to reach Q20%
     step List catalyzed finished item on Trade2
   essence_breach | BREACH | Essence of the Breach | Essence of the Breach (0 Omen — 3/3 Prefixes full) | RAND_P | Removes 1 of 3 unfractured Prefixes -> +20% Max Quality | 1.4222d | risky
     hit  0.333333 Breach deletes +48 to Spirit (keeps +66 to maximum Life + +38 to maximum Mana -> Q34) | extra 0.5814 | -[+48 to Spirit] -[+3 to Level of all Minion Skills] +[Quality (Minion Modifiers): +34% (augmented)] +[+4 to Level of all Minion Skills] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
@@ -4019,7 +4008,6 @@
   without essence of the breach: -[essence_breach] +[] Live price missing for Essence of the Breach — dependent move skipped
   without eternal gold: -[forgemark_perfect_1x] +[] 
   without fracturing orb: -[forgemark_2x_pre_fracture_s fracturing_orb] +[] 
-  without necrotic catalyst: -[finish_catalyse essence_breach] +[] Live price missing for Necrotic Catalyst — dependent move skipped
   without omen of abyssal echoes: -[desecrate_echoes_full_p desecrate_ancient_echoes_full_p desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] 
   without omen of dextral annulment: -[annul_dextral] +[] 
   without omen of dextral necromancy: -[desecrate_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Omen of Dextral Necromancy — dependent move skipped
@@ -4743,10 +4731,7 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  warning Live price missing for Necrotic Catalyst — dependent move skipped
   warning Live price missing for Void Flux — dependent move skipped
-  warning Live price missing for Essence of the Breach — dependent move skipped
-  warning Live price missing for Omen of Sinistral Crystallisation — dependent move skipped
   warning Live price missing for Preserved Collarbone — dependent move skipped
   warning Live price missing for Greater Exalted Orb — dependent move skipped
   warning Live price missing for Auric Gold — dependent move skipped
@@ -4784,7 +4769,6 @@
   without fracturing orb: -[fracturing_orb] +[] 
   without greater chaos orb: -[whittle_greater_chaos whittle_sinistral_greater_chaos] +[] Live price missing for Greater Chaos Orb — dependent move skipped
   without greater exalted orb: -[exalt_open_p] +[] Live price missing for Greater Exalted Orb — dependent move skipped
-  without necrotic catalyst: -[finish_catalyse essence_breach essence_breach_cross] +[] Live price missing for Necrotic Catalyst — dependent move skipped
   without omen of abyssal echoes: -[desecrate_echoes_open_p desecrate_ancient_echoes_open_p desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] 
   without omen of catalysing exaltation: -[catalysed_exalt_open_p] +[] 
   without omen of dextral annulment: -[annul_dextral] +[] 
@@ -4805,20 +4789,24 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
+  finish_catalyse | FINISH | Carapace Catalyst Q20% | Finish: Q20% Carapace Catalyst | Quality | Q20% Carapace Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Carapace Catalyst | -[+45 to maximum Energy Shield] +[Quality (Defence Modifiers): +20% (augmented)] +[+54 to maximum Energy Shield]
+    step Apply ~10x Carapace Catalyst to reach Q20%
+    step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +42% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +42% to Fire Resistance -> +25% Chaos Res | -[+42% to Fire Resistance] +[+25% to Chaos Resistance]
     step Apply Void Flux to convert an explicit Elemental Resistance to same-tier Chaos Resistance
     step Buyer can Void Flux for ~0.14d; one-way (locks out CI/Ele-Res buyers)
   essence_breach | BREACH | Sinistral Cryst + Breach | Omen of Sinistral Crystallisation + Essence of the Breach | RAND_P | Removes 1 of 2 unfractured Prefixes -> +20% Max Quality | 1.6533d | risky
-    hit  0.500000 Breach deletes +78 to maximum Life (keeps +45 to maximum Energy Shield -> Q40) | extra 0.2220 | -[+78 to maximum Life] -[+30 to Intelligence] +[Quality (Attribute Modifiers): +40% (augmented)] +[+42 to Intelligence] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
-    hit  0.500000 Breach deletes +45 to maximum Energy Shield (keeps +78 to maximum Life -> Q40) | extra 0.2220 | -[+45 to maximum Energy Shield] -[+30 to Intelligence] +[Quality (Attribute Modifiers): +40% (augmented)] +[+42 to Intelligence] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    hit  0.500000 Breach deletes +78 to maximum Life (keeps +45 to maximum Energy Shield -> Q40) | extra 0.2220 | -[+78 to maximum Life] -[+45 to maximum Energy Shield] +[Quality (Defence Modifiers): +40% (augmented)] +[+63 to maximum Energy Shield] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    hit  0.500000 Breach deletes +45 to maximum Energy Shield (keeps +78 to maximum Life -> Q40) | extra 0.2220 | -[+45 to maximum Energy Shield] +[Quality (Defence Modifiers): +40% (augmented)] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
     step Activate Omen of Sinistral Crystallisation so Breach removes a Prefix (protects Suffixes)
-    step Apply ~20x Adaptive Catalyst to reach Q40% (Q40% Adaptive Catalyst)
+    step Apply ~20x Carapace Catalyst to reach Q40% (Q40% Carapace Catalyst)
   essence_breach_cross | BREACH | Dextral Cryst + Breach (Cross) | Omen of Dextral Crystallisation + Essence of the Breach (Cross-Side: removes Suffix, 0% Prefix risk) | RAND_S | Removes 1 of 2 unfractured Suffixes -> +20% Max Quality (Prefix) | 1.8178d | risky
-    hit  0.500000 Cross-Breach deletes +42% to Fire Resistance (keeps +30 to Intelligence -> Q40) | extra 0.2222 | -[+42% to Fire Resistance] -[+30 to Intelligence] +[Quality (Attribute Modifiers): +40% (augmented)] +[+42 to Intelligence] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
-    hit  0.500000 Cross-Breach deletes +30 to Intelligence (keeps +42% to Fire Resistance -> Q40) | extra 0.2222 | -[+30 to Intelligence] +[Quality (Attribute Modifiers): +40% (augmented)] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    hit  0.500000 Cross-Breach deletes +42% to Fire Resistance (keeps +30 to Intelligence -> Q40) | extra 0.2222 | -[+45 to maximum Energy Shield] -[+42% to Fire Resistance] +[Quality (Defence Modifiers): +40% (augmented)] +[+63 to maximum Energy Shield] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    hit  0.500000 Cross-Breach deletes +30 to Intelligence (keeps +42% to Fire Resistance -> Q40) | extra 0.2222 | -[+45 to maximum Energy Shield] -[+30 to Intelligence] +[Quality (Defence Modifiers): +40% (augmented)] +[+63 to maximum Energy Shield] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
     step Activate Omen of Dextral Crystallisation so Breach removes a Suffix and fills open Prefix (0% risk to Prefixes)
-    step Apply ~20x Adaptive Catalyst to reach Q40% (Q40% Adaptive Catalyst)
+    step Apply ~20x Carapace Catalyst to reach Q40% (Q40% Carapace Catalyst)
   desecrate_amanamu_open_p | DESECRATE | Sinistral Necro + Liege + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Liege + Preserved Collarbone (Open Prefix) | P3 | 100% (3 Amanamu): 25% increased Magnitude of Ignite if yo... | 0.4521d | zero risk
     hit  1.000000 Guaranteed (3/3 Amanamu): 25% increased Magnitude of Ignite if yo... | +[25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (desecrated)]
     step Activate Omen of Sinistral Necromancy + Omen of the Liege + apply Preserved Collarbone into open P3
@@ -5094,20 +5082,24 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
+  finish_catalyse | FINISH | Xoph's Catalyst Q20% | Finish: Q20% Xoph's Catalyst | Quality | Q20% Xoph's Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Xoph's Catalyst | -[+42% to Fire Resistance] +[Quality (Fire Modifiers): +20% (augmented)] +[+50% to Fire Resistance]
+    step Apply ~10x Xoph's Catalyst to reach Q20%
+    step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +42% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +42% to Fire Resistance -> +25% Chaos Res | -[+42% to Fire Resistance] +[+25% to Chaos Resistance]
     step Apply Void Flux to convert an explicit Elemental Resistance to same-tier Chaos Resistance
     step Buyer can Void Flux for ~0.14d; one-way (locks out CI/Ele-Res buyers)
   essence_breach | BREACH | Sinistral Cryst + Breach | Omen of Sinistral Crystallisation + Essence of the Breach | RAND_P | Removes 1 of 2 unfractured Prefixes -> +20% Max Quality | 1.6533d | risky
-    hit  0.500000 Breach deletes +78 to maximum Life (keeps +45 to maximum Energy Shield -> Q40) | extra 0.2220 | like outcome 1, x0.8000 / x1.1000 | -[+78 to maximum Life] -[+30 to Intelligence] +[Quality (Attribute Modifiers): +40% (augmented)] +[+42 to Intelligence] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
-    hit  0.500000 Breach deletes +45 to maximum Energy Shield (keeps +78 to maximum Life -> Q40) | extra 0.2220 | -[+45 to maximum Energy Shield] -[+30 to Intelligence] +[Quality (Attribute Modifiers): +40% (augmented)] +[+42 to Intelligence] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    hit  0.500000 Breach deletes +78 to maximum Life (keeps +45 to maximum Energy Shield -> Q40) | extra 0.2220 | like outcome 1, x0.8000 / x1.1000 | -[+78 to maximum Life] -[+42% to Fire Resistance] +[Quality (Fire Modifiers): +40% (augmented)] +[+58% to Fire Resistance] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    hit  0.500000 Breach deletes +45 to maximum Energy Shield (keeps +78 to maximum Life -> Q40) | extra 0.2220 | -[+45 to maximum Energy Shield] -[+42% to Fire Resistance] +[Quality (Fire Modifiers): +40% (augmented)] +[+58% to Fire Resistance] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
     step Activate Omen of Sinistral Crystallisation so Breach removes a Prefix (protects Suffixes)
-    step Apply ~20x Adaptive Catalyst to reach Q40% (Q40% Adaptive Catalyst)
+    step Apply ~20x Xoph's Catalyst to reach Q40% (Q40% Xoph's Catalyst)
   essence_breach_cross | BREACH | Dextral Cryst + Breach (Cross) | Omen of Dextral Crystallisation + Essence of the Breach (Cross-Side: removes Suffix, 0% Prefix risk) | RAND_S | Removes 1 of 2 unfractured Suffixes -> +20% Max Quality (Prefix) | 1.8178d | risky
-    miss 0.500000 Cross-Breach deletes +42% to Fire Resistance (keeps +30 to Intelligence -> Q40) | extra 0.2222 | like outcome 1, x1.0000 / x1.6000 | -[+42% to Fire Resistance] -[+30 to Intelligence] +[Quality (Attribute Modifiers): +40% (augmented)] +[+42 to Intelligence] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
-    hit  0.500000 Cross-Breach deletes +30 to Intelligence (keeps +42% to Fire Resistance -> Q40) | extra 0.2222 | -[+30 to Intelligence] +[Quality (Attribute Modifiers): +40% (augmented)] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    miss 0.500000 Cross-Breach deletes +42% to Fire Resistance (keeps +30 to Intelligence -> Q40) | extra 0.2222 | like outcome 1, x1.0000 / x1.6000 | -[+42% to Fire Resistance] +[Quality (Fire Modifiers): +40% (augmented)] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    hit  0.500000 Cross-Breach deletes +30 to Intelligence (keeps +42% to Fire Resistance -> Q40) | extra 0.2222 | -[+42% to Fire Resistance] -[+30 to Intelligence] +[Quality (Fire Modifiers): +40% (augmented)] +[+58% to Fire Resistance] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
     step Activate Omen of Dextral Crystallisation so Breach removes a Suffix and fills open Prefix (0% risk to Prefixes)
-    step Apply ~20x Adaptive Catalyst to reach Q40% (Q40% Adaptive Catalyst)
+    step Apply ~20x Xoph's Catalyst to reach Q40% (Q40% Xoph's Catalyst)
   desecrate_amanamu_open_p | DESECRATE | Sinistral Necro + Liege + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Liege + Preserved Collarbone (Open Prefix) | P3 | 100% (3 Amanamu): 25% increased Magnitude of Ignite if yo... | 0.4521d | zero risk
     hit  1.000000 Guaranteed (3/3 Amanamu): 25% increased Magnitude of Ignite if yo... | +[25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (desecrated)]
     step Activate Omen of Sinistral Necromancy + Omen of the Liege + apply Preserved Collarbone into open P3
@@ -5394,20 +5386,24 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
+  finish_catalyse | FINISH | Carapace Catalyst Q20% | Finish: Q20% Carapace Catalyst | Quality | Q20% Carapace Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Carapace Catalyst | -[+45 to maximum Energy Shield] +[Quality (Defence Modifiers): +20% (augmented)] +[+54 to maximum Energy Shield]
+    step Apply ~10x Carapace Catalyst to reach Q20%
+    step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +42% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +42% to Fire Resistance -> +25% Chaos Res | -[+42% to Fire Resistance] +[+25% to Chaos Resistance]
     step Apply Void Flux to convert an explicit Elemental Resistance to same-tier Chaos Resistance
     step Buyer can Void Flux for ~0.14d; one-way (locks out CI/Ele-Res buyers)
   essence_breach | BREACH | Sinistral Cryst + Breach | Omen of Sinistral Crystallisation + Essence of the Breach | RAND_P | Removes 1 of 2 unfractured Prefixes -> +20% Max Quality | 1.6533d | risky
-    hit  0.500000 Breach deletes +78 to maximum Life (keeps +45 to maximum Energy Shield -> Q40) | extra 0.2220 | -[+78 to maximum Life] -[+30 to Intelligence] +[Quality (Attribute Modifiers): +40% (augmented)] +[+42 to Intelligence] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
-    hit  0.500000 Breach deletes +45 to maximum Energy Shield (keeps +78 to maximum Life -> Q40) | extra 0.2220 | -[+45 to maximum Energy Shield] -[+30 to Intelligence] +[Quality (Attribute Modifiers): +40% (augmented)] +[+42 to Intelligence] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    hit  0.500000 Breach deletes +78 to maximum Life (keeps +45 to maximum Energy Shield -> Q40) | extra 0.2220 | -[+78 to maximum Life] -[+45 to maximum Energy Shield] +[Quality (Defence Modifiers): +40% (augmented)] +[+63 to maximum Energy Shield] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    hit  0.500000 Breach deletes +45 to maximum Energy Shield (keeps +78 to maximum Life -> Q40) | extra 0.2220 | -[+45 to maximum Energy Shield] +[Quality (Defence Modifiers): +40% (augmented)] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
     step Activate Omen of Sinistral Crystallisation so Breach removes a Prefix (protects Suffixes)
-    step Apply ~20x Adaptive Catalyst to reach Q40% (Q40% Adaptive Catalyst)
+    step Apply ~20x Carapace Catalyst to reach Q40% (Q40% Carapace Catalyst)
   essence_breach_cross | BREACH | Dextral Cryst + Breach (Cross) | Omen of Dextral Crystallisation + Essence of the Breach (Cross-Side: removes Suffix, 0% Prefix risk) | RAND_S | Removes 1 of 2 unfractured Suffixes -> +20% Max Quality (Prefix) | 1.8178d | risky
-    hit  0.500000 Cross-Breach deletes +42% to Fire Resistance (keeps +30 to Intelligence -> Q40) | extra 0.2222 | -[+42% to Fire Resistance] -[+30 to Intelligence] +[Quality (Attribute Modifiers): +40% (augmented)] +[+42 to Intelligence] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
-    hit  0.500000 Cross-Breach deletes +30 to Intelligence (keeps +42% to Fire Resistance -> Q40) | extra 0.2222 | -[+30 to Intelligence] +[Quality (Attribute Modifiers): +40% (augmented)] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    hit  0.500000 Cross-Breach deletes +42% to Fire Resistance (keeps +30 to Intelligence -> Q40) | extra 0.2222 | -[+45 to maximum Energy Shield] -[+42% to Fire Resistance] +[Quality (Defence Modifiers): +40% (augmented)] +[+63 to maximum Energy Shield] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    hit  0.500000 Cross-Breach deletes +30 to Intelligence (keeps +42% to Fire Resistance -> Q40) | extra 0.2222 | -[+45 to maximum Energy Shield] -[+30 to Intelligence] +[Quality (Defence Modifiers): +40% (augmented)] +[+63 to maximum Energy Shield] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
     step Activate Omen of Dextral Crystallisation so Breach removes a Suffix and fills open Prefix (0% risk to Prefixes)
-    step Apply ~20x Adaptive Catalyst to reach Q40% (Q40% Adaptive Catalyst)
+    step Apply ~20x Carapace Catalyst to reach Q40% (Q40% Carapace Catalyst)
   desecrate_amanamu_open_p | DESECRATE | Sinistral Necro + Liege + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Liege + Preserved Collarbone (Open Prefix) | P3 | 100% (3 Amanamu): 25% increased Magnitude of Ignite if yo... | 0.4521d | zero risk
     hit  1.000000 Guaranteed (3/3 Amanamu): 25% increased Magnitude of Ignite if yo... | +[25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (desecrated)]
     step Activate Omen of Sinistral Necromancy + Omen of the Liege + apply Preserved Collarbone into open P3
@@ -5684,9 +5680,6 @@
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
   warning Live price missing for Void Flux — dependent move skipped
-  warning Live price missing for Essence of the Breach — dependent move skipped
-  warning Live price missing for Omen of Sinistral Crystallisation — dependent move skipped
-  warning Live price missing for Adaptive Catalyst — dependent move skipped
   warning Live price missing for Preserved Collarbone — dependent move skipped
   warning Live price missing for Greater Exalted Orb — dependent move skipped
   warning Live price missing for Auric Gold — dependent move skipped
@@ -5694,6 +5687,10 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
+  finish_catalyse | FINISH | Adaptive Catalyst Q20% | Finish: Q20% Adaptive Catalyst | Quality | Q20% Adaptive Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Adaptive Catalyst | -[+30 to Intelligence] +[Quality (Attribute Modifiers): +20% (augmented)] +[+36 to Intelligence]
+    step Apply ~10x Adaptive Catalyst to reach Q20%
+    step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +42% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +42% to Fire Resistance -> +25% Chaos Res | -[+42% to Fire Resistance] +[+25% to Chaos Resistance]
     step Apply Void Flux to convert an explicit Elemental Resistance to same-tier Chaos Resistance
@@ -5710,7 +5707,6 @@
     step Apply ~20x Adaptive Catalyst to reach Q40% (Q40% Adaptive Catalyst)
   warning poe2db_1_0.json not loaded — pool-based moves (Desecrate, Lord Omens, Exalt, Forgemark, Whittle) skipped.
 == amethyst_flux_ring, one price missing
-  without adaptive catalyst: -[essence_breach essence_breach_cross] +[] Live price missing for Adaptive Catalyst — dependent move skipped
   without ancient collarbone: -[desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] 
   without auric gold: -[forgemark_1x forgemark_2x forgemark_2x_pre_fracture_s] +[] Live price missing for Auric Gold — dependent move skipped
   without essence of the breach: -[essence_breach essence_breach_cross] +[] Live price missing for Essence of the Breach — dependent move skipped
@@ -5929,11 +5925,24 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
+  finish_catalyse | FINISH | Neural Catalyst Q20% | Finish: Q20% Neural Catalyst | Quality | Q20% Neural Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Neural Catalyst | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[Quality (Mana Modifiers): +20% (augmented)] +[+66 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance]
+    step Apply ~10x Neural Catalyst to reach Q20%
+    step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +38% to Fire Resistance | 0.1400d | risky
     hit  0.500000 +38% to Fire Resistance -> +21% Chaos Res | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Cold Resistance] +[+21% to Chaos Resistance]
     hit  0.500000 +38% to Cold Resistance -> +21% Chaos Res | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+21% to Chaos Resistance]
     step Apply Void Flux to convert an explicit Elemental Resistance to same-tier Chaos Resistance
     step Buyer can Void Flux for ~0.14d; one-way (locks out CI/Ele-Res buyers)
+  essence_breach | BREACH | Sinistral Cryst + Breach | Omen of Sinistral Crystallisation + Essence of the Breach | P1 | Removes 1 of 1 unfractured Prefix -> +20% Max Quality | 1.6533d | zero risk
+    hit  1.000000 Breach deletes +55 to maximum Mana -> Q40% Neural Catalyst | extra 0.2220 | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[Quality (Mana Modifiers): +40% (augmented)] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    step Activate Omen of Sinistral Crystallisation so Breach removes a Prefix (protects Suffixes)
+    step Apply ~20x Neural Catalyst to reach Q40% (Q40% Neural Catalyst)
+  essence_breach_cross | BREACH | Dextral Cryst + Breach (Cross) | Omen of Dextral Crystallisation + Essence of the Breach (Cross-Side: removes Suffix, 0% Prefix risk) | RAND_S | Removes 1 of 2 unfractured Suffixes -> +20% Max Quality (Prefix) | 1.8178d | risky
+    hit  0.500000 Cross-Breach deletes +38% to Fire Resistance (keeps +38% to Cold Resistance -> Q40) | extra 0.2222 | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[Quality (Mana Modifiers): +40% (augmented)] +[+77 to maximum Mana] +[+38% to Cold Resistance] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    hit  0.500000 Cross-Breach deletes +38% to Cold Resistance (keeps +38% to Fire Resistance -> Q40) | extra 0.2222 | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[Quality (Mana Modifiers): +40% (augmented)] +[+77 to maximum Mana] +[+38% to Fire Resistance] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    step Activate Omen of Dextral Crystallisation so Breach removes a Suffix and fills open Prefix (0% risk to Prefixes)
+    step Apply ~20x Neural Catalyst to reach Q40% (Q40% Neural Catalyst)
   desecrate_amanamu_open_p | DESECRATE | Sinistral Necro + Liege + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Liege + Preserved Collarbone (Open Prefix) | P2 | 100% (3 Amanamu): 25% increased Magnitude of Ignite if yo... | 0.4521d | zero risk
     hit  1.000000 Guaranteed (3/3 Amanamu): 25% increased Magnitude of Ignite if yo... | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (desecrated)]
     step Activate Omen of Sinistral Necromancy + Omen of the Liege + apply Preserved Collarbone into open P2
@@ -6188,11 +6197,24 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
+  finish_catalyse | FINISH | Tul's Catalyst Q20% | Finish: Q20% Tul's Catalyst | Quality | Q20% Tul's Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Tul's Catalyst | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[Quality (Cold Modifiers): +20% (augmented)] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+45% to Cold Resistance]
+    step Apply ~10x Tul's Catalyst to reach Q20%
+    step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +38% to Fire Resistance | 0.1400d | risky
     hit  0.500000 +38% to Fire Resistance -> +21% Chaos Res | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Cold Resistance] +[+21% to Chaos Resistance]
     hit  0.500000 +38% to Cold Resistance -> +21% Chaos Res | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+21% to Chaos Resistance]
     step Apply Void Flux to convert an explicit Elemental Resistance to same-tier Chaos Resistance
     step Buyer can Void Flux for ~0.14d; one-way (locks out CI/Ele-Res buyers)
+  essence_breach | BREACH | Sinistral Cryst + Breach | Omen of Sinistral Crystallisation + Essence of the Breach | P1 | Removes 1 of 1 unfractured Prefix -> +20% Max Quality | 1.6533d | zero risk
+    hit  1.000000 Breach deletes +55 to maximum Mana -> Q40% Tul's Catalyst | extra 0.2220 | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[Quality (Cold Modifiers): +40% (augmented)] +[+38% to Fire Resistance] +[+53% to Cold Resistance] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    step Activate Omen of Sinistral Crystallisation so Breach removes a Prefix (protects Suffixes)
+    step Apply ~20x Tul's Catalyst to reach Q40% (Q40% Tul's Catalyst)
+  essence_breach_cross | BREACH | Dextral Cryst + Breach (Cross) | Omen of Dextral Crystallisation + Essence of the Breach (Cross-Side: removes Suffix, 0% Prefix risk) | RAND_S | Removes 1 of 2 unfractured Suffixes -> +20% Max Quality (Prefix) | 1.8178d | risky
+    hit  0.500000 Cross-Breach deletes +38% to Fire Resistance (keeps +38% to Cold Resistance -> Q40) | extra 0.2222 | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[Quality (Cold Modifiers): +40% (augmented)] +[+55 to maximum Mana] +[+53% to Cold Resistance] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    miss 0.500000 Cross-Breach deletes +38% to Cold Resistance (keeps +38% to Fire Resistance -> Q40) | extra 0.2222 | like outcome 0, x0.8000 / x1.6000 | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[Quality (Cold Modifiers): +40% (augmented)] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    step Activate Omen of Dextral Crystallisation so Breach removes a Suffix and fills open Prefix (0% risk to Prefixes)
+    step Apply ~20x Tul's Catalyst to reach Q40% (Q40% Tul's Catalyst)
   desecrate_kurgal_open_p | DESECRATE | Sinistral Necro + Blackblooded + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Preserved Collarbone (Open Prefix) | P2 | 14% (2 Kurgal): +44 to maximum Energy Shield | 0.4863d | zero risk
     hit  0.567568 Normal slot (1/3) upgrade: +64 to maximum Life | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+64 to maximum Life (desecrated)]
     hit  0.432432 Guaranteed Kurgal (2/2): 25% increased Freeze Buildup if you've ... | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
@@ -6483,11 +6505,24 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
+  finish_catalyse | FINISH | Neural Catalyst Q20% | Finish: Q20% Neural Catalyst | Quality | Q20% Neural Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Neural Catalyst | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[Quality (Mana Modifiers): +20% (augmented)] +[+66 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance]
+    step Apply ~10x Neural Catalyst to reach Q20%
+    step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +38% to Fire Resistance | 0.1400d | risky
     hit  0.500000 +38% to Fire Resistance -> +21% Chaos Res | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Cold Resistance] +[+21% to Chaos Resistance]
     hit  0.500000 +38% to Cold Resistance -> +21% Chaos Res | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+21% to Chaos Resistance]
     step Apply Void Flux to convert an explicit Elemental Resistance to same-tier Chaos Resistance
     step Buyer can Void Flux for ~0.14d; one-way (locks out CI/Ele-Res buyers)
+  essence_breach | BREACH | Sinistral Cryst + Breach | Omen of Sinistral Crystallisation + Essence of the Breach | P1 | Removes 1 of 1 unfractured Prefix -> +20% Max Quality | 1.6533d | zero risk
+    hit  1.000000 Breach deletes +55 to maximum Mana -> Q40% Neural Catalyst | extra 0.2220 | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[Quality (Mana Modifiers): +40% (augmented)] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    step Activate Omen of Sinistral Crystallisation so Breach removes a Prefix (protects Suffixes)
+    step Apply ~20x Neural Catalyst to reach Q40% (Q40% Neural Catalyst)
+  essence_breach_cross | BREACH | Dextral Cryst + Breach (Cross) | Omen of Dextral Crystallisation + Essence of the Breach (Cross-Side: removes Suffix, 0% Prefix risk) | RAND_S | Removes 1 of 2 unfractured Suffixes -> +20% Max Quality (Prefix) | 1.8178d | risky
+    hit  0.500000 Cross-Breach deletes +38% to Fire Resistance (keeps +38% to Cold Resistance -> Q40) | extra 0.2222 | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[Quality (Mana Modifiers): +40% (augmented)] +[+77 to maximum Mana] +[+38% to Cold Resistance] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    hit  0.500000 Cross-Breach deletes +38% to Cold Resistance (keeps +38% to Fire Resistance -> Q40) | extra 0.2222 | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[Quality (Mana Modifiers): +40% (augmented)] +[+77 to maximum Mana] +[+38% to Fire Resistance] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    step Activate Omen of Dextral Crystallisation so Breach removes a Suffix and fills open Prefix (0% risk to Prefixes)
+    step Apply ~20x Neural Catalyst to reach Q40% (Q40% Neural Catalyst)
   desecrate_amanamu_open_p | DESECRATE | Sinistral Necro + Liege + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Liege + Preserved Collarbone (Open Prefix) | P2 | 100% (3 Amanamu): 25% increased Magnitude of Ignite if yo... | 0.4521d | zero risk
     hit  1.000000 Guaranteed (3/3 Amanamu): 25% increased Magnitude of Ignite if yo... | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (desecrated)]
     step Activate Omen of Sinistral Necromancy + Omen of the Liege + apply Preserved Collarbone into open P2
@@ -6749,21 +6784,37 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
+  finish_catalyse | FINISH | Neural Catalyst Q20% | Finish: Q20% Neural Catalyst | Quality | Q20% Neural Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Neural Catalyst | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[Quality (Mana Modifiers): +20% (augmented)] +[+66 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance]
+    step Apply ~10x Neural Catalyst to reach Q20%
+    step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +38% to Fire Resistance | 0.1400d | risky
     hit  0.500000 +38% to Fire Resistance -> +21% Chaos Res | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Cold Resistance] +[+21% to Chaos Resistance]
     hit  0.500000 +38% to Cold Resistance -> +21% Chaos Res | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+21% to Chaos Resistance]
     step Apply Void Flux to convert an explicit Elemental Resistance to same-tier Chaos Resistance
     step Buyer can Void Flux for ~0.14d; one-way (locks out CI/Ele-Res buyers)
+  essence_breach | BREACH | Sinistral Cryst + Breach | Omen of Sinistral Crystallisation + Essence of the Breach | P1 | Removes 1 of 1 unfractured Prefix -> +20% Max Quality | 1.6533d | zero risk
+    hit  1.000000 Breach deletes +55 to maximum Mana -> Q40% Neural Catalyst | extra 0.2220 | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[Quality (Mana Modifiers): +40% (augmented)] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    step Activate Omen of Sinistral Crystallisation so Breach removes a Prefix (protects Suffixes)
+    step Apply ~20x Neural Catalyst to reach Q40% (Q40% Neural Catalyst)
+  essence_breach_cross | BREACH | Dextral Cryst + Breach (Cross) | Omen of Dextral Crystallisation + Essence of the Breach (Cross-Side: removes Suffix, 0% Prefix risk) | RAND_S | Removes 1 of 2 unfractured Suffixes -> +20% Max Quality (Prefix) | 1.8178d | risky
+    hit  0.500000 Cross-Breach deletes +38% to Fire Resistance (keeps +38% to Cold Resistance -> Q40) | extra 0.2222 | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[Quality (Mana Modifiers): +40% (augmented)] +[+77 to maximum Mana] +[+38% to Cold Resistance] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    hit  0.500000 Cross-Breach deletes +38% to Cold Resistance (keeps +38% to Fire Resistance -> Q40) | extra 0.2222 | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[Quality (Mana Modifiers): +40% (augmented)] +[+77 to maximum Mana] +[+38% to Fire Resistance] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    step Activate Omen of Dextral Crystallisation so Breach removes a Suffix and fills open Prefix (0% risk to Prefixes)
+    step Apply ~20x Neural Catalyst to reach Q40% (Q40% Neural Catalyst)
   warning poe2db_1_0.json not loaded — pool-based moves (Desecrate, Lord Omens, Exalt, Forgemark, Whittle) skipped.
 == ring_two_resistances, one price missing
   without ancient collarbone: -[desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] 
   without chayula's catalyst: -[catalysed_exalt_open_s] +[] 
+  without essence of the breach: -[essence_breach essence_breach_cross] +[] Live price missing for Essence of the Breach — dependent move skipped
   without greater exalted orb: -[exalt_open_p exalt_open_s greater_exaltation_mixed greater_exaltation_sin_2p] +[] Live price missing for Greater Exalted Orb — dependent move skipped
   without omen of abyssal echoes: -[desecrate_echoes_open_p desecrate_ancient_echoes_open_p desecrate_echoes_open_s desecrate_ancient_echoes_open_s] +[] 
   without omen of catalysing exaltation: -[catalysed_exalt_open_p catalysed_exalt_open_s catalysed_greater_exaltation_mixed catalysed_greater_exaltation_sin_2p] +[] 
+  without omen of dextral crystallisation: -[essence_breach_cross] +[] 
   without omen of dextral exaltation: -[exalt_open_s perfect_exalt_open_s catalysed_exalt_open_s] +[] Live price missing for Omen of Dextral Exaltation — dependent move skipped
   without omen of dextral necromancy: -[desecrate_ulaman_open_s desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] Live price missing for Omen of Dextral Necromancy — dependent move skipped
   without omen of greater exaltation: -[greater_exaltation_mixed perfect_greater_exaltation_mixed greater_exaltation_sin_2p perfect_greater_exaltation_sin_2p catalysed_greater_exaltation_mixed catalysed_greater_exaltation_sin_2p] +[] 
+  without omen of sinistral crystallisation: -[essence_breach] +[] Live price missing for Omen of Sinistral Crystallisation — dependent move skipped
   without omen of sinistral exaltation: -[exalt_open_p perfect_exalt_open_p greater_exaltation_sin_2p perfect_greater_exaltation_sin_2p catalysed_exalt_open_p catalysed_greater_exaltation_sin_2p] +[] Live price missing for Omen of Sinistral Exaltation — dependent move skipped
   without omen of sinistral necromancy: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p] +[] Live price missing for Omen of Sinistral Necromancy — dependent move skipped
   without omen of the blackblooded: -[] +[] Live price missing for Omen of the Blackblooded — dependent move skipped
@@ -6776,6 +6827,10 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
+  finish_catalyse | FINISH | Adaptive Catalyst Q20% | Finish: Q20% Adaptive Catalyst | Quality | Q20% Adaptive Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Adaptive Catalyst | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[Quality (Attribute Modifiers): +20% (augmented)] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+32 to Intelligence]
+    step Apply ~10x Adaptive Catalyst to reach Q20%
+    step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +38% to Fire Resistance | 0.1400d | risky
     hit  0.500000 +38% to Fire Resistance -> +21% Chaos Res | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Cold Resistance] +[+27 to Intelligence] +[+21% to Chaos Resistance]
     hit  0.500000 +38% to Cold Resistance -> +21% Chaos Res | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+27 to Intelligence] +[+21% to Chaos Resistance]
@@ -6977,6 +7032,10 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
+  finish_catalyse | FINISH | Adaptive Catalyst Q20% | Finish: Q20% Adaptive Catalyst | Quality | Q20% Adaptive Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Adaptive Catalyst | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[Quality (Attribute Modifiers): +20% (augmented)] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+32 to Intelligence]
+    step Apply ~10x Adaptive Catalyst to reach Q20%
+    step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +38% to Fire Resistance | 0.1400d | risky
     hit  0.500000 +38% to Fire Resistance -> +21% Chaos Res | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Cold Resistance] +[+27 to Intelligence] +[+21% to Chaos Resistance]
     hit  0.500000 +38% to Cold Resistance -> +21% Chaos Res | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+27 to Intelligence] +[+21% to Chaos Resistance]
@@ -7217,6 +7276,10 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
+  finish_catalyse | FINISH | Adaptive Catalyst Q20% | Finish: Q20% Adaptive Catalyst | Quality | Q20% Adaptive Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Adaptive Catalyst | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[Quality (Attribute Modifiers): +20% (augmented)] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+32 to Intelligence]
+    step Apply ~10x Adaptive Catalyst to reach Q20%
+    step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +38% to Fire Resistance | 0.1400d | risky
     hit  0.500000 +38% to Fire Resistance -> +21% Chaos Res | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Cold Resistance] +[+27 to Intelligence] +[+21% to Chaos Resistance]
     hit  0.500000 +38% to Cold Resistance -> +21% Chaos Res | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+27 to Intelligence] +[+21% to Chaos Resistance]
@@ -7425,6 +7488,10 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
+  finish_catalyse | FINISH | Adaptive Catalyst Q20% | Finish: Q20% Adaptive Catalyst | Quality | Q20% Adaptive Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Adaptive Catalyst | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[Quality (Attribute Modifiers): +20% (augmented)] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+32 to Intelligence]
+    step Apply ~10x Adaptive Catalyst to reach Q20%
+    step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +38% to Fire Resistance | 0.1400d | risky
     hit  0.500000 +38% to Fire Resistance -> +21% Chaos Res | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Cold Resistance] +[+27 to Intelligence] +[+21% to Chaos Resistance]
     hit  0.500000 +38% to Cold Resistance -> +21% Chaos Res | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+27 to Intelligence] +[+21% to Chaos Resistance]
@@ -7438,7 +7505,6 @@
     step Apply ~20x Adaptive Catalyst to reach Q40% (Q40% Adaptive Catalyst)
   warning poe2db_1_0.json not loaded — pool-based moves (Desecrate, Lord Omens, Exalt, Forgemark, Whittle) skipped.
 == ring_open_prefixes, one price missing
-  without adaptive catalyst: -[essence_breach_cross] +[] 
   without ancient collarbone: -[desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ancient_full_s desecrate_ancient_echoes_full_s] +[] 
   without essence of the breach: -[essence_breach_cross] +[] 
   without greater exalted orb: -[exalt_open_p greater_exaltation_2p] +[] Live price missing for Greater Exalted Orb — dependent move skipped
@@ -7457,6 +7523,10 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Flesh Catalyst | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[Quality (Life Modifiers): +20% (augmented)] +[+54 to maximum Life] +[+38% to Fire Resistance]
+    step Apply ~10x Flesh Catalyst to reach Q20%
+    step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +38% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +38% to Fire Resistance -> +21% Chaos Res | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+21% to Chaos Resistance]
     step Apply Void Flux to convert an explicit Elemental Resistance to same-tier Chaos Resistance
@@ -7764,6 +7834,10 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Flesh Catalyst | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[Quality (Life Modifiers): +20% (augmented)] +[+54 to maximum Life] +[+38% to Fire Resistance]
+    step Apply ~10x Flesh Catalyst to reach Q20%
+    step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +38% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +38% to Fire Resistance -> +21% Chaos Res | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+21% to Chaos Resistance]
     step Apply Void Flux to convert an explicit Elemental Resistance to same-tier Chaos Resistance
@@ -8060,6 +8134,10 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Flesh Catalyst | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[Quality (Life Modifiers): +20% (augmented)] +[+54 to maximum Life] +[+38% to Fire Resistance]
+    step Apply ~10x Flesh Catalyst to reach Q20%
+    step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +38% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +38% to Fire Resistance -> +21% Chaos Res | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+21% to Chaos Resistance]
     step Apply Void Flux to convert an explicit Elemental Resistance to same-tier Chaos Resistance
@@ -8368,15 +8446,16 @@
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
   warning Live price missing for Void Flux — dependent move skipped
-  warning Live price missing for Essence of the Breach — dependent move skipped
-  warning Live price missing for Omen of Sinistral Crystallisation — dependent move skipped
-  warning Live price missing for Flesh Catalyst — dependent move skipped
   warning Live price missing for Preserved Collarbone — dependent move skipped
   warning Live price missing for Greater Exalted Orb — dependent move skipped
 == ring_one_life_low, no pool
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Flesh Catalyst | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[Quality (Life Modifiers): +20% (augmented)] +[+54 to maximum Life] +[+38% to Fire Resistance]
+    step Apply ~10x Flesh Catalyst to reach Q20%
+    step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +38% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +38% to Fire Resistance -> +21% Chaos Res | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+21% to Chaos Resistance]
     step Apply Void Flux to convert an explicit Elemental Resistance to same-tier Chaos Resistance
@@ -8393,7 +8472,6 @@
 == ring_one_life_low, one price missing
   without ancient collarbone: -[desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] 
   without essence of the breach: -[essence_breach essence_breach_cross] +[] Live price missing for Essence of the Breach — dependent move skipped
-  without flesh catalyst: -[essence_breach essence_breach_cross] +[] Live price missing for Flesh Catalyst — dependent move skipped
   without greater exalted orb: -[exalt_open_p exalt_open_s greater_exaltation_mixed greater_exaltation_sin_2p greater_exaltation_dex_2s] +[] Live price missing for Greater Exalted Orb — dependent move skipped
   without omen of abyssal echoes: -[desecrate_echoes_open_p desecrate_ancient_echoes_open_p desecrate_echoes_open_s desecrate_ancient_echoes_open_s] +[] 
   without omen of catalysing exaltation: -[catalysed_exalt_open_p catalysed_exalt_open_s catalysed_greater_exaltation_mixed catalysed_greater_exaltation_sin_2p catalysed_greater_exaltation_dex_2s] +[] 
@@ -8414,6 +8492,10 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Flesh Catalyst | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[Quality (Life Modifiers): +20% (augmented)] +[+98 to maximum Life] +[4% increased Skill Speed (desecrated)]
+    step Apply ~10x Flesh Catalyst to reach Q20%
+    step List catalyzed finished item on Trade2
   essence_breach | BREACH | Sinistral Cryst + Breach | Omen of Sinistral Crystallisation + Essence of the Breach | P1 | Removes 1 of 1 unfractured Prefix -> +20% Max Quality | 1.6533d | zero risk
     hit  1.000000 Breach deletes +82 to maximum Life -> Q40% Flesh Catalyst | extra 0.2220 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[Quality (Life Modifiers): +40% (augmented)] +[4% increased Skill Speed (desecrated)] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
     step Activate Omen of Sinistral Crystallisation so Breach removes a Prefix (protects Suffixes)
@@ -8651,6 +8733,10 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Flesh Catalyst | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[Quality (Life Modifiers): +20% (augmented)] +[+98 to maximum Life] +[4% increased Skill Speed (desecrated)]
+    step Apply ~10x Flesh Catalyst to reach Q20%
+    step List catalyzed finished item on Trade2
   essence_breach | BREACH | Sinistral Cryst + Breach | Omen of Sinistral Crystallisation + Essence of the Breach | P1 | Removes 1 of 1 unfractured Prefix -> +20% Max Quality | 1.6533d | zero risk
     hit  1.000000 Breach deletes +82 to maximum Life -> Q40% Flesh Catalyst | extra 0.2220 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[Quality (Life Modifiers): +40% (augmented)] +[4% increased Skill Speed (desecrated)] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
     step Activate Omen of Sinistral Crystallisation so Breach removes a Prefix (protects Suffixes)
@@ -8893,6 +8979,10 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Flesh Catalyst | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[Quality (Life Modifiers): +20% (augmented)] +[+98 to maximum Life] +[4% increased Skill Speed (desecrated)]
+    step Apply ~10x Flesh Catalyst to reach Q20%
+    step List catalyzed finished item on Trade2
   essence_breach | BREACH | Sinistral Cryst + Breach | Omen of Sinistral Crystallisation + Essence of the Breach | P1 | Removes 1 of 1 unfractured Prefix -> +20% Max Quality | 1.6533d | zero risk
     hit  1.000000 Breach deletes +82 to maximum Life -> Q40% Flesh Catalyst | extra 0.2220 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[Quality (Life Modifiers): +40% (augmented)] +[4% increased Skill Speed (desecrated)] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
     step Activate Omen of Sinistral Crystallisation so Breach removes a Prefix (protects Suffixes)
@@ -9078,9 +9168,6 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  warning Live price missing for Essence of the Breach — dependent move skipped
-  warning Live price missing for Omen of Sinistral Crystallisation — dependent move skipped
-  warning Live price missing for Flesh Catalyst — dependent move skipped
   warning Live price missing for Greater Exalted Orb — dependent move skipped
   warning Live price missing for Omen of Whittling — dependent move skipped
   warning Live price missing for Greater Chaos Orb — dependent move skipped
@@ -9088,18 +9175,22 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Flesh Catalyst | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[Quality (Life Modifiers): +20% (augmented)] +[+98 to maximum Life] +[4% increased Skill Speed (desecrated)]
+    step Apply ~10x Flesh Catalyst to reach Q20%
+    step List catalyzed finished item on Trade2
   essence_breach | BREACH | Sinistral Cryst + Breach | Omen of Sinistral Crystallisation + Essence of the Breach | P1 | Removes 1 of 1 unfractured Prefix -> +20% Max Quality | 1.6533d | zero risk
-    hit  1.000000 Breach deletes +82 to maximum Life -> Q40% Flesh Catalyst | extra 0.2220 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[Quality (Life Modifiers): +40% (augmented)] +[4% increased Skill Speed (desecrated)] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    hit  1.000000 Breach deletes +82 to maximum Life -> Q25% Skittering Catalyst | extra 0.1443 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[Quality (Speed Modifiers): +25% (augmented)] +[5% increased Skill Speed (desecrated)] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
     step Activate Omen of Sinistral Crystallisation so Breach removes a Prefix (protects Suffixes)
-    step Apply ~20x Flesh Catalyst to reach Q40% (Q40% Flesh Catalyst)
+    step Apply ~13x Skittering Catalyst to reach Q25% (Q25% Skittering Catalyst)
   essence_breach_cross | BREACH | Dextral Cryst + Breach (Cross) | Omen of Dextral Crystallisation + Essence of the Breach (Cross-Side: removes Suffix, 0% Prefix risk) | S1 | Removes 1 of 1 unfractured Suffix -> +20% Max Quality (Prefix) | 1.8178d | zero risk
-    hit  1.000000 Cross-Breach deletes 4% increased Skill Speed -> Q40% Flesh Catalyst | extra 0.2222 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[Quality (Life Modifiers): +40% (augmented)] +[+114 to maximum Life] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    hit  1.000000 Cross-Breach deletes 4% increased Skill Speed -> Q25% Skittering Catalyst | extra 0.1444 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[Quality (Speed Modifiers): +25% (augmented)] +[+82 to maximum Life] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
     step Activate Omen of Dextral Crystallisation so Breach removes a Suffix and fills open Prefix (0% risk to Prefixes)
-    step Apply ~20x Flesh Catalyst to reach Q40% (Q40% Flesh Catalyst)
+    step Apply ~13x Skittering Catalyst to reach Q25% (Q25% Skittering Catalyst)
   warning poe2db_1_0.json not loaded — pool-based moves (Desecrate, Lord Omens, Exalt, Forgemark, Whittle) skipped.
 == ring_already_desecrated, one price missing
   without essence of the breach: -[essence_breach essence_breach_cross] +[] Live price missing for Essence of the Breach — dependent move skipped
-  without flesh catalyst: -[essence_breach essence_breach_cross] +[] Live price missing for Flesh Catalyst — dependent move skipped
+  without flesh catalyst: -[finish_catalyse essence_breach essence_breach_cross] +[] 
   without greater chaos orb: -[whittle_greater_chaos whittle_sinistral_greater_chaos] +[] Live price missing for Greater Chaos Orb — dependent move skipped
   without greater exalted orb: -[exalt_open_p exalt_open_s greater_exaltation_mixed greater_exaltation_sin_2p greater_exaltation_dex_2s] +[] Live price missing for Greater Exalted Orb — dependent move skipped
   without omen of catalysing exaltation: -[catalysed_exalt_open_p catalysed_exalt_open_s catalysed_greater_exaltation_mixed catalysed_greater_exaltation_sin_2p catalysed_greater_exaltation_dex_2s] +[] 
@@ -9116,18 +9207,22 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Flesh Catalyst | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[Quality (Life Modifiers): +20% (augmented)] +[+98 to maximum Life] +[+38% to Fire Resistance]
+    step Apply ~10x Flesh Catalyst to reach Q20%
+    step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +38% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +38% to Fire Resistance -> +21% Chaos Res | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+21% to Chaos Resistance]
     step Apply Void Flux to convert an explicit Elemental Resistance to same-tier Chaos Resistance
     step Buyer can Void Flux for ~0.14d; one-way (locks out CI/Ele-Res buyers)
   essence_breach | BREACH | Sinistral Cryst + Breach | Omen of Sinistral Crystallisation + Essence of the Breach | P1 | Removes 1 of 1 unfractured Prefix -> +20% Max Quality | 1.6533d | zero risk
-    hit  1.000000 Breach deletes +82 to maximum Life -> Q40% Carapace Catalyst | extra 0.2220 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[Quality (Defence Modifiers): +40% (augmented)] +[+38% to Fire Resistance] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    hit  1.000000 Breach deletes +82 to maximum Life -> Q40% Flesh Catalyst | extra 0.2220 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[Quality (Life Modifiers): +40% (augmented)] +[+38% to Fire Resistance] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
     step Activate Omen of Sinistral Crystallisation so Breach removes a Prefix (protects Suffixes)
-    step Apply ~20x Carapace Catalyst to reach Q40% (Q40% Carapace Catalyst)
+    step Apply ~20x Flesh Catalyst to reach Q40% (Q40% Flesh Catalyst)
   essence_breach_cross | BREACH | Dextral Cryst + Breach (Cross) | Omen of Dextral Crystallisation + Essence of the Breach (Cross-Side: removes Suffix, 0% Prefix risk) | S1 | Removes 1 of 1 unfractured Suffix -> +20% Max Quality (Prefix) | 1.8178d | zero risk
-    hit  1.000000 Cross-Breach deletes +38% to Fire Resistance -> Q40% Carapace Catalyst | extra 0.2222 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[Quality (Defence Modifiers): +40% (augmented)] +[+82 to maximum Life] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    hit  1.000000 Cross-Breach deletes +38% to Fire Resistance -> Q40% Flesh Catalyst | extra 0.2222 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[Quality (Life Modifiers): +40% (augmented)] +[+114 to maximum Life] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
     step Activate Omen of Dextral Crystallisation so Breach removes a Suffix and fills open Prefix (0% risk to Prefixes)
-    step Apply ~20x Carapace Catalyst to reach Q40% (Q40% Carapace Catalyst)
+    step Apply ~20x Flesh Catalyst to reach Q40% (Q40% Flesh Catalyst)
   desecrate_kurgal_open_p | DESECRATE | Sinistral Necro + Blackblooded + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Preserved Collarbone (Open Prefix) | P2 | 100% (3 Kurgal): 42% increased Energy Shield from Equipp... | 0.4863d | zero risk
     hit  1.000000 Guaranteed (3/3 Kurgal): 42% increased Energy Shield from Equipp... | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
     step Activate Omen of Sinistral Necromancy + Omen of the Blackblooded + apply Preserved Collarbone into open P2
@@ -9347,18 +9442,22 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Flesh Catalyst | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[Quality (Life Modifiers): +20% (augmented)] +[+98 to maximum Life] +[+38% to Fire Resistance]
+    step Apply ~10x Flesh Catalyst to reach Q20%
+    step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +38% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +38% to Fire Resistance -> +21% Chaos Res | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+21% to Chaos Resistance]
     step Apply Void Flux to convert an explicit Elemental Resistance to same-tier Chaos Resistance
     step Buyer can Void Flux for ~0.14d; one-way (locks out CI/Ele-Res buyers)
   essence_breach | BREACH | Sinistral Cryst + Breach | Omen of Sinistral Crystallisation + Essence of the Breach | P1 | Removes 1 of 1 unfractured Prefix -> +20% Max Quality | 1.6533d | zero risk
-    hit  1.000000 Breach deletes +82 to maximum Life -> Q40% Carapace Catalyst | extra 0.2220 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[Quality (Defence Modifiers): +40% (augmented)] +[+38% to Fire Resistance] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    hit  1.000000 Breach deletes +82 to maximum Life -> Q40% Flesh Catalyst | extra 0.2220 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[Quality (Life Modifiers): +40% (augmented)] +[+38% to Fire Resistance] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
     step Activate Omen of Sinistral Crystallisation so Breach removes a Prefix (protects Suffixes)
-    step Apply ~20x Carapace Catalyst to reach Q40% (Q40% Carapace Catalyst)
+    step Apply ~20x Flesh Catalyst to reach Q40% (Q40% Flesh Catalyst)
   essence_breach_cross | BREACH | Dextral Cryst + Breach (Cross) | Omen of Dextral Crystallisation + Essence of the Breach (Cross-Side: removes Suffix, 0% Prefix risk) | S1 | Removes 1 of 1 unfractured Suffix -> +20% Max Quality (Prefix) | 1.8178d | zero risk
-    hit  1.000000 Cross-Breach deletes +38% to Fire Resistance -> Q40% Carapace Catalyst | extra 0.2222 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[Quality (Defence Modifiers): +40% (augmented)] +[+82 to maximum Life] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    hit  1.000000 Cross-Breach deletes +38% to Fire Resistance -> Q40% Flesh Catalyst | extra 0.2222 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[Quality (Life Modifiers): +40% (augmented)] +[+114 to maximum Life] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
     step Activate Omen of Dextral Crystallisation so Breach removes a Suffix and fills open Prefix (0% risk to Prefixes)
-    step Apply ~20x Carapace Catalyst to reach Q40% (Q40% Carapace Catalyst)
+    step Apply ~20x Flesh Catalyst to reach Q40% (Q40% Flesh Catalyst)
   desecrate_kurgal_open_p | DESECRATE | Sinistral Necro + Blackblooded + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Preserved Collarbone (Open Prefix) | P2 | 100% (3 Kurgal): 42% increased Energy Shield from Equipp... | 0.4863d | zero risk
     hit  1.000000 Guaranteed (3/3 Kurgal): 42% increased Energy Shield from Equipp... | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
     step Activate Omen of Sinistral Necromancy + Omen of the Blackblooded + apply Preserved Collarbone into open P2
@@ -9560,18 +9659,22 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Flesh Catalyst | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[Quality (Life Modifiers): +20% (augmented)] +[+98 to maximum Life] +[+38% to Fire Resistance]
+    step Apply ~10x Flesh Catalyst to reach Q20%
+    step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +38% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +38% to Fire Resistance -> +21% Chaos Res | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+21% to Chaos Resistance]
     step Apply Void Flux to convert an explicit Elemental Resistance to same-tier Chaos Resistance
     step Buyer can Void Flux for ~0.14d; one-way (locks out CI/Ele-Res buyers)
   essence_breach | BREACH | Sinistral Cryst + Breach | Omen of Sinistral Crystallisation + Essence of the Breach | P1 | Removes 1 of 1 unfractured Prefix -> +20% Max Quality | 1.6533d | zero risk
-    hit  1.000000 Breach deletes +82 to maximum Life -> Q40% Carapace Catalyst | extra 0.2220 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[Quality (Defence Modifiers): +40% (augmented)] +[+38% to Fire Resistance] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    hit  1.000000 Breach deletes +82 to maximum Life -> Q40% Flesh Catalyst | extra 0.2220 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[Quality (Life Modifiers): +40% (augmented)] +[+38% to Fire Resistance] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
     step Activate Omen of Sinistral Crystallisation so Breach removes a Prefix (protects Suffixes)
-    step Apply ~20x Carapace Catalyst to reach Q40% (Q40% Carapace Catalyst)
+    step Apply ~20x Flesh Catalyst to reach Q40% (Q40% Flesh Catalyst)
   essence_breach_cross | BREACH | Dextral Cryst + Breach (Cross) | Omen of Dextral Crystallisation + Essence of the Breach (Cross-Side: removes Suffix, 0% Prefix risk) | S1 | Removes 1 of 1 unfractured Suffix -> +20% Max Quality (Prefix) | 1.8178d | zero risk
-    hit  1.000000 Cross-Breach deletes +38% to Fire Resistance -> Q40% Carapace Catalyst | extra 0.2222 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[Quality (Defence Modifiers): +40% (augmented)] +[+82 to maximum Life] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    hit  1.000000 Cross-Breach deletes +38% to Fire Resistance -> Q40% Flesh Catalyst | extra 0.2222 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[Quality (Life Modifiers): +40% (augmented)] +[+114 to maximum Life] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
     step Activate Omen of Dextral Crystallisation so Breach removes a Suffix and fills open Prefix (0% risk to Prefixes)
-    step Apply ~20x Carapace Catalyst to reach Q40% (Q40% Carapace Catalyst)
+    step Apply ~20x Flesh Catalyst to reach Q40% (Q40% Flesh Catalyst)
   desecrate_kurgal_open_p | DESECRATE | Sinistral Necro + Blackblooded + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Preserved Collarbone (Open Prefix) | P2 | 100% (3 Kurgal): 42% increased Energy Shield from Equipp... | 0.4863d | zero risk
     hit  1.000000 Guaranteed (3/3 Kurgal): 42% increased Energy Shield from Equipp... | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
     step Activate Omen of Sinistral Necromancy + Omen of the Blackblooded + apply Preserved Collarbone into open P2
@@ -9748,9 +9851,6 @@
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
   warning Live price missing for Void Flux — dependent move skipped
-  warning Live price missing for Essence of the Breach — dependent move skipped
-  warning Live price missing for Omen of Sinistral Crystallisation — dependent move skipped
-  warning Live price missing for Carapace Catalyst — dependent move skipped
   warning Live price missing for Preserved Collarbone — dependent move skipped
   warning Live price missing for Greater Exalted Orb — dependent move skipped
   warning Live price missing for Auric Gold — dependent move skipped
@@ -9760,23 +9860,26 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Flesh Catalyst | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[Quality (Life Modifiers): +20% (augmented)] +[+98 to maximum Life] +[+38% to Fire Resistance]
+    step Apply ~10x Flesh Catalyst to reach Q20%
+    step List catalyzed finished item on Trade2
   void_flux | FLUX | Void Flux | Void Flux (Ele Res -> Same-Tier Chaos Res) | S1 | +38% to Fire Resistance | 0.1400d | risky
     hit  1.000000 +38% to Fire Resistance -> +21% Chaos Res | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+21% to Chaos Resistance]
     step Apply Void Flux to convert an explicit Elemental Resistance to same-tier Chaos Resistance
     step Buyer can Void Flux for ~0.14d; one-way (locks out CI/Ele-Res buyers)
   essence_breach | BREACH | Sinistral Cryst + Breach | Omen of Sinistral Crystallisation + Essence of the Breach | P1 | Removes 1 of 1 unfractured Prefix -> +20% Max Quality | 1.6533d | zero risk
-    hit  1.000000 Breach deletes +82 to maximum Life -> Q40% Carapace Catalyst | extra 0.2220 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[Quality (Defence Modifiers): +40% (augmented)] +[+38% to Fire Resistance] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    hit  1.000000 Breach deletes +82 to maximum Life -> Q40% Flesh Catalyst | extra 0.2220 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[Quality (Life Modifiers): +40% (augmented)] +[+38% to Fire Resistance] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
     step Activate Omen of Sinistral Crystallisation so Breach removes a Prefix (protects Suffixes)
-    step Apply ~20x Carapace Catalyst to reach Q40% (Q40% Carapace Catalyst)
+    step Apply ~20x Flesh Catalyst to reach Q40% (Q40% Flesh Catalyst)
   essence_breach_cross | BREACH | Dextral Cryst + Breach (Cross) | Omen of Dextral Crystallisation + Essence of the Breach (Cross-Side: removes Suffix, 0% Prefix risk) | S1 | Removes 1 of 1 unfractured Suffix -> +20% Max Quality (Prefix) | 1.8178d | zero risk
-    hit  1.000000 Cross-Breach deletes +38% to Fire Resistance -> Q40% Carapace Catalyst | extra 0.2222 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[Quality (Defence Modifiers): +40% (augmented)] +[+82 to maximum Life] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
+    hit  1.000000 Cross-Breach deletes +38% to Fire Resistance -> Q40% Flesh Catalyst | extra 0.2222 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[Quality (Life Modifiers): +40% (augmented)] +[+114 to maximum Life] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
     step Activate Omen of Dextral Crystallisation so Breach removes a Suffix and fills open Prefix (0% risk to Prefixes)
-    step Apply ~20x Carapace Catalyst to reach Q40% (Q40% Carapace Catalyst)
+    step Apply ~20x Flesh Catalyst to reach Q40% (Q40% Flesh Catalyst)
   warning poe2db_1_0.json not loaded — pool-based moves (Desecrate, Lord Omens, Exalt, Forgemark, Whittle) skipped.
 == amulet_plain, one price missing
   without ancient collarbone: -[desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] 
   without auric gold: -[forgemark_1x] +[] Live price missing for Auric Gold — dependent move skipped
-  without carapace catalyst: -[essence_breach essence_breach_cross] +[] Live price missing for Carapace Catalyst — dependent move skipped
   without essence of the breach: -[essence_breach essence_breach_cross] +[] Live price missing for Essence of the Breach — dependent move skipped
   without eternal gold: -[forgemark_perfect_1x] +[] 
   without greater chaos orb: -[whittle_greater_chaos whittle_sinistral_greater_chaos] +[] Live price missing for Greater Chaos Orb — dependent move skipped
@@ -11687,54 +11790,494 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  unveil_required | UNVEIL | Reveal Forgemark | Reveal Forgemark at Reforging Bench | Veiled | Unrevealed modifier | 0.0000d | zero risk
-    hit  1.000000 Reveal Forgemark at Reforging Bench | item unchanged
-    step Take item to Reforging Bench and reveal Forgemark before further crafting
+  unveil_required | UNVEIL | Reveal Forgemark | Reveal Forgemark at Reforging Bench (Prefix, min ilvl 35) | P2 | Unrevealed Forgemark Prefix (4 mods) | 0.0000d | zero risk
+    hit  0.416667 Reveal +57 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[Forgemarked Prefix] +[+82 to maximum Life] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
+    hit  0.333333 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[Forgemarked Prefix] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks (fractured)] +[--------] +[Fractured Item]
+    miss 0.250000 Miss +44 to maximum Energy Shield | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[Forgemarked Prefix] +[+82 to maximum Life] +[+44 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    step Take item to Reforging Bench and click Reveal to unveil & lock Forgemark as Fractured
+    step Estimated odds from the poe2db pool (4 mods; assumes one mod per Forgemark): +57 to maximum Mana (41.7%) · Adds 22 to 34 Fire damage to Attacks (33.3%) · +44 to maximum Energy Shield (13.9%) · Minions deal 23% increased Damage (11.1%)
+    odds 0.416700 +57 to maximum Mana worth 15.0075
+    odds 0.333300 Adds 22 to 34 Fire damage to Attacks worth 15.0075
+    odds 0.138900 +44 to maximum Energy Shield worth 15.0075
+    odds 0.111100 Minions deal 23% increased Damage worth 15.0075
   essence_breach | BREACH | Essence of the Breach | Essence of the Breach (0 Omen — no unfractured Suffixes) | RAND_P | Removes 1 of 2 unfractured Prefixes -> +20% Max Quality | 1.4222d | risky
     hit  0.500000 Breach deletes +82 to maximum Life (keeps Forgemarked Prefix -> Q40) | extra 0.2220 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Quality (Life Modifiers): +40% (augmented)] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
     miss 0.500000 Breach deletes Forgemarked Prefix (keeps +82 to maximum Life -> Q40) | extra 0.2220 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[Forgemarked Prefix] +[Quality (Life Modifiers): +40% (augmented)] +[+114 to maximum Life] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
     step Apply Essence of the Breach directly (no unfractured Suffixes -> 0 Omen needed)
     step Apply ~20x Flesh Catalyst to reach Q40% (Q40% Flesh Catalyst)
     step RISK: Unrevealed Forgemark/Bloodmark on Prefix is NOT fractured yet (1/2 chance Essence of the Breach erases it!)
+  exalt_open_p | EXALT | Sinistral + Gr. Exalt (P) | Omen of Sinistral Exaltation + Greater Exalted Orb (P3) | P3 | Open Prefix (4 mods) | 0.1156d | zero risk
+    hit  0.416667 Exalt +57 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana]
+    hit  0.333333 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks]
+    miss 0.250000 Miss +44 to maximum Energy Shield | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+44 to maximum Energy Shield]
+    step Slam Greater Exalted Orb into open P3 (min ilvl 35)
+    step Exact poe2db pool (4 mods): +57 to maximum Mana (41.7%) · Adds 22 to 34 Fire damage to Attacks (33.3%) · +44 to maximum Energy Shield (13.9%) · Minions deal 23% increased Damage (11.1%)
+    odds 0.416700 +57 to maximum Mana worth 15.0075
+    odds 0.333300 Adds 22 to 34 Fire damage to Attacks worth 15.0075
+    odds 0.138900 +44 to maximum Energy Shield worth 15.0075
+    odds 0.111100 Minions deal 23% increased Damage worth 15.0075
+  perfect_exalt_open_p | EXALT | Sinistral + Perf. Exalt (P) | Omen of Sinistral Exaltation + Perfect Exalted Orb (P3, min ilvl 50) | P3 | Open Prefix (4 mods, min i50) | 1.6622d | zero risk
+    hit  0.416667 Perf Exalt +57 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana]
+    hit  0.333333 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks]
+    miss 0.250000 Miss +44 to maximum Energy Shield | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+44 to maximum Energy Shield]
+    step Slam Perfect Exalted Orb into open P3 (min ilvl 50)
+    step Exact poe2db pool (4 mods): +57 to maximum Mana (41.7%) · Adds 22 to 34 Fire damage to Attacks (33.3%) · +44 to maximum Energy Shield (13.9%) · Minions deal 23% increased Damage (11.1%)
+    odds 0.416700 +57 to maximum Mana worth 15.0075
+    odds 0.333300 Adds 22 to 34 Fire damage to Attacks worth 15.0075
+    odds 0.138900 +44 to maximum Energy Shield worth 15.0075
+    odds 0.111100 Minions deal 23% increased Damage worth 15.0075
+  exalt_open_s | EXALT | Dextral + Gr. Exalt (S) | Omen of Dextral Exaltation + Greater Exalted Orb (S1) | S1 | Open Suffix (4 mods) | 0.1512d | zero risk
+    hit  0.526316 Exalt 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius]
+    hit  0.263158 Mid +43% to Cold Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+43% to Cold Resistance]
+    miss 0.210526 Miss +15% to all Elemental Resistances | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+15% to all Elemental Resistances]
+    step Slam Greater Exalted Orb into open S1 (min ilvl 35)
+    step Exact poe2db pool (4 mods): 10% increased Light Radius (52.6%) · +43% to Cold Resistance (26.3%) · +15% to all Elemental Resistances (11.8%) · +24% to Chaos Resistance (9.2%)
+    odds 0.526300 10% increased Light Radius worth 15.0075
+    odds 0.263200 +43% to Cold Resistance worth 15.0075
+    odds 0.118400 +15% to all Elemental Resistances worth 15.0075
+    odds 0.092100 +24% to Chaos Resistance worth 15.0075
+  perfect_exalt_open_s | EXALT | Dextral + Perf. Exalt (S) | Omen of Dextral Exaltation + Perfect Exalted Orb (S1, min ilvl 50) | S1 | Open Suffix (4 mods, min i50) | 1.6978d | zero risk
+    hit  0.526316 Perf Exalt 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius]
+    hit  0.263158 Mid +43% to Cold Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+43% to Cold Resistance]
+    miss 0.210526 Miss +15% to all Elemental Resistances | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+15% to all Elemental Resistances]
+    step Slam Perfect Exalted Orb into open S1 (min ilvl 50)
+    step Exact poe2db pool (4 mods): 10% increased Light Radius (52.6%) · +43% to Cold Resistance (26.3%) · +15% to all Elemental Resistances (11.8%) · +24% to Chaos Resistance (9.2%)
+    odds 0.526300 10% increased Light Radius worth 15.0075
+    odds 0.263200 +43% to Cold Resistance worth 15.0075
+    odds 0.118400 +15% to all Elemental Resistances worth 15.0075
+    odds 0.092100 +24% to Chaos Resistance worth 15.0075
+  greater_exaltation_mixed | EXALT | Gr. Exaltation + Gr. Exalt (2x) | Omen of Greater Exaltation + Greater Exalted Orb (2x: 1P/3S) | 1P/3S | 2 Open Slots (8 mods, min i35) | 0.1142d | zero risk
+    hit  0.174268 Both hit (+57 to maximum Mana + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana] +[10% increased Light Radius]
+    hit  0.156841 1 of 2 hit (+57 to maximum Mana + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana] +[+43% to Cold Resistance]
+    hit  0.416126 1 of 2 hit (Adds 22 to 34 Fire damage to Attacks + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks] +[10% increased Light Radius]
+    hit  0.205933 Mid (Adds 22 to 34 Fire damage to Attacks + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks] +[+43% to Cold Resistance]
+    miss 0.046832 Miss both (+44 to maximum Energy Shield + +15% to all Elemental Resistances) | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+44 to maximum Energy Shield] +[+15% to all Elemental Resistances]
+    step Activate Omen of Greater Exaltation + Greater Exalted Orb (adds 2 mods into 1P/3S, min ilvl 35)
+    step Estimated odds from the poe2db pool (8 mods; assumes side by weight): 10% increased Light Radius (59.0%) · +43% to Cold Resistance (33.6%) · +57 to maximum Mana (33.1%) · Adds 22 to 34 Fire damage to Attacks (26.5%)
+    odds 0.590400 10% increased Light Radius worth 15.0075
+    odds 0.335900 +43% to Cold Resistance worth 15.0075
+    odds 0.331100 +57 to maximum Mana worth 15.0075
+    odds 0.264900 Adds 22 to 34 Fire damage to Attacks worth 15.0075
+    odds 0.156600 +15% to all Elemental Resistances worth 15.0075
+    odds 0.122400 +24% to Chaos Resistance worth 15.0075
+  perfect_greater_exaltation_mixed | EXALT | Gr. Exaltation + Perf. Exalt (2x) | Omen of Greater Exaltation + Perfect Exalted Orb (2x: 1P/3S) | 1P/3S | 2 Open Slots (8 mods, min i50) | 1.6609d | zero risk
+    hit  0.174268 Both hit (+57 to maximum Mana + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana] +[10% increased Light Radius]
+    hit  0.156841 1 of 2 hit (+57 to maximum Mana + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana] +[+43% to Cold Resistance]
+    hit  0.416126 1 of 2 hit (Adds 22 to 34 Fire damage to Attacks + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks] +[10% increased Light Radius]
+    hit  0.205933 Mid (Adds 22 to 34 Fire damage to Attacks + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks] +[+43% to Cold Resistance]
+    miss 0.046832 Miss both (+44 to maximum Energy Shield + +15% to all Elemental Resistances) | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+44 to maximum Energy Shield] +[+15% to all Elemental Resistances]
+    step Activate Omen of Greater Exaltation + Perfect Exalted Orb (adds 2 mods into 1P/3S, min ilvl 50)
+    step Estimated odds from the poe2db pool (8 mods; assumes side by weight): 10% increased Light Radius (59.0%) · +43% to Cold Resistance (33.6%) · +57 to maximum Mana (33.1%) · Adds 22 to 34 Fire damage to Attacks (26.5%)
+    odds 0.590400 10% increased Light Radius worth 15.0075
+    odds 0.335900 +43% to Cold Resistance worth 15.0075
+    odds 0.331100 +57 to maximum Mana worth 15.0075
+    odds 0.264900 Adds 22 to 34 Fire damage to Attacks worth 15.0075
+    odds 0.156600 +15% to all Elemental Resistances worth 15.0075
+    odds 0.122400 +24% to Chaos Resistance worth 15.0075
+  greater_exaltation_dex_2s | EXALT | Dextral + Gr. Exaltation (2S) | Omen of Dextral Exaltation + Omen of Greater Exaltation + Greater Exalted Orb (2S: S1+S2) | S1+S2 | 2 Open Suffixes (4 mods, min i35) | 0.1898d | zero risk
+    hit  0.480368 2x Exalt (10% increased Light Radius + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius] +[+43% to Cold Resistance]
+    hit  0.358012 1 of 2 hit (10% increased Light Radius + +15% to all Elemental Resistances) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius] +[+15% to all Elemental Resistances]
+    hit  0.137235 Mid (+43% to Cold Resistance + +15% to all Elemental Resistances) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+43% to Cold Resistance] +[+15% to all Elemental Resistances]
+    miss 0.024386 Miss both (+15% to all Elemental Resistances + +24% to Chaos Resistance) | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+15% to all Elemental Resistances] +[+24% to Chaos Resistance]
+    step Activate Omen of Dextral Exaltation + Omen of Greater Exaltation + Greater Exalted Orb (adds 2 mods into S1+S2, min ilvl 35)
+    step Exact poe2db pool (4 mods): 10% increased Light Radius (83.8%) · +43% to Cold Resistance (61.8%) · +15% to all Elemental Resistances (30.4%) · +24% to Chaos Resistance (24.0%)
+    odds 0.838400 10% increased Light Radius worth 15.0075
+    odds 0.617600 +43% to Cold Resistance worth 15.0075
+    odds 0.304300 +15% to all Elemental Resistances worth 15.0075
+    odds 0.239700 +24% to Chaos Resistance worth 15.0075
+  perfect_greater_exaltation_dex_2s | EXALT | Dextral + Gr. Exaltation + Perf. Exalt | Omen of Dextral Exaltation + Omen of Greater Exaltation + Perfect Exalted Orb (2S: S1+S2) | S1+S2 | 2 Open Suffixes (4 mods, min i50) | 1.7364d | zero risk
+    hit  0.480368 2x Perf Exalt (10% increased Light Radius + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius] +[+43% to Cold Resistance]
+    hit  0.358012 1 of 2 hit (10% increased Light Radius + +15% to all Elemental Resistances) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius] +[+15% to all Elemental Resistances]
+    hit  0.137235 Mid (+43% to Cold Resistance + +15% to all Elemental Resistances) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+43% to Cold Resistance] +[+15% to all Elemental Resistances]
+    miss 0.024386 Miss both (+15% to all Elemental Resistances + +24% to Chaos Resistance) | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+15% to all Elemental Resistances] +[+24% to Chaos Resistance]
+    step Activate Omen of Dextral Exaltation + Omen of Greater Exaltation + Perfect Exalted Orb (adds 2 mods into S1+S2, min ilvl 50)
+    step Exact poe2db pool (4 mods): 10% increased Light Radius (83.8%) · +43% to Cold Resistance (61.8%) · +15% to all Elemental Resistances (30.4%) · +24% to Chaos Resistance (24.0%)
+    odds 0.838400 10% increased Light Radius worth 15.0075
+    odds 0.617600 +43% to Cold Resistance worth 15.0075
+    odds 0.304300 +15% to all Elemental Resistances worth 15.0075
+    odds 0.239700 +24% to Chaos Resistance worth 15.0075
+  catalysed_exalt_open_p | EXALT | Sinistral + Neural Cat. Gr. Exalt | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P3) | P3 | Q20% Neural Catalyst (consumes Q) | 0.3289d | zero risk
+    hit  0.781250 Cat Exalt +57 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana]
+    hit  0.125000 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks]
+    miss 0.093750 Miss +44 to maximum Energy Shield | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+44 to maximum Energy Shield]
+    step Apply ~10x Neural Catalyst to Q20% (consumed on slam)
+    step Activate Omen of Sinistral Exaltation + Omen of Catalysing Exaltation + Greater Exalted Orb into open P3
+    step Estimated odds from the poe2db pool (4 mods; assumes Catalysing Exaltation weight boost): +57 to maximum Mana (78.1%) · Adds 22 to 34 Fire damage to Attacks (12.5%) · +44 to maximum Energy Shield (5.2%) · Minions deal 23% increased Damage (4.2%)
+    odds 0.781300 +57 to maximum Mana worth 15.0075
+    odds 0.125000 Adds 22 to 34 Fire damage to Attacks worth 15.0075
+    odds 0.052100 +44 to maximum Energy Shield worth 15.0075
+    odds 0.041700 Minions deal 23% increased Damage worth 15.0075
+  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S1) | S1 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
+    hit  0.384615 Cat Exalt 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius]
+    hit  0.336538 Mid +24% to Chaos Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+24% to Chaos Resistance]
+    miss 0.278846 Miss +43% to Cold Resistance | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+43% to Cold Resistance]
+    step Apply ~10x Chayula's Catalyst to Q20% (consumed on slam)
+    step Activate Omen of Dextral Exaltation + Omen of Catalysing Exaltation + Greater Exalted Orb into open S1
+    step Estimated odds from the poe2db pool (4 mods; assumes Catalysing Exaltation weight boost): 10% increased Light Radius (38.5%) · +24% to Chaos Resistance (33.7%) · +43% to Cold Resistance (19.2%) · +15% to all Elemental Resistances (8.7%)
+    odds 0.384600 10% increased Light Radius worth 15.0075
+    odds 0.336500 +24% to Chaos Resistance worth 15.0075
+    odds 0.192300 +43% to Cold Resistance worth 15.0075
+    odds 0.086500 +15% to all Elemental Resistances worth 15.0075
+  catalysed_greater_exaltation_mixed | EXALT | Neural Cat. + Gr. Exaltation | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (1P/3S) | 1P/3S | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
+    hit  0.387874 Both hit (+57 to maximum Mana + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana] +[10% increased Light Radius]
+    hit  0.349086 1 of 2 hit (+57 to maximum Mana + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana] +[+43% to Cold Resistance]
+    hit  0.156134 1 of 2 hit (Adds 22 to 34 Fire damage to Attacks + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks] +[10% increased Light Radius]
+    hit  0.086906 Mid (Adds 22 to 34 Fire damage to Attacks + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks] +[+43% to Cold Resistance]
+    miss 0.020000 Miss both (+44 to maximum Energy Shield + +15% to all Elemental Resistances) | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+44 to maximum Energy Shield] +[+15% to all Elemental Resistances]
+    step Apply ~10x Neural Catalyst to Q20% (consumed on slam)
+    step Activate Omen of Catalysing Exaltation + Omen of Greater Exaltation + Greater Exalted Orb (boosts BOTH mods in 1P/3S)
+    step Estimated odds from the poe2db pool (8 mods; assumes Catalysing Exaltation weight boost, side by weight): +57 to maximum Mana (73.7%) · 10% increased Light Radius (54.4%) · +43% to Cold Resistance (28.3%) · +15% to all Elemental Resistances (12.9%)
+    odds 0.737000 +57 to maximum Mana worth 15.0075
+    odds 0.544000 10% increased Light Radius worth 15.0075
+    odds 0.283300 +43% to Cold Resistance worth 15.0075
+    odds 0.129000 +15% to all Elemental Resistances worth 15.0075
+    odds 0.117900 Adds 22 to 34 Fire damage to Attacks worth 15.0075
+    odds 0.100500 +24% to Chaos Resistance worth 15.0075
+  catalysed_greater_exaltation_dex_2s | EXALT | Dextral + Chayula's Cat. + Gr. Exaltation | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (S1+S2) | S1+S2 | Q20% Chayula's Catalyst x2 mods (consumes Q once) | 0.4031d | zero risk
+    hit  0.405431 Cat 2x Exalt (10% increased Light Radius + +24% to Chaos Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius] +[+24% to Chaos Resistance]
+    hit  0.302291 1 of 2 hit (10% increased Light Radius + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius] +[+43% to Cold Resistance]
+    hit  0.253454 Mid (+24% to Chaos Resistance + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+24% to Chaos Resistance] +[+43% to Cold Resistance]
+    miss 0.038823 Miss both (+43% to Cold Resistance + +15% to all Elemental Resistances) | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+43% to Cold Resistance] +[+15% to all Elemental Resistances]
+    step Apply ~10x Chayula's Catalyst to Q20% (consumed on slam)
+    step Activate Omen of Dextral Exaltation + Omen of Catalysing Exaltation + Omen of Greater Exaltation + Greater Exalted Orb (boosts BOTH mods in S1+S2)
+    step Estimated odds from the poe2db pool (4 mods; assumes Catalysing Exaltation weight boost): 10% increased Light Radius (70.8%) · +24% to Chaos Resistance (65.9%) · +43% to Cold Resistance (42.8%) · +15% to all Elemental Resistances (20.5%)
+    odds 0.707700 10% increased Light Radius worth 15.0075
+    odds 0.658900 +24% to Chaos Resistance worth 15.0075
+    odds 0.428300 +43% to Cold Resistance worth 15.0075
+    odds 0.205100 +15% to all Elemental Resistances worth 15.0075
   warning Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
 == ring_forgemarked, learned
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  unveil_required | UNVEIL | Reveal Forgemark | Reveal Forgemark at Reforging Bench | Veiled | Unrevealed modifier | 0.0000d | zero risk
-    hit  1.000000 Reveal Forgemark at Reforging Bench | item unchanged
-    step Take item to Reforging Bench and reveal Forgemark before further crafting
+  unveil_required | UNVEIL | Reveal Forgemark | Reveal Forgemark at Reforging Bench (Prefix, min ilvl 35) | P2 | Unrevealed Forgemark Prefix (4 mods) | 0.0000d | zero risk
+    hit  0.138889 Reveal +44 to maximum Energy Shield | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[Forgemarked Prefix] +[+82 to maximum Life] +[+44 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    miss 0.861111 Miss +57 to maximum Mana | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[Forgemarked Prefix] +[+82 to maximum Life] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
+    step Take item to Reforging Bench and click Reveal to unveil & lock Forgemark as Fractured
+    step Estimated odds from the poe2db pool (4 mods; assumes one mod per Forgemark): +44 to maximum Energy Shield (13.9%) · +57 to maximum Mana (41.7%) · Adds 22 to 34 Fire damage to Attacks (33.3%) · Minions deal 23% increased Damage (11.1%)
+    odds 0.138900 +44 to maximum Energy Shield worth 90.0000
+    odds 0.416700 +57 to maximum Mana worth 15.0075
+    odds 0.333300 Adds 22 to 34 Fire damage to Attacks worth 15.0075
+    odds 0.111100 Minions deal 23% increased Damage worth 15.0075
   essence_breach | BREACH | Essence of the Breach | Essence of the Breach (0 Omen — no unfractured Suffixes) | RAND_P | Removes 1 of 2 unfractured Prefixes -> +20% Max Quality | 1.4222d | risky
     hit  0.500000 Breach deletes +82 to maximum Life (keeps Forgemarked Prefix -> Q40) | extra 0.2220 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Quality (Life Modifiers): +40% (augmented)] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
     miss 0.500000 Breach deletes Forgemarked Prefix (keeps +82 to maximum Life -> Q40) | extra 0.2220 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[Forgemarked Prefix] +[Quality (Life Modifiers): +40% (augmented)] +[+114 to maximum Life] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
     step Apply Essence of the Breach directly (no unfractured Suffixes -> 0 Omen needed)
     step Apply ~20x Flesh Catalyst to reach Q40% (Q40% Flesh Catalyst)
     step RISK: Unrevealed Forgemark/Bloodmark on Prefix is NOT fractured yet (1/2 chance Essence of the Breach erases it!)
+  exalt_open_p | EXALT | Sinistral + Gr. Exalt (P) | Omen of Sinistral Exaltation + Greater Exalted Orb (P3) | P3 | Open Prefix (4 mods) | 0.1156d | zero risk
+    hit  0.138889 Exalt +44 to maximum Energy Shield | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+44 to maximum Energy Shield]
+    miss 0.861111 Miss +57 to maximum Mana | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana]
+    step Slam Greater Exalted Orb into open P3 (min ilvl 35)
+    step Exact poe2db pool (4 mods): +44 to maximum Energy Shield (13.9%) · +57 to maximum Mana (41.7%) · Adds 22 to 34 Fire damage to Attacks (33.3%) · Minions deal 23% increased Damage (11.1%)
+    odds 0.138900 +44 to maximum Energy Shield worth 90.0000
+    odds 0.416700 +57 to maximum Mana worth 15.0075
+    odds 0.333300 Adds 22 to 34 Fire damage to Attacks worth 15.0075
+    odds 0.111100 Minions deal 23% increased Damage worth 15.0075
+  perfect_exalt_open_p | EXALT | Sinistral + Perf. Exalt (P) | Omen of Sinistral Exaltation + Perfect Exalted Orb (P3, min ilvl 50) | P3 | Open Prefix (4 mods, min i50) | 1.6622d | zero risk
+    hit  0.138889 Perf Exalt +44 to maximum Energy Shield | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+44 to maximum Energy Shield]
+    miss 0.861111 Miss +57 to maximum Mana | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana]
+    step Slam Perfect Exalted Orb into open P3 (min ilvl 50)
+    step Exact poe2db pool (4 mods): +44 to maximum Energy Shield (13.9%) · +57 to maximum Mana (41.7%) · Adds 22 to 34 Fire damage to Attacks (33.3%) · Minions deal 23% increased Damage (11.1%)
+    odds 0.138900 +44 to maximum Energy Shield worth 90.0000
+    odds 0.416700 +57 to maximum Mana worth 15.0075
+    odds 0.333300 Adds 22 to 34 Fire damage to Attacks worth 15.0075
+    odds 0.111100 Minions deal 23% increased Damage worth 15.0075
+  exalt_open_s | EXALT | Dextral + Gr. Exalt (S) | Omen of Dextral Exaltation + Greater Exalted Orb (S1) | S1 | Open Suffix (4 mods) | 0.1512d | zero risk
+    hit  0.526316 Exalt 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius]
+    hit  0.263158 Mid +43% to Cold Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+43% to Cold Resistance]
+    miss 0.210526 Miss +15% to all Elemental Resistances | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+15% to all Elemental Resistances]
+    step Slam Greater Exalted Orb into open S1 (min ilvl 35)
+    step Exact poe2db pool (4 mods): 10% increased Light Radius (52.6%) · +43% to Cold Resistance (26.3%) · +15% to all Elemental Resistances (11.8%) · +24% to Chaos Resistance (9.2%)
+    odds 0.526300 10% increased Light Radius worth 15.0075
+    odds 0.263200 +43% to Cold Resistance worth 15.0075
+    odds 0.118400 +15% to all Elemental Resistances worth 15.0075
+    odds 0.092100 +24% to Chaos Resistance worth 15.0075
+  perfect_exalt_open_s | EXALT | Dextral + Perf. Exalt (S) | Omen of Dextral Exaltation + Perfect Exalted Orb (S1, min ilvl 50) | S1 | Open Suffix (4 mods, min i50) | 1.6978d | zero risk
+    hit  0.526316 Perf Exalt 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius]
+    hit  0.263158 Mid +43% to Cold Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+43% to Cold Resistance]
+    miss 0.210526 Miss +15% to all Elemental Resistances | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+15% to all Elemental Resistances]
+    step Slam Perfect Exalted Orb into open S1 (min ilvl 50)
+    step Exact poe2db pool (4 mods): 10% increased Light Radius (52.6%) · +43% to Cold Resistance (26.3%) · +15% to all Elemental Resistances (11.8%) · +24% to Chaos Resistance (9.2%)
+    odds 0.526300 10% increased Light Radius worth 15.0075
+    odds 0.263200 +43% to Cold Resistance worth 15.0075
+    odds 0.118400 +15% to all Elemental Resistances worth 15.0075
+    odds 0.092100 +24% to Chaos Resistance worth 15.0075
+  greater_exaltation_mixed | EXALT | Gr. Exaltation + Gr. Exalt (2x) | Omen of Greater Exaltation + Greater Exalted Orb (2x: 1P/3S) | 1P/3S | 2 Open Slots (8 mods, min i35) | 0.1142d | zero risk
+    hit  0.058089 Both hit (+44 to maximum Energy Shield + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+44 to maximum Energy Shield] +[10% increased Light Radius]
+    hit  0.052280 1 of 2 hit (+44 to maximum Energy Shield + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+44 to maximum Energy Shield] +[+43% to Cold Resistance]
+    hit  0.532305 1 of 2 hit (+57 to maximum Mana + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana] +[10% increased Light Radius]
+    hit  0.208256 Mid (+57 to maximum Mana + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana] +[+43% to Cold Resistance]
+    miss 0.149069 Miss both (+57 to maximum Mana + +15% to all Elemental Resistances) | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana] +[+15% to all Elemental Resistances]
+    step Activate Omen of Greater Exaltation + Greater Exalted Orb (adds 2 mods into 1P/3S, min ilvl 35)
+    step Estimated odds from the poe2db pool (8 mods; assumes side by weight): +44 to maximum Energy Shield (11.0%) · 10% increased Light Radius (59.0%) · +43% to Cold Resistance (33.6%) · +57 to maximum Mana (33.1%)
+    odds 0.110400 +44 to maximum Energy Shield worth 90.0000
+    odds 0.590400 10% increased Light Radius worth 15.0075
+    odds 0.335900 +43% to Cold Resistance worth 15.0075
+    odds 0.331100 +57 to maximum Mana worth 15.0075
+    odds 0.264900 Adds 22 to 34 Fire damage to Attacks worth 15.0075
+    odds 0.156600 +15% to all Elemental Resistances worth 15.0075
+  perfect_greater_exaltation_mixed | EXALT | Gr. Exaltation + Perf. Exalt (2x) | Omen of Greater Exaltation + Perfect Exalted Orb (2x: 1P/3S) | 1P/3S | 2 Open Slots (8 mods, min i50) | 1.6609d | zero risk
+    hit  0.058089 Both hit (+44 to maximum Energy Shield + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+44 to maximum Energy Shield] +[10% increased Light Radius]
+    hit  0.052280 1 of 2 hit (+44 to maximum Energy Shield + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+44 to maximum Energy Shield] +[+43% to Cold Resistance]
+    hit  0.532305 1 of 2 hit (+57 to maximum Mana + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana] +[10% increased Light Radius]
+    hit  0.208256 Mid (+57 to maximum Mana + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana] +[+43% to Cold Resistance]
+    miss 0.149069 Miss both (+57 to maximum Mana + +15% to all Elemental Resistances) | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana] +[+15% to all Elemental Resistances]
+    step Activate Omen of Greater Exaltation + Perfect Exalted Orb (adds 2 mods into 1P/3S, min ilvl 50)
+    step Estimated odds from the poe2db pool (8 mods; assumes side by weight): +44 to maximum Energy Shield (11.0%) · 10% increased Light Radius (59.0%) · +43% to Cold Resistance (33.6%) · +57 to maximum Mana (33.1%)
+    odds 0.110400 +44 to maximum Energy Shield worth 90.0000
+    odds 0.590400 10% increased Light Radius worth 15.0075
+    odds 0.335900 +43% to Cold Resistance worth 15.0075
+    odds 0.331100 +57 to maximum Mana worth 15.0075
+    odds 0.264900 Adds 22 to 34 Fire damage to Attacks worth 15.0075
+    odds 0.156600 +15% to all Elemental Resistances worth 15.0075
+  greater_exaltation_dex_2s | EXALT | Dextral + Gr. Exaltation (2S) | Omen of Dextral Exaltation + Omen of Greater Exaltation + Greater Exalted Orb (2S: S1+S2) | S1+S2 | 2 Open Suffixes (4 mods, min i35) | 0.1898d | zero risk
+    hit  0.480368 2x Exalt (10% increased Light Radius + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius] +[+43% to Cold Resistance]
+    hit  0.358012 1 of 2 hit (10% increased Light Radius + +15% to all Elemental Resistances) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius] +[+15% to all Elemental Resistances]
+    hit  0.137235 Mid (+43% to Cold Resistance + +15% to all Elemental Resistances) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+43% to Cold Resistance] +[+15% to all Elemental Resistances]
+    miss 0.024386 Miss both (+15% to all Elemental Resistances + +24% to Chaos Resistance) | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+15% to all Elemental Resistances] +[+24% to Chaos Resistance]
+    step Activate Omen of Dextral Exaltation + Omen of Greater Exaltation + Greater Exalted Orb (adds 2 mods into S1+S2, min ilvl 35)
+    step Exact poe2db pool (4 mods): 10% increased Light Radius (83.8%) · +43% to Cold Resistance (61.8%) · +15% to all Elemental Resistances (30.4%) · +24% to Chaos Resistance (24.0%)
+    odds 0.838400 10% increased Light Radius worth 15.0075
+    odds 0.617600 +43% to Cold Resistance worth 15.0075
+    odds 0.304300 +15% to all Elemental Resistances worth 15.0075
+    odds 0.239700 +24% to Chaos Resistance worth 15.0075
+  perfect_greater_exaltation_dex_2s | EXALT | Dextral + Gr. Exaltation + Perf. Exalt | Omen of Dextral Exaltation + Omen of Greater Exaltation + Perfect Exalted Orb (2S: S1+S2) | S1+S2 | 2 Open Suffixes (4 mods, min i50) | 1.7364d | zero risk
+    hit  0.480368 2x Perf Exalt (10% increased Light Radius + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius] +[+43% to Cold Resistance]
+    hit  0.358012 1 of 2 hit (10% increased Light Radius + +15% to all Elemental Resistances) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius] +[+15% to all Elemental Resistances]
+    hit  0.137235 Mid (+43% to Cold Resistance + +15% to all Elemental Resistances) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+43% to Cold Resistance] +[+15% to all Elemental Resistances]
+    miss 0.024386 Miss both (+15% to all Elemental Resistances + +24% to Chaos Resistance) | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+15% to all Elemental Resistances] +[+24% to Chaos Resistance]
+    step Activate Omen of Dextral Exaltation + Omen of Greater Exaltation + Perfect Exalted Orb (adds 2 mods into S1+S2, min ilvl 50)
+    step Exact poe2db pool (4 mods): 10% increased Light Radius (83.8%) · +43% to Cold Resistance (61.8%) · +15% to all Elemental Resistances (30.4%) · +24% to Chaos Resistance (24.0%)
+    odds 0.838400 10% increased Light Radius worth 15.0075
+    odds 0.617600 +43% to Cold Resistance worth 15.0075
+    odds 0.304300 +15% to all Elemental Resistances worth 15.0075
+    odds 0.239700 +24% to Chaos Resistance worth 15.0075
+  catalysed_exalt_open_p | EXALT | Sinistral + Carapace Cat. Gr. Exalt | Q20% Carapace Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P3) | P3 | Q20% Carapace Catalyst (consumes Q) | 0.3289d | zero risk
+    hit  0.446429 Cat Exalt +44 to maximum Energy Shield | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+44 to maximum Energy Shield]
+    miss 0.553571 Miss +57 to maximum Mana | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana]
+    step Apply ~10x Carapace Catalyst to Q20% (consumed on slam)
+    step Activate Omen of Sinistral Exaltation + Omen of Catalysing Exaltation + Greater Exalted Orb into open P3
+    step Estimated odds from the poe2db pool (4 mods; assumes Catalysing Exaltation weight boost): +44 to maximum Energy Shield (44.6%) · +57 to maximum Mana (26.8%) · Adds 22 to 34 Fire damage to Attacks (21.4%) · Minions deal 23% increased Damage (7.1%)
+    odds 0.446400 +44 to maximum Energy Shield worth 90.0000
+    odds 0.267900 +57 to maximum Mana worth 15.0075
+    odds 0.214300 Adds 22 to 34 Fire damage to Attacks worth 15.0075
+    odds 0.071400 Minions deal 23% increased Damage worth 15.0075
+  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S1) | S1 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
+    hit  0.384615 Cat Exalt 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius]
+    hit  0.336538 Mid +24% to Chaos Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+24% to Chaos Resistance]
+    miss 0.278846 Miss +43% to Cold Resistance | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+43% to Cold Resistance]
+    step Apply ~10x Chayula's Catalyst to Q20% (consumed on slam)
+    step Activate Omen of Dextral Exaltation + Omen of Catalysing Exaltation + Greater Exalted Orb into open S1
+    step Estimated odds from the poe2db pool (4 mods; assumes Catalysing Exaltation weight boost): 10% increased Light Radius (38.5%) · +24% to Chaos Resistance (33.7%) · +43% to Cold Resistance (19.2%) · +15% to all Elemental Resistances (8.7%)
+    odds 0.384600 10% increased Light Radius worth 15.0075
+    odds 0.336500 +24% to Chaos Resistance worth 15.0075
+    odds 0.192300 +43% to Cold Resistance worth 15.0075
+    odds 0.086500 +15% to all Elemental Resistances worth 15.0075
+  catalysed_greater_exaltation_mixed | EXALT | Carapace Cat. + Gr. Exaltation | Q20% Carapace Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (1P/3S) | 1P/3S | Q20% Carapace Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
+    hit  0.206478 Both hit (+44 to maximum Energy Shield + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+44 to maximum Energy Shield] +[10% increased Light Radius]
+    hit  0.185830 1 of 2 hit (+44 to maximum Energy Shield + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+44 to maximum Energy Shield] +[+43% to Cold Resistance]
+    hit  0.357669 1 of 2 hit (+57 to maximum Mana + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana] +[10% increased Light Radius]
+    hit  0.144653 Mid (+57 to maximum Mana + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana] +[+43% to Cold Resistance]
+    miss 0.105369 Miss both (+57 to maximum Mana + +15% to all Elemental Resistances) | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana] +[+15% to all Elemental Resistances]
+    step Apply ~10x Carapace Catalyst to Q20% (consumed on slam)
+    step Activate Omen of Catalysing Exaltation + Omen of Greater Exaltation + Greater Exalted Orb (boosts BOTH mods in 1P/3S)
+    step Estimated odds from the poe2db pool (8 mods; assumes Catalysing Exaltation weight boost, side by weight): +44 to maximum Energy Shield (39.2%) · 10% increased Light Radius (56.4%) · +43% to Cold Resistance (30.6%) · +57 to maximum Mana (23.5%)
+    odds 0.392300 +44 to maximum Energy Shield worth 90.0000
+    odds 0.564100 10% increased Light Radius worth 15.0075
+    odds 0.306100 +43% to Cold Resistance worth 15.0075
+    odds 0.235400 +57 to maximum Mana worth 15.0075
+    odds 0.188300 Adds 22 to 34 Fire damage to Attacks worth 15.0075
+    odds 0.141000 +15% to all Elemental Resistances worth 15.0075
+  catalysed_greater_exaltation_dex_2s | EXALT | Dextral + Chayula's Cat. + Gr. Exaltation | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (S1+S2) | S1+S2 | Q20% Chayula's Catalyst x2 mods (consumes Q once) | 0.4031d | zero risk
+    hit  0.405431 Cat 2x Exalt (10% increased Light Radius + +24% to Chaos Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius] +[+24% to Chaos Resistance]
+    hit  0.302291 1 of 2 hit (10% increased Light Radius + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius] +[+43% to Cold Resistance]
+    hit  0.253454 Mid (+24% to Chaos Resistance + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+24% to Chaos Resistance] +[+43% to Cold Resistance]
+    miss 0.038823 Miss both (+43% to Cold Resistance + +15% to all Elemental Resistances) | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+43% to Cold Resistance] +[+15% to all Elemental Resistances]
+    step Apply ~10x Chayula's Catalyst to Q20% (consumed on slam)
+    step Activate Omen of Dextral Exaltation + Omen of Catalysing Exaltation + Omen of Greater Exaltation + Greater Exalted Orb (boosts BOTH mods in S1+S2)
+    step Estimated odds from the poe2db pool (4 mods; assumes Catalysing Exaltation weight boost): 10% increased Light Radius (70.8%) · +24% to Chaos Resistance (65.9%) · +43% to Cold Resistance (42.8%) · +15% to all Elemental Resistances (20.5%)
+    odds 0.707700 10% increased Light Radius worth 15.0075
+    odds 0.658900 +24% to Chaos Resistance worth 15.0075
+    odds 0.428300 +43% to Cold Resistance worth 15.0075
+    odds 0.205100 +15% to all Elemental Resistances worth 15.0075
   warning Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
 == ring_forgemarked, cheap
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  unveil_required | UNVEIL | Reveal Forgemark | Reveal Forgemark at Reforging Bench | Veiled | Unrevealed modifier | 0.0000d | zero risk
-    hit  1.000000 Reveal Forgemark at Reforging Bench | item unchanged
-    step Take item to Reforging Bench and reveal Forgemark before further crafting
+  unveil_required | UNVEIL | Reveal Forgemark | Reveal Forgemark at Reforging Bench (Prefix, min ilvl 35) | P2 | Unrevealed Forgemark Prefix (4 mods) | 0.0000d | zero risk
+    hit  0.416667 Reveal +57 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[Forgemarked Prefix] +[+82 to maximum Life] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
+    hit  0.333333 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[Forgemarked Prefix] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks (fractured)] +[--------] +[Fractured Item]
+    miss 0.250000 Miss +44 to maximum Energy Shield | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[Forgemarked Prefix] +[+82 to maximum Life] +[+44 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    step Take item to Reforging Bench and click Reveal to unveil & lock Forgemark as Fractured
+    step Estimated odds from the poe2db pool (4 mods; assumes one mod per Forgemark): +57 to maximum Mana (41.7%) · Adds 22 to 34 Fire damage to Attacks (33.3%) · +44 to maximum Energy Shield (13.9%) · Minions deal 23% increased Damage (11.1%)
+    odds 0.416700 +57 to maximum Mana worth 1.0005
+    odds 0.333300 Adds 22 to 34 Fire damage to Attacks worth 1.0005
+    odds 0.138900 +44 to maximum Energy Shield worth 1.0005
+    odds 0.111100 Minions deal 23% increased Damage worth 1.0005
   essence_breach | BREACH | Essence of the Breach | Essence of the Breach (0 Omen — no unfractured Suffixes) | RAND_P | Removes 1 of 2 unfractured Prefixes -> +20% Max Quality | 1.4222d | risky
     hit  0.500000 Breach deletes +82 to maximum Life (keeps Forgemarked Prefix -> Q40) | extra 0.2220 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Quality (Life Modifiers): +40% (augmented)] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
     miss 0.500000 Breach deletes Forgemarked Prefix (keeps +82 to maximum Life -> Q40) | extra 0.2220 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[Forgemarked Prefix] +[Quality (Life Modifiers): +40% (augmented)] +[+114 to maximum Life] +[+20% to Maximum Quality (fractured) (crafted)] +[--------] +[Fractured Item]
     step Apply Essence of the Breach directly (no unfractured Suffixes -> 0 Omen needed)
     step Apply ~20x Flesh Catalyst to reach Q40% (Q40% Flesh Catalyst)
     step RISK: Unrevealed Forgemark/Bloodmark on Prefix is NOT fractured yet (1/2 chance Essence of the Breach erases it!)
+  exalt_open_p | EXALT | Sinistral + Gr. Exalt (P) | Omen of Sinistral Exaltation + Greater Exalted Orb (P3) | P3 | Open Prefix (4 mods) | 0.1156d | zero risk
+    hit  0.416667 Exalt +57 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana]
+    hit  0.333333 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks]
+    miss 0.250000 Miss +44 to maximum Energy Shield | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+44 to maximum Energy Shield]
+    step Slam Greater Exalted Orb into open P3 (min ilvl 35)
+    step Exact poe2db pool (4 mods): +57 to maximum Mana (41.7%) · Adds 22 to 34 Fire damage to Attacks (33.3%) · +44 to maximum Energy Shield (13.9%) · Minions deal 23% increased Damage (11.1%)
+    odds 0.416700 +57 to maximum Mana worth 1.0005
+    odds 0.333300 Adds 22 to 34 Fire damage to Attacks worth 1.0005
+    odds 0.138900 +44 to maximum Energy Shield worth 1.0005
+    odds 0.111100 Minions deal 23% increased Damage worth 1.0005
+  perfect_exalt_open_p | EXALT | Sinistral + Perf. Exalt (P) | Omen of Sinistral Exaltation + Perfect Exalted Orb (P3, min ilvl 50) | P3 | Open Prefix (4 mods, min i50) | 1.6622d | zero risk
+    hit  0.416667 Perf Exalt +57 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana]
+    hit  0.333333 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks]
+    miss 0.250000 Miss +44 to maximum Energy Shield | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+44 to maximum Energy Shield]
+    step Slam Perfect Exalted Orb into open P3 (min ilvl 50)
+    step Exact poe2db pool (4 mods): +57 to maximum Mana (41.7%) · Adds 22 to 34 Fire damage to Attacks (33.3%) · +44 to maximum Energy Shield (13.9%) · Minions deal 23% increased Damage (11.1%)
+    odds 0.416700 +57 to maximum Mana worth 1.0005
+    odds 0.333300 Adds 22 to 34 Fire damage to Attacks worth 1.0005
+    odds 0.138900 +44 to maximum Energy Shield worth 1.0005
+    odds 0.111100 Minions deal 23% increased Damage worth 1.0005
+  exalt_open_s | EXALT | Dextral + Gr. Exalt (S) | Omen of Dextral Exaltation + Greater Exalted Orb (S1) | S1 | Open Suffix (4 mods) | 0.1512d | zero risk
+    hit  0.526316 Exalt 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius]
+    hit  0.263158 Mid +43% to Cold Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+43% to Cold Resistance]
+    miss 0.210526 Miss +15% to all Elemental Resistances | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+15% to all Elemental Resistances]
+    step Slam Greater Exalted Orb into open S1 (min ilvl 35)
+    step Exact poe2db pool (4 mods): 10% increased Light Radius (52.6%) · +43% to Cold Resistance (26.3%) · +15% to all Elemental Resistances (11.8%) · +24% to Chaos Resistance (9.2%)
+    odds 0.526300 10% increased Light Radius worth 1.0005
+    odds 0.263200 +43% to Cold Resistance worth 1.0005
+    odds 0.118400 +15% to all Elemental Resistances worth 1.0005
+    odds 0.092100 +24% to Chaos Resistance worth 1.0005
+  perfect_exalt_open_s | EXALT | Dextral + Perf. Exalt (S) | Omen of Dextral Exaltation + Perfect Exalted Orb (S1, min ilvl 50) | S1 | Open Suffix (4 mods, min i50) | 1.6978d | zero risk
+    hit  0.526316 Perf Exalt 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius]
+    hit  0.263158 Mid +43% to Cold Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+43% to Cold Resistance]
+    miss 0.210526 Miss +15% to all Elemental Resistances | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+15% to all Elemental Resistances]
+    step Slam Perfect Exalted Orb into open S1 (min ilvl 50)
+    step Exact poe2db pool (4 mods): 10% increased Light Radius (52.6%) · +43% to Cold Resistance (26.3%) · +15% to all Elemental Resistances (11.8%) · +24% to Chaos Resistance (9.2%)
+    odds 0.526300 10% increased Light Radius worth 1.0005
+    odds 0.263200 +43% to Cold Resistance worth 1.0005
+    odds 0.118400 +15% to all Elemental Resistances worth 1.0005
+    odds 0.092100 +24% to Chaos Resistance worth 1.0005
+  greater_exaltation_mixed | EXALT | Gr. Exaltation + Gr. Exalt (2x) | Omen of Greater Exaltation + Greater Exalted Orb (2x: 1P/3S) | 1P/3S | 2 Open Slots (8 mods, min i35) | 0.1142d | zero risk
+    hit  0.174268 Both hit (+57 to maximum Mana + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana] +[10% increased Light Radius]
+    hit  0.156841 1 of 2 hit (+57 to maximum Mana + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana] +[+43% to Cold Resistance]
+    hit  0.416126 1 of 2 hit (Adds 22 to 34 Fire damage to Attacks + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks] +[10% increased Light Radius]
+    hit  0.205933 Mid (Adds 22 to 34 Fire damage to Attacks + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks] +[+43% to Cold Resistance]
+    miss 0.046832 Miss both (+44 to maximum Energy Shield + +15% to all Elemental Resistances) | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+44 to maximum Energy Shield] +[+15% to all Elemental Resistances]
+    step Activate Omen of Greater Exaltation + Greater Exalted Orb (adds 2 mods into 1P/3S, min ilvl 35)
+    step Estimated odds from the poe2db pool (8 mods; assumes side by weight): 10% increased Light Radius (59.0%) · +43% to Cold Resistance (33.6%) · +57 to maximum Mana (33.1%) · Adds 22 to 34 Fire damage to Attacks (26.5%)
+    odds 0.590400 10% increased Light Radius worth 1.0005
+    odds 0.335900 +43% to Cold Resistance worth 1.0005
+    odds 0.331100 +57 to maximum Mana worth 1.0005
+    odds 0.264900 Adds 22 to 34 Fire damage to Attacks worth 1.0005
+    odds 0.156600 +15% to all Elemental Resistances worth 1.0005
+    odds 0.122400 +24% to Chaos Resistance worth 1.0005
+  perfect_greater_exaltation_mixed | EXALT | Gr. Exaltation + Perf. Exalt (2x) | Omen of Greater Exaltation + Perfect Exalted Orb (2x: 1P/3S) | 1P/3S | 2 Open Slots (8 mods, min i50) | 1.6609d | zero risk
+    hit  0.174268 Both hit (+57 to maximum Mana + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana] +[10% increased Light Radius]
+    hit  0.156841 1 of 2 hit (+57 to maximum Mana + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana] +[+43% to Cold Resistance]
+    hit  0.416126 1 of 2 hit (Adds 22 to 34 Fire damage to Attacks + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks] +[10% increased Light Radius]
+    hit  0.205933 Mid (Adds 22 to 34 Fire damage to Attacks + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks] +[+43% to Cold Resistance]
+    miss 0.046832 Miss both (+44 to maximum Energy Shield + +15% to all Elemental Resistances) | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+44 to maximum Energy Shield] +[+15% to all Elemental Resistances]
+    step Activate Omen of Greater Exaltation + Perfect Exalted Orb (adds 2 mods into 1P/3S, min ilvl 50)
+    step Estimated odds from the poe2db pool (8 mods; assumes side by weight): 10% increased Light Radius (59.0%) · +43% to Cold Resistance (33.6%) · +57 to maximum Mana (33.1%) · Adds 22 to 34 Fire damage to Attacks (26.5%)
+    odds 0.590400 10% increased Light Radius worth 1.0005
+    odds 0.335900 +43% to Cold Resistance worth 1.0005
+    odds 0.331100 +57 to maximum Mana worth 1.0005
+    odds 0.264900 Adds 22 to 34 Fire damage to Attacks worth 1.0005
+    odds 0.156600 +15% to all Elemental Resistances worth 1.0005
+    odds 0.122400 +24% to Chaos Resistance worth 1.0005
+  greater_exaltation_dex_2s | EXALT | Dextral + Gr. Exaltation (2S) | Omen of Dextral Exaltation + Omen of Greater Exaltation + Greater Exalted Orb (2S: S1+S2) | S1+S2 | 2 Open Suffixes (4 mods, min i35) | 0.1898d | zero risk
+    hit  0.480368 2x Exalt (10% increased Light Radius + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius] +[+43% to Cold Resistance]
+    hit  0.358012 1 of 2 hit (10% increased Light Radius + +15% to all Elemental Resistances) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius] +[+15% to all Elemental Resistances]
+    hit  0.137235 Mid (+43% to Cold Resistance + +15% to all Elemental Resistances) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+43% to Cold Resistance] +[+15% to all Elemental Resistances]
+    miss 0.024386 Miss both (+15% to all Elemental Resistances + +24% to Chaos Resistance) | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+15% to all Elemental Resistances] +[+24% to Chaos Resistance]
+    step Activate Omen of Dextral Exaltation + Omen of Greater Exaltation + Greater Exalted Orb (adds 2 mods into S1+S2, min ilvl 35)
+    step Exact poe2db pool (4 mods): 10% increased Light Radius (83.8%) · +43% to Cold Resistance (61.8%) · +15% to all Elemental Resistances (30.4%) · +24% to Chaos Resistance (24.0%)
+    odds 0.838400 10% increased Light Radius worth 1.0005
+    odds 0.617600 +43% to Cold Resistance worth 1.0005
+    odds 0.304300 +15% to all Elemental Resistances worth 1.0005
+    odds 0.239700 +24% to Chaos Resistance worth 1.0005
+  perfect_greater_exaltation_dex_2s | EXALT | Dextral + Gr. Exaltation + Perf. Exalt | Omen of Dextral Exaltation + Omen of Greater Exaltation + Perfect Exalted Orb (2S: S1+S2) | S1+S2 | 2 Open Suffixes (4 mods, min i50) | 1.7364d | zero risk
+    hit  0.480368 2x Perf Exalt (10% increased Light Radius + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius] +[+43% to Cold Resistance]
+    hit  0.358012 1 of 2 hit (10% increased Light Radius + +15% to all Elemental Resistances) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius] +[+15% to all Elemental Resistances]
+    hit  0.137235 Mid (+43% to Cold Resistance + +15% to all Elemental Resistances) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+43% to Cold Resistance] +[+15% to all Elemental Resistances]
+    miss 0.024386 Miss both (+15% to all Elemental Resistances + +24% to Chaos Resistance) | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+15% to all Elemental Resistances] +[+24% to Chaos Resistance]
+    step Activate Omen of Dextral Exaltation + Omen of Greater Exaltation + Perfect Exalted Orb (adds 2 mods into S1+S2, min ilvl 50)
+    step Exact poe2db pool (4 mods): 10% increased Light Radius (83.8%) · +43% to Cold Resistance (61.8%) · +15% to all Elemental Resistances (30.4%) · +24% to Chaos Resistance (24.0%)
+    odds 0.838400 10% increased Light Radius worth 1.0005
+    odds 0.617600 +43% to Cold Resistance worth 1.0005
+    odds 0.304300 +15% to all Elemental Resistances worth 1.0005
+    odds 0.239700 +24% to Chaos Resistance worth 1.0005
+  catalysed_exalt_open_p | EXALT | Sinistral + Neural Cat. Gr. Exalt | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P3) | P3 | Q20% Neural Catalyst (consumes Q) | 0.3289d | zero risk
+    hit  0.781250 Cat Exalt +57 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana]
+    hit  0.125000 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks]
+    miss 0.093750 Miss +44 to maximum Energy Shield | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+44 to maximum Energy Shield]
+    step Apply ~10x Neural Catalyst to Q20% (consumed on slam)
+    step Activate Omen of Sinistral Exaltation + Omen of Catalysing Exaltation + Greater Exalted Orb into open P3
+    step Estimated odds from the poe2db pool (4 mods; assumes Catalysing Exaltation weight boost): +57 to maximum Mana (78.1%) · Adds 22 to 34 Fire damage to Attacks (12.5%) · +44 to maximum Energy Shield (5.2%) · Minions deal 23% increased Damage (4.2%)
+    odds 0.781300 +57 to maximum Mana worth 1.0005
+    odds 0.125000 Adds 22 to 34 Fire damage to Attacks worth 1.0005
+    odds 0.052100 +44 to maximum Energy Shield worth 1.0005
+    odds 0.041700 Minions deal 23% increased Damage worth 1.0005
+  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S1) | S1 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
+    hit  0.384615 Cat Exalt 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius]
+    hit  0.336538 Mid +24% to Chaos Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+24% to Chaos Resistance]
+    miss 0.278846 Miss +43% to Cold Resistance | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+43% to Cold Resistance]
+    step Apply ~10x Chayula's Catalyst to Q20% (consumed on slam)
+    step Activate Omen of Dextral Exaltation + Omen of Catalysing Exaltation + Greater Exalted Orb into open S1
+    step Estimated odds from the poe2db pool (4 mods; assumes Catalysing Exaltation weight boost): 10% increased Light Radius (38.5%) · +24% to Chaos Resistance (33.7%) · +43% to Cold Resistance (19.2%) · +15% to all Elemental Resistances (8.7%)
+    odds 0.384600 10% increased Light Radius worth 1.0005
+    odds 0.336500 +24% to Chaos Resistance worth 1.0005
+    odds 0.192300 +43% to Cold Resistance worth 1.0005
+    odds 0.086500 +15% to all Elemental Resistances worth 1.0005
+  catalysed_greater_exaltation_mixed | EXALT | Neural Cat. + Gr. Exaltation | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (1P/3S) | 1P/3S | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
+    hit  0.387874 Both hit (+57 to maximum Mana + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana] +[10% increased Light Radius]
+    hit  0.349086 1 of 2 hit (+57 to maximum Mana + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana] +[+43% to Cold Resistance]
+    hit  0.156134 1 of 2 hit (Adds 22 to 34 Fire damage to Attacks + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks] +[10% increased Light Radius]
+    hit  0.086906 Mid (Adds 22 to 34 Fire damage to Attacks + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks] +[+43% to Cold Resistance]
+    miss 0.020000 Miss both (+44 to maximum Energy Shield + +15% to all Elemental Resistances) | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+44 to maximum Energy Shield] +[+15% to all Elemental Resistances]
+    step Apply ~10x Neural Catalyst to Q20% (consumed on slam)
+    step Activate Omen of Catalysing Exaltation + Omen of Greater Exaltation + Greater Exalted Orb (boosts BOTH mods in 1P/3S)
+    step Estimated odds from the poe2db pool (8 mods; assumes Catalysing Exaltation weight boost, side by weight): +57 to maximum Mana (73.7%) · 10% increased Light Radius (54.4%) · +43% to Cold Resistance (28.3%) · +15% to all Elemental Resistances (12.9%)
+    odds 0.737000 +57 to maximum Mana worth 1.0005
+    odds 0.544000 10% increased Light Radius worth 1.0005
+    odds 0.283300 +43% to Cold Resistance worth 1.0005
+    odds 0.129000 +15% to all Elemental Resistances worth 1.0005
+    odds 0.117900 Adds 22 to 34 Fire damage to Attacks worth 1.0005
+    odds 0.100500 +24% to Chaos Resistance worth 1.0005
+  catalysed_greater_exaltation_dex_2s | EXALT | Dextral + Chayula's Cat. + Gr. Exaltation | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (S1+S2) | S1+S2 | Q20% Chayula's Catalyst x2 mods (consumes Q once) | 0.4031d | zero risk
+    hit  0.405431 Cat 2x Exalt (10% increased Light Radius + +24% to Chaos Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius] +[+24% to Chaos Resistance]
+    hit  0.302291 1 of 2 hit (10% increased Light Radius + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius] +[+43% to Cold Resistance]
+    hit  0.253454 Mid (+24% to Chaos Resistance + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+24% to Chaos Resistance] +[+43% to Cold Resistance]
+    miss 0.038823 Miss both (+43% to Cold Resistance + +15% to all Elemental Resistances) | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+43% to Cold Resistance] +[+15% to all Elemental Resistances]
+    step Apply ~10x Chayula's Catalyst to Q20% (consumed on slam)
+    step Activate Omen of Dextral Exaltation + Omen of Catalysing Exaltation + Omen of Greater Exaltation + Greater Exalted Orb (boosts BOTH mods in S1+S2)
+    step Estimated odds from the poe2db pool (4 mods; assumes Catalysing Exaltation weight boost): 10% increased Light Radius (70.8%) · +24% to Chaos Resistance (65.9%) · +43% to Cold Resistance (42.8%) · +15% to all Elemental Resistances (20.5%)
+    odds 0.707700 10% increased Light Radius worth 1.0005
+    odds 0.658900 +24% to Chaos Resistance worth 1.0005
+    odds 0.428300 +43% to Cold Resistance worth 1.0005
+    odds 0.205100 +15% to all Elemental Resistances worth 1.0005
   warning Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
 == ring_forgemarked, no prices
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  unveil_required | UNVEIL | Reveal Forgemark | Reveal Forgemark at Reforging Bench | Veiled | Unrevealed modifier | 0.0000d | zero risk
-    hit  1.000000 Reveal Forgemark at Reforging Bench | item unchanged
-    step Take item to Reforging Bench and reveal Forgemark before further crafting
+  unveil_required | UNVEIL | Reveal Forgemark | Reveal Forgemark at Reforging Bench (Prefix, min ilvl 35) | P2 | Unrevealed Forgemark Prefix (4 mods) | 0.0000d | zero risk
+    hit  0.416667 Reveal +57 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[Forgemarked Prefix] +[+82 to maximum Life] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
+    hit  0.333333 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[Forgemarked Prefix] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks (fractured)] +[--------] +[Fractured Item]
+    miss 0.250000 Miss +44 to maximum Energy Shield | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[Forgemarked Prefix] +[+82 to maximum Life] +[+44 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    step Take item to Reforging Bench and click Reveal to unveil & lock Forgemark as Fractured
+    step Estimated odds from the poe2db pool (4 mods; assumes one mod per Forgemark): +57 to maximum Mana (41.7%) · Adds 22 to 34 Fire damage to Attacks (33.3%) · +44 to maximum Energy Shield (13.9%) · Minions deal 23% increased Damage (11.1%)
+    odds 0.416700 +57 to maximum Mana worth 15.0075
+    odds 0.333300 Adds 22 to 34 Fire damage to Attacks worth 15.0075
+    odds 0.138900 +44 to maximum Energy Shield worth 15.0075
+    odds 0.111100 Minions deal 23% increased Damage worth 15.0075
   warning Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
-  warning Live price missing for Essence of the Breach — dependent move skipped
-  warning Live price missing for Flesh Catalyst — dependent move skipped
+  warning Live price missing for Greater Exalted Orb — dependent move skipped
 == ring_forgemarked, no pool
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
@@ -11786,7 +12329,7 @@
   without essence of the sanguar: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without eternal gold: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without expansive alloy: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
-  without flesh catalyst: -[essence_breach] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting. | Live price missing for Flesh Catalyst — dependent move skipped
+  without flesh catalyst: -[essence_breach] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without fracturing orb: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without gnawed collarbone: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without gnawed jawbone: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
@@ -11800,7 +12343,7 @@
   without greater essence of ice: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without greater essence of opulence: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without greater essence of seeking: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
-  without greater exalted orb: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
+  without greater exalted orb: -[exalt_open_p exalt_open_s greater_exaltation_mixed greater_exaltation_dex_2s] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting. | Live price missing for Greater Exalted Orb — dependent move skipped
   without greater iron rune: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without greater orb of augmentation: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without greater orb of transmutation: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
@@ -11811,18 +12354,18 @@
   without necrotic catalyst: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without neural catalyst: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without omen of abyssal echoes: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
-  without omen of catalysing exaltation: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
+  without omen of catalysing exaltation: -[catalysed_exalt_open_p catalysed_exalt_open_s catalysed_greater_exaltation_mixed catalysed_greater_exaltation_dex_2s] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without omen of dextral annulment: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without omen of dextral crystallisation: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without omen of dextral erasure: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
-  without omen of dextral exaltation: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
+  without omen of dextral exaltation: -[exalt_open_s perfect_exalt_open_s greater_exaltation_dex_2s perfect_greater_exaltation_dex_2s catalysed_exalt_open_s catalysed_greater_exaltation_dex_2s] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting. | Live price missing for Omen of Dextral Exaltation — dependent move skipped
   without omen of dextral necromancy: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
-  without omen of greater exaltation: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
+  without omen of greater exaltation: -[greater_exaltation_mixed perfect_greater_exaltation_mixed greater_exaltation_dex_2s perfect_greater_exaltation_dex_2s catalysed_greater_exaltation_mixed catalysed_greater_exaltation_dex_2s] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without omen of light: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without omen of sinistral annulment: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without omen of sinistral crystallisation: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without omen of sinistral erasure: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
-  without omen of sinistral exaltation: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
+  without omen of sinistral exaltation: -[exalt_open_p perfect_exalt_open_p catalysed_exalt_open_p] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting. | Live price missing for Omen of Sinistral Exaltation — dependent move skipped
   without omen of sinistral necromancy: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without omen of the blackblooded: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without omen of the liege: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
@@ -11849,7 +12392,7 @@
   without perfect essence of the body: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without perfect essence of the infinite: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without perfect essence of the mind: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
-  without perfect exalted orb: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
+  without perfect exalted orb: -[perfect_exalt_open_p perfect_exalt_open_s perfect_greater_exaltation_mixed perfect_greater_exaltation_dex_2s] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without perfect iron rune: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without perfect orb of augmentation: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
   without perfect orb of transmutation: -[] +[] Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.
@@ -12367,6 +12910,10 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Flesh Catalyst | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[Quality (Life Modifiers): +20% (augmented)] +[+98 to maximum Life (fractured)]
+    step Apply ~10x Flesh Catalyst to reach Q20%
+    step List catalyzed finished item on Trade2
   desecrate_amanamu_open_p | DESECRATE | Sinistral Necro + Liege + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Liege + Preserved Collarbone (Open Prefix) | P2 | 100% (3 Amanamu): 25% increased Magnitude of Ignite if yo... | 0.4521d | zero risk
     hit  1.000000 Guaranteed (3/3 Amanamu): 25% increased Magnitude of Ignite if yo... | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (desecrated)]
     step Activate Omen of Sinistral Necromancy + Omen of the Liege + apply Preserved Collarbone into open P2
@@ -12711,6 +13258,10 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Flesh Catalyst | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[Quality (Life Modifiers): +20% (augmented)] +[+98 to maximum Life (fractured)]
+    step Apply ~10x Flesh Catalyst to reach Q20%
+    step List catalyzed finished item on Trade2
   desecrate_kurgal_open_p | DESECRATE | Sinistral Necro + Blackblooded + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Preserved Collarbone (Open Prefix) | P2 | 14% (2 Kurgal): +44 to maximum Energy Shield | 0.4863d | zero risk
     hit  0.138889 Normal slot (1/3) upgrade: +44 to maximum Energy Shield | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+44 to maximum Energy Shield (desecrated)]
     hit  0.861111 Guaranteed Kurgal (2/2): 25% increased Freeze Buildup if you've ... | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
@@ -13039,6 +13590,10 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Flesh Catalyst | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[Quality (Life Modifiers): +20% (augmented)] +[+98 to maximum Life (fractured)]
+    step Apply ~10x Flesh Catalyst to reach Q20%
+    step List catalyzed finished item on Trade2
   desecrate_amanamu_open_p | DESECRATE | Sinistral Necro + Liege + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Liege + Preserved Collarbone (Open Prefix) | P2 | 100% (3 Amanamu): 25% increased Magnitude of Ignite if yo... | 0.4521d | zero risk
     hit  1.000000 Guaranteed (3/3 Amanamu): 25% increased Magnitude of Ignite if yo... | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (desecrated)]
     step Activate Omen of Sinistral Necromancy + Omen of the Liege + apply Preserved Collarbone into open P2
@@ -13377,9 +13932,14 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
+  finish_catalyse | FINISH | Flesh Catalyst Q20% | Finish: Q20% Flesh Catalyst | Quality | Q20% Flesh Catalyst | 0.1110d | zero risk
+    hit  1.000000 Q20% Flesh Catalyst | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[Quality (Life Modifiers): +20% (augmented)] +[+98 to maximum Life (fractured)]
+    step Apply ~10x Flesh Catalyst to reach Q20%
+    step List catalyzed finished item on Trade2
   warning poe2db_1_0.json not loaded — pool-based moves (Desecrate, Lord Omens, Exalt, Forgemark, Whittle) skipped.
 == ring_fractured_lone_mod, one price missing
   without ancient collarbone: -[desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] 
+  without flesh catalyst: -[finish_catalyse] +[] 
   without greater chaos orb: -[greater_chaos_frac_lone whittle_greater_chaos] +[] Live price missing for Greater Chaos Orb — dependent move skipped
   without greater exalted orb: -[exalt_open_p exalt_open_s greater_exaltation_mixed greater_exaltation_sin_2p greater_exaltation_dex_2s] +[] Live price missing for Greater Exalted Orb — dependent move skipped
   without omen of abyssal echoes: -[desecrate_echoes_open_p desecrate_ancient_echoes_open_p desecrate_echoes_open_s desecrate_ancient_echoes_open_s] +[] 

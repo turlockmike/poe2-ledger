@@ -1421,7 +1421,7 @@ pub fn remove_two_mods_and_add(
 /// Divide every numeric value in `line` by `1 + quality_pct / 100` to recover the unscaled
 /// base roll value from plain `Ctrl+C` catalyst-scaled text, stripping any trailing `(lo-hi)`
 /// roll range. Exact inverse of `floor(base * (100 + q) / 100)` whenever an exact integer exists.
-fn unscale_mod_numbers(line: &str, quality_pct: u8) -> String {
+pub(crate) fn unscale_mod_numbers(line: &str, quality_pct: u8) -> String {
     if quality_pct == 0 {
         return strip_inline_roll_ranges(line);
     }
@@ -1522,6 +1522,37 @@ pub fn catalyst_name_for_quality_kind(kind: &str) -> Option<&'static str> {
         "minion modifiers" => Some("Necrotic Catalyst"),
         _ => None,
     }
+}
+
+/// Map a canonical PoE2 1.0 `CATALYST_SPECS` catalyst name to its in-game `Quality (<Kind>)` label.
+pub fn quality_kind_for_catalyst_name(catalyst: &str) -> Option<&'static str> {
+    match catalyst.trim() {
+        "Flesh Catalyst" => Some("Life Modifiers"),
+        "Neural Catalyst" => Some("Mana Modifiers"),
+        "Carapace Catalyst" => Some("Defence Modifiers"),
+        "Reaver Catalyst" => Some("Attack Modifiers"),
+        "Sibilant Catalyst" => Some("Caster Modifiers"),
+        "Skittering Catalyst" => Some("Speed Modifiers"),
+        "Adaptive Catalyst" => Some("Attribute Modifiers"),
+        "Chayula's Catalyst" => Some("Chaos Modifiers"),
+        "Uul-Netol's Catalyst" => Some("Physical Modifiers"),
+        "Xoph's Catalyst" => Some("Fire Modifiers"),
+        "Tul's Catalyst" => Some("Cold Modifiers"),
+        "Esh's Catalyst" => Some("Lightning Modifiers"),
+        "Necrotic Catalyst" => Some("Minion Modifiers"),
+        _ => None,
+    }
+}
+
+/// Map a PoE2 1.0 `Quality (<Kind>)` label to its exact `CATALYST_SPECS` bit (`CAT_TAG_*`).
+pub fn catalyst_tag_for_quality_kind(kind: &str) -> u16 {
+    let Some(cat_name) = catalyst_name_for_quality_kind(kind) else {
+        return 0;
+    };
+    poe2_craft_solver::solver::CATALYST_SPECS
+        .iter()
+        .find(|&&(_, name)| name == cat_name)
+        .map_or(0, |&(bit, _)| bit)
 }
 
 /// True when `mod_text` is scaled by PoE2 Catalyst quality of `catalyst_kind`
@@ -1658,18 +1689,55 @@ pub fn set_catalyst_quality(
     target_q: u8,
     catalyst_kind: &str,
 ) -> String {
+    set_catalyst_quality_with_db(text, parsed, target_q, catalyst_kind, None)
+}
+
+/// Same as [`set_catalyst_quality`], consulting `poe2db_1_0.json` `catalyst_mask` tags first when
+/// `pdb` is supplied so multi-tag and non-substring modifiers (e.g. `AllResistances`, `ManaLeech`,
+/// `+3 Spell/Minion/Melee` vs unscalable `+3 Projectile/Trap`) scale with 100% PoE2 1.0.1 fidelity.
+pub fn set_catalyst_quality_with_db(
+    text: &str,
+    parsed: &ParsedItem,
+    target_q: u8,
+    catalyst_kind: &str,
+    pdb: Option<&Poe2Db>,
+) -> String {
     let kind_label = if catalyst_kind.trim().is_empty() {
         "Minion Modifiers"
     } else {
         catalyst_kind.trim()
     };
+    let target_tag = catalyst_tag_for_quality_kind(kind_label);
 
     // Detect if existing item text already had this same (or a different) catalyst quality applied.
     let existing_kind = detect_existing_catalyst_kind(text);
+    let existing_tag = existing_kind
+        .as_deref()
+        .map_or(0, catalyst_tag_for_quality_kind);
     let existing_same_cat = existing_kind
         .as_deref()
         .is_some_and(|k| k.eq_ignore_ascii_case(kind_label));
     let switching_cat = existing_kind.is_some() && !existing_same_cat;
+
+    let mod_matches = |m: &ParsedMod, kind: &str, tag_bit: u16| -> bool {
+        let low = m.text.to_ascii_lowercase();
+        if low.contains("to maximum quality") || low.contains("effect of socketed") {
+            return false;
+        }
+        if let Some(db) = pdb
+            && tag_bit != 0
+            && let Some(mask) = db.lookup_mod_catalyst_mask_opt(
+                &parsed.slot_key,
+                &m.side,
+                &m.name,
+                &m.text,
+                m.desecrated,
+            )
+        {
+            return (mask & tag_bit) != 0;
+        }
+        mod_matches_catalyst_kind(&m.text, kind)
+    };
 
     let mult_target = 1.0 + (target_q as f64) * 0.01;
     let mut entries: Vec<SynthModEntry> = Vec::with_capacity(parsed.mods.len());
@@ -1679,7 +1747,7 @@ pub fn set_catalyst_quality(
         if m.fractured {
             any_fractured = true;
         }
-        let (raw, q_inc) = if mod_matches_catalyst_kind(&m.text, kind_label) && target_q > 0 {
+        let (raw, q_inc) = if mod_matches(m, kind_label, target_tag) && target_q > 0 {
             let scaled_text = if m.quality_inc_pct > 0 || !existing_same_cat || parsed.quality == 0 {
                 // `m.text` holds unscaled base roll values -> apply target_q directly
                 scale_mod_numbers_floor(&m.text, mult_target)
@@ -1694,7 +1762,7 @@ pub fn set_catalyst_quality(
             let base_text = if m.quality_inc_pct == 0
                 && parsed.quality > 0
                 && let Some(ref old_kind) = existing_kind
-                && mod_matches_catalyst_kind(&m.text, old_kind)
+                && mod_matches(m, old_kind, existing_tag)
             {
                 unscale_mod_numbers(&m.text, parsed.quality)
             } else {
@@ -1721,6 +1789,71 @@ pub fn set_catalyst_quality(
     let rebuilt = rebuild_item_with_explicit_lines(text, &explicit_lines, any_fractured);
     let q_line = format!("Quality ({kind_label}): +{target_q}% (augmented)");
     upsert_quality_line(&rebuilt, &q_line)
+}
+
+/// Build a lightweight cloned [`ParsedItem`] with catalyst quality `target_q` applied to all
+/// matching explicit/implicit modifiers, mirroring [`set_catalyst_quality_with_db`] without
+/// re-parsing clipboard text (used for `<0.02ms` GBDT catalyst scoring).
+pub fn build_catalyzed_parsed_item(
+    text: &str,
+    parsed: &ParsedItem,
+    target_q: u8,
+    catalyst_kind: &str,
+    tag_bit: u16,
+    pdb: &Poe2Db,
+) -> ParsedItem {
+    let existing_kind = detect_existing_catalyst_kind(text);
+    let existing_tag = existing_kind
+        .as_deref()
+        .map_or(0, catalyst_tag_for_quality_kind);
+    let existing_same_cat = existing_kind
+        .as_deref()
+        .is_some_and(|k| k.eq_ignore_ascii_case(catalyst_kind));
+    let switching_cat = existing_kind.is_some() && !existing_same_cat;
+    let mult_target = 1.0 + f64::from(target_q) * 0.01;
+
+    let mod_matches = |m: &ParsedMod, kind: &str, bit: u16| -> bool {
+        let low = m.text.to_ascii_lowercase();
+        if low.contains("to maximum quality") || low.contains("effect of socketed") {
+            return false;
+        }
+        if bit != 0
+            && let Some(mask) = pdb.lookup_mod_catalyst_mask_opt(
+                &parsed.slot_key,
+                &m.side,
+                &m.name,
+                &m.text,
+                m.desecrated,
+            )
+        {
+            return (mask & bit) != 0;
+        }
+        mod_matches_catalyst_kind(&m.text, kind)
+    };
+
+    let mut out = parsed.clone();
+    out.quality = target_q;
+    for m in &mut out.mods {
+        if mod_matches(m, catalyst_kind, tag_bit) && target_q > 0 {
+            m.text = if m.quality_inc_pct > 0 || !existing_same_cat || parsed.quality == 0 {
+                scale_mod_numbers_floor(&m.text, mult_target)
+            } else {
+                let ratio = mult_target / (1.0 + f64::from(parsed.quality) * 0.01);
+                scale_mod_numbers_floor(&m.text, ratio)
+            };
+            m.quality_inc_pct = 0;
+        } else if switching_cat {
+            if m.quality_inc_pct == 0
+                && parsed.quality > 0
+                && let Some(ref old_kind) = existing_kind
+                && mod_matches(m, old_kind, existing_tag)
+            {
+                m.text = unscale_mod_numbers(&m.text, parsed.quality);
+            }
+            m.quality_inc_pct = 0;
+        }
+    }
+    out
 }
 
 fn upsert_quality_line(text: &str, quality_line: &str) -> String {

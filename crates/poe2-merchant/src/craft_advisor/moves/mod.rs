@@ -433,16 +433,29 @@ pub fn generate_candidate_moves_with_mode(
     if ctx.has_veiled {
         let pending_forgemark = rules::has_pending_forgemark_or_bloodmark(item_text);
         if pending_forgemark {
+            // Emit real-EV Forgemark / Bloodmark reveal in BOTH `Full` and `Continuation` modes
+            // (including on already-fractured post-Breach states holding a preserved mark!).
+            moves.extend(finish::reveal_pending_forgemarks_with_mode(&ctx, mode));
             if is_full {
-                moves.push(finish::reveal_first(&ctx));
                 warnings.push("Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.".to_string());
                 moves.extend(finish::quality_and_iron_runes(&ctx));
             }
-            // Live-verified PoE2 1.0: `Essence of the Breach` IS legal before revealing a
-            // Forgemark/Bloodmark (opposite-side Crystallisation protects the unrevealed veil at
-            // 0% risk; removing from the veil's own side carries exact 1/K erase risk!).
-            if ctx.is_rare {
+            // Live-verified PoE2 1.0.1: while unfractured (`!is_fractured`), legal pre-reveal
+            // actions remain available: `Essence of the Breach` (strictly blocked once fractured),
+            // open-slot Exalts, and stacking a 2nd Forgemark/Bloodvial when 1 mark is pending.
+            if ctx.is_rare && !is_fractured {
                 moves.extend(essences::breach_with_mode(&ctx, mode, &mut warnings));
+                if !pdb.is_empty() {
+                    moves.extend(open_slot::greater_exalt_with_mode(&ctx, mode, &mut warnings));
+                    moves.extend(open_slot::greater_exaltation_with_mode(&ctx, mode, &mut warnings));
+                    if is_full {
+                        moves.extend(open_slot::catalysed_exalt(&ctx, &mut warnings));
+                        moves.extend(open_slot::catalysed_greater_exaltation(&ctx, &mut warnings));
+                    }
+                    if rules::count_pending_forgemarks_or_bloodmarks(parsed, ctx.category) == 1 {
+                        moves.extend(forgemark::one_or_two_with_mode(&ctx, mode, &mut warnings));
+                    }
+                }
             }
             return (moves, warnings);
         }

@@ -676,6 +676,43 @@ fn distinct_non_top<'a>(
     distinct_miss_for_b(same_side, chosen, other)
 }
 
+/// Evaluate two stacked pending Forgemark / Bloodmark reveals simultaneously by reusing
+/// `two_mark_outcomes` (exact 5-bucket `(Top, Mid, Miss) x (Top, Mid, Miss)` independent product,
+/// synthesizing concrete 2-Fractured outcomes via `remove_two_mods_and_add(..., true)`).
+pub(super) fn evaluate_two_pending_marks(
+    ctx: &MoveContext,
+    idx_a: usize,
+    eval_a: ExactPoolEval,
+    idx_b: usize,
+    eval_b: ExactPoolEval,
+) -> Option<Vec<CandidateOutcome>> {
+    let mod_a = ctx.parsed.mods.get(idx_a)?;
+    let mod_b = ctx.parsed.mods.get(idx_b)?;
+    let a = Mark {
+        idx: idx_a,
+        factor: 1.0,
+        slot: slot_num_label(ctx.parsed, idx_a),
+        snippet: short_mod_snippet(&mod_a.text),
+        reveal: eval_a,
+    };
+    let b = Mark {
+        idx: idx_b,
+        factor: 1.0,
+        slot: slot_num_label(ctx.parsed, idx_b),
+        snippet: short_mod_snippet(&mod_b.text),
+        reveal: eval_b,
+    };
+    let top_a = a.top_mod()?;
+    let same_side = mod_a.side.eq_ignore_ascii_case(&mod_b.side);
+    let top_b = distinct_top_for_b(same_side, top_a, &b)?;
+    let outcomes = two_mark_outcomes(ctx, &a, &b, top_a, top_b);
+    if outcomes.is_empty() {
+        None
+    } else {
+        Some(outcomes)
+    }
+}
+
 /// Exact independent product over `(Top, Mid, Miss) × (Top, Mid, Miss)` collapsed cleanly into
 /// 5 disjoint probability buckets (`Both Top`, `Top A + non-Top B`, `non-Top A + Top B`, `Mid only`,
 /// `Miss both`), preserving each mark's exact `Top` probability instead of inflating `Top` over `Mid`.

@@ -19,8 +19,9 @@ use crate::craft_advisor::pool_eval::{
     PoolModBaseline, estimate_mod_value_div_cached, held_groups, render_poe2db_midroll_text,
 };
 use crate::craft_advisor::synth::{
-    BREACH_MAX_QUALITY_MOD_TEXT, add_horror_and_project_runes, remove_mod_and_add_with_side,
-    set_catalyst_quality, socket_astrids_creativity,
+    BREACH_MAX_QUALITY_MOD_TEXT, add_horror_and_project_runes, catalyst_name_for_quality_kind,
+    detect_existing_catalyst_kind, remove_mod_and_add_with_side, set_catalyst_quality_with_db,
+    socket_astrids_creativity,
 };
 use poe2_craft_solver::compute_finishing_cost;
 use poe2_craft_solver::draw::shares_group;
@@ -146,12 +147,23 @@ pub(super) fn breach_with_mode(
     {
         return Vec::new();
     }
-    let Some((catalyst, kind, target_q, target_label)) =
-        detect_jewellery_catalyst_plan(parsed, ctx.slot_id, true)
+    let Some((catalyst, kind, target_q, target_label)) = detect_jewellery_catalyst_plan(ctx, true)
     else {
         return Vec::new();
     };
-    let missing_q = target_q.saturating_sub(parsed.quality);
+    let existing_kind = detect_existing_catalyst_kind(ctx.item_text);
+    let existing_cat = existing_kind
+        .as_deref()
+        .and_then(catalyst_name_for_quality_kind);
+    let same_kind = existing_cat == Some(catalyst)
+        || existing_kind
+            .as_deref()
+            .is_some_and(|k| k.eq_ignore_ascii_case(kind));
+    let missing_q = if same_kind {
+        target_q.saturating_sub(parsed.quality)
+    } else {
+        target_q
+    };
     let cat_count = expected_catalysts_for_quality(missing_q, parsed.ilvl);
     let mut moves = Vec::new();
 
@@ -192,7 +204,9 @@ pub(super) fn breach_with_mode(
                         false,
                     );
                     match poe2_craft_solver::parse_poe2_item(&added, ctx.pdb) {
-                        Ok(item) => set_catalyst_quality(&added, &item, target_q, kind),
+                        Ok(item) => {
+                            set_catalyst_quality_with_db(&added, &item, target_q, kind, Some(ctx.pdb))
+                        }
                         Err(_) => added,
                     }
                 },
@@ -284,7 +298,9 @@ pub(super) fn breach_with_mode(
                         false,
                     );
                     match poe2_craft_solver::parse_poe2_item(&added, ctx.pdb) {
-                        Ok(item) => set_catalyst_quality(&added, &item, target_q, kind),
+                        Ok(item) => {
+                            set_catalyst_quality_with_db(&added, &item, target_q, kind, Some(ctx.pdb))
+                        }
                         Err(_) => added,
                     }
                 },

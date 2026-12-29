@@ -10486,3 +10486,851 @@ Fractured Item";
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// k14 Part 1 Regression Test:
+/// - Unfractured Bloodmarked Amulet evaluates BOTH real-EV `Reveal Bloodmark` (`unveil_required`
+///   with concrete synthesized `Fractured` outcomes, no longer a zero-EV placeholder!) AND
+///   `Essence of the Breach -> Reveal Bloodmark` Bellman continuation (comparing `Reveal now` vs
+///   `Sinistral Cryst + Breach -> Reveal` apples-to-apples, while `Cross-Breach` tracks the exact
+///   1/2 mark-erase risk!).
+/// - Post-Breach item (`Fractured Item` + `+20% to Maximum Quality` + still-pending
+///   `Bloodmarked by Rithva`) STRICTLY BLOCKS `Essence of the Breach` & Forgemarks while STILL
+///   allowing & evaluating `Reveal Bloodmark` in both `Full` and `Continuation` modes!
+/// - 2x stacked pending Forgemarks (Crossbow `chain_xbow_05` pattern) evaluates real-EV 2-mark
+///   `Reveal Forgemark (2x)` (`move_id = "unveil_required"`) replacing BOTH marks with Fractured mods.
+#[test]
+fn k14_bloodmarked_amulet_real_ev_reveal_vs_breach_continuation_and_post_breach_reveal() {
+    use crate::craft_advisor::moves::{MoveGenMode, generate_candidate_moves_with_mode};
+    use crate::live_comps::PriceReliability;
+    use crate::local_model::{
+        LocalFactorModel, ModelOverridesFile, SlotTrainingExample, save_local_factor_model_atomic,
+    };
+
+    let pdb = Poe2Db::load_from_str(
+        r#"{
+      "Amulet": {
+        "prefix": [
+          {"family":"BaseSpirit","tags":[],"tiers":[
+            {"ilvl":75,"weight":300,"str":"+(47—50) to Spirit","name":"Spirit's"}
+          ]},
+          {"family":"IncreasedMana","tags":["resource","mana"],"tiers":[
+            {"ilvl":50,"weight":1000,"str":"+(40—54) to maximum Mana","name":"Lapis"}
+          ]},
+          {"family":"IncreasedLife","tags":["resource","life"],"tiers":[
+            {"ilvl":75,"weight":800,"str":"+(100—119) to maximum Life","name":"Athlete's"}
+          ]}
+        ],
+        "suffix": [
+          {"family":"IncreaseSocketedGemLevel","tags":["caster","gem"],"tiers":[
+            {"ilvl":75,"weight":150,"tags":["caster","gem"],"str":"+3 to Level of all Spell Skills","name":"of the Archmage"},
+            {"ilvl":75,"weight":150,"tags":["minion","gem"],"str":"+3 to Level of all Minion Skills","name":"of the Necromancer"}
+          ]},
+          {"family":"FireResistance","tags":["fire","fire_resistance"],"tiers":[
+            {"ilvl":72,"weight":1000,"str":"+(36—40)% to Fire Resistance","name":"of the Magma"}
+          ]},
+          {"family":"ColdResistance","tags":["cold","cold_resistance"],"tiers":[
+            {"ilvl":72,"weight":1000,"str":"+(36—40)% to Cold Resistance","name":"of the Polar"}
+          ]}
+        ],
+        "desecrated_prefix": [],
+        "desecrated_suffix": [],
+        "bloodmark": [
+          {"gen":"suffix","ilvl":65,"weight":1,"weight_known":false,"family":"GrantedSkillSpellslinger","tags":["conquerors_maraketh_mod"],"str":"Grants Skill: Spellslinger"},
+          {"gen":"suffix","ilvl":65,"weight":1,"weight_known":false,"family":"GrantedSkillSigil","tags":["conquerors_maraketh_mod"],"str":"Grants Skill: Sigil of Power"},
+          {"gen":"suffix","ilvl":65,"weight":1,"weight_known":false,"family":"GrantedSkillUnleash","tags":["conquerors_maraketh_mod"],"str":"Grants Skill: Unleash"}
+        ],
+        "essence": [],
+        "perfect_essence": []
+      },
+      "Crossbow": {
+        "prefix": [
+          {"family":"AddedColdDamage","tags":["cold","attack"],"tiers":[
+            {"ilvl":78,"weight":300,"str":"Adds (102—114) to (154—173) Cold Damage","name":"Crystalising"}
+          ]},
+          {"family":"LocalPhysicalDamagePercent","tags":["physical","attack"],"tiers":[
+            {"ilvl":78,"weight":300,"str":"(155—169)% increased Physical Damage","name":"Merciless"}
+          ]},
+          {"family":"AddedFireDamage","tags":["fire","attack"],"tiers":[
+            {"ilvl":78,"weight":400,"str":"Adds (95—110) to (145—165) Fire Damage","name":"Carbonising"}
+          ]},
+          {"family":"AddedLightningDamage","tags":["lightning","attack"],"tiers":[
+            {"ilvl":78,"weight":400,"str":"Adds (10—15) to (180—210) Lightning Damage","name":"Electrocuting"}
+          ]},
+          {"family":"LocalAddedPhysicalDamage","tags":["physical","attack"],"tiers":[
+            {"ilvl":70,"weight":600,"str":"Adds (30—40) to (55—70) Physical Damage","name":"Flaring"}
+          ]}
+        ],
+        "suffix": [
+          {"family":"Strength","tags":["attribute"],"tiers":[
+            {"ilvl":70,"weight":1000,"str":"+(28—30) to Strength","name":"of the Leviathan"}
+          ]},
+          {"family":"ProjectileSkillLevel","tags":[],"tiers":[
+            {"ilvl":78,"weight":200,"str":"+5 to Level of all Projectile Skills","name":"of the Sniper"}
+          ]}
+        ],
+        "desecrated_prefix": [],
+        "desecrated_suffix": [],
+        "bloodmark": [],
+        "essence": [],
+        "perfect_essence": []
+      }
+    }"#,
+    )
+    .expect("parse k14 pdb");
+
+    let prices = SolverPrices::test_fixture();
+    let epd = prices.effective_epd();
+    let league = "Conquerors of Wraeclast";
+    let dir = std::env::temp_dir().join(format!("poe2-k14-breach-reveal-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+
+    // Train a real Amulet LocalFactorModel where +4 Spell Skills (Breach Q34% Sibilant) +
+    // revealed Rithva Bloodmark (`Grants Skill: Spellslinger`/`Unleash`) commands a large premium.
+    let mut examples: Vec<SlotTrainingExample> = Vec::new();
+    for i in 0..14 {
+        // Unrevealed / plain +3 Spell Amulet (~8d)
+        examples.push(SlotTrainingExample {
+            base_type: "Solar Amulet".into(),
+            price_ex: (8.0 + (i as f64) * 0.1) * epd,
+            features: vec![
+                ("+# to Spirit".into(), 62.0),
+                ("+# to maximum Mana".into(), 45.0),
+                ("+# to Level of all Spell Skills".into(), 3.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+        // Revealed Bloodmark on +3 Spell Amulet (~14d -> Reveal now gives +6d!)
+        examples.push(SlotTrainingExample {
+            base_type: "Solar Amulet".into(),
+            price_ex: (14.0 + (i as f64) * 0.1) * epd,
+            features: vec![
+                ("+# to Spirit".into(), 62.0),
+                ("+# to maximum Mana".into(), 45.0),
+                ("+# to Level of all Spell Skills".into(), 3.0),
+                ("Grants Skill: Spellslinger".into(), 1.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+        examples.push(SlotTrainingExample {
+            base_type: "Solar Amulet".into(),
+            price_ex: (13.0 + (i as f64) * 0.1) * epd,
+            features: vec![
+                ("+# to Spirit".into(), 62.0),
+                ("+# to Level of all Spell Skills".into(), 3.0),
+                ("Grants Skill: Unleash".into(), 1.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+        examples.push(SlotTrainingExample {
+            base_type: "Solar Amulet".into(),
+            price_ex: (12.0 + (i as f64) * 0.1) * epd,
+            features: vec![
+                ("+# to Spirit".into(), 62.0),
+                ("+# to Level of all Spell Skills".into(), 3.0),
+                ("Grants Skill: Sigil of Power".into(), 1.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+        // Post-Breach Q34% +4 Spell Amulet WITHOUT revealed Bloodmark (~17d)
+        examples.push(SlotTrainingExample {
+            base_type: "Solar Amulet".into(),
+            price_ex: (17.0 + (i as f64) * 0.15) * epd,
+            features: vec![
+                ("Quality: +#%".into(), 34.0),
+                ("+# to Spirit".into(), 62.0),
+                ("+#% to Maximum Quality".into(), 20.0),
+                ("+# to Level of all Spell Skills".into(), 4.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+        // Post-Breach Q34% +4 Spell Amulet WITH revealed Bloodmark (~32d -> Breach -> Reveal wins!)
+        examples.push(SlotTrainingExample {
+            base_type: "Solar Amulet".into(),
+            price_ex: (32.0 + (i as f64) * 0.2) * epd,
+            features: vec![
+                ("Quality: +#%".into(), 34.0),
+                ("+# to Spirit".into(), 62.0),
+                ("+#% to Maximum Quality".into(), 20.0),
+                ("+# to Level of all Spell Skills".into(), 4.0),
+                ("Grants Skill: Spellslinger".into(), 1.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+        examples.push(SlotTrainingExample {
+            base_type: "Solar Amulet".into(),
+            price_ex: (29.0 + (i as f64) * 0.2) * epd,
+            features: vec![
+                ("Quality: +#%".into(), 34.0),
+                ("+# to Spirit".into(), 62.0),
+                ("+#% to Maximum Quality".into(), 20.0),
+                ("+# to Level of all Spell Skills".into(), 4.0),
+                ("Grants Skill: Unleash".into(), 1.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+        examples.push(SlotTrainingExample {
+            base_type: "Solar Amulet".into(),
+            price_ex: (27.0 + (i as f64) * 0.2) * epd,
+            features: vec![
+                ("Quality: +#%".into(), 34.0),
+                ("+# to Spirit".into(), 62.0),
+                ("+#% to Maximum Quality".into(), 20.0),
+                ("+# to Level of all Spell Skills".into(), 4.0),
+                ("Grants Skill: Sigil of Power".into(), 1.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+    }
+
+    let mut model = LocalFactorModel::new(league);
+    let empty_ov = ModelOverridesFile::default();
+    assert!(model.fit_slot_from_examples(&empty_ov, "Amulet", &examples, 1_750_000_000) > 0);
+    save_local_factor_model_atomic(&dir, &model).expect("save amulet model");
+
+    // 1. Unfractured Bloodmarked Amulet (P2/S2: Spirit + Mana | +3 Spell + Bloodmarked by Rithva)
+    let unfrac_bm_amulet = "\
+Item Class: Amulets
+Rarity: Rare
+Gloom Talisman
+Solar Amulet
+--------
+Item Level: 80
+--------
+{ Implicit Modifier }
++14(10-15) to Spirit (implicit)
+--------
+{ Prefix Modifier \"Spirit's\" (Tier: 1) }
++48(47-50) to Spirit
+{ Prefix Modifier \"Lapis\" (Tier: 3) }
++45(40-54) to maximum Mana
+{ Suffix Modifier \"of the Archmage\" (Tier: 1) }
++3 to Level of all Spell Skills
+Bloodmarked by Rithva";
+
+    let parsed_unfrac = parse_poe2_item(unfrac_bm_amulet, &pdb).expect("parse unfrac bloodmarked");
+    let pred_u = model.predict_item_local(
+        &empty_ov,
+        &parsed_unfrac.slot_key,
+        &parsed_unfrac.base_type,
+        unfrac_bm_amulet,
+        &parsed_unfrac,
+        epd,
+    );
+    let pricing_u = V3PriceVerdict {
+        fair_div: pred_u.price_div.max(8.0),
+        fast_div: (pred_u.price_div * 0.88).max(7.0),
+        as_is_ml_div: pred_u.price_div.max(8.0),
+        source: V3PriceSource::LocalModel,
+        reliability: PriceReliability::High,
+        ml_estimate: Some(pred_u.to_poe2price_estimate(league, "h", &parsed_unfrac.base_type, epd)),
+        ..Default::default()
+    };
+    let (cands_u, _) = generate_candidate_moves_with_model(
+        &parsed_unfrac,
+        unfrac_bm_amulet,
+        &pdb,
+        &prices,
+        &pricing_u,
+        &model,
+        &empty_ov,
+    );
+    let rev_cand = cands_u
+        .iter()
+        .find(|c| c.move_id == "unveil_required")
+        .expect("must emit real-EV unveil_required for Bloodmarked Amulet");
+    assert!(
+        rev_cand.short_name.contains("Reveal Bloodmark"),
+        "expected Reveal Bloodmark short_name, got {}",
+        rev_cand.short_name
+    );
+    assert!(
+        rev_cand.outcomes.iter().all(|o| o.synthesized_text.is_some()),
+        "Reveal Bloodmark MUST emit concrete synthesized outcomes (never a zero-EV placeholder!): {:?}",
+        rev_cand.outcomes
+    );
+
+    let req_u = CraftAdvisorRequest {
+        item_text: unfrac_bm_amulet,
+        league,
+        league_dir: &dir,
+        pdb: &pdb,
+        prices: &prices,
+        allow_live_comps: false,
+        no_cache: true,
+        min_craft_net_div: 0.10,
+        poesessid: None,
+        bin_override: None,
+    };
+    let rep_u = advise_item_v3_with_evaluator(&req_u, pricing_u.clone(), |texts| {
+        crate::craft_advisor::eval::price_outcome_texts_with_local_model(
+            texts, league, &dir, epd, true, true, None, &pdb,
+        )
+    })
+    .expect("advise unfractured bloodmarked amulet");
+
+    let all_moves: Vec<&AdvisorMove> = std::iter::once(&rep_u.verdict)
+        .chain(rep_u.alternatives.iter())
+        .collect();
+    let rev_eval = all_moves
+        .iter()
+        .find(|m| m.move_id == "unveil_required")
+        .expect("evaluated unveil_required");
+    assert!(
+        rev_eval.net_div > 1.0,
+        "Reveal Bloodmark must have real positive net_div (not 0.0 placeholder!), got {:?}",
+        rev_eval
+    );
+    let breach_eval = all_moves
+        .iter()
+        .find(|m| m.move_id == "essence_breach")
+        .expect("evaluated essence_breach");
+    assert!(
+        breach_eval
+            .outcomes
+            .iter()
+            .any(|o| o.label.contains("-> Reveal Bloodmark")),
+        "Same-side Breach preserving Bloodmarked by Rithva MUST get Bellman continuation `-> Reveal Bloodmark`: {:?}",
+        breach_eval.outcomes
+    );
+    assert!(
+        breach_eval.ev_div > rev_eval.ev_div,
+        "Sinistral Cryst + Breach -> Reveal Bloodmark ({:.2}d) must beat Reveal now ({:.2}d)!",
+        breach_eval.ev_div,
+        rev_eval.ev_div
+    );
+    assert_eq!(
+        rep_u.verdict.move_id, "essence_breach",
+        "Real-EV Reveal must NOT hard-pin above higher-EV `Breach -> Reveal`! Verdict: {:?}",
+        rep_u.verdict
+    );
+
+    let cross_eval = all_moves
+        .iter()
+        .find(|m| m.move_id == "essence_breach_cross")
+        .expect("evaluated essence_breach_cross");
+    let preserved_cross = cross_eval
+        .outcomes
+        .iter()
+        .find(|o| !o.label.contains("deletes Bloodmarked"))
+        .expect("preserved cross outcome");
+    let erased_cross = cross_eval
+        .outcomes
+        .iter()
+        .find(|o| o.label.contains("deletes Bloodmarked"))
+        .expect("erased cross outcome");
+    assert!(
+        preserved_cross.label.contains("-> Reveal Bloodmark"),
+        "Cross-Breach branch preserving Bloodmark must continue with Reveal Bloodmark: {:?}",
+        preserved_cross
+    );
+    assert!(
+        !erased_cross.label.contains("-> Reveal Bloodmark"),
+        "Cross-Breach branch erasing Bloodmark must NOT claim Reveal Bloodmark continuation: {:?}",
+        erased_cross
+    );
+
+    // 2. Post-Breach Fractured Amulet (`Fractured Item` + `+20% to Maximum Quality` + still-pending
+    //    `Bloodmarked by Rithva`): Breach & Forgemarks MUST be strictly BLOCKED, while Reveal MUST
+    //    still be emitted in BOTH `Full` and `Continuation` modes and win rank #1!
+    let post_breach_bm = "\
+Item Class: Amulets
+Rarity: Rare
+Gloom Talisman
+Solar Amulet
+--------
+Quality (Caster Modifiers): +34% (augmented)
+--------
+Item Level: 80
+--------
++14 to Spirit (implicit)
+--------
++48 to Spirit
++20% to Maximum Quality (fractured) (crafted)
++4 to Level of all Spell Skills
+Bloodmarked by Rithva
+--------
+Fractured Item";
+
+    let parsed_pb = parse_poe2_item(post_breach_bm, &pdb).expect("parse post-breach bloodmarked");
+    assert!(parsed_pb.fractured_item, "post-Breach item is Fractured Item");
+    for mode in [MoveGenMode::Full, MoveGenMode::Continuation] {
+        let (pb_cands, _) = generate_candidate_moves_with_mode(
+            &parsed_pb,
+            post_breach_bm,
+            &pdb,
+            &prices,
+            &pricing_u,
+            &model,
+            &empty_ov,
+            mode,
+        );
+        assert!(
+            !pb_cands.iter().any(|c| c.move_id.starts_with("essence_breach")),
+            "Post-Breach fractured item MUST strictly block Essence of the Breach in {mode:?}"
+        );
+        assert!(
+            !pb_cands.iter().any(|c| c.move_id.starts_with("forgemark_") || c.move_id == "bloodvial_1x"),
+            "Post-Breach fractured item MUST block new Forgemarks/Bloodvials in {mode:?}"
+        );
+        let pb_rev = pb_cands
+            .iter()
+            .find(|c| c.move_id == "unveil_required")
+            .expect("Post-Breach fractured item MUST still allow & evaluate Reveal Bloodmark");
+        assert!(
+            pb_rev.outcomes.iter().all(|o| {
+                let txt = o.synthesized_text.as_deref().unwrap_or("");
+                !txt.contains("Bloodmarked by Rithva")
+                    && txt.contains("+20% to Maximum Quality (fractured) (crafted)")
+                    && txt.contains("(fractured)")
+            }),
+            "Post-Breach Reveal must replace Bloodmarked by Rithva with fractured mod while preserving Breach mod: {:?}",
+            pb_rev.outcomes
+        );
+    }
+
+    // 3. 2x stacked pending Sanguine Iron Forgemarks (`chain_xbow_05` pattern) -> real-EV 2x Reveal!
+    let xbow_2x_fm = "\
+Item Class: Crossbows
+Rarity: Rare
+Storm Bolt
+Desolate Crossbow
+--------
+Physical Damage: 47-146 (augmented)
+Elemental Damage: 111-167 (cold)
+Critical Hit Chance: 5.00%
+Attacks per Second: 1.55
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Crystalising\" (Tier: 1) }
+Adds 111(102-114) to 167(154-173) Cold Damage
+{ Prefix Modifier \"Forgemarked\" }
+Sanguine Iron Forgemarked Prefix
+{ Prefix Modifier \"Forgemarked\" }
+Sanguine Iron Forgemarked Prefix
+{ Suffix Modifier \"of the Leviathan\" (Tier: 2) }
++30(28-30) to Strength
+{ Suffix Modifier \"of the Sniper\" (Tier: 1) }
++5 to Level of all Projectile Skills";
+
+    let parsed_xb = parse_poe2_item(xbow_2x_fm, &pdb).expect("parse 2x forgemark xbow");
+    let pricing_xb = make_verdict(10.0, 10.0, None, None, V3PriceSource::LocalModel);
+    let (xb_cands, _) = generate_candidate_moves_with_model(
+        &parsed_xb,
+        xbow_2x_fm,
+        &pdb,
+        &prices,
+        &pricing_xb,
+        &model,
+        &empty_ov,
+    );
+    let xb_rev = xb_cands
+        .iter()
+        .find(|c| c.move_id == "unveil_required")
+        .expect("2x pending Forgemark Crossbow must emit unveil_required");
+    assert!(
+        xb_rev.short_name.contains("Reveal Forgemark") && xb_rev.action_label.contains("Reveal Forgemark"),
+        "2x pending Forgemark Reveal must preserve Reveal Forgemark labels: {} / {}",
+        xb_rev.short_name,
+        xb_rev.action_label
+    );
+    assert!(
+        xb_rev.outcomes.iter().all(|o| {
+            let txt = o.synthesized_text.as_deref().unwrap_or("");
+            !txt.contains("Forgemarked") && txt.contains("Fractured Item")
+        }),
+        "2x pending Forgemark Reveal must replace BOTH pending marks with fractured mods: {:?}",
+        xb_rev.outcomes
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// k14 Part 2 Regression Test:
+/// Pure data-driven `detect_jewellery_catalyst_plan` iterates ALL 13 canonical `CATALYST_SPECS`
+/// using `poe2db_1_0.json` `catalyst_mask` + `LocalFactorModel` scalar lift minus live cost
+/// (zero hardcoded catalyst subsets or mod substrings):
+/// - Picks `Carapace Catalyst` on a CI ES Ring
+/// - Picks `Sibilant Catalyst` on a Caster Ring
+/// - Picks `Neural Catalyst` on a Mana Ring
+/// - Picks `Necrotic Catalyst Q34%` on a `+3 Minion` Amulet for Breach (`max_q = 40`) while
+///   skipping zero-gain `Necrotic Q20%` on non-Breach `Finish: Catalyse` (`max_q = 20`)
+/// - Returns `None` on an Amulet carrying only unscalable `tags: []` mods (`+3 Projectile`, `Spirit`).
+#[test]
+fn k14_data_driven_jewellery_catalyst_plan_picks_carapace_sibilant_neural_and_necrotic() {
+    use crate::local_model::{LocalFactorModel, ModelOverridesFile, SlotTrainingExample};
+
+    let pdb = Poe2Db::load_from_str(
+        r#"{
+      "Ring": {
+        "prefix": [
+          {"family":"IncreasedEnergyShield","tags":["defences","energy_shield"],"tiers":[
+            {"ilvl":75,"weight":400,"str":"+(45—55) to maximum Energy Shield","name":"Resplendent"}
+          ]},
+          {"family":"EnergyShieldPercent","tags":["defences","energy_shield"],"tiers":[
+            {"ilvl":75,"weight":400,"str":"(35—45)% increased maximum Energy Shield","name":"Unfaltering"}
+          ]},
+          {"family":"SpellDamage","tags":["caster_damage","damage","caster"],"tiers":[
+            {"ilvl":75,"weight":500,"str":"(30—38)% increased Spell Damage","name":"Incanter's"}
+          ]},
+          {"family":"IncreasedMana","tags":["resource","mana"],"tiers":[
+            {"ilvl":75,"weight":700,"str":"+(165—179) to maximum Mana","name":"Sapphire"}
+          ]},
+          {"family":"IncreasedLife","tags":["resource","life"],"tiers":[
+            {"ilvl":75,"weight":700,"str":"+(110—129) to maximum Life","name":"Athlete's"}
+          ]}
+        ],
+        "suffix": [
+          {"family":"IncreasedCastSpeed","tags":["caster_speed","caster","speed"],"tiers":[
+            {"ilvl":60,"weight":600,"str":"(19—20)% increased Cast Speed","name":"of Nimbleness"}
+          ]},
+          {"family":"ManaRegeneration","tags":["resource","mana"],"tiers":[
+            {"ilvl":70,"weight":700,"str":"(60—69)% increased Mana Regeneration Rate","name":"of Excitation"}
+          ]},
+          {"family":"ColdResistance","tags":["cold","cold_resistance"],"tiers":[
+            {"ilvl":72,"weight":1000,"str":"+(36—40)% to Cold Resistance","name":"of the Polar"}
+          ]},
+          {"family":"FireResistance","tags":["fire","fire_resistance"],"tiers":[
+            {"ilvl":72,"weight":1000,"str":"+(36—40)% to Fire Resistance","name":"of the Magma"}
+          ]}
+        ],
+        "desecrated_prefix": [],
+        "desecrated_suffix": [],
+        "bloodmark": [],
+        "essence": [],
+        "perfect_essence": []
+      },
+      "Amulet": {
+        "prefix": [
+          {"family":"BaseSpirit","tags":[],"tiers":[
+            {"ilvl":75,"weight":300,"str":"+(47—50) to Spirit","name":"Spirit's"}
+          ]},
+          {"family":"IncreasedEnergyShield","tags":["defences","energy_shield"],"tiers":[
+            {"ilvl":75,"weight":500,"str":"+(65—79) to maximum Energy Shield","name":"Resplendent"}
+          ]}
+        ],
+        "suffix": [
+          {"family":"IncreaseSocketedGemLevel","tags":["caster","gem"],"tiers":[
+            {"ilvl":75,"weight":150,"tags":["minion","gem"],"str":"+3 to Level of all Minion Skills","name":"of the Necromancer"},
+            {"ilvl":75,"weight":150,"tags":[],"str":"+3 to Level of all Projectile Skills","name":"of the Sniper"}
+          ]},
+          {"family":"FireResistance","tags":["fire","fire_resistance"],"tiers":[
+            {"ilvl":72,"weight":1000,"str":"+(36—40)% to Fire Resistance","name":"of the Magma"}
+          ]}
+        ],
+        "desecrated_prefix": [],
+        "desecrated_suffix": [],
+        "bloodmark": [],
+        "essence": [],
+        "perfect_essence": []
+      }
+    }"#,
+    )
+    .expect("parse k14 catalyst pdb");
+
+    let prices = SolverPrices::test_fixture();
+    let epd = prices.effective_epd();
+    let league = "Conquerors of Wraeclast";
+    let empty_ov = ModelOverridesFile::default();
+    let mut model = LocalFactorModel::new(league);
+
+    // Train Ring curves with clear roll-dependent premiums for ES, Caster, and Mana mods.
+    let mut ring_examples: Vec<SlotTrainingExample> = Vec::new();
+    for i in 0..14 {
+        let f = i as f64;
+        ring_examples.push(SlotTrainingExample {
+            base_type: "Gold Ring".into(),
+            price_ex: (2.0 + f * 0.05) * epd,
+            features: vec![
+                ("+# to maximum Energy Shield".into(), 48.0),
+                ("#% increased maximum Energy Shield".into(), 40.0),
+                ("+#% to Cold Resistance".into(), 38.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+        ring_examples.push(SlotTrainingExample {
+            base_type: "Gold Ring".into(),
+            price_ex: (9.0 + f * 0.1) * epd,
+            features: vec![
+                ("Quality: +#%".into(), 20.0),
+                ("+# to maximum Energy Shield".into(), 57.0),
+                ("#% increased maximum Energy Shield".into(), 48.0),
+                ("+#% to Cold Resistance".into(), 38.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+        ring_examples.push(SlotTrainingExample {
+            base_type: "Gold Ring".into(),
+            price_ex: (2.5 + f * 0.05) * epd,
+            features: vec![
+                ("#% increased Spell Damage".into(), 36.0),
+                ("#% increased Cast Speed".into(), 19.0),
+                ("+#% to Fire Resistance".into(), 38.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+        ring_examples.push(SlotTrainingExample {
+            base_type: "Gold Ring".into(),
+            price_ex: (10.0 + f * 0.1) * epd,
+            features: vec![
+                ("Quality: +#%".into(), 20.0),
+                ("#% increased Spell Damage".into(), 43.0),
+                ("#% increased Cast Speed".into(), 22.0),
+                ("+#% to Fire Resistance".into(), 38.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+        ring_examples.push(SlotTrainingExample {
+            base_type: "Gold Ring".into(),
+            price_ex: (2.0 + f * 0.05) * epd,
+            features: vec![
+                ("+# to maximum Mana".into(), 170.0),
+                ("#% increased Mana Regeneration Rate".into(), 65.0),
+                ("+#% to Cold Resistance".into(), 38.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+        ring_examples.push(SlotTrainingExample {
+            base_type: "Gold Ring".into(),
+            price_ex: (8.5 + f * 0.1) * epd,
+            features: vec![
+                ("Quality: +#%".into(), 20.0),
+                ("+# to maximum Mana".into(), 204.0),
+                ("#% increased Mana Regeneration Rate".into(), 78.0),
+                ("+#% to Cold Resistance".into(), 38.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+    }
+    assert!(model.fit_slot_from_examples(&empty_ov, "Ring", &ring_examples, 1_750_000_000) > 0);
+
+    let mut amu_examples: Vec<SlotTrainingExample> = Vec::new();
+    for i in 0..14 {
+        let f = i as f64;
+        amu_examples.push(SlotTrainingExample {
+            base_type: "Solar Amulet".into(),
+            price_ex: (8.0 + f * 0.1) * epd,
+            features: vec![
+                ("+# to Spirit".into(), 48.0),
+                ("+# to maximum Energy Shield".into(), 70.0),
+                ("+# to Level of all Minion Skills".into(), 3.0),
+                ("+#% to Fire Resistance".into(), 38.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+        amu_examples.push(SlotTrainingExample {
+            base_type: "Solar Amulet".into(),
+            price_ex: (11.0 + f * 0.1) * epd,
+            features: vec![
+                ("Quality: +#%".into(), 20.0),
+                ("+# to Spirit".into(), 48.0),
+                ("+# to maximum Energy Shield".into(), 84.0),
+                ("+# to Level of all Minion Skills".into(), 3.0),
+                ("+#% to Fire Resistance".into(), 38.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+        amu_examples.push(SlotTrainingExample {
+            base_type: "Solar Amulet".into(),
+            price_ex: (28.0 + f * 0.2) * epd,
+            features: vec![
+                ("Quality: +#%".into(), 34.0),
+                ("+# to Spirit".into(), 48.0),
+                ("+# to maximum Energy Shield".into(), 70.0),
+                ("+# to Level of all Minion Skills".into(), 4.0),
+                ("+#% to Fire Resistance".into(), 38.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+    }
+    assert!(model.fit_slot_from_examples(&empty_ov, "Amulet", &amu_examples, 1_750_000_000) > 0);
+
+    let pricing = make_verdict(8.0, 8.0, None, None, V3PriceSource::LocalModel);
+
+    // 1. CI ES Ring -> Carapace Catalyst (for BOTH Finish: Catalyse and Essence of the Breach!)
+    let es_ring = "\
+Item Class: Rings
+Rarity: Rare
+Aegis Band
+Gold Ring
+--------
+Item Level: 82
+--------
++48 to maximum Energy Shield
+40% increased maximum Energy Shield
++38% to Cold Resistance";
+    let p_es = parse_poe2_item(es_ring, &pdb).expect("parse ES ring");
+    let (m_es, _) =
+        generate_candidate_moves_with_model(&p_es, es_ring, &pdb, &prices, &pricing, &model, &empty_ov);
+    let cat_es = m_es
+        .iter()
+        .find(|m| m.move_id == "finish_catalyse")
+        .expect("CI ES Ring must emit finish_catalyse");
+    assert!(
+        cat_es.short_name.contains("Carapace Catalyst"),
+        "CI ES Ring must pick Carapace Catalyst, got {}",
+        cat_es.short_name
+    );
+    let br_es = m_es
+        .iter()
+        .find(|m| m.move_id == "essence_breach")
+        .expect("CI ES Ring must emit essence_breach");
+    assert!(
+        br_es.plan_steps.iter().any(|s| s.contains("Carapace Catalyst")),
+        "CI ES Ring Breach must pair with Carapace Catalyst: {:?}",
+        br_es.plan_steps
+    );
+
+    // 2. Caster Ring -> Sibilant Catalyst
+    let caster_ring = "\
+Item Class: Rings
+Rarity: Rare
+Rune Loop
+Gold Ring
+--------
+Item Level: 82
+--------
+36% increased Spell Damage
+19% increased Cast Speed
++38% to Fire Resistance";
+    let p_cast = parse_poe2_item(caster_ring, &pdb).expect("parse caster ring");
+    let (m_cast, _) = generate_candidate_moves_with_model(
+        &p_cast,
+        caster_ring,
+        &pdb,
+        &prices,
+        &pricing,
+        &model,
+        &empty_ov,
+    );
+    let cat_cast = m_cast
+        .iter()
+        .find(|m| m.move_id == "finish_catalyse")
+        .expect("Caster Ring must emit finish_catalyse");
+    assert!(
+        cat_cast.short_name.contains("Sibilant Catalyst"),
+        "Caster Ring must pick Sibilant Catalyst, got {}",
+        cat_cast.short_name
+    );
+
+    // 3. Mana Ring -> Neural Catalyst
+    let mana_ring = "\
+Item Class: Rings
+Rarity: Rare
+Mind Coil
+Gold Ring
+--------
+Item Level: 82
+--------
++170 to maximum Mana
+65% increased Mana Regeneration Rate
++38% to Cold Resistance";
+    let p_mana = parse_poe2_item(mana_ring, &pdb).expect("parse mana ring");
+    let (m_mana, _) = generate_candidate_moves_with_model(
+        &p_mana,
+        mana_ring,
+        &pdb,
+        &prices,
+        &pricing,
+        &model,
+        &empty_ov,
+    );
+    let cat_mana = m_mana
+        .iter()
+        .find(|m| m.move_id == "finish_catalyse")
+        .expect("Mana Ring must emit finish_catalyse");
+    assert!(
+        cat_mana.short_name.contains("Neural Catalyst"),
+        "Mana Ring must pick Neural Catalyst, got {}",
+        cat_mana.short_name
+    );
+
+    // 4. +3 Minion Amulet -> Breach picks Necrotic Catalyst Q34% (+3 -> +4!), while non-Breach
+    //    Finish: Catalyse picks Carapace Catalyst Q20% (skipping zero-gain Necrotic Q20%!).
+    let minion_amu = "\
+Item Class: Amulets
+Rarity: Rare
+Soul Locket
+Solar Amulet
+--------
+Item Level: 82
+--------
++48 to Spirit
++70 to maximum Energy Shield
++3 to Level of all Minion Skills
++38% to Fire Resistance";
+    let p_min = parse_poe2_item(minion_amu, &pdb).expect("parse minion amulet");
+    let (m_min, _) = generate_candidate_moves_with_model(
+        &p_min,
+        minion_amu,
+        &pdb,
+        &prices,
+        &pricing,
+        &model,
+        &empty_ov,
+    );
+    let br_min = m_min
+        .iter()
+        .find(|m| m.move_id == "essence_breach")
+        .expect("+3 Minion Amulet must emit essence_breach");
+    assert!(
+        br_min.plan_steps.iter().any(|s| s.contains("Necrotic Catalyst") && s.contains("Q34%")),
+        "+3 Minion Amulet Breach must pick Necrotic Catalyst Q34% (+3 -> +4): {:?}",
+        br_min.plan_steps
+    );
+    let cat_min = m_min
+        .iter()
+        .find(|m| m.move_id == "finish_catalyse")
+        .expect("+3 Minion Amulet with ES must emit finish_catalyse");
+    assert!(
+        cat_min.short_name.contains("Carapace Catalyst Q20%"),
+        "Non-Breach +3 Minion Amulet must pick Carapace Catalyst Q20% (not zero-gain Necrotic Q20%!), got {}",
+        cat_min.short_name
+    );
+
+    // 5. Unscalable +3 Projectile + Spirit Amulet -> 0 matching catalyst tags -> no Catalyse/Breach!
+    let proj_amu = "\
+Item Class: Amulets
+Rarity: Rare
+Hawk Eye
+Solar Amulet
+--------
+Item Level: 82
+--------
++48 to Spirit
++3 to Level of all Projectile Skills";
+    let p_proj = parse_poe2_item(proj_amu, &pdb).expect("parse proj amulet");
+    let (m_proj, _) = generate_candidate_moves_with_model(
+        &p_proj,
+        proj_amu,
+        &pdb,
+        &prices,
+        &pricing,
+        &model,
+        &empty_ov,
+    );
+    assert!(
+        !m_proj.iter().any(|m| m.move_id == "finish_catalyse" || m.move_id.starts_with("essence_breach")),
+        "+3 Projectile + Spirit Amulet has 0 catalyst-tagged mods and must not emit Catalyse/Breach"
+    );
+}

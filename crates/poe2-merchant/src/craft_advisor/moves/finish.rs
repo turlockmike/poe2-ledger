@@ -1,19 +1,22 @@
 //! Moves without chance: sell the item, reveal a hidden mod, or finish it with quality and runes.
 
+use super::forgemark::evaluate_two_pending_marks;
 use super::prices::{require_price_div, round_4dp};
 use super::rules::{
-    detect_jewellery_catalyst_plan, has_max_quality_mod, has_pending_forgemark_or_bloodmark,
-    is_unrevealed_desecrated_mod, slot_num_label,
+    PendingMarkKind, classify_pending_mark, detect_jewellery_catalyst_plan, has_max_quality_mod,
+    has_pending_forgemark_or_bloodmark, is_unrevealed_desecrated_mod, slot_num_label,
 };
 use super::{CandidateMove, CandidateOutcome, MoveContext, MoveGenMode, format_top_odds_line};
-use crate::craft_advisor::pool_eval::evaluate_well_with_echoes_move;
+use crate::craft_advisor::pool_eval::{
+    ExactPoolEval, evaluate_bloodmark_pool_move, evaluate_well_with_echoes_move,
+};
 use crate::craft_advisor::synth::{
-    catalyst_name_for_quality_kind, detect_existing_catalyst_kind, set_catalyst_quality,
+    catalyst_name_for_quality_kind, detect_existing_catalyst_kind, set_catalyst_quality_with_db,
 };
 use crate::poe2price::{
     project_perfect_iron_defences_for_poe2price, project_unfinished_defences_for_poe2price,
 };
-use poe2_craft_solver::estimates::expected_catalysts_for_quality;
+use poe2_craft_solver::estimates::{FORGEMARK_REVEAL, expected_catalysts_for_quality};
 use poe2_craft_solver::state::{
     PERFECT_IRON_RUNE_HORROR_PCT, PERFECT_IRON_RUNE_PCT, is_attack_weapon_slot,
 };
@@ -64,6 +67,204 @@ pub(super) fn reveal_first(ctx: &MoveContext) -> CandidateMove {
         plan_steps: vec![step.to_string()],
         top_mod_odds: Vec::new(),
     }
+}
+
+/// Evaluate one pending unrevealed Forgemark or Bloodmark against `poe2db_1_0.json`.
+///
+/// Works even when `ctx.parsed.fractured_item == true` (PoE2 1.0.1 rule: an item that received
+/// `{ Fractured, Crafted } +20% to Maximum Quality` from `Essence of the Breach` while holding an
+/// unrevealed Forgemark/Bloodmark CAN and MUST still reveal that pending mark at the Reforging Bench).
+fn eval_one_pending_mark(
+    ctx: &MoveContext,
+    idx: usize,
+    kind: PendingMarkKind,
+) -> Option<ExactPoolEval> {
+    let m = ctx.parsed.mods.get(idx)?;
+    match kind {
+        PendingMarkKind::Bloodmark { tag, .. } => evaluate_bloodmark_pool_move(
+            ctx.parsed,
+            ctx.item_text,
+            &m.side,
+            tag,
+            idx,
+            1.0,
+            "Reveal",
+            ctx.pdb,
+            ctx.model,
+            ctx.overrides,
+            ctx.root_div,
+        )
+        .or_else(|| {
+            (!m.side.eq_ignore_ascii_case("suffix")).then(|| {
+                evaluate_bloodmark_pool_move(
+                    ctx.parsed,
+                    ctx.item_text,
+                    "suffix",
+                    tag,
+                    idx,
+                    1.0,
+                    "Reveal",
+                    ctx.pdb,
+                    ctx.model,
+                    ctx.overrides,
+                    ctx.root_div,
+                )
+            })?
+        }),
+        PendingMarkKind::Forgemark { min_ilvl } => {
+            ctx.draw_one_min_ilvl(&m.side, min_ilvl, Some((idx, 1.0)), true, "Reveal")
+        }
+    }
+}
+
+/// Evaluate real expected value for revealing one or two stacked pending Forgemark / Bloodmark
+/// modifiers at the Reforging Bench, emitting concrete synthesized `Fractured` outcomes in BOTH
+/// [`MoveGenMode::Full`] AND [`MoveGenMode::Continuation`] (enabling exact Bellman continuation
+/// `Essence of the Breach -> Reveal` and `Stack 2nd Forgemark -> Reveal`).
+///
+/// Falls back to [`reveal_first`] in `Full` mode when `poe2db_1_0.json` is not loaded or the
+/// slot's reveal pool is empty.
+pub(super) fn reveal_pending_forgemarks_with_mode(
+    ctx: &MoveContext,
+    mode: MoveGenMode,
+) -> Vec<CandidateMove> {
+    let fallback = || {
+        if mode == MoveGenMode::Full {
+            vec![reveal_first(ctx)]
+        } else {
+            Vec::new()
+        }
+    };
+    if ctx.pdb.is_empty() {
+        return fallback();
+    }
+    let pending: Vec<(usize, PendingMarkKind)> = ctx
+        .parsed
+        .mods
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, m)| classify_pending_mark(m, ctx.category).map(|kind| (idx, kind)))
+        .collect();
+    if pending.is_empty() {
+        return fallback();
+    }
+
+    // 2+ stacked pending marks: evaluate both simultaneously via `two_mark_outcomes`.
+    if pending.len() >= 2 {
+        let (idx_a, kind_a) = pending[0];
+        let (idx_b, kind_b) = pending[1];
+        if let (Some(ev_a), Some(ev_b)) = (
+            eval_one_pending_mark(ctx, idx_a, kind_a),
+            eval_one_pending_mark(ctx, idx_b, kind_b),
+        ) && let Some(outcomes) =
+            evaluate_two_pending_marks(ctx, idx_a, ev_a.clone(), idx_b, ev_b.clone())
+        {
+            let both_blood = matches!(kind_a, PendingMarkKind::Bloodmark { .. })
+                && matches!(kind_b, PendingMarkKind::Bloodmark { .. });
+            let any_blood = matches!(kind_a, PendingMarkKind::Bloodmark { .. })
+                || matches!(kind_b, PendingMarkKind::Bloodmark { .. });
+            let (short_name, action_label) = if both_blood {
+                (
+                    "Reveal Bloodmark (2x)",
+                    "Reveal Bloodmark at Reforging Bench (2x stacked)",
+                )
+            } else if any_blood {
+                (
+                    "Reveal Forgemark + Bloodmark",
+                    "Reveal Forgemark + Bloodmark at Reforging Bench (2x stacked)",
+                )
+            } else {
+                (
+                    "Reveal Forgemark (2x)",
+                    "Reveal Forgemark at Reforging Bench (2x stacked)",
+                )
+            };
+            let sa = slot_num_label(ctx.parsed, idx_a);
+            let sb = slot_num_label(ctx.parsed, idx_b);
+            let target_slot = if !sa.is_empty() && !sb.is_empty() {
+                format!("{sa}+{sb}")
+            } else {
+                "Veiled".to_string()
+            };
+            let mut plan_steps = vec![
+                "Take item to Reforging Bench and click Reveal once to unveil & lock both marks as Fractured"
+                    .to_string(),
+            ];
+            plan_steps.extend(format_top_odds_line(&ev_a));
+            plan_steps.push(format!(
+                "Estimated odds: assumes {}, and counts the two reveals as independent",
+                FORGEMARK_REVEAL.name
+            ));
+            return vec![CandidateMove {
+                move_id: "unveil_required".to_string(),
+                short_name: short_name.to_string(),
+                action_label: action_label.to_string(),
+                badge: "UNVEIL".to_string(),
+                target_slot,
+                target_mod: format!(
+                    "2x Unrevealed marks ({} + {} mods)",
+                    ev_a.pool_size, ev_b.pool_size
+                ),
+                cost_div: 0.0,
+                is_zero_risk: true,
+                outcomes,
+                plan_steps,
+                top_mod_odds: ev_a.top_mod_odds,
+            }];
+        }
+    }
+
+    // Single pending mark (or 2-mark fallback when only 1 mark has a populated pool).
+    for &(idx, kind) in &pending {
+        let Some(ev) = eval_one_pending_mark(ctx, idx, kind) else {
+            continue;
+        };
+        let target_slot = {
+            let s = slot_num_label(ctx.parsed, idx);
+            if s.is_empty() { "Veiled".to_string() } else { s }
+        };
+        let side_title = if ctx.parsed.mods[idx].side.eq_ignore_ascii_case("suffix") {
+            "Suffix"
+        } else {
+            "Prefix"
+        };
+        let (short_name, action_label, target_mod, step) = match kind {
+            PendingMarkKind::Bloodmark { label, .. } => (
+                "Reveal Bloodmark".to_string(),
+                format!("Reveal {label} at Reforging Bench ({} mods)", ev.pool_size),
+                format!("Unrevealed {label} ({} mods)", ev.pool_size),
+                format!(
+                    "Take item to Reforging Bench and click Reveal to unveil & lock {label} as Fractured"
+                ),
+            ),
+            PendingMarkKind::Forgemark { min_ilvl } => (
+                "Reveal Forgemark".to_string(),
+                format!(
+                    "Reveal Forgemark at Reforging Bench ({side_title}, min ilvl {min_ilvl})"
+                ),
+                format!("Unrevealed Forgemark {side_title} ({} mods)", ev.pool_size),
+                "Take item to Reforging Bench and click Reveal to unveil & lock Forgemark as Fractured"
+                    .to_string(),
+            ),
+        };
+        let mut plan_steps = vec![step];
+        plan_steps.extend(format_top_odds_line(&ev));
+        return vec![CandidateMove {
+            move_id: "unveil_required".to_string(),
+            short_name,
+            action_label,
+            badge: "UNVEIL".to_string(),
+            target_slot,
+            target_mod,
+            cost_div: 0.0,
+            is_zero_risk: true,
+            outcomes: ev.outcomes,
+            plan_steps,
+            top_mod_odds: ev.top_mod_odds,
+        }];
+    }
+
+    fallback()
 }
 
 /// Find `(veiled_side, veiled_mod_idx)` for an unrevealed Desecrated Prefix / Suffix.
@@ -344,7 +545,7 @@ pub(super) fn catalyse(ctx: &MoveContext, warnings: &mut Vec<String>) -> Option<
         return None;
     }
     let (catalyst, kind, target_q, label) =
-        detect_jewellery_catalyst_plan(parsed, ctx.slot_id, has_max_quality_mod(parsed))?;
+        detect_jewellery_catalyst_plan(ctx, has_max_quality_mod(parsed))?;
     let existing_kind = detect_existing_catalyst_kind(ctx.item_text);
     let existing_cat = existing_kind
         .as_deref()
@@ -367,7 +568,7 @@ pub(super) fn catalyse(ctx: &MoveContext, warnings: &mut Vec<String>) -> Option<
         return None;
     }
     let cat_count = expected_catalysts_for_quality(missing_q, parsed.ilvl);
-    let finished = set_catalyst_quality(ctx.item_text, parsed, target_q, kind);
+    let finished = set_catalyst_quality_with_db(ctx.item_text, parsed, target_q, kind, Some(ctx.pdb));
     let cat_short = catalyst.strip_suffix(" Catalyst").unwrap_or(catalyst);
     Some(CandidateMove {
         move_id: "finish_catalyse".to_string(),

@@ -1570,8 +1570,9 @@ pub fn score_candidates_with_policy_and_cycles(
             dropped_unpriced += 1;
             continue;
         }
-        // A free unveil (`unveil_required`) without priced outcomes (e.g. `Reveal Forgemark`,
-        // offline/empty batch, or `no pool`) stays pinned as a placeholder UNVEIL move.
+        // A free unveil (`unveil_required`) without priced outcomes (e.g. offline/empty batch or
+        // `no pool` fallback) stays pinned as a placeholder UNVEIL move; real-EV Forgemark/Bloodmark
+        // and Well reveals compete apples-to-apples by Bellman EV.
         let is_placeholder_unveil = is_free_unveil && (!has_real_outcomes || missing_outcome_price);
         let use_real_unveil_ev = is_unveil && !is_placeholder_unveil;
 

@@ -1,8 +1,17 @@
 //! What the game lets an item take, and which currency fits its slot.
 
+use super::MoveContext;
+use crate::craft_advisor::synth::{
+    build_catalyzed_parsed_item, catalyst_name_for_quality_kind, detect_existing_catalyst_kind,
+    mod_matches_catalyst_kind, quality_kind_for_catalyst_name, set_catalyst_quality_with_db,
+    strip_inline_roll_ranges, unscale_mod_numbers,
+};
+use poe2_craft_solver::estimates::expected_catalysts_for_quality;
+use poe2_craft_solver::solver::CATALYST_SPECS;
 use poe2_craft_solver::state::{
-    CAT_ARMOUR, CAT_JEWELLERY, CAT_QUIVER, CAT_WEAPON, SLOT_AMULET, SLOT_BELT, SLOT_BODY, SLOT_BOOTS,
-    SLOT_FOCUS, SLOT_GLOVES, SLOT_HELMET, SLOT_RING, slot_category, slot_key_to_id,
+    CAT_ARMOUR, CAT_JEWEL, CAT_JEWELLERY, CAT_QUIVER, CAT_WEAPON, SLOT_AMULET, SLOT_BELT,
+    SLOT_BODY, SLOT_BOOTS, SLOT_FOCUS, SLOT_GLOVES, SLOT_HELMET, SLOT_RING, slot_category,
+    slot_key_to_id,
 };
 use poe2_craft_solver::{ParsedItem, ParsedMod, SolverPrices};
 
@@ -145,6 +154,97 @@ pub(super) fn is_unrevealed_mod(m: &ParsedMod) -> bool {
         || low.contains("unrevealed")
 }
 
+/// Classification of one pending unrevealed Forgemark or Bloodmark modifier on an item.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum PendingMarkKind {
+    /// Conquerors Bloodvial / Bloodstone (`poe2db_1_0.json` `bloodmark` table filtered by tag).
+    Bloodmark {
+        tag: &'static str,
+        label: &'static str,
+    },
+    /// Ordinary Forgemark (Base `min_ilvl = 1`, Greater `min_ilvl = 35`, Perfect `min_ilvl = 50`,
+    /// or Jewel `min_ilvl = 1`).
+    Forgemark { min_ilvl: u8 },
+}
+
+/// Classify a parsed modifier if it is a pending unrevealed Forgemark or Bloodmark veil.
+/// Never matches already-fractured revealed modifiers or unrevealed Desecrated veils.
+pub(super) fn classify_pending_mark(m: &ParsedMod, category: u8) -> Option<PendingMarkKind> {
+    if m.fractured || is_unrevealed_desecrated_mod(m) {
+        return None;
+    }
+    let low = m.text.to_ascii_lowercase();
+    let name_low = m.name.to_ascii_lowercase();
+    if low.contains("bloodmarked by sevira") || low.contains("bloodstone of sevira") {
+        let tag = if category == CAT_JEWEL {
+            "conquerors_vampire_jewel_mod"
+        } else {
+            "conquerors_vampire_mod"
+        };
+        return Some(PendingMarkKind::Bloodmark {
+            tag,
+            label: "Bloodmark (Sevira)",
+        });
+    }
+    if low.contains("bloodmarked by eldra") {
+        return Some(PendingMarkKind::Bloodmark {
+            tag: "conquerors_ezomyte_mod",
+            label: "Bloodmark (Eldra)",
+        });
+    }
+    if low.contains("bloodmarked by rithva") {
+        return Some(PendingMarkKind::Bloodmark {
+            tag: "conquerors_maraketh_mod",
+            label: "Bloodmark (Rithva)",
+        });
+    }
+    if low.contains("bloodmarked by komaki") {
+        return Some(PendingMarkKind::Bloodmark {
+            tag: "conquerors_karui_mod",
+            label: "Bloodmark (Komaki)",
+        });
+    }
+    if low.contains("bloodmark") || name_low == "bloodmarked" {
+        return Some(PendingMarkKind::Bloodmark {
+            tag: "",
+            label: "Bloodmark",
+        });
+    }
+    if low.contains("perfect forgemark")
+        || low.contains("undying hide")
+        || low.contains("eternal gold")
+        || low.contains("sovereign iron")
+    {
+        return Some(PendingMarkKind::Forgemark { min_ilvl: 50 });
+    }
+    if low.contains("scarlet hide")
+        || low.contains("vermilion gold")
+        || low.contains("crimson iron")
+        || low.contains("raw bloodstone")
+    {
+        return Some(PendingMarkKind::Forgemark { min_ilvl: 1 });
+    }
+    if low.contains("forgemark")
+        || low.contains("incurable hide")
+        || low.contains("auric gold")
+        || low.contains("sanguine iron")
+        || name_low == "forgemarked"
+    {
+        let min_ilvl = if category == CAT_JEWEL { 1 } else { 35 };
+        return Some(PendingMarkKind::Forgemark { min_ilvl });
+    }
+    None
+}
+
+/// Count how many pending unrevealed Forgemark / Bloodmark modifiers the item currently holds.
+pub(super) fn count_pending_forgemarks_or_bloodmarks(parsed: &ParsedItem, category: u8) -> usize {
+    parsed
+        .mods
+        .iter()
+        .filter(|m| classify_pending_mark(m, category).is_some())
+        .count()
+}
+
 /// True when the item's post-`Item Level:` modifier text contains a pending Forgemark or Bloodmark
 /// veil (which must be revealed at the Reforging Bench before further crafting).
 pub(super) fn has_pending_forgemark_or_bloodmark(item_text: &str) -> bool {
@@ -210,14 +310,115 @@ fn is_breach_ring(parsed: &ParsedItem) -> bool {
         .contains("breach ring")
 }
 
-/// Game-rule check: detect the best PoE2 1.0 Catalyst family for a Ring or Amulet directly from
-/// the item's actual modifiers (`ImplicitTags` / catalyst categories), returning
-/// `(catalyst_name, catalyst_quality_kind, target_q, label)`.
+/// Compute the exact PoE2 1.0.1 Catalyst tag bitmask (`CAT_TAG_*`) for an explicit or implicit
+/// modifier line, reading `poe2db_1_0.json` `catalyst_mask` FIRST and falling back to the 13
+/// canonical `CATALYST_SPECS` kinds ONLY when the modifier is absent from the loaded database
+/// (e.g. `Poe2Db::empty()` in unit tests).
+fn mod_catalyst_mask_data_driven(
+    ctx: &MoveContext,
+    side: &str,
+    name: &str,
+    text: &str,
+    desecrated: bool,
+) -> u16 {
+    let low = text.to_ascii_lowercase();
+    if low.contains("to maximum quality")
+        || low.contains("maximum quality is")
+        || low.contains("effect of socketed")
+        || low.starts_with("allocates ")
+        || low.starts_with("grants skill:")
+    {
+        return 0;
+    }
+    if let Some(mask) =
+        ctx.pdb
+            .lookup_mod_catalyst_mask_opt(&ctx.parsed.slot_key, side, name, text, desecrated)
+    {
+        return mask;
+    }
+    let mut mask = 0u16;
+    for &(tag_bit, cat_name) in CATALYST_SPECS {
+        if let Some(kind) = quality_kind_for_catalyst_name(cat_name)
+            && mod_matches_catalyst_kind(text, kind)
+        {
+            mask |= tag_bit;
+        }
+    }
+    mask
+}
+
+/// Compute `(min_q_for_max_scaling, has_low_int_breakpoint)` for a single unscaled base modifier
+/// line at quality ceiling `max_q` under PoE2's exact `floor(v * (100 + q) / 100)` rule.
+///
+/// Returns `None` when `max_q` fails to increase a single numeric roll on the modifier (for
+/// example `+3 to Level of all ... Skills` at `Q20%`, where `floor(3 * 120 / 100) == 3`).
+fn minimal_quality_for_mod_line(base_line: &str, max_q: u8) -> Option<(u8, bool)> {
+    if max_q == 0 {
+        return None;
+    }
+    let clean = strip_inline_roll_ranges(base_line);
+    let bytes = clean.as_bytes();
+    let n = bytes.len();
+    let mut i = 0usize;
+    let mut req_q = 0u8;
+    let mut has_low_int_jump = false;
+    while i < n {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            let mut has_dot = false;
+            while i < n && (bytes[i].is_ascii_digit() || (!has_dot && bytes[i] == b'.')) {
+                if bytes[i] == b'.' {
+                    has_dot = true;
+                }
+                i += 1;
+            }
+            let num_str = &clean[start..i];
+            if has_dot {
+                if let Ok(v) = num_str.parse::<f64>()
+                    && v > 0.0
+                {
+                    let base_tenths = (v * 10.0 + 1e-9).floor() as i64;
+                    let max_tenths =
+                        ((v * (1.0 + f64::from(max_q) * 0.01)) * 10.0 + 1e-9).floor() as i64;
+                    if max_tenths > base_tenths {
+                        req_q = max_q;
+                    }
+                }
+            } else if let Ok(v) = num_str.parse::<i64>()
+                && v > 0
+            {
+                let s_max = (v * (100 + i64::from(max_q))) / 100;
+                if s_max > v {
+                    let q_needed = ((s_max * 100 + v - 1) / v - 100)
+                        .clamp(1, i64::from(max_q)) as u8;
+                    req_q = req_q.max(q_needed);
+                    if v <= 5 {
+                        has_low_int_jump = true;
+                    }
+                }
+            }
+            continue;
+        }
+        i += 1;
+    }
+    (req_q > 0).then_some((req_q, has_low_int_jump))
+}
+
+/// Pure data-driven PoE2 1.0.1 Jewellery Catalyst selector across ALL 13 canonical `CATALYST_SPECS`:
+/// - Determines matching explicit & implicit modifiers directly from `poe2db_1_0.json` `catalyst_mask`.
+/// - Derives exact integer-floor quality breakpoints (e.g. `Q34%` for `+3 -> +4` at `max_q >= 40`)
+///   purely from `floor(v * (100 + q) / 100)` arithmetic.
+/// - Evaluates every priced matching catalyst via `ctx.model.predict_item_local_scalar(...)` minus
+///   exact live catalyst cost (with pure data-driven tie-breaking when the model is cold-start),
+///   returning `(catalyst_name, catalyst_quality_kind, target_q, label)`.
 pub(super) fn detect_jewellery_catalyst_plan(
-    parsed: &ParsedItem,
-    slot_id: u8,
+    ctx: &MoveContext,
     will_have_max_q20: bool,
 ) -> Option<(&'static str, &'static str, u8, String)> {
+    let parsed = ctx.parsed;
+    if !matches!(ctx.slot_id, SLOT_RING | SLOT_AMULET) {
+        return None;
+    }
     let breach_base = is_breach_ring(parsed);
     let max_q: u8 = if breach_base && will_have_max_q20 {
         60
@@ -227,89 +428,213 @@ pub(super) fn detect_jewellery_catalyst_plan(
         20
     };
 
-    if slot_id == SLOT_AMULET {
-        // PoE2 1.0.1 Mods.datc64 ImplicitTags: +3 Minion / +3 Spell / +3 Melee reach +4 at Q34%.
-        // (+3 Projectile & +3 Trap have empty ImplicitTags and cannot be scaled by any Catalyst!)
-        for m in &parsed.mods {
-            let low = m.text.to_ascii_lowercase();
-            if low.contains("level of all ") && low.contains(" skills") && first_number(&low) >= 3.0
-            {
-                let target_q = if will_have_max_q20 { 34 } else { 20 };
-                if low.contains("minion") {
-                    return Some((
-                        "Necrotic Catalyst",
-                        "Minion Modifiers",
-                        target_q,
-                        format!("Q{target_q}% Necrotic Catalyst"),
-                    ));
-                }
-                if low.contains("spell") {
-                    return Some((
-                        "Sibilant Catalyst",
-                        "Caster Modifiers",
-                        target_q,
-                        format!("Q{target_q}% Sibilant Catalyst"),
-                    ));
-                }
-                if low.contains("melee") {
-                    return Some((
-                        "Reaver Catalyst",
-                        "Attack Modifiers",
-                        target_q,
-                        format!("Q{target_q}% Reaver Catalyst"),
-                    ));
-                }
-            }
+    let existing_kind = detect_existing_catalyst_kind(ctx.item_text);
+    let existing_cat = existing_kind
+        .as_deref()
+        .and_then(catalyst_name_for_quality_kind);
+    let existing_tag = existing_kind
+        .as_deref()
+        .map_or(0, crate::craft_advisor::synth::catalyst_tag_for_quality_kind);
+
+    let mut all_mask = 0u16;
+    let mut mod_masks: Vec<(usize, u16)> = Vec::with_capacity(parsed.mods.len());
+    for (idx, m) in parsed.mods.iter().enumerate() {
+        if is_unrevealed_mod(m) {
+            continue;
         }
-        if will_have_max_q20 {
-            return Some((
-                "Carapace Catalyst",
-                "Defence Modifiers",
-                max_q,
-                format!("Q{max_q}% Carapace Catalyst"),
-            ));
+        let mask = mod_catalyst_mask_data_driven(ctx, &m.side, &m.name, &m.text, m.desecrated);
+        if mask != 0 {
+            all_mask |= mask;
+            mod_masks.push((idx, mask));
         }
+    }
+    let mut imp_masks: Vec<(usize, u16)> = Vec::with_capacity(parsed.implicits.len());
+    for (idx, imp) in parsed.implicits.iter().enumerate() {
+        let mask = mod_catalyst_mask_data_driven(ctx, "", "", imp, false);
+        if mask != 0 {
+            all_mask |= mask;
+            imp_masks.push((idx, mask));
+        }
+    }
+    if all_mask == 0 {
         return None;
     }
 
-    if slot_id == SLOT_RING {
-        // Pick the Catalyst matching the highest count of scalable modifiers on this Ring!
-        let mut counts: [(&'static str, &'static str, usize); 5] = [
-            ("Necrotic Catalyst", "Minion Modifiers", 0),
-            ("Reaver Catalyst", "Attack Modifiers", 0),
-            ("Flesh Catalyst", "Life Modifiers", 0),
-            ("Chayula's Catalyst", "Chaos Modifiers", 0),
-            ("Adaptive Catalyst", "Attribute Modifiers", 0),
-        ];
-        for m in &parsed.mods {
-            let low = m.text.to_ascii_lowercase();
-            if low.contains("minion") && !low.contains("melee splash") {
-                counts[0].2 += 1;
+    let epd = ctx.prices.effective_epd();
+    let needs_text_for_synergy = !ctx.overrides.synergy_rules.is_empty();
+    let base_text_ref = if needs_text_for_synergy { ctx.item_text } else { "" };
+    let base_pred = ctx.model.predict_item_local_scalar(
+        ctx.overrides,
+        &parsed.slot_key,
+        &parsed.base_type,
+        base_text_ref,
+        parsed,
+        epd,
+    );
+    let has_trained_model = base_pred.is_finite() && base_pred > 0.0;
+
+    let mut best: Option<(f64, f64, usize, f64, &'static str, &'static str, u8)> = None;
+
+    for &(tag_bit, cat_name) in CATALYST_SPECS {
+        if (all_mask & tag_bit) == 0 {
+            continue;
+        }
+        let Some(unit_div) = ctx.prices.price_div(cat_name) else {
+            continue;
+        };
+        let Some(kind) = quality_kind_for_catalyst_name(cat_name) else {
+            continue;
+        };
+
+        let same_kind = existing_cat == Some(cat_name)
+            || existing_kind
+                .as_deref()
+                .is_some_and(|k| k.eq_ignore_ascii_case(kind));
+
+        // Compute exact PoE2 integer-floor minimal quality & data-driven matching statistics.
+        let mut max_req_q = 0u8;
+        let mut any_explicit_gain = false;
+        let mut any_low_int_jump = false;
+        let mut match_count = 0usize;
+        let mut cold_score = 0.0_f64;
+
+        for &(mod_idx, mask) in &mod_masks {
+            if (mask & tag_bit) == 0 {
+                continue;
             }
-            if low.contains("to attacks") || low.contains("attack speed") {
-                counts[1].2 += 1;
-            }
-            if low.contains("to maximum life") && !low.contains("minion") {
-                counts[2].2 += 1;
-            }
-            if low.contains("chaos") && !low.contains("minion") {
-                counts[3].2 += 1;
-            }
-            if low.contains("to strength")
-                || low.contains("to dexterity")
-                || low.contains("to intelligence")
-                || low.contains("to all attributes")
+            let m = &parsed.mods[mod_idx];
+            let base_line = if m.quality_inc_pct == 0
+                && parsed.quality > 0
+                && existing_tag != 0
+                && (mask & existing_tag) != 0
             {
-                counts[4].2 += 1;
+                unscale_mod_numbers(&m.text, parsed.quality)
+            } else {
+                m.text.clone()
+            };
+            if let Some((q_req, low_int)) = minimal_quality_for_mod_line(&base_line, max_q) {
+                any_explicit_gain = true;
+                max_req_q = max_req_q.max(q_req);
+                if low_int {
+                    any_low_int_jump = true;
+                }
+                match_count += 1;
+                let factor = ctx.mod_factor(mod_idx).clamp(0.5, 25.0);
+                let tier_bonus = if m.tier == 1 { 0.20 } else { 0.0 };
+                let int_jump_bonus = if low_int { 1.50 } else { 0.0 };
+                cold_score += factor + tier_bonus + int_jump_bonus;
             }
         }
-        let best = counts.into_iter().max_by_key(|c| c.2)?;
-        if best.2 >= 2 || (will_have_max_q20 && best.2 >= 1) {
-            return Some((best.0, best.1, max_q, format!("Q{max_q}% {}", best.0)));
+        let mut imp_gain_count = 0usize;
+        for &(imp_idx, mask) in &imp_masks {
+            if (mask & tag_bit) == 0 {
+                continue;
+            }
+            let imp_text = &parsed.implicits[imp_idx];
+            let base_imp = if parsed.quality > 0
+                && existing_tag != 0
+                && (mask & existing_tag) != 0
+            {
+                unscale_mod_numbers(imp_text, parsed.quality)
+            } else {
+                imp_text.clone()
+            };
+            if let Some((q_req, low_int)) = minimal_quality_for_mod_line(&base_imp, max_q) {
+                imp_gain_count += 1;
+                max_req_q = max_req_q.max(q_req);
+                if low_int {
+                    any_low_int_jump = true;
+                }
+                cold_score += 0.50;
+            }
+        }
+
+        if !any_explicit_gain && imp_gain_count == 0 {
+            continue;
+        }
+        let total_matches = match_count + imp_gain_count;
+        let target_q = if any_low_int_jump && max_req_q.saturating_add(4) <= max_q {
+            max_req_q
+        } else {
+            max_q
+        };
+
+        let missing_q = if same_kind {
+            target_q.saturating_sub(parsed.quality)
+        } else {
+            target_q
+        };
+        let cat_count = expected_catalysts_for_quality(missing_q, parsed.ilvl);
+        let cat_cost_div = f64::from(cat_count) * unit_div;
+
+        let primary_score = if has_trained_model {
+            if same_kind && parsed.quality >= target_q && !will_have_max_q20 {
+                0.0
+            } else {
+                let cat_parsed = build_catalyzed_parsed_item(
+                    ctx.item_text,
+                    parsed,
+                    target_q,
+                    kind,
+                    tag_bit,
+                    ctx.pdb,
+                );
+                let cat_text_owned = if needs_text_for_synergy {
+                    Some(set_catalyst_quality_with_db(
+                        ctx.item_text,
+                        parsed,
+                        target_q,
+                        kind,
+                        Some(ctx.pdb),
+                    ))
+                } else {
+                    None
+                };
+                let cat_text_ref = cat_text_owned.as_deref().unwrap_or("");
+                let cat_pred = ctx.model.predict_item_local_scalar(
+                    ctx.overrides,
+                    &parsed.slot_key,
+                    &parsed.base_type,
+                    cat_text_ref,
+                    &cat_parsed,
+                    epd,
+                );
+                (cat_pred - base_pred) - cat_cost_div
+            }
+        } else {
+            cold_score - 0.001 * cat_cost_div
+        };
+
+        let replace = match best {
+            None => true,
+            Some((b_prim, b_cold, b_cnt, b_cost, b_name, _, _)) => {
+                primary_score > b_prim + 1e-6
+                    || ((primary_score - b_prim).abs() <= 1e-6
+                        && (cold_score > b_cold + 1e-6
+                            || ((cold_score - b_cold).abs() <= 1e-6
+                                && (total_matches > b_cnt
+                                    || (total_matches == b_cnt
+                                        && (cat_cost_div < b_cost - 1e-6
+                                            || ((cat_cost_div - b_cost).abs() <= 1e-6
+                                                && cat_name < b_name)))))))
+            }
+        };
+        if replace {
+            best = Some((
+                primary_score,
+                cold_score,
+                total_matches,
+                cat_cost_div,
+                cat_name,
+                kind,
+                target_q,
+            ));
         }
     }
 
-    None
+    best.map(|(_, _, _, _, cat_name, kind, target_q)| {
+        (cat_name, kind, target_q, format!("Q{target_q}% {cat_name}"))
+    })
 }
 
 pub(super) fn slot_bone_name(cat: u8) -> &'static str {

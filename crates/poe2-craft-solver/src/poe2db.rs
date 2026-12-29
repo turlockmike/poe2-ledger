@@ -538,6 +538,41 @@ fn is_blocked(family: &str, held: &HashSet<String>) -> bool {
     held.iter().any(|h| shares_group(h, family))
 }
 
+/// Compute the exact PoE2 1.0.1 Catalyst tag bitmask for a single `ModTier` inside `ModFamily`.
+fn tier_catalyst_mask(fam: &ModFamily, tier: &ModTier, slot_key: &str) -> u16 {
+    let is_jewellery_slot = matches!(slot_key, "Ring" | "Amulet");
+    let is_jewellery_gem_lvl =
+        is_jewellery_slot && fam.family.eq_ignore_ascii_case("IncreaseSocketedGemLevel");
+    let mut mask = if let Some(ref tt) = tier.tags {
+        tags_to_catalyst_mask(tt)
+    } else if is_jewellery_gem_lvl {
+        // Verified in PoE2 1.0.1 Mods.datc64 `ImplicitTags`: Amulet `IncreaseSocketedGemLevel`
+        // shares one family across 5 distinct skill-type mods with DIFFERENT Catalyst tags:
+        // Spell=['caster','gem'], Minion=['minion','gem'], Melee=['attack'],
+        // Projectile=[], Trap=[] (Projectile/Trap have NO Catalyst tag!).
+        let t_low = tier.text.to_ascii_lowercase();
+        if t_low.contains("minion") {
+            CAT_TAG_MINION
+        } else if t_low.contains("spell") {
+            CAT_TAG_CASTER
+        } else if t_low.contains("melee") {
+            CAT_TAG_ATTACK
+        } else {
+            0
+        }
+    } else {
+        tags_to_catalyst_mask(&fam.tags)
+    };
+    if tier.tags.is_none()
+        && !is_jewellery_gem_lvl
+        && is_jewellery_slot
+        && tier.text.to_ascii_lowercase().contains("minion")
+    {
+        mask |= CAT_TAG_MINION;
+    }
+    mask
+}
+
 /// Map `poe2db_1_0.json` modifier tags to PoE2 1.0 Catalyst tag bitmask.
 pub fn tags_to_catalyst_mask(tags: &[String]) -> u16 {
     let mut mask = 0u16;
@@ -1110,6 +1145,161 @@ impl Poe2Db {
         (String::new(), 0, 0)
     }
 
+    /// Look up the exact PoE2 1.0.1 Catalyst tag bitmask (`CAT_TAG_*`) for a parsed explicit or
+    /// implicit modifier directly from `poe2db_1_0.json` (`Mods.datc64` `ImplicitTags`).
+    ///
+    /// Returns:
+    /// - `Some(mask)` when the modifier is matched in `poe2db_1_0.json` (including `Some(0)` when
+    ///   the modifier is known to carry zero Catalyst tags, such as `+3 Projectile Skills`,
+    ///   `+3 Trap Skills`, `Spirit`, `Rarity`, or `Light Radius`).
+    /// - `None` when `self` is empty or the modifier template is absent from the loaded database.
+    pub fn lookup_mod_catalyst_mask_opt(
+        &self,
+        slot_key: &str,
+        side: &str,
+        name: &str,
+        text: &str,
+        is_desecrated: bool,
+    ) -> Option<u16> {
+        if self.slots.is_empty() {
+            return None;
+        }
+        let target_tmpl = normalize_mod_template(text);
+        if target_tmpl.is_empty() && name.is_empty() {
+            return None;
+        }
+        let rev_tmpl = reverse_two_part_hybrid(text).map(|r| normalize_mod_template(&r));
+        let matches_norm = |cached_norm: &str, cand_text: &str| -> bool {
+            if target_tmpl.is_empty() {
+                return false;
+            }
+            if !cached_norm.is_empty() {
+                cached_norm == target_tmpl || rev_tmpl.as_deref().is_some_and(|rt| cached_norm == rt)
+            } else {
+                let norm = normalize_mod_template(cand_text);
+                !norm.is_empty()
+                    && (norm == target_tmpl || rev_tmpl.as_deref().is_some_and(|rt| norm == rt))
+            }
+        };
+
+        let lookup_in_families = |fams: &[ModFamily],
+                                  norm_idx: &HashMap<String, Vec<(usize, usize)>>,
+                                  sk: &str|
+         -> Option<u16> {
+            // 1) Exact (name && template) match when Ctrl+Alt+C tier name is present
+            if !name.is_empty() {
+                let mut name_only_mask: Option<u16> = None;
+                for fam in fams {
+                    for t in &fam.tiers {
+                        if t.name.eq_ignore_ascii_case(name) {
+                            let mask = tier_catalyst_mask(fam, t, sk);
+                            if !target_tmpl.is_empty() && matches_norm(&t.norm_text, &t.text) {
+                                return Some(mask);
+                            }
+                            if name_only_mask.is_none() {
+                                name_only_mask = Some(mask);
+                            }
+                        }
+                    }
+                }
+                if let Some(mask) = name_only_mask {
+                    return Some(mask);
+                }
+            }
+            if target_tmpl.is_empty() {
+                return None;
+            }
+            // 2) O(1) pre-indexed normalized template match
+            for cand_key in std::iter::once(target_tmpl.as_str()).chain(rev_tmpl.as_deref()) {
+                if let Some(hits) = norm_idx.get(cand_key)
+                    && let Some(&(fam_idx, tier_idx)) = hits.first()
+                    && let Some(fam) = fams.get(fam_idx)
+                    && let Some(t) = fam.tiers.get(tier_idx)
+                {
+                    return Some(tier_catalyst_mask(fam, t, sk));
+                }
+            }
+            // Fallback linear scan if caches were not built
+            if norm_idx.is_empty() {
+                for fam in fams {
+                    for t in &fam.tiers {
+                        if matches_norm(&t.norm_text, &t.text) {
+                            return Some(tier_catalyst_mask(fam, t, sk));
+                        }
+                    }
+                }
+            }
+            None
+        };
+
+        let check_slot = |sk: &str, slot: &SlotModDb| -> Option<u16> {
+            let check_prefix = side.is_empty() || side.eq_ignore_ascii_case("prefix");
+            let check_suffix = side.is_empty() || side.eq_ignore_ascii_case("suffix");
+            if is_desecrated && !target_tmpl.is_empty() {
+                for d in slot.desecrated_prefix.iter().chain(slot.desecrated_suffix.iter()) {
+                    if matches_norm(&d.norm_text, &d.text) {
+                        return Some(tags_to_catalyst_mask(&d.tags));
+                    }
+                }
+            }
+            if check_prefix
+                && let Some(mask) = lookup_in_families(&slot.prefix, &slot.prefix_by_norm, sk)
+            {
+                return Some(mask);
+            }
+            if check_suffix
+                && let Some(mask) = lookup_in_families(&slot.suffix, &slot.suffix_by_norm, sk)
+            {
+                return Some(mask);
+            }
+            if !target_tmpl.is_empty() {
+                if !is_desecrated {
+                    for d in slot.desecrated_prefix.iter().chain(slot.desecrated_suffix.iter()) {
+                        if matches_norm(&d.norm_text, &d.text) {
+                            return Some(tags_to_catalyst_mask(&d.tags));
+                        }
+                    }
+                }
+                for e in slot.perfect_essence.iter().chain(slot.essence.iter()) {
+                    if matches_norm(&e.norm_text, &e.text) {
+                        return Some(tags_to_catalyst_mask(&e.tags));
+                    }
+                }
+                for bm in &slot.bloodmark {
+                    if matches_norm(&bm.norm_text, &bm.text) {
+                        return Some(tags_to_catalyst_mask(&bm.tags));
+                    }
+                }
+            }
+            None
+        };
+
+        if let Some(slot) = self.slots.get(slot_key)
+            && let Some(mask) = check_slot(slot_key, slot)
+        {
+            return Some(mask);
+        }
+
+        // Cross-slot peer lookup for jewellery mods whose canonical tier definitions live on
+        // sibling slots in `poe2db_1_0.json` (e.g. Ring Breach/Bone/Unset Minion & Spell/ES mods).
+        if matches!(slot_key, "Ring" | "Amulet") && !target_tmpl.is_empty() {
+            for peer_sk in ["Amulet", "Ring", "Sceptre", "Focus", "Helmet (INT)"] {
+                if peer_sk == slot_key {
+                    continue;
+                }
+                if let Some(peer) = self.slots.get(peer_sk) {
+                    if let Some(mask) = lookup_in_families(&peer.prefix, &peer.prefix_by_norm, peer_sk) {
+                        return Some(mask);
+                    }
+                    if let Some(mask) = lookup_in_families(&peer.suffix, &peer.suffix_by_norm, peer_sk) {
+                        return Some(mask);
+                    }
+                }
+            }
+        }
+        None
+    }
+
     /// Infer exact `(side, family, ilvl, tier)` for a plain `Ctrl+C` modifier line directly from
     /// `poe2db_1_0.json` (`prefix`, `suffix`, `desecrated_*`, `perfect_essence`, `essence`,
     /// `bloodmark`, `breach`) BEFORE falling back to text heuristics.
@@ -1473,38 +1663,8 @@ impl Poe2Db {
                     }
                 }
             }
-            let cat_mask = tags_to_catalyst_mask(&fam.tags);
-            let is_jewellery_slot = matches!(slot_key, "Ring" | "Amulet");
-            let is_jewellery_gem_lvl =
-                is_jewellery_slot && fam.family.eq_ignore_ascii_case("IncreaseSocketedGemLevel");
             for (ti, t) in kept {
-                let mut tier_cat_mask = if let Some(ref tt) = t.tags {
-                    tags_to_catalyst_mask(tt)
-                } else if is_jewellery_gem_lvl {
-                    // Verified in PoE2 1.0.1 Mods.datc64 `ImplicitTags`: Amulet `IncreaseSocketedGemLevel`
-                    // shares one family across 5 distinct skill-type mods with DIFFERENT Catalyst tags:
-                    // Spell=['caster','gem'], Minion=['minion','gem'], Melee=['attack'],
-                    // Projectile=[], Trap=[] (Projectile/Trap have NO Catalyst tag!).
-                    let t_low = t.text.to_ascii_lowercase();
-                    if t_low.contains("minion") {
-                        CAT_TAG_MINION
-                    } else if t_low.contains("spell") {
-                        CAT_TAG_CASTER
-                    } else if t_low.contains("melee") {
-                        CAT_TAG_ATTACK
-                    } else {
-                        0
-                    }
-                } else {
-                    cat_mask
-                };
-                if t.tags.is_none()
-                    && !is_jewellery_gem_lvl
-                    && is_jewellery_slot
-                    && t.text.to_ascii_lowercase().contains("minion")
-                {
-                    tier_cat_mask |= CAT_TAG_MINION;
-                }
+                let tier_cat_mask = tier_catalyst_mask(fam, t, slot_key);
                 if !t.weight_known {
                     unk += 1;
                     unk_tiers.push(PooledTier {
