@@ -1181,9 +1181,52 @@ fn eval_unavailable_pricer_emits_check_verdict_never_vendor() {
 
 #[test]
 fn unveil_v3_ranks_three_options_and_detects_weak_echoes_reroll() {
-    let pdb = Poe2Db::empty();
+    use crate::local_model::{SlotTrainingExample, save_local_factor_model_atomic};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let dir = std::env::temp_dir().join(format!(
+        "poe2-unveil-echoes-pool-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let league = "Conquerors of Wraeclast";
+    let pdb = test_poe2db();
     let prices = SolverPrices::test_fixture();
-    let dir = PathBuf::from(".");
+
+    // Seed a real Ring LocalFactorModel so `poe2db` pool scoring knows Minion Damage is high value
+    let now_s = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut model = LocalFactorModel::new(league);
+    let mut examples = Vec::new();
+    for i in 0..48usize {
+        let has_minion = i % 2 == 0;
+        let has_life = i % 3 == 0;
+        let mut feats = vec![
+            ("+#% to Cold Resistance".to_string(), 38.0),
+            ("Minions have #% increased Critical Hit Chance".to_string(), 34.0),
+        ];
+        if has_minion {
+            feats.push(("Minions deal #% increased Damage".to_string(), 23.0));
+        }
+        if has_life {
+            feats.push(("+# to maximum Life".to_string(), 82.0));
+        }
+        let price_ex = 1200.0 * if has_minion { 2.2 } else { 1.0 } * if has_life { 1.15 } else { 1.0 };
+        examples.push(SlotTrainingExample {
+            base_type: "Unset Ring".to_string(),
+            price_ex,
+            timestamp_s: now_s.saturating_sub(60),
+            features: feats,
+            sample_weight: 1.0,
+        });
+    }
+    model.fit_slot_from_examples(&ModelOverridesFile::default(), "Ring", &examples, now_s);
+    save_local_factor_model_atomic(&dir, &model).unwrap();
+
     let veiled_ring = "\
 Item Class: Rings
 Rarity: Rare
@@ -1202,15 +1245,16 @@ Minions have +19% to Critical Damage Bonus
 +39% to Cold Resistance";
 
     let ctx = V3UnveilContext {
-        league: "Conquerors of Wraeclast",
+        league,
         league_dir: &dir,
         pdb: &pdb,
         prices: &prices,
         no_cache: true,
         bin_override: None,
+        is_reforging_bench: false,
     };
 
-    // Case A: Clear strong winner (#2 Minions deal 22% increased Damage = 14.5d vs 7.2d vs 5.0d)
+    // Case A: Clear strong winner (#2 Minions deal 22% increased Damage = 14.5d beats pool reroll EV)
     let opts_strong = [
         "+65 to maximum Life".to_string(),
         "Minions deal 22% increased Damage".to_string(),
@@ -1220,14 +1264,14 @@ Minions have +19% to Critical Damage Bonus
         texts
             .iter()
             .map(|t| {
-                if t.contains("Minions deal 22% increased Damage") {
+                if t.contains("Minions deal") {
                     Some(14.5)
-                } else if t.contains("+65 to maximum Life") {
+                } else if t.contains("+65 to maximum Life") || t.contains("to maximum Life") && t.contains("(desecrated)") {
                     Some(7.2)
                 } else if t.contains("Accuracy Rating") {
                     Some(5.0)
                 } else {
-                    Some(4.8) // base
+                    Some(4.8) // base / neutral pool roll
                 }
             })
             .collect()
@@ -1238,10 +1282,15 @@ Minions have +19% to Critical Damage Bonus
     assert_eq!(rep.options[0].rank, 1);
     assert!((rep.best_value_div - 14.5).abs() < 1e-4);
     assert!((rep.margin_over_second_div - 7.3).abs() < 1e-4);
+    assert!(rep.reroll_ev_div > 4.8 && rep.reroll_ev_div < 14.5, "reroll_ev={}", rep.reroll_ev_div);
+    assert!(!rep.is_forgemark_reveal);
+    assert_eq!(rep.unveil_side, "prefix");
     assert!(!rep.recommend_echoes_reroll);
-    assert!(rep.verdict_banner.contains("PICK Box#2"));
+    assert!(rep.verdict_banner.contains("PICK Box#2"), "banner={}", rep.verdict_banner);
+    assert!(rep.verdict_banner.contains("Beats Reroll"), "banner={}", rep.verdict_banner);
 
-    // Case B: High-value 12d base where all 3 unveil options are junk (+0.1d lift vs 2.8d Echoes)
+    // Case B: High-value 12d base where all 3 offered unveil options are junk while poe2db pool
+    // reroll EV (Minion Damage hit = 22d) strictly exceeds best offered choice (12.2d)
     let opts_weak = [
         "+12 to Accuracy Rating".to_string(),
         "10% increased Light Radius".to_string(),
@@ -1251,14 +1300,16 @@ Minions have +19% to Critical Damage Bonus
         texts
             .iter()
             .map(|t| {
-                if t.contains("Accuracy") {
+                if t.contains("Minions deal") {
+                    Some(22.0)
+                } else if t.contains("Accuracy") {
                     Some(12.1)
                 } else if t.contains("Light Radius") {
                     Some(12.0)
                 } else if t.contains("Mana") {
                     Some(12.2)
                 } else {
-                    Some(12.0) // high-value base
+                    Some(12.0) // high-value base / neutral pool roll
                 }
             })
             .collect()
@@ -1266,11 +1317,337 @@ Minions have +19% to Critical Damage Bonus
     .expect("evaluate weak unveil");
 
     assert!(
+        rep_weak.reroll_ev_div > 12.2,
+        "expected poe2db reroll_ev_div > 12.2d, got {}",
+        rep_weak.reroll_ev_div
+    );
+    assert!(
         rep_weak.recommend_echoes_reroll,
-        "expected Abyssal Echoes reroll recommendation on weak 3-way options, got: {}",
+        "expected Abyssal Echoes reroll recommendation when reroll_ev_div ({:.2}d) > best ({:.2}d), got: {}",
+        rep_weak.reroll_ev_div,
+        rep_weak.best_value_div,
         rep_weak.verdict_banner
     );
-    assert!(rep_weak.verdict_banner.contains("REROLL"));
+    assert!(rep_weak.verdict_banner.contains("REROLL"), "banner={}", rep_weak.verdict_banner);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unveil_v3_reforging_bench_forgemark_and_bloodmark_tags_fractured_preserves_side_and_forbids_echoes() {
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture();
+    let dir = PathBuf::from(".");
+
+    // 1. Pending `Forgemarked Suffix` (even with `is_reforging_bench = false`, placeholder triggers Forgemark mode)
+    let forgemarked_ring = "\
+Item Class: Rings
+Rarity: Rare
+Brimstone Coil
+Unset Ring
+--------
+Item Level: 82
+--------
+Grants 1 additional Skill Slot (implicit)
+--------
++82 to maximum Life
++44 to maximum Energy Shield
++39% to Cold Resistance
+Forgemarked Suffix";
+
+    let ctx_auto = V3UnveilContext {
+        league: "Conquerors of Wraeclast",
+        league_dir: &dir,
+        pdb: &pdb,
+        prices: &prices,
+        no_cache: true,
+        bin_override: None,
+        is_reforging_bench: false,
+    };
+    let opts = [
+        "+24% TO CHAOS RESISTANCE".to_string(),
+        "+15% TO ALL ELEMENTAL RESISTANCES".to_string(),
+        "10% INCREASED LIGHT RADIUS".to_string(),
+    ];
+    let rep = evaluate_well_unveil_v3_with_evaluator(forgemarked_ring, &opts, &ctx_auto, |texts| {
+        texts
+            .iter()
+            .map(|t| {
+                if t.contains("Chaos Resistance") {
+                    Some(12.2)
+                } else if t.contains("all Elemental Resistances") {
+                    Some(12.1)
+                } else {
+                    Some(12.0)
+                }
+            })
+            .collect()
+    })
+    .expect("forgemark reveal");
+
+    assert!(rep.is_forgemark_reveal, "Forgemarked Suffix must set is_forgemark_reveal=true");
+    assert_eq!(rep.unveil_side, "suffix");
+    assert_eq!(rep.reroll_ev_div, 0.0, "Forgemark reveal must NEVER compute Echoes reroll EV");
+    assert_eq!(rep.echoes_cost_div, 0.0);
+    assert!(!rep.recommend_echoes_reroll, "Abyssal Echoes is strictly illegal on Forgemark reveals");
+    assert!(!rep.verdict_banner.contains("REROLL") && !rep.verdict_banner.contains("Echoes"), "banner={}", rep.verdict_banner);
+    assert_eq!(
+        rep.options[0].option_text,
+        "+24% to Chaos Resistance",
+        "ALL-CAPS OCR text must be normalized cleanly"
+    );
+    for opt in &rep.options {
+        assert!(
+            opt.synthesized_text.contains("(fractured)"),
+            "Forgemark reveal must tag option (fractured): {}",
+            opt.synthesized_text
+        );
+        assert!(
+            opt.synthesized_text.contains("Fractured Item"),
+            "Forgemark reveal must emit Fractured Item footer: {}",
+            opt.synthesized_text
+        );
+        assert!(
+            !opt.synthesized_text.contains("(desecrated)"),
+            "Forgemark reveal must NEVER tag option (desecrated): {}",
+            opt.synthesized_text
+        );
+    }
+
+    // 2. Pending `Bloodmarked by Eldra` with `is_reforging_bench = true`
+    let bloodmarked_gloves = "\
+Item Class: Gloves
+Rarity: Rare
+Grim Grip
+Sirenscale Gloves
+--------
+Energy Shield: 210 (augmented)
+--------
+Item Level: 82
+--------
++52 to maximum Energy Shield
+91% increased Energy Shield
++41% to Fire Resistance
+Bloodmarked by Eldra";
+    let ctx_bench = V3UnveilContext {
+        league: "Conquerors of Wraeclast",
+        league_dir: &dir,
+        pdb: &pdb,
+        prices: &prices,
+        no_cache: true,
+        bin_override: None,
+        is_reforging_bench: true,
+    };
+    let bm_opts = [
+        "+38% to Cold Resistance".to_string(),
+        "+34% to Lightning Resistance".to_string(),
+    ];
+    let rep_bm = evaluate_well_unveil_options_v3_with_evaluator(
+        bloodmarked_gloves,
+        &bm_opts,
+        &ctx_bench,
+        |texts| {
+            texts
+                .iter()
+                .map(|t| if t.contains("Cold Resistance") { Some(9.5) } else { Some(8.0) })
+                .collect()
+        },
+    )
+    .expect("bloodmark reveal");
+    assert!(rep_bm.is_forgemark_reveal);
+    assert_eq!(rep_bm.reroll_ev_div, 0.0);
+    assert!(!rep_bm.recommend_echoes_reroll);
+    assert!(rep_bm.options[0].synthesized_text.contains("(fractured)"));
+    assert!(!rep_bm.options[0].synthesized_text.contains("(desecrated)"));
+}
+
+#[test]
+fn unveil_v3_well_of_souls_scores_all_caps_hybrid_option_and_computes_real_reroll_ev() {
+    use crate::local_model::{SlotTrainingExample, save_local_factor_model_atomic};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let dir = std::env::temp_dir().join(format!(
+        "poe2-unveil-hybrid-reroll-test-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let league = "Conquerors of Wraeclast";
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture();
+
+    let now_s = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut model = LocalFactorModel::new(league);
+    let mut examples = Vec::new();
+    for i in 0..48usize {
+        let es = 160.0 + (i % 6) as f64 * 28.0;
+        let has_life = i % 2 == 0;
+        let mut feats = vec![
+            ("Energy Shield: #".to_string(), es),
+            ("+#% to Fire Resistance".to_string(), 40.0),
+        ];
+        if has_life {
+            feats.push(("+# to maximum Life".to_string(), 48.0));
+        }
+        let price_ex = 250.0 * (es / 180.0).powf(2.0) * if has_life { 1.8 } else { 1.0 };
+        examples.push(SlotTrainingExample {
+            base_type: "Sirenscale Gloves".to_string(),
+            price_ex,
+            timestamp_s: now_s.saturating_sub(60),
+            features: feats,
+            sample_weight: 1.0,
+        });
+    }
+    model.fit_slot_from_examples(&ModelOverridesFile::default(), "Gloves (INT)", &examples, now_s);
+    save_local_factor_model_atomic(&dir, &model).unwrap();
+
+    let veiled_gloves = "\
+Item Class: Gloves
+Rarity: Rare
+Dread Touch
+Sirenscale Gloves
+--------
+Quality: +20% (augmented)
+Energy Shield: 165 (augmented)
+--------
+Item Level: 82
+--------
++45 to maximum Energy Shield
+Desecrated Prefix
++40% to Fire Resistance
++38% to Cold Resistance
++35% to Lightning Resistance";
+
+    let ctx = V3UnveilContext {
+        league,
+        league_dir: &dir,
+        pdb: &pdb,
+        prices: &prices,
+        no_cache: true,
+        bin_override: None,
+        is_reforging_bench: false,
+    };
+
+    let opts = [
+        "41% INCREASED ENERGY SHIELD\n+45 TO MAXIMUM LIFE".to_string(),
+        "41% INCREASED ENERGY SHIELD".to_string(),
+        "+12 TO ACCURACY RATING".to_string(),
+    ];
+    let rep = evaluate_well_unveil_v3(veiled_gloves, &opts, &ctx).expect("evaluate hybrid unveil");
+
+    assert!(!rep.is_forgemark_reveal);
+    assert_eq!(rep.unveil_side, "prefix");
+    assert!(
+        rep.reroll_ev_div > 0.0,
+        "Well of Souls unveil must compute real poe2db reroll_ev_div > 0, got {}",
+        rep.reroll_ev_div
+    );
+    assert_eq!(
+        rep.best_index, 0,
+        "2-line ALL-CAPS ES+Life hybrid must beat ES-only and Accuracy: {:?}",
+        rep.options
+    );
+    assert_eq!(
+        rep.options[0].option_text,
+        "41% increased Energy Shield\n+45 to maximum Life"
+    );
+    let hybrid_v = rep.options.iter().find(|o| o.index == 0).unwrap().sell_div;
+    let es_only_v = rep.options.iter().find(|o| o.index == 1).unwrap().sell_div;
+    assert!(
+        hybrid_v > es_only_v * 1.25,
+        "hybrid ES+Life ({hybrid_v:.3}d) must strictly beat ES-only ({es_only_v:.3}d) via split Life feature!"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn unveil_v3_post_unveil_continuation_lifts_ev_and_reranks_for_horror_finish() {
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture();
+    let dir = PathBuf::from(".");
+
+    // 2S Sirenscale Gloves with 2 ES prefixes + Desecrated Prefix + 3 non-crafted suffixes:
+    // unveiling `+48 to maximum Energy Shield` (sell 10.0d) unlocks a huge `+12d` Essence of
+    // Horror finish (continuation EV ~22d), beating raw `+65 to maximum Life` (sell 13.0d, no lift)!
+    let veiled_2s_gloves = "\
+Item Class: Gloves
+Rarity: Rare
+Storm Clutches
+Sirenscale Gloves
+--------
+Quality: +20% (augmented)
+Energy Shield: 205 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+92% increased Energy Shield
+39% increased Energy Shield
++25 to Stun Threshold
+Desecrated Prefix
++41% to Fire Resistance
++38% to Cold Resistance
++36% to Lightning Resistance";
+
+    let ctx = V3UnveilContext {
+        league: "Conquerors of Wraeclast",
+        league_dir: &dir,
+        pdb: &pdb,
+        prices: &prices,
+        no_cache: true,
+        bin_override: None,
+        is_reforging_bench: false,
+    };
+    let opts = [
+        "+48 to maximum Energy Shield".to_string(),
+        "+65 to maximum Life".to_string(),
+        "+14 to maximum Mana".to_string(),
+    ];
+    let rep = evaluate_well_unveil_v3_with_evaluator(veiled_2s_gloves, &opts, &ctx, |texts| {
+        texts
+            .iter()
+            .map(|t| {
+                let has_horror = t.contains("60% increased effect of Socketed Augment Items");
+                let has_flat_es = t.contains("+48 to maximum Energy Shield");
+                if has_flat_es && has_horror {
+                    Some(25.0)
+                } else if has_flat_es {
+                    Some(10.0)
+                } else if t.contains("+65 to maximum Life") {
+                    Some(13.0)
+                } else {
+                    Some(8.0)
+                }
+            })
+            .collect()
+    })
+    .expect("continuation unveil");
+
+    assert_eq!(
+        rep.best_index, 0,
+        "Flat ES option must flip to #1 via Essence of Horror continuation EV: {:?}",
+        rep.options
+    );
+    let best = &rep.options[0];
+    assert!((best.sell_div - 10.0).abs() < 1e-4, "sell_div={}", best.sell_div);
+    assert!(
+        best.continuation_ev_div > 18.0,
+        "continuation_ev_div must capture Horror lift (>18d), got {}",
+        best.continuation_ev_div
+    );
+    assert!(
+        best.continuation_move.as_deref().is_some_and(|m| m.contains("Horror")),
+        "expected Horror continuation move, got {:?}",
+        best.continuation_move
+    );
+    assert!(
+        (best.value_div - best.continuation_ev_div).abs() < 1e-4,
+        "value_div must rank by sell_div.max(continuation_ev_div)"
+    );
 }
 
 // =========================================================================
@@ -2109,6 +2486,7 @@ Desecrated Prefix
         prices: &prices,
         no_cache: true,
         bin_override: None,
+        is_reforging_bench: false,
     };
 
     // 1. 2-choice unveil (no empty 3rd-option padding)
@@ -2675,6 +3053,7 @@ Desecrated Prefix
         prices: &prices,
         no_cache: true,
         bin_override: None,
+        is_reforging_bench: false,
     };
     let opts = vec!["Mod A".to_string(), "Mod B".to_string()];
     let urep = evaluate_well_unveil_options_v3_with_evaluator(veiled_ring, &opts, &ctx, |t| {
@@ -8600,6 +8979,7 @@ Desecrated Modifier";
         prices: &prices,
         no_cache: true,
         bin_override: None,
+        is_reforging_bench: false,
     };
 
     let caps_opts = vec![

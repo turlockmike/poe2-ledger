@@ -1057,19 +1057,25 @@ fn extract_model_features_from_norm(norm_text: &str, parsed: &ParsedItem) -> Vec
         if trimmed.is_empty() {
             continue;
         }
-        let (k, r) = normalize_mod_key_and_roll(trimmed);
-        if is_specific_spell_skill_level_key(&k) && r > max_specific_spell_level {
-            max_specific_spell_level = r;
+        for sub in trimmed.split(" + ").flat_map(str::lines) {
+            let part = sub.trim();
+            if part.is_empty() {
+                continue;
+            }
+            let (k, r) = normalize_mod_key_and_roll(part);
+            if is_specific_spell_skill_level_key(&k) && r > max_specific_spell_level {
+                max_specific_spell_level = r;
+            }
+            // Sceptre header `Spirit: <N>` already reflects local flat + %Spirit; skip duplicate local
+            // `+# to Spirit` and `#% increased Spirit` so total Spirit is never double-counted.
+            if header_spirit > 0.0
+                && (k.eq_ignore_ascii_case("+# to Spirit")
+                    || k.eq_ignore_ascii_case("#% increased Spirit"))
+            {
+                continue;
+            }
+            push_feat(k, r);
         }
-        // Sceptre header `Spirit: <N>` already reflects local flat + %Spirit; skip duplicate local
-        // `+# to Spirit` and `#% increased Spirit` so total Spirit is never double-counted.
-        if header_spirit > 0.0
-            && (k.eq_ignore_ascii_case("+# to Spirit")
-                || k.eq_ignore_ascii_case("#% increased Spirit"))
-        {
-            continue;
-        }
-        push_feat(k, r);
     }
     for rune in &parsed.runes {
         let trimmed = rune.trim();
@@ -1103,24 +1109,34 @@ fn extract_model_features_from_norm(norm_text: &str, parsed: &ParsedItem) -> Vec
         if low.starts_with("desecrated ") {
             continue;
         }
-        let (k, mut r) = normalize_mod_key_and_roll(trimmed);
-        // Apply catalyst scaling if `parsed.mods` holds unscaled Ctrl+Alt+C roll values
-        if m.quality_inc_pct > 0 && r > 0.0 {
-            let mult = 1.0 + (m.quality_inc_pct as f64) * 0.01;
-            r = (r * mult).floor();
+        // Split 2-line hybrid modifiers joined with `" + "` (by `poe2-craft-solver::parser`) or
+        // `\n` (from F8 Well of Souls / Reforging Bench OCR) so each component stat line matches
+        // single-line Trade2 training keys (`ModFactorCurve` & `SlotGbdtModel`), while keeping
+        // `explicit_affix_count` counted per `ParsedMod` below.
+        for sub in trimmed.split(" + ").flat_map(str::lines) {
+            let part = sub.trim();
+            if part.is_empty() {
+                continue;
+            }
+            let (k, mut r) = normalize_mod_key_and_roll(part);
+            // Apply catalyst scaling if `parsed.mods` holds unscaled Ctrl+Alt+C roll values
+            if m.quality_inc_pct > 0 && r > 0.0 {
+                let mult = 1.0 + (m.quality_inc_pct as f64) * 0.01;
+                r = (r * mult).floor();
+            }
+            if is_specific_spell_skill_level_key(&k) && r > max_specific_spell_level {
+                max_specific_spell_level = r;
+            }
+            // Sceptre header `Spirit: <N>` already reflects local flat + %Spirit; skip duplicate local
+            // `+# to Spirit` and `#% increased Spirit` so total Spirit is never double-counted.
+            if header_spirit > 0.0
+                && (k.eq_ignore_ascii_case("+# to Spirit")
+                    || k.eq_ignore_ascii_case("#% increased Spirit"))
+            {
+                continue;
+            }
+            push_feat(k, r);
         }
-        if is_specific_spell_skill_level_key(&k) && r > max_specific_spell_level {
-            max_specific_spell_level = r;
-        }
-        // Sceptre header `Spirit: <N>` already reflects local flat + %Spirit; skip duplicate local
-        // `+# to Spirit` and `#% increased Spirit` so total Spirit is never double-counted.
-        if header_spirit > 0.0
-            && (k.eq_ignore_ascii_case("+# to Spirit")
-                || k.eq_ignore_ascii_case("#% increased Spirit"))
-        {
-            continue;
-        }
-        push_feat(k, r);
     }
 
     // Unify element/phys/chaos-specific Spell Skill Level mods onto the shared
@@ -3471,30 +3487,36 @@ fn project_ange_sale_defences(
     let mut flat_ev = 0.0_f64;
     let mut pct_ev = 0.0_f64;
     let mut has_horror = false;
-    for m in mods {
-        let low = m.to_ascii_lowercase();
-        let (_, roll) = normalize_mod_key_and_roll(m);
-        if !roll.is_finite() || roll <= 0.0 {
-            continue;
-        }
-        if low.contains("effect of socketed augment") || low.contains("effect of socketed items") {
-            has_horror = true;
-        } else if low.contains("to maximum energy shield") && !low.contains("minions") {
-            flat_es += roll;
-        } else if low.contains("% increased energy shield") && !low.contains("recharge") {
-            pct_es += roll;
-        } else if low.contains("to armour") && !low.contains("minions") {
-            flat_ar += roll;
-        } else if low.contains("% increased armour") && !low.contains("energy shield") {
-            pct_ar += roll;
-        } else if low.contains("to evasion rating") && !low.contains("minions") {
-            flat_ev += roll;
-        } else if low.contains("% increased evasion") {
-            pct_ev += roll;
-        } else if low.contains("% increased armour, evasion and energy shield") {
-            pct_ar += roll;
-            pct_ev += roll;
-            pct_es += roll;
+    for raw_m in mods {
+        for m in raw_m.split(" + ").flat_map(str::lines) {
+            let m = m.trim();
+            if m.is_empty() {
+                continue;
+            }
+            let low = m.to_ascii_lowercase();
+            let (_, roll) = normalize_mod_key_and_roll(m);
+            if !roll.is_finite() || roll <= 0.0 {
+                continue;
+            }
+            if low.contains("effect of socketed augment") || low.contains("effect of socketed items") {
+                has_horror = true;
+            } else if low.contains("to maximum energy shield") && !low.contains("minions") {
+                flat_es += roll;
+            } else if low.contains("% increased energy shield") && !low.contains("recharge") {
+                pct_es += roll;
+            } else if low.contains("to armour") && !low.contains("minions") {
+                flat_ar += roll;
+            } else if low.contains("% increased armour") && !low.contains("energy shield") {
+                pct_ar += roll;
+            } else if low.contains("to evasion rating") && !low.contains("minions") {
+                flat_ev += roll;
+            } else if low.contains("% increased evasion") {
+                pct_ev += roll;
+            } else if low.contains("% increased armour, evasion and energy shield") {
+                pct_ar += roll;
+                pct_ev += roll;
+                pct_es += roll;
+            }
         }
     }
     let cls = b.item_class.to_ascii_lowercase();
@@ -3548,29 +3570,35 @@ fn project_ange_sale_weapon_dps(base_type: &str, slot_key: &str, mods: &[String]
     let mut pct_as = 0.0_f64;
     let mut has_horror = false;
 
-    for m in mods {
-        let low = m.to_ascii_lowercase();
-        let (mk, roll) = normalize_mod_key_and_roll(m);
-        if !roll.is_finite() || roll <= 0.0 {
-            continue;
-        }
-        let mk_low = mk.to_ascii_lowercase();
-        if low.contains("effect of socketed augment") || low.contains("effect of socketed items") {
-            has_horror = true;
-        } else if mk_low == "#% increased physical damage" {
-            pct_phys += roll;
-        } else if mk_low == "#% increased attack speed" {
-            pct_as += roll;
-        } else if mk_low.starts_with("adds # to # ")
-            && mk_low.ends_with(" damage")
-            && !mk_low.contains("to attacks")
-            && !mk_low.contains("to spells")
-            && !mk_low.contains("minions")
-        {
-            if mk_low.contains("physical damage") {
-                flat_phys_avg += roll;
-            } else {
-                flat_ele_avg += roll;
+    for raw_m in mods {
+        for sub in raw_m.split(" + ").flat_map(str::lines) {
+            let m = sub.trim();
+            if m.is_empty() {
+                continue;
+            }
+            let low = m.to_ascii_lowercase();
+            let (mk, roll) = normalize_mod_key_and_roll(m);
+            if !roll.is_finite() || roll <= 0.0 {
+                continue;
+            }
+            let mk_low = mk.to_ascii_lowercase();
+            if low.contains("effect of socketed augment") || low.contains("effect of socketed items") {
+                has_horror = true;
+            } else if mk_low == "#% increased physical damage" {
+                pct_phys += roll;
+            } else if mk_low == "#% increased attack speed" {
+                pct_as += roll;
+            } else if mk_low.starts_with("adds # to # ")
+                && mk_low.ends_with(" damage")
+                && !mk_low.contains("to attacks")
+                && !mk_low.contains("to spells")
+                && !mk_low.contains("minions")
+            {
+                if mk_low.contains("physical damage") {
+                    flat_phys_avg += roll;
+                } else {
+                    flat_ele_avg += roll;
+                }
             }
         }
     }
@@ -5354,9 +5382,11 @@ fn extract_ange_sale_example(
     let is_sceptre = slot_key == "Sceptre";
     if is_sceptre {
         let mut pct_spirit = 0.0_f64;
-        for m in &sale.mods {
-            if m.to_ascii_lowercase().contains("% increased spirit") {
-                pct_spirit += normalize_mod_key_and_roll(m).1;
+        for raw_m in &sale.mods {
+            for m in raw_m.split(" + ").flat_map(str::lines) {
+                if m.to_ascii_lowercase().contains("% increased spirit") {
+                    pct_spirit += normalize_mod_key_and_roll(m).1;
+                }
             }
         }
         push_sale_feat(
@@ -5365,21 +5395,30 @@ fn extract_ange_sale_example(
         );
     }
     let mut max_spec_spell = 0.0_f64;
-    for m in &sale.mods {
-        if m.trim().to_ascii_lowercase().starts_with("desecrated ") {
+    for raw_m in &sale.mods {
+        if raw_m.trim().to_ascii_lowercase().starts_with("desecrated ") {
             continue;
         }
-        let (mk, roll) = normalize_mod_key_and_roll(m);
-        if mk.is_empty() || !roll.is_finite() {
-            continue;
+        for sub in raw_m.split(" + ").flat_map(str::lines) {
+            let m = sub.trim();
+            if m.is_empty() {
+                continue;
+            }
+            let (mk, roll) = normalize_mod_key_and_roll(m);
+            if mk.is_empty() || !roll.is_finite() {
+                continue;
+            }
+            if is_sceptre
+                && (mk.eq_ignore_ascii_case("+# to Spirit")
+                    || mk.eq_ignore_ascii_case("#% increased Spirit"))
+            {
+                continue;
+            }
+            if is_specific_spell_skill_level_key(&mk) && roll > max_spec_spell {
+                max_spec_spell = roll;
+            }
+            push_sale_feat(mk, roll);
         }
-        if is_sceptre && (mk == "+# to Spirit" || mk == "#% increased Spirit") {
-            continue;
-        }
-        if is_specific_spell_skill_level_key(&mk) && roll > max_spec_spell {
-            max_spec_spell = roll;
-        }
-        push_sale_feat(mk, roll);
     }
     if max_spec_spell > 0.0 {
         let uk = "+# to Level of all Spell Skills";
@@ -9472,6 +9511,161 @@ Item Level: 80
             (ring_exs[0].price_ex - 20.0).abs() < 1e-6,
             "1c at cpd=18, epd=360 must equal 20 ex, got {}",
             ring_exs[0].price_ex
+        );
+    }
+
+    #[test]
+    fn extract_model_features_splits_plus_joined_and_all_caps_hybrid_mods_and_preserves_affix_count() {
+        let pdb = Poe2Db::empty();
+        // Real Ctrl+Alt+C rare with a 2-line hybrid Prefix (`41% increased Energy Shield` + `+45 to maximum Life`)
+        let ctrl_alt_c_item = "\
+Item Class: Gloves
+Rarity: Rare
+Grim Clutches
+Sirenscale Gloves
+--------
+Quality: +20% (augmented)
+Energy Shield: 240 (augmented)
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Unassailable\" (Tier: 1) }
++52(48-55) to maximum Energy Shield
+{ Prefix Modifier \"Exalted\" (Tier: 2) }
+41(38-44)% increased Energy Shield
++45(42-48) to maximum Life
+{ Suffix Modifier \"of the Kiln\" (Tier: 1) }
++42(40-45)% to Fire Resistance";
+
+        let parsed = parse_poe2_item(ctrl_alt_c_item, &pdb).expect("parse Ctrl+Alt+C hybrid");
+        assert_eq!(parsed.mods.len(), 3, "hybrid mod must stay 1 ParsedMod");
+        assert!(
+            parsed.mods[1].text.contains(" + "),
+            "parser joins 2-line hybrid with ' + ': {}",
+            parsed.mods[1].text
+        );
+
+        let feats = extract_model_features(ctrl_alt_c_item, &parsed);
+        let find_feat = |needle: &str| -> Option<f64> {
+            feats
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(needle))
+                .map(|(_, v)| *v)
+        };
+        assert_eq!(
+            find_feat("#% increased Energy Shield"),
+            Some(41.0),
+            "must extract first hybrid component: {feats:?}"
+        );
+        assert_eq!(
+            find_feat("+# to maximum Life"),
+            Some(45.0),
+            "must extract second hybrid component: {feats:?}"
+        );
+        assert!(
+            !feats.iter().any(|(k, _)| k.contains(" + ")),
+            "must never emit unseen compound ' + ' feature key: {feats:?}"
+        );
+        assert_eq!(
+            find_feat(GBDT_AFFIX_COUNT_FEAT),
+            Some(3.0),
+            "explicit_affix_count must count per ParsedMod (3), NOT per sub-line (4): {feats:?}"
+        );
+
+        // Also test ALL-CAPS 2-line hybrid (as produced by WinRT F8 OCR)
+        let mut parsed_caps = parsed.clone();
+        parsed_caps.mods[1].text = "41% INCREASED ENERGY SHIELD + +45 TO MAXIMUM LIFE".to_string();
+        let feats_caps = extract_model_features(ctrl_alt_c_item, &parsed_caps);
+        assert!(
+            feats_caps
+                .iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case("#% increased Energy Shield") && (*v - 41.0).abs() < 1e-6),
+            "ALL-CAPS hybrid must split ES component: {feats_caps:?}"
+        );
+        assert!(
+            feats_caps
+                .iter()
+                .any(|(k, v)| k.eq_ignore_ascii_case("+# to maximum Life") && (*v - 45.0).abs() < 1e-6),
+            "ALL-CAPS hybrid must split Life component: {feats_caps:?}"
+        );
+
+        // Train a real SlotFactorModel (ModFactorCurve + GBDT) on single-line Trade2 features and
+        // verify BOTH Ctrl+Alt+C hybrid and ALL-CAPS hybrid price identically & match Life cleanly
+        // while skipping redundant `#% increased Energy Shield` on ES header!
+        let now_s = now_epoch_secs();
+        let mut model = LocalFactorModel::new("Conquerors of Wraeclast");
+        let mut examples: Vec<SlotTrainingExample> = Vec::new();
+        for i in 0..48usize {
+            let es = 180.0 + (i % 6) as f64 * 20.0;
+            let has_life = i % 2 == 0;
+            let life = if has_life { 45.0 + (i % 3) as f64 * 10.0 } else { 0.0 };
+            let fire = 35.0 + (i % 4) as f64 * 3.0;
+            let mut ex_feats = vec![
+                ("Energy Shield: #".to_string(), es),
+                ("+#% to Fire Resistance".to_string(), fire),
+                (GBDT_AFFIX_COUNT_FEAT.to_string(), 3.0),
+            ];
+            if has_life {
+                ex_feats.push(("+# to maximum Life".to_string(), life));
+            }
+            let price_ex = 120.0 * (es / 200.0).powf(1.5) * if has_life { 2.4 } else { 1.0 };
+            examples.push(SlotTrainingExample {
+                base_type: "Sirenscale Gloves".to_string(),
+                price_ex,
+                timestamp_s: now_s.saturating_sub(60),
+                features: ex_feats,
+                sample_weight: 1.0,
+            });
+        }
+        let overrides = ModelOverridesFile::default();
+        model.fit_slot_from_examples(&overrides, "Gloves (INT)", &examples, now_s);
+
+        // Single-line baseline with exact same stats (no hybrid)
+        let mut parsed_no_life = parsed.clone();
+        parsed_no_life.mods[1].text = "41% increased Energy Shield".to_string();
+
+        let pred_hybrid = model.predict_item_local(
+            &overrides,
+            &parsed.slot_key,
+            &parsed.base_type,
+            ctrl_alt_c_item,
+            &parsed,
+            250.0,
+        );
+        let pred_caps = model.predict_item_local(
+            &overrides,
+            &parsed_caps.slot_key,
+            &parsed_caps.base_type,
+            ctrl_alt_c_item,
+            &parsed_caps,
+            250.0,
+        );
+        let pred_no_life = model.predict_item_local(
+            &overrides,
+            &parsed_no_life.slot_key,
+            &parsed_no_life.base_type,
+            ctrl_alt_c_item,
+            &parsed_no_life,
+            250.0,
+        );
+
+        assert!(
+            pred_hybrid.price_div > pred_no_life.price_div * 1.4,
+            "hybrid Life component must lift price over ES-only: hybrid={:.3}d vs no_life={:.3}d, unseen={:?}",
+            pred_hybrid.price_div,
+            pred_no_life.price_div,
+            pred_hybrid.unseen_mods
+        );
+        assert!(
+            (pred_hybrid.price_div - pred_caps.price_div).abs() < 1e-6,
+            "ALL-CAPS hybrid must score identically to mixed-case hybrid: {:.4}d vs {:.4}d",
+            pred_hybrid.price_div,
+            pred_caps.price_div
+        );
+        assert!(
+            pred_hybrid.unseen_mods.is_empty(),
+            "redundant ES% skipped & Life matched -> zero unseen mods, got: {:?}",
+            pred_hybrid.unseen_mods
         );
     }
 }

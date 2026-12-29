@@ -17,11 +17,18 @@ pub fn draw(c: &mut Canvas, unveil: &HudUnveilCard, s: f32, icons: &mut dyn Icon
     let card_rect = compute_unveil_card_rect(unveil, c.width, c.height, s);
     let rect = card_rect;
 
-    let rib_icon = icons.find("Preserved Rib");
     let modal_label = if unveil.modal_title.is_empty() {
         "WELL OF SOULS"
     } else {
         unveil.modal_title.as_str()
+    };
+    let is_reforging = modal_label.eq_ignore_ascii_case("REFORGING BENCH");
+    let header_icon = if is_reforging {
+        icons
+            .find(forgemark_icon_for_slot(&unveil.slot_key))
+            .or_else(|| icons.find("Incurable Hide"))
+    } else {
+        icons.find("Preserved Rib")
     };
 
     // Dark stone obsidian frame + gold/amber/emerald border
@@ -35,9 +42,9 @@ pub fn draw(c: &mut Canvas, unveil: &HudUnveilCard, s: f32, icons: &mut dyn Icon
     c.color(frame_col, 0.94);
     c.stroke(rect, 1.5 * s);
 
-    // Header bar with Preserved Rib icon + Modal Title + Item Name + F8 Rescan hint
+    // Header bar with Preserved Rib / Forgemark icon + Modal Title + Item Name + F8 Rescan hint
     let mut hx = rect.left + 10.0 * s;
-    if let Some(ref icon) = rib_icon {
+    if let Some(ref icon) = header_icon {
         let isz = 24.0 * s;
         let iy = rect.top + (hdr_h - isz) * 0.5;
         c.icon(icon, HudRect::ltrb(hx, iy, hx + isz, iy + isz));
@@ -389,6 +396,32 @@ pub struct UnveilRerollRowDisplay {
     pub left_label: String,
     pub right_value: String,
     pub highlight_amber: bool,
+}
+
+/// Pick the matching PoE2 1.0 Forgemark icon for Reforging Bench cards (`Auric Gold` on
+/// Rings/Amulets, `Raw Bloodstone` on Jewels, `Incurable Hide` on Armour/Focus/Shields/Belts,
+/// `Sanguine Iron` on Weapons/Quivers).
+fn forgemark_icon_for_slot(slot_key: &str) -> &'static str {
+    let low = slot_key.to_ascii_lowercase();
+    if low == "ring" || low == "amulet" {
+        "Auric Gold"
+    } else if low.contains("jewel") {
+        "Raw Bloodstone"
+    } else if low.is_empty()
+        || low.starts_with("helmet")
+        || low.starts_with("body armour")
+        || low.starts_with("gloves")
+        || low.starts_with("boots")
+        || low == "focus"
+        || low == "belt"
+        || low.contains("shield")
+        || low == "buckler"
+        || low == "targe"
+    {
+        "Incurable Hide"
+    } else {
+        "Sanguine Iron"
+    }
 }
 
 /// Returns `true` iff the dedicated `⟳ Echoes Reroll` row should be shown on the Unveil HUD.

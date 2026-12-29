@@ -54,9 +54,9 @@ pub use state::{
     slot_key_to_short, slot_max_ps, slot_short_to_id,
 };
 pub use unveil::{
-    OcrTextLine, RevealModalKind, detect_reveal_modal_kind, has_unrevealed_veil,
+    OcrTextLine, RevealModalKind, StrippedVeilInfo, detect_reveal_modal_kind, has_unrevealed_veil,
     normalize_ocr_mod_display, parse_well_of_souls_ocr, parse_well_of_souls_ocr_positioned,
-    strip_veiled_placeholder,
+    strip_veiled_placeholder, strip_veiled_placeholder_detailed,
 };
 
 /// Format a Divine threshold compactly (`1.0d`, `1.5d`, `0.25d`).

@@ -10,7 +10,8 @@ use clap::Args;
 use poe2_core::market::NinjaClient;
 use poe2_core::state::league_state_dir;
 use poe2_craft_solver::{
-    OcrTextLine, parse_well_of_souls_ocr, parse_well_of_souls_ocr_positioned,
+    OcrTextLine, RevealModalKind, detect_reveal_modal_kind, parse_well_of_souls_ocr,
+    parse_well_of_souls_ocr_positioned,
 };
 use poe2_merchant::{V3UnveilContext, V3UnveilReport, evaluate_well_unveil_v3};
 use std::fmt::Write as _;
@@ -58,6 +59,7 @@ pub fn run_unveil(
     state_dir: &Path,
     data_dir: &Path,
 ) -> Result<String> {
+    let mut detected_modal = RevealModalKind::Unknown;
     let normalized_choices: Vec<String> = if let Some(ref img_path) = args.ocr_image {
         let img = poe2_cv::imread_bgr(img_path)
             .with_context(|| format!("failed to load OCR screenshot {}", img_path.display()))?;
@@ -74,6 +76,7 @@ pub fn run_unveil(
             })
             .collect();
         let plain: Vec<String> = raw_lines.into_iter().map(|l| l.text).collect();
+        detected_modal = detect_reveal_modal_kind(&plain);
         parse_well_of_souls_ocr_positioned(&positioned, img.width as f32, img.height as f32)
             .or_else(|| parse_well_of_souls_ocr(&plain))
             .ok_or_else(|| {
@@ -113,6 +116,7 @@ pub fn run_unveil(
         prices: &prices,
         no_cache: args.no_cache,
         bin_override: None,
+        is_reforging_bench: detected_modal == RevealModalKind::ReforgingBench,
     };
     let report = evaluate_well_unveil_v3(&item_text, &options, &ctx)?;
 
@@ -131,9 +135,14 @@ pub(crate) fn format_unveil_report_text(report: &V3UnveilReport, cpd: f64) -> St
     } else {
         format!("{} ({})", report.item_name, report.base_type)
     };
+    let modal_hdr = if report.is_forgemark_reveal {
+        "REFORGING BENCH (V3)"
+    } else {
+        "WELL OF SOULS (V3)"
+    };
     let _ = writeln!(
         out,
-        "WELL OF SOULS (V3) · {title} [{}] ({}ms)",
+        "{modal_hdr} · {title} [{}] ({}ms)",
         report.slot_key, report.elapsed_ms
     );
     if !report.verdict_banner.is_empty() {
@@ -151,24 +160,45 @@ pub(crate) fn format_unveil_report_text(report: &V3UnveilReport, cpd: f64) -> St
         };
         let val_s = fmt_val(opt.value_div, cpd);
         let single_line = opt.option_text.replace('\n', " / ");
+        let mdp_suffix = if opt.continuation_ev_div > opt.sell_div + 0.05 && opt.sell_div > 0.0 {
+            match opt.continuation_move.as_deref() {
+                Some(mv) => format!(" [Sell {} -> {mv} MDP {}]", fmt_val(opt.sell_div, cpd), fmt_val(opt.continuation_ev_div, cpd)),
+                None => format!(" [Sell {} -> MDP {}]", fmt_val(opt.sell_div, cpd), fmt_val(opt.continuation_ev_div, cpd)),
+            }
+        } else {
+            String::new()
+        };
         let _ = writeln!(
             out,
-            "  [{tag}] Box#{box_n} {val_s:>7} ({delta:>7}) | {single_line}",
+            "  [{tag}] Box#{box_n} {val_s:>7} ({delta:>7}) | {single_line}{mdp_suffix}",
             box_n = opt.index + 1,
         );
     }
-    let rec_tag = if report.recommend_echoes_reroll {
-        "REROLL RECOMMENDED"
+    if report.is_forgemark_reveal {
+        let _ = writeln!(
+            out,
+            "  [FORGE  ] Base: {} | Forgemark / Bloodmark locks as Fractured (Abyssal Echoes illegal)",
+            fmt_val(report.base_value_div, cpd),
+        );
     } else {
-        "KEEP BEST"
-    };
-    let _ = writeln!(
-        out,
-        "  [ECHOES ] Base: {} | Echoes Cost: {} | recommend_echoes_reroll={} ({rec_tag})",
-        fmt_val(report.base_value_div, cpd),
-        fmt_val(report.echoes_cost_div, cpd),
-        report.recommend_echoes_reroll,
-    );
+        let rec_tag = if report.recommend_echoes_reroll {
+            "REROLL RECOMMENDED"
+        } else {
+            "KEEP BEST"
+        };
+        let reroll_s = if report.reroll_ev_div > 0.0 {
+            format!(" | Reroll EV: {}", fmt_val(report.reroll_ev_div, cpd))
+        } else {
+            String::new()
+        };
+        let _ = writeln!(
+            out,
+            "  [ECHOES ] Base: {} | Echoes Cost: {}{reroll_s} | recommend_echoes_reroll={} ({rec_tag})",
+            fmt_val(report.base_value_div, cpd),
+            fmt_val(report.echoes_cost_div, cpd),
+            report.recommend_echoes_reroll,
+        );
+    }
     out
 }
 
@@ -187,6 +217,9 @@ mod tests {
             margin_over_second_div: if recommend_reroll { 0.3 } else { 6.0 },
             base_value_div: 8.0,
             echoes_cost_div: 2.5,
+            reroll_ev_div: if recommend_reroll { 10.5 } else { 9.5 },
+            is_forgemark_reveal: false,
+            unveil_side: "prefix".into(),
             recommend_echoes_reroll: recommend_reroll,
             verdict_banner: if recommend_reroll {
                 "REROLL w/ Abyssal Echoes (2.50d) — all 3 options weak".into()
@@ -199,6 +232,9 @@ mod tests {
                     rank: 1,
                     option_text: "Adds 26 to 44 Fire damage to Attacks".into(),
                     value_div: if recommend_reroll { 8.1 } else { 14.5 },
+                    sell_div: if recommend_reroll { 8.1 } else { 14.5 },
+                    continuation_ev_div: if recommend_reroll { 8.1 } else { 14.5 },
+                    continuation_move: None,
                     delta_vs_second_div: if recommend_reroll { 0.3 } else { 6.0 },
                     synthesized_text: String::new(),
                 },
@@ -207,6 +243,9 @@ mod tests {
                     rank: 2,
                     option_text: "+35 to maximum Mana".into(),
                     value_div: if recommend_reroll { 7.8 } else { 8.5 },
+                    sell_div: if recommend_reroll { 7.8 } else { 8.5 },
+                    continuation_ev_div: if recommend_reroll { 7.8 } else { 8.5 },
+                    continuation_move: None,
                     delta_vs_second_div: if recommend_reroll { -0.3 } else { -6.0 },
                     synthesized_text: String::new(),
                 },
@@ -215,6 +254,9 @@ mod tests {
                     rank: 3,
                     option_text: "+12 to Accuracy Rating".into(),
                     value_div: 7.5,
+                    sell_div: 7.5,
+                    continuation_ev_div: 7.5,
+                    continuation_move: None,
                     delta_vs_second_div: if recommend_reroll { -0.6 } else { -7.0 },
                     synthesized_text: String::new(),
                 },

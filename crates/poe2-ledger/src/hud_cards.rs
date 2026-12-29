@@ -1464,6 +1464,23 @@ pub(crate) fn hud_unveil_card_from_v3(
 ) -> poe2_core::models::HudUnveilCard {
     // Keep HUD rows in exact top-to-bottom on-screen box order (#1, #2, #3 matching in-game boxes!)
     urep.options.sort_by_key(|o| o.index);
+    let is_forgemark =
+        urep.is_forgemark_reveal || modal_title.eq_ignore_ascii_case("REFORGING BENCH");
+    let effective_modal_title = if is_forgemark {
+        "REFORGING BENCH".to_string()
+    } else if modal_title.trim().is_empty() {
+        "WELL OF SOULS".to_string()
+    } else {
+        modal_title
+    };
+    let tier_label = if is_forgemark { "F" } else { "D" };
+    let mod_side = if urep.unveil_side.eq_ignore_ascii_case("prefix") {
+        "P"
+    } else if urep.unveil_side.eq_ignore_ascii_case("suffix") {
+        "S"
+    } else {
+        ""
+    };
     let best_idx = urep.best_index;
     let hud_choices: Vec<poe2_core::models::HudUnveilChoice> = urep
         .options
@@ -1472,34 +1489,40 @@ pub(crate) fn hud_unveil_card_from_v3(
         .map(|o| {
             let is_best = o.index == best_idx;
             let delta_label = fmt_hud_craft_delta(o.delta_vs_second_div, cpd);
+            let sell_div = if o.sell_div > 0.0 {
+                o.sell_div
+            } else {
+                o.value_div
+            };
+            let mdp_ev_div = o.continuation_ev_div.max(sell_div).max(o.value_div);
+            let ev_div = sell_div.max(mdp_ev_div);
             poe2_core::models::HudUnveilChoice {
                 box_index: o.index + 1,
                 rank: o.rank,
                 is_best,
-                tier_label: "D".to_string(),
-                mod_side: String::new(),
+                tier_label: tier_label.to_string(),
+                mod_side: mod_side.to_string(),
                 mod_text: o.option_text,
-                list_price: fmt_hud_craft_val(o.value_div, cpd),
-                sell_div: o.value_div,
-                mdp_ev_div: o.value_div,
+                list_price: fmt_hud_craft_val(sell_div, cpd),
+                sell_div,
+                mdp_ev_div,
                 delta_label,
-                ev_div: o.value_div,
+                ev_div,
             }
         })
         .collect();
 
-    // Never fabricate a fake reroll EV formula (`base + 0.25*cost`); keep 0.0 when only
-    // heuristic Echoes advice is available without a full pool_eval reroll expectation.
-    let reroll_ev_div = 0.0;
+    let reroll_ev_div = if is_forgemark { 0.0 } else { urep.reroll_ev_div };
+    let recommend_reroll = !is_forgemark && urep.recommend_echoes_reroll;
 
     poe2_core::models::HudUnveilCard {
-        modal_title,
+        modal_title: effective_modal_title,
         item_name: urep.item_name,
         base_type: urep.base_type,
         slot_key: urep.slot_key,
         ilvl,
         reroll_ev_div,
-        recommend_reroll: urep.recommend_echoes_reroll,
+        recommend_reroll,
         verdict_banner: urep.verdict_banner,
         choices: hud_choices,
         elapsed_ms,
@@ -1626,6 +1649,7 @@ pub(crate) fn scan_frame_and_build_unveil_card(
         prices: &sprices,
         no_cache: false,
         bin_override: None,
+        is_reforging_bench: detected_modal == poe2_craft_solver::RevealModalKind::ReforgingBench,
     };
     let urep = match evaluate_well_unveil_options_v3(item_text, &choices, &ctx) {
         Ok(r) => r,
@@ -1640,8 +1664,14 @@ pub(crate) fn scan_frame_and_build_unveil_card(
         .unwrap_or(0);
     let modal_title = match detected_modal {
         poe2_craft_solver::RevealModalKind::ReforgingBench => "REFORGING BENCH",
-        poe2_craft_solver::RevealModalKind::WellOfSouls
-        | poe2_craft_solver::RevealModalKind::Unknown => "WELL OF SOULS",
+        poe2_craft_solver::RevealModalKind::WellOfSouls => "WELL OF SOULS",
+        poe2_craft_solver::RevealModalKind::Unknown => {
+            if urep.is_forgemark_reveal {
+                "REFORGING BENCH"
+            } else {
+                "WELL OF SOULS"
+            }
+        }
     }
     .to_string();
 
@@ -2187,14 +2217,20 @@ Item Level: 82
             margin_over_second_div: 5.5,
             base_value_div: 6.0,
             echoes_cost_div: 1.2,
+            reroll_ev_div: 10.2,
+            is_forgemark_reveal: false,
+            unveil_side: "prefix".into(),
             recommend_echoes_reroll: false,
-            verdict_banner: "PICK #2 (14.50d, +5.50d over #2)".into(),
+            verdict_banner: "PICK Box#2 (14.50d, +5.50d) — Beats Reroll (avg 10.20d)".into(),
             options: vec![
                 V3UnveilOption {
                     index: 1,
                     rank: 1,
                     option_text: "+52 to maximum Energy Shield".into(),
                     value_div: 14.5,
+                    sell_div: 11.0,
+                    continuation_ev_div: 14.5,
+                    continuation_move: Some("Essence of Horror".into()),
                     delta_vs_second_div: 5.5,
                     synthesized_text: String::new(),
                 },
@@ -2203,6 +2239,9 @@ Item Level: 82
                     rank: 2,
                     option_text: "+38% to Fire Resistance".into(),
                     value_div: 9.0,
+                    sell_div: 9.0,
+                    continuation_ev_div: 9.0,
+                    continuation_move: None,
                     delta_vs_second_div: -5.5,
                     synthesized_text: String::new(),
                 },
@@ -2211,6 +2250,9 @@ Item Level: 82
                     rank: 3,
                     option_text: "+12 to Accuracy Rating".into(),
                     value_div: 6.2,
+                    sell_div: 6.2,
+                    continuation_ev_div: 6.2,
+                    continuation_move: None,
                     delta_vs_second_div: -8.3,
                     synthesized_text: String::new(),
                 },
@@ -2226,13 +2268,80 @@ Item Level: 82
             vec![500, 620, 740],
             135,
         );
+        assert_eq!(card.modal_title, "WELL OF SOULS");
         assert_eq!(card.choices.len(), 3);
         assert_eq!(card.choices[0].box_index, 1);
         assert_eq!(card.choices[1].box_index, 2);
         assert!(card.choices[1].is_best);
-        assert_eq!(card.choices[1].list_price, "14.50d");
+        assert_eq!(card.choices[1].tier_label, "D");
+        assert_eq!(card.choices[1].mod_side, "P");
+        assert_eq!(card.choices[1].list_price, "11.00d");
+        assert!((card.choices[1].sell_div - 11.0).abs() < 1e-6);
+        assert!((card.choices[1].mdp_ev_div - 14.5).abs() < 1e-6);
+        assert!((card.choices[1].ev_div - 14.5).abs() < 1e-6);
         assert_eq!(card.choices[1].delta_label, "+5.50d");
+        assert!((card.reroll_ev_div - 10.2).abs() < 1e-6);
         assert!(!card.recommend_reroll);
+    }
+
+    #[test]
+    fn hud_unveil_card_from_v3_marks_forgemark_reveal_as_reforging_bench_with_f_badge_and_zero_reroll() {
+        let urep = V3UnveilReport {
+            item_name: "Brimstone Stride".into(),
+            base_type: "Sekhema Sandals".into(),
+            slot_key: "Boots (INT)".into(),
+            best_index: 0,
+            best_value_div: 18.0,
+            margin_over_second_div: 6.0,
+            base_value_div: 10.0,
+            echoes_cost_div: 0.0,
+            reroll_ev_div: 25.0, // Even if somehow nonzero, Forgemark card must suppress reroll!
+            is_forgemark_reveal: true,
+            unveil_side: "suffix".into(),
+            recommend_echoes_reroll: true,
+            verdict_banner: "PICK Box#1 (18.00d, +6.00d over 2nd)".into(),
+            options: vec![
+                V3UnveilOption {
+                    index: 0,
+                    rank: 1,
+                    option_text: "+24% to Chaos Resistance".into(),
+                    value_div: 18.0,
+                    sell_div: 18.0,
+                    continuation_ev_div: 18.0,
+                    continuation_move: None,
+                    delta_vs_second_div: 6.0,
+                    synthesized_text: String::new(),
+                },
+                V3UnveilOption {
+                    index: 1,
+                    rank: 2,
+                    option_text: "+35% to Cold Resistance".into(),
+                    value_div: 12.0,
+                    sell_div: 12.0,
+                    continuation_ev_div: 12.0,
+                    continuation_move: None,
+                    delta_vs_second_div: -6.0,
+                    synthesized_text: String::new(),
+                },
+            ],
+            elapsed_ms: 14,
+        };
+        let card = hud_unveil_card_from_v3(
+            urep,
+            "WELL OF SOULS".into(),
+            82,
+            25.0,
+            Some(1200),
+            vec![500, 620],
+            15,
+        );
+        assert_eq!(card.modal_title, "REFORGING BENCH");
+        assert_eq!(card.reroll_ev_div, 0.0);
+        assert!(!card.recommend_reroll);
+        assert_eq!(card.choices[0].tier_label, "F");
+        assert_eq!(card.choices[0].mod_side, "S");
+        assert_eq!(card.choices[1].tier_label, "F");
+        assert_eq!(card.choices[1].mod_side, "S");
     }
 
     #[test]
