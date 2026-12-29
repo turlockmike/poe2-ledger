@@ -518,9 +518,7 @@ fn p0_2_breach_blocked_on_fractured_or_fm_veiled_and_amulet_proj_catalyst() {
         ..ItemMeta::default()
     };
 
-    // 1. Live-verified PoE2 1.0: already-fractured item MUST ALLOW Essence of the Breach
-    //    as long as `!crafted_full`, `+20% Max Quality` is not already present, and a removable
-    //    unfractured modifier exists.
+    // 1. Live-verified PoE2 1.0: already-fractured item MUST STRICTLY BLOCK Essence of the Breach!
     let st_frac = CraftState::from_slice(&[
         pack_mod(0, FAM_DEAD_P, 4, 40, 0, 0),
         pack_mod(1, FAM_PROJ_LVL, 1, 75, 3, FLG_FRAC),
@@ -528,30 +526,8 @@ fn p0_2_breach_blocked_on_fractured_or_fm_veiled_and_amulet_proj_catalyst() {
     let mut acts = Vec::new();
     generate_legal_actions(&st_frac, &meta_am, &pr, Some(&pools), &mut acts);
     assert!(
-        acts.iter().any(|a| a.kind == ACT_ESSENCE_RARE),
-        "Essence of the Breach MUST be legal on an already-fractured item with a removable mod"
-    );
-
-    // 1b. Already having `+20% to Maximum Quality` OR having 0 removable mods MUST block Breach!
-    let st_all_frac = CraftState::from_slice(&[
-        pack_mod(0, FAM_DEAD_P, 4, 40, 0, FLG_FRAC),
-        pack_mod(1, FAM_PROJ_LVL, 1, 75, 3, FLG_FRAC),
-    ]);
-    generate_legal_actions(&st_all_frac, &meta_am, &pr, Some(&pools), &mut acts);
-    assert!(
         !acts.iter().any(|a| matches!(a.kind, ACT_ESSENCE_RARE | ACT_ESSENCE_RARE_CROSS_P | ACT_ESSENCE_RARE_CROSS_S)),
-        "Essence of the Breach MUST be blocked when 0 unfractured mods can be removed"
-    );
-
-    let st_has_breach = CraftState::from_slice(&[
-        pack_mod(0, FAM_CRAFTED_CHASE, 1, 72, 20, FLG_CRAFTED | FLG_FRAC),
-        pack_mod(0, FAM_DEAD_P, 4, 40, 0, 0),
-        pack_mod(1, FAM_PROJ_LVL, 1, 75, 3, FLG_FRAC),
-    ]);
-    generate_legal_actions(&st_has_breach, &meta_am, &pr, Some(&pools), &mut acts);
-    assert!(
-        !acts.iter().any(|a| matches!(a.kind, ACT_ESSENCE_RARE | ACT_ESSENCE_RARE_CROSS_P | ACT_ESSENCE_RARE_CROSS_S)),
-        "Essence of the Breach MUST be blocked when item already has +20% to Maximum Quality"
+        "Essence of the Breach MUST be strictly blocked on an already-fractured item"
     );
 
     // 2. Live-verified PoE2 1.0: Pending unrevealed Forgemark/Bloodmark veil (`FLG_FM_VEILED`)

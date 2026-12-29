@@ -135,7 +135,12 @@ pub(super) fn breach_with_mode(
     warnings: &mut Vec<String>,
 ) -> Vec<CandidateMove> {
     let (parsed, prefixes, suffixes) = (ctx.parsed, &ctx.prefixes, &ctx.suffixes);
-    if ctx.is_crafted_full
+    // Live-verified PoE2 1.0: `Essence of the Breach` is STRICTLY BLOCKED on already-fractured
+    // items (`Fractured Item`), while remaining LEGAL on unfractured items holding an unrevealed
+    // Forgemark/Bloodmark (which is NOT fractured until Reveal!).
+    let is_fractured = parsed.fractured_item || parsed.mods.iter().any(|m| m.fractured);
+    if is_fractured
+        || ctx.is_crafted_full
         || has_max_quality_mod(parsed)
         || !matches!(ctx.slot_id, SLOT_RING | SLOT_AMULET)
     {
@@ -1104,6 +1109,8 @@ pub(super) fn socket_astrid(
         return None;
     }
 
+    let is_fractured =
+        ctx.parsed.fractured_item || ctx.parsed.mods.iter().any(|m| m.fractured);
     let held = held_groups(ctx.parsed, None, ctx.pdb);
     let non_crafted_p: Vec<usize> = ctx
         .prefixes
@@ -1141,7 +1148,7 @@ pub(super) fn socket_astrid(
             continue;
         }
         if entry.name.eq_ignore_ascii_case("Essence of the Breach")
-            && has_max_quality_mod(ctx.parsed)
+            && (is_fractured || has_max_quality_mod(ctx.parsed))
         {
             continue;
         }

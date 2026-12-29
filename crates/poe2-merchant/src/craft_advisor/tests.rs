@@ -1783,7 +1783,7 @@ Minions have 10% increased Attack and Cast Speed
         cands_pg3.iter().map(|c| &c.move_id).collect::<Vec<_>>()
     );
 
-    // 5. Already-Fractured Ring with unfractured prefix MUST still allow Essence of the Breach!
+    // 5. Live-verified PoE2 1.0: Already-Fractured Ring MUST strictly BLOCK Essence of the Breach!
     let pain_grasp_frac = "\
 Item Class: Rings
 Rarity: Rare
@@ -1811,14 +1811,11 @@ Fractured Item
         &prices,
         &make_verdict(12.0, 12.0, None, None, V3PriceSource::MlPrior),
     );
-    let breach = cands_pgf
-        .iter()
-        .find(|c| c.move_id == "essence_breach")
-        .expect("Already-fractured Minion Ring must still allow Essence of the Breach");
-    assert_eq!(
-        breach.outcomes.len(),
-        2,
-        "Breach must only enumerate the 2 unfractured prefixes (never the fractured Accuracy)"
+    assert!(
+        !cands_pgf
+            .iter()
+            .any(|c| c.move_id == "essence_breach" || c.move_id == "essence_breach_cross"),
+        "Already-fractured Minion Ring MUST block Essence of the Breach"
     );
 }
 
@@ -7630,16 +7627,31 @@ Fractured Item";
 
     let pricing = make_verdict(20.0, 20.0, None, None, V3PriceSource::LocalModel);
     let (cands, _) = generate_candidate_moves(&parsed_root, root_amulet, &pdb, &prices, &pricing);
-    let breach = cands
-        .iter()
-        .find(|c| c.move_id == "essence_breach")
-        .expect("2-frac + 1 unfrac Prefix amulet must emit Essence of the Breach");
-    assert_eq!(breach.outcomes.len(), 1, "only the 1 unfractured Desecrated Prefix can be removed");
+    assert!(
+        !cands
+            .iter()
+            .any(|c| c.move_id == "essence_breach" || c.move_id == "essence_breach_cross"),
+        "Already-fractured 2-frac amulet must strictly BLOCK Essence of the Breach"
+    );
 
-    let post_breach_txt = breach.outcomes[0]
-        .synthesized_text
-        .as_deref()
-        .expect("Breach outcome must carry synthesized text");
+    // Synthesize a 3/3 Fractured Prefix post-Breach amulet (produced in PoE2 1.0 via 2x Forgemark ->
+    // Essence of the Breach -> Reveal) and verify side preservation & 3/3-fractured-prefix Necro block!
+    let desec_p_idx = parsed_root
+        .mods
+        .iter()
+        .position(|m| m.side == "prefix" && !m.fractured)
+        .expect("desecrated unfractured prefix");
+    let post_breach_owned = crate::craft_advisor::synth::remove_mod_and_add_with_side(
+        root_amulet,
+        &parsed_root,
+        Some(desec_p_idx),
+        Some(BREACH_MAX_QUALITY_MOD_TEXT),
+        Some("prefix"),
+        true,
+        true,
+        false,
+    );
+    let post_breach_txt = post_breach_owned.as_str();
 
     // 1. Re-parsing the synthesized post-Breach text MUST keep ALL 3 Prefixes as Fractured Prefixes
     //    and keep `+31 to Intelligence` strictly on Suffix!
@@ -9625,15 +9637,14 @@ Item Level: 82";
 }
 
 #[test]
-fn k09_fractured_spell_skills_t1_spirit_amulet_emits_breach_and_cross_breach() {
+fn k09_fractured_amulet_strictly_blocks_breach_while_unfractured_allows_it() {
     let pdb = Poe2Db::empty();
     let prices = SolverPrices::test_fixture();
     let pricing = make_verdict(18.0, 18.0, None, None, V3PriceSource::MlPrior);
 
-    // 1. P2/S2 Fractured `+3 to Level of all Spell Skills` + T1 Spirit Amulet:
-    //    must emit BOTH same-side `Sinistral Cryst + Breach` AND cross-side
-    //    `Dextral Cryst + Breach (Cross)` (0% risk to T1 Spirit, never removing fractured +3 Spell!).
-    let amulet_p2s2 = "\
+    // 1. Live-verified PoE2 1.0: Already-fractured P2/S2 and P2/S3 Amulets MUST STRICTLY BLOCK
+    //    `Essence of the Breach` (both same-side and cross-side)!
+    let amulet_p2s2_frac = "\
 Item Class: Amulets
 Rarity: Rare
 Wrath Pendant
@@ -9655,61 +9666,18 @@ Item Level: 80
 --------
 Fractured Item";
 
-    let parsed_p2s2 = parse_poe2_item(amulet_p2s2, &pdb).expect("parse P2/S2 fractured amulet");
+    let parsed_p2s2 = parse_poe2_item(amulet_p2s2_frac, &pdb).expect("parse P2/S2 fractured amulet");
     let (cands_p2s2, _) =
-        generate_candidate_moves(&parsed_p2s2, amulet_p2s2, &pdb, &prices, &pricing);
-
-    let same_p2s2 = cands_p2s2
-        .iter()
-        .find(|c| c.move_id == "essence_breach")
-        .expect("P2/S2 fractured +3 Spell + T1 Spirit Amulet must emit essence_breach");
+        generate_candidate_moves(&parsed_p2s2, amulet_p2s2_frac, &pdb, &prices, &pricing);
     assert!(
-        same_p2s2.action_label.contains("Sinistral Crystallisation"),
-        "P2/S2 same-side Breach must protect unfractured Suffix: {}",
-        same_p2s2.action_label
-    );
-    assert_eq!(same_p2s2.outcomes.len(), 2, "P2/S2 same-side Breach removes 1 of 2 prefixes");
-
-    let cross_p2s2 = cands_p2s2
-        .iter()
-        .find(|c| c.move_id == "essence_breach_cross")
-        .expect("P2/S2 fractured +3 Spell + T1 Spirit Amulet must emit essence_breach_cross");
-    assert!(
-        cross_p2s2.action_label.contains("Dextral Crystallisation"),
-        "P2/S2 cross-side Breach must use Dextral Crystallisation to protect Prefixes: {}",
-        cross_p2s2.action_label
-    );
-    assert_eq!(
-        cross_p2s2.outcomes.len(),
-        1,
-        "P2/S2 cross-side Breach must ONLY target the 1 unfractured Suffix (never fractured +3 Spell)"
-    );
-    assert!(
-        cross_p2s2.outcomes[0]
-            .synthesized_text
-            .as_deref()
-            .unwrap_or("")
-            .contains("+4 to Level of all Spell Skills"),
-        "Cross-side Breach outcome must project Q34 Sibilant Catalyst +4 Spell Skills: {:?}",
-        cross_p2s2.outcomes[0].synthesized_text
-    );
-    assert!(
-        cross_p2s2.outcomes[0]
-            .synthesized_text
-            .as_deref()
-            .unwrap_or("")
-            .contains("+48(47-50) to Spirit")
-            || cross_p2s2.outcomes[0]
-                .synthesized_text
-                .as_deref()
-                .unwrap_or("")
-                .contains("+48 to Spirit"),
-        "Cross-side Breach must preserve T1 Spirit at 0% risk: {:?}",
-        cross_p2s2.outcomes[0].synthesized_text
+        !cands_p2s2
+            .iter()
+            .any(|c| c.move_id == "essence_breach" || c.move_id == "essence_breach_cross"),
+        "Already-fractured P2/S2 Amulet MUST strictly block Essence of the Breach: {:?}",
+        cands_p2s2.iter().map(|c| &c.move_id).collect::<Vec<_>>()
     );
 
-    // 2. P2/S3 Fractured `+3 to Level of all Spell Skills` + T1 Spirit Amulet (2 unfractured suffixes):
-    let amulet_p2s3 = "\
+    let amulet_p2s3_frac = "\
 Item Class: Amulets
 Rarity: Rare
 Horror Choker
@@ -9733,30 +9701,18 @@ Item Level: 80
 --------
 Fractured Item";
 
-    let parsed_p2s3 = parse_poe2_item(amulet_p2s3, &pdb).expect("parse P2/S3 fractured amulet");
+    let parsed_p2s3 = parse_poe2_item(amulet_p2s3_frac, &pdb).expect("parse P2/S3 fractured amulet");
     let (cands_p2s3, _) =
-        generate_candidate_moves(&parsed_p2s3, amulet_p2s3, &pdb, &prices, &pricing);
-    let cross_p2s3 = cands_p2s3
-        .iter()
-        .find(|c| c.move_id == "essence_breach_cross")
-        .expect("P2/S3 fractured +3 Spell + T1 Spirit Amulet must emit essence_breach_cross");
-    assert_eq!(
-        cross_p2s3.outcomes.len(),
-        2,
-        "P2/S3 cross-side Breach must enumerate ONLY the 2 unfractured suffixes (never fractured +3 Spell)"
-    );
+        generate_candidate_moves(&parsed_p2s3, amulet_p2s3_frac, &pdb, &prices, &pricing);
     assert!(
-        cross_p2s3.outcomes.iter().all(|o| {
-            o.synthesized_text
-                .as_deref()
-                .unwrap_or("")
-                .contains("+4 to Level of all Spell Skills")
-        }),
-        "All P2/S3 cross-side Breach outcomes must preserve +3 Spell and project Q34 +4 Spell Skills"
+        !cands_p2s3
+            .iter()
+            .any(|c| c.move_id == "essence_breach" || c.move_id == "essence_breach_cross"),
+        "Already-fractured P2/S3 Amulet MUST strictly block Essence of the Breach"
     );
 
-    // 3. Item ALREADY carrying `{ Fractured Crafted } +20% to Maximum Quality` MUST block Breach!
-    let amulet_already_breach = "\
+    // 2. Unfractured P2/S2 `+3 Spell` + T1 Spirit Amulet MUST emit BOTH same-side and cross-side Breach!
+    let amulet_unfrac = "\
 Item Class: Amulets
 Rarity: Rare
 Wrath Pendant
@@ -9767,25 +9723,40 @@ Item Level: 80
 { Implicit Modifier }
 +14(10-15) to Spirit (implicit)
 --------
-{ Fractured Crafted Prefix Modifier \"Breachlord's\" (Tier: 1) }
-+20% to Maximum Quality (fractured) (crafted)
 { Prefix Modifier \"Spirit's\" (Tier: 1) }
 +48(47-50) to Spirit
+{ Prefix Modifier \"Lapis\" (Tier: 3) }
++45(35-54) to maximum Mana
 { Suffix Modifier \"of the Archmage\" (Tier: 1) }
-+3 to Level of all Spell Skills (fractured)
++3 to Level of all Spell Skills
 { Suffix Modifier \"of the Magma\" (Tier: 2) }
-+33(31-35)% to Fire Resistance
---------
-Fractured Item";
++33(31-35)% to Fire Resistance";
 
-    let parsed_done = parse_poe2_item(amulet_already_breach, &pdb).expect("parse post-Breach amulet");
-    let (cands_done, _) =
-        generate_candidate_moves(&parsed_done, amulet_already_breach, &pdb, &prices, &pricing);
+    let parsed_unfrac = parse_poe2_item(amulet_unfrac, &pdb).expect("parse unfractured amulet");
+    let (cands_unfrac, _) =
+        generate_candidate_moves(&parsed_unfrac, amulet_unfrac, &pdb, &prices, &pricing);
     assert!(
-        !cands_done
-            .iter()
-            .any(|c| c.move_id == "essence_breach" || c.move_id == "essence_breach_cross"),
-        "Amulet already holding +20% to Maximum Quality must NOT emit Breach again"
+        cands_unfrac.iter().any(|c| c.move_id == "essence_breach"),
+        "Unfractured P2/S2 Amulet must emit essence_breach"
+    );
+    let cross_unfrac = cands_unfrac
+        .iter()
+        .find(|c| c.move_id == "essence_breach_cross")
+        .expect("Unfractured P2/S2 Amulet must emit essence_breach_cross");
+    assert!(
+        cross_unfrac.action_label.contains("Dextral Crystallisation"),
+        "Cross-side Breach must use Dextral Crystallisation: {}",
+        cross_unfrac.action_label
+    );
+    assert_eq!(cross_unfrac.outcomes.len(), 2);
+    assert!(
+        cross_unfrac.outcomes.iter().any(|o| {
+            o.synthesized_text
+                .as_deref()
+                .unwrap_or("")
+                .contains("+4 to Level of all Spell Skills")
+        }),
+        "Cross-side Breach preserving +3 Spell must project Q34 +4 Spell Skills"
     );
 }
 

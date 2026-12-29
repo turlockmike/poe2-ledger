@@ -12367,10 +12367,6 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  essence_breach_cross | BREACH | Essence of the Breach (Cross) | Essence of the Breach (0 Omen Cross-Side — removes Suffix, fills open Prefix) | S1 | Removes 1 of 1 unfractured Suffix -> +20% Max Quality (Prefix) | 1.4222d | zero risk
-    hit  1.000000 Cross-Breach deletes 10% increased Light Radius -> Q40% Flesh Catalyst | extra 0.2222 | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] -[10% increased Light Radius] +[Quality (Life Modifiers): +40% (augmented)] +[+114 to maximum Life (fractured)] +[+20% to Maximum Quality (fractured) (crafted)]
-    step Apply Essence of the Breach directly (no unfractured Prefixes -> 100% removes Suffix, fills open Prefix)
-    step Apply ~20x Flesh Catalyst to reach Q40% (Q40% Flesh Catalyst)
   desecrate_amanamu_open_p | DESECRATE | Sinistral Necro + Liege + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Liege + Preserved Collarbone (Open Prefix) | P2 | 100% (3 Amanamu): 25% increased Magnitude of Ignite if yo... | 0.4521d | zero risk
     hit  1.000000 Guaranteed (3/3 Amanamu): 25% increased Magnitude of Ignite if yo... | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (desecrated)]
     step Activate Omen of Sinistral Necromancy + Omen of the Liege + apply Preserved Collarbone into open P2
@@ -12715,10 +12711,6 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  essence_breach_cross | BREACH | Essence of the Breach (Cross) | Essence of the Breach (0 Omen Cross-Side — removes Suffix, fills open Prefix) | S1 | Removes 1 of 1 unfractured Suffix -> +20% Max Quality (Prefix) | 1.4222d | zero risk
-    hit  1.000000 Cross-Breach deletes 10% increased Light Radius -> Q40% Flesh Catalyst | extra 0.2222 | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] -[10% increased Light Radius] +[Quality (Life Modifiers): +40% (augmented)] +[+114 to maximum Life (fractured)] +[+20% to Maximum Quality (fractured) (crafted)]
-    step Apply Essence of the Breach directly (no unfractured Prefixes -> 100% removes Suffix, fills open Prefix)
-    step Apply ~20x Flesh Catalyst to reach Q40% (Q40% Flesh Catalyst)
   desecrate_kurgal_open_p | DESECRATE | Sinistral Necro + Blackblooded + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Preserved Collarbone (Open Prefix) | P2 | 14% (2 Kurgal): +44 to maximum Energy Shield | 0.4863d | zero risk
     hit  0.138889 Normal slot (1/3) upgrade: +44 to maximum Energy Shield | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+44 to maximum Energy Shield (desecrated)]
     hit  0.861111 Guaranteed Kurgal (2/2): 25% increased Freeze Buildup if you've ... | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
@@ -13047,10 +13039,6 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  essence_breach_cross | BREACH | Essence of the Breach (Cross) | Essence of the Breach (0 Omen Cross-Side — removes Suffix, fills open Prefix) | S1 | Removes 1 of 1 unfractured Suffix -> +20% Max Quality (Prefix) | 1.4222d | zero risk
-    hit  1.000000 Cross-Breach deletes 10% increased Light Radius -> Q40% Flesh Catalyst | extra 0.2222 | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] -[10% increased Light Radius] +[Quality (Life Modifiers): +40% (augmented)] +[+114 to maximum Life (fractured)] +[+20% to Maximum Quality (fractured) (crafted)]
-    step Apply Essence of the Breach directly (no unfractured Prefixes -> 100% removes Suffix, fills open Prefix)
-    step Apply ~20x Flesh Catalyst to reach Q40% (Q40% Flesh Catalyst)
   desecrate_amanamu_open_p | DESECRATE | Sinistral Necro + Liege + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Liege + Preserved Collarbone (Open Prefix) | P2 | 100% (3 Amanamu): 25% increased Magnitude of Ignite if yo... | 0.4521d | zero risk
     hit  1.000000 Guaranteed (3/3 Amanamu): 25% increased Magnitude of Ignite if yo... | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (desecrated)]
     step Activate Omen of Sinistral Necromancy + Omen of the Liege + apply Preserved Collarbone into open P2
@@ -13389,15 +13377,9 @@
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
-  essence_breach_cross | BREACH | Essence of the Breach (Cross) | Essence of the Breach (0 Omen Cross-Side — removes Suffix, fills open Prefix) | S1 | Removes 1 of 1 unfractured Suffix -> +20% Max Quality (Prefix) | 1.4222d | zero risk
-    hit  1.000000 Cross-Breach deletes 10% increased Light Radius -> Q40% Flesh Catalyst | extra 0.2222 | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] -[10% increased Light Radius] +[Quality (Life Modifiers): +40% (augmented)] +[+114 to maximum Life (fractured)] +[+20% to Maximum Quality (fractured) (crafted)]
-    step Apply Essence of the Breach directly (no unfractured Prefixes -> 100% removes Suffix, fills open Prefix)
-    step Apply ~20x Flesh Catalyst to reach Q40% (Q40% Flesh Catalyst)
   warning poe2db_1_0.json not loaded — pool-based moves (Desecrate, Lord Omens, Exalt, Forgemark, Whittle) skipped.
 == ring_fractured_lone_mod, one price missing
   without ancient collarbone: -[desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] 
-  without essence of the breach: -[essence_breach_cross] +[] 
-  without flesh catalyst: -[essence_breach_cross] +[] 
   without greater chaos orb: -[greater_chaos_frac_lone whittle_greater_chaos] +[] Live price missing for Greater Chaos Orb — dependent move skipped
   without greater exalted orb: -[exalt_open_p exalt_open_s greater_exaltation_mixed greater_exaltation_sin_2p greater_exaltation_dex_2s] +[] Live price missing for Greater Exalted Orb — dependent move skipped
   without omen of abyssal echoes: -[desecrate_echoes_open_p desecrate_ancient_echoes_open_p desecrate_echoes_open_s desecrate_ancient_echoes_open_s] +[] 

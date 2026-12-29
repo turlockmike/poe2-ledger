@@ -2049,12 +2049,12 @@ impl<'a> CraftMdpBuilder<'a> {
                 continue;
             };
 
-            // PoE2 1.0 rule (verified live on 10,000 Trade2 Amulets): `Essence of the Breach`
-            // IS legal on already-fractured items (1-frac or 2-frac Forgemark) as long as
-            // `!st.crafted_used`, the item does not already have `+20% to Maximum Quality`, and
-            // a removable unfractured mod exists. It adds `{ Fractured, Crafted }` while preserving
-            // any existing fracture state (`FRAC_HIT` / `FRAC_JUNK_*` / `FRAC_2*_JUNK`).
+            // Live-verified PoE2 1.0 rule: `Essence of the Breach` adds `{ Fractured, Crafted }`
+            // and is STRICTLY BLOCKED on already-fractured items (`st.fractured != FRAC_NONE`).
             let is_breach = ess.name.eq_ignore_ascii_case("Essence of the Breach");
+            if is_breach && st.fractured != FRAC_NONE {
+                continue;
+            }
 
             let open_on_ess = if ess_side == AffixSide::Prefix {
                 open_p
@@ -4159,7 +4159,7 @@ mod tests {
     }
 
     #[test]
-    fn k09_divlite_fractured_amulet_breach_essence_solves_and_preserves_fractures() {
+    fn k09_breach_essence_blocked_on_already_fractured_and_works_on_unfractured() {
         let amulet_db = Poe2Db::load_from_str(
             r#"{
               "Amulet": {
@@ -4210,10 +4210,10 @@ mod tests {
         pr.insert("Omen of Dextral Crystallisation", 25.0);
         pr.insert("Omen of Sinistral Crystallisation", 25.0);
 
-        // 1. DivLite's exact Amulet: Rare, ilvl 80, Fractured +3 Spell Skills (`start_hits=[0]`,
-        //    `FRAC_HIT`), `junk_p=1, junk_s=1`, targeting `[+3 Spell, T2+ Spirit, +20% Max Quality]`.
-        let spec = MdpSpec {
-            name: "DivLite Fractured +3 Spell + T2 Spirit + Breach Amulet".into(),
+        // 1. Live-verified PoE2 1.0: `Essence of the Breach` is STRICTLY BLOCKED on already-fractured
+        //    items (`FRAC_HIT` -> `LocalMaximumQuality` is unreachable without starting with it).
+        let spec_frac = MdpSpec {
+            name: "Fractured +3 Spell + T2 Spirit + Breach Amulet (blocked)".into(),
             slot_key: "Amulet".into(),
             ilvl: 80,
             start_rarity: StartRarity::Rare,
@@ -4268,43 +4268,14 @@ mod tests {
             max_states: None,
         };
 
-        let sol = solve_mdp(&amulet_db, &spec, &pr)
-            .expect("DivLite fractured Amulet must solve cleanly via Essence of the Breach");
         assert!(
-            sol.bellman_residual < 1e-10,
-            "Bellman residual must be < 1e-10, got {:e}",
-            sol.bellman_residual
-        );
-        assert!(
-            sol.expected_remaining_div.is_finite() && sol.expected_remaining_div > 0.0,
-            "expected finite positive crafting cost, got {}",
-            sol.expected_remaining_div
-        );
-        assert!(
-            sol.policy
-                .iter()
-                .any(|r| r.action.contains("Essence of the Breach")),
-            "Optimal policy must reach goal using Essence of the Breach: {:?}",
-            sol.policy
-        );
-        assert!(
-            sol.policy.iter().all(|r| (r.state.hit_mask & 1) != 0),
-            "Fractured hit 0 (+3 Spell) must NEVER be removed in any policy state: {:?}",
-            sol.policy
-        );
-        assert!(
-            sol.policy
-                .iter()
-                .all(|r| r.state.fractured == FRAC_HIT),
-            "Existing FRAC_HIT state must be preserved across Breach application: {:?}",
-            sol.policy
+            matches!(solve_mdp(&amulet_db, &spec_frac, &pr), Err(MdpError::UnreachableGoal { .. })),
+            "Essence of the Breach must be blocked on already-fractured FRAC_HIT items"
         );
 
-        // 2. 2-Fractured Forgemark Suffix Amulet (`FRAC_2S_JUNK`, 2 fractured junk suffixes) +
-        //    Essence of the Breach: must solve cleanly, NEVER downgrade `FRAC_2S_JUNK`, and
-        //    NEVER drop `junk_s < 2`.
-        let mut spec_2s = spec.clone();
-        spec_2s.name = "2-Frac Forgemark Suffix + Breach Amulet".into();
+        // 2. 2-Fractured Suffix Amulet (`FRAC_2S_JUNK`) targeting `LocalMaximumQuality`: also blocked!
+        let mut spec_2s = spec_frac.clone();
+        spec_2s.name = "2-Frac Suffix + Breach Amulet (blocked)".into();
         spec_2s.start_hits = vec![];
         spec_2s.start_junk_p = 1;
         spec_2s.start_junk_s = 2;
@@ -4327,29 +4298,15 @@ mod tests {
                 allow_essence: true,
             },
         ];
-        let sol_2s = solve_mdp(&amulet_db, &spec_2s, &pr)
-            .expect("2-Frac Forgemark Amulet + Breach must solve cleanly");
-        assert!(sol_2s.bellman_residual < 1e-10);
         assert!(
-            sol_2s
-                .policy
-                .iter()
-                .all(|r| r.state.fractured == FRAC_2S_JUNK && r.state.junk_s >= 2),
-            "2-Frac Suffix invariant must be preserved across Breach: {:?}",
-            sol_2s.policy
-        );
-        assert!(
-            sol_2s
-                .policy
-                .iter()
-                .any(|r| r.action.contains("Essence of the Breach")),
-            "2-Frac Suffix policy must apply Essence of the Breach"
+            matches!(solve_mdp(&amulet_db, &spec_2s, &pr), Err(MdpError::UnreachableGoal { .. })),
+            "Essence of the Breach must be blocked on already-fractured FRAC_2S_JUNK items"
         );
 
-        // 3. Unfractured start (`FRAC_NONE`) with `allow_fracture = true`: after Breach sets
-        //    `FRAC_BREACH_ONLY`, Fracturing Orb MUST be blocked and later non-Breach hits remain
-        //    properly removable (no hallucinated free 2nd fracture).
-        let mut spec_unfrac = spec;
+        // 3. Unfractured start (`FRAC_NONE`) with `allow_fracture = true`: solves cleanly via
+        //    `Essence of the Breach` -> `FRAC_BREACH_ONLY`, blocks subsequent `Fracturing Orb`,
+        //    and converges with Bellman residual < 1e-10!
+        let mut spec_unfrac = spec_frac;
         spec_unfrac.name = "Unfractured + Breach Amulet".into();
         spec_unfrac.start_hits = vec![];
         spec_unfrac.start_junk_p = 1;
@@ -4359,6 +4316,14 @@ mod tests {
         let sol_unfrac = solve_mdp(&amulet_db, &spec_unfrac, &pr)
             .expect("Unfractured Amulet + Breach must solve cleanly");
         assert!(sol_unfrac.bellman_residual < 1e-10);
+        assert!(
+            sol_unfrac
+                .policy
+                .iter()
+                .any(|r| r.action.contains("Essence of the Breach")),
+            "Unfractured Amulet must reach goal via Essence of the Breach: {:?}",
+            sol_unfrac.policy
+        );
         assert!(
             sol_unfrac
                 .policy
