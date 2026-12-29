@@ -1,13 +1,15 @@
 //! Exact Infinite-Horizon Bellman MDP Policy Move (`craft_advisor::moves::mdp_policy`).
 //!
-//! Bridges `poe2_craft_sim::solve_mdp_with_full_policy` directly into interactive `Ctrl+C`
-//! `craft_advisor` for uncorrupted, uncrafted, non-veiled Normal / Magic / Rare items with
-//! `0` or `1` fractured modifiers (`FRAC_NONE`, `FRAC_HIT`, `FRAC_JUNK_P`, `FRAC_JUNK_S`)
-//! in slots with a data-driven [`LearnedCraftArchetype`].
+//! Bridges `poe2_craft_sim::solve_mdp_with_full_policy_and_seed` directly into interactive `Ctrl+C`
+//! `craft_advisor` for uncorrupted, non-veiled Normal / Magic / Rare items — including mid-craft
+//! `{ Crafted }` items (`Essence of Horror`, `Essence of the Breach`, Greater Essences, and
+//! non-target crafted junk), `1-Fractured` Magic/Rare bases (`FRAC_HIT`, `FRAC_JUNK_P`,
+//! `FRAC_JUNK_S`, `FRAC_BREACH_ONLY`), and same-side `2-Fractured` Rare bases (`FRAC_2P_JUNK`,
+//! `FRAC_2S_JUNK`) — in slots with a data-driven [`LearnedCraftArchetype`].
 //!
 //! Solved MDPs (`rollouts = 0`, `< 3ms`) are cached in-process by `(slot_key, ilvl,
-//! archetype, start_cfg, slot_db_sig, prices_sig)` so repeated `Ctrl+C` lookups complete
-//! in `< 0.1ms`.
+//! archetype, start_cfg, extra_seed, slot_db_sig, prices_sig)` so repeated `Ctrl+C` lookups
+//! complete in `< 0.1ms`.
 //!
 //! Zero hardcoded slot names or modifier lists, `#![forbid(unsafe_code)]`.
 
@@ -18,9 +20,9 @@ use super::{CandidateMove, CandidateOutcome, MoveContext};
 use crate::craft_advisor::pool_eval::{estimate_mod_value_div, render_poe2db_midroll_text};
 use crate::local_model::{LearnedCraftArchetype, normalize_mod_key_and_roll};
 use poe2_craft_sim::{
-    AffixSide, DESEC_HIT, DESEC_JUNK, DESEC_JUNK_S, DESEC_NONE, FRAC_HIT, FRAC_JUNK_P,
-    FRAC_JUNK_S, FRAC_NONE, MdpPolicyRow, MdpSpec, MdpState, RecoveryConfig, StartRarity,
-    TargetModSpec, solve_mdp_with_full_policy,
+    AffixSide, DESEC_HIT, DESEC_JUNK, DESEC_JUNK_S, DESEC_NONE, FRAC_2P_JUNK, FRAC_2S_JUNK,
+    FRAC_BREACH_ONLY, FRAC_HIT, FRAC_JUNK_P, FRAC_JUNK_S, FRAC_NONE, MdpPolicyRow, MdpSpec,
+    MdpState, RecoveryConfig, StartRarity, TargetModSpec, solve_mdp_with_full_policy_and_seed,
 };
 use poe2_craft_solver::poe2db::{SlotModDb, normalize_mod_template};
 use poe2_craft_solver::state::{RARITY_MAGIC, RARITY_NORMAL, RARITY_RARE, slot_key_to_id, slot_max_ps};
@@ -47,8 +49,19 @@ struct MdpStartConfig {
     start_junk_p: u8,
     start_junk_s: u8,
     start_fractured: u8,
+    start_crafted_used: bool,
+    allow_essences: bool,
     recycle_3_to_1: bool,
     base_cost_div: f64,
+}
+
+#[derive(Clone, Debug)]
+struct MappedMdpInput {
+    cur_state: MdpState,
+    cfg: MdpStartConfig,
+    frac_indices: Vec<usize>,
+    matched_frac_hits: usize,
+    needs_seed: bool,
 }
 
 static MDP_CACHE: OnceLock<Mutex<HashMap<u64, CachedMdpSolution>>> = OnceLock::new();
@@ -62,12 +75,14 @@ fn fnv1a_update(mut h: u64, bytes: &[u8]) -> u64 {
     h
 }
 
+#[allow(clippy::too_many_arguments)]
 fn compute_mdp_cache_key(
     slot_key: &str,
     ilvl: u8,
     arch: &LearnedCraftArchetype,
     effective_target_div: f64,
     cfg: &MdpStartConfig,
+    extra_seed: Option<MdpState>,
     slot_db: &SlotModDb,
     prices: &SolverPrices,
 ) -> u64 {
@@ -83,10 +98,30 @@ fn compute_mdp_cache_key(
             cfg.start_fractured,
             cfg.start_junk_p,
             cfg.start_junk_s,
+            u8::from(cfg.start_crafted_used),
+            u8::from(cfg.allow_essences),
             u8::from(cfg.recycle_3_to_1),
             cfg.start_hits.len() as u8,
         ],
     );
+    if let Some(seed) = extra_seed {
+        h = fnv1a_update(
+            h,
+            &[
+                1u8,
+                seed.rarity,
+                seed.hit_mask,
+                seed.junk_p,
+                seed.junk_s,
+                seed.desec_state,
+                seed.fractured,
+                u8::from(seed.crafted_used),
+                u8::from(seed.crafted_junk),
+            ],
+        );
+    } else {
+        h = fnv1a_update(h, &[0u8]);
+    }
     for &hi in &cfg.start_hits {
         h = fnv1a_update(h, &[hi as u8]);
     }
@@ -194,13 +229,52 @@ fn mod_matches_target(
     true
 }
 
+/// Pure data-driven check matching `poe2-craft-sim::mdp`: true iff `(side, family)` is produced
+/// exclusively by `Essence of the Breach` (`{ Fractured, Crafted }`) in `slot_db` at `<= ilvl`.
+fn is_breach_only_target(slot_db: &SlotModDb, side: &str, family: &str, ilvl: u8) -> bool {
+    let matches_breach = slot_db.perfect_essence.iter().any(|ess| {
+        ess.name.eq_ignore_ascii_case("Essence of the Breach")
+            && ess.side.eq_ignore_ascii_case(side)
+            && (ess.family.eq_ignore_ascii_case(family) || shares_group(&ess.family, family))
+    });
+    if !matches_breach {
+        return false;
+    }
+    let is_prefix = side.eq_ignore_ascii_case("prefix");
+    let core_fams = if is_prefix {
+        &slot_db.prefix
+    } else {
+        &slot_db.suffix
+    };
+    let desec_pool = if is_prefix {
+        &slot_db.desecrated_prefix
+    } else {
+        &slot_db.desecrated_suffix
+    };
+    let has_other_source = core_fams.iter().any(|f| {
+        (f.family.eq_ignore_ascii_case(family) || shares_group(&f.family, family))
+            && f.tiers.iter().any(|t| t.ilvl <= ilvl)
+    }) || desec_pool.iter().any(|d| {
+        d.ilvl <= ilvl && (d.family.eq_ignore_ascii_case(family) || shares_group(&d.family, family))
+    }) || slot_db.essence.iter().any(|e| {
+        e.side.eq_ignore_ascii_case(side)
+            && (e.family.eq_ignore_ascii_case(family) || shares_group(&e.family, family))
+    }) || slot_db.perfect_essence.iter().any(|e| {
+        !e.name.eq_ignore_ascii_case("Essence of the Breach")
+            && e.side.eq_ignore_ascii_case(side)
+            && (e.family.eq_ignore_ascii_case(family) || shares_group(&e.family, family))
+    });
+    !has_other_source
+}
+
 fn map_parsed_to_mdp_state_and_config(
     parsed: &ParsedItem,
     arch: &LearnedCraftArchetype,
     pdb: &Poe2Db,
     slot_db: &SlotModDb,
     frac_count: usize,
-) -> Option<(MdpState, MdpStartConfig, Option<usize>)> {
+    crafted_cap: usize,
+) -> Option<MappedMdpInput> {
     let rarity = if parsed.rarity.eq_ignore_ascii_case("Normal") {
         RARITY_NORMAL
     } else if parsed.rarity.eq_ignore_ascii_case("Magic") {
@@ -211,22 +285,29 @@ fn map_parsed_to_mdp_state_and_config(
         return None;
     };
 
-    if frac_count > 1 {
+    if frac_count > 2 {
         return None;
     }
-    if frac_count == 1 && rarity != RARITY_RARE {
+    if frac_count > 0 && rarity == RARITY_NORMAL {
+        return None;
+    }
+    if frac_count == 2 && rarity != RARITY_RARE {
         return None;
     }
 
-    // Prohibitive restart cost on 1-fractured bases so the Bellman solver NEVER shortcuts
-    // via `Restart (buy new base)` and `expected_remaining_div` is purely the remaining
-    // currency cost on this exact fractured base, while staying independent of `ctx.root_div`
-    // so `MDP_CACHE` hits remain 100% across repeated `Ctrl+C` lookups.
+    let ilvl = parsed.ilvl.max(1);
+    let (max_p, max_s) = slot_max_ps(slot_key_to_id(&parsed.slot_key));
+
+    // Prohibitive restart cost on fractured bases so the Bellman solver NEVER shortcuts via
+    // `Restart (buy new base)` and `expected_remaining_div` is purely the remaining currency cost
+    // on this exact fractured base, while staying independent of `ctx.root_div` so `MDP_CACHE`
+    // hits remain 100% across repeated `Ctrl+C` lookups.
     let no_restart_base_cost = (arch.market_price_div * 100.0).max(10_000.0);
 
-    let (frac_idx_opt, cfg) = if frac_count == 0 {
+    let (frac_indices, matched_frac_hits, cfg) = if frac_count == 0 {
         (
-            None,
+            Vec::new(),
+            0usize,
             MdpStartConfig {
                 ordered_targets: arch.target_families.clone(),
                 start_rarity: StartRarity::Normal,
@@ -234,12 +315,21 @@ fn map_parsed_to_mdp_state_and_config(
                 start_junk_p: 0,
                 start_junk_s: 0,
                 start_fractured: FRAC_NONE,
+                start_crafted_used: false,
+                allow_essences: true,
                 recycle_3_to_1: true,
                 base_cost_div: arch.base_cost_div.max(0.05),
             },
         )
-    } else {
+    } else if frac_count == 1 {
         let frac_idx = parsed.mods.iter().position(|m| m.fractured)?;
+        let start_rarity = if rarity == RARITY_MAGIC {
+            StartRarity::Magic
+        } else {
+            StartRarity::Rare
+        };
+        let frac_is_crafted_lock = parsed.mods[frac_idx].crafted && crafted_cap <= 1;
+
         let matched_frac_target = arch
             .target_families
             .iter()
@@ -259,15 +349,43 @@ fn map_parsed_to_mdp_state_and_config(
                     ordered_targets.push(t.clone());
                 }
             }
+            let first_is_breach = is_breach_only_target(
+                slot_db,
+                &ordered_targets[0].0,
+                &ordered_targets[0].1,
+                ilvl,
+            );
+            // Live-verified PoE2 1.0 rule: `Essence of the Breach` is strictly blocked on already-
+            // fractured items (and Rare-only, never Magic).
+            if first_is_breach && rarity != RARITY_RARE {
+                return None;
+            }
+            if ordered_targets
+                .iter()
+                .skip(1)
+                .any(|(s, f, _)| is_breach_only_target(slot_db, s, f, ilvl))
+            {
+                return None;
+            }
+            let (start_fractured, start_crafted_used, allow_essences) = if first_is_breach {
+                (FRAC_BREACH_ONLY, true, false)
+            } else if frac_is_crafted_lock {
+                (FRAC_HIT, true, false)
+            } else {
+                (FRAC_HIT, false, true)
+            };
             (
-                Some(frac_idx),
+                vec![frac_idx],
+                1usize,
                 MdpStartConfig {
                     ordered_targets,
-                    start_rarity: StartRarity::Rare,
+                    start_rarity,
                     start_hits: vec![0],
                     start_junk_p: 0,
                     start_junk_s: 0,
-                    start_fractured: FRAC_HIT,
+                    start_fractured,
+                    start_crafted_used,
+                    allow_essences,
                     recycle_3_to_1: false,
                     base_cost_div: no_restart_base_cost,
                 },
@@ -283,6 +401,15 @@ fn map_parsed_to_mdp_state_and_config(
             if blocks_any_target {
                 return None;
             }
+            // Live-verified PoE2 1.0 rule: `Essence of the Breach` is strictly blocked on already-
+            // fractured items.
+            if arch
+                .target_families
+                .iter()
+                .any(|(s, f, _)| is_breach_only_target(slot_db, s, f, ilvl))
+            {
+                return None;
+            }
             let frac_side = &parsed.mods[frac_idx].side;
             let (start_fractured, start_junk_p, start_junk_s) =
                 if frac_side.eq_ignore_ascii_case("prefix") {
@@ -292,38 +419,185 @@ fn map_parsed_to_mdp_state_and_config(
                 } else {
                     return None;
                 };
+            let p_targets = arch
+                .target_families
+                .iter()
+                .filter(|(s, _, _)| s.eq_ignore_ascii_case("prefix"))
+                .count() as u8;
+            let s_targets = arch
+                .target_families
+                .iter()
+                .filter(|(s, _, _)| s.eq_ignore_ascii_case("suffix"))
+                .count() as u8;
+            if (start_fractured == FRAC_JUNK_P && p_targets > max_p.saturating_sub(1))
+                || (start_fractured == FRAC_JUNK_S && s_targets > max_s.saturating_sub(1))
+            {
+                return None;
+            }
             (
-                Some(frac_idx),
+                vec![frac_idx],
+                0usize,
                 MdpStartConfig {
                     ordered_targets: arch.target_families.clone(),
-                    start_rarity: StartRarity::Rare,
+                    start_rarity,
                     start_hits: Vec::new(),
                     start_junk_p,
                     start_junk_s,
                     start_fractured,
+                    start_crafted_used: frac_is_crafted_lock,
+                    allow_essences: !frac_is_crafted_lock,
                     recycle_3_to_1: false,
                     base_cost_div: no_restart_base_cost,
                 },
             )
         }
+    } else {
+        // `frac_count == 2` on a Rare item: map same-side 2-fractured bases cleanly into
+        // `FRAC_2P_JUNK` / `FRAC_2S_JUNK` (handling 0, 1, or 2 fractured archetype target hits by
+        // solving the exact remaining targets while keeping both fractured slots locked).
+        // Cross-side (`1P + 1S`) fractures have no exact `MdpState::fractured` variant and are
+        // skipped cleanly rather than mis-modeling fracture protection.
+        let f_idxs: Vec<usize> = parsed
+            .mods
+            .iter()
+            .enumerate()
+            .filter_map(|(i, m)| m.fractured.then_some(i))
+            .collect();
+        if f_idxs.len() != 2 {
+            return None;
+        }
+        let all_p = f_idxs
+            .iter()
+            .all(|&i| parsed.mods[i].side.eq_ignore_ascii_case("prefix"));
+        let all_s = f_idxs
+            .iter()
+            .all(|&i| parsed.mods[i].side.eq_ignore_ascii_case("suffix"));
+        if !all_p && !all_s {
+            return None;
+        }
+
+        let mut matched_targets: Vec<usize> = Vec::new();
+        for &fidx in &f_idxs {
+            let hit_ti = arch.target_families.iter().enumerate().find_map(
+                |(ti, (t_side, t_fam, t_max_tier))| {
+                    if matched_targets.contains(&ti) {
+                        return None;
+                    }
+                    mod_matches_target(parsed, fidx, t_side, t_fam, *t_max_tier, pdb, slot_db)
+                        .then_some(ti)
+                },
+            );
+            if let Some(ti) = hit_ti {
+                matched_targets.push(ti);
+            } else {
+                // Non-target fractured mod must not share a group with any remaining archetype target.
+                let (eff_fam, _) = effective_mod_family_and_tier(parsed, fidx, pdb);
+                let blocks_remaining =
+                    arch.target_families
+                        .iter()
+                        .enumerate()
+                        .any(|(ti, (t_side, t_fam, _))| {
+                            !matched_targets.contains(&ti)
+                                && mod_matches_target_family(
+                                    parsed, fidx, &eff_fam, t_side, t_fam, slot_db,
+                                )
+                        });
+                if blocks_remaining {
+                    return None;
+                }
+            }
+        }
+
+        let ordered_targets: Vec<(String, String, u8)> = arch
+            .target_families
+            .iter()
+            .enumerate()
+            .filter_map(|(ti, t)| (!matched_targets.contains(&ti)).then_some(t.clone()))
+            .collect();
+        if ordered_targets.is_empty() {
+            // All archetype targets are already satisfied by the 2 fractured mods.
+            return None;
+        }
+        // Live-verified PoE2 1.0 rule: `Essence of the Breach` is strictly blocked on already-
+        // fractured items.
+        if ordered_targets
+            .iter()
+            .any(|(s, f, _)| is_breach_only_target(slot_db, s, f, ilvl))
+        {
+            return None;
+        }
+
+        let rem_p_targets = ordered_targets
+            .iter()
+            .filter(|(s, _, _)| s.eq_ignore_ascii_case("prefix"))
+            .count() as u8;
+        let rem_s_targets = ordered_targets
+            .iter()
+            .filter(|(s, _, _)| s.eq_ignore_ascii_case("suffix"))
+            .count() as u8;
+        if (all_p && rem_p_targets > max_p.saturating_sub(2))
+            || (all_s && rem_s_targets > max_s.saturating_sub(2))
+        {
+            return None;
+        }
+
+        let frac_crafted_count = f_idxs.iter().filter(|&&i| parsed.mods[i].crafted).count();
+        let perm_crafted_locked = frac_crafted_count >= crafted_cap;
+        let (start_fractured, start_junk_p, start_junk_s) = if all_p {
+            (FRAC_2P_JUNK, 2u8, 0u8)
+        } else {
+            (FRAC_2S_JUNK, 0u8, 2u8)
+        };
+        (
+            f_idxs,
+            matched_targets.len(),
+            MdpStartConfig {
+                ordered_targets,
+                start_rarity: StartRarity::Rare,
+                start_hits: Vec::new(),
+                start_junk_p,
+                start_junk_s,
+                start_fractured,
+                start_crafted_used: perm_crafted_locked,
+                allow_essences: !perm_crafted_locked,
+                recycle_3_to_1: false,
+                base_cost_div: no_restart_base_cost,
+            },
+        )
     };
 
     let mut hit_mask: u8 = 0;
     let mut junk_p: u8 = 0;
     let mut junk_s: u8 = 0;
     let mut desec_state: u8 = DESEC_NONE;
+    let mut crafted_total = 0usize;
+    let mut crafted_matched_hit = false;
+    let mut crafted_is_frac = false;
+    let mut crafted_unfrac_junk_p = 0usize;
+    let mut crafted_unfrac_junk_s = 0usize;
 
-    if frac_idx_opt.is_some() {
+    if !frac_indices.is_empty() {
         match cfg.start_fractured {
-            FRAC_HIT => hit_mask |= 1u8 << 0,
+            FRAC_HIT | FRAC_BREACH_ONLY => hit_mask |= 1u8 << 0,
             FRAC_JUNK_P => junk_p = junk_p.saturating_add(1),
             FRAC_JUNK_S => junk_s = junk_s.saturating_add(1),
+            FRAC_2P_JUNK => junk_p = junk_p.saturating_add(2),
+            FRAC_2S_JUNK => junk_s = junk_s.saturating_add(2),
             _ => {}
+        }
+        for &fidx in &frac_indices {
+            if parsed.mods[fidx].crafted {
+                crafted_total += 1;
+                crafted_is_frac = true;
+                if matches!(cfg.start_fractured, FRAC_HIT | FRAC_BREACH_ONLY) {
+                    crafted_matched_hit = true;
+                }
+            }
         }
     }
 
     for (idx, m) in parsed.mods.iter().enumerate() {
-        if frac_idx_opt == Some(idx) {
+        if frac_indices.contains(&idx) {
             continue;
         }
         let mut matched_target: Option<usize> = None;
@@ -341,30 +615,88 @@ fn map_parsed_to_mdp_state_and_config(
             if m.desecrated {
                 desec_state = DESEC_HIT;
             }
+            if m.crafted {
+                crafted_total += 1;
+                crafted_matched_hit = true;
+            }
         } else if m.side.eq_ignore_ascii_case("prefix") {
             junk_p = junk_p.saturating_add(1);
             if m.desecrated && desec_state == DESEC_NONE {
                 desec_state = DESEC_JUNK;
+            }
+            if m.crafted {
+                crafted_total += 1;
+                crafted_unfrac_junk_p += 1;
             }
         } else if m.side.eq_ignore_ascii_case("suffix") {
             junk_s = junk_s.saturating_add(1);
             if m.desecrated && desec_state == DESEC_NONE {
                 desec_state = DESEC_JUNK_S;
             }
+            if m.crafted {
+                crafted_total += 1;
+                crafted_unfrac_junk_s += 1;
+            }
         }
     }
 
-    let state = MdpState {
+    // Validate slot bounds before querying or seeding the MDP.
+    let (cap_p, cap_s) = match rarity {
+        RARITY_NORMAL => (0u8, 0u8),
+        RARITY_MAGIC => (1u8, 1u8),
+        _ => (max_p, max_s),
+    };
+    let mut hp = 0u8;
+    let mut hs = 0u8;
+    for (ti, (t_side, _, _)) in cfg.ordered_targets.iter().enumerate() {
+        if (hit_mask & (1u8 << ti)) != 0 {
+            if t_side.eq_ignore_ascii_case("prefix") {
+                hp = hp.saturating_add(1);
+            } else {
+                hs = hs.saturating_add(1);
+            }
+        }
+    }
+    if hp + junk_p > cap_p || hs + junk_s > cap_s {
+        return None;
+    }
+
+    let cur_crafted_used = crafted_total >= crafted_cap || cfg.start_crafted_used;
+    let cur_crafted_junk = if !cur_crafted_used || crafted_matched_hit || crafted_is_frac {
+        false
+    } else if cfg.start_fractured == FRAC_2P_JUNK {
+        crafted_unfrac_junk_p > 0
+    } else if cfg.start_fractured == FRAC_2S_JUNK {
+        crafted_unfrac_junk_s > 0
+    } else {
+        crafted_unfrac_junk_p + crafted_unfrac_junk_s > 0
+    };
+
+    let cur_state = MdpState {
         rarity,
         hit_mask,
         junk_p,
         junk_s,
         desec_state,
         fractured: cfg.start_fractured,
-        crafted_used: false,
-        crafted_junk: false,
+        crafted_used: cur_crafted_used,
+        crafted_junk: cur_crafted_junk,
     };
-    Some((state, cfg, frac_idx_opt))
+
+    // States with non-target crafted junk (outside 2-frac full-side scrubber states) or 0-hit
+    // crafted_used are not reached by Normal-start BFS unless explicitly seeded.
+    let is_2frac_scrubber = (cfg.start_fractured == FRAC_2P_JUNK && junk_p == 3 && cur_crafted_junk)
+        || (cfg.start_fractured == FRAC_2S_JUNK && junk_s == 3 && cur_crafted_junk);
+    let needs_seed = (cur_crafted_junk && !is_2frac_scrubber)
+        || (cur_crafted_used && !cfg.start_crafted_used && hit_mask == 0);
+
+    Some(MappedMdpInput {
+        cur_state,
+        cfg,
+        frac_indices,
+        matched_frac_hits,
+        needs_seed,
+    })
 }
 
 /// Resolve a concrete rollable `ParsedMod` for one archetype target `(side, family, max_tier)` at
@@ -595,8 +927,8 @@ fn project_terminal_spirit_header(
 }
 
 /// Synthesize a realistic terminal target `ParsedItem` on THIS EXACT item's `base_type`, `ilvl`,
-/// `sockets`, `implicits`, and (when 1-fractured) its actual `fractured` mod, populating the
-/// archetype's target families at rollable `poe2db_1_0.json` midpoints plus projected Q20 +
+/// `sockets`, `implicits`, and (when 1- or 2-fractured) its actual `fractured` mod(s), populating
+/// the archetype's target families at rollable `poe2db_1_0.json` midpoints plus projected Q20 +
 /// Greater Iron Runes defences/DPS, and price it via `ctx.model.predict_item_local_scalar`.
 ///
 /// Returns `None` if `parsed.ilvl` cannot even roll one of the archetype's target families/tiers.
@@ -604,7 +936,7 @@ fn synthesize_and_price_archetype_target(
     ctx: &MoveContext,
     cfg: &MdpStartConfig,
     slot_db: &SlotModDb,
-    frac_idx_opt: Option<usize>,
+    frac_indices: &[usize],
 ) -> Option<f64> {
     let parsed = ctx.parsed;
     let ilvl = parsed.ilvl.max(1);
@@ -612,7 +944,7 @@ fn synthesize_and_price_archetype_target(
     term.rarity = "Rare".to_string();
     term.mods.clear();
     term.runes.clear();
-    term.fractured_item = frac_idx_opt.is_some();
+    term.fractured_item = !frac_indices.is_empty();
     term.quality = parsed.quality.max(20);
     term.sockets = parsed.sockets.max(normal_max_sockets(&parsed.slot_key));
     term.filled_rune_sockets = 0;
@@ -628,14 +960,14 @@ fn synthesize_and_price_archetype_target(
     term.phys_dps = 0.0;
     term.ele_dps = 0.0;
 
-    if let Some(fidx) = frac_idx_opt
-        && let Some(fm) = parsed.mods.get(fidx)
-    {
-        term.mods.push(fm.clone());
+    for &fidx in frac_indices {
+        if let Some(fm) = parsed.mods.get(fidx) {
+            term.mods.push(fm.clone());
+        }
     }
 
     for (ti, (t_side, t_fam, t_max_tier)) in cfg.ordered_targets.iter().enumerate() {
-        if cfg.start_fractured == FRAC_HIT && ti == 0 {
+        if matches!(cfg.start_fractured, FRAC_HIT | FRAC_BREACH_ONLY) && ti == 0 {
             continue;
         }
         let target_mod = resolve_archetype_target_mod(ctx, slot_db, t_side, t_fam, *t_max_tier, ilvl)?;
@@ -659,6 +991,7 @@ fn synthesize_and_price_archetype_target(
         meta.base_phys_avg_dmg = ctx.meta.base_phys_avg_dmg;
         meta.base_ele_avg_dmg = ctx.meta.base_ele_avg_dmg;
     }
+    meta.astrids_rune_sockets = ctx.meta.astrids_rune_sockets;
     meta.actual_rune_es_inc = 0;
     meta.weapon_rune_phys_inc = 0;
     meta.filled_rune_sockets = 0;
@@ -752,6 +1085,7 @@ fn mdp_action_is_zero_risk(action: &str, cur_state: &MdpState, slot_key: &str, t
         || low.contains("fractur")
         || low.contains("alloy")
         || low.contains("scrub")
+        || low.contains("(replace)")
     {
         return false;
     }
@@ -861,7 +1195,7 @@ fn build_mdp_spec(
         start_junk_s: cfg.start_junk_s,
         start_desec_state: DESEC_NONE,
         start_fractured: cfg.start_fractured,
-        start_crafted_used: false,
+        start_crafted_used: cfg.start_crafted_used,
         targets,
         recovery: RecoveryConfig {
             base_cost_div: cfg.base_cost_div.max(0.05),
@@ -878,7 +1212,7 @@ fn build_mdp_spec(
         allow_annul: true,
         allow_chaos: true,
         allow_omen_of_light: true,
-        allow_essences: true,
+        allow_essences: cfg.allow_essences,
         allow_fracture: false,
         side_split: false,
         rollouts: 0,
@@ -894,6 +1228,7 @@ fn solve_or_get_cached(
     arch: &LearnedCraftArchetype,
     effective_target_div: f64,
     cfg: &MdpStartConfig,
+    extra_seed: Option<MdpState>,
     pdb: &Poe2Db,
     slot_db: &SlotModDb,
     prices: &SolverPrices,
@@ -904,6 +1239,7 @@ fn solve_or_get_cached(
         arch,
         effective_target_div,
         cfg,
+        extra_seed,
         slot_db,
         prices,
     );
@@ -915,7 +1251,8 @@ fn solve_or_get_cached(
     }
 
     let spec = build_mdp_spec(slot_key, ilvl, effective_target_div, cfg)?;
-    let (sol, full_policy) = solve_mdp_with_full_policy(pdb, &spec, prices).ok()?;
+    let (sol, full_policy) =
+        solve_mdp_with_full_policy_and_seed(pdb, &spec, prices, extra_seed).ok()?;
     let entry = CachedMdpSolution {
         expected_cost_div: sol.expected_cost_div,
         full_policy,
@@ -930,25 +1267,25 @@ fn solve_or_get_cached(
     Some(entry)
 }
 
-/// Emit the exact Bellman MDP optimal action for an uncorrupted, uncrafted, non-veiled
-/// Normal / Magic / Rare item with `0` or `1` fractured modifiers matching a slot's learned
-/// profitable [`LearnedCraftArchetype`].
+/// Emit the exact Bellman MDP optimal action for an uncorrupted, non-veiled Normal / Magic / Rare
+/// item (including mid-craft `{ Crafted }`, `1-Fractured` Magic/Rare, and same-side `2-Fractured`
+/// Rare bases) matching a slot's learned profitable [`LearnedCraftArchetype`].
 pub(super) fn optimal_mdp_move(ctx: &MoveContext) -> Option<CandidateMove> {
     let parsed = ctx.parsed;
     if parsed.corrupted
         || parsed.rarity.eq_ignore_ascii_case("Unique")
         || ctx.has_veiled
         || ctx.pdb.is_empty()
-        || parsed.mods.iter().any(|m| m.crafted)
     {
         return None;
     }
 
     let frac_count = parsed.mods.iter().filter(|m| m.fractured).count();
-    if frac_count > 1 || (parsed.fractured_item && frac_count == 0) {
+    if frac_count > 2 || (parsed.fractured_item && frac_count == 0) {
         return None;
     }
 
+    let crafted_cap = usize::from(ctx.state.eff_crafted_mod_cap(&ctx.meta));
     let slot_model = ctx.model.slots.get(&parsed.slot_key)?;
     if slot_model.archetypes.is_empty() {
         return None;
@@ -982,25 +1319,35 @@ pub(super) fn optimal_mdp_move(ctx: &MoveContext) -> Option<CandidateMove> {
             continue;
         }
 
-        let Some((cur_state, mut start_cfg, frac_idx_opt)) =
-            map_parsed_to_mdp_state_and_config(parsed, arch, ctx.pdb, slot_db, frac_count)
-        else {
+        let Some(mapped) = map_parsed_to_mdp_state_and_config(
+            parsed,
+            arch,
+            ctx.pdb,
+            slot_db,
+            frac_count,
+            crafted_cap,
+        ) else {
             continue;
         };
-        let goal_mask = (1u8 << arch.target_families.len()) - 1;
+        let cur_state = mapped.cur_state;
+        let mut start_cfg = mapped.cfg;
+        let goal_mask = (1u8 << start_cfg.ordered_targets.len()) - 1;
         if cur_state.hit_mask == goal_mask {
             // Item already satisfies every target of this archetype — let normal advisor handle finishing/selling.
             continue;
         }
 
         // Ground `V_target` on THIS EXACT item's base_type, ilvl, sockets, implicits, and
-        // fractured mod by synthesizing the archetype's rollable target mods + Q20/Greater Iron
+        // fractured mod(s) by synthesizing the archetype's rollable target mods + Q20/Greater Iron
         // Runes projection and pricing through `LocalFactorModel` (`predict_item_local_scalar`).
         // Eliminates fantasy 45d/20d MDP targets on 0S/1S junk bases, low-tier bases, or 2-mod
         // rings before solving the Bellman MDP!
-        let Some(synth_target_div) =
-            synthesize_and_price_archetype_target(ctx, &start_cfg, slot_db, frac_idx_opt)
-        else {
+        let Some(synth_target_div) = synthesize_and_price_archetype_target(
+            ctx,
+            &start_cfg,
+            slot_db,
+            &mapped.frac_indices,
+        ) else {
             continue;
         };
         let effective_target_div = if synth_target_div.is_finite() && synth_target_div > 0.0 {
@@ -1014,34 +1361,56 @@ pub(super) fn optimal_mdp_move(ctx: &MoveContext) -> Option<CandidateMove> {
         {
             continue;
         }
-        if frac_count == 1 {
+        if frac_count >= 1 {
             start_cfg.base_cost_div = (effective_target_div * 100.0).max(10_000.0);
         }
 
         // Protect genuine high-value off-meta Rares (`0` archetype hits, worth well above base
         // floor & >= 15% of finished archetype value) from being treated as bricked craft bases.
+        let total_archetype_hits =
+            (cur_state.hit_mask.count_ones() as usize) + mapped.matched_frac_hits;
         let offmeta_rare_cap = (arch.base_cost_div * 2.0)
             .max(effective_target_div * 0.15)
             .max(2.0);
         if cur_state.rarity == RARITY_RARE
-            && cur_state.hit_mask == 0
+            && total_archetype_hits == 0
             && ctx.root_div > offmeta_rare_cap
         {
             continue;
         }
 
-        let Some(cached) = solve_or_get_cached(
+        let initial_seed = mapped.needs_seed.then_some(cur_state);
+        let Some(mut cached) = solve_or_get_cached(
             &parsed.slot_key,
             parsed.ilvl,
             arch,
             effective_target_div,
             &start_cfg,
+            initial_seed,
             ctx.pdb,
             slot_db,
             ctx.prices,
         ) else {
             continue;
         };
+
+        if !cached.full_policy.contains_key(&cur_state) && initial_seed.is_none() {
+            if let Some(seeded) = solve_or_get_cached(
+                &parsed.slot_key,
+                parsed.ilvl,
+                arch,
+                effective_target_div,
+                &start_cfg,
+                Some(cur_state),
+                ctx.pdb,
+                slot_db,
+                ctx.prices,
+            ) {
+                cached = seeded;
+            } else {
+                continue;
+            }
+        }
 
         let Some(row) = cached.full_policy.get(&cur_state) else {
             continue;
@@ -1054,7 +1423,7 @@ pub(super) fn optimal_mdp_move(ctx: &MoveContext) -> Option<CandidateMove> {
         }
 
         // Only activate when the solved exact Bellman MDP is genuinely profitable (< 85% of grounded target).
-        if frac_count == 0 {
+        if frac_count == 0 && (total_archetype_hits == 0 || is_restart) {
             if !cached.expected_cost_div.is_finite()
                 || cached.expected_cost_div >= effective_target_div * 0.85
             {

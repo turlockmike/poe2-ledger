@@ -919,10 +919,16 @@ impl<'a> CraftMdpBuilder<'a> {
                 reason: "must be 0 (none), 1 (junk prefix), 2 (hit), or 3 (junk suffix)".to_string(),
             });
         }
-        if spec.start_fractured > FRAC_2S_JUNK {
+        if spec.start_fractured > FRAC_BREACH_ONLY {
             return Err(MdpError::InvalidParameter {
                 name: "start_fractured".to_string(),
-                reason: "must be 0 (none), 1 (junk prefix), 2 (junk suffix), 3 (hit), 4 (2 fractured prefixes), or 5 (2 fractured suffixes)".to_string(),
+                reason: "must be 0 (none), 1 (junk prefix), 2 (junk suffix), 3 (hit), 4 (2 fractured prefixes), 5 (2 fractured suffixes), or 6 (breach only)".to_string(),
+            });
+        }
+        if spec.start_fractured == FRAC_BREACH_ONLY && spec.start_rarity != StartRarity::Rare {
+            return Err(MdpError::InvalidParameter {
+                name: "start_fractured".to_string(),
+                reason: "start_fractured=6 (breach only) requires start_rarity=rare".to_string(),
             });
         }
         if spec.start_fractured == FRAC_2P_JUNK {
@@ -1046,6 +1052,14 @@ impl<'a> CraftMdpBuilder<'a> {
                     breach_target_mask |= 1u8 << i;
                 }
             }
+        }
+
+        if spec.start_fractured == FRAC_BREACH_ONLY && (start_hit_mask & breach_target_mask) == 0 {
+            return Err(MdpError::InvalidParameter {
+                name: "start_fractured".to_string(),
+                reason: "start_fractured=6 (breach only) requires a starting Breach-only target hit"
+                    .to_string(),
+            });
         }
 
         let mut start_fractured = spec.start_fractured;
@@ -2253,6 +2267,8 @@ impl<'a> CraftMdpBuilder<'a> {
         let generic_junk_crafted = st.crafted_used && !st.crafted_junk && total_hits == 0;
         let p_scrubber_crafted = st.crafted_junk && st.fractured == FRAC_2P_JUNK;
         let s_scrubber_crafted = st.crafted_junk && st.fractured == FRAC_2S_JUNK;
+        let general_crafted_junk = st.crafted_junk && !p_scrubber_crafted && !s_scrubber_crafted;
+        let rem_junk_total = rem_jp.saturating_add(rem_js);
         let mut raw: Vec<(MdpState, f64)> = Vec::new();
 
         // Removing a prefix junk mod
@@ -2264,10 +2280,16 @@ impl<'a> CraftMdpBuilder<'a> {
                     ..st
                 },
                 p_branch,
-                if p_scrubber_crafted { rem_jp } else { st.junk_p },
+                if p_scrubber_crafted {
+                    rem_jp
+                } else if general_crafted_junk {
+                    rem_junk_total
+                } else {
+                    st.junk_p
+                },
                 rem_jp,
                 st.desec_state == DESEC_JUNK,
-                p_scrubber_crafted || generic_junk_crafted,
+                p_scrubber_crafted || general_crafted_junk || generic_junk_crafted,
                 &transform,
                 &mut raw,
             );
@@ -2282,10 +2304,16 @@ impl<'a> CraftMdpBuilder<'a> {
                     ..st
                 },
                 p_branch,
-                if s_scrubber_crafted { rem_js } else { st.junk_s },
+                if s_scrubber_crafted {
+                    rem_js
+                } else if general_crafted_junk {
+                    rem_junk_total
+                } else {
+                    st.junk_s
+                },
                 rem_js,
                 st.desec_state == DESEC_JUNK_S,
-                s_scrubber_crafted || generic_junk_crafted,
+                s_scrubber_crafted || general_crafted_junk || generic_junk_crafted,
                 &transform,
                 &mut raw,
             );
@@ -2541,17 +2569,18 @@ impl<'a> CraftMdpBuilder<'a> {
         }
         let (open_p, open_s) = self.open_slots_rare(st);
         let (p_hits, s_hits, rem_jp, rem_js) = self.removable_counts(st);
-        let can_full_2frac_p = st.fractured == FRAC_2P_JUNK
-            && self.max_p == 3
-            && open_p == 0
-            && rem_jp == 1
-            && p_hits.is_empty();
-        let can_full_2frac_s = st.fractured == FRAC_2S_JUNK
-            && self.max_s == 3
-            && open_s == 0
-            && rem_js == 1
-            && s_hits.is_empty();
-        if open_p == 0 && open_s == 0 && !can_full_2frac_p && !can_full_2frac_s {
+        let unfrac_p = p_hits.len() + usize::from(rem_jp);
+        let unfrac_s = s_hits.len() + usize::from(rem_js);
+        // PoE2 1.0 rule: `Omen of Sinistral / Dextral Necromancy` on a full side (`open == 0`)
+        // works cleanly on unfractured, 1-fractured, and 2-fractured items even when the opposite
+        // side has `< 3` mods (e.g. `3P/2S` or `3P/0S`), removing 1 uniform random unfractured
+        // modifier on the target side (`1 / unfrac_on_side`, never removing a fractured mod) and
+        // adding a veiled Desecrated modifier on that side.
+        // Require `rem_jp >= 1` / `rem_js >= 1` (at least 1 removable junk mod on the full side)
+        // so replacement can strictly make progress toward unfilled targets on that side.
+        let can_full_replace_p = open_p == 0 && unfrac_p >= 1 && rem_jp >= 1;
+        let can_full_replace_s = open_s == 0 && unfrac_s >= 1 && rem_js >= 1;
+        if open_p == 0 && open_s == 0 && !can_full_replace_p && !can_full_replace_s {
             return;
         }
 
@@ -2566,16 +2595,29 @@ impl<'a> CraftMdpBuilder<'a> {
         let allow_lords_slot = self.spec.allow_lord_omens
             && matches!(self.slot_cat, CAT_WEAPON | CAT_QUIVER | CAT_JEWELLERY);
 
+        let full_rem_p = if can_full_replace_p {
+            self.removal_transitions(st, AffixSide::Prefix, |s| s)
+        } else {
+            Vec::new()
+        };
+        let full_rem_s = if can_full_replace_s {
+            self.removal_transitions(st, AffixSide::Suffix, |s| s)
+        } else {
+            Vec::new()
+        };
+
         for (bone_name, bone_min_ilvl) in bone_opts {
-            // 1. Directional / single-open-side Desecration AND 2-Fractured Full-Side Desecration
-            //    (`Sinistral/Dextral Necromancy + Bone` deterministically replaces the lone
-            //    unfractured mod on a full 3/3 2-Fractured side, clearing `crafted_junk`!).
-            for (side, open_here, opp_open, is_full_2frac, side_omen, side_word) in [
+            // 1. Directional / single-open-side Desecration AND Full-Side Replacement Desecration
+            //    (`Sinistral/Dextral Necromancy + Bone` replaces 1 uniform random unfractured mod
+            //    on a full `3/3` side — deterministic on 2-Fractured sides, `1/K` on unfractured &
+            //    1-fractured sides, never removing fractured mods).
+            for (side, open_here, opp_open, is_full_replace, full_rem, side_omen, side_word) in [
                 (
                     AffixSide::Prefix,
                     open_p,
                     open_s,
-                    can_full_2frac_p,
+                    can_full_replace_p,
+                    &full_rem_p,
                     "Omen of Sinistral Necromancy",
                     "Sinistral",
                 ),
@@ -2583,12 +2625,16 @@ impl<'a> CraftMdpBuilder<'a> {
                     AffixSide::Suffix,
                     open_s,
                     open_p,
-                    can_full_2frac_s,
+                    can_full_replace_s,
+                    &full_rem_s,
                     "Omen of Dextral Necromancy",
                     "Dextral",
                 ),
             ] {
-                if open_here == 0 && !is_full_2frac {
+                if open_here == 0 && !is_full_replace {
+                    continue;
+                }
+                if is_full_replace && full_rem.is_empty() {
                     continue;
                 }
                 let wanted: Vec<usize> = self
@@ -2604,23 +2650,11 @@ impl<'a> CraftMdpBuilder<'a> {
                     continue;
                 }
 
-                let base_st = if is_full_2frac {
-                    MdpState {
-                        junk_p: st.junk_p - u8::from(side == AffixSide::Prefix),
-                        junk_s: st.junk_s - u8::from(side == AffixSide::Suffix),
-                        crafted_used: if st.crafted_junk { false } else { st.crafted_used },
-                        crafted_junk: false,
-                        ..st
-                    }
-                } else {
-                    st
-                };
-
                 let side_str = side_to_str(side);
                 // Base cost for bone (+ side Necromancy omen when opposite side is open OR when
-                // targeting a full 3/3 2-Fractured side to replace the lone unfractured mod).
-                let need_necro_omen = opp_open > 0 || is_full_2frac;
-                let nec_suffix = if is_full_2frac {
+                // targeting a full side to replace 1 random unfractured mod on that side).
+                let need_necro_omen = opp_open > 0 || is_full_replace;
+                let nec_suffix = if is_full_replace {
                     format!(" + {side_word} Necro (replace)")
                 } else if opp_open > 0 {
                     format!(" + {side_word} Necro")
@@ -2637,69 +2671,118 @@ impl<'a> CraftMdpBuilder<'a> {
                     price_div_strict(self.prices, bone_name, &mut self.missing_prices)
                 };
 
-                if let Some(base_cost) = bone_side_cost {
-                    let cached = self.eval_well_cached(
-                        base_st.hit_mask,
-                        base_st.junk_p,
-                        base_st.junk_s,
-                        side,
-                        bone_min_ilvl,
-                        0,
-                        &wanted,
-                    );
-                    self.push_well_reveal_actions_from_cached(
-                        base_st,
-                        side,
-                        &cached,
-                        base_cost,
-                        &format!("{bone_name} ({side_str}){nec_suffix}"),
-                        out,
-                    );
-                }
-
-                // Abyssal Lord Omens (strictly Weapon / Quiver / Jewellery ONLY, when the Lord's
-                // Desecrated-only pool contains a wanted target on this side!).
-                if allow_lords_slot {
-                    for (li, &(lord_omen, _lord_name)) in ABYSSAL_LORD_OMENS.iter().enumerate() {
-                        let cached = self.eval_well_cached(
-                            base_st.hit_mask,
-                            base_st.junk_p,
-                            base_st.junk_s,
+                if is_full_replace {
+                    if let Some(base_cost) = bone_side_cost {
+                        let (branches, _, _) = self.eval_full_side_well_branches(
+                            full_rem,
                             side,
                             bone_min_ilvl,
-                            (li + 1) as u8,
-                            &wanted,
+                            0,
                         );
-                        if !cached.lord_has_target {
-                            continue;
-                        }
-                        // Skip Ancient bone with Lord Omen if Lord fills all 3 choices (`ordinary_choices == 0`).
-                        if bone_min_ilvl > 0 && cached.ordinary_choices == 0 {
-                            continue;
-                        }
+                        self.push_full_side_well_reveal_actions(
+                            &branches,
+                            side,
+                            base_cost,
+                            &format!("{bone_name} ({side_str}){nec_suffix}"),
+                            out,
+                        );
+                    }
 
-                        let lord_cost = if need_necro_omen {
-                            sum_prices_div_strict(
+                    if allow_lords_slot {
+                        for (li, &(lord_omen, _lord_name)) in ABYSSAL_LORD_OMENS.iter().enumerate() {
+                            let (branches, any_lord_target, any_ordinary_choices) =
+                                self.eval_full_side_well_branches(
+                                    full_rem,
+                                    side,
+                                    bone_min_ilvl,
+                                    (li + 1) as u8,
+                                );
+                            if !any_lord_target {
+                                continue;
+                            }
+                            if bone_min_ilvl > 0 && !any_ordinary_choices {
+                                continue;
+                            }
+                            let lord_cost = sum_prices_div_strict(
                                 self.prices,
                                 &[bone_name, side_omen, lord_omen],
                                 &mut self.missing_prices,
-                            )
-                        } else {
-                            sum_prices_div_strict(
-                                self.prices,
-                                &[bone_name, lord_omen],
-                                &mut self.missing_prices,
-                            )
-                        };
-                        let Some(total_cost) = lord_cost else { continue };
+                            );
+                            let Some(total_cost) = lord_cost else { continue };
+                            self.push_full_side_well_reveal_actions(
+                                &branches,
+                                side,
+                                total_cost,
+                                &format!("{bone_name} ({side_str}){nec_suffix} + {lord_omen}"),
+                                out,
+                            );
+                        }
+                    }
+                } else {
+                    if let Some(base_cost) = bone_side_cost {
+                        let cached = self.eval_well_cached(
+                            st.hit_mask,
+                            st.junk_p,
+                            st.junk_s,
+                            side,
+                            bone_min_ilvl,
+                            0,
+                            &wanted,
+                        );
                         self.push_well_reveal_actions_from_cached(
-                            base_st,
+                            st,
                             side,
                             &cached,
-                            total_cost,
-                            &format!("{bone_name} ({side_str}){nec_suffix} + {lord_omen}"),
+                            base_cost,
+                            &format!("{bone_name} ({side_str}){nec_suffix}"),
                             out,
                         );
+                    }
+
+                    // Abyssal Lord Omens (strictly Weapon / Quiver / Jewellery ONLY, when the Lord's
+                    // Desecrated-only pool contains a wanted target on this side!).
+                    if allow_lords_slot {
+                        for (li, &(lord_omen, _lord_name)) in ABYSSAL_LORD_OMENS.iter().enumerate() {
+                            let cached = self.eval_well_cached(
+                                st.hit_mask,
+                                st.junk_p,
+                                st.junk_s,
+                                side,
+                                bone_min_ilvl,
+                                (li + 1) as u8,
+                                &wanted,
+                            );
+                            if !cached.lord_has_target {
+                                continue;
+                            }
+                            // Skip Ancient bone with Lord Omen if Lord fills all 3 choices (`ordinary_choices == 0`).
+                            if bone_min_ilvl > 0 && cached.ordinary_choices == 0 {
+                                continue;
+                            }
+
+                            let lord_cost = if need_necro_omen {
+                                sum_prices_div_strict(
+                                    self.prices,
+                                    &[bone_name, side_omen, lord_omen],
+                                    &mut self.missing_prices,
+                                )
+                            } else {
+                                sum_prices_div_strict(
+                                    self.prices,
+                                    &[bone_name, lord_omen],
+                                    &mut self.missing_prices,
+                                )
+                            };
+                            let Some(total_cost) = lord_cost else { continue };
+                            self.push_well_reveal_actions_from_cached(
+                                st,
+                                side,
+                                &cached,
+                                total_cost,
+                                &format!("{bone_name} ({side_str}){nec_suffix} + {lord_omen}"),
+                                out,
+                            );
+                        }
                     }
                 }
             }
@@ -2887,6 +2970,132 @@ impl<'a> CraftMdpBuilder<'a> {
         };
         self.well_memo.insert(key, res.clone());
         res
+    }
+
+    fn eval_full_side_well_branches(
+        &mut self,
+        after_remove: &[(MdpState, f64)],
+        side: AffixSide,
+        bone_min_ilvl: u8,
+        lord_idx: u8,
+    ) -> (Vec<(MdpState, f64, CachedWellEval)>, bool, bool) {
+        let mut branches: Vec<(MdpState, f64, CachedWellEval)> =
+            Vec::with_capacity(after_remove.len());
+        let mut any_lord_target = false;
+        let mut any_ordinary_choices = false;
+        for &(rem_st, p_rem) in after_remove {
+            if p_rem <= 0.0 {
+                continue;
+            }
+            let wanted_rem: Vec<usize> = self
+                .targets
+                .iter()
+                .enumerate()
+                .filter(|&(i, t)| {
+                    (rem_st.hit_mask & (1u8 << i)) == 0 && t.side == side && t.allow_desecrated
+                })
+                .map(|(i, _)| i)
+                .collect();
+            let cached = self.eval_well_cached(
+                rem_st.hit_mask,
+                rem_st.junk_p,
+                rem_st.junk_s,
+                side,
+                bone_min_ilvl,
+                lord_idx,
+                &wanted_rem,
+            );
+            if cached.lord_has_target {
+                any_lord_target = true;
+            }
+            if cached.ordinary_choices > 0 {
+                any_ordinary_choices = true;
+            }
+            branches.push((rem_st, p_rem, cached));
+        }
+        (branches, any_lord_target, any_ordinary_choices)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_full_side_well_reveal_actions(
+        &mut self,
+        branches: &[(MdpState, f64, CachedWellEval)],
+        side: AffixSide,
+        base_cost: f64,
+        label: &str,
+        out: &mut Vec<RawAction>,
+    ) {
+        let any_hit_possible = branches
+            .iter()
+            .any(|(_, _, c)| c.p_any_0 > 0.0 && c.share_sum > 0.0);
+        if !any_hit_possible {
+            return;
+        }
+        let all_certain_hit = branches.iter().all(|(_, _, c)| c.p_any_0 >= 1.0 - 1e-12);
+        let mut ests: Vec<&'static Estimate> = Vec::new();
+        for (_, _, c) in branches {
+            ests.extend(c.estimates.iter().copied());
+        }
+        let ests = dedup_estimates(&ests);
+
+        for echoes in [0u8, 1u8] {
+            if echoes > 0 && all_certain_hit {
+                continue;
+            }
+            let cost = if echoes > 0 {
+                let Some(echo_cost) = price_div_strict(
+                    self.prices,
+                    "Omen of Abyssal Echoes",
+                    &mut self.missing_prices,
+                ) else {
+                    continue;
+                };
+                base_cost + echo_cost
+            } else {
+                base_cost
+            };
+            let mut raw: Vec<(MdpState, f64)> = Vec::new();
+            for (rem_st, p_rem, cached) in branches {
+                let p_hit = with_rerolls(cached.p_any_0, echoes);
+                if p_hit > 0.0 && cached.share_sum > 0.0 {
+                    for &(ti, w) in &cached.shares {
+                        let hit_state = MdpState {
+                            hit_mask: rem_st.hit_mask | (1u8 << ti),
+                            desec_state: DESEC_HIT,
+                            ..*rem_st
+                        };
+                        raw.push((hit_state, p_rem * p_hit * (w / cached.share_sum)));
+                    }
+                }
+                if p_hit < 1.0 - 1e-12 {
+                    let miss_state = MdpState {
+                        junk_p: rem_st.junk_p + u8::from(side == AffixSide::Prefix),
+                        junk_s: rem_st.junk_s + u8::from(side == AffixSide::Suffix),
+                        desec_state: if side == AffixSide::Prefix {
+                            DESEC_JUNK
+                        } else {
+                            DESEC_JUNK_S
+                        },
+                        ..*rem_st
+                    };
+                    raw.push((miss_state, p_rem * (1.0 - p_hit).max(0.0)));
+                }
+            }
+            let transitions = merge_state_transitions(raw);
+            if !transitions.is_empty() {
+                out.push(RawAction {
+                    name: if echoes > 0 {
+                        format!("{label} + Echoes")
+                    } else {
+                        label.to_string()
+                    },
+                    cost_div: cost,
+                    is_restart: false,
+                    transitions,
+                    estimates: ests.clone(),
+                });
+            }
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -4253,7 +4462,19 @@ pub fn solve_mdp_with_full_policy(
     spec: &MdpSpec,
     prices: &SolverPrices,
 ) -> Result<(MdpSolution, HashMap<MdpState, MdpPolicyRow>), MdpError> {
-    solve_mdp_inner(db, spec, prices, &[], true)
+    solve_mdp_inner(db, spec, prices, &[], true, None)
+}
+
+/// Like [`solve_mdp_with_full_policy`], optionally seeding an additional valid [`MdpState`]
+/// (e.g. a mid-craft Rare holding a non-target `{ Crafted }` junk mod) into the BFS graph while
+/// keeping `builder.start` as the Restart target (`states[0]`).
+pub fn solve_mdp_with_full_policy_and_seed(
+    db: &Poe2Db,
+    spec: &MdpSpec,
+    prices: &SolverPrices,
+    extra_seed: Option<MdpState>,
+) -> Result<(MdpSolution, HashMap<MdpState, MdpPolicyRow>), MdpError> {
+    solve_mdp_inner(db, spec, prices, &[], true, extra_seed)
 }
 
 /// Solve a target-spec crafting MDP against `db` and `prices`, accepting optional extra slot keys
@@ -4264,7 +4485,7 @@ pub fn solve_mdp_with_slots(
     prices: &SolverPrices,
     extra_slot_keys: &[String],
 ) -> Result<MdpSolution, MdpError> {
-    let (sol, _) = solve_mdp_inner(db, spec, prices, extra_slot_keys, false)?;
+    let (sol, _) = solve_mdp_inner(db, spec, prices, extra_slot_keys, false, None)?;
     Ok(sol)
 }
 
@@ -4274,11 +4495,13 @@ fn solve_mdp_inner(
     prices: &SolverPrices,
     extra_slot_keys: &[String],
     include_full_policy: bool,
+    extra_seed: Option<MdpState>,
 ) -> Result<(MdpSolution, HashMap<MdpState, MdpPolicyRow>), MdpError> {
     let mut builder = CraftMdpBuilder::new(db, spec, prices, extra_slot_keys)?;
     let max_states = spec.max_states.unwrap_or(DEFAULT_MAX_STATES).max(1);
 
-    // 1. Forward BFS from `start` to discover all reachable states and build transitions.
+    // 1. Forward BFS from `start` (and optional valid `extra_seed`) to discover all reachable
+    //    states and build transitions.
     let mut states: Vec<MdpState> = Vec::new();
     let mut state_to_idx: HashMap<MdpState, usize> = HashMap::new();
     let mut raw_actions_by_state: Vec<Vec<RawAction>> = Vec::new();
@@ -4288,6 +4511,23 @@ fn solve_mdp_inner(
     states.push(builder.start);
     raw_actions_by_state.push(Vec::new());
     queue.push_back(0);
+    if let Some(seed) = extra_seed
+        && seed != builder.start
+        && (seed.hit_mask & !builder.goal_mask) == 0
+    {
+        let (hp, hs) = builder.hit_counts(seed.hit_mask);
+        let (cap_p, cap_s) = match seed.rarity {
+            RARITY_NORMAL => (0u8, 0u8),
+            RARITY_MAGIC => (1u8, 1u8),
+            _ => (builder.max_p, builder.max_s),
+        };
+        if hp + seed.junk_p <= cap_p && hs + seed.junk_s <= cap_s {
+            state_to_idx.insert(seed, 1);
+            states.push(seed);
+            raw_actions_by_state.push(Vec::new());
+            queue.push_back(1);
+        }
+    }
 
     while let Some(u) = queue.pop_front() {
         let st = states[u];
@@ -4930,5 +5170,262 @@ mod tests {
                 .all(|r| !(r.state.fractured == FRAC_BREACH_ONLY && r.action == "Fracturing Orb")),
             "Fracturing Orb must never be emitted after Essence of the Breach"
         );
+    }
+
+    #[test]
+    fn k18_full_side_sinistral_dextral_necromancy_exact_odds_unfractured_and_1frac() {
+        let db = Poe2Db::load_from_str(
+            r#"{
+              "Gloves (INT)": {
+                "prefix": [
+                  {"family": "LocalEnergyShield", "tags": ["defences"], "tiers": [
+                    {"ilvl": 78, "weight": 250, "weight_known": true, "str": "+(50—60) to maximum Energy Shield", "name": "Resplendent"}
+                  ]},
+                  {"family": "LocalIncreasedEnergyShieldPercent", "tags": ["defences"], "tiers": [
+                    {"ilvl": 78, "weight": 250, "weight_known": true, "str": "(80—95)% increased Energy Shield", "name": "Unfaltering"}
+                  ]},
+                  {"family": "IncreasedLife", "tags": ["life"], "tiers": [
+                    {"ilvl": 72, "weight": 1000, "weight_known": true, "str": "+(70—79) to maximum Life", "name": "Athlete's"}
+                  ]},
+                  {"family": "IncreasedMana", "tags": ["mana"], "tiers": [
+                    {"ilvl": 65, "weight": 1000, "weight_known": true, "str": "+(55—65) to maximum Mana", "name": "Sapphire"}
+                  ]},
+                  {"family": "AddedPhysicalDamage", "tags": ["attack"], "tiers": [
+                    {"ilvl": 40, "weight": 1000, "weight_known": true, "str": "Adds (4—6) to (8—10) Physical Damage to Attacks", "name": "Vicious"}
+                  ]}
+                ],
+                "suffix": [
+                  {"family": "FireResistance", "tags": ["fire", "resistance"], "tiers": [
+                    {"ilvl": 72, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Fire Resistance", "name": "of the Magma"}
+                  ]},
+                  {"family": "ColdResistance", "tags": ["cold", "resistance"], "tiers": [
+                    {"ilvl": 72, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Cold Resistance", "name": "of the Polar"}
+                  ]},
+                  {"family": "LightningResistance", "tags": ["lightning", "resistance"], "tiers": [
+                    {"ilvl": 72, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Lightning Resistance", "name": "of the Tempest"}
+                  ]},
+                  {"family": "Intelligence", "tags": ["attribute"], "tiers": [
+                    {"ilvl": 70, "weight": 1000, "weight_known": true, "str": "+(25—30) to Intelligence", "name": "of the Genius"}
+                  ]}
+                ],
+                "desecrated_prefix": [],
+                "desecrated_suffix": [],
+                "essence": [],
+                "perfect_essence": []
+              }
+            }"#,
+        )
+        .expect("valid gloves db");
+
+        let mut pr = SolverPrices::test_fixture();
+        pr.insert("Preserved Rib", 0.05);
+        pr.insert("Omen of Sinistral Necromancy", 0.50);
+        pr.insert("Omen of Dextral Necromancy", 0.50);
+        pr.insert("Omen of Abyssal Echoes", 0.40);
+
+        let base_spec = MdpSpec {
+            name: "k18 full-side necromancy test".into(),
+            slot_key: "Gloves (INT)".into(),
+            ilvl: 82,
+            start_rarity: StartRarity::Rare,
+            start_hits: vec![0],
+            start_junk_p: 2,
+            start_junk_s: 2,
+            start_desec_state: DESEC_NONE,
+            start_fractured: FRAC_NONE,
+            start_crafted_used: false,
+            targets: vec![
+                TargetModSpec {
+                    label: "T1 Flat ES".into(),
+                    side: AffixSide::Prefix,
+                    families: vec!["LocalEnergyShield".into()],
+                    max_tier: Some(1),
+                    allow_desecrated: true,
+                    allow_essence: true,
+                },
+                TargetModSpec {
+                    label: "T1 %ES".into(),
+                    side: AffixSide::Prefix,
+                    families: vec!["LocalIncreasedEnergyShieldPercent".into()],
+                    max_tier: Some(1),
+                    allow_desecrated: true,
+                    allow_essence: true,
+                },
+                TargetModSpec {
+                    label: "T1 Fire Res".into(),
+                    side: AffixSide::Suffix,
+                    families: vec!["FireResistance".into()],
+                    max_tier: Some(1),
+                    allow_desecrated: true,
+                    allow_essence: true,
+                },
+            ],
+            recovery: RecoveryConfig {
+                base_cost_div: 1.0,
+                ..RecoveryConfig::default()
+            },
+            market_price_div: Some(25.0),
+            allow_catalysts: false,
+            allow_desecrate: true,
+            allow_lord_omens: false,
+            allow_annul: true,
+            allow_chaos: true,
+            allow_omen_of_light: true,
+            allow_essences: false,
+            allow_fracture: false,
+            side_split: false,
+            rollouts: 0,
+            seed: 42,
+            max_states: None,
+        };
+
+        // 1. Unfractured 3P/2S (1 prefix hit + 2 prefix junk, 2 suffix junk -> open_p=0, open_s=1):
+        //    Sinistral Necro (replace) MUST be emitted even though opposite side has < 3 mods!
+        let mut builder_u = CraftMdpBuilder::new(&db, &base_spec, &pr, &[]).expect("builder");
+        let st_unfrac = MdpState {
+            rarity: RARITY_RARE,
+            hit_mask: 0b001, // bit 0 = T1 Flat ES
+            junk_p: 2,
+            junk_s: 2,
+            desec_state: DESEC_NONE,
+            fractured: FRAC_NONE,
+            crafted_used: false,
+            crafted_junk: false,
+        };
+        let mut acts_u = Vec::new();
+        builder_u.push_desecrate_actions(st_unfrac, &mut acts_u);
+        let sin_u = acts_u
+            .iter()
+            .find(|a| a.name == "Preserved Rib (prefix) + Sinistral Necro (replace)")
+            .expect("unfractured 3P/2S must emit Sinistral Necro (replace)");
+        // Exact sum of probabilities == 1.0
+        let sum_u: f64 = sin_u.transitions.iter().map(|&(_, p)| p).sum();
+        assert!((sum_u - 1.0).abs() < 1e-12, "sum={sum_u}");
+        // Exact 2/3 branch keeps bit 0 intact (removes 1 of 2 junk prefixes), 1/3 branch removes bit 0
+        // (and could re-roll bit 0, so P(bit 0 lost & desec miss -> hit_mask=0, junk_p=3) +
+        //  P(bit 0 lost & re-hit target 1 -> hit_mask=0b010) + P(bit 0 lost & re-hit target 0)):
+        // Check exact conditional removal distribution directly:
+        let rem_u = builder_u.removal_transitions(st_unfrac, AffixSide::Prefix, |s| s);
+        let p_rem_junk: f64 = rem_u
+            .iter()
+            .filter(|&&(s, _)| s.hit_mask == 0b001 && s.junk_p == 1)
+            .map(|&(_, p)| p)
+            .sum();
+        let p_rem_hit0: f64 = rem_u
+            .iter()
+            .filter(|&&(s, _)| s.hit_mask == 0b000 && s.junk_p == 2)
+            .map(|&(_, p)| p)
+            .sum();
+        assert!(
+            (p_rem_junk - 2.0 / 3.0).abs() < 1e-12 && (p_rem_hit0 - 1.0 / 3.0).abs() < 1e-12,
+            "unfractured 3P/2S must have exact 2/3 junk vs 1/3 hit removal: {rem_u:?}"
+        );
+        // Every post-reveal state must have desec_state != DESEC_NONE and total prefixes == 3.
+        for &(nxt, p) in &sin_u.transitions {
+            assert!(p > 0.0);
+            assert_ne!(nxt.desec_state, DESEC_NONE);
+            let (hp, _) = builder_u.hit_counts(nxt.hit_mask);
+            assert_eq!(hp + nxt.junk_p, 3, "prefix side must stay 3/3: {nxt:?}");
+        }
+        // Must NOT emit full-side Necromancy when an existing desecrated mod is already present.
+        let mut acts_desec = Vec::new();
+        builder_u.push_desecrate_actions(
+            MdpState {
+                desec_state: DESEC_JUNK,
+                ..st_unfrac
+            },
+            &mut acts_desec,
+        );
+        assert!(
+            acts_desec.is_empty(),
+            "existing desecrated mod must block all desecrate actions"
+        );
+
+        // 2. 1-Fractured 3P/2S (`FRAC_HIT`, bit 0 fractured + 2 unfractured junk prefixes):
+        //    Sinistral Necro (replace) MUST NEVER remove fractured bit 0 (100% removes junk)!
+        let mut spec_1f = base_spec.clone();
+        spec_1f.start_fractured = FRAC_HIT;
+        let mut builder_1f = CraftMdpBuilder::new(&db, &spec_1f, &pr, &[]).expect("builder 1f");
+        let st_1f_1hit = MdpState {
+            rarity: RARITY_RARE,
+            hit_mask: 0b001, // bit 0 fractured!
+            junk_p: 2,
+            junk_s: 2,
+            desec_state: DESEC_NONE,
+            fractured: FRAC_HIT,
+            crafted_used: false,
+            crafted_junk: false,
+        };
+        let mut acts_1f = Vec::new();
+        builder_1f.push_desecrate_actions(st_1f_1hit, &mut acts_1f);
+        let sin_1f = acts_1f
+            .iter()
+            .find(|a| a.name == "Preserved Rib (prefix) + Sinistral Necro (replace)")
+            .expect("1-fractured 3P/2S must emit Sinistral Necro (replace)");
+        let sum_1f: f64 = sin_1f.transitions.iter().map(|&(_, p)| p).sum();
+        assert!((sum_1f - 1.0).abs() < 1e-12, "sum_1f={sum_1f}");
+        for &(nxt, _) in &sin_1f.transitions {
+            assert_ne!(
+                nxt.hit_mask & 0b001,
+                0,
+                "fractured bit 0 MUST NEVER be removed by Sinistral Necro (replace): {nxt:?}"
+            );
+        }
+
+        // 3. 1-Fractured 3P/2S with 2 prefix hits (bit 0 fractured, bit 1 unfractured) + 1 junk
+        //    prefix (and a 3rd unfilled prefix target): exact 1/2 odds between unfractured bit 1
+        //    and the 1 junk prefix, and 0% risk to fractured bit 0!
+        let mut spec_3p = spec_1f.clone();
+        spec_3p.targets[2] = TargetModSpec {
+            label: "T1 Life".into(),
+            side: AffixSide::Prefix,
+            families: vec!["IncreasedLife".into()],
+            max_tier: Some(1),
+            allow_desecrated: true,
+            allow_essence: true,
+        };
+        let mut builder_3p = CraftMdpBuilder::new(&db, &spec_3p, &pr, &[]).expect("builder 3p");
+        let st_1f_2hit = MdpState {
+            rarity: RARITY_RARE,
+            hit_mask: 0b011, // bit 0 fractured, bit 1 unfractured
+            junk_p: 1,
+            junk_s: 2,
+            desec_state: DESEC_NONE,
+            fractured: FRAC_HIT,
+            crafted_used: false,
+            crafted_junk: false,
+        };
+        let rem_1f_2hit = builder_3p.removal_transitions(st_1f_2hit, AffixSide::Prefix, |s| s);
+        let p_drop_junk: f64 = rem_1f_2hit
+            .iter()
+            .filter(|&&(s, _)| s.hit_mask == 0b011 && s.junk_p == 0)
+            .map(|&(_, p)| p)
+            .sum();
+        let p_drop_hit1: f64 = rem_1f_2hit
+            .iter()
+            .filter(|&&(s, _)| s.hit_mask == 0b001 && s.junk_p == 1)
+            .map(|&(_, p)| p)
+            .sum();
+        assert!(
+            (p_drop_junk - 0.5).abs() < 1e-12 && (p_drop_hit1 - 0.5).abs() < 1e-12,
+            "1-frac 3P/2S with 2 unfractured prefixes must have exact 1/2 removal odds: {rem_1f_2hit:?}"
+        );
+        let mut acts_3p = Vec::new();
+        builder_3p.push_desecrate_actions(st_1f_2hit, &mut acts_3p);
+        let sin_3p = acts_3p
+            .iter()
+            .find(|a| a.name == "Preserved Rib (prefix) + Sinistral Necro (replace)")
+            .expect("1-frac 3P/2S with 2 hits + 1 junk must emit Sinistral Necro (replace)");
+        for &(nxt, _) in &sin_3p.transitions {
+            assert_ne!(
+                nxt.hit_mask & 0b001,
+                0,
+                "fractured bit 0 MUST NEVER be removed: {nxt:?}"
+            );
+        }
+
+        // 4. Full MDP solve with full-side Necromancy enabled converges with residual < 1e-10.
+        let sol = solve_mdp(&db, &spec_1f, &pr).expect("1-frac MDP with full-side necro solves");
+        assert!(sol.bellman_residual < 1e-10, "residual={}", sol.bellman_residual);
     }
 }
