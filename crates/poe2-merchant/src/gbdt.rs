@@ -17,6 +17,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 /// Synthetic feature key for the learned base-type prior price in Exalted Orbs.
 pub const GBDT_BASE_PRIOR_FEAT: &str = "__base_prior_ex__";
 
+/// Synthetic structural feature key for the explicit affix count on the item (`0..=6` on gear,
+/// `0..=4` on jewels — aligned across Trade2 `live_surface`, `live_comps`, Ange sales, and
+/// clipboard `ParsedItem`, with automatic non-header feature-count fallback when omitted).
+pub const GBDT_AFFIX_COUNT_FEAT: &str = "__affix_count__";
+
 /// Derived indicator feature (`1.0` when neither `Item Rarity: Normal` nor `Item Rarity: Magic`
 /// is present) automatically included whenever a slot observes non-Rare training examples.
 pub const GBDT_RARITY_RARE_FEAT: &str = "Item Rarity: Rare";
@@ -25,7 +30,7 @@ pub const GBDT_RARITY_RARE_FEAT: &str = "Item Rarity: Rare";
 pub const GBDT_MIN_SAMPLES: usize = 30;
 
 /// Default number of shallow boosted trees trained per slot (validated via out-of-sample CV).
-pub const GBDT_N_TREES: usize = 96;
+pub const GBDT_N_TREES: usize = 128;
 /// Default maximum decision depth per tree (depth 3 captures up to 3-way interactions cleanly).
 pub const GBDT_MAX_DEPTH: usize = 3;
 /// Default shrinkage learning rate per tree.
@@ -131,8 +136,9 @@ pub struct SlotGbdtModel {
     pub train_mae_log: f64,
 }
 
-fn is_header_or_rarity_feature(key: &str) -> bool {
+pub fn is_gbdt_header_or_rarity_feature(key: &str) -> bool {
     key == GBDT_BASE_PRIOR_FEAT
+        || key == GBDT_AFFIX_COUNT_FEAT
         || key.starts_with("Energy Shield:")
         || key.starts_with("Armour:")
         || key.starts_with("Evasion Rating:")
@@ -253,6 +259,7 @@ impl SlotGbdtModel {
             y: f64,
             w: f64,
             base_prior: f64,
+            affix_count: f64,
             feats: Vec<(String, f64)>,
         }
         let mut cleaned_rows: Vec<CleanedRow> = Vec::with_capacity(n);
@@ -264,10 +271,15 @@ impl SlotGbdtModel {
             let mut row_feats: Vec<(String, f64)> = Vec::with_capacity(ex.features.len() + 2);
             let mut seen_in_row: HashSet<String> = HashSet::new();
             let mut is_normal_or_magic = false;
+            let mut explicit_affix_count: Option<f64> = None;
 
             for (mk, roll) in &ex.features {
                 let mk_t = mk.trim();
                 if mk_t.is_empty() || !roll.is_finite() {
+                    continue;
+                }
+                if mk_t == GBDT_AFFIX_COUNT_FEAT {
+                    explicit_affix_count = Some(roll.clamp(0.0, 12.0));
                     continue;
                 }
                 if is_redundant_local_header_mod(
@@ -285,7 +297,7 @@ impl SlotGbdtModel {
                     is_normal_or_magic = true;
                     has_non_rare = true;
                 }
-                if is_header_or_rarity_feature(mk_t) {
+                if is_gbdt_header_or_rarity_feature(mk_t) {
                     header_feats.entry(low.clone()).or_insert_with(|| mk_t.to_string());
                 } else if seen_in_row.insert(low.clone()) {
                     mod_counts
@@ -299,12 +311,14 @@ impl SlotGbdtModel {
                 row_feats.push((GBDT_RARITY_RARE_FEAT.to_string(), 1.0));
             }
             let base_prior = base_ex_lookup(ex.base_type.trim()).clamp(0.2, 50_000.0);
+            let affix_count = explicit_affix_count.unwrap_or(seen_in_row.len() as f64);
             let y = ex.price_ex.ln();
             let w = ex.sample_weight.clamp(0.1, 3.0);
             cleaned_rows.push(CleanedRow {
                 y,
                 w,
                 base_prior,
+                affix_count,
                 feats: row_feats,
             });
         }
@@ -312,8 +326,9 @@ impl SlotGbdtModel {
         let mut mod_list: Vec<(String, usize)> = mod_counts.into_values().collect();
         mod_list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
-        let mut feature_names: Vec<String> = Vec::with_capacity(header_feats.len() + top_mod_features + 2);
+        let mut feature_names: Vec<String> = Vec::with_capacity(header_feats.len() + top_mod_features + 3);
         feature_names.push(GBDT_BASE_PRIOR_FEAT.to_string());
+        feature_names.push(GBDT_AFFIX_COUNT_FEAT.to_string());
         for canon in header_feats.into_values() {
             if !feature_names.iter().any(|f| f.eq_ignore_ascii_case(&canon)) {
                 feature_names.push(canon);
@@ -345,6 +360,9 @@ impl SlotGbdtModel {
         let base_prior_idx = feat_idx_by_low
             .get(&GBDT_BASE_PRIOR_FEAT.to_ascii_lowercase())
             .copied();
+        let affix_count_idx = feat_idx_by_low
+            .get(&GBDT_AFFIX_COUNT_FEAT.to_ascii_lowercase())
+            .copied();
 
         // 2. Build column-major feature matrix `cols[f][i]`, targets `ys`, and sample weights `ws`.
         let mut cols: Vec<Vec<f64>> = vec![vec![0.0_f64; n]; n_feats];
@@ -360,6 +378,9 @@ impl SlotGbdtModel {
             wy_sum += row.w * row.y;
             if let Some(bp_idx) = base_prior_idx {
                 cols[bp_idx][row_i] = row.base_prior;
+            }
+            if let Some(ac_idx) = affix_count_idx {
+                cols[ac_idx][row_i] = row.affix_count;
             }
             for (mk, roll) in &row.feats {
                 if let Some(&fi) = feat_idx_by_low.get(&mk.to_ascii_lowercase()) {
@@ -454,9 +475,23 @@ impl SlotGbdtModel {
                 .copied()
                 .unwrap_or(0.0)
                 > 0.5;
+        let explicit_ac = feat_map
+            .get(GBDT_AFFIX_COUNT_FEAT)
+            .copied()
+            .filter(|v| v.is_finite() && *v >= 0.0);
+        let affix_count = explicit_ac.unwrap_or_else(|| {
+            feat_map
+                .iter()
+                .filter(|(k, v)| {
+                    v.is_finite() && v.abs() > 1e-12 && !is_gbdt_header_or_rarity_feature(k)
+                })
+                .count() as f64
+        });
         for (idx, fname) in self.feature_names.iter().enumerate() {
             if fname == GBDT_BASE_PRIOR_FEAT {
                 feat_vec[idx] = base_prior_ex.clamp(0.2, 50_000.0);
+            } else if fname == GBDT_AFFIX_COUNT_FEAT {
+                feat_vec[idx] = affix_count;
             } else if fname == GBDT_RARITY_RARE_FEAT {
                 feat_vec[idx] = if is_non_rare { 0.0 } else { 1.0 };
             } else if let Some(&v) = feat_map.get(fname.as_str()) {
@@ -936,6 +971,78 @@ Item Level: 82";
             "Rare-only synergy rule must NOT apply to Normal 2S base ({:.4}d vs {:.4}d)",
             norm_with_ov.price_div,
             norm_plain.price_div
+        );
+    }
+
+    #[test]
+    fn gbdt_affix_count_separates_open_slot_from_full_rare_with_fallback() {
+        // Pure affix-count ground truth: identical base + core mod, but 3-mod open-slot Rare
+        // (craftable base) trades at 12.0d vs 6-mod full Rare at 1.5d.
+        let mut examples = Vec::new();
+        for i in 0..24 {
+            let es = 260.0 + (i as f64) * 2.0;
+            examples.push(SlotTrainingExample {
+                base_type: "Vaal Gloves".to_string(),
+                price_ex: 12.0 * 250.0,
+                features: vec![
+                    ("Energy Shield: #".to_string(), es),
+                    ("+#% to Fire Resistance".to_string(), 38.0),
+                    (GBDT_AFFIX_COUNT_FEAT.to_string(), 3.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: 1_750_000_000,
+            });
+            examples.push(SlotTrainingExample {
+                base_type: "Vaal Gloves".to_string(),
+                price_ex: 1.5 * 250.0,
+                features: vec![
+                    ("Energy Shield: #".to_string(), es),
+                    ("+#% to Fire Resistance".to_string(), 38.0),
+                    (GBDT_AFFIX_COUNT_FEAT.to_string(), 6.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: 1_750_000_000,
+            });
+        }
+
+        let model = SlotGbdtModel::fit(&examples, |_| 100.0, "Gloves (INT)").expect("fit gbdt");
+        assert!(
+            model.feature_names.iter().any(|f| f == GBDT_AFFIX_COUNT_FEAT),
+            "GBDT must always register {GBDT_AFFIX_COUNT_FEAT}: {:?}",
+            model.feature_names
+        );
+
+        let mut open_map: HashMap<&str, f64> = HashMap::new();
+        open_map.insert("Energy Shield: #", 275.0);
+        open_map.insert("+#% to Fire Resistance", 38.0);
+        open_map.insert(GBDT_AFFIX_COUNT_FEAT, 3.0);
+
+        let mut full_map: HashMap<&str, f64> = HashMap::new();
+        full_map.insert("Energy Shield: #", 275.0);
+        full_map.insert("+#% to Fire Resistance", 38.0);
+        full_map.insert(GBDT_AFFIX_COUNT_FEAT, 6.0);
+
+        let open_div = model.predict_log_ex(&open_map, 100.0).exp() / 250.0;
+        let full_div = model.predict_log_ex(&full_map, 100.0).exp() / 250.0;
+        assert!(
+            open_div > 9.0 && full_div < 2.5,
+            "__affix_count__ must cleanly separate 3-mod ({open_div:.2}d) from 6-mod ({full_div:.2}d)"
+        );
+
+        // When explicit __affix_count__ is omitted, predict_log_ex automatically counts
+        // non-header/non-rarity mods in feat_map as fallback.
+        let mut fallback_6: HashMap<&str, f64> = HashMap::new();
+        fallback_6.insert("Energy Shield: #", 275.0);
+        fallback_6.insert("+#% to Fire Resistance", 38.0);
+        fallback_6.insert("+#% to Cold Resistance", 30.0);
+        fallback_6.insert("+#% to Lightning Resistance", 30.0);
+        fallback_6.insert("+# to Intelligence", 25.0);
+        fallback_6.insert("+# to Dexterity", 25.0);
+        fallback_6.insert("+# to Strength", 25.0);
+        let fallback_div = model.predict_log_ex(&fallback_6, 100.0).exp() / 250.0;
+        assert!(
+            (fallback_div - full_div).abs() < 0.25,
+            "implicit 6-mod fallback ({fallback_div:.2}d) must match explicit 6-mod ({full_div:.2}d)"
         );
     }
 }

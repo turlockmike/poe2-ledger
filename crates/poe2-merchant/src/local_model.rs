@@ -13,7 +13,8 @@
 
 use crate::ange::{AngeSale, load_ange_sales_cache};
 use crate::gbdt::{
-    GBDT_BASE_PRIOR_FEAT, GBDT_MIN_SAMPLES, GBDT_RARITY_RARE_FEAT, GbdtConfig, SlotGbdtModel,
+    GBDT_AFFIX_COUNT_FEAT, GBDT_BASE_PRIOR_FEAT, GBDT_MIN_SAMPLES, GBDT_RARITY_RARE_FEAT,
+    GbdtConfig, SlotGbdtModel, is_gbdt_header_or_rarity_feature,
 };
 use crate::history::CraftHistoryRecord;
 use crate::live_comps::{IngestedLiveCompRecord, PriceReliability, strip_poe2_markup};
@@ -812,7 +813,7 @@ fn is_pseudo_or_template_factor(text: &str) -> bool {
         return true;
     }
     let low = t.to_ascii_lowercase();
-    if low.starts_with("pseudo_") {
+    if low.starts_with("pseudo_") || (low.starts_with("__") && low.ends_with("__")) {
         return true;
     }
     // Raw template lines emitted by poe2price (e.g. "# to maximum Energy Shield (Local)") have `#`
@@ -1045,6 +1046,18 @@ pub fn extract_model_features(item_text: &str, parsed: &ParsedItem) -> Vec<(Stri
         } else {
             out.push((unified_key.to_string(), max_specific_spell_level));
         }
+    }
+
+    if !out.is_empty() {
+        let explicit_affix_count = parsed
+            .mods
+            .iter()
+            .filter(|m| {
+                let trimmed = m.text.trim();
+                !trimmed.is_empty() && !trimmed.to_ascii_lowercase().starts_with("desecrated ")
+            })
+            .count() as f64;
+        out.push((GBDT_AFFIX_COUNT_FEAT.to_string(), explicit_affix_count));
     }
 
     out
@@ -1371,13 +1384,21 @@ impl LocalFactorModel {
             (peer, true)
         } else {
             return LocalModelPrediction {
-                unseen_mods: features.iter().map(|(k, _)| k.clone()).collect(),
+                unseen_mods: features
+                    .iter()
+                    .filter(|(k, _)| k != GBDT_AFFIX_COUNT_FEAT)
+                    .map(|(k, _)| k.clone())
+                    .collect(),
                 ..Default::default()
             };
         };
         let Some(slot) = self.slots.get(effective_slot_key) else {
             return LocalModelPrediction {
-                unseen_mods: features.iter().map(|(k, _)| k.clone()).collect(),
+                unseen_mods: features
+                    .iter()
+                    .filter(|(k, _)| k != GBDT_AFFIX_COUNT_FEAT)
+                    .map(|(k, _)| k.clone())
+                    .collect(),
                 ..Default::default()
             };
         };
@@ -1399,7 +1420,11 @@ impl LocalFactorModel {
 
         let Some(base_stat) = base_stat else {
             return LocalModelPrediction {
-                unseen_mods: features.iter().map(|(k, _)| k.clone()).collect(),
+                unseen_mods: features
+                    .iter()
+                    .filter(|(k, _)| k != GBDT_AFFIX_COUNT_FEAT)
+                    .map(|(k, _)| k.clone())
+                    .collect(),
                 ..Default::default()
             };
         };
@@ -1438,7 +1463,14 @@ impl LocalFactorModel {
         let has_ev_hdr = features.iter().any(|(k, v)| k == "Evasion Rating: #" && *v > 0.0);
         let has_dps_hdr = features.iter().any(|(k, v)| k == "Weapon DPS: #" && *v > 0.0);
 
+        let mut explicit_affix_count_opt: Option<f64> = None;
         for (mod_key, roll) in features {
+            if mod_key == GBDT_AFFIX_COUNT_FEAT {
+                if roll.is_finite() && *roll >= 0.0 {
+                    explicit_affix_count_opt = Some(roll.clamp(0.0, 12.0));
+                }
+                continue;
+            }
             let is_header = mod_key.starts_with("Quality")
                 || mod_key.starts_with("Rune Sockets:")
                 || mod_key.starts_with("Energy Shield:")
@@ -1579,6 +1611,7 @@ impl LocalFactorModel {
             let mut feat_vec = vec![0.0_f64; gbdt.feature_names.len()];
             let mut mapped_idxs: Vec<Option<usize>> = Vec::with_capacity(feat_infos.len());
             let mut is_non_rare = false;
+            let mut seen_affixes: HashSet<String> = HashSet::new();
 
             for info in &feat_infos {
                 if info.is_redundant_hdr {
@@ -1591,6 +1624,9 @@ impl LocalFactorModel {
                 {
                     is_non_rare = true;
                 }
+                if !is_gbdt_header_or_rarity_feature(info.mod_key) {
+                    seen_affixes.insert(info.mod_key.to_ascii_lowercase());
+                }
                 let matched_idx = gbdt
                     .feature_names
                     .iter()
@@ -1600,9 +1636,14 @@ impl LocalFactorModel {
                 }
                 mapped_idxs.push(matched_idx);
             }
+            let affix_count = explicit_affix_count_opt.unwrap_or(seen_affixes.len() as f64);
+            let mut affix_count_idx: Option<usize> = None;
             for (fi, fname) in gbdt.feature_names.iter().enumerate() {
                 if fname == GBDT_BASE_PRIOR_FEAT {
                     feat_vec[fi] = base_prior_raw;
+                } else if fname == GBDT_AFFIX_COUNT_FEAT {
+                    feat_vec[fi] = affix_count;
+                    affix_count_idx = Some(fi);
                 } else if fname == GBDT_RARITY_RARE_FEAT {
                     feat_vec[fi] = if is_non_rare { 0.0 } else { 1.0 };
                 }
@@ -1653,15 +1694,26 @@ impl LocalFactorModel {
                         continue;
                     };
                     let canon_fn = &gbdt.feature_names[fi];
-                    if canon_fn == GBDT_BASE_PRIOR_FEAT || canon_fn == GBDT_RARITY_RARE_FEAT {
+                    if canon_fn == GBDT_BASE_PRIOR_FEAT
+                        || canon_fn == GBDT_AFFIX_COUNT_FEAT
+                        || canon_fn == GBDT_RARITY_RARE_FEAT
+                    {
                         continue;
                     }
                     let saved = feat_vec[fi];
                     feat_vec[fi] = 0.0;
+                    let dec_affix = !is_gbdt_header_or_rarity_feature(canon_fn)
+                        && saved.abs() > 1e-12;
+                    if dec_affix && let Some(ac_i) = affix_count_idx {
+                        feat_vec[ac_i] = (feat_vec[ac_i] - 1.0).max(0.0);
+                    }
                     let without_log = gbdt
                         .predict_log_ex_from_vec(&feat_vec)
                         .clamp(min_log, max_log);
                     feat_vec[fi] = saved;
+                    if dec_affix && let Some(ac_i) = affix_count_idx {
+                        feat_vec[ac_i] = affix_count;
+                    }
                     let loo_log = (raw_gbdt_log - without_log).clamp(MIN_LOG_MULT, MAX_LOG_MULT);
                     let eff_log = (alpha * loo_log + (1.0 - alpha) * info.add_log)
                         .clamp(MIN_LOG_MULT, MAX_LOG_MULT);
@@ -1893,7 +1945,9 @@ impl LocalFactorModel {
             .map(|mf| normalize_mod_key_and_roll(&mf.text).0.to_ascii_lowercase())
             .collect();
         for (mod_key, roll) in extract_model_features(item_text, parsed) {
-            if emitted.contains(&mod_key.to_ascii_lowercase()) {
+            if mod_key == GBDT_AFFIX_COUNT_FEAT
+                || emitted.contains(&mod_key.to_ascii_lowercase())
+            {
                 continue;
             }
             // Never dilute chase skill/spirit/ms mods with neutral priors
@@ -2127,7 +2181,7 @@ impl LocalFactorModel {
             let mut bks: Vec<BucketKey> = Vec::with_capacity(ex.features.len());
             let mut seen_mods_in_ex: HashSet<String> = HashSet::new();
             for (mk, roll) in &ex.features {
-                if mk.trim().is_empty() || !roll.is_finite() {
+                if mk.trim().is_empty() || mk == GBDT_AFFIX_COUNT_FEAT || !roll.is_finite() {
                     continue;
                 }
                 if is_redundant_local_header_mod(
@@ -3669,6 +3723,15 @@ fn extract_features_from_live_surface_row(
         }
     }
 
+    if !feats.is_empty()
+        && let Some(ac) = row.get("affix_count").and_then(serde_json::Value::as_f64)
+        && ac.is_finite()
+        && ac >= 0.0
+        && seen.insert(GBDT_AFFIX_COUNT_FEAT.to_string())
+    {
+        feats.push((GBDT_AFFIX_COUNT_FEAT.to_string(), ac.clamp(0.0, 12.0)));
+    }
+
     feats
 }
 
@@ -4135,6 +4198,7 @@ pub fn discover_slot_archetypes(
                 || mk.starts_with("Quality")
                 || mk.starts_with("Rune Sockets:")
                 || mk.starts_with("Item Rarity:")
+                || mk == GBDT_AFFIX_COUNT_FEAT
             {
                 continue;
             }
@@ -4997,6 +5061,19 @@ fn extract_ange_sale_example(
     if features.is_empty() {
         return None;
     }
+    let exp_affix_count = sale
+        .mods
+        .iter()
+        .filter(|m| {
+            let low = m.trim().to_ascii_lowercase();
+            !low.is_empty()
+                && !low.starts_with("desecrated ")
+                && !low.ends_with("(imp)")
+                && !low.ends_with("(implicit)")
+                && !low.ends_with("(rune)")
+        })
+        .count() as f64;
+    features.push((GBDT_AFFIX_COUNT_FEAT.to_string(), exp_affix_count));
     let ts = parse_utc_to_epoch(&sale.time_utc, now_s);
     Some(AngeEvalExample {
         time_utc: sale.time_utc.clone(),
@@ -8427,6 +8504,133 @@ Item Level: 82
                 .any(|(k, v)| k == "Weapon DPS: #" && *v > 650.0 && *v < 800.0),
             "legacy 0-dps weapon must still project DPS from base_items_1_0.json, got {:?}",
             legacy_qs_ex.example.features
+        );
+    }
+
+    #[test]
+    fn aligned_affix_count_emitted_across_sources_and_excluded_from_additive_curves() {
+        let pdb = Poe2Db::empty();
+        let now_s = 1_750_000_000u64;
+        let epd = 300.0;
+
+        // 1. Clipboard item with implicit + rune + 3 revealed mods + 1 veiled placeholder -> count = 3.
+        let txt = "\
+Item Class: Gloves
+Rarity: Rare
+Test Grip
+Vaal Gloves
+--------
+Energy Shield: 240 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+36% increased Armour, Evasion and Energy Shield (rune)
+--------
++52 to maximum Energy Shield
+85% increased Energy Shield
++35% to Fire Resistance
+Desecrated Suffix";
+        let parsed = parse_poe2_item(txt, &pdb).expect("parse item");
+        let clip_feats = extract_model_features(txt, &parsed);
+        let clip_ac = clip_feats
+            .iter()
+            .find(|(k, _)| k == GBDT_AFFIX_COUNT_FEAT)
+            .map(|(_, v)| *v);
+        assert_eq!(clip_ac, Some(3.0), "clipboard __affix_count__ must exclude runes & veiled placeholders: {clip_feats:?}");
+
+        // 2. live_surface row with explicit `affix_count: 6` preserves exact 6 even when key_stats has only 2 lines.
+        let surf_row = serde_json::json!({
+            "base_type": "Vaal Gloves",
+            "proj_es": 260.0,
+            "sockets": 2,
+            "affix_count": 6,
+            "key_stats": ["+35% to Fire Resistance", "+28 to Intelligence"],
+        });
+        let surf_feats = extract_features_from_live_surface_row(&surf_row, "Gloves (INT)");
+        let surf_ac = surf_feats
+            .iter()
+            .find(|(k, _)| k == GBDT_AFFIX_COUNT_FEAT)
+            .map(|(_, v)| *v);
+        assert_eq!(surf_ac, Some(6.0), "live_surface must preserve real affix_count: {surf_feats:?}");
+
+        // 3. Ange sale excludes (implicit)/(rune)/desecrated placeholders from __affix_count__.
+        let sale = AngeSale {
+            id: "ac-1".into(),
+            time_utc: "2026-12-28T10:00:00Z".into(),
+            item_name: "Test Ring".into(),
+            base_type: "Amethyst Ring".into(),
+            slot_label: "Ring".into(),
+            ilvl: 82,
+            rarity: "Rare".into(),
+            price_amount: 4.0,
+            price_currency: "divine".into(),
+            price_label: "4d".into(),
+            price_div: 4.0,
+            mods: vec![
+                "+13% to Chaos Resistance (implicit)".into(),
+                "+88 to maximum Life".into(),
+                "+35% to Fire Resistance".into(),
+                "+34% to Cold Resistance".into(),
+                "+22% to Chaos Resistance".into(),
+            ],
+            ..Default::default()
+        };
+        let ange_ex = extract_ange_sale_example(&sale, epd, &pdb, now_s, true).expect("ange ex");
+        let ange_ac = ange_ex
+            .example
+            .features
+            .iter()
+            .find(|(k, _)| k == GBDT_AFFIX_COUNT_FEAT)
+            .map(|(_, v)| *v);
+        assert_eq!(ange_ac, Some(4.0), "ange __affix_count__ must exclude implicits: {:?}", ange_ex.example.features);
+
+        // 4. Fitting a slot never creates an additive ModFactorCurve or unseen_mods entry for __affix_count__.
+        let mut examples = Vec::new();
+        for i in 0..36 {
+            examples.push(SlotTrainingExample {
+                base_type: "Vaal Gloves".into(),
+                price_ex: if i % 2 == 0 { 10.0 * epd } else { 1.0 * epd },
+                features: vec![
+                    ("Energy Shield: #".into(), if i % 2 == 0 { 280.0 } else { 80.0 }),
+                    ("+#% to Fire Resistance".into(), 35.0),
+                    (GBDT_AFFIX_COUNT_FEAT.into(), if i % 2 == 0 { 4.0 } else { 6.0 }),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+        let mut model = LocalFactorModel::new("Conquerors of Wraeclast");
+        let ov = ModelOverridesFile::default();
+        assert!(model.fit_slot_from_examples(&ov, "Gloves (INT)", &examples, now_s) > 0);
+        let slot = &model.slots["Gloves (INT)"];
+        assert!(
+            !slot.mods.contains_key(GBDT_AFFIX_COUNT_FEAT),
+            "__affix_count__ must never enter additive ModFactorCurve map"
+        );
+        assert!(
+            slot.gbdt
+                .as_ref()
+                .is_some_and(|g| g.feature_names.iter().any(|f| f == GBDT_AFFIX_COUNT_FEAT)),
+            "GBDT must include __affix_count__"
+        );
+        let pred = model.predict_item_local(&ov, "Gloves (INT)", "Vaal Gloves", txt, &parsed, epd);
+        assert!(
+            !pred.unseen_mods.iter().any(|u| u == GBDT_AFFIX_COUNT_FEAT),
+            "__affix_count__ must never appear in unseen_mods: {:?}",
+            pred.unseen_mods
+        );
+        assert!(
+            !pred.mod_factors.iter().any(|mf| mf.text.contains(GBDT_AFFIX_COUNT_FEAT)),
+            "__affix_count__ must never appear in mod_factors: {:?}",
+            pred.mod_factors
+        );
+        // Unmodeled slot early return must also exclude __affix_count__ from unseen_mods.
+        let unmodeled = model.predict_item_local(&ov, "Quiver", "Primed Quiver", txt, &parsed, epd);
+        assert!(
+            !unmodeled.unseen_mods.iter().any(|u| u == GBDT_AFFIX_COUNT_FEAT),
+            "unmodeled slot must exclude __affix_count__ from unseen_mods"
         );
     }
 }
