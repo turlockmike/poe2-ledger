@@ -1044,4 +1044,99 @@ fn mark_of_the_abyssal_lord_is_crafted_and_excluded_from_fracturing_orb_gate() {
     );
 }
 
+#[test]
+fn k17_magic_item_forgemark_and_unveil_fm_parity() {
+    use crate::parser::{parse_poe2_item, state_from_parsed};
+    use crate::solver::compute_legal_moves;
+    use crate::state::{FLG_FM_VEILED, FLG_FRAC, RARITY_MAGIC, SLOT_HELMET, SLOT_RING, SLOT_SCEPTRE};
+
+    let pdb = Poe2Db::empty();
+    let pr = SolverPrices::test_fixture();
+
+    // 1. Unfractured 2-mod Magic i82 Helmet -> Greater (Incurable Hide) + Perfect (Undying Hide),
+    //    NO Base Forgemark (i82 > 64), NO Bloodvial (Rare-only).
+    let magic_helm_2 = concat!(
+        "Item Class: Helmets\nRarity: Magic\nResplendent Ancestral Tiara of the Lightning\n--------\n",
+        "Energy Shield: 165\n--------\nItem Level: 82\n--------\n",
+        "{ Prefix Modifier \"Resplendent\" (Tier: 1) }\n+55 to maximum Energy Shield\n",
+        "{ Suffix Modifier \"of the Lightning\" (Tier: 2) }\n+39% to Lightning Resistance\n",
+    );
+    let p_h = parse_poe2_item(magic_helm_2, &pdb).expect("parse magic helm");
+    let (st_h, meta_h) = state_from_parsed(&p_h);
+    assert!(st_h.is_magic());
+    let mut acts_h = Vec::new();
+    generate_legal_actions(&st_h, &meta_h, &pr, None, &mut acts_h);
+    assert!(
+        acts_h.iter().any(|a| a.kind == ACT_HIDE_35) && acts_h.iter().any(|a| a.kind == ACT_HIDE_S_35),
+        "Unfractured 2-mod Magic i82 Helmet must emit Greater Forgemark on both P and S: {acts_h:?}"
+    );
+    assert!(
+        acts_h.iter().any(|a| a.kind == ACT_HIDE_50) && acts_h.iter().any(|a| a.kind == ACT_HIDE_S_50),
+        "Unfractured 2-mod Magic i82 Helmet must emit Perfect Forgemark on both P and S"
+    );
+    assert!(
+        !acts_h.iter().any(|a| matches!(a.kind, ACT_HIDE_1 | ACT_HIDE_S_1 | ACT_ELDRA | ACT_HIDE_2X_P | ACT_HIDE_2X_S)),
+        "Magic i82 Helmet must NOT emit Base Forgemark (i>64), 2x Forgemark, or Bloodvial"
+    );
+
+    // 2. Unfractured 1-mod Magic i55 Ring -> Base (Vermilion Gold) + Greater (Auric Gold) + Perfect (Eternal Gold)
+    let mut st_ring = CraftState::empty().with_added(pack_mod(1, FAM_GOOD_RES, 2, 50, 38, 0));
+    st_ring.rarity = RARITY_MAGIC;
+    let meta_ring = ItemMeta { slot_id: SLOT_RING, ilvl: 55, ..Default::default() };
+    let mut acts_r = Vec::new();
+    generate_legal_actions(&st_ring, &meta_ring, &pr, None, &mut acts_r);
+    assert!(
+        acts_r.iter().any(|a| a.kind == ACT_HIDE_S_1)
+            && acts_r.iter().any(|a| a.kind == ACT_HIDE_S_35)
+            && acts_r.iter().any(|a| a.kind == ACT_HIDE_S_50),
+        "Unfractured 1-mod Magic i55 Ring must emit Base, Greater, and Perfect Forgemarks: {acts_r:?}"
+    );
+
+    // 3. Unfractured 1-mod Magic i82 Sceptre -> Sanguine Iron + Sovereign Iron
+    let mut st_scep = CraftState::empty().with_added(pack_mod(0, FAM_DEAD_P, 5, 40, 20, 0));
+    st_scep.rarity = RARITY_MAGIC;
+    let meta_scep = ItemMeta { slot_id: SLOT_SCEPTRE, ilvl: 82, ..Default::default() };
+    let mut acts_s = Vec::new();
+    generate_legal_actions(&st_scep, &meta_scep, &pr, None, &mut acts_s);
+    assert!(
+        acts_s.iter().any(|a| a.kind == ACT_HIDE_35) && acts_s.iter().any(|a| a.kind == ACT_HIDE_50),
+        "Unfractured 1-mod Magic i82 Sceptre must emit Greater + Perfect Forgemark: {acts_s:?}"
+    );
+
+    // 4. Magic item with unrevealed Forgemark (`FLG_FM_VEILED`) MUST emit `ACT_UNVEIL_FM`!
+    let mut st_veiled = CraftState::empty()
+        .with_added(pack_mod(0, FAM_HIDE35_VEIL, 1, 35, 0, FLG_FM_VEILED));
+    st_veiled.rarity = RARITY_MAGIC;
+    let meta_h82 = ItemMeta { slot_id: SLOT_HELMET, ilvl: 82, ..Default::default() };
+    let mut acts_v = Vec::new();
+    generate_legal_actions(&st_veiled, &meta_h82, &pr, None, &mut acts_v);
+    assert!(
+        acts_v.iter().any(|a| a.kind == ACT_UNVEIL_FM),
+        "Magic item with unrevealed Forgemark MUST emit ACT_UNVEIL_FM: {acts_v:?}"
+    );
+    assert!(
+        !acts_v.iter().any(|a| matches!(a.kind, ACT_HIDE_1 | ACT_HIDE_35 | ACT_HIDE_50 | ACT_HIDE_S_1 | ACT_HIDE_S_35 | ACT_HIDE_S_50)),
+        "Magic item with pending Forgemark veil must not stack a 2nd Forgemark"
+    );
+
+    // 5. Fractured Magic Helmet MUST emit ZERO Forgemarks and explain Fractured gate in illegal_reasons.
+    let mut st_frac = CraftState::empty()
+        .with_added(pack_mod(0, FAM_DEAD_P, 4, 40, 20, FLG_FRAC))
+        .with_added(pack_mod(1, FAM_GOOD_RES, 2, 50, 38, 0));
+    st_frac.rarity = RARITY_MAGIC;
+    let meta_frac = ItemMeta { slot_id: SLOT_HELMET, ilvl: 82, fractured_item: true, ..Default::default() };
+    let mut acts_f = Vec::new();
+    generate_legal_actions(&st_frac, &meta_frac, &pr, None, &mut acts_f);
+    assert!(
+        !acts_f.iter().any(|a| matches!(a.kind, ACT_HIDE_1 | ACT_HIDE_35 | ACT_HIDE_50 | ACT_HIDE_S_1 | ACT_HIDE_S_35 | ACT_HIDE_S_50)),
+        "Fractured Magic item must NEVER emit Forgemarks"
+    );
+    let rep_f = compute_legal_moves(&p_h, &st_frac, &meta_frac, &pr, &ModPools::default());
+    assert!(
+        rep_f.illegal_reasons.iter().any(|r| r.category == "Forgemarks"),
+        "Fractured Magic item must explain Forgemarks blocked: {:?}",
+        rep_f.illegal_reasons
+    );
+}
+
 

@@ -366,6 +366,16 @@ fn emit_magic_actions(
     cpd: f64,
     out: &mut Vec<Action>,
 ) {
+    let flg = st.flags_union();
+    let has_fm_veiled = (flg & FLG_FM_VEILED) != 0;
+    let fractured = meta.fractured_item || (flg & FLG_FRAC) != 0;
+    if has_fm_veiled {
+        out.push(Action { kind: ACT_UNVEIL_FM, grade_perfect: false, target_idx: -1, cost_d: 0.0 });
+        if filter.inner_ply {
+            return;
+        }
+    }
+
     // Verified live PoE2 1.0: Greater Essences (Magic -> Rare) stamp `FLG_CRAFTED` and consume the crafted cap.
     let crafted_cap = st.eff_crafted_mod_cap(meta);
     let crafted_cnt = (0..(st.len as usize))
@@ -415,6 +425,43 @@ fn emit_magic_actions(
         && let Some(c) = rpr.regal_p
     {
         out.push(Action { kind: ACT_REGAL, grade_perfect: true, target_idx: -1, cost_d: c / cpd });
+    }
+    // Single-target 1x Forgemarks on unfractured Magic items (1-2 mods), matching PoE2 1.0 rules
+    // (`moves/forgemark.rs`: Base i<=64, Greater i>=35 or Jewel, Perfect i>=50; no Bloodvials/2x).
+    if !fractured && !has_fm_veiled && st.len > 0 {
+        let cat = slot_category(meta.slot_id);
+        let (fm35_nm, fm50_nm, _, _) = slot_forgemark_names_for_meta(meta);
+        let has_i50 = cat != CAT_JEWEL && !fm50_nm.is_empty() && fm50_nm != fm35_nm;
+        for i in 0..(st.len as usize) {
+            let m = st.mods[i];
+            if (mod_flags(m) & (FLG_FRAC | FLG_VEILED | FLG_FM_VEILED)) != 0 {
+                continue;
+            }
+            let (k1, k35, k50) = if mod_side(m) == 0 {
+                (ACT_HIDE_1, ACT_HIDE_35, ACT_HIDE_50)
+            } else {
+                (ACT_HIDE_S_1, ACT_HIDE_S_35, ACT_HIDE_S_50)
+            };
+            let tidx = i as i8;
+            if cat != CAT_JEWEL
+                && meta.ilvl <= 64
+                && let Some(c1) = rpr.fm1
+            {
+                out.push(Action { kind: k1, grade_perfect: false, target_idx: tidx, cost_d: c1 / cpd });
+            }
+            if (cat == CAT_JEWEL || meta.ilvl >= 35)
+                && let Some(c35) = rpr.fm35
+            {
+                out.push(Action { kind: k35, grade_perfect: false, target_idx: tidx, cost_d: c35 / cpd });
+            }
+            if has_i50
+                && meta.ilvl >= 50
+                && !filter.inner_ply
+                && let Some(c50) = rpr.fm50
+            {
+                out.push(Action { kind: k50, grade_perfect: false, target_idx: tidx, cost_d: c50 / cpd });
+            }
+        }
     }
     if let Some(an_c) = rpr.annul {
         let (_, unfrac_any, _) =

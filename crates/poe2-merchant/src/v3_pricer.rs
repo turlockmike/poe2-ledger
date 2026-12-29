@@ -878,7 +878,7 @@ pub fn finish_stage_b_live_comps(
             };
             let mod_keys: Vec<String> = extract_model_features(&req.item_text, &parsed)
                 .into_iter()
-                .filter(|(k, _)| k != crate::gbdt::GBDT_AFFIX_COUNT_FEAT)
+                .filter(|(k, _)| !crate::gbdt::is_gbdt_structural_feature(k))
                 .map(|(k, _)| k)
                 .collect();
             if let Err(err) = append_model_observation(

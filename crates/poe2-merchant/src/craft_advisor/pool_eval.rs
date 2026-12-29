@@ -1201,6 +1201,124 @@ pub fn evaluate_full_side_desecrate_move_ex(
     )
 }
 
+/// Evaluate a full-side `Omen of Sinistral / Dextral Necromancy` + Abyssal Lord Omen (`amanamu` /
+/// `kurgal` / `ulaman`) + `Preserved Jawbone` / `Preserved Collarbone` move on a `3/3` full side
+/// with unfractured mod(s) (`removals`):
+/// - When `removals.len() == 1` (e.g. 2/3 Fractured), delegates directly to [`evaluate_lord_pool_move`].
+/// - When `removals.len() > 1`, averages exact `best_offered(pool, true)` over each uniform removal
+///   while reusing the exact `poe2db` Lord pool (`Desecrated::Lord(lord_key)`).
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_full_side_lord_desecrate_move(
+    parsed: &ParsedItem,
+    item_text: &str,
+    side: &str,
+    lord_key: &str,
+    lord_display: &str,
+    removals: &[(usize, f64)],
+    verb_label: &str,
+    pdb: &Poe2Db,
+    model: &LocalFactorModel,
+    overrides: &ModelOverridesFile,
+    root_unified_div: f64,
+) -> Option<ExactPoolEval> {
+    if removals.is_empty() {
+        return None;
+    }
+    if removals.len() == 1 {
+        let (idx, factor) = removals[0];
+        return evaluate_lord_pool_move(
+            parsed,
+            item_text,
+            side,
+            lord_key,
+            lord_display,
+            Some(idx),
+            factor,
+            pdb,
+            model,
+            overrides,
+            root_unified_div,
+        );
+    }
+    let mut dist: Vec<(ScoredPoolMod, f64)> = Vec::new();
+    let mut estimates: Vec<&'static Estimate> = Vec::new();
+    let mut lord_pool_size = 0usize;
+    let mut lord_option_texts: Vec<String> = Vec::new();
+    let mut all_lord_options_shown = false;
+    let mut normal_fill_slots = 0usize;
+    let inv_n = 1.0 / (removals.len() as f64);
+
+    for &(idx, factor) in removals {
+        let base_div = value_without(root_unified_div, Some(idx), factor);
+        let pool = build_scored_pool(
+            parsed,
+            side,
+            0,
+            Desecrated::Lord(lord_key),
+            Some(idx),
+            pdb,
+            model,
+            overrides,
+            base_div,
+        );
+        let mut lord_entries: Vec<ScoredPoolMod> =
+            pool.iter().filter(|e| e.is_lord).cloned().collect();
+        if lord_entries.is_empty() {
+            continue;
+        }
+        lord_entries.sort_by(compare_scored_mods_desc);
+        let (odds, draw) = best_offered(pool, true);
+        if lord_entries.len() > lord_pool_size {
+            lord_pool_size = lord_entries.len();
+            lord_option_texts = lord_entries.iter().map(|e| e.text.clone()).collect();
+            all_lord_options_shown = draw.shows_all_desecrated_only();
+            normal_fill_slots = draw.ordinary_choices();
+        }
+        dist.extend(odds.into_iter().map(|(m, p)| (m, p * inv_n)));
+        for &e in draw.estimates() {
+            if !estimates.contains(&e) {
+                estimates.push(e);
+            }
+        }
+    }
+    if dist.is_empty() || lord_pool_size == 0 {
+        return None;
+    }
+    dist.sort_by(|a, b| compare_scored_mods_desc(&a.0, &b.0));
+    let factor_of = |idx: Option<usize>| {
+        removals.iter().find(|(i, _)| Some(*i) == idx).map_or(1.0, |(_, factor)| *factor)
+    };
+    let ref_div = removals
+        .iter()
+        .map(|&(idx, factor)| value_without(root_unified_div, Some(idx), factor))
+        .fold(root_unified_div, f64::max);
+    let min_base_div = removals
+        .iter()
+        .map(|&(idx, factor)| value_without(root_unified_div, Some(idx), factor))
+        .fold(ref_div, f64::min);
+    let pool_size =
+        dist.iter().map(|(m, _)| (&m.family, &m.text, m.tier)).collect::<HashSet<_>>().len();
+    let mut ev = summarize_pool_move(
+        parsed,
+        item_text,
+        &dist,
+        pool_size,
+        estimates,
+        factor_of,
+        false,
+        true,
+        verb_label,
+        ref_div,
+        min_base_div,
+        None,
+    )?;
+    ev.lord_pool_size = lord_pool_size;
+    ev.lord_option_texts = lord_option_texts;
+    ev.all_lord_options_shown = all_lord_options_shown;
+    ev.normal_fill_slots = normal_fill_slots;
+    Some(ev)
+}
+
 /// Evaluate a Bloodvial / Bloodstone Forgemark (`Bloodvial of Eldra` / `Rithva` / `Sevira` /
 /// `Komaki` / `Bloodstone of Sevira`) directly from `poe2db_1_0.json`'s `bloodmark` table for
 /// `parsed.slot_key`, filtering by `bloodmark_tag` (when non-empty), `side`, `ilvl`, and held

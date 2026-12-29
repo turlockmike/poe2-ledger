@@ -45,6 +45,8 @@ const MOVE_IDS: &[&str] = &[
     "desecrate_ancient_echoes_open_s",
     "desecrate_full_p",
     "desecrate_full_s",
+    "desecrate_kurgal_full_p",
+    "desecrate_ulaman_full_s",
     "desecrate_ancient_full_p",
     "desecrate_ancient_full_s",
     "desecrate_echoes_full_p",

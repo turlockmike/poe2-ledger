@@ -125,8 +125,8 @@ pub use paths::{
     trades_path, trades_path_in_league_dir,
 };
 pub use gbdt::{
-    GBDT_AFFIX_COUNT_FEAT, GBDT_BASE_PRIOR_FEAT, GBDT_MIN_SAMPLES, GbdtConfig, GbdtNode, GbdtTree,
-    SlotGbdtModel,
+    GBDT_AFFIX_COUNT_FEAT, GBDT_BASE_PRIOR_FEAT, GBDT_BASE_TIER_FEAT, GBDT_ILVL_FEAT,
+    GBDT_MIN_SAMPLES, GbdtConfig, GbdtNode, GbdtTree, SlotGbdtModel, is_gbdt_structural_feature,
 };
 pub use local_model::{
     AngeCvResidual, CvVariantScoreboard, DEFAULT_BASE_TYPE_KEY, DecayedStat,

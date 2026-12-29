@@ -501,6 +501,16 @@ fn parse_property_number(val_str: &str) -> Option<f64> {
         .filter(|v| v.is_finite() && *v > 0.0)
 }
 
+fn parse_property_damage_midpoint(val_str: &str) -> Option<f64> {
+    let trimmed = val_str.trim();
+    let sep = trimmed.find('-').or_else(|| trimmed.find('–'))?;
+    let sep_len = trimmed[sep..].chars().next()?.len_utf8();
+    let lo = parse_property_number(&trimmed[..sep])?;
+    let hi = parse_property_number(&trimmed[sep + sep_len..])?;
+    let mid = 0.5 * (lo + hi);
+    (mid.is_finite() && mid > 0.0).then_some(mid)
+}
+
 #[derive(Default)]
 struct ExtractedItemStats {
     sockets: u8,
@@ -577,13 +587,50 @@ fn extract_item_stats(item: &serde_json::Value) -> ExtractedItemStats {
     }
 
     if let Some(props) = item.get("properties").and_then(|v| v.as_array()) {
+        let mut total_avg_hit = 0.0_f64;
+        let mut aps = 0.0_f64;
         for prop in props {
             let raw_name = prop.get("name").and_then(|v| v.as_str()).unwrap_or("");
             let pname = strip_poe2_markup(raw_name);
-            let pname_low = pname.trim().to_ascii_lowercase();
-            let val_str = prop
-                .get("values")
-                .and_then(|v| v.as_array())
+            let pname_low = pname.trim().trim_end_matches(':').trim().to_ascii_lowercase();
+            let values_arr = prop.get("values").and_then(|v| v.as_array());
+
+            if out.weapon_dps <= 0.0
+                && matches!(
+                    pname_low.as_str(),
+                    "physical damage"
+                        | "elemental damage"
+                        | "fire damage"
+                        | "cold damage"
+                        | "lightning damage"
+                        | "chaos damage"
+                )
+            {
+                if let Some(arr) = values_arr {
+                    for pair in arr {
+                        let Some(s) = pair
+                            .as_array()
+                            .and_then(|p| p.first())
+                            .and_then(|v| v.as_str())
+                        else {
+                            continue;
+                        };
+                        let range_parts = if s.matches(['-', '–']).count() > 1 {
+                            s.split(", ").collect::<Vec<_>>()
+                        } else {
+                            vec![s]
+                        };
+                        for part in range_parts {
+                            if let Some(mid) = parse_property_damage_midpoint(part) {
+                                total_avg_hit += mid;
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+
+            let val_str = values_arr
                 .and_then(|arr| arr.first())
                 .and_then(|pair| pair.as_array())
                 .and_then(|pair| pair.first())
@@ -610,7 +657,12 @@ fn extract_item_stats(item: &serde_json::Value) -> ExtractedItemStats {
                 out.armour = num.round().clamp(0.0, u32::MAX as f64) as u32;
             } else if pname_low == "evasion rating" && out.evasion == 0 {
                 out.evasion = num.round().clamp(0.0, u32::MAX as f64) as u32;
+            } else if pname_low == "attacks per second" && out.weapon_dps <= 0.0 {
+                aps = num;
             }
+        }
+        if out.weapon_dps <= 0.0 && total_avg_hit > 0.0 && aps > 0.0 {
+            out.weapon_dps = round4(total_avg_hit * aps);
         }
     }
 
@@ -1637,5 +1689,73 @@ mod tests {
         other_league.league = "Standard".to_string();
         let no_mix = merge_ange_sales_cache(Some(&other_league), fresh);
         assert_eq!(no_mix.sales.len(), 4);
+    }
+
+    #[test]
+    fn extracts_multi_element_weapon_dps_from_item_properties_without_extended() {
+        let raw = serde_json::json!({
+            "result": [
+                {
+                    "item_id": "xbow-props-only",
+                    "time": "2026-12-28T18:00:00Z",
+                    "price": { "amount": 5, "currency": "divine" },
+                    "item": {
+                        "id": "it-xbow",
+                        "frameType": 2,
+                        "name": "Honour Core",
+                        "baseType": "Infernal Crossbow",
+                        "ilvl": 82,
+                        "properties": [
+                            { "name": "Quality", "values": [["+20%", 1]] },
+                            { "name": "[Physical|Physical] Damage", "values": [["50-100", 1]] },
+                            { "name": "Elemental Damage", "values": [["2-145", 4], ["117-182", 5]] },
+                            { "name": "Attacks per Second", "values": [["1.65", 1]] }
+                        ],
+                        "explicitMods": ["Adds 2 to 145 Lightning Damage", "Adds 117 to 182 Cold Damage"]
+                    }
+                },
+                {
+                    "item_id": "sword-chaos-props-only",
+                    "time": "2026-12-28T17:00:00Z",
+                    "price": { "amount": 3, "currency": "divine" },
+                    "item": {
+                        "id": "it-sword",
+                        "frameType": 2,
+                        "name": "Ruin Edge",
+                        "baseType": "Broad Greatsword",
+                        "ilvl": 81,
+                        "properties": [
+                            { "name": "Physical Damage:", "values": [["120-240", 1]] },
+                            { "name": "[Fire|Fire] Damage", "values": [["40-80", 4]] },
+                            { "name": "[Chaos|Chaos] Damage", "values": [["20-40", 7]] },
+                            { "name": "Attacks per Second:", "values": [["1.40", 1]] }
+                        ],
+                        "explicitMods": ["120% increased Physical Damage"]
+                    }
+                }
+            ]
+        });
+
+        let now = Utc.with_ymd_and_hms(2026, 12, 28, 19, 0, 0).unwrap();
+        let snap = parse_ange_history_json(&raw, "Conquerors of Wraeclast", 350.0, 25.0, now);
+        assert_eq!(snap.sales.len(), 2);
+
+        // Crossbow: (75.0 + 73.5 + 149.5) * 1.65 = 298.0 * 1.65 = 491.7
+        let xbow = &snap.sales[0];
+        assert_eq!(xbow.id, "xbow-props-only");
+        assert!(
+            (xbow.weapon_dps - 491.7).abs() < 1e-4,
+            "expected multi-element Crossbow DPS 491.7, got {}",
+            xbow.weapon_dps
+        );
+
+        // Sword: (180.0 + 60.0 + 30.0) * 1.40 = 270.0 * 1.40 = 378.0
+        let sword = &snap.sales[1];
+        assert_eq!(sword.id, "sword-chaos-props-only");
+        assert!(
+            (sword.weapon_dps - 378.0).abs() < 1e-4,
+            "expected Phys+Fire+Chaos Sword DPS 378.0, got {}",
+            sword.weapon_dps
+        );
     }
 }

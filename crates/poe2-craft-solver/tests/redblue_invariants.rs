@@ -492,7 +492,7 @@ fn inv_01b_magic_1mod_and_2mod_legality_matrix() {
         ..ItemMeta::default()
     };
 
-    // 1-mod Magic (0P + 1S): ONLY {STOP, AUGMENT, REGAL, G_ESSENCE, ALCHEMY, ANNUL} (plain Annul, no wasted Omen)
+    // 1-mod Magic (0P + 1S, unfractured i82): ONLY {STOP, AUGMENT, REGAL, G_ESSENCE, ANNUL, HIDE_S_35, HIDE_S_50} (NEVER Alchemy / Bloodvial / 2x)
     let m1 = CraftState::from_slice(&[pack_mod(1, FAM_DEAD_S, 2, 52, 0, 0)])
         .with_rarity(RARITY_MAGIC);
     let mut acts = Vec::new();
@@ -506,10 +506,12 @@ fn inv_01b_magic_1mod_and_2mod_legality_matrix() {
             ACT_REGAL,
             ACT_G_ESSENCE,
             ACT_ANNUL,
+            poe2_craft_solver::solver::ACT_HIDE_S_35,
+            poe2_craft_solver::solver::ACT_HIDE_S_50,
         ]
         .into_iter()
         .collect(),
-        "1-mod Magic must ONLY allow {{STOP, AUGMENT, REGAL, G_ESSENCE, ANNUL}} (NEVER Alchemy), got {:?}",
+        "1-mod Magic must ONLY allow {{STOP, AUGMENT, REGAL, G_ESSENCE, ANNUL, HIDE_S_35, HIDE_S_50}} (NEVER Alchemy), got {:?}",
         acts
     );
     assert!(
@@ -517,7 +519,7 @@ fn inv_01b_magic_1mod_and_2mod_legality_matrix() {
         "Orb of Alchemy works on Normal items ONLY — NEVER Magic items"
     );
 
-    // 2-mod Magic (1P + 1S, non-Rarity): ONLY {STOP, REGAL, G_ESSENCE, ANNUL_P, ANNUL_S}
+    // 2-mod Magic (1P + 1S, unfractured i82): ONLY {STOP, REGAL, G_ESSENCE, ANNUL_P, ANNUL_S, HIDE_35, HIDE_50, HIDE_S_35, HIDE_S_50}
     let m2 = CraftState::from_slice(&[
         pack_mod(0, FAM_PCT_ES, 1, 65, 95, 0),
         pack_mod(1, FAM_GOOD_RES_T1, 1, 60, 38, 0),
@@ -533,10 +535,14 @@ fn inv_01b_magic_1mod_and_2mod_legality_matrix() {
             ACT_G_ESSENCE,
             poe2_craft_solver::solver::ACT_ANNUL_P,
             poe2_craft_solver::solver::ACT_ANNUL_S,
+            poe2_craft_solver::solver::ACT_HIDE_35,
+            poe2_craft_solver::solver::ACT_HIDE_50,
+            poe2_craft_solver::solver::ACT_HIDE_S_35,
+            poe2_craft_solver::solver::ACT_HIDE_S_50,
         ]
         .into_iter()
         .collect(),
-        "2-mod Magic must ONLY allow {{STOP, REGAL, G_ESSENCE, ANNUL_P, ANNUL_S}} (no AUGMENT, no ALCHEMY), got {:?}",
+        "2-mod Magic must ONLY allow {{STOP, REGAL, G_ESSENCE, ANNUL_P, ANNUL_S, HIDE_35, HIDE_50, HIDE_S_35, HIDE_S_50}} (no AUGMENT, no ALCHEMY), got {:?}",
         acts
     );
     assert!(

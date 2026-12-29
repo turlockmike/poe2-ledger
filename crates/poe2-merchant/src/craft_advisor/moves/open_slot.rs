@@ -8,8 +8,8 @@ use super::rules::{
 use super::{CandidateMove, MoveContext, MoveGenMode, Side, format_top_odds_line, short_mod_snippet};
 use crate::craft_advisor::pool_eval::{
     ExactPoolEval, TwoModSideMode, evaluate_catalysed_exalt_move,
-    evaluate_full_side_desecrate_move_ex, evaluate_greater_exaltation_move, evaluate_lord_pool_move,
-    evaluate_well_with_echoes_move,
+    evaluate_full_side_desecrate_move_ex, evaluate_full_side_lord_desecrate_move,
+    evaluate_greater_exaltation_move, evaluate_lord_pool_move, evaluate_well_with_echoes_move,
 };
 use crate::craft_advisor::synth::{
     catalyst_name_for_quality_kind, clear_catalyst_quality, detect_existing_catalyst_kind,
@@ -1241,6 +1241,9 @@ pub(super) fn full_side_desecrate_with_mode(
     let Some(bone_div) = ctx.prices.price_div(bone) else {
         return moves;
     };
+    // PoE2 1.0 game rule: Lord Omens apply strictly to Preserved/Ancient Jawbone & Collarbone
+    // (Weapons, Quivers & Jewellery — NEVER Ribs/Armour/Focus/Shield/Buckler, Craniums, or Gnawed).
+    let allows_lord_omens = matches!(ctx.category, CAT_JEWELLERY | CAT_WEAPON | CAT_QUIVER);
     let echo_div_opt = if mode == MoveGenMode::Full {
         ctx.prices.price_div("Omen of Abyssal Echoes")
     } else {
@@ -1330,6 +1333,76 @@ pub(super) fn full_side_desecrate_with_mode(
 
         if mode == MoveGenMode::Continuation {
             continue;
+        }
+
+        // 1b. Preserved Jawbone/Collarbone + Abyssal Lord Omen (best of Amanamu / Kurgal / Ulaman)
+        if allows_lord_omens {
+            let mut best_lord_full: Option<(f64, CandidateMove)> = None;
+            for lord in &LORDS {
+                let Some(lord_omen_div) = ctx.prices.price_div(lord.omen) else {
+                    continue;
+                };
+                let cost_div = round_4dp(lord_omen_div + bone_div + omen_div);
+                let Some(ev) = evaluate_full_side_lord_desecrate_move(
+                    ctx.parsed,
+                    ctx.item_text,
+                    side.key,
+                    lord.key,
+                    lord.name,
+                    &removals,
+                    "Full-Side Lord Unveil",
+                    ctx.pdb,
+                    ctx.model,
+                    ctx.overrides,
+                    ctx.root_div,
+                ) else {
+                    continue;
+                };
+                let net_div = ev.local_ev_div - cost_div;
+                if best_lord_full
+                    .as_ref()
+                    .is_none_or(|(best_net, _)| net_div > *best_net)
+                {
+                    let mut plan_steps = vec![
+                        format!(
+                            "Activate {omen} + {} + apply {bone} (replaces {target_mod} with veiled {})",
+                            lord.omen, side.title
+                        ),
+                        lord_options(lord, &ev),
+                    ];
+                    plan_steps.extend(format_top_odds_line(&ev));
+                    let lord_target_mod = match ev.top_mod_odds.first() {
+                        Some(o) => format!(
+                            "{:.0}% ({} {}): {} -> replaces {target_mod}",
+                            o.prob * 100.0,
+                            ev.lord_pool_size,
+                            lord.name,
+                            short_mod_snippet(&o.mod_text)
+                        ),
+                        None => format!("{} ({target_mod})", lord.name),
+                    };
+                    let mv = CandidateMove {
+                        move_id: format!("desecrate_{}_full_{side_l}", lord.key),
+                        short_name: format!("{necro_short} + {} + {bone}", lord.short_omen),
+                        action_label: format!(
+                            "{omen} + {} + {bone} (Full {} -> replaces {target_mod})",
+                            lord.omen, side.title
+                        ),
+                        badge: "DESECRATE".to_string(),
+                        target_slot: target_slot.clone(),
+                        target_mod: lord_target_mod,
+                        cost_div,
+                        is_zero_risk,
+                        outcomes: ev.outcomes,
+                        plan_steps,
+                        top_mod_odds: ev.top_mod_odds,
+                    };
+                    best_lord_full = Some((net_div, mv));
+                }
+            }
+            if let Some((_, mv)) = best_lord_full {
+                moves.push(mv);
+            }
         }
 
         // 2. Ancient bone (min_ilvl 40, 1x3)

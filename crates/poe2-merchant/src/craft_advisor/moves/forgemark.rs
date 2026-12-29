@@ -154,30 +154,16 @@ pub(super) fn one_or_two_with_mode(
         return Vec::new();
     }
     let (weak, has_keeper) = weak_mods(ctx);
-    let Some(&weakest) = weak.first().filter(|_| has_keeper) else {
-        return Vec::new();
-    };
     let mut moves: Vec<CandidateMove> = Vec::new();
 
-    // 1. Base Forgemarks (`Scarlet Hide` / `Vermilion Gold` / `Crimson Iron`): strictly `ilvl <= 64`,
-    //    `min_ilvl = 1`, non-Jewel, single-target `1x`.
-    if ctx.category != CAT_JEWEL
-        && parsed.ilvl <= 64
-        && let Some(base_name) = slot_base_forgemark_name(ctx.slot_id, ctx.prices)
-        && let Some(base_div) = ctx.prices.price_div(base_name)
-        && let Some(base_mark) = Mark::with_min_ilvl(ctx, weakest, 1)
-    {
-        let mut mv = one_mark(base_name, base_div, base_mark);
-        mv.move_id = "forgemark_base_1x".to_string();
-        moves.push(mv);
-    }
-
-    // 2. Greater Forgemarks (`Incurable Hide` / `Auric Gold` / `Sanguine Iron` / `Raw Bloodstone`):
-    //    `ilvl >= 35` or Jewel (`min_ilvl = 1` on Jewel, `35` on gear).
     let currency = slot_forgemark_name(ctx.slot_id, ctx.prices);
     let greater_eligible = ctx.category == CAT_JEWEL || parsed.ilvl >= 35;
     let unit_div = if greater_eligible {
-        if ctx.is_rare && (ctx.category == CAT_JEWEL || parsed.ilvl >= 65) {
+        if !weak.is_empty()
+            && has_keeper
+            && ctx.is_rare
+            && (ctx.category == CAT_JEWEL || parsed.ilvl >= 65)
+        {
             require_price_div(ctx.prices, currency, warnings)
         } else {
             ctx.prices.price_div(currency)
@@ -186,170 +172,246 @@ pub(super) fn one_or_two_with_mode(
         None
     };
 
-    if let Some(unit_div) = unit_div
-        && let Some(first) = Mark::new(ctx, weakest)
-    {
-        if mode == MoveGenMode::Continuation || !ctx.is_rare {
-            moves.push(one_mark(currency, unit_div, first));
-            if mode == MoveGenMode::Continuation {
-                return moves;
-            }
-        } else {
-            let primary_pair = weak.get(1).map(|&(idx1, _)| (weakest.0, idx1));
-            let second = weak.get(1).and_then(|&target| Mark::new(ctx, target));
-            let two = second.and_then(|second| two_marks(ctx, currency, unit_div, &first, &second));
-            moves.push(one_mark(currency, unit_div, first));
-            moves.extend(two);
+    if let Some(&weakest) = weak.first().filter(|_| has_keeper) {
+        // 1. Base Forgemarks (`Scarlet Hide` / `Vermilion Gold` / `Crimson Iron`): strictly `ilvl <= 64`,
+        //    `min_ilvl = 1`, non-Jewel, single-target `1x`.
+        if ctx.category != CAT_JEWEL
+            && parsed.ilvl <= 64
+            && let Some(base_name) = slot_base_forgemark_name(ctx.slot_id, ctx.prices)
+            && let Some(base_div) = ctx.prices.price_div(base_name)
+            && let Some(base_mark) = Mark::with_min_ilvl(ctx, weakest, 1)
+        {
+            let mut mv = one_mark(base_name, base_div, base_mark);
+            mv.move_id = "forgemark_base_1x".to_string();
+            moves.push(mv);
+        }
 
-            // Also emit same-side `2x` Forgemark (`forgemark_2x_p` / `forgemark_2x_s`) whenever
-            // `weak` has >= 2 weak mods on one side that weren't already paired as `(weak[0], weak[1])`,
-            // so Bellman Continuation naturally discovers same-side Double-Fracture setup!
-            for &(side_key, side_letter, move_id) in &[
-                ("prefix", "P", "forgemark_2x_p"),
-                ("suffix", "S", "forgemark_2x_s"),
-            ] {
-                let mut same_iter = weak
-                    .iter()
-                    .copied()
-                    .filter(|&(i, _)| parsed.mods[i].side.eq_ignore_ascii_case(side_key));
-                let (Some(t0), Some(t1)) = (same_iter.next(), same_iter.next()) else {
-                    continue;
-                };
-                if primary_pair.is_some_and(|(p0, p1)| {
-                    (p0 == t0.0 && p1 == t1.0) || (p0 == t1.0 && p1 == t0.0)
-                }) {
-                    continue;
+        // 2. Greater Forgemarks (`Incurable Hide` / `Auric Gold` / `Sanguine Iron` / `Raw Bloodstone`):
+        //    `ilvl >= 35` or Jewel (`min_ilvl = 1` on Jewel, `35` on gear).
+        if let Some(unit_div) = unit_div
+            && let Some(first) = Mark::new(ctx, weakest)
+        {
+            if mode == MoveGenMode::Continuation || !ctx.is_rare {
+                moves.push(one_mark(currency, unit_div, first));
+                if mode == MoveGenMode::Continuation {
+                    return moves;
                 }
-                if let (Some(ma), Some(mb)) = (Mark::new(ctx, t0), Mark::new(ctx, t1))
-                    && let Some(mut mv) = two_marks(ctx, currency, unit_div, &ma, &mb)
+            } else {
+                let primary_pair = weak.get(1).map(|&(idx1, _)| (weakest.0, idx1));
+                let second = weak.get(1).and_then(|&target| Mark::new(ctx, target));
+                let two = second.and_then(|second| two_marks(ctx, currency, unit_div, &first, &second));
+                moves.push(one_mark(currency, unit_div, first));
+                moves.extend(two);
+
+                // Also emit same-side `2x` Forgemark (`forgemark_2x_p` / `forgemark_2x_s`) whenever
+                // `weak` has >= 2 weak mods on one side that weren't already paired as `(weak[0], weak[1])`,
+                // so Bellman Continuation naturally discovers same-side Double-Fracture setup!
+                for &(side_key, side_letter, move_id) in &[
+                    ("prefix", "P", "forgemark_2x_p"),
+                    ("suffix", "S", "forgemark_2x_s"),
+                ] {
+                    let mut same_iter = weak
+                        .iter()
+                        .copied()
+                        .filter(|&(i, _)| parsed.mods[i].side.eq_ignore_ascii_case(side_key));
+                    let (Some(t0), Some(t1)) = (same_iter.next(), same_iter.next()) else {
+                        continue;
+                    };
+                    if primary_pair.is_some_and(|(p0, p1)| {
+                        (p0 == t0.0 && p1 == t1.0) || (p0 == t1.0 && p1 == t0.0)
+                    }) {
+                        continue;
+                    }
+                    if let (Some(ma), Some(mb)) = (Mark::new(ctx, t0), Mark::new(ctx, t1))
+                        && let Some(mut mv) = two_marks(ctx, currency, unit_div, &ma, &mb)
+                    {
+                        mv.move_id = move_id.to_string();
+                        mv.short_name = format!("2x {currency} ({side_letter})");
+                        moves.push(mv);
+                    }
+                }
+
+                // "Hide Fracture Tech" / "Nobel Prize Tech" (PoE2 1.0): unrevealed Forgemark veils are
+                // NOT fractured yet, so on an unfractured Rare non-Jewel with >= 4 fracturable mods
+                // you can stack 2x Greater Forgemarks on a same-side weak pair WITHOUT revealing, then
+                // apply `Fracturing Orb` (1/N uniform across all N mods): hitting a non-veiled keeper
+                // + clicking Reveal locks all 3 mods as Fractured simultaneously!
+                if !ctx.has_veiled
+                    && ctx.category != CAT_JEWEL
+                    && parsed.ilvl >= 35
+                    && let Some(frac_div) = ctx.prices.price_div("Fracturing Orb")
                 {
-                    mv.move_id = move_id.to_string();
-                    mv.short_name = format!("2x {currency} ({side_letter})");
-                    moves.push(mv);
-                }
-            }
-
-            // "Hide Fracture Tech" / "Nobel Prize Tech" (PoE2 1.0): unrevealed Forgemark veils are
-            // NOT fractured yet, so on an unfractured Rare non-Jewel with >= 4 fracturable mods
-            // you can stack 2x Greater Forgemarks on a same-side weak pair WITHOUT revealing, then
-            // apply `Fracturing Orb` (1/N uniform across all N mods): hitting a non-veiled keeper
-            // + clicking Reveal locks all 3 mods as Fractured simultaneously!
-            if !ctx.has_veiled
-                && ctx.category != CAT_JEWEL
-                && parsed.ilvl >= 35
-                && let Some(frac_div) = ctx.prices.price_div("Fracturing Orb")
-            {
-                let fracturable: Vec<usize> = parsed
-                    .mods
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, m)| {
-                        !m.fractured
-                            && !m.desecrated
-                            && !is_unrevealed_mod(m)
-                            && !poe2_craft_solver::is_mark_of_the_abyssal_lord(&m.text)
-                    })
-                    .map(|(i, _)| i)
-                    .collect();
-                if fracturable.len() >= 4 {
-                    for &(side_key, side_letter, move_id) in &[
-                        ("prefix", "P", "forgemark_2x_pre_fracture_p"),
-                        ("suffix", "S", "forgemark_2x_pre_fracture_s"),
-                    ] {
-                        let mut same_iter = weak.iter().copied().filter(|&(i, _)| {
-                            fracturable.contains(&i)
-                                && parsed.mods[i].side.eq_ignore_ascii_case(side_key)
-                        });
-                        let (Some(t0), Some(t1)) = (same_iter.next(), same_iter.next()) else {
-                            continue;
-                        };
-                        let has_other_keeper = fracturable.iter().copied().any(|i| {
-                            i != t0.0
-                                && i != t1.0
-                                && (parsed.mods[i].tier == 1 || ctx.mod_factor(i) >= 1.25)
-                        });
-                        if !has_other_keeper {
-                            continue;
-                        }
-                        if let (Some(ma), Some(mb)) = (Mark::new(ctx, t0), Mark::new(ctx, t1))
-                            && let Some(mv) = two_marks_pre_fracture(
-                                ctx,
-                                currency,
-                                unit_div,
-                                frac_div,
-                                side_key,
-                                side_letter,
-                                move_id,
-                                &fracturable,
-                                &ma,
-                                &mb,
-                            )
-                        {
-                            moves.push(mv);
+                    let fracturable: Vec<usize> = parsed
+                        .mods
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, m)| {
+                            !m.fractured
+                                && !m.desecrated
+                                && !is_unrevealed_mod(m)
+                                && !poe2_craft_solver::is_mark_of_the_abyssal_lord(&m.text)
+                        })
+                        .map(|(i, _)| i)
+                        .collect();
+                    if fracturable.len() >= 4 {
+                        for &(side_key, side_letter, move_id) in &[
+                            ("prefix", "P", "forgemark_2x_pre_fracture_p"),
+                            ("suffix", "S", "forgemark_2x_pre_fracture_s"),
+                        ] {
+                            let mut same_iter = weak.iter().copied().filter(|&(i, _)| {
+                                fracturable.contains(&i)
+                                    && parsed.mods[i].side.eq_ignore_ascii_case(side_key)
+                            });
+                            let (Some(t0), Some(t1)) = (same_iter.next(), same_iter.next()) else {
+                                continue;
+                            };
+                            let has_other_keeper = fracturable.iter().copied().any(|i| {
+                                i != t0.0
+                                    && i != t1.0
+                                    && (parsed.mods[i].tier == 1 || ctx.mod_factor(i) >= 1.25)
+                            });
+                            if !has_other_keeper {
+                                continue;
+                            }
+                            if let (Some(ma), Some(mb)) = (Mark::new(ctx, t0), Mark::new(ctx, t1))
+                                && let Some(mv) = two_marks_pre_fracture(
+                                    ctx,
+                                    currency,
+                                    unit_div,
+                                    frac_div,
+                                    side_key,
+                                    side_letter,
+                                    move_id,
+                                    &fracturable,
+                                    &ma,
+                                    &mb,
+                                )
+                            {
+                                moves.push(mv);
+                            }
                         }
                     }
                 }
             }
+        } else if mode == MoveGenMode::Continuation {
+            return moves;
+        }
+
+        // 3. Perfect Forgemark (`min_ilvl 50`: Undying Hide / Eternal Gold / Sovereign Iron),
+        //    `Full` mode only, `ilvl >= 50` (works on both Rare and Magic items!).
+        if mode == MoveGenMode::Full
+            && parsed.ilvl >= 50
+            && let Some(perf_name) = slot_perfect_forgemark_name(ctx.slot_id, ctx.prices)
+            && let Some(perf_div) = ctx.prices.price_div(perf_name)
+            && let Some(perf_mark) = Mark::with_min_ilvl(ctx, weakest, 50)
+        {
+            let mut mv = one_mark(perf_name, perf_div, perf_mark);
+            mv.move_id = "forgemark_perfect_1x".to_string();
+            moves.push(mv);
         }
     } else if mode == MoveGenMode::Continuation {
         return moves;
     }
 
-    // 3. Perfect Forgemark (`min_ilvl 50`: Undying Hide / Eternal Gold / Sovereign Iron),
-    //    `Full` mode only, `ilvl >= 50` (works on both Rare and Magic items!).
-    if mode == MoveGenMode::Full
-        && parsed.ilvl >= 50
-        && let Some(perf_name) = slot_perfect_forgemark_name(ctx.slot_id, ctx.prices)
-        && let Some(perf_div) = ctx.prices.price_div(perf_name)
-        && let Some(perf_mark) = Mark::with_min_ilvl(ctx, weakest, 50)
-    {
-        let mut mv = one_mark(perf_name, perf_div, perf_mark);
-        mv.move_id = "forgemark_perfect_1x".to_string();
-        moves.push(mv);
-    }
-
     // Magic items only receive single-target `1x` Forgemarks (no Bloodvials or 2x stacking).
-    if !ctx.is_rare || (ctx.category != CAT_JEWEL && parsed.ilvl < 65) {
+    if mode == MoveGenMode::Continuation || !ctx.is_rare || (ctx.category != CAT_JEWEL && parsed.ilvl < 65) {
         return moves;
     }
 
     // 4. Data-driven Bloodvial candidates (`poe2db_1_0.json` bloodmark table, Rare-only `ilvl >= 65`
-    //    or Jewel) on the weakest eligible mod, plus stacking `Hide + Bloodvial` before Single Reveal.
-    let mut best_blood: Option<(&'static str, f64, Mark)> = None;
-    for (bv_name, bv_tag) in slot_bloodvials(ctx) {
+    //    or Jewel). Evaluates EVERY eligible Bloodvial independently (so Amulets evaluate BOTH
+    //    `Bloodvial of Rithva` AND `Bloodvial of Sevira` through Stage C without pre-pruning!),
+    //    and falls back to the single lowest-factor unfractured suffix when `&weak` has no eligible
+    //    suffix (mirroring `orbs/legal.rs`).
+    let bloodvials = slot_bloodvials(ctx);
+    let fallback_suffix = lowest_factor_unfractured_suffix(ctx);
+    let mut best_blood_for_combo: Option<(&'static str, f64, Mark)> = None;
+    let mut blood_moves: Vec<CandidateMove> = Vec::new();
+    let multi_vial = bloodvials.len() > 1;
+
+    for &(bv_name, bv_tag) in &bloodvials {
         let Some(bv_div) = ctx.prices.price_div(bv_name) else {
             continue;
         };
-        for &target in &weak {
-            let Some(mark) = Mark::bloodvial(ctx, target, bv_tag) else {
-                continue;
-            };
-            let net = mark.reveal.local_ev_div - bv_div;
-            let is_better = best_blood
-                .as_ref()
-                .is_none_or(|(_, best_cost, best_m)| net > best_m.reveal.local_ev_div - *best_cost);
-            if is_better {
-                best_blood = Some((bv_name, bv_div, mark));
+        let mark_opt = weak
+            .iter()
+            .copied()
+            .find_map(|target| Mark::bloodvial(ctx, target, bv_tag))
+            .or_else(|| {
+                fallback_suffix.and_then(|target| Mark::bloodvial(ctx, target, bv_tag))
+            });
+        let Some(bv_mark) = mark_opt else {
+            continue;
+        };
+        let move_id = if multi_vial {
+            match bv_tag {
+                "conquerors_maraketh_mod" => "bloodvial_rithva_1x".to_string(),
+                "conquerors_vampire_mod" => "bloodvial_sevira_1x".to_string(),
+                _ => "bloodvial_1x".to_string(),
             }
-            break; // weakest matching-side mod per Bloodvial
+        } else {
+            "bloodvial_1x".to_string()
+        };
+        let net = bv_mark.reveal.local_ev_div - bv_div;
+        let is_better_combo = best_blood_for_combo
+            .as_ref()
+            .is_none_or(|(_, best_cost, best_m)| net > best_m.reveal.local_ev_div - *best_cost);
+        if is_better_combo {
+            let mut mv = one_mark(bv_name, bv_div, Mark {
+                idx: bv_mark.idx,
+                factor: bv_mark.factor,
+                slot: bv_mark.slot.clone(),
+                snippet: bv_mark.snippet.clone(),
+                reveal: bv_mark.reveal.clone(),
+            });
+            mv.move_id = move_id;
+            mv.badge = "BLOOD".to_string();
+            blood_moves.push(mv);
+            best_blood_for_combo = Some((bv_name, bv_div, bv_mark));
+        } else {
+            let mut mv = one_mark(bv_name, bv_div, bv_mark);
+            mv.move_id = move_id;
+            mv.badge = "BLOOD".to_string();
+            blood_moves.push(mv);
         }
     }
-    if let Some((bv_name, bv_div, bv_mark)) = best_blood {
-        if let Some(unit_div) = unit_div
-            && let Some(other_target) = weak.iter().copied().find(|&(i, _)| i != bv_mark.idx)
-            && let Some(other_mark) = Mark::new(ctx, other_target)
-            && let Some(combo) =
-                mixed_two_marks(ctx, currency, unit_div, &other_mark, bv_name, bv_div, &bv_mark)
-        {
-            moves.push(combo);
-        }
-        let mut mv = one_mark(bv_name, bv_div, bv_mark);
-        mv.move_id = "bloodvial_1x".to_string();
-        mv.badge = "BLOOD".to_string();
-        moves.push(mv);
+    if let Some((bv_name, bv_div, bv_mark)) = best_blood_for_combo
+        && let Some(unit_div) = unit_div
+        && let Some(other_target) = weak.iter().copied().find(|&(i, _)| i != bv_mark.idx)
+        && let Some(other_mark) = Mark::new(ctx, other_target)
+        && let Some(combo) =
+            mixed_two_marks(ctx, currency, unit_div, &other_mark, bv_name, bv_div, &bv_mark)
+    {
+        moves.push(combo);
     }
+    moves.extend(blood_moves);
 
     moves
+}
+
+/// Fallback target for Bloodvials when `&weak` contains no eligible suffix: returns the single
+/// lowest-factor unfractured, revealed suffix (preferring non-crafted suffixes first, mirroring
+/// `orbs/legal.rs`).
+fn lowest_factor_unfractured_suffix(ctx: &MoveContext) -> Option<(usize, f64)> {
+    let mods = &ctx.parsed.mods;
+    let mut cands: Vec<(usize, f64, bool)> = (0..mods.len())
+        .filter(|&i| {
+            mods[i].side.eq_ignore_ascii_case("suffix")
+                && !mods[i].fractured
+                && !is_unrevealed_mod(&mods[i])
+        })
+        .map(|i| (i, ctx.mod_factor(i), mods[i].crafted))
+        .collect();
+    if cands.is_empty() {
+        return None;
+    }
+    cands.sort_by(|&(a, fa, ca), &(b, fb, cb)| {
+        ca.cmp(&cb)
+            .then_with(|| fa.total_cmp(&fb))
+            .then_with(|| mods[b].tier.cmp(&mods[a].tier))
+            .then_with(|| mods[a].ilvl.cmp(&mods[b].ilvl))
+    });
+    Some((cands[0].0, cands[0].1))
 }
 
 /// The mods worth replacing with their value factors, weakest first, and whether any mod is worth keeping.

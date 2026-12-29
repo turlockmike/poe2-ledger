@@ -13,8 +13,9 @@
 
 use crate::ange::{AngeSale, load_ange_sales_cache};
 use crate::gbdt::{
-    GBDT_AFFIX_COUNT_FEAT, GBDT_BASE_PRIOR_FEAT, GBDT_MIN_SAMPLES, GBDT_RARITY_RARE_FEAT,
-    GbdtConfig, SlotGbdtModel, is_gbdt_header_or_rarity_feature,
+    GBDT_AFFIX_COUNT_FEAT, GBDT_BASE_PRIOR_FEAT, GBDT_BASE_TIER_FEAT, GBDT_ILVL_FEAT,
+    GBDT_MIN_SAMPLES, GBDT_RARITY_RARE_FEAT, GbdtConfig, SlotGbdtModel,
+    is_gbdt_header_or_rarity_feature, is_gbdt_structural_feature,
 };
 use crate::history::CraftHistoryRecord;
 use crate::live_comps::{IngestedLiveCompRecord, PriceReliability, strip_poe2_markup};
@@ -30,7 +31,8 @@ use crate::sheet::atomic_write_bytes;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Utc};
 use poe2_craft_solver::{
-    ParsedItem, Poe2Db, extract_canonical_base, lookup_base, parse_poe2_item, resolve_slot_key,
+    ParsedItem, Poe2Db, base_items_db, extract_canonical_base, lookup_base, parse_poe2_item,
+    resolve_slot_key,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -1146,6 +1148,12 @@ fn extract_model_features_from_norm(norm_text: &str, parsed: &ParsedItem) -> Vec
             })
             .count() as f64;
         out.push((GBDT_AFFIX_COUNT_FEAT.to_string(), explicit_affix_count));
+        if let Some(ratio) = base_items_db().base_tier_ratio_by_name(&parsed.base_type) {
+            out.push((GBDT_BASE_TIER_FEAT.to_string(), ratio));
+        }
+        if parsed.ilvl > 0 {
+            out.push((GBDT_ILVL_FEAT.to_string(), f64::from(parsed.ilvl)));
+        }
     }
 
     out
@@ -1588,7 +1596,7 @@ impl LocalFactorModel {
                 } else {
                     features
                         .iter()
-                        .filter(|(k, _)| k != GBDT_AFFIX_COUNT_FEAT)
+                        .filter(|(k, _)| !is_gbdt_structural_feature(k))
                         .map(|(k, _)| k.clone())
                         .collect()
                 },
@@ -1602,7 +1610,7 @@ impl LocalFactorModel {
                 } else {
                     features
                         .iter()
-                        .filter(|(k, _)| k != GBDT_AFFIX_COUNT_FEAT)
+                        .filter(|(k, _)| !is_gbdt_structural_feature(k))
                         .map(|(k, _)| k.clone())
                         .collect()
                 },
@@ -1632,7 +1640,7 @@ impl LocalFactorModel {
                 } else {
                     features
                         .iter()
-                        .filter(|(k, _)| k != GBDT_AFFIX_COUNT_FEAT)
+                        .filter(|(k, _)| !is_gbdt_structural_feature(k))
                         .map(|(k, _)| k.clone())
                         .collect()
                 },
@@ -1680,10 +1688,24 @@ impl LocalFactorModel {
         let has_dps_hdr = features.iter().any(|(k, v)| k == "Weapon DPS: #" && *v > 0.0);
 
         let mut explicit_affix_count_opt: Option<f64> = None;
+        let mut explicit_base_tier_opt: Option<f64> = None;
+        let mut explicit_ilvl_opt: Option<f64> = None;
         for (mod_key, roll) in features {
             if mod_key == GBDT_AFFIX_COUNT_FEAT {
                 if roll.is_finite() && *roll >= 0.0 {
                     explicit_affix_count_opt = Some(roll.clamp(0.0, 12.0));
+                }
+                continue;
+            }
+            if mod_key == GBDT_BASE_TIER_FEAT {
+                if roll.is_finite() {
+                    explicit_base_tier_opt = Some(roll.clamp(0.0, 1.0));
+                }
+                continue;
+            }
+            if mod_key == GBDT_ILVL_FEAT {
+                if roll.is_finite() && *roll > 0.0 {
+                    explicit_ilvl_opt = Some(roll.clamp(1.0, 100.0));
                 }
                 continue;
             }
@@ -1874,6 +1896,9 @@ impl LocalFactorModel {
                 mapped_idxs.push(matched_idx);
             }
             let affix_count = explicit_affix_count_opt.unwrap_or(seen_affixes.len() as f64);
+            let base_tier = explicit_base_tier_opt
+                .or_else(|| base_items_db().base_tier_ratio_by_name(base_type))
+                .unwrap_or(0.0);
             let mut affix_count_idx: Option<usize> = None;
             for (fi, fname) in gbdt.feature_names.iter().enumerate() {
                 if fname == GBDT_BASE_PRIOR_FEAT {
@@ -1881,6 +1906,10 @@ impl LocalFactorModel {
                 } else if fname == GBDT_AFFIX_COUNT_FEAT {
                     feat_vec[fi] = affix_count;
                     affix_count_idx = Some(fi);
+                } else if fname == GBDT_BASE_TIER_FEAT {
+                    feat_vec[fi] = base_tier;
+                } else if fname == GBDT_ILVL_FEAT {
+                    feat_vec[fi] = explicit_ilvl_opt.unwrap_or(0.0);
                 } else if fname == GBDT_RARITY_RARE_FEAT {
                     feat_vec[fi] = if is_non_rare { 0.0 } else { 1.0 };
                 }
@@ -1929,7 +1958,7 @@ impl LocalFactorModel {
                         };
                         let canon_fn = &gbdt.feature_names[fi];
                         if canon_fn == GBDT_BASE_PRIOR_FEAT
-                            || canon_fn == GBDT_AFFIX_COUNT_FEAT
+                            || is_gbdt_structural_feature(canon_fn)
                             || canon_fn == GBDT_RARITY_RARE_FEAT
                         {
                             continue;
@@ -1954,7 +1983,7 @@ impl LocalFactorModel {
                         };
                         let canon_fn = &gbdt.feature_names[fi];
                         if canon_fn == GBDT_BASE_PRIOR_FEAT
-                            || canon_fn == GBDT_AFFIX_COUNT_FEAT
+                            || is_gbdt_structural_feature(canon_fn)
                             || canon_fn == GBDT_RARITY_RARE_FEAT
                         {
                             continue;
@@ -2210,7 +2239,7 @@ impl LocalFactorModel {
             .map(|mf| normalize_mod_key_and_roll(&mf.text).0.to_ascii_lowercase())
             .collect();
         for (mod_key, roll) in extract_model_features(item_text, parsed) {
-            if mod_key == GBDT_AFFIX_COUNT_FEAT
+            if is_gbdt_structural_feature(&mod_key)
                 || emitted.contains(&mod_key.to_ascii_lowercase())
             {
                 continue;
@@ -2448,7 +2477,7 @@ impl LocalFactorModel {
             let mut bks: Vec<BucketKey> = Vec::with_capacity(ex.features.len());
             let mut seen_mods_in_ex: HashSet<String> = HashSet::new();
             for (mk, roll) in &ex.features {
-                if mk.trim().is_empty() || mk == GBDT_AFFIX_COUNT_FEAT || !roll.is_finite() {
+                if mk.trim().is_empty() || is_gbdt_structural_feature(mk) || !roll.is_finite() {
                     continue;
                 }
                 if is_redundant_local_header_mod(
@@ -4013,6 +4042,20 @@ fn extract_features_from_live_surface_row(
     {
         feats.push((GBDT_AFFIX_COUNT_FEAT.to_string(), ac.clamp(0.0, 12.0)));
     }
+    if !feats.is_empty()
+        && let Some(ratio) = base_items_db().base_tier_ratio_by_name(base_type)
+        && seen.insert(GBDT_BASE_TIER_FEAT.to_string())
+    {
+        feats.push((GBDT_BASE_TIER_FEAT.to_string(), ratio));
+    }
+    if !feats.is_empty()
+        && let Some(ilvl) = row.get("ilvl").and_then(serde_json::Value::as_f64)
+        && ilvl.is_finite()
+        && ilvl > 0.0
+        && seen.insert(GBDT_ILVL_FEAT.to_string())
+    {
+        feats.push((GBDT_ILVL_FEAT.to_string(), ilvl.clamp(1.0, 100.0)));
+    }
 
     feats
 }
@@ -4480,7 +4523,7 @@ pub fn discover_slot_archetypes(
                 || mk.starts_with("Quality")
                 || mk.starts_with("Rune Sockets:")
                 || mk.starts_with("Item Rarity:")
-                || mk == GBDT_AFFIX_COUNT_FEAT
+                || is_gbdt_structural_feature(mk)
             {
                 continue;
             }
@@ -5374,6 +5417,12 @@ fn extract_ange_sale_example(
         })
         .count() as f64;
     features.push((GBDT_AFFIX_COUNT_FEAT.to_string(), exp_affix_count));
+    if let Some(ratio) = base_items_db().base_tier_ratio_by_name(base_type) {
+        features.push((GBDT_BASE_TIER_FEAT.to_string(), ratio));
+    }
+    if sale.ilvl > 0 {
+        features.push((GBDT_ILVL_FEAT.to_string(), f64::from(sale.ilvl)));
+    }
     let ts = parse_utc_to_epoch(&sale.time_utc, now_s);
     Some(AngeEvalExample {
         time_utc: sale.time_utc.clone(),
@@ -8932,6 +8981,141 @@ Desecrated Suffix";
             !unmodeled.unseen_mods.iter().any(|u| u == GBDT_AFFIX_COUNT_FEAT),
             "unmodeled slot must exclude __affix_count__ from unseen_mods"
         );
+    }
+
+    #[test]
+    fn k15b_aligned_base_tier_and_ilvl_emitted_across_sources_and_excluded_from_additive_curves() {
+        let pdb = Poe2Db::empty();
+        let now_s = 1_750_000_000u64;
+        let epd = 300.0;
+
+        let expected_ancestral_ratio = base_items_db()
+            .base_tier_ratio_by_name("Ancestral Tiara")
+            .expect("Ancestral Tiara must have base tier ratio");
+        let expected_sorcerous_ratio = base_items_db()
+            .base_tier_ratio_by_name("Sorcerous Tiara")
+            .expect("Sorcerous Tiara must have base tier ratio");
+        assert!(
+            expected_ancestral_ratio >= 0.99
+                && expected_sorcerous_ratio > 0.5
+                && expected_sorcerous_ratio < expected_ancestral_ratio,
+            "expected Ancestral ({expected_ancestral_ratio}) >= 0.99 > Sorcerous ({expected_sorcerous_ratio}) > 0.5"
+        );
+
+        // 1. Clipboard item emits __base_tier__ and __ilvl__
+        let txt = "\
+Item Class: Helmets
+Rarity: Rare
+Spirit Crown
+Ancestral Tiara
+--------
+Energy Shield: 240 (augmented)
+--------
+Item Level: 82
+--------
++55 to maximum Energy Shield
+85% increased Energy Shield
++38% to Fire Resistance";
+        let parsed = parse_poe2_item(txt, &pdb).expect("parse helmet");
+        let clip_feats = extract_model_features(txt, &parsed);
+        let clip_bt = clip_feats
+            .iter()
+            .find(|(k, _)| k == GBDT_BASE_TIER_FEAT)
+            .map(|(_, v)| *v);
+        let clip_ilvl = clip_feats
+            .iter()
+            .find(|(k, _)| k == GBDT_ILVL_FEAT)
+            .map(|(_, v)| *v);
+        assert_eq!(clip_bt, Some(expected_ancestral_ratio));
+        assert_eq!(clip_ilvl, Some(82.0));
+
+        // 2. live_surface row emits matching __base_tier__ and __ilvl__
+        let surf_row = serde_json::json!({
+            "base_type": "Sorcerous Tiara",
+            "ilvl": 79,
+            "proj_es": 160.0,
+            "affix_count": 4,
+            "key_stats": ["+38% to Fire Resistance"],
+        });
+        let surf_feats = extract_features_from_live_surface_row(&surf_row, "Helmet (INT)");
+        assert_eq!(
+            surf_feats.iter().find(|(k, _)| k == GBDT_BASE_TIER_FEAT).map(|(_, v)| *v),
+            Some(expected_sorcerous_ratio)
+        );
+        assert_eq!(
+            surf_feats.iter().find(|(k, _)| k == GBDT_ILVL_FEAT).map(|(_, v)| *v),
+            Some(79.0)
+        );
+
+        // 3. Ange sale emits matching __base_tier__ and __ilvl__
+        let sale = AngeSale {
+            id: "bt-ilvl-1".into(),
+            time_utc: "2026-12-28T10:00:00Z".into(),
+            item_name: "Spirit Crown".into(),
+            base_type: "Ancestral Tiara".into(),
+            slot_label: "Helmet".into(),
+            ilvl: 82,
+            rarity: "Rare".into(),
+            energy_shield: 240,
+            price_amount: 10.0,
+            price_currency: "divine".into(),
+            price_label: "10d".into(),
+            price_div: 10.0,
+            mods: vec!["+55 to maximum Energy Shield".into(), "+38% to Fire Resistance".into()],
+            ..Default::default()
+        };
+        let ange_ex = extract_ange_sale_example(&sale, epd, &pdb, now_s, true).expect("ange ex");
+        assert_eq!(
+            ange_ex.example.features.iter().find(|(k, _)| k == GBDT_BASE_TIER_FEAT).map(|(_, v)| *v),
+            Some(expected_ancestral_ratio)
+        );
+        assert_eq!(
+            ange_ex.example.features.iter().find(|(k, _)| k == GBDT_ILVL_FEAT).map(|(_, v)| *v),
+            Some(82.0)
+        );
+
+        // 4. Fitting a slot registers both in GBDT while strictly excluding both from additive curves,
+        //    unseen_mods, and mod_factors LOO.
+        let mut examples = Vec::new();
+        for i in 0..36 {
+            let top = i % 2 == 0;
+            examples.push(SlotTrainingExample {
+                base_type: if top { "Ancestral Tiara".into() } else { "Sorcerous Tiara".into() },
+                price_ex: if top { 12.0 * epd } else { 1.0 * epd },
+                features: vec![
+                    ("Energy Shield: #".into(), if top { 260.0 } else { 140.0 }),
+                    ("+#% to Fire Resistance".into(), 38.0),
+                    (GBDT_AFFIX_COUNT_FEAT.into(), 4.0),
+                    (GBDT_BASE_TIER_FEAT.into(), if top { expected_ancestral_ratio } else { expected_sorcerous_ratio }),
+                    (GBDT_ILVL_FEAT.into(), if top { 82.0 } else { 75.0 }),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+        let mut model = LocalFactorModel::new("Conquerors of Wraeclast");
+        let ov = ModelOverridesFile::default();
+        assert!(model.fit_slot_from_examples(&ov, "Helmet (INT)", &examples, now_s) > 0);
+        let slot = &model.slots["Helmet (INT)"];
+        for feat in [GBDT_BASE_TIER_FEAT, GBDT_ILVL_FEAT] {
+            assert!(
+                !slot.mods.contains_key(feat),
+                "{feat} must never enter additive ModFactorCurve map"
+            );
+            assert!(
+                slot.gbdt
+                    .as_ref()
+                    .is_some_and(|g| g.feature_names.iter().any(|f| f == feat)),
+                "GBDT must register {feat}"
+            );
+        }
+        let pred = model.predict_item_local(&ov, "Helmet (INT)", "Ancestral Tiara", txt, &parsed, epd);
+        let unmodeled = model.predict_item_local(&ov, "Quiver", "Primed Quiver", txt, &parsed, epd);
+        for feat in [GBDT_BASE_TIER_FEAT, GBDT_ILVL_FEAT] {
+            assert!(!pred.unseen_mods.iter().any(|u| u == feat), "{feat} must not appear in unseen_mods");
+            assert!(!pred.mod_factors.iter().any(|mf| mf.text.contains(feat)), "{feat} must not appear in mod_factors");
+            assert!(!unmodeled.unseen_mods.iter().any(|u| u == feat), "{feat} must not appear in unmodeled unseen_mods");
+        }
     }
 
     #[test]

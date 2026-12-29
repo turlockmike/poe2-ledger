@@ -22,6 +22,21 @@ pub const GBDT_BASE_PRIOR_FEAT: &str = "__base_prior_ex__";
 /// clipboard `ParsedItem`, with automatic non-header feature-count fallback when omitted).
 pub const GBDT_AFFIX_COUNT_FEAT: &str = "__affix_count__";
 
+/// Synthetic structural feature key for the class-relative Q0 base tier ratio (`0.0..=1.0`,
+/// derived strictly from `base_items_1_0.json` via `base_tier_ratio_by_name`).
+pub const GBDT_BASE_TIER_FEAT: &str = "__base_tier__";
+
+/// Synthetic structural feature key for item level (`1..=100`, aligned across Trade2
+/// `live_surface`, `live_comps`, Ange sales, and clipboard `ParsedItem`).
+pub const GBDT_ILVL_FEAT: &str = "__ilvl__";
+
+/// True iff `key` is a GBDT-only synthetic structural feature that must be excluded from
+/// additive `ModFactorCurve` training, `unseen_mods`, and per-mod counterfactual LOO.
+#[inline]
+pub fn is_gbdt_structural_feature(key: &str) -> bool {
+    key == GBDT_AFFIX_COUNT_FEAT || key == GBDT_BASE_TIER_FEAT || key == GBDT_ILVL_FEAT
+}
+
 /// Derived indicator feature (`1.0` when neither `Item Rarity: Normal` nor `Item Rarity: Magic`
 /// is present) automatically included whenever a slot observes non-Rare training examples.
 pub const GBDT_RARITY_RARE_FEAT: &str = "Item Rarity: Rare";
@@ -138,7 +153,7 @@ pub struct SlotGbdtModel {
 
 pub fn is_gbdt_header_or_rarity_feature(key: &str) -> bool {
     key == GBDT_BASE_PRIOR_FEAT
-        || key == GBDT_AFFIX_COUNT_FEAT
+        || is_gbdt_structural_feature(key)
         || key.starts_with("Energy Shield:")
         || key.starts_with("Armour:")
         || key.starts_with("Evasion Rating:")
@@ -253,6 +268,8 @@ impl SlotGbdtModel {
         let mut header_feats: BTreeMap<String, String> = BTreeMap::new();
         let mut mod_counts: BTreeMap<String, (String, usize)> = BTreeMap::new();
         let mut has_non_rare = false;
+        let mut has_base_tier = false;
+        let mut has_ilvl = false;
 
         // Pre-filter redundant local header mods consistently with `fit_slot_from_examples` & inference.
         struct CleanedRow {
@@ -260,6 +277,8 @@ impl SlotGbdtModel {
             w: f64,
             base_prior: f64,
             affix_count: f64,
+            base_tier: Option<f64>,
+            ilvl: Option<f64>,
             feats: Vec<(String, f64)>,
         }
         let mut cleaned_rows: Vec<CleanedRow> = Vec::with_capacity(n);
@@ -272,6 +291,8 @@ impl SlotGbdtModel {
             let mut seen_in_row: HashSet<String> = HashSet::new();
             let mut is_normal_or_magic = false;
             let mut explicit_affix_count: Option<f64> = None;
+            let mut explicit_base_tier: Option<f64> = None;
+            let mut explicit_ilvl: Option<f64> = None;
 
             for (mk, roll) in &ex.features {
                 let mk_t = mk.trim();
@@ -280,6 +301,16 @@ impl SlotGbdtModel {
                 }
                 if mk_t == GBDT_AFFIX_COUNT_FEAT {
                     explicit_affix_count = Some(roll.clamp(0.0, 12.0));
+                    continue;
+                }
+                if mk_t == GBDT_BASE_TIER_FEAT {
+                    explicit_base_tier = Some(roll.clamp(0.0, 1.0));
+                    continue;
+                }
+                if mk_t == GBDT_ILVL_FEAT {
+                    if *roll > 0.0 {
+                        explicit_ilvl = Some(roll.clamp(1.0, 100.0));
+                    }
                     continue;
                 }
                 if is_redundant_local_header_mod(
@@ -312,6 +343,15 @@ impl SlotGbdtModel {
             }
             let base_prior = base_ex_lookup(ex.base_type.trim()).clamp(0.2, 50_000.0);
             let affix_count = explicit_affix_count.unwrap_or(seen_in_row.len() as f64);
+            let base_tier = explicit_base_tier.or_else(|| {
+                poe2_craft_solver::base_items_db().base_tier_ratio_by_name(ex.base_type.trim())
+            });
+            if base_tier.is_some() {
+                has_base_tier = true;
+            }
+            if explicit_ilvl.is_some() {
+                has_ilvl = true;
+            }
             let y = ex.price_ex.ln();
             let w = ex.sample_weight.clamp(0.1, 3.0);
             cleaned_rows.push(CleanedRow {
@@ -319,6 +359,8 @@ impl SlotGbdtModel {
                 w,
                 base_prior,
                 affix_count,
+                base_tier,
+                ilvl: explicit_ilvl,
                 feats: row_feats,
             });
         }
@@ -326,9 +368,15 @@ impl SlotGbdtModel {
         let mut mod_list: Vec<(String, usize)> = mod_counts.into_values().collect();
         mod_list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
-        let mut feature_names: Vec<String> = Vec::with_capacity(header_feats.len() + top_mod_features + 3);
+        let mut feature_names: Vec<String> = Vec::with_capacity(header_feats.len() + top_mod_features + 5);
         feature_names.push(GBDT_BASE_PRIOR_FEAT.to_string());
         feature_names.push(GBDT_AFFIX_COUNT_FEAT.to_string());
+        if has_base_tier {
+            feature_names.push(GBDT_BASE_TIER_FEAT.to_string());
+        }
+        if has_ilvl {
+            feature_names.push(GBDT_ILVL_FEAT.to_string());
+        }
         for canon in header_feats.into_values() {
             if !feature_names.iter().any(|f| f.eq_ignore_ascii_case(&canon)) {
                 feature_names.push(canon);
@@ -363,6 +411,12 @@ impl SlotGbdtModel {
         let affix_count_idx = feat_idx_by_low
             .get(&GBDT_AFFIX_COUNT_FEAT.to_ascii_lowercase())
             .copied();
+        let base_tier_idx = feat_idx_by_low
+            .get(&GBDT_BASE_TIER_FEAT.to_ascii_lowercase())
+            .copied();
+        let ilvl_idx = feat_idx_by_low
+            .get(&GBDT_ILVL_FEAT.to_ascii_lowercase())
+            .copied();
 
         // 2. Build column-major feature matrix `cols[f][i]`, targets `ys`, and sample weights `ws`.
         let mut cols: Vec<Vec<f64>> = vec![vec![0.0_f64; n]; n_feats];
@@ -381,6 +435,12 @@ impl SlotGbdtModel {
             }
             if let Some(ac_idx) = affix_count_idx {
                 cols[ac_idx][row_i] = row.affix_count;
+            }
+            if let Some(bt_idx) = base_tier_idx {
+                cols[bt_idx][row_i] = row.base_tier.unwrap_or(0.0);
+            }
+            if let Some(iv_idx) = ilvl_idx {
+                cols[iv_idx][row_i] = row.ilvl.unwrap_or(0.0);
             }
             for (mk, roll) in &row.feats {
                 if let Some(&fi) = feat_idx_by_low.get(&mk.to_ascii_lowercase()) {
@@ -492,6 +552,20 @@ impl SlotGbdtModel {
                 feat_vec[idx] = base_prior_ex.clamp(0.2, 50_000.0);
             } else if fname == GBDT_AFFIX_COUNT_FEAT {
                 feat_vec[idx] = affix_count;
+            } else if fname == GBDT_BASE_TIER_FEAT {
+                feat_vec[idx] = feat_map
+                    .get(GBDT_BASE_TIER_FEAT)
+                    .copied()
+                    .filter(|v| v.is_finite())
+                    .map(|v| v.clamp(0.0, 1.0))
+                    .unwrap_or(0.0);
+            } else if fname == GBDT_ILVL_FEAT {
+                feat_vec[idx] = feat_map
+                    .get(GBDT_ILVL_FEAT)
+                    .copied()
+                    .filter(|v| v.is_finite() && *v > 0.0)
+                    .map(|v| v.clamp(1.0, 100.0))
+                    .unwrap_or(0.0);
             } else if fname == GBDT_RARITY_RARE_FEAT {
                 feat_vec[idx] = if is_non_rare { 0.0 } else { 1.0 };
             } else if let Some(&v) = feat_map.get(fname.as_str()) {

@@ -11334,3 +11334,395 @@ Item Level: 82
         "+3 Projectile + Spirit Amulet has 0 catalyst-tagged mods and must not emit Catalyse/Breach"
     );
 }
+
+#[test]
+fn k17_full_side_necromancy_lord_omens_on_ring_and_sceptre_blocked_on_ribs() {
+    let raw = r#"{
+      "Ring": {
+        "prefix": [
+          {"family":"IncreasedLife","tags":["life"],"tiers":[{"ilvl":75,"weight":600,"str":"+(120—139) to maximum Life","name":"Virile"}]},
+          {"family":"EnergyShield","tags":["defences"],"tiers":[{"ilvl":72,"weight":500,"str":"+(55—65) to maximum Energy Shield","name":"Beryl"}]},
+          {"family":"Accuracy","tags":["attack"],"tiers":[{"ilvl":12,"weight":1500,"str":"+(25—45) to Accuracy Rating","name":"Sharp"}]}
+        ],
+        "suffix": [
+          {"family":"FireResistance","tags":["fire","resistance"],"tiers":[{"ilvl":75,"weight":1000,"str":"+(41—45)% to Fire Resistance","name":"of Tzteosh"}]},
+          {"family":"ColdResistance","tags":["cold","resistance"],"tiers":[{"ilvl":72,"weight":1000,"str":"+(36—40)% to Cold Resistance","name":"of the Polar"}]}
+        ],
+        "desecrated_prefix": [
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"Amanamu's","tags":["amanamu_mod","minion"],"str":"Minions deal (15—25)% increased Damage if you've Hit Recently","family":"MinionDmgRecent"},
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"Amanamu's","tags":["amanamu_mod"],"str":"Remnants you create have (8—15)% increased effect","family":"RemnantEffect"},
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"Kurgal's","tags":["kurgal_mod"],"str":"(15—25)% increased Spell Damage while on Full Energy Shield","family":"SpellDamageOnFullES"}
+        ],
+        "desecrated_suffix": []
+      },
+      "Sceptre": {
+        "prefix": [
+          {"family":"MinionGemLevel","tags":["minion","gem"],"tiers":[{"ilvl":78,"weight":200,"str":"+4 to Level of all Minion Skills","name":"Lord's"}]},
+          {"family":"AllyDamage","tags":["damage","minion"],"tiers":[{"ilvl":75,"weight":400,"str":"Allies in your Presence deal (50—65)% increased Damage","name":"Inspirational"}]},
+          {"family":"IncreasedMana","tags":["mana"],"tiers":[{"ilvl":20,"weight":1500,"str":"+(25—40) to maximum Mana","name":"Glimmering"}]}
+        ],
+        "suffix": [
+          {"family":"AllyAttackSpeed","tags":["speed","minion"],"tiers":[{"ilvl":75,"weight":400,"str":"Allies in your Presence have (20—26)% increased Attack Speed","name":"of the Flock"}]},
+          {"family":"Intelligence","tags":["attribute"],"tiers":[{"ilvl":60,"weight":1000,"str":"+(24—28) to Intelligence","name":"of Acumen"}]}
+        ],
+        "desecrated_prefix": [
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"Amanamu's","tags":["amanamu_mod","minion"],"str":"Minions deal (20—30)% increased Damage","family":"AbyssMinionDamage"},
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"Ulaman's","tags":["ulaman_mod","minion"],"str":"Allies in your Presence gain (12—18)% of Damage as Extra Chaos Damage","family":"AllyExtraChaos"}
+        ],
+        "desecrated_suffix": []
+      },
+      "Boots (INT)": {
+        "prefix": [
+          {"family":"MovementVelocity","tags":["speed"],"tiers":[{"ilvl":82,"weight":500,"str":"35% increased Movement Speed","name":"Hellion's"}]},
+          {"family":"LocalEnergyShield","tags":["defences"],"tiers":[{"ilvl":78,"weight":400,"str":"+(50—60) to maximum Energy Shield","name":"Resplendent"}]},
+          {"family":"IncreasedMana","tags":["mana"],"tiers":[{"ilvl":12,"weight":1500,"str":"+(18—26) to maximum Mana","name":"Lapis"}]}
+        ],
+        "suffix": [
+          {"family":"FireResistance","tags":["fire","resistance"],"tiers":[{"ilvl":75,"weight":1000,"str":"+(41—45)% to Fire Resistance","name":"of Tzteosh"}]},
+          {"family":"ColdResistance","tags":["cold","resistance"],"tiers":[{"ilvl":72,"weight":1000,"str":"+(36—40)% to Cold Resistance","name":"of the Polar"}]}
+        ],
+        "desecrated_prefix": [
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"Amanamu's","tags":["amanamu_mod"],"str":"(25—35)% increased Movement Speed","family":"AbyssMS"}
+        ],
+        "desecrated_suffix": []
+      },
+      "Gloves (INT)": {
+        "prefix": [
+          {"family":"LocalEnergyShield","tags":["defences"],"tiers":[{"ilvl":78,"weight":400,"str":"+(50—60) to maximum Energy Shield","name":"Resplendent"}]},
+          {"family":"LocalEnergyShieldPct","tags":["defences"],"tiers":[{"ilvl":78,"weight":400,"str":"(80—92)% increased Energy Shield","name":"Unassailable"}]},
+          {"family":"IncreasedMana","tags":["mana"],"tiers":[{"ilvl":12,"weight":1500,"str":"+(18—26) to maximum Mana","name":"Lapis"}]}
+        ],
+        "suffix": [
+          {"family":"FireResistance","tags":["fire","resistance"],"tiers":[{"ilvl":75,"weight":1000,"str":"+(41—45)% to Fire Resistance","name":"of Tzteosh"}]},
+          {"family":"ColdResistance","tags":["cold","resistance"],"tiers":[{"ilvl":72,"weight":1000,"str":"+(36—40)% to Cold Resistance","name":"of the Polar"}]}
+        ],
+        "desecrated_prefix": [
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"Kurgal's","tags":["kurgal_mod"],"str":"(15—25)% increased Spell Damage while on Full Energy Shield","family":"SpellDamageOnFullES"}
+        ],
+        "desecrated_suffix": []
+      }
+    }"#;
+    let pdb = Poe2Db::load_from_str(raw).expect("parse k17 lord poe2db");
+    let mut prices = SolverPrices::test_fixture();
+    prices.cpd = 25.0;
+    for (k, c) in [
+        ("preserved collarbone", 5.0),
+        ("preserved jawbone", 5.0),
+        ("preserved rib", 5.0),
+        ("omen of sinistral necromancy", 15.0),
+        ("omen of dextral necromancy", 15.0),
+        ("omen of the liege", 40.0),
+        ("omen of the blackblooded", 40.0),
+        ("omen of the sovereign", 40.0),
+    ] {
+        prices.prices_chaos.insert(k.into(), c);
+    }
+    let model = LocalFactorModel::new("Conquerors of Wraeclast");
+    let empty_ov = ModelOverridesFile::default();
+    let pricing = V3PriceVerdict {
+        fair_div: 6.0,
+        fast_div: 5.0,
+        as_is_ml_div: 6.0,
+        source: V3PriceSource::LocalModel,
+        reliability: PriceReliability::High,
+        ..Default::default()
+    };
+
+    // 1. 3P/2S Ring (Collarbone -> allows Lord Omens) with 1 weak Prefix MUST emit full-side Lord Omen Necromancy!
+    let ring_3p2s = "\
+Item Class: Rings
+Rarity: Rare
+Doom Coil
+Amethyst Ring
+--------
+Item Level: 82
+--------
+{ Implicit Modifier }
++13% to Chaos Resistance (implicit)
+--------
+{ Prefix Modifier \"Virile\" (Tier: 1) }
++130 to maximum Life
+{ Prefix Modifier \"Beryl\" (Tier: 1) }
++60 to maximum Energy Shield
+{ Prefix Modifier \"Sharp\" (Tier: 6) }
++35 to Accuracy Rating
+{ Suffix Modifier \"of Tzteosh\" (Tier: 1) }
++42% to Fire Resistance
+{ Suffix Modifier \"of the Polar\" (Tier: 2) }
++38% to Cold Resistance";
+    let p_ring = parse_poe2_item(ring_3p2s, &pdb).expect("parse 3P/2S ring");
+    let (m_ring, _) = generate_candidate_moves_with_model(
+        &p_ring,
+        ring_3p2s,
+        &pdb,
+        &prices,
+        &pricing,
+        &model,
+        &empty_ov,
+    );
+    assert!(
+        m_ring.iter().any(|m| {
+            matches!(
+                m.move_id.as_str(),
+                "desecrate_amanamu_full_p" | "desecrate_kurgal_full_p" | "desecrate_ulaman_full_p"
+            )
+        }),
+        "3P/2S Ring MUST emit full-side Sinistral Necromancy + Abyssal Lord Omen, got: {:?}",
+        m_ring.iter().map(|m| &m.move_id).collect::<Vec<_>>()
+    );
+
+    // 2. 3P/2S Sceptre (Jawbone -> allows Lord Omens) with 1 weak Prefix MUST emit full-side Lord Omen Necromancy!
+    let sceptre_3p2s = "\
+Item Class: Sceptres
+Rarity: Rare
+Blight Rod
+Rattling Sceptre
+--------
+Spirit: 148
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Lord's\" (Tier: 1) }
++4 to Level of all Minion Skills
+{ Prefix Modifier \"Inspirational\" (Tier: 1) }
+Allies in your Presence deal 58% increased Damage
+{ Prefix Modifier \"Glimmering\" (Tier: 5) }
++35 to maximum Mana
+{ Suffix Modifier \"of the Flock\" (Tier: 1) }
+Allies in your Presence have 24% increased Attack Speed
+{ Suffix Modifier \"of Acumen\" (Tier: 2) }
++26 to Intelligence";
+    let p_scep = parse_poe2_item(sceptre_3p2s, &pdb).expect("parse 3P/2S sceptre");
+    let (m_scep, _) = generate_candidate_moves_with_model(
+        &p_scep,
+        sceptre_3p2s,
+        &pdb,
+        &prices,
+        &pricing,
+        &model,
+        &empty_ov,
+    );
+    assert!(
+        m_scep.iter().any(|m| {
+            matches!(
+                m.move_id.as_str(),
+                "desecrate_amanamu_full_p" | "desecrate_kurgal_full_p" | "desecrate_ulaman_full_p"
+            )
+        }),
+        "3P/2S Sceptre MUST emit full-side Sinistral Necromancy + Abyssal Lord Omen, got: {:?}",
+        m_scep.iter().map(|m| &m.move_id).collect::<Vec<_>>()
+    );
+
+    // 3. 3P/2S Boots & Gloves (Preserved Rib -> Lord Omens STRICTLY ILLEGAL!) MUST NEVER emit full-side Lord Omens!
+    for (label, item_txt) in [
+        (
+            "Boots",
+            "\
+Item Class: Boots
+Rarity: Rare
+Viper Treads
+Sekhema Sandals
+--------
+Energy Shield: 120
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Hellion's\" (Tier: 1) }
+35% increased Movement Speed
+{ Prefix Modifier \"Resplendent\" (Tier: 1) }
++55 to maximum Energy Shield
+{ Prefix Modifier \"Lapis\" (Tier: 6) }
++22 to maximum Mana
+{ Suffix Modifier \"of Tzteosh\" (Tier: 1) }
++42% to Fire Resistance
+{ Suffix Modifier \"of the Polar\" (Tier: 2) }
++38% to Cold Resistance",
+        ),
+        (
+            "Gloves",
+            "\
+Item Class: Gloves
+Rarity: Rare
+Viper Grip
+Vaal Gloves
+--------
+Energy Shield: 180
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Resplendent\" (Tier: 1) }
++55 to maximum Energy Shield
+{ Prefix Modifier \"Unassailable\" (Tier: 1) }
+88% increased Energy Shield
+{ Prefix Modifier \"Lapis\" (Tier: 6) }
++22 to maximum Mana
+{ Suffix Modifier \"of Tzteosh\" (Tier: 1) }
++42% to Fire Resistance
+{ Suffix Modifier \"of the Polar\" (Tier: 2) }
++38% to Cold Resistance",
+        ),
+    ] {
+        let parsed = parse_poe2_item(item_txt, &pdb).expect("parse rib armour");
+        let (cands, _) = generate_candidate_moves_with_model(
+            &parsed,
+            item_txt,
+            &pdb,
+            &prices,
+            &pricing,
+            &model,
+            &empty_ov,
+        );
+        assert!(
+            !cands.iter().any(|m| {
+                m.move_id.starts_with("desecrate_amanamu_")
+                    || m.move_id.starts_with("desecrate_kurgal_")
+                    || m.move_id.starts_with("desecrate_ulaman_")
+            }),
+            "{label} (Preserved Rib) MUST strictly block Abyssal Lord Omens, got: {:?}",
+            cands.iter().map(|m| &m.move_id).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn k17_bloodvial_non_weak_suffix_fallback_and_amulet_dual_bloodvial() {
+    let raw = r#"{
+      "Focus": {
+        "prefix": [
+          {"family":"LocalEnergyShield","tags":["defences"],"tiers":[{"ilvl":78,"weight":400,"str":"+(60—70) to maximum Energy Shield","name":"Resplendent"}]},
+          {"family":"LocalEnergyShieldPct","tags":["defences"],"tiers":[{"ilvl":78,"weight":400,"str":"(88—100)% increased Energy Shield","name":"Unassailable"}]}
+        ],
+        "suffix": [
+          {"family":"FireResistance","tags":["fire","resistance"],"tiers":[{"ilvl":75,"weight":1000,"str":"+(41—45)% to Fire Resistance","name":"of Tzteosh"}]},
+          {"family":"ColdResistance","tags":["cold","resistance"],"tiers":[{"ilvl":75,"weight":1000,"str":"+(41—45)% to Cold Resistance","name":"of the Polar"}]}
+        ],
+        "bloodmark": [
+          {"gen":"suffix","ilvl":65,"weight":1,"weight_known":false,"family":"EldraDarkness","tags":["conquerors_ezomyte_mod"],"str":"Gain 1 Darkness for each Enemy Killed"},
+          {"gen":"suffix","ilvl":65,"weight":1,"weight_known":false,"family":"EldraSpellCrit","tags":["conquerors_ezomyte_mod"],"str":"(25—35)% increased Critical Spell Damage Bonus"}
+        ]
+      },
+      "Amulet": {
+        "prefix": [
+          {"family":"Spirit","tags":["spirit"],"tiers":[{"ilvl":75,"weight":300,"str":"+(46—50) to Spirit","name":"Spirit's"}]},
+          {"family":"EnergyShield","tags":["defences"],"tiers":[{"ilvl":75,"weight":500,"str":"+(60—70) to maximum Energy Shield","name":"Resplendent"}]}
+        ],
+        "suffix": [
+          {"family":"MinionGemLevel","tags":["minion","gem"],"tiers":[{"ilvl":75,"weight":150,"str":"+3 to Level of all Minion Skills","name":"of the Minion"}]},
+          {"family":"FireResistance","tags":["fire","resistance"],"tiers":[{"ilvl":75,"weight":1000,"str":"+(41—45)% to Fire Resistance","name":"of Tzteosh"}]}
+        ],
+        "bloodmark": [
+          {"gen":"suffix","ilvl":65,"weight":1,"weight_known":false,"family":"RithvaResEff","tags":["conquerors_maraketh_mod"],"str":"(10—14)% increased Reservation Efficiency of Skills"},
+          {"gen":"suffix","ilvl":65,"weight":1,"weight_known":false,"family":"SeviraLifeLeech","tags":["conquerors_vampire_mod"],"str":"(20—30)% increased amount of Life Leeched"}
+        ]
+      }
+    }"#;
+    let pdb = Poe2Db::load_from_str(raw).expect("parse k17 bloodvial poe2db");
+    let mut prices = SolverPrices::test_fixture();
+    prices.cpd = 25.0;
+    for (k, c) in [
+        ("incurable hide", 12.0),
+        ("auric gold", 12.0),
+        ("sanguine iron", 12.0),
+        ("bloodvial of eldra", 30.0),
+        ("bloodvial of komaki", 30.0),
+        ("bloodvial of rithva", 45.0),
+        ("bloodvial of sevira", 45.0),
+    ] {
+        prices.prices_chaos.insert(k.into(), c);
+    }
+    let model = LocalFactorModel::new("Conquerors of Wraeclast");
+    let empty_ov = ModelOverridesFile::default();
+    let pricing = V3PriceVerdict {
+        fair_div: 12.0,
+        fast_div: 10.0,
+        as_is_ml_div: 12.0,
+        source: V3PriceSource::LocalModel,
+        reliability: PriceReliability::High,
+        ..Default::default()
+    };
+
+    // 1. All-T1 Focus where EVERY mod is unseen T1 (`weak` is completely empty!):
+    //    `forgemark.rs` MUST still fall back to the lowest-factor unfractured suffix and emit `bloodvial_1x`!
+    let all_t1_focus = "\
+Item Class: Foci
+Rarity: Rare
+Miracle Eye
+Tasselled Focus
+--------
+Energy Shield: 290
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Resplendent\" (Tier: 1) }
++65 to maximum Energy Shield
+{ Prefix Modifier \"Unassailable\" (Tier: 1) }
+95% increased Energy Shield
+{ Suffix Modifier \"of Tzteosh\" (Tier: 1) }
++43% to Fire Resistance
+{ Suffix Modifier \"of the Polar\" (Tier: 1) }
++42% to Cold Resistance";
+    let p_foc = parse_poe2_item(all_t1_focus, &pdb).expect("parse all-T1 focus");
+    let (m_foc, _) = generate_candidate_moves_with_model(
+        &p_foc,
+        all_t1_focus,
+        &pdb,
+        &prices,
+        &pricing,
+        &model,
+        &empty_ov,
+    );
+    let bv_foc = m_foc
+        .iter()
+        .find(|m| m.move_id == "bloodvial_1x")
+        .expect("All-T1 Focus with empty &weak MUST still emit bloodvial_1x via non-weak suffix fallback");
+    assert!(
+        bv_foc.action_label.contains("Bloodvial of Eldra"),
+        "Focus bloodvial must be Bloodvial of Eldra, got: {}",
+        bv_foc.action_label
+    );
+
+    // 2. Unfractured i82 Amulet MUST evaluate BOTH Bloodvial of Rithva AND Bloodvial of Sevira independently!
+    let amu_txt = "\
+Item Class: Amulets
+Rarity: Rare
+Entropy Charm
+Solar Amulet
+--------
+Item Level: 82
+--------
+{ Implicit Modifier }
++14 to Spirit (implicit)
+--------
+{ Prefix Modifier \"Spirit's\" (Tier: 1) }
++48 to Spirit
+{ Prefix Modifier \"Resplendent\" (Tier: 1) }
++68 to maximum Energy Shield
+{ Suffix Modifier \"of the Minion\" (Tier: 1) }
++3 to Level of all Minion Skills
+{ Suffix Modifier \"of Tzteosh\" (Tier: 1) }
++42% to Fire Resistance";
+    let p_amu = parse_poe2_item(amu_txt, &pdb).expect("parse i82 amulet");
+    let (m_amu, _) = generate_candidate_moves_with_model(
+        &p_amu,
+        amu_txt,
+        &pdb,
+        &prices,
+        &pricing,
+        &model,
+        &empty_ov,
+    );
+    assert!(
+        m_amu
+            .iter()
+            .any(|m| m.move_id == "bloodvial_rithva_1x" && m.action_label.contains("Bloodvial of Rithva")),
+        "i82 Amulet MUST emit Bloodvial of Rithva independently: {:?}",
+        m_amu.iter().map(|m| (&m.move_id, &m.action_label)).collect::<Vec<_>>()
+    );
+    assert!(
+        m_amu
+            .iter()
+            .any(|m| m.move_id == "bloodvial_sevira_1x" && m.action_label.contains("Bloodvial of Sevira")),
+        "i82 Amulet MUST emit Bloodvial of Sevira independently: {:?}",
+        m_amu.iter().map(|m| (&m.move_id, &m.action_label)).collect::<Vec<_>>()
+    );
+}

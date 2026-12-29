@@ -1533,7 +1533,7 @@ mod tests {
         );
 
         // Even if a pre-existing state.json on disk contains `-0.0`, load_or_default heals it.
-        std::fs::write(&tmp, raw.replace("0.0", "-0.0")).expect("write neg-zero json");
+        std::fs::write(&tmp, raw.replace(": 0.0", ": -0.0")).expect("write neg-zero json");
         let loaded = PlayerState::load_or_default(&tmp);
         let _ = std::fs::remove_file(&tmp);
         assert!(loaded.stash_total_div.is_sign_positive());

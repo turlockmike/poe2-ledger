@@ -21,6 +21,13 @@
     odds 0.092700 +85 to maximum Life worth 15.0075
     odds 0.008800 +45 to Spirit worth 15.0075
     odds 0.006400 42% increased Energy Shield from Equipped Body Armour (lord) worth 15.0075
+  desecrate_kurgal_full_p | DESECRATE | Sinistral Necro + Blackblooded + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Preserved Collarbone (Full Prefix -> replaces 1 of 2 unfractured Prefixes) | RAND_P | 100% (3 Kurgal): 42% increased Energy Shield from Equipp... -> replaces 1 of 2 unfractured Prefixes | 0.4862d | risky
+    hit  0.500000 Full-Side Lord Unveil 42% increased Energy Shield from Equipp... | -[+42 to Spirit] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    miss 0.500000 Miss 42% increased Energy Shield from Equipp... | removes x1.0000 | -[+68 to maximum Energy Shield] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Blackblooded + apply Preserved Collarbone (replaces 1 of 2 unfractured Prefixes with veiled Prefix)
+    step 100% guaranteed (3/3 Kurgal options — all shown at Well): 42% increased Energy Shield from Equipp... | Invocated Spells have 15% chance to con... | 20% increased Spell Damage while on Ful...
+    step Exact poe2db pool (1 mods): 42% increased Energy Shield from Equipp... (100.0%)
+    odds 1.000000 42% increased Energy Shield from Equipped Body Armour (lord) worth 15.0075
   desecrate_ancient_full_p | DESECRATE | Sinistral Necro + Ancient Collarbone | Omen of Sinistral Necromancy + Ancient Collarbone (Full Prefix, min ilvl 40 -> replaces 1 of 2 unfractured Prefixes) | RAND_P | 1 of 2 unfractured Prefixes | 2.1418d | risky
     hit  0.422051 Full-Side Unveil +70 to Accuracy Rating | -[+42 to Spirit] +[+70 to Accuracy Rating (desecrated)]
     hit  0.470036 Mid +70 to Accuracy Rating | -[+68 to maximum Energy Shield] +[+70 to Accuracy Rating (desecrated)]
@@ -118,6 +125,13 @@
     odds 0.185000 +70 to Accuracy Rating worth 18.7594
     odds 0.008800 +45 to Spirit worth 18.7594
     odds 0.006400 42% increased Energy Shield from Equipped Body Armour (lord) worth 18.7594
+  desecrate_kurgal_full_p | DESECRATE | Sinistral Necro + Blackblooded + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Preserved Collarbone (Full Prefix -> replaces 1 of 2 unfractured Prefixes) | RAND_P | 100% (3 Kurgal): 42% increased Energy Shield from Equipp... -> replaces 1 of 2 unfractured Prefixes | 0.4862d | risky
+    hit  0.500000 Mid 42% increased Energy Shield from Equipp... | -[+42 to Spirit] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    miss 0.500000 Miss 42% increased Energy Shield from Equipp... | removes x1.6000 | -[+68 to maximum Energy Shield] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Blackblooded + apply Preserved Collarbone (replaces 1 of 2 unfractured Prefixes with veiled Prefix)
+    step 100% guaranteed (3/3 Kurgal options — all shown at Well): 42% increased Energy Shield from Equipp... | Invocated Spells have 15% chance to con... | 20% increased Spell Damage while on Ful...
+    step Exact poe2db pool (1 mods): 42% increased Energy Shield from Equipp... (100.0%)
+    odds 1.000000 42% increased Energy Shield from Equipped Body Armour (lord) worth 18.7594
   desecrate_ancient_full_p | DESECRATE | Sinistral Necro + Ancient Collarbone | Omen of Sinistral Necromancy + Ancient Collarbone (Full Prefix, min ilvl 40 -> replaces 1 of 2 unfractured Prefixes) | RAND_P | 1 of 2 unfractured Prefixes | 2.1418d | risky
     hit  0.349801 Full-Side Unveil +85 to maximum Life | -[+42 to Spirit] +[+85 to maximum Life (desecrated)]
     hit  0.600163 Mid +85 to maximum Life | -[+68 to maximum Energy Shield] +[+85 to maximum Life (desecrated)]
@@ -215,6 +229,13 @@
     odds 0.092700 +85 to maximum Life worth 1.0005
     odds 0.008800 +45 to Spirit worth 1.0005
     odds 0.006400 42% increased Energy Shield from Equipped Body Armour (lord) worth 1.0005
+  desecrate_kurgal_full_p | DESECRATE | Sinistral Necro + Blackblooded + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Preserved Collarbone (Full Prefix -> replaces 1 of 2 unfractured Prefixes) | RAND_P | 100% (3 Kurgal): 42% increased Energy Shield from Equipp... -> replaces 1 of 2 unfractured Prefixes | 0.4862d | risky
+    hit  0.500000 Full-Side Lord Unveil 42% increased Energy Shield from Equipp... | -[+42 to Spirit] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    miss 0.500000 Miss 42% increased Energy Shield from Equipp... | removes x1.0000 | -[+68 to maximum Energy Shield] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Blackblooded + apply Preserved Collarbone (replaces 1 of 2 unfractured Prefixes with veiled Prefix)
+    step 100% guaranteed (3/3 Kurgal options — all shown at Well): 42% increased Energy Shield from Equipp... | Invocated Spells have 15% chance to con... | 20% increased Spell Damage while on Ful...
+    step Exact poe2db pool (1 mods): 42% increased Energy Shield from Equipp... (100.0%)
+    odds 1.000000 42% increased Energy Shield from Equipped Body Armour (lord) worth 1.0005
   desecrate_ancient_full_p | DESECRATE | Sinistral Necro + Ancient Collarbone | Omen of Sinistral Necromancy + Ancient Collarbone (Full Prefix, min ilvl 40 -> replaces 1 of 2 unfractured Prefixes) | RAND_P | 1 of 2 unfractured Prefixes | 2.1418d | risky
     hit  0.422051 Full-Side Unveil +70 to Accuracy Rating | -[+42 to Spirit] +[+70 to Accuracy Rating (desecrated)]
     hit  0.470036 Mid +70 to Accuracy Rating | -[+68 to maximum Energy Shield] +[+70 to Accuracy Rating (desecrated)]
@@ -313,9 +334,10 @@
   without omen of dextral annulment: -[annul_dextral] +[] 
   without omen of dextral necromancy: -[desecrate_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Omen of Dextral Necromancy — dependent move skipped
   without omen of sinistral annulment: -[annul_sinistral] +[] 
-  without omen of sinistral necromancy: -[desecrate_full_p desecrate_ancient_full_p desecrate_echoes_full_p desecrate_ancient_echoes_full_p] +[] Live price missing for Omen of Sinistral Necromancy — dependent move skipped
+  without omen of sinistral necromancy: -[desecrate_full_p desecrate_kurgal_full_p desecrate_ancient_full_p desecrate_echoes_full_p desecrate_ancient_echoes_full_p] +[] Live price missing for Omen of Sinistral Necromancy — dependent move skipped
+  without omen of the blackblooded: -[desecrate_kurgal_full_p] +[] 
   without orb of annulment: -[annul_sinistral annul_dextral] +[] 
-  without preserved collarbone: -[desecrate_full_p desecrate_ancient_full_p desecrate_echoes_full_p desecrate_ancient_echoes_full_p desecrate_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] 
+  without preserved collarbone: -[desecrate_full_p desecrate_kurgal_full_p desecrate_ancient_full_p desecrate_echoes_full_p desecrate_ancient_echoes_full_p desecrate_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] 
   without void flux: -[void_flux] +[] Live price missing for Void Flux — dependent move skipped
 == storm_whorl, base
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
@@ -411,6 +433,15 @@
     odds 0.013600 +24% to Chaos Resistance worth 15.0075
     odds 0.004800 Recover 2% of maximum Life on Kill (lord) worth 15.0075
     odds 0.001600 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
+  desecrate_ulaman_full_s | DESECRATE | Dextral Necro + Sovereign + Preserved Collarbone | Omen of Dextral Necromancy + Omen of the Sovereign + Preserved Collarbone (Full Suffix -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 75% (4 Ulaman): Recover 2% of maximum Life on Kill -> replaces 1 of 3 unfractured Suffixes | 0.1644d | risky
+    hit  0.250000 Full-Side Lord Unveil Recover 2% of maximum Life on Kill | -[Minions have 35% increased Critical Hit Chance] +[Recover 2% of maximum Life on Kill (desecrated)]
+    hit  0.250000 Mid Recover 2% of maximum Life on Kill | -[Minions have +20% to Critical Damage Bonus] +[Recover 2% of maximum Life on Kill (desecrated)]
+    miss 0.500000 Miss Recover 2% of maximum Life on Kill | removes x1.0000 | -[+36% to Lightning Resistance] +[Recover 2% of maximum Life on Kill (desecrated)]
+    step Activate Omen of Dextral Necromancy + Omen of the Sovereign + apply Preserved Collarbone (replaces 1 of 3 unfractured Suffixes with veiled Suffix)
+    step Well shows 3 of 4 Ulaman options (top pick 75%): Recover 2% of maximum Life on Kill | +15% to Lightning and Chaos Resistances | 4% increased Skill Speed | +12 to Strength and Dexterity
+    step Estimated odds from the poe2db pool (2 mods; assumes equal Desecrated weights): Recover 2% of maximum Life on Kill (75.0%) · +15% to Lightning and Chaos Resistances (25.0%)
+    odds 0.750000 Recover 2% of maximum Life on Kill (lord) worth 15.0075
+    odds 0.250000 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
   desecrate_ancient_full_s | DESECRATE | Dextral Necro + Ancient Collarbone | Omen of Dextral Necromancy + Ancient Collarbone (Full Suffix, min ilvl 40 -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 1.8551d | risky
     hit  0.262359 Full-Side Unveil 10% increased Light Radius | -[Minions have 35% increased Critical Hit Chance] +[10% increased Light Radius (desecrated)]
     hit  0.262359 Mid 10% increased Light Radius | -[Minions have +20% to Critical Damage Bonus] +[10% increased Light Radius (desecrated)]
@@ -669,6 +700,15 @@
     odds 0.013600 +24% to Chaos Resistance worth 15.0075
     odds 0.004800 Recover 2% of maximum Life on Kill (lord) worth 15.0075
     odds 0.001600 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
+  desecrate_ulaman_full_s | DESECRATE | Dextral Necro + Sovereign + Preserved Collarbone | Omen of Dextral Necromancy + Omen of the Sovereign + Preserved Collarbone (Full Suffix -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 75% (4 Ulaman): Recover 2% of maximum Life on Kill -> replaces 1 of 3 unfractured Suffixes | 0.1644d | risky
+    hit  0.250000 Full-Side Lord Unveil Recover 2% of maximum Life on Kill | -[Minions have +20% to Critical Damage Bonus] +[Recover 2% of maximum Life on Kill (desecrated)]
+    hit  0.083333 Mid +15% to Lightning and Chaos Resistances | -[Minions have +20% to Critical Damage Bonus] +[+15% to Lightning and Chaos Resistances (desecrated)]
+    miss 0.666667 Miss Recover 2% of maximum Life on Kill | removes x1.6000 | -[Minions have 35% increased Critical Hit Chance] +[Recover 2% of maximum Life on Kill (desecrated)]
+    step Activate Omen of Dextral Necromancy + Omen of the Sovereign + apply Preserved Collarbone (replaces 1 of 3 unfractured Suffixes with veiled Suffix)
+    step Well shows 3 of 4 Ulaman options (top pick 75%): Recover 2% of maximum Life on Kill | +15% to Lightning and Chaos Resistances | 4% increased Skill Speed | +12 to Strength and Dexterity
+    step Estimated odds from the poe2db pool (2 mods; assumes equal Desecrated weights): Recover 2% of maximum Life on Kill (75.0%) · +15% to Lightning and Chaos Resistances (25.0%)
+    odds 0.750000 Recover 2% of maximum Life on Kill (lord) worth 15.0075
+    odds 0.250000 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
   desecrate_ancient_full_s | DESECRATE | Dextral Necro + Ancient Collarbone | Omen of Dextral Necromancy + Ancient Collarbone (Full Suffix, min ilvl 40 -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 1.8551d | risky
     hit  0.313990 Full-Side Unveil 10% increased Light Radius | -[Minions have +20% to Critical Damage Bonus] +[10% increased Light Radius (desecrated)]
     hit  0.019343 Mid +15% to all Elemental Resistances | -[Minions have +20% to Critical Damage Bonus] +[+15% to all Elemental Resistances (desecrated)]
@@ -900,6 +940,15 @@
     odds 0.013600 +24% to Chaos Resistance worth 1.0005
     odds 0.004800 Recover 2% of maximum Life on Kill (lord) worth 1.0005
     odds 0.001600 +15% to Lightning and Chaos Resistances (lord) worth 1.0005
+  desecrate_ulaman_full_s | DESECRATE | Dextral Necro + Sovereign + Preserved Collarbone | Omen of Dextral Necromancy + Omen of the Sovereign + Preserved Collarbone (Full Suffix -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 75% (4 Ulaman): Recover 2% of maximum Life on Kill -> replaces 1 of 3 unfractured Suffixes | 0.1644d | risky
+    hit  0.250000 Full-Side Lord Unveil Recover 2% of maximum Life on Kill | -[Minions have 35% increased Critical Hit Chance] +[Recover 2% of maximum Life on Kill (desecrated)]
+    hit  0.250000 Mid Recover 2% of maximum Life on Kill | -[Minions have +20% to Critical Damage Bonus] +[Recover 2% of maximum Life on Kill (desecrated)]
+    miss 0.500000 Miss Recover 2% of maximum Life on Kill | removes x1.0000 | -[+36% to Lightning Resistance] +[Recover 2% of maximum Life on Kill (desecrated)]
+    step Activate Omen of Dextral Necromancy + Omen of the Sovereign + apply Preserved Collarbone (replaces 1 of 3 unfractured Suffixes with veiled Suffix)
+    step Well shows 3 of 4 Ulaman options (top pick 75%): Recover 2% of maximum Life on Kill | +15% to Lightning and Chaos Resistances | 4% increased Skill Speed | +12 to Strength and Dexterity
+    step Estimated odds from the poe2db pool (2 mods; assumes equal Desecrated weights): Recover 2% of maximum Life on Kill (75.0%) · +15% to Lightning and Chaos Resistances (25.0%)
+    odds 0.750000 Recover 2% of maximum Life on Kill (lord) worth 1.0005
+    odds 0.250000 +15% to Lightning and Chaos Resistances (lord) worth 1.0005
   desecrate_ancient_full_s | DESECRATE | Dextral Necro + Ancient Collarbone | Omen of Dextral Necromancy + Ancient Collarbone (Full Suffix, min ilvl 40 -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 1.8551d | risky
     hit  0.262359 Full-Side Unveil 10% increased Light Radius | -[Minions have 35% increased Critical Hit Chance] +[10% increased Light Radius (desecrated)]
     hit  0.262359 Mid 10% increased Light Radius | -[Minions have +20% to Critical Damage Bonus] +[10% increased Light Radius (desecrated)]
@@ -1109,14 +1158,14 @@
   without omen of catalysing exaltation: -[catalysed_exalt_open_p] +[] 
   without omen of dextral annulment: -[annul_dextral] +[] 
   without omen of dextral crystallisation: -[essence_breach_cross] +[] 
-  without omen of dextral necromancy: -[desecrate_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Omen of Dextral Necromancy — dependent move skipped
+  without omen of dextral necromancy: -[desecrate_full_s desecrate_ulaman_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Omen of Dextral Necromancy — dependent move skipped
   without omen of sinistral crystallisation: -[essence_breach] +[] Live price missing for Omen of Sinistral Crystallisation — dependent move skipped
   without omen of the blackblooded: -[] +[] Live price missing for Omen of the Blackblooded — dependent move skipped
   without omen of the liege: -[desecrate_amanamu_open_p] +[desecrate_kurgal_open_p] Live price missing for Omen of the Liege — dependent move skipped
-  without omen of the sovereign: -[] +[] Live price missing for Omen of the Sovereign — dependent move skipped
+  without omen of the sovereign: -[desecrate_ulaman_full_s] +[] Live price missing for Omen of the Sovereign — dependent move skipped
   without orb of annulment: -[annul_dextral] +[] 
   without perfect exalted orb: -[perfect_exalt_open_p] +[] 
-  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
+  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_full_s desecrate_ulaman_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
   without void flux: -[void_flux] +[] Live price missing for Void Flux — dependent move skipped
 == phoenix_clutches, base
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
@@ -1191,6 +1240,22 @@
     step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
     step Estimated odds from the poe2db pool (1 mods; assumes one mod per Forgemark): +27 to maximum Mana (100.0%)
     odds 1.000000 +27 to maximum Mana worth 15.0075
+  forgemark_plus_bloodvial | HIDE | Incurable Hide + Bloodvial of Eldra | Stack Incurable Hide (P3) + Bloodvial of Eldra (S3) before Single Reveal | P3+S3 | +44 to maximum Life + 14% reduced Ignite Duration on you | 0.6000d | risky
+    hit  0.500000 Both hit (+27 to maximum Mana + Corrupted Blood cannot be inflicted on you) | -[+44 to maximum Life] -[14% reduced Ignite Duration on you] +[+27 to maximum Mana (fractured)] +[Corrupted Blood cannot be inflicted on you (fractured)] +[--------] +[Fractured Item]
+    hit  0.500000 1 of 2 hit (+27 to maximum Mana + Gain 7% of maximum Life as Extra maximu...) | -[+44 to maximum Life] -[14% reduced Ignite Duration on you] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Suffix Modifier }] +[{ Suffix Modifier }] +[{ Fractured Prefix Modifier }] +[+27 to maximum Mana (fractured)] +[{ Fractured Suffix Modifier }] +[Gain 7% of maximum Life as Extra maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    step Apply Incurable Hide onto P3 (+44 to maximum Life) — DO NOT reveal yet!
+    step Stack Bloodvial of Eldra onto S3 (14% reduced Ignite Duration on you) before clicking Reveal
+    step Click Reveal once to unveil & fracture both simultaneously
+    step Estimated odds: assumes one mod per Forgemark, equal Bloodmark weights, and counts the two reveals as independent
+    odds 1.000000 +27 to maximum Mana worth 15.0075
+  bloodvial_1x | BLOOD | 1x Bloodvial of Eldra | Bloodvial of Eldra on S3 (14% reduced Ignite Duration on you) | S3 | 14% reduced Ignite Duration on you | 0.2489d | risky
+    hit  0.500000 Reveal Corrupted Blood cannot be inflicted on you | -[14% reduced Ignite Duration on you] +[Corrupted Blood cannot be inflicted on you (fractured)] +[--------] +[Fractured Item]
+    miss 0.500000 Miss Gain 7% of maximum Life as Extra maximu... | removes x1.0000 | -[14% reduced Ignite Duration on you] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Suffix Modifier }] +[{ Suffix Modifier }] +[{ Fractured Suffix Modifier }] +[Gain 7% of maximum Life as Extra maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    step Apply Bloodvial of Eldra targeting S3 (14% reduced Ignite Duration on you) — 0% risk to kept mods
+    step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
+    step Estimated odds from the poe2db pool (2 mods; assumes one mod per Forgemark, equal Bloodmark weights): Corrupted Blood cannot be inflicted on you (50.0%) · Gain 7% of maximum Life as Extra maximu... (50.0%)
+    odds 0.500000 Corrupted Blood cannot be inflicted on you worth 15.0075
+    odds 0.500000 Gain 7% of maximum Life as Extra maximum Energy Shield worth 15.0075
   whittle_greater_chaos | WHITTLE | Whittle + Gr. Chaos | Omen of Whittling + Greater Chaos on S3 (ilvl 35: 14% reduced Ignite Duration on you) | S3 | 14% reduced Ignite Duration on you | 2.8289d | risky
     hit  0.360000 Whittle hit 14% reduced Ignite Duration on you |
     hit  0.200000 Mid +38% to Lightning Resistance | -[14% reduced Ignite Duration on you] +[+38% to Lightning Resistance]
@@ -1577,6 +1642,22 @@
     step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
     step Estimated odds from the poe2db pool (1 mods; assumes one mod per Forgemark): +27 to maximum Mana (100.0%)
     odds 1.000000 +27 to maximum Mana worth 1.0005
+  forgemark_plus_bloodvial | HIDE | Incurable Hide + Bloodvial of Eldra | Stack Incurable Hide (P3) + Bloodvial of Eldra (S3) before Single Reveal | P3+S3 | +44 to maximum Life + 14% reduced Ignite Duration on you | 0.6000d | risky
+    hit  0.500000 Both hit (+27 to maximum Mana + Corrupted Blood cannot be inflicted on you) | -[+44 to maximum Life] -[14% reduced Ignite Duration on you] +[+27 to maximum Mana (fractured)] +[Corrupted Blood cannot be inflicted on you (fractured)] +[--------] +[Fractured Item]
+    hit  0.500000 1 of 2 hit (+27 to maximum Mana + Gain 7% of maximum Life as Extra maximu...) | -[+44 to maximum Life] -[14% reduced Ignite Duration on you] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Suffix Modifier }] +[{ Suffix Modifier }] +[{ Fractured Prefix Modifier }] +[+27 to maximum Mana (fractured)] +[{ Fractured Suffix Modifier }] +[Gain 7% of maximum Life as Extra maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    step Apply Incurable Hide onto P3 (+44 to maximum Life) — DO NOT reveal yet!
+    step Stack Bloodvial of Eldra onto S3 (14% reduced Ignite Duration on you) before clicking Reveal
+    step Click Reveal once to unveil & fracture both simultaneously
+    step Estimated odds: assumes one mod per Forgemark, equal Bloodmark weights, and counts the two reveals as independent
+    odds 1.000000 +27 to maximum Mana worth 1.0005
+  bloodvial_1x | BLOOD | 1x Bloodvial of Eldra | Bloodvial of Eldra on S3 (14% reduced Ignite Duration on you) | S3 | 14% reduced Ignite Duration on you | 0.2489d | risky
+    hit  0.500000 Reveal Corrupted Blood cannot be inflicted on you | -[14% reduced Ignite Duration on you] +[Corrupted Blood cannot be inflicted on you (fractured)] +[--------] +[Fractured Item]
+    miss 0.500000 Miss Gain 7% of maximum Life as Extra maximu... | removes x1.0000 | -[14% reduced Ignite Duration on you] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Suffix Modifier }] +[{ Suffix Modifier }] +[{ Fractured Suffix Modifier }] +[Gain 7% of maximum Life as Extra maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    step Apply Bloodvial of Eldra targeting S3 (14% reduced Ignite Duration on you) — 0% risk to kept mods
+    step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
+    step Estimated odds from the poe2db pool (2 mods; assumes one mod per Forgemark, equal Bloodmark weights): Corrupted Blood cannot be inflicted on you (50.0%) · Gain 7% of maximum Life as Extra maximu... (50.0%)
+    odds 0.500000 Corrupted Blood cannot be inflicted on you worth 1.0005
+    odds 0.500000 Gain 7% of maximum Life as Extra maximum Energy Shield worth 1.0005
   annul_sinistral | ANNUL | Sinistral Annul | Omen of Sinistral Annulment + Orb of Annulment (Prefix) | RAND_P | Removes 1 of 3 unfractured Prefixes | 3.9867d | risky
     hit  0.333333 Annul removes +81 to maximum Energy Shield (keeps 25% increased Energy Shield + +44 to maximum Life) | -[Energy Shield: 170 (augmented)] -[+81 to maximum Energy Shield] +[Energy Shield: 68 (augmented)]
     hit  0.333333 Annul removes 25% increased Energy Shield (keeps +81 to maximum Energy Shield + +44 to maximum Life) | -[Energy Shield: 170 (augmented)] -[25% increased Energy Shield] +[Energy Shield: 135 (augmented)]
@@ -1626,11 +1707,12 @@
   warning poe2db_1_0.json not loaded — pool-based moves (Desecrate, Lord Omens, Exalt, Forgemark, Whittle) skipped.
 == phoenix_clutches, one price missing
   without ancient rib: -[desecrate_ancient_full_p desecrate_ancient_echoes_full_p] +[] 
+  without bloodvial of eldra: -[forgemark_plus_bloodvial bloodvial_1x] +[] 
   without essence of horror: -[essence_horror] +[] Live price missing for Essence of Horror — dependent move skipped
   without essence of the abyss: -[essence_abyss_p] +[] 
   without fracturing orb: -[essence_abyss_p fracturing_orb] +[] 
   without greater chaos orb: -[whittle_greater_chaos whittle_sinistral_greater_chaos] +[] Live price missing for Greater Chaos Orb — dependent move skipped
-  without incurable hide: -[forgemark_1x] +[] Live price missing for Incurable Hide — dependent move skipped
+  without incurable hide: -[forgemark_1x forgemark_plus_bloodvial] +[] Live price missing for Incurable Hide — dependent move skipped
   without omen of abyssal echoes: -[desecrate_echoes_full_p desecrate_ancient_echoes_full_p] +[] 
   without omen of sinistral annulment: -[annul_sinistral] +[] 
   without omen of sinistral crystallisation: -[essence_abyss_p] +[] 
@@ -1807,6 +1889,22 @@
     step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
     step Estimated odds from the poe2db pool (1 mods; assumes one mod per Forgemark): +27 to maximum Mana (100.0%)
     odds 1.000000 +27 to maximum Mana worth 15.0075
+  forgemark_plus_bloodvial | HIDE | Incurable Hide + Bloodvial of Eldra | Stack Incurable Hide (P3) + Bloodvial of Eldra (S1) before Single Reveal | P3+S1 | +38 to maximum Life + +40% to Fire Resistance | 0.6000d | risky
+    hit  0.500000 Both hit (+27 to maximum Mana + Corrupted Blood cannot be inflicted on you) | -[+38 to maximum Life] -[+40% to Fire Resistance] +[+27 to maximum Mana (fractured)] +[Corrupted Blood cannot be inflicted on you (fractured)] +[--------] +[Fractured Item]
+    hit  0.500000 1 of 2 hit (+27 to maximum Mana + Gain 7% of maximum Life as Extra maximu...) | -[+38 to maximum Life] -[+40% to Fire Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Fractured Prefix Modifier }] +[+27 to maximum Mana (fractured)] +[{ Fractured Suffix Modifier }] +[Gain 7% of maximum Life as Extra maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    step Apply Incurable Hide onto P3 (+38 to maximum Life) — DO NOT reveal yet!
+    step Stack Bloodvial of Eldra onto S1 (+40% to Fire Resistance) before clicking Reveal
+    step Click Reveal once to unveil & fracture both simultaneously
+    step Estimated odds: assumes one mod per Forgemark, equal Bloodmark weights, and counts the two reveals as independent
+    odds 1.000000 +27 to maximum Mana worth 15.0075
+  bloodvial_1x | BLOOD | 1x Bloodvial of Eldra | Bloodvial of Eldra on S1 (+40% to Fire Resistance) | S1 | +40% to Fire Resistance | 0.2489d | risky
+    hit  0.500000 Reveal Corrupted Blood cannot be inflicted on you | -[+40% to Fire Resistance] +[Corrupted Blood cannot be inflicted on you (fractured)] +[--------] +[Fractured Item]
+    miss 0.500000 Miss Gain 7% of maximum Life as Extra maximu... | removes x1.0000 | -[+40% to Fire Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Fractured Suffix Modifier }] +[Gain 7% of maximum Life as Extra maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    step Apply Bloodvial of Eldra targeting S1 (+40% to Fire Resistance) — 0% risk to kept mods
+    step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
+    step Estimated odds from the poe2db pool (2 mods; assumes one mod per Forgemark, equal Bloodmark weights): Corrupted Blood cannot be inflicted on you (50.0%) · Gain 7% of maximum Life as Extra maximu... (50.0%)
+    odds 0.500000 Corrupted Blood cannot be inflicted on you worth 15.0075
+    odds 0.500000 Gain 7% of maximum Life as Extra maximum Energy Shield worth 15.0075
   whittle_greater_chaos | WHITTLE | Whittle + Gr. Chaos | Omen of Whittling + Greater Chaos on P3 (ilvl 60: +38 to maximum Life) | P3 | +38 to maximum Life | 2.8289d | risky
     hit  0.236842 Whittle hit 14% reduced Ignite Duration on you | -[+38 to maximum Life] +[14% reduced Ignite Duration on you]
     hit  0.342105 Mid +27 to maximum Mana | -[+38 to maximum Life] +[+27 to maximum Mana]
@@ -2307,6 +2405,22 @@
     step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
     step Estimated odds from the poe2db pool (1 mods; assumes one mod per Forgemark): +27 to maximum Mana (100.0%)
     odds 1.000000 +27 to maximum Mana worth 1.0005
+  forgemark_plus_bloodvial | HIDE | Incurable Hide + Bloodvial of Eldra | Stack Incurable Hide (P3) + Bloodvial of Eldra (S1) before Single Reveal | P3+S1 | +38 to maximum Life + +40% to Fire Resistance | 0.6000d | risky
+    hit  0.500000 Both hit (+27 to maximum Mana + Corrupted Blood cannot be inflicted on you) | -[+38 to maximum Life] -[+40% to Fire Resistance] +[+27 to maximum Mana (fractured)] +[Corrupted Blood cannot be inflicted on you (fractured)] +[--------] +[Fractured Item]
+    hit  0.500000 1 of 2 hit (+27 to maximum Mana + Gain 7% of maximum Life as Extra maximu...) | -[+38 to maximum Life] -[+40% to Fire Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Fractured Prefix Modifier }] +[+27 to maximum Mana (fractured)] +[{ Fractured Suffix Modifier }] +[Gain 7% of maximum Life as Extra maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    step Apply Incurable Hide onto P3 (+38 to maximum Life) — DO NOT reveal yet!
+    step Stack Bloodvial of Eldra onto S1 (+40% to Fire Resistance) before clicking Reveal
+    step Click Reveal once to unveil & fracture both simultaneously
+    step Estimated odds: assumes one mod per Forgemark, equal Bloodmark weights, and counts the two reveals as independent
+    odds 1.000000 +27 to maximum Mana worth 1.0005
+  bloodvial_1x | BLOOD | 1x Bloodvial of Eldra | Bloodvial of Eldra on S1 (+40% to Fire Resistance) | S1 | +40% to Fire Resistance | 0.2489d | risky
+    hit  0.500000 Reveal Corrupted Blood cannot be inflicted on you | -[+40% to Fire Resistance] +[Corrupted Blood cannot be inflicted on you (fractured)] +[--------] +[Fractured Item]
+    miss 0.500000 Miss Gain 7% of maximum Life as Extra maximu... | removes x1.0000 | -[+40% to Fire Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Fractured Suffix Modifier }] +[Gain 7% of maximum Life as Extra maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    step Apply Bloodvial of Eldra targeting S1 (+40% to Fire Resistance) — 0% risk to kept mods
+    step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
+    step Estimated odds from the poe2db pool (2 mods; assumes one mod per Forgemark, equal Bloodmark weights): Corrupted Blood cannot be inflicted on you (50.0%) · Gain 7% of maximum Life as Extra maximu... (50.0%)
+    odds 0.500000 Corrupted Blood cannot be inflicted on you worth 1.0005
+    odds 0.500000 Gain 7% of maximum Life as Extra maximum Energy Shield worth 1.0005
   annul_sinistral | ANNUL | Sinistral Annul | Omen of Sinistral Annulment + Orb of Annulment (Prefix) | RAND_P | Removes 1 of 3 unfractured Prefixes | 3.9867d | risky
     hit  0.333333 Annul removes +82 to maximum Energy Shield (keeps 78% increased Energy Shield + +38 to maximum Life) | -[Energy Shield: 195 (augmented)] -[+82 to maximum Energy Shield] +[Energy Shield: 96 (augmented)]
     hit  0.333333 Annul removes 78% increased Energy Shield (keeps +82 to maximum Energy Shield + +38 to maximum Life) | -[Energy Shield: 195 (augmented)] -[78% increased Energy Shield] +[Energy Shield: 136 (augmented)]
@@ -2360,11 +2474,12 @@
   warning poe2db_1_0.json not loaded — pool-based moves (Desecrate, Lord Omens, Exalt, Forgemark, Whittle) skipped.
 == gale_hold, one price missing
   without ancient rib: -[desecrate_ancient_open_s desecrate_ancient_echoes_open_s desecrate_ancient_full_p desecrate_ancient_echoes_full_p] +[] 
+  without bloodvial of eldra: -[forgemark_plus_bloodvial bloodvial_1x] +[] 
   without essence of horror: -[essence_horror essence_horror_cross] +[] Live price missing for Essence of Horror — dependent move skipped
   without fracturing orb: -[fracturing_orb] +[] 
   without greater chaos orb: -[whittle_greater_chaos whittle_dextral_greater_chaos] +[] Live price missing for Greater Chaos Orb — dependent move skipped
   without greater exalted orb: -[exalt_open_s greater_exaltation_2s] +[] Live price missing for Greater Exalted Orb — dependent move skipped
-  without incurable hide: -[forgemark_1x] +[] Live price missing for Incurable Hide — dependent move skipped
+  without incurable hide: -[forgemark_1x forgemark_plus_bloodvial] +[] Live price missing for Incurable Hide — dependent move skipped
   without omen of abyssal echoes: -[desecrate_echoes_open_s desecrate_ancient_echoes_open_s desecrate_echoes_full_p desecrate_ancient_echoes_full_p] +[] 
   without omen of dextral crystallisation: -[essence_horror] +[] Live price missing for Omen of Dextral Crystallisation — dependent move skipped
   without omen of dextral erasure: -[whittle_dextral_greater_chaos whittle_dextral_perfect_chaos] +[] 
@@ -2425,6 +2540,14 @@
     step Exact poe2db pool (2 mods): +27 to maximum Mana (76.2%) · 87% increased Energy Shield (23.8%)
     odds 0.761900 +27 to maximum Mana worth 15.0075
     odds 0.238100 87% increased Energy Shield worth 15.0075
+  bloodvial_1x | BLOOD | 1x Bloodvial of Eldra | Bloodvial of Eldra on S2 (+42% to Fire Resistance) | S2 | +42% to Fire Resistance | 0.2489d | risky
+    hit  0.500000 Reveal Corrupted Blood cannot be inflicted on you | -[+42% to Fire Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Crafted Suffix Modifier }] +[{ Suffix Modifier }] +[{ Fractured Suffix Modifier }] +[Corrupted Blood cannot be inflicted on you (fractured)] +[--------] +[Fractured Item]
+    miss 0.500000 Miss Gain 7% of maximum Life as Extra maximu... | removes x1.0000 | -[+42% to Fire Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Crafted Suffix Modifier }] +[{ Suffix Modifier }] +[{ Fractured Suffix Modifier }] +[Gain 7% of maximum Life as Extra maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    step Apply Bloodvial of Eldra targeting S2 (+42% to Fire Resistance) — 0% risk to kept mods
+    step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
+    step Estimated odds from the poe2db pool (2 mods; assumes one mod per Forgemark, equal Bloodmark weights): Corrupted Blood cannot be inflicted on you (50.0%) · Gain 7% of maximum Life as Extra maximu... (50.0%)
+    odds 0.500000 Corrupted Blood cannot be inflicted on you worth 15.0075
+    odds 0.500000 Gain 7% of maximum Life as Extra maximum Energy Shield worth 15.0075
   whittle_sinistral_greater_chaos | WHITTLE | Whittle + Sinistral + Gr. Chaos | Omen of Whittling + Omen of Sinistral Erasure + Greater Chaos Orb on P2 (ilvl 74: 112% increased Energy Shield) | P2 | 112% increased Energy Shield | 5.5178d | risky
     hit  0.761905 Whittle hit +27 to maximum Mana | -[Energy Shield: 326 (augmented)] -[112% increased Energy Shield] -[+110 to Stun Threshold] +[Energy Shield: 262 (augmented)] +[+27 to maximum Mana]
     miss 0.238095 Miss 87% increased Energy Shield | removes x1.0000 | -[Energy Shield: 326 (augmented)] -[112% increased Energy Shield] -[+110 to Stun Threshold] +[Energy Shield: 406 (augmented)] +[87% increased Energy Shield]
@@ -2676,6 +2799,14 @@
     step Exact poe2db pool (2 mods): +27 to maximum Mana (76.2%) · 87% increased Energy Shield (23.8%)
     odds 0.761900 +27 to maximum Mana worth 1.0005
     odds 0.238100 87% increased Energy Shield worth 1.0005
+  bloodvial_1x | BLOOD | 1x Bloodvial of Eldra | Bloodvial of Eldra on S2 (+42% to Fire Resistance) | S2 | +42% to Fire Resistance | 0.2489d | risky
+    hit  0.500000 Reveal Corrupted Blood cannot be inflicted on you | -[+42% to Fire Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Crafted Suffix Modifier }] +[{ Suffix Modifier }] +[{ Fractured Suffix Modifier }] +[Corrupted Blood cannot be inflicted on you (fractured)] +[--------] +[Fractured Item]
+    miss 0.500000 Miss Gain 7% of maximum Life as Extra maximu... | removes x1.0000 | -[+42% to Fire Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Crafted Suffix Modifier }] +[{ Suffix Modifier }] +[{ Fractured Suffix Modifier }] +[Gain 7% of maximum Life as Extra maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    step Apply Bloodvial of Eldra targeting S2 (+42% to Fire Resistance) — 0% risk to kept mods
+    step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
+    step Estimated odds from the poe2db pool (2 mods; assumes one mod per Forgemark, equal Bloodmark weights): Corrupted Blood cannot be inflicted on you (50.0%) · Gain 7% of maximum Life as Extra maximu... (50.0%)
+    odds 0.500000 Corrupted Blood cannot be inflicted on you worth 1.0005
+    odds 0.500000 Gain 7% of maximum Life as Extra maximum Energy Shield worth 1.0005
   warning Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
 == glyph_hold, no prices
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
@@ -2709,7 +2840,7 @@
   without blazing flux: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without bloodbound essence: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without bloodstone of sevira: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
-  without bloodvial of eldra: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without bloodvial of eldra: -[bloodvial_1x] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without bloodvial of komaki: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without bloodvial of rithva: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without bloodvial of sevira: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
@@ -3138,6 +3269,14 @@
     odds 0.313400 +70 to Accuracy Rating worth 15.0075
     odds 0.013400 +45 to Spirit worth 15.0075
     odds 0.006400 42% increased Energy Shield from Equipped Body Armour (lord) worth 15.0075
+  desecrate_kurgal_full_p | DESECRATE | Sinistral Necro + Blackblooded + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Preserved Collarbone (Full Prefix -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 100% (3 Kurgal): 42% increased Energy Shield from Equipp... -> replaces 1 of 3 unfractured Prefixes | 0.4862d | risky
+    hit  0.333333 Full-Side Lord Unveil 42% increased Energy Shield from Equipp... | -[+45 to Spirit] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    hit  0.333333 Mid 42% increased Energy Shield from Equipp... | -[+74 to Accuracy Rating] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    miss 0.333333 Miss 42% increased Energy Shield from Equipp... | removes x1.0000 | -[42% increased maximum Energy Shield] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Blackblooded + apply Preserved Collarbone (replaces 1 of 3 unfractured Prefixes with veiled Prefix)
+    step 100% guaranteed (3/3 Kurgal options — all shown at Well): 42% increased Energy Shield from Equipp... | Invocated Spells have 15% chance to con... | 20% increased Spell Damage while on Ful...
+    step Exact poe2db pool (1 mods): 42% increased Energy Shield from Equipp... (100.0%)
+    odds 1.000000 42% increased Energy Shield from Equipped Body Armour (lord) worth 15.0075
   desecrate_ancient_full_p | DESECRATE | Sinistral Necro + Ancient Collarbone | Omen of Sinistral Necromancy + Ancient Collarbone (Full Prefix, min ilvl 40 -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 1 of 3 unfractured Prefixes | 2.1418d | risky
     hit  0.313358 Full-Side Unveil +70 to Accuracy Rating | -[+74 to Accuracy Rating] +[+70 to Accuracy Rating (desecrated)]
     hit  0.317818 Mid +85 to maximum Life | -[+45 to Spirit] +[+85 to maximum Life (desecrated)]
@@ -3263,6 +3402,13 @@
     odds 0.031200 +70 to Accuracy Rating worth 18.7594
     odds 0.006400 42% increased Energy Shield from Equipped Body Armour (lord) worth 18.7594
     odds 0.013400 +45 to Spirit worth 13.6432
+  desecrate_kurgal_full_p | DESECRATE | Sinistral Necro + Blackblooded + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Preserved Collarbone (Full Prefix -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 100% (3 Kurgal): 42% increased Energy Shield from Equipp... -> replaces 1 of 3 unfractured Prefixes | 0.4862d | risky
+    hit  0.333333 Mid 42% increased Energy Shield from Equipp... | -[+74 to Accuracy Rating] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    miss 0.666667 Miss 42% increased Energy Shield from Equipp... | removes x1.1000 | -[+45 to Spirit] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Blackblooded + apply Preserved Collarbone (replaces 1 of 3 unfractured Prefixes with veiled Prefix)
+    step 100% guaranteed (3/3 Kurgal options — all shown at Well): 42% increased Energy Shield from Equipp... | Invocated Spells have 15% chance to con... | 20% increased Spell Damage while on Ful...
+    step Exact poe2db pool (1 mods): 42% increased Energy Shield from Equipp... (100.0%)
+    odds 1.000000 42% increased Energy Shield from Equipped Body Armour (lord) worth 18.7594
   desecrate_ancient_full_p | DESECRATE | Sinistral Necro + Ancient Collarbone | Omen of Sinistral Necromancy + Ancient Collarbone (Full Prefix, min ilvl 40 -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 1 of 3 unfractured Prefixes | 2.1418d | risky
     hit  0.617794 Full-Side Unveil +85 to maximum Life | -[+45 to Spirit] +[+85 to maximum Life (desecrated)]
     hit  0.364558 Mid +85 to maximum Life | -[42% increased maximum Energy Shield] +[+85 to maximum Life (desecrated)]
@@ -3422,6 +3568,14 @@
     odds 0.313400 +70 to Accuracy Rating worth 1.0005
     odds 0.013400 +45 to Spirit worth 1.0005
     odds 0.006400 42% increased Energy Shield from Equipped Body Armour (lord) worth 1.0005
+  desecrate_kurgal_full_p | DESECRATE | Sinistral Necro + Blackblooded + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Preserved Collarbone (Full Prefix -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 100% (3 Kurgal): 42% increased Energy Shield from Equipp... -> replaces 1 of 3 unfractured Prefixes | 0.4862d | risky
+    hit  0.333333 Full-Side Lord Unveil 42% increased Energy Shield from Equipp... | -[+45 to Spirit] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    hit  0.333333 Mid 42% increased Energy Shield from Equipp... | -[+74 to Accuracy Rating] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    miss 0.333333 Miss 42% increased Energy Shield from Equipp... | removes x1.0000 | -[42% increased maximum Energy Shield] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Blackblooded + apply Preserved Collarbone (replaces 1 of 3 unfractured Prefixes with veiled Prefix)
+    step 100% guaranteed (3/3 Kurgal options — all shown at Well): 42% increased Energy Shield from Equipp... | Invocated Spells have 15% chance to con... | 20% increased Spell Damage while on Ful...
+    step Exact poe2db pool (1 mods): 42% increased Energy Shield from Equipp... (100.0%)
+    odds 1.000000 42% increased Energy Shield from Equipped Body Armour (lord) worth 1.0005
   desecrate_ancient_full_p | DESECRATE | Sinistral Necro + Ancient Collarbone | Omen of Sinistral Necromancy + Ancient Collarbone (Full Prefix, min ilvl 40 -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 1 of 3 unfractured Prefixes | 2.1418d | risky
     hit  0.313358 Full-Side Unveil +70 to Accuracy Rating | -[+74 to Accuracy Rating] +[+70 to Accuracy Rating (desecrated)]
     hit  0.317818 Mid +85 to maximum Life | -[+45 to Spirit] +[+85 to maximum Life (desecrated)]
@@ -3553,9 +3707,10 @@
   without omen of dextral annulment: -[annul_dextral] +[] 
   without omen of dextral necromancy: -[desecrate_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Omen of Dextral Necromancy — dependent move skipped
   without omen of sinistral annulment: -[annul_sinistral] +[] 
-  without omen of sinistral necromancy: -[desecrate_full_p desecrate_ancient_full_p desecrate_echoes_full_p desecrate_ancient_echoes_full_p] +[] Live price missing for Omen of Sinistral Necromancy — dependent move skipped
+  without omen of sinistral necromancy: -[desecrate_full_p desecrate_kurgal_full_p desecrate_ancient_full_p desecrate_echoes_full_p desecrate_ancient_echoes_full_p] +[] Live price missing for Omen of Sinistral Necromancy — dependent move skipped
+  without omen of the blackblooded: -[desecrate_kurgal_full_p] +[] 
   without orb of annulment: -[annul_sinistral annul_dextral] +[] 
-  without preserved collarbone: -[desecrate_full_p desecrate_ancient_full_p desecrate_echoes_full_p desecrate_ancient_echoes_full_p desecrate_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] 
+  without preserved collarbone: -[desecrate_full_p desecrate_kurgal_full_p desecrate_ancient_full_p desecrate_echoes_full_p desecrate_ancient_echoes_full_p desecrate_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] 
   without void flux: -[void_flux] +[] Live price missing for Void Flux — dependent move skipped
 == horror_heart, base
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
@@ -3582,6 +3737,14 @@
     odds 0.017800 +85 to maximum Life worth 15.0075
     odds 0.008700 +45 to Spirit worth 15.0075
     odds 0.006400 42% increased Energy Shield from Equipped Body Armour (lord) worth 15.0075
+  desecrate_kurgal_full_p | DESECRATE | Sinistral Necro + Blackblooded + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Preserved Collarbone (Full Prefix -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 100% (3 Kurgal): 42% increased Energy Shield from Equipp... -> replaces 1 of 3 unfractured Prefixes | 0.4862d | risky
+    hit  0.333333 Full-Side Lord Unveil 42% increased Energy Shield from Equipp... | -[+48 to Spirit] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    hit  0.333333 Mid 42% increased Energy Shield from Equipp... | -[+66 to maximum Life] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    miss 0.333333 Miss 42% increased Energy Shield from Equipp... | removes x1.0000 | -[+38 to maximum Mana] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Blackblooded + apply Preserved Collarbone (replaces 1 of 3 unfractured Prefixes with veiled Prefix)
+    step 100% guaranteed (3/3 Kurgal options — all shown at Well): 42% increased Energy Shield from Equipp... | Invocated Spells have 15% chance to con... | 20% increased Spell Damage while on Ful...
+    step Exact poe2db pool (1 mods): 42% increased Energy Shield from Equipp... (100.0%)
+    odds 1.000000 42% increased Energy Shield from Equipped Body Armour (lord) worth 15.0075
   desecrate_ancient_full_p | DESECRATE | Sinistral Necro + Ancient Collarbone | Omen of Sinistral Necromancy + Ancient Collarbone (Full Prefix, min ilvl 40 -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 1 of 3 unfractured Prefixes | 2.1418d | risky
     hit  0.322541 Full-Side Unveil +70 to Accuracy Rating | -[+48 to Spirit] +[+70 to Accuracy Rating (desecrated)]
     hit  0.313358 Mid +70 to Accuracy Rating | -[+66 to maximum Life] +[+70 to Accuracy Rating (desecrated)]
@@ -3713,6 +3876,13 @@
     odds 0.685000 +70 to Accuracy Rating worth 18.7594
     odds 0.006400 42% increased Energy Shield from Equipped Body Armour (lord) worth 18.7594
     odds 0.008700 +45 to Spirit worth 13.6432
+  desecrate_kurgal_full_p | DESECRATE | Sinistral Necro + Blackblooded + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Preserved Collarbone (Full Prefix -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 100% (3 Kurgal): 42% increased Energy Shield from Equipp... -> replaces 1 of 3 unfractured Prefixes | 0.4862d | risky
+    hit  0.333333 Mid 42% increased Energy Shield from Equipp... | -[+66 to maximum Life] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    miss 0.666667 Miss 42% increased Energy Shield from Equipp... | removes x1.1000 | -[+48 to Spirit] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Blackblooded + apply Preserved Collarbone (replaces 1 of 3 unfractured Prefixes with veiled Prefix)
+    step 100% guaranteed (3/3 Kurgal options — all shown at Well): 42% increased Energy Shield from Equipp... | Invocated Spells have 15% chance to con... | 20% increased Spell Damage while on Ful...
+    step Exact poe2db pool (1 mods): 42% increased Energy Shield from Equipp... (100.0%)
+    odds 1.000000 42% increased Energy Shield from Equipped Body Armour (lord) worth 18.7594
   desecrate_ancient_full_p | DESECRATE | Sinistral Necro + Ancient Collarbone | Omen of Sinistral Necromancy + Ancient Collarbone (Full Prefix, min ilvl 40 -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 1 of 3 unfractured Prefixes | 2.1418d | risky
     hit  0.299976 Full-Side Unveil +85 to maximum Life | -[+66 to maximum Life] +[+85 to maximum Life (desecrated)]
     hit  0.033358 Mid +70 to Accuracy Rating | -[+66 to maximum Life] +[+70 to Accuracy Rating (desecrated)]
@@ -3876,6 +4046,14 @@
     odds 0.017800 +85 to maximum Life worth 1.0005
     odds 0.008700 +45 to Spirit worth 1.0005
     odds 0.006400 42% increased Energy Shield from Equipped Body Armour (lord) worth 1.0005
+  desecrate_kurgal_full_p | DESECRATE | Sinistral Necro + Blackblooded + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Preserved Collarbone (Full Prefix -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 100% (3 Kurgal): 42% increased Energy Shield from Equipp... -> replaces 1 of 3 unfractured Prefixes | 0.4862d | risky
+    hit  0.333333 Full-Side Lord Unveil 42% increased Energy Shield from Equipp... | -[+48 to Spirit] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    hit  0.333333 Mid 42% increased Energy Shield from Equipp... | -[+66 to maximum Life] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    miss 0.333333 Miss 42% increased Energy Shield from Equipp... | removes x1.0000 | -[+38 to maximum Mana] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Blackblooded + apply Preserved Collarbone (replaces 1 of 3 unfractured Prefixes with veiled Prefix)
+    step 100% guaranteed (3/3 Kurgal options — all shown at Well): 42% increased Energy Shield from Equipp... | Invocated Spells have 15% chance to con... | 20% increased Spell Damage while on Ful...
+    step Exact poe2db pool (1 mods): 42% increased Energy Shield from Equipp... (100.0%)
+    odds 1.000000 42% increased Energy Shield from Equipped Body Armour (lord) worth 1.0005
   desecrate_ancient_full_p | DESECRATE | Sinistral Necro + Ancient Collarbone | Omen of Sinistral Necromancy + Ancient Collarbone (Full Prefix, min ilvl 40 -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 1 of 3 unfractured Prefixes | 2.1418d | risky
     hit  0.322541 Full-Side Unveil +70 to Accuracy Rating | -[+48 to Spirit] +[+70 to Accuracy Rating (desecrated)]
     hit  0.313358 Mid +70 to Accuracy Rating | -[+66 to maximum Life] +[+70 to Accuracy Rating (desecrated)]
@@ -4012,9 +4190,10 @@
   without omen of dextral annulment: -[annul_dextral] +[] 
   without omen of dextral necromancy: -[desecrate_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Omen of Dextral Necromancy — dependent move skipped
   without omen of sinistral annulment: -[annul_sinistral] +[] 
-  without omen of sinistral necromancy: -[desecrate_full_p desecrate_ancient_full_p desecrate_echoes_full_p desecrate_ancient_echoes_full_p] +[] Live price missing for Omen of Sinistral Necromancy — dependent move skipped
+  without omen of sinistral necromancy: -[desecrate_full_p desecrate_kurgal_full_p desecrate_ancient_full_p desecrate_echoes_full_p desecrate_ancient_echoes_full_p] +[] Live price missing for Omen of Sinistral Necromancy — dependent move skipped
+  without omen of the blackblooded: -[desecrate_kurgal_full_p] +[] 
   without orb of annulment: -[annul_sinistral annul_dextral] +[] 
-  without preserved collarbone: -[desecrate_full_p desecrate_ancient_full_p desecrate_echoes_full_p desecrate_ancient_echoes_full_p desecrate_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] 
+  without preserved collarbone: -[desecrate_full_p desecrate_kurgal_full_p desecrate_ancient_full_p desecrate_echoes_full_p desecrate_ancient_echoes_full_p desecrate_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] 
 == ghoul_knuckle, base
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
@@ -4109,6 +4288,15 @@
     odds 0.016800 +24% to Chaos Resistance worth 15.0075
     odds 0.004800 Recover 2% of maximum Life on Kill (lord) worth 15.0075
     odds 0.001600 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
+  desecrate_ulaman_full_s | DESECRATE | Dextral Necro + Sovereign + Preserved Collarbone | Omen of Dextral Necromancy + Omen of the Sovereign + Preserved Collarbone (Full Suffix -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 75% (4 Ulaman): Recover 2% of maximum Life on Kill -> replaces 1 of 3 unfractured Suffixes | 0.1644d | risky
+    hit  0.250000 Full-Side Lord Unveil Recover 2% of maximum Life on Kill | -[Minions have 34% increased Critical Hit Chance] +[Recover 2% of maximum Life on Kill (desecrated)]
+    hit  0.250000 Mid Recover 2% of maximum Life on Kill | -[Minions have +19% to Critical Damage Bonus] +[Recover 2% of maximum Life on Kill (desecrated)]
+    miss 0.500000 Miss Recover 2% of maximum Life on Kill | removes x1.0000 | -[+39% to Cold Resistance] +[Recover 2% of maximum Life on Kill (desecrated)]
+    step Activate Omen of Dextral Necromancy + Omen of the Sovereign + apply Preserved Collarbone (replaces 1 of 3 unfractured Suffixes with veiled Suffix)
+    step Well shows 3 of 4 Ulaman options (top pick 75%): Recover 2% of maximum Life on Kill | +15% to Lightning and Chaos Resistances | 4% increased Skill Speed | +12 to Strength and Dexterity
+    step Estimated odds from the poe2db pool (2 mods; assumes equal Desecrated weights): Recover 2% of maximum Life on Kill (75.0%) · +15% to Lightning and Chaos Resistances (25.0%)
+    odds 0.750000 Recover 2% of maximum Life on Kill (lord) worth 15.0075
+    odds 0.250000 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
   desecrate_ancient_full_s | DESECRATE | Dextral Necro + Ancient Collarbone | Omen of Dextral Necromancy + Ancient Collarbone (Full Suffix, min ilvl 40 -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 1.8551d | risky
     hit  0.303950 Full-Side Unveil 10% increased Light Radius | -[Minions have 34% increased Critical Hit Chance] +[10% increased Light Radius (desecrated)]
     hit  0.303950 Mid 10% increased Light Radius | -[Minions have +19% to Critical Damage Bonus] +[10% increased Light Radius (desecrated)]
@@ -4351,6 +4539,15 @@
     odds 0.004800 Recover 2% of maximum Life on Kill (lord) worth 15.0075
     odds 0.001600 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
     odds 0.051600 +43% to Cold Resistance worth 6.2531
+  desecrate_ulaman_full_s | DESECRATE | Dextral Necro + Sovereign + Preserved Collarbone | Omen of Dextral Necromancy + Omen of the Sovereign + Preserved Collarbone (Full Suffix -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 75% (4 Ulaman): Recover 2% of maximum Life on Kill -> replaces 1 of 3 unfractured Suffixes | 0.1644d | risky
+    hit  0.250000 Full-Side Lord Unveil Recover 2% of maximum Life on Kill | -[Minions have +19% to Critical Damage Bonus] +[Recover 2% of maximum Life on Kill (desecrated)]
+    hit  0.083333 Mid +15% to Lightning and Chaos Resistances | -[Minions have +19% to Critical Damage Bonus] +[+15% to Lightning and Chaos Resistances (desecrated)]
+    miss 0.666667 Miss Recover 2% of maximum Life on Kill | removes x1.6000 | -[Minions have 34% increased Critical Hit Chance] +[Recover 2% of maximum Life on Kill (desecrated)]
+    step Activate Omen of Dextral Necromancy + Omen of the Sovereign + apply Preserved Collarbone (replaces 1 of 3 unfractured Suffixes with veiled Suffix)
+    step Well shows 3 of 4 Ulaman options (top pick 75%): Recover 2% of maximum Life on Kill | +15% to Lightning and Chaos Resistances | 4% increased Skill Speed | +12 to Strength and Dexterity
+    step Estimated odds from the poe2db pool (2 mods; assumes equal Desecrated weights): Recover 2% of maximum Life on Kill (75.0%) · +15% to Lightning and Chaos Resistances (25.0%)
+    odds 0.750000 Recover 2% of maximum Life on Kill (lord) worth 15.0075
+    odds 0.250000 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
   desecrate_ancient_full_s | DESECRATE | Dextral Necro + Ancient Collarbone | Omen of Dextral Necromancy + Ancient Collarbone (Full Suffix, min ilvl 40 -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 1.8551d | risky
     hit  0.303950 Full-Side Unveil 10% increased Light Radius | -[Minions have +19% to Critical Damage Bonus] +[10% increased Light Radius (desecrated)]
     hit  0.029383 Mid +15% to all Elemental Resistances | -[Minions have +19% to Critical Damage Bonus] +[+15% to all Elemental Resistances (desecrated)]
@@ -4627,6 +4824,15 @@
     odds 0.016800 +24% to Chaos Resistance worth 1.0005
     odds 0.004800 Recover 2% of maximum Life on Kill (lord) worth 1.0005
     odds 0.001600 +15% to Lightning and Chaos Resistances (lord) worth 1.0005
+  desecrate_ulaman_full_s | DESECRATE | Dextral Necro + Sovereign + Preserved Collarbone | Omen of Dextral Necromancy + Omen of the Sovereign + Preserved Collarbone (Full Suffix -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 75% (4 Ulaman): Recover 2% of maximum Life on Kill -> replaces 1 of 3 unfractured Suffixes | 0.1644d | risky
+    hit  0.250000 Full-Side Lord Unveil Recover 2% of maximum Life on Kill | -[Minions have 34% increased Critical Hit Chance] +[Recover 2% of maximum Life on Kill (desecrated)]
+    hit  0.250000 Mid Recover 2% of maximum Life on Kill | -[Minions have +19% to Critical Damage Bonus] +[Recover 2% of maximum Life on Kill (desecrated)]
+    miss 0.500000 Miss Recover 2% of maximum Life on Kill | removes x1.0000 | -[+39% to Cold Resistance] +[Recover 2% of maximum Life on Kill (desecrated)]
+    step Activate Omen of Dextral Necromancy + Omen of the Sovereign + apply Preserved Collarbone (replaces 1 of 3 unfractured Suffixes with veiled Suffix)
+    step Well shows 3 of 4 Ulaman options (top pick 75%): Recover 2% of maximum Life on Kill | +15% to Lightning and Chaos Resistances | 4% increased Skill Speed | +12 to Strength and Dexterity
+    step Estimated odds from the poe2db pool (2 mods; assumes equal Desecrated weights): Recover 2% of maximum Life on Kill (75.0%) · +15% to Lightning and Chaos Resistances (25.0%)
+    odds 0.750000 Recover 2% of maximum Life on Kill (lord) worth 1.0005
+    odds 0.250000 +15% to Lightning and Chaos Resistances (lord) worth 1.0005
   desecrate_ancient_full_s | DESECRATE | Dextral Necro + Ancient Collarbone | Omen of Dextral Necromancy + Ancient Collarbone (Full Suffix, min ilvl 40 -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 1.8551d | risky
     hit  0.303950 Full-Side Unveil 10% increased Light Radius | -[Minions have 34% increased Critical Hit Chance] +[10% increased Light Radius (desecrated)]
     hit  0.303950 Mid 10% increased Light Radius | -[Minions have +19% to Critical Damage Bonus] +[10% increased Light Radius (desecrated)]
@@ -4773,17 +4979,17 @@
   without omen of catalysing exaltation: -[catalysed_exalt_open_p] +[] 
   without omen of dextral annulment: -[annul_dextral] +[] 
   without omen of dextral crystallisation: -[essence_breach_cross] +[] 
-  without omen of dextral necromancy: -[desecrate_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Omen of Dextral Necromancy — dependent move skipped
+  without omen of dextral necromancy: -[desecrate_full_s desecrate_ulaman_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Omen of Dextral Necromancy — dependent move skipped
   without omen of sinistral crystallisation: -[essence_breach] +[] Live price missing for Omen of Sinistral Crystallisation — dependent move skipped
   without omen of sinistral erasure: -[whittle_sinistral_greater_chaos whittle_sinistral_perfect_chaos] +[] 
   without omen of the blackblooded: -[] +[] Live price missing for Omen of the Blackblooded — dependent move skipped
   without omen of the liege: -[desecrate_amanamu_open_p] +[desecrate_kurgal_open_p] Live price missing for Omen of the Liege — dependent move skipped
-  without omen of the sovereign: -[] +[] Live price missing for Omen of the Sovereign — dependent move skipped
+  without omen of the sovereign: -[desecrate_ulaman_full_s] +[] Live price missing for Omen of the Sovereign — dependent move skipped
   without omen of whittling: -[whittle_greater_chaos whittle_perfect_chaos whittle_sinistral_greater_chaos whittle_sinistral_perfect_chaos] +[] Live price missing for Omen of Whittling — dependent move skipped
   without orb of annulment: -[annul_dextral] +[] 
   without perfect chaos orb: -[whittle_perfect_chaos whittle_sinistral_perfect_chaos] +[] 
   without perfect exalted orb: -[perfect_exalt_open_p] +[] 
-  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
+  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_full_s desecrate_ulaman_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
   without void flux: -[void_flux] +[] Live price missing for Void Flux — dependent move skipped
 == amethyst_flux_ring, base
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
@@ -6913,6 +7119,15 @@
     odds 0.016800 +24% to Chaos Resistance worth 15.0075
     odds 0.004800 Recover 2% of maximum Life on Kill (lord) worth 15.0075
     odds 0.001600 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
+  desecrate_ulaman_full_s | DESECRATE | Dextral Necro + Sovereign + Preserved Collarbone | Omen of Dextral Necromancy + Omen of the Sovereign + Preserved Collarbone (Full Suffix -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 75% (4 Ulaman): Recover 2% of maximum Life on Kill -> replaces 1 of 3 unfractured Suffixes | 0.1644d | risky
+    hit  0.250000 Full-Side Lord Unveil Recover 2% of maximum Life on Kill | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Cold Resistance] +[+27 to Intelligence] +[Recover 2% of maximum Life on Kill (desecrated)]
+    hit  0.250000 Mid Recover 2% of maximum Life on Kill | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+27 to Intelligence] +[Recover 2% of maximum Life on Kill (desecrated)]
+    miss 0.500000 Miss Recover 2% of maximum Life on Kill | removes x1.0000 | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[Recover 2% of maximum Life on Kill (desecrated)]
+    step Activate Omen of Dextral Necromancy + Omen of the Sovereign + apply Preserved Collarbone (replaces 1 of 3 unfractured Suffixes with veiled Suffix)
+    step Well shows 3 of 4 Ulaman options (top pick 75%): Recover 2% of maximum Life on Kill | +15% to Lightning and Chaos Resistances | 4% increased Skill Speed | +12 to Strength and Dexterity
+    step Estimated odds from the poe2db pool (2 mods; assumes equal Desecrated weights): Recover 2% of maximum Life on Kill (75.0%) · +15% to Lightning and Chaos Resistances (25.0%)
+    odds 0.750000 Recover 2% of maximum Life on Kill (lord) worth 15.0075
+    odds 0.250000 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
   desecrate_ancient_full_s | DESECRATE | Dextral Necro + Ancient Collarbone | Omen of Dextral Necromancy + Ancient Collarbone (Full Suffix, min ilvl 40 -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 1.8551d | risky
     hit  0.303950 Full-Side Unveil 10% increased Light Radius | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Cold Resistance] +[+27 to Intelligence] +[10% increased Light Radius (desecrated)]
     hit  0.262359 Mid 10% increased Light Radius | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+27 to Intelligence] +[10% increased Light Radius (desecrated)]
@@ -7121,6 +7336,15 @@
     odds 0.016800 +24% to Chaos Resistance worth 18.7594
     odds 0.004800 Recover 2% of maximum Life on Kill (lord) worth 18.7594
     odds 0.001600 +15% to Lightning and Chaos Resistances (lord) worth 18.7594
+  desecrate_ulaman_full_s | DESECRATE | Dextral Necro + Sovereign + Preserved Collarbone | Omen of Dextral Necromancy + Omen of the Sovereign + Preserved Collarbone (Full Suffix -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 75% (4 Ulaman): Recover 2% of maximum Life on Kill -> replaces 1 of 3 unfractured Suffixes | 0.1644d | risky
+    hit  0.250000 Full-Side Lord Unveil Recover 2% of maximum Life on Kill | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+27 to Intelligence] +[Recover 2% of maximum Life on Kill (desecrated)]
+    hit  0.083333 Mid +15% to Lightning and Chaos Resistances | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+27 to Intelligence] +[+15% to Lightning and Chaos Resistances (desecrated)]
+    miss 0.666667 Miss Recover 2% of maximum Life on Kill | removes x1.1000 | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Cold Resistance] +[+27 to Intelligence] +[Recover 2% of maximum Life on Kill (desecrated)]
+    step Activate Omen of Dextral Necromancy + Omen of the Sovereign + apply Preserved Collarbone (replaces 1 of 3 unfractured Suffixes with veiled Suffix)
+    step Well shows 3 of 4 Ulaman options (top pick 75%): Recover 2% of maximum Life on Kill | +15% to Lightning and Chaos Resistances | 4% increased Skill Speed | +12 to Strength and Dexterity
+    step Estimated odds from the poe2db pool (2 mods; assumes equal Desecrated weights): Recover 2% of maximum Life on Kill (75.0%) · +15% to Lightning and Chaos Resistances (25.0%)
+    odds 0.750000 Recover 2% of maximum Life on Kill (lord) worth 18.7594
+    odds 0.250000 +15% to Lightning and Chaos Resistances (lord) worth 18.7594
   desecrate_ancient_full_s | DESECRATE | Dextral Necro + Ancient Collarbone | Omen of Dextral Necromancy + Ancient Collarbone (Full Suffix, min ilvl 40 -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 1.8551d | risky
     hit  0.313990 Full-Side Unveil 10% increased Light Radius | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+27 to Intelligence] +[10% increased Light Radius (desecrated)]
     hit  0.019343 Mid +15% to all Elemental Resistances | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+27 to Intelligence] +[+15% to all Elemental Resistances (desecrated)]
@@ -7362,6 +7586,15 @@
     odds 0.016800 +24% to Chaos Resistance worth 1.0005
     odds 0.004800 Recover 2% of maximum Life on Kill (lord) worth 1.0005
     odds 0.001600 +15% to Lightning and Chaos Resistances (lord) worth 1.0005
+  desecrate_ulaman_full_s | DESECRATE | Dextral Necro + Sovereign + Preserved Collarbone | Omen of Dextral Necromancy + Omen of the Sovereign + Preserved Collarbone (Full Suffix -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 75% (4 Ulaman): Recover 2% of maximum Life on Kill -> replaces 1 of 3 unfractured Suffixes | 0.1644d | risky
+    hit  0.250000 Full-Side Lord Unveil Recover 2% of maximum Life on Kill | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Cold Resistance] +[+27 to Intelligence] +[Recover 2% of maximum Life on Kill (desecrated)]
+    hit  0.250000 Mid Recover 2% of maximum Life on Kill | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+27 to Intelligence] +[Recover 2% of maximum Life on Kill (desecrated)]
+    miss 0.500000 Miss Recover 2% of maximum Life on Kill | removes x1.0000 | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[Recover 2% of maximum Life on Kill (desecrated)]
+    step Activate Omen of Dextral Necromancy + Omen of the Sovereign + apply Preserved Collarbone (replaces 1 of 3 unfractured Suffixes with veiled Suffix)
+    step Well shows 3 of 4 Ulaman options (top pick 75%): Recover 2% of maximum Life on Kill | +15% to Lightning and Chaos Resistances | 4% increased Skill Speed | +12 to Strength and Dexterity
+    step Estimated odds from the poe2db pool (2 mods; assumes equal Desecrated weights): Recover 2% of maximum Life on Kill (75.0%) · +15% to Lightning and Chaos Resistances (25.0%)
+    odds 0.750000 Recover 2% of maximum Life on Kill (lord) worth 1.0005
+    odds 0.250000 +15% to Lightning and Chaos Resistances (lord) worth 1.0005
   desecrate_ancient_full_s | DESECRATE | Dextral Necro + Ancient Collarbone | Omen of Dextral Necromancy + Ancient Collarbone (Full Suffix, min ilvl 40 -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 1.8551d | risky
     hit  0.303950 Full-Side Unveil 10% increased Light Radius | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Cold Resistance] +[+27 to Intelligence] +[10% increased Light Radius (desecrated)]
     hit  0.262359 Mid 10% increased Light Radius | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+27 to Intelligence] +[10% increased Light Radius (desecrated)]
@@ -7510,14 +7743,14 @@
   without greater exalted orb: -[exalt_open_p greater_exaltation_2p] +[] Live price missing for Greater Exalted Orb — dependent move skipped
   without omen of abyssal echoes: -[desecrate_echoes_open_p desecrate_ancient_echoes_open_p desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] 
   without omen of catalysing exaltation: -[catalysed_exalt_open_p catalysed_greater_exaltation_2p] +[] 
-  without omen of dextral necromancy: -[desecrate_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Omen of Dextral Necromancy — dependent move skipped
+  without omen of dextral necromancy: -[desecrate_full_s desecrate_ulaman_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Omen of Dextral Necromancy — dependent move skipped
   without omen of greater exaltation: -[greater_exaltation_2p perfect_greater_exaltation_2p catalysed_greater_exaltation_2p] +[] 
   without omen of the blackblooded: -[] +[] Live price missing for Omen of the Blackblooded — dependent move skipped
   without omen of the liege: -[desecrate_amanamu_open_p] +[desecrate_kurgal_open_p] Live price missing for Omen of the Liege — dependent move skipped
-  without omen of the sovereign: -[] +[] Live price missing for Omen of the Sovereign — dependent move skipped
+  without omen of the sovereign: -[desecrate_ulaman_full_s] +[] Live price missing for Omen of the Sovereign — dependent move skipped
   without orb of annulment: -[annul_dextral] +[] 
   without perfect exalted orb: -[perfect_exalt_open_p perfect_greater_exaltation_2p] +[] 
-  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
+  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_full_s desecrate_ulaman_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
   without void flux: -[void_flux] +[] Live price missing for Void Flux — dependent move skipped
 == ring_one_life_low, base
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
@@ -10583,6 +10816,14 @@
     step Exact poe2db pool (2 mods): +27 to maximum Mana (100.0%) · 87% increased Energy Shield (100.0%)
     odds 1.000000 +27 to maximum Mana worth 15.0075
     odds 1.000000 87% increased Energy Shield worth 15.0075
+  bloodvial_1x | BLOOD | 1x Bloodvial of Eldra | Bloodvial of Eldra on S1 (+38% to Fire Resistance) | S1 | +38% to Fire Resistance | 0.2489d | risky
+    hit  0.500000 Reveal Corrupted Blood cannot be inflicted on you | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Energy Shield] +[+38% to Cold Resistance] +[Corrupted Blood cannot be inflicted on you (fractured)] +[--------] +[Fractured Item]
+    miss 0.500000 Miss Gain 7% of maximum Life as Extra maximu... | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[{ Prefix Modifier }] +[+55 to maximum Energy Shield] +[{ Suffix Modifier }] +[+38% to Cold Resistance] +[{ Fractured Suffix Modifier }] +[Gain 7% of maximum Life as Extra maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    step Apply Bloodvial of Eldra targeting S1 (+38% to Fire Resistance) — 0% risk to kept mods
+    step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
+    step Estimated odds from the poe2db pool (2 mods; assumes one mod per Forgemark, equal Bloodmark weights): Corrupted Blood cannot be inflicted on you (50.0%) · Gain 7% of maximum Life as Extra maximu... (50.0%)
+    odds 0.500000 Corrupted Blood cannot be inflicted on you worth 15.0075
+    odds 0.500000 Gain 7% of maximum Life as Extra maximum Energy Shield worth 15.0075
   whittle_greater_chaos | WHITTLE | Whittle + Gr. Chaos | Omen of Whittling + Greater Chaos on S1 or S2 (ilvl 72: +38% to Fire Resistance or +38% to Cold Resistance) | S1 or S2 | +38% to Fire Resistance or +38% to Cold Resistance | 2.8289d | risky
     hit  0.222222 Whittle hit 14% reduced Ignite Duration on you | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Energy Shield] +[+38% to Cold Resistance] +[14% reduced Ignite Duration on you]
     hit  0.259259 Mid +27 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Energy Shield] +[+38% to Cold Resistance] +[+27 to maximum Mana]
@@ -11067,6 +11308,14 @@
     step Exact poe2db pool (2 mods): +27 to maximum Mana (100.0%) · 87% increased Energy Shield (100.0%)
     odds 1.000000 +27 to maximum Mana worth 1.0005
     odds 1.000000 87% increased Energy Shield worth 1.0005
+  bloodvial_1x | BLOOD | 1x Bloodvial of Eldra | Bloodvial of Eldra on S1 (+38% to Fire Resistance) | S1 | +38% to Fire Resistance | 0.2489d | risky
+    hit  0.500000 Reveal Corrupted Blood cannot be inflicted on you | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Energy Shield] +[+38% to Cold Resistance] +[Corrupted Blood cannot be inflicted on you (fractured)] +[--------] +[Fractured Item]
+    miss 0.500000 Miss Gain 7% of maximum Life as Extra maximu... | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[{ Prefix Modifier }] +[+55 to maximum Energy Shield] +[{ Suffix Modifier }] +[+38% to Cold Resistance] +[{ Fractured Suffix Modifier }] +[Gain 7% of maximum Life as Extra maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    step Apply Bloodvial of Eldra targeting S1 (+38% to Fire Resistance) — 0% risk to kept mods
+    step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
+    step Estimated odds from the poe2db pool (2 mods; assumes one mod per Forgemark, equal Bloodmark weights): Corrupted Blood cannot be inflicted on you (50.0%) · Gain 7% of maximum Life as Extra maximu... (50.0%)
+    odds 0.500000 Corrupted Blood cannot be inflicted on you worth 1.0005
+    odds 0.500000 Gain 7% of maximum Life as Extra maximum Energy Shield worth 1.0005
 == gloves_tied_lowest_mods, no prices
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
@@ -11107,6 +11356,7 @@
   warning poe2db_1_0.json not loaded — pool-based moves (Desecrate, Lord Omens, Exalt, Forgemark, Whittle) skipped.
 == gloves_tied_lowest_mods, one price missing
   without ancient rib: -[desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] 
+  without bloodvial of eldra: -[bloodvial_1x] +[] 
   without essence of horror: -[essence_horror essence_horror_cross] +[] Live price missing for Essence of Horror — dependent move skipped
   without greater chaos orb: -[whittle_greater_chaos whittle_sinistral_greater_chaos] +[] Live price missing for Greater Chaos Orb — dependent move skipped
   without greater exalted orb: -[exalt_open_p exalt_open_s greater_exaltation_mixed greater_exaltation_sin_2p] +[] Live price missing for Greater Exalted Orb — dependent move skipped
