@@ -452,6 +452,19 @@ fn validate_trade2_payload(
         ));
     }
 
+    // 4b. PoE2 Trade2 schema: `ilvl` MUST live under `type_filters.filters.ilvl`, NEVER `misc_filters.filters.ilvl`,
+    //     and `query.name` MUST NOT be set on non-Unique queries (GGG Trade2 rejects Rare names).
+    if q.pointer("/filters/misc_filters/filters/ilvl").is_some() {
+        errs.push(format!(
+            "{prefix}: ilvl must be inside type_filters.filters.ilvl, not misc_filters.filters.ilvl"
+        ));
+    }
+    if q.get("name").is_some() {
+        errs.push(format!(
+            "{prefix}: query.name must never be set for non-Unique items"
+        ));
+    }
+
     // 5. Corrupted must be "false"
     let corrupted_opt = q
         .pointer("/filters/misc_filters/filters/corrupted/option")
@@ -1210,6 +1223,21 @@ mod tests {
         assert!(
             errs.iter().any(|e| e.contains("Abyssal Lord Omens")),
             "expected Lord Omen + Rib error in {errs:?}"
+        );
+
+        // Also verify k32 validator rules: misc_filters.filters.ilvl and query.name are rejected.
+        let mut cat2 = load_recipe_catalog(&path).expect("load catalog");
+        cat2.recipes[0].buy_query["query"]["filters"]["misc_filters"]["filters"]["ilvl"] =
+            serde_json::json!({ "min": 82 });
+        cat2.recipes[0].buy_query["query"]["name"] = serde_json::json!("Loath Guardian");
+        let errs2 = validate_recipe_catalog(&cat2);
+        assert!(
+            errs2.iter().any(|e| e.contains("type_filters.filters.ilvl")),
+            "misc_filters.filters.ilvl must fail validation: {errs2:?}"
+        );
+        assert!(
+            errs2.iter().any(|e| e.contains("query.name")),
+            "query.name on non-Unique must fail validation: {errs2:?}"
         );
     }
 

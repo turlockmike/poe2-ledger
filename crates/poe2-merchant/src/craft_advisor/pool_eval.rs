@@ -300,12 +300,31 @@ pub struct ExactPoolEval {
 }
 
 /// Replace `poe2db` range tokens like `(15—25)` or `(13-17)` with their midpoint (`20`, `15`)
-/// so synthesized mod lines match real in-game clipboard text cleanly.
+/// and separate glued multi-line hybrid clauses (e.g. `"(39—42)% increased Energy Shield+(42—49)
+/// to maximum Life"` -> `"40% increased Energy Shield + +45 to maximum Life"`, or
+/// `"+(26—30) to maximum Energy Shield(39—42)% increased Energy Shield"` -> `"+28 to maximum Energy
+/// Shield + 40% increased Energy Shield"`) so synthesized mod lines and `parse_tier_text_cached`
+/// match real in-game multi-line clipboard text cleanly.
 pub fn render_poe2db_midroll_text(raw: &str) -> String {
     let bytes = raw.as_bytes();
     let n = bytes.len();
-    let mut out = String::with_capacity(n);
+    let mut out = String::with_capacity(n + 16);
     let mut i = 0usize;
+    let push_sep_if_glued = |out: &mut String, next_byte: u8| {
+        let Some(&prev_byte) = out.as_bytes().last() else {
+            return;
+        };
+        if !prev_byte.is_ascii_alphabetic() {
+            return;
+        }
+        let is_clause_start = next_byte == b'+' || next_byte.is_ascii_digit() || next_byte == b'(';
+        let is_camel_clause = prev_byte.is_ascii_lowercase()
+            && next_byte.is_ascii_uppercase()
+            && !(out.ends_with(" on") || out == "on");
+        if is_clause_start || is_camel_clause {
+            out.push_str(" + ");
+        }
+    };
     while i < n {
         if bytes[i] == b'('
             && let Some(rel_end) = raw[i + 1..].find(')')
@@ -320,6 +339,7 @@ pub fn render_poe2db_midroll_text(raw: &str) -> String {
                 && let Ok(lo) = inner[..pos].trim().parse::<f64>()
                 && let Ok(hi) = inner[pos + sep_len..].trim().parse::<f64>()
             {
+                push_sep_if_glued(&mut out, b'(');
                 let mid = (lo + hi) * 0.5;
                 if lo.fract().abs() < 1e-6 && hi.fract().abs() < 1e-6 {
                     out.push_str(&format!("{}", mid.floor() as i64));
@@ -331,6 +351,9 @@ pub fn render_poe2db_midroll_text(raw: &str) -> String {
             }
         }
         if let Some(ch) = raw[i..].chars().next() {
+            if ch.is_ascii() {
+                push_sep_if_glued(&mut out, ch as u8);
+            }
             out.push(ch);
             i += ch.len_utf8();
         } else {
@@ -3238,10 +3261,102 @@ pub fn evaluate_lord_pool_move(
     overrides: &ModelOverridesFile,
     root_unified_div: f64,
 ) -> Option<ExactPoolEval> {
+    evaluate_lord_pool_move_ex(
+        parsed,
+        item_text,
+        side,
+        lord_key,
+        lord_display,
+        0,
+        false,
+        replacing_idx,
+        removed_factor,
+        pdb,
+        model,
+        overrides,
+        root_unified_div,
+    )
+}
+
+/// Extended Abyssal Lord Omen evaluator supporting `min_ilvl` (`0` for `Preserved`, `40` for
+/// `Ancient` when `N < 3` fills remaining Well slots from the ordinary pool) and optional
+/// `use_echoes` (`Omen of Abyssal Echoes`, strictly emitted ONLY when `N > 3` because `N <= 3`
+/// already displays every Lord option on roll 1).
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_lord_pool_move_ex(
+    parsed: &ParsedItem,
+    item_text: &str,
+    side: &str,
+    lord_key: &str,
+    lord_display: &str,
+    min_ilvl: u8,
+    use_echoes: bool,
+    replacing_idx: Option<usize>,
+    removed_factor: f64,
+    pdb: &Poe2Db,
+    model: &LocalFactorModel,
+    overrides: &ModelOverridesFile,
+    root_unified_div: f64,
+) -> Option<ExactPoolEval> {
     let base_div = value_without(root_unified_div, replacing_idx, removed_factor);
-    let pool = build_scored_pool(
-        parsed, side, 0, Desecrated::Lord(lord_key), replacing_idx, pdb, model, overrides, base_div,
+    let mut pool = build_scored_pool(
+        parsed,
+        side,
+        min_ilvl,
+        Desecrated::Lord(lord_key),
+        replacing_idx,
+        pdb,
+        model,
+        overrides,
+        base_div,
     );
+    // When a trained GBDT exists for this slot, re-score the small Lord pool (`<= ~8` mods) using
+    // full item-context `predict_item_local_scalar` so multi-mod synergies rank Lord options
+    // accurately instead of relying solely on 1D additive curves.
+    if model
+        .slots
+        .get(&parsed.slot_key)
+        .and_then(|s| s.gbdt.as_ref())
+        .is_some()
+    {
+        let root_pred = model.predict_item_local_scalar(
+            overrides,
+            &parsed.slot_key,
+            &parsed.base_type,
+            item_text,
+            parsed,
+            250.0,
+        );
+        if root_pred.is_finite() && root_pred > 0.0 {
+            let scale = root_unified_div.max(0.01) / root_pred;
+            for entry in pool.iter_mut().filter(|e| e.is_lord) {
+                let cand_text = remove_mod_and_add_with_side(
+                    item_text,
+                    parsed,
+                    replacing_idx,
+                    Some(&entry.text),
+                    Some(side),
+                    false,
+                    false,
+                    true,
+                );
+                if let Ok(cand_parsed) = poe2_craft_solver::parse_poe2_item(&cand_text, pdb) {
+                    let cand_pred = model.predict_item_local_scalar(
+                        overrides,
+                        &cand_parsed.slot_key,
+                        &cand_parsed.base_type,
+                        &cand_text,
+                        &cand_parsed,
+                        250.0,
+                    );
+                    if cand_pred.is_finite() && cand_pred > 0.0 {
+                        entry.est_value_div = (cand_pred * scale).max(0.001);
+                    }
+                }
+            }
+        }
+    }
+
     let mut lord_entries: Vec<ScoredPoolMod> = pool.iter().filter(|e| e.is_lord).cloned().collect();
     if lord_entries.is_empty() {
         return None;
@@ -3250,9 +3365,22 @@ pub fn evaluate_lord_pool_move(
     let lord_n = lord_entries.len();
     let lord_option_texts: Vec<String> = lord_entries.iter().map(|e| e.text.clone()).collect();
 
-    let (dist, draw) = best_offered(pool, true);
+    let (single_dist, draw) = best_offered(pool, true);
     let normal_fill_slots = draw.ordinary_choices();
     let all_lord_options_shown = draw.shows_all_desecrated_only();
+    if single_dist.is_empty() {
+        return None;
+    }
+    // PoE2 1.0 rule: when `N <= 3` (`all_lord_options_shown`), roll 1 already guarantees all `N`
+    // Lord mods appear at the Well of Souls — never waste `Omen of Abyssal Echoes`!
+    if use_echoes && all_lord_options_shown {
+        return None;
+    }
+    let dist = if use_echoes {
+        apply_abyssal_echoes_best_of_two(&single_dist)
+    } else {
+        single_dist
+    };
     if dist.is_empty() {
         return None;
     }

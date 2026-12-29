@@ -264,10 +264,13 @@ pub fn live_comp_input_from_parsed(parsed: &ParsedItem, league: &str) -> LiveCom
         .iter()
         .filter(|m| !m.text.trim().is_empty())
         .map(|m| {
-            let scaled = if m.quality_inc_pct > 0 {
-                scale_mod_numbers_for_quality(&m.text, m.quality_inc_pct)
-            } else {
-                m.text.clone()
+            let scaled = {
+                let eff_q = m.effective_quality_pct();
+                if eff_q != 0 {
+                    poe2_craft_solver::scale_mod_text_by_quality_pct(&m.text, eff_q)
+                } else {
+                    m.text.clone()
+                }
             };
             if m.desecrated && !scaled.to_ascii_lowercase().contains("(desecrated)") {
                 format!("{scaled} (desecrated)")
@@ -361,46 +364,6 @@ pub fn live_comp_input_from_parsed(parsed: &ParsedItem, league: &str) -> LiveCom
         has_horror,
         has_max_quality_20,
     }
-}
-
-fn scale_mod_numbers_for_quality(line: &str, quality_inc_pct: u8) -> String {
-    let mult = 1.0 + (quality_inc_pct as f64) * 0.01;
-    let bytes = line.as_bytes();
-    let n = bytes.len();
-    let mut out = String::with_capacity(n);
-    let mut i = 0usize;
-    while i < n {
-        if bytes[i].is_ascii_digit() {
-            let start = i;
-            let mut has_dot = false;
-            while i < n && (bytes[i].is_ascii_digit() || (!has_dot && bytes[i] == b'.')) {
-                if bytes[i] == b'.' {
-                    has_dot = true;
-                }
-                i += 1;
-            }
-            let num_str = &line[start..i];
-            if let Ok(v) = num_str.parse::<f64>() {
-                let sv = (v * mult).floor() as i64;
-                out.push_str(&sv.to_string());
-                if i < n
-                    && bytes[i] == b'('
-                    && let Some(rel_end) = line[i..].find(')')
-                {
-                    i += rel_end + 1;
-                }
-            } else {
-                out.push_str(num_str);
-            }
-        } else {
-            let Some(ch) = line[i..].chars().next() else {
-                break;
-            };
-            out.push(ch);
-            i += ch.len_utf8();
-        }
-    }
-    out
 }
 
 #[cfg(test)]

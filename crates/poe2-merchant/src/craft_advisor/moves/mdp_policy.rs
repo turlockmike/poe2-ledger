@@ -801,6 +801,7 @@ fn resolve_archetype_target_mod(
                     fractured: false,
                     desecrated: false,
                     quality_inc_pct: 0,
+                    quality_dec_pct: 0,
                     is_good: true,
                 });
             }
@@ -835,6 +836,7 @@ fn resolve_archetype_target_mod(
                 fractured: false,
                 desecrated: false,
                 quality_inc_pct: 0,
+                quality_dec_pct: 0,
                 is_good: true,
             });
         }
@@ -868,6 +870,7 @@ fn resolve_archetype_target_mod(
                 fractured: false,
                 desecrated: true,
                 quality_inc_pct: 0,
+                quality_dec_pct: 0,
                 is_good: true,
             });
         }

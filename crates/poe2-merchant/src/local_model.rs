@@ -893,9 +893,26 @@ fn normalize_poe2price_factor_text(raw: &str) -> (String, f64) {
     normalize_mod_key_and_roll(raw)
 }
 
+/// True when a modifier line is an unrevealed veil / Forgemark / Bloodmark placeholder
+/// (e.g. `"Greater Forgemark — Unscalable Value"`, `"Perfect Forgemark"`, `"Bloodmarked by Eldra"`,
+/// `"Desecrated Prefix"`, `"Veiled Suffix"`). Unrevealed placeholders are NOT real rolled affixes
+/// and must NEVER be emitted as valuation features or counted in `__affix_count__`.
+pub fn is_unrevealed_placeholder_mod(text: &str) -> bool {
+    let low = text.trim().to_ascii_lowercase();
+    if low.is_empty() {
+        return false;
+    }
+    low.starts_with("desecrated ")
+        || low.contains("forgemark")
+        || low.contains("bloodmark")
+        || low.contains("unrevealed")
+        || low.starts_with("veiled ")
+        || low == "veiled"
+}
+
 fn is_pseudo_or_template_factor(text: &str) -> bool {
     let t = text.trim();
-    if t.is_empty() {
+    if t.is_empty() || is_unrevealed_placeholder_mod(t) {
         return true;
     }
     let low = t.to_ascii_lowercase();
@@ -1102,28 +1119,29 @@ fn extract_model_features_from_norm(norm_text: &str, parsed: &ParsedItem) -> Vec
     }
     for m in &parsed.mods {
         let trimmed = m.text.trim();
-        if trimmed.is_empty() {
+        if trimmed.is_empty() || is_unrevealed_placeholder_mod(trimmed) {
             continue;
         }
-        let low = trimmed.to_ascii_lowercase();
-        if low.starts_with("desecrated ") {
-            continue;
-        }
+        let eff_q = m.effective_quality_pct();
         // Split 2-line hybrid modifiers joined with `" + "` (by `poe2-craft-solver::parser`) or
         // `\n` (from F8 Well of Souls / Reforging Bench OCR) so each component stat line matches
         // single-line Trade2 training keys (`ModFactorCurve` & `SlotGbdtModel`), while keeping
         // `explicit_affix_count` counted per `ParsedMod` below.
         for sub in trimmed.split(" + ").flat_map(str::lines) {
             let part = sub.trim();
-            if part.is_empty() {
+            if part.is_empty() || is_unrevealed_placeholder_mod(part) {
                 continue;
             }
-            let (k, mut r) = normalize_mod_key_and_roll(part);
-            // Apply catalyst scaling if `parsed.mods` holds unscaled Ctrl+Alt+C roll values
-            if m.quality_inc_pct > 0 && r > 0.0 {
-                let mult = 1.0 + (m.quality_inc_pct as f64) * 0.01;
-                r = (r * mult).floor();
-            }
+            // Apply exact PoE2 catalyst scaling BEFORE numeric extraction when `parsed.mods` holds
+            // unscaled `Ctrl+Alt+C` base roll values (`— N% Increased` / `— N% Decreased`), so
+            // integers use exact `(vi * (100 + q)) / 100`, decimals scale proportionally, and
+            // `Adds X to Y` scales each endpoint before averaging (zero double-scaling on plain Ctrl+C).
+            let (k, r) = if eff_q != 0 {
+                let scaled = poe2_craft_solver::scale_mod_text_by_quality_pct(part, eff_q);
+                normalize_mod_key_and_roll(&scaled)
+            } else {
+                normalize_mod_key_and_roll(part)
+            };
             if is_specific_spell_skill_level_key(&k) && r > max_specific_spell_level {
                 max_specific_spell_level = r;
             }
@@ -1160,7 +1178,7 @@ fn extract_model_features_from_norm(norm_text: &str, parsed: &ParsedItem) -> Vec
             .iter()
             .filter(|m| {
                 let trimmed = m.text.trim();
-                !trimmed.is_empty() && !trimmed.to_ascii_lowercase().starts_with("desecrated ")
+                !trimmed.is_empty() && !is_unrevealed_placeholder_mod(trimmed)
             })
             .count() as f64;
         out.push((GBDT_AFFIX_COUNT_FEAT.to_string(), explicit_affix_count));
@@ -1422,13 +1440,22 @@ impl LocalFactorModel {
             && let Some((_, curve)) = slot.get_mod_curve(mod_key)
             && let Some((log_m, _)) = curve.eval(roll)
         {
-            if curve.total_samples < 10
-                && let Some(prior_log) = self.cross_slot_median_log_mult(slot_key, mod_key, roll)
-            {
-                let n = curve.total_samples as f64;
-                let w = n / (n + 6.0);
-                let blended = (w * log_m + (1.0 - w) * prior_log).clamp(MIN_LOG_MULT, MAX_LOG_MULT);
-                return Some(blended.exp().clamp(0.05, 500.0));
+            if curve.total_samples < 10 {
+                let prior_opt = self.cross_slot_median_log_mult(slot_key, mod_key, roll);
+                if let Some(prior_log) = prior_opt {
+                    let n = curve.total_samples as f64;
+                    let w = n / (n + 6.0);
+                    let blended =
+                        (w * log_m + (1.0 - w) * prior_log).clamp(MIN_LOG_MULT, MAX_LOG_MULT);
+                    return Some(blended.exp().clamp(0.05, 500.0));
+                } else if slot.gbdt.is_some() && !is_gbdt_header_or_rarity_feature(mod_key) {
+                    // Empirical-Bayes zero-prior shrinkage on seeded slots: prevents a noisy
+                    // n=2..3 slot-only outlier from outranking well-observed curves.
+                    let n = curve.total_samples as f64;
+                    let w = n / (n + 6.0);
+                    let shrunk = (w * log_m).clamp(MIN_LOG_MULT, MAX_LOG_MULT);
+                    return Some(shrunk.exp().clamp(0.05, 500.0));
+                }
             }
             return Some(log_m.exp().clamp(0.05, 500.0));
         }
@@ -1787,14 +1814,20 @@ impl LocalFactorModel {
                 // local observations (`total_samples < 10`), shrink smoothly toward the cross-slot
                 // median curve across all learned slots so under-sampled chase mods (e.g. T1 Chaos
                 // Res on Boots with n=4) don't collapse to 1.00x.
-                let log_m = if !is_header
-                    && curve.total_samples < 10
-                    && let Some(prior_log) =
+                let log_m = if !is_header && curve.total_samples < 10 {
+                    if let Some(prior_log) =
                         self.cross_slot_median_log_mult(effective_slot_key, canon_key, *roll)
-                {
-                    let n = curve.total_samples as f64;
-                    let w = n / (n + 6.0);
-                    (w * raw_log_m + (1.0 - w) * prior_log).clamp(MIN_LOG_MULT, MAX_LOG_MULT)
+                    {
+                        let n = curve.total_samples as f64;
+                        let w = n / (n + 6.0);
+                        (w * raw_log_m + (1.0 - w) * prior_log).clamp(MIN_LOG_MULT, MAX_LOG_MULT)
+                    } else if slot.gbdt.is_some() {
+                        let n = curve.total_samples as f64;
+                        let w = n / (n + 6.0);
+                        (w * raw_log_m).clamp(MIN_LOG_MULT, MAX_LOG_MULT)
+                    } else {
+                        raw_log_m
+                    }
                 } else {
                     raw_log_m
                 };
@@ -4023,10 +4056,16 @@ fn extract_features_from_live_surface_row(
     }
 
     // Parse verbatim `key_stats` whether stored as a `" · "`-separated string OR an array.
-    // Skip truncated lines ending in `...`/`…` so broken keys never enter the model.
+    // Skip truncated lines ending in `...`/`…` and unrevealed Forgemark/Bloodmark/Desecrated
+    // placeholders so broken or placeholder keys never enter the model.
+    let mut skipped_placeholders = 0usize;
     let mut parse_key_stat = |s: &str| {
         let t = s.trim();
         if t.is_empty() || t.contains("...") || t.contains('…') {
+            return;
+        }
+        if is_unrevealed_placeholder_mod(t) {
+            skipped_placeholders += 1;
             return;
         }
         if let Some(dps) = parse_live_surface_dps_token(t) {
@@ -4085,7 +4124,8 @@ fn extract_features_from_live_surface_row(
         && ac >= 0.0
         && seen.insert(GBDT_AFFIX_COUNT_FEAT.to_string())
     {
-        feats.push((GBDT_AFFIX_COUNT_FEAT.to_string(), ac.clamp(0.0, 12.0)));
+        let eff_ac = (ac - skipped_placeholders as f64).clamp(0.0, 12.0);
+        feats.push((GBDT_AFFIX_COUNT_FEAT.to_string(), eff_ac));
     }
     if !feats.is_empty()
         && let Some(ratio) = base_items_db().base_tier_ratio_by_name(base_type)
@@ -5396,12 +5436,12 @@ fn extract_ange_sale_example(
     }
     let mut max_spec_spell = 0.0_f64;
     for raw_m in &sale.mods {
-        if raw_m.trim().to_ascii_lowercase().starts_with("desecrated ") {
+        if is_unrevealed_placeholder_mod(raw_m) {
             continue;
         }
         for sub in raw_m.split(" + ").flat_map(str::lines) {
             let m = sub.trim();
-            if m.is_empty() {
+            if m.is_empty() || is_unrevealed_placeholder_mod(m) {
                 continue;
             }
             let (mk, roll) = normalize_mod_key_and_roll(m);
@@ -5466,7 +5506,7 @@ fn extract_ange_sale_example(
         .filter(|m| {
             let low = m.trim().to_ascii_lowercase();
             !low.is_empty()
-                && !low.starts_with("desecrated ")
+                && !is_unrevealed_placeholder_mod(&low)
                 && !low.ends_with("(imp)")
                 && !low.ends_with("(implicit)")
                 && !low.ends_with("(rune)")
@@ -9667,5 +9707,300 @@ Item Level: 82
             "redundant ES% skipped & Life matched -> zero unseen mods, got: {:?}",
             pred_hybrid.unseen_mods
         );
+    }
+
+    #[test]
+    fn k33_ctrl_alt_c_catalyst_scaled_mod_values_rift_eye_and_chimeric_knuckle() {
+        let pdb = Poe2Db::empty();
+        // Exact live Ctrl+Alt+C texts from Rift Eye (Q40% vs Q60%) and Chimeric Knuckle (Q40% vs Q60%)
+        let rift_eye_q40 = "\
+Item Class: Rings
+Rarity: Rare
+Rift Eye
+Breach Ring
+--------
+Quality (Minion Modifiers): +40% (augmented)
+--------
+Requires: Level 64
+--------
+Item Level: 80
+--------
+{ Implicit Modifier }
++20% to Maximum Quality
+--------
+{ Prefix Modifier \"Annealed\" (Tier: 4) — Damage, Physical, Attack }
+Adds 9(6-10) to 16(12-17) Physical Damage to Attacks
+{ Prefix Modifier \"Smiting\" (Tier: 1) — Damage, Elemental, Lightning }
+38(35-40)% increased Lightning Damage
+{ Prefix Modifier \"Conspirator's\" (Tier: 1) — Damage, Minion — 40% Increased }
+Minions deal 21(19-21)% increased Damage
+{ Suffix Modifier \"of Puncturing\" (Tier: 1) — Minion, Critical — 40% Increased }
+Minions have 36(29-36)% increased Critical Hit Chance
+{ Suffix Modifier \"of Control\" (Tier: 1) — Attack, Caster, Speed, Minion — 40% Increased }
+Minions have 10(9-10)% increased Attack and Cast Speed
+{ Suffix Modifier \"of the Remora\" (Tier: 1) — Life, Physical, Attack }
+Leech 7.59(7-7.9)% of Physical Attack Damage as Life";
+
+        let rift_eye_q60 = "\
+Item Class: Rings
+Rarity: Rare
+Rift Eye
+Breach Ring
+--------
+Quality (Minion Modifiers): +60% (augmented)
+--------
+Requires: Level 64
+--------
+Item Level: 80
+--------
+{ Implicit Modifier }
++20% to Maximum Quality
+--------
+{ Fractured Crafted Prefix Modifier \"Breachlord's\" (Tier: 1) }
++20% to Maximum Quality — Unscalable Value
+{ Prefix Modifier \"Annealed\" (Tier: 4) — Damage, Physical, Attack }
+Adds 9(6-10) to 16(12-17) Physical Damage to Attacks
+{ Prefix Modifier \"Conspirator's\" (Tier: 1) — Damage, Minion — 60% Increased }
+Minions deal 21(19-21)% increased Damage
+{ Suffix Modifier \"of Puncturing\" (Tier: 1) — Minion, Critical — 60% Increased }
+Minions have 36(29-36)% increased Critical Hit Chance
+{ Suffix Modifier \"of Control\" (Tier: 1) — Attack, Caster, Speed, Minion — 60% Increased }
+Minions have 10(9-10)% increased Attack and Cast Speed
+{ Suffix Modifier \"of the Remora\" (Tier: 1) — Life, Physical, Attack }
+Leech 7.59(7-7.9)% of Physical Attack Damage as Life
+--------
+Fractured Item";
+
+        let chimeric_q40 = "\
+Item Class: Rings
+Rarity: Rare
+Chimeric Knuckle
+Breach Ring
+--------
+Quality (Minion Modifiers): +40% (augmented)
+--------
+Item Level: 81
+--------
+{ Implicit Modifier }
++20% to Maximum Quality
+--------
+{ Prefix Modifier \"Conspirator's\" (Tier: 1) — Damage, Minion — 40% Increased }
+Minions deal 21(19-21)% increased Damage
+{ Suffix Modifier \"of Management\" (Tier: 1) — Attack, Caster, Speed, Minion — 40% Increased }
+Minions have 8(7-8)% increased Attack and Cast Speed
+{ Suffix Modifier \"of Devastation\" (Tier: 1) — Damage, Minion, Critical — 40% Increased }
+Minions have 25(21-25)% increased Critical Damage Bonus";
+
+        let chimeric_q60 = chimeric_q40
+            .replace("+40% (augmented)", "+60% (augmented)")
+            .replace("40% Increased", "60% Increased");
+
+        // Plain Ctrl+C / Trade2 already-scaled version of Rift Eye Q60% (must NEVER double-scale!)
+        let rift_eye_q60_plain = "\
+Item Class: Rings
+Rarity: Rare
+Rift Eye
+Breach Ring
+--------
+Quality (Minion Modifiers): +60% (augmented)
+--------
+Item Level: 80
+--------
++20% to Maximum Quality (implicit)
+--------
++20% to Maximum Quality (fractured) (crafted)
+Adds 9 to 16 Physical Damage to Attacks
+Minions deal 33% increased Damage
+Minions have 57% increased Critical Hit Chance
+Minions have 16% increased Attack and Cast Speed
+Leech 7.59% of Physical Attack Damage as Life
+--------
+Fractured Item";
+
+        let find = |feats: &[(String, f64)], key: &str| -> f64 {
+            feats
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(key))
+                .map(|(_, v)| *v)
+                .unwrap_or_else(|| panic!("missing feature '{key}' in {feats:?}"))
+        };
+
+        let p_re40 = parse_poe2_item(rift_eye_q40, &pdb).unwrap();
+        let f_re40 = extract_model_features(rift_eye_q40, &p_re40);
+        assert_eq!(find(&f_re40, "Minions deal #% increased Damage"), 29.0);
+        assert_eq!(find(&f_re40, "Minions have #% increased Critical Hit Chance"), 50.0);
+        assert_eq!(find(&f_re40, "Minions have #% increased Attack and Cast Speed"), 14.0);
+
+        let p_re60 = parse_poe2_item(rift_eye_q60, &pdb).unwrap();
+        let f_re60 = extract_model_features(rift_eye_q60, &p_re60);
+        assert_eq!(find(&f_re60, "Minions deal #% increased Damage"), 33.0);
+        assert_eq!(find(&f_re60, "Minions have #% increased Critical Hit Chance"), 57.0);
+        assert_eq!(find(&f_re60, "Minions have #% increased Attack and Cast Speed"), 16.0);
+
+        // Plain Ctrl+C / Trade2 must match Ctrl+Alt+C identically with ZERO double-scaling.
+        let p_re60_plain = parse_poe2_item(rift_eye_q60_plain, &pdb).unwrap();
+        let f_re60_plain = extract_model_features(rift_eye_q60_plain, &p_re60_plain);
+        assert_eq!(find(&f_re60_plain, "Minions deal #% increased Damage"), 33.0);
+        assert_eq!(find(&f_re60_plain, "Minions have #% increased Critical Hit Chance"), 57.0);
+        assert_eq!(find(&f_re60_plain, "Minions have #% increased Attack and Cast Speed"), 16.0);
+
+        let p_ck40 = parse_poe2_item(chimeric_q40, &pdb).unwrap();
+        let f_ck40 = extract_model_features(chimeric_q40, &p_ck40);
+        assert_eq!(find(&f_ck40, "Minions deal #% increased Damage"), 29.0);
+        assert_eq!(find(&f_ck40, "Minions have #% increased Attack and Cast Speed"), 11.0);
+        assert_eq!(find(&f_ck40, "Minions have #% increased Critical Damage Bonus"), 35.0);
+
+        let p_ck60 = parse_poe2_item(&chimeric_q60, &pdb).unwrap();
+        let f_ck60 = extract_model_features(&chimeric_q60, &p_ck60);
+        assert_eq!(find(&f_ck60, "Minions deal #% increased Damage"), 33.0);
+        assert_eq!(find(&f_ck60, "Minions have #% increased Attack and Cast Speed"), 12.0);
+        assert_eq!(find(&f_ck60, "Minions have #% increased Critical Damage Bonus"), 40.0);
+
+        // Decimal stats scale proportionally (not floored to integer) & IEEE-754 20 * 1.15 == 23
+        // & `Adds 5 to 11` at 20% scales each endpoint (6 to 13 -> 9.5, not 9.0)!
+        let edge_item = "\
+Item Class: Rings
+Rarity: Rare
+Edge Loop
+Gold Ring
+--------
+Item Level: 80
+--------
+{ Prefix Modifier \"\" (Tier: 1) — Life — 40% Increased }
+Regenerate 7.5(6.5-8.0) Life per second
+{ Prefix Modifier \"\" (Tier: 1) — Physical, Attack — 20% Increased }
+Adds 5(4-6) to 11(10-12) Physical Damage to Attacks
+{ Suffix Modifier \"\" (Tier: 1) — Fire, Resistance — 15% Increased }
++20(18-22)% to Fire Resistance";
+        let p_edge = parse_poe2_item(edge_item, &pdb).unwrap();
+        let f_edge = extract_model_features(edge_item, &p_edge);
+        assert!((find(&f_edge, "Regenerate # Life per second") - 10.5).abs() < 1e-6);
+        assert!((find(&f_edge, "Adds # to # Physical Damage to Attacks") - 9.5).abs() < 1e-6);
+        assert_eq!(find(&f_edge, "+#% to Fire Resistance"), 23.0);
+
+        // Synth upgrading Ctrl+Alt+C Q40% -> Q60% scales from base (21 -> 33), NEVER double-scaling (29 -> 46)!
+        let synth_q60 = crate::craft_advisor::synth::set_catalyst_quality_with_db(
+            rift_eye_q40,
+            &p_re40,
+            60,
+            "Minion Modifiers",
+            None,
+        );
+        assert!(
+            synth_q60.contains("Minions deal 33% increased Damage")
+                && synth_q60.contains("Minions have 57% increased Critical Hit Chance")
+                && synth_q60.contains("Minions have 16% increased Attack and Cast Speed"),
+            "synth Q40->Q60 from Ctrl+Alt+C must scale from base rolls without double-scaling:\n{synth_q60}"
+        );
+    }
+
+    #[test]
+    fn k36_unrevealed_forgemark_and_bloodmark_placeholders_excluded_from_features_and_affix_count() {
+        let pdb = Poe2Db::empty();
+        // Exact Dusk Knuckle progression (line 965 -> 966 -> 967 -> 968) + Loath Guardian (line 931)
+        let dusk_968 = "\
+Item Class: Gloves
+Rarity: Rare
+Dusk Knuckle
+Vaal Gloves
+--------
+Energy Shield: 51
+--------
+Requires: Level 75, 90 (augmented) Int
+--------
+Item Level: 81
+--------
+{ Prefix Modifier \"Arcing\" (Tier: 4) — Damage, Elemental, Lightning, Attack }
+Adds 2(1-2) to 34(33-40) Lightning damage to Attacks
+{ Prefix Modifier \"\" (Tier: 1) }
+Greater Forgemark — Unscalable Value
+{ Prefix Modifier \"Scorching\" (Tier: 4) — Damage, Elemental, Fire, Attack }
+Adds 15(11-16) to 26(21-26) Fire damage to Attacks
+{ Suffix Modifier \"of Dueling\" (Tier: 1) — Attack }
++2 to Level of all Melee Skills
+{ Suffix Modifier \"\" (Tier: 1) }
+Greater Forgemark — Unscalable Value
+{ Crafted Suffix Modifier \"of Fury\" (Tier: 1) — Damage, Critical }
+27(25-29)% increased Critical Damage Bonus";
+
+        let loath_931 = "\
+Item Class: Body Armours
+Rarity: Rare
+Loath Guardian
+Vile Robe
+--------
+Quality: +20% (augmented)
+Energy Shield: 793 (augmented)
+--------
+Sockets: S S S
+--------
+Item Level: 81
+--------
+54% increased Armour, Evasion and Energy Shield (rune)
+--------
+{ Prefix Modifier \"Unfaltering\" (Tier: 1) — Energy Shield }
+102(101-110)% increased Energy Shield
+{ Desecrated Prefix Modifier \"Incandescent\" (Tier: 2) — Energy Shield }
++87(81-90) to maximum Energy Shield
+{ Prefix Modifier \"\" (Tier: 1) }
+Greater Forgemark — Unscalable Value
+{ Suffix Modifier \"of Suffusion\" (Tier: 1) — Energy Shield }
+26(24-27)% increased Energy Shield Recharge Rate
+{ Suffix Modifier \"of the Virtuoso\" (Tier: 1) — Attribute }
++31(31-33) to Intelligence
+{ Suffix Modifier \"\" (Tier: 1) }
+Greater Forgemark — Unscalable Value";
+
+        for (label, txt, expected_real_affixes) in [
+            ("Dusk Knuckle 968", dusk_968, 4.0),
+            ("Loath Guardian 931", loath_931, 4.0),
+        ] {
+            let parsed = parse_poe2_item(txt, &pdb).unwrap();
+            let feats = extract_model_features(txt, &parsed);
+            assert!(
+                !feats
+                    .iter()
+                    .any(|(k, _)| k.to_ascii_lowercase().contains("forgemark")),
+                "{label}: Greater Forgemark placeholder must NEVER be emitted as a feature: {feats:?}"
+            );
+            let ac = feats
+                .iter()
+                .find(|(k, _)| k == GBDT_AFFIX_COUNT_FEAT)
+                .map(|(_, v)| *v)
+                .unwrap_or(-1.0);
+            assert_eq!(
+                ac, expected_real_affixes,
+                "{label}: __affix_count__ must exclude unrevealed Forgemark placeholders (got {ac})"
+            );
+        }
+
+        // Live-surface training row with `Greater Forgemark` / `Bloodmarked by Eldra` must also drop
+        // placeholders and deduct them from `affix_count`.
+        let surface_row = serde_json::json!({
+            "base_type": "Vile Robe",
+            "proj_es": 793,
+            "sockets": 3,
+            "ilvl": 81,
+            "affix_count": 6,
+            "key_stats": [
+                "+31 to Intelligence",
+                "Greater Forgemark — Unscalable Value",
+                "Bloodmarked by Eldra"
+            ]
+        });
+        let s_feats = extract_features_from_live_surface_row(&surface_row, "Body Armour (INT)");
+        assert!(
+            !s_feats.iter().any(|(k, _)| {
+                let low = k.to_ascii_lowercase();
+                low.contains("forgemark") || low.contains("bloodmark")
+            }),
+            "live_surface ingestion must exclude Forgemark/Bloodmark placeholders: {s_feats:?}"
+        );
+        let s_ac = s_feats
+            .iter()
+            .find(|(k, _)| k == GBDT_AFFIX_COUNT_FEAT)
+            .map(|(_, v)| *v)
+            .unwrap_or(-1.0);
+        assert_eq!(s_ac, 4.0, "live_surface affix_count must deduct 2 skipped placeholders");
     }
 }

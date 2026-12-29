@@ -795,8 +795,15 @@ fn smart_stat_selection_handles_uncovered_slots_spirit_exact_min_rarity_implicit
         "magic"
     );
     assert_eq!(
-        q_mag.query_body["query"]["filters"]["misc_filters"]["filters"]["ilvl"]["min"],
+        q_mag.query_body["query"]["filters"]["type_filters"]["filters"]["ilvl"]["min"],
         82
+    );
+    assert!(
+        q_mag
+            .query_body
+            .pointer("/query/filters/misc_filters/filters/ilvl")
+            .is_none(),
+        "ilvl must NEVER be placed under misc_filters"
     );
     assert_eq!(q_mag.query_body["query"]["type"], "Sekhema Sandals");
 }
@@ -1363,4 +1370,68 @@ fn poe2_1_0_1_crit_ids_sanctified_desecrated_swap_dual_res_pdps_and_outlier_trim
         false,
         false
     ));
+}
+
+#[test]
+fn k32_trade2_ilvl_in_type_filters_and_never_sets_name_on_rare() {
+    // Rare Boots i82, Rare Ring i81, Magic Boots i82 (tight + relaxed) MUST always put `ilvl`
+    // under `type_filters.filters.ilvl`, NEVER under `misc_filters.filters.ilvl`, and MUST NEVER
+    // set `query.name` on Rare or Magic queries.
+    let cases = vec![
+        LiveCompQueryInput {
+            league: "Conquerors of Wraeclast".into(),
+            slot_key: "Boots (INT)".into(),
+            base_type: "Sekhema Sandals".into(),
+            ilvl: 82,
+            corrupted: false,
+            es: 220.0,
+            mods: vec!["35% increased Movement Speed".into()],
+            ..Default::default()
+        },
+        LiveCompQueryInput {
+            league: "Conquerors of Wraeclast".into(),
+            slot_key: "Ring".into(),
+            base_type: "Breach Ring".into(),
+            ilvl: 81,
+            corrupted: false,
+            mods: vec!["Minions deal 29% increased Damage".into()],
+            ..Default::default()
+        },
+        LiveCompQueryInput {
+            league: "Conquerors of Wraeclast".into(),
+            slot_key: "Boots (INT)".into(),
+            base_type: "Sekhema Sandals".into(),
+            ilvl: 82,
+            corrupted: false,
+            mods: vec!["Rarity: Magic".into(), "35% increased Movement Speed".into()],
+            ..Default::default()
+        },
+    ];
+    for input in &cases {
+        for q in [
+            build_live_comp_search_query(input),
+            build_relaxed_live_comp_search_query(input),
+        ] {
+            assert!(
+                q.query_body.pointer("/query/filters/misc_filters/filters/ilvl").is_none(),
+                "misc_filters.filters.ilvl must NEVER be set: {}",
+                q.query_body
+            );
+            assert!(
+                q.query_body.pointer("/query/name").is_none(),
+                "query.name must NEVER be set for Rare/Magic items: {}",
+                q.query_body
+            );
+        }
+        let tight = build_live_comp_search_query(input);
+        assert!(
+            tight
+                .query_body
+                .pointer("/query/filters/type_filters/filters/ilvl/min")
+                .and_then(|v| v.as_u64())
+                .is_some(),
+            "tight i81+ query must emit type_filters.filters.ilvl.min: {}",
+            tight.query_body
+        );
+    }
 }

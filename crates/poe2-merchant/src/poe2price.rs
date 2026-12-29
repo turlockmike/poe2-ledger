@@ -326,7 +326,7 @@ fn format_mod_multipliers_line(factors: &[Poe2PriceModFactor]) -> String {
 #[derive(Default)]
 struct CtrlAltCHeaderFlags {
     active: bool,
-    q_inc: u32,
+    q_pct: i32,
     fractured: bool,
     crafted: bool,
     desecrated: bool,
@@ -349,7 +349,7 @@ fn strip_quoted_spans(s: &str) -> String {
 
 fn parse_ctrl_alt_c_header_flags(trimmed: &str) -> CtrlAltCHeaderFlags {
     let low = trimmed.to_ascii_lowercase();
-    let mut q_inc = 0u32;
+    let mut q_pct = 0i32;
     if let Some(pos) = low.rfind("% increased") {
         let before = trimmed[..pos].trim_end();
         let digits: String = before
@@ -360,17 +360,32 @@ fn parse_ctrl_alt_c_header_flags(trimmed: &str) -> CtrlAltCHeaderFlags {
             .chars()
             .rev()
             .collect();
-        if let Ok(q) = digits.parse::<u32>()
+        if let Ok(q) = digits.parse::<i32>()
             && q > 0
         {
-            q_inc = q.min(100);
+            q_pct = q.min(100);
+        }
+    } else if let Some(pos) = low.rfind("% decreased") {
+        let before = trimmed[..pos].trim_end();
+        let digits: String = before
+            .chars()
+            .rev()
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        if let Ok(q) = digits.parse::<i32>()
+            && q > 0
+        {
+            q_pct = -q.min(100);
         }
     }
     // Strip quoted modifier names (e.g. "of Crafting") before checking header tag keywords.
     let meta_low = strip_quoted_spans(trimmed).to_ascii_lowercase();
     CtrlAltCHeaderFlags {
         active: true,
-        q_inc,
+        q_pct,
         fractured: meta_low.contains("fractured"),
         crafted: meta_low.contains("crafted"),
         desecrated: meta_low.contains("desecrated"),
@@ -476,8 +491,8 @@ pub fn normalize_ctrl_alt_c_for_poe2price(item_text: &str) -> std::borrow::Cow<'
         }
         if hdr.active {
             let no_unscalable = strip_unscalable_value_suffix(line);
-            let mut body = if hdr.q_inc > 0 {
-                scale_mod_line_for_poe2price(&no_unscalable, hdr.q_inc)
+            let mut body = if hdr.q_pct != 0 {
+                scale_mod_line_for_poe2price(&no_unscalable, hdr.q_pct)
             } else {
                 strip_inline_roll_ranges_for_poe2price(&no_unscalable)
             };
@@ -507,12 +522,12 @@ pub fn normalize_ctrl_alt_c_for_poe2price(item_text: &str) -> std::borrow::Cow<'
     std::borrow::Cow::Owned(out_lines.join("\n"))
 }
 
-fn scale_mod_line_for_poe2price(line: &str, q_inc: u32) -> String {
+fn scale_mod_line_for_poe2price(line: &str, q_pct: i32) -> String {
     let bytes = line.as_bytes();
     let n = bytes.len();
     let mut out = String::with_capacity(n);
     let mut i = 0usize;
-    let q_scale_i64 = 100i64 + i64::from(q_inc);
+    let q_scale_i64 = (100i64 + i64::from(q_pct)).max(0);
     let q_scale_f64 = q_scale_i64 as f64;
     while i < n {
         if bytes[i].is_ascii_digit() {

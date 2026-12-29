@@ -163,6 +163,21 @@ pub fn is_gbdt_header_or_rarity_feature(key: &str) -> bool {
         || key.starts_with("Item Rarity:")
 }
 
+/// Strictly monotone non-decreasing PoE2 item header quantities: holding all other affixes fixed,
+/// higher local Defence (`Energy Shield`, `Armour`, `Evasion Rating`), higher `Weapon DPS`, more
+/// `Rune Sockets`, or higher `Quality` can never make an item worth less. Enforcing exact
+/// monotone split bounds eliminates spurious training-set valleys (e.g. an attack glove losing
+/// half its value when Energy Shield rises from 51 to 135).
+#[inline]
+pub fn is_gbdt_monotone_increasing_feature(key: &str) -> bool {
+    key == "Energy Shield: #"
+        || key == "Armour: #"
+        || key == "Evasion Rating: #"
+        || key == "Weapon DPS: #"
+        || key == "Rune Sockets: #"
+        || key == "Quality: +#%"
+}
+
 fn round_4dp(v: f64) -> f64 {
     if v.is_finite() {
         let r = (v * 10_000.0).round() * 0.0001;
@@ -452,7 +467,12 @@ impl SlotGbdtModel {
             return None;
         }
 
-        // 3. Precompute exact quantile candidate thresholds (`<= max_thresholds` per feature) and u8 bin matrix.
+        // 3. Precompute exact quantile candidate thresholds (`<= max_thresholds` per feature),
+        //    u8 bin matrix, and monotone non-decreasing flags for physical item header quantities.
+        let monotone_inc: Vec<bool> = feature_names
+            .iter()
+            .map(|f| is_gbdt_monotone_increasing_feature(f))
+            .collect();
         let thresholds_by_feat: Vec<Vec<f64>> = cols
             .iter()
             .map(|c| build_quantile_thresholds(c, max_thresholds))
@@ -492,6 +512,9 @@ impl SlotGbdtModel {
                 max_depth,
                 l2_reg,
                 min_samples_leaf,
+                f64::NEG_INFINITY,
+                f64::INFINITY,
+                &monotone_inc,
                 &bin_cols,
                 &thresholds_by_feat,
                 &wgrads,
@@ -624,6 +647,9 @@ fn build_node_recursive(
     max_depth: usize,
     l2_reg: f64,
     min_samples_leaf: usize,
+    min_val: f64,
+    max_val: f64,
+    monotone_inc: &[bool],
     bin_cols: &[Vec<u8>],
     thresholds_by_feat: &[Vec<f64>],
     wgrads: &[f64],
@@ -637,7 +663,7 @@ fn build_node_recursive(
         total_g += wgrads[i];
         total_h += ws[i];
     }
-    let leaf_val = total_g / (total_h + l2_reg);
+    let leaf_val = (total_g / (total_h + l2_reg)).clamp(min_val, max_val);
     let node_pos = nodes.len() as u16;
     nodes.push(GbdtNode {
         feature_idx: -1,
@@ -651,17 +677,23 @@ fn build_node_recursive(
         return node_pos;
     }
 
-    let parent_score = (total_g * total_g) / (total_h + l2_reg);
+    // Objective contribution `2*g*v - (h + l2)*v^2` matches `g^2/(h + l2)` when unclamped and
+    // stays exact when `v` is clamped to `[min_val, max_val]` under monotone bounds.
+    let node_obj = |g: f64, h: f64, v: f64| -> f64 { 2.0 * g * v - (h + l2_reg) * v * v };
+    let parent_score = node_obj(total_g, total_h, leaf_val);
     let mut best_gain = 1e-9_f64;
     let mut best_feat: Option<usize> = None;
     let mut best_bin: u8 = 0;
     let mut best_thresh: f64 = 0.0;
+    let mut best_vl: f64 = 0.0;
+    let mut best_vr: f64 = 0.0;
 
     for (fi, ths) in thresholds_by_feat.iter().enumerate() {
         let k = ths.len();
         if k == 0 {
             continue;
         }
+        let enforce_inc = monotone_inc[fi];
         let bins = &bin_cols[fi];
         let mut bin_g = [0.0_f64; GBDT_HIST_MAX_THRESHOLDS + 1];
         let mut bin_h = [0.0_f64; GBDT_HIST_MAX_THRESHOLDS + 1];
@@ -686,9 +718,12 @@ fn build_node_recursive(
             }
             let gr = total_g - gl;
             let hr = total_h - hl;
-            let gain = (gl * gl) / (hl + l2_reg)
-                + (gr * gr) / (hr + l2_reg)
-                - parent_score;
+            let vl = (gl / (hl + l2_reg)).clamp(min_val, max_val);
+            let vr = (gr / (hr + l2_reg)).clamp(min_val, max_val);
+            if enforce_inc && vl > vr + 1e-12 {
+                continue;
+            }
+            let gain = node_obj(gl, hl, vl) + node_obj(gr, hr, vr) - parent_score;
             let thresh = ths[b];
             let is_better = if gain > best_gain + 1e-12 {
                 true
@@ -705,6 +740,8 @@ fn build_node_recursive(
                 best_feat = Some(fi);
                 best_bin = b as u8;
                 best_thresh = thresh;
+                best_vl = vl;
+                best_vr = vr;
             }
         }
     }
@@ -726,6 +763,13 @@ fn build_node_recursive(
         return node_pos;
     }
 
+    let (left_min, left_max, right_min, right_max) = if monotone_inc[split_fi] {
+        let mid = 0.5 * (best_vl + best_vr);
+        (min_val, max_val.min(mid), min_val.max(mid), max_val)
+    } else {
+        (min_val, max_val, min_val, max_val)
+    };
+
     let (left_slice, right_slice) = idxs.split_at_mut(split_at);
     let left_idx = build_node_recursive(
         left_slice,
@@ -733,6 +777,9 @@ fn build_node_recursive(
         max_depth,
         l2_reg,
         min_samples_leaf,
+        left_min,
+        left_max,
+        monotone_inc,
         bin_cols,
         thresholds_by_feat,
         wgrads,
@@ -745,6 +792,9 @@ fn build_node_recursive(
         max_depth,
         l2_reg,
         min_samples_leaf,
+        right_min,
+        right_max,
+        monotone_inc,
         bin_cols,
         thresholds_by_feat,
         wgrads,
@@ -1118,5 +1168,68 @@ Item Level: 82";
             (fallback_div - full_div).abs() < 0.25,
             "implicit 6-mod fallback ({fallback_div:.2}d) must match explicit 6-mod ({full_div:.2}d)"
         );
+    }
+
+    #[test]
+    fn k36_gbdt_monotone_energy_shield_never_penalizes_higher_es_on_attack_gloves() {
+        // Reproduces Dusk Knuckle's training-set selection trap: low-ES attack gloves sell for
+        // 15d while medium-ES non-attack gloves sell for 1d. With monotone non-decreasing ES
+        // constraints, adding Energy Shield to the exact same attack glove MUST NEVER lower value.
+        let mut examples = Vec::new();
+        for i in 0..24usize {
+            let es = 48.0 + (i % 5) as f64 * 4.0;
+            examples.push(SlotTrainingExample {
+                base_type: "Vaal Gloves".to_string(),
+                price_ex: 15.0 * 250.0,
+                features: vec![
+                    ("Energy Shield: #".to_string(), es),
+                    ("+# to Level of all Melee Skills".to_string(), 2.0),
+                    ("#% increased Critical Damage Bonus".to_string(), 27.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: 1_750_000_000,
+            });
+        }
+        for i in 0..24usize {
+            let es = 110.0 + (i % 6) as f64 * 10.0;
+            examples.push(SlotTrainingExample {
+                base_type: "Vaal Gloves".to_string(),
+                price_ex: 1.0 * 250.0,
+                features: vec![
+                    ("Energy Shield: #".to_string(), es),
+                    ("+#% to Fire Resistance".to_string(), 30.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: 1_750_000_000,
+            });
+        }
+        for i in 0..16usize {
+            let es = 250.0 + (i % 4) as f64 * 15.0;
+            examples.push(SlotTrainingExample {
+                base_type: "Vaal Gloves".to_string(),
+                price_ex: 20.0 * 250.0,
+                features: vec![
+                    ("Energy Shield: #".to_string(), es),
+                    ("+#% to Fire Resistance".to_string(), 35.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: 1_750_000_000,
+            });
+        }
+
+        let model = SlotGbdtModel::fit(&examples, |_| 100.0, "Gloves (INT)").expect("fit gbdt");
+        let mut prev_log = f64::NEG_INFINITY;
+        for es in [51.0, 69.0, 95.0, 102.0, 135.0, 144.0, 260.0] {
+            let mut m: HashMap<&str, f64> = HashMap::new();
+            m.insert("Energy Shield: #", es);
+            m.insert("+# to Level of all Melee Skills", 2.0);
+            m.insert("#% increased Critical Damage Bonus", 27.0);
+            let pred_log = model.predict_log_ex(&m, 100.0);
+            assert!(
+                pred_log >= prev_log - 1e-9,
+                "GBDT must be monotone non-decreasing in Energy Shield: ES={es} gave {pred_log:.4} < prev {prev_log:.4}"
+            );
+            prev_log = pred_log;
+        }
     }
 }

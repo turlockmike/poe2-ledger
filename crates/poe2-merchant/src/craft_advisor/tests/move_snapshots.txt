@@ -394,6 +394,12 @@
     odds 0.000500 Minions deal 23% increased Damage worth 15.0075
     odds 0.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 15.0075
     odds 0.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
+  desecrate_kurgal_ancient_open_p | DESECRATE | Blackblooded + Ancient Collarbone | Omen of the Blackblooded + Ancient Collarbone (Open Prefix, min ilvl 40) | P3 | 100% (2 Kurgal): 25% increased Freeze Buildup if you've ... | 1.7978d | zero risk
+    hit  1.000000 Guaranteed Kurgal (2 + 1 normal): 25% increased Freeze Buildup if you've ... | +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of the Blackblooded + apply Ancient Collarbone into open P3
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): 25% increased Freeze Buildup if you've ... (100.0%)
+    odds 1.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
   desecrate_ancient_open_p | DESECRATE | Ancient Collarbone | Ancient Collarbone (0 Omen — Open Prefix, min ilvl 40) | P3 | Open Prefix (9 mods, min i40) | 1.7600d | zero risk
     hit  0.691298 Unveil +57 to maximum Mana | +[+57 to maximum Mana (desecrated)]
     hit  0.235639 Mid Adds 22 to 34 Fire damage to Attacks | +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
@@ -663,6 +669,14 @@
     odds 0.000500 Minions deal 23% increased Damage worth 15.0075
     odds 0.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 15.0075
     odds 0.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
+  desecrate_kurgal_ancient_open_p | DESECRATE | Blackblooded + Ancient Collarbone | Omen of the Blackblooded + Ancient Collarbone (Open Prefix, min ilvl 40) | P3 | 14% (2 Kurgal): +44 to maximum Energy Shield | 1.7978d | zero risk
+    hit  0.138889 Normal slot (1/3) upgrade: +44 to maximum Energy Shield | +[+44 to maximum Energy Shield (desecrated)]
+    hit  0.861111 Guaranteed Kurgal (2/2): 25% increased Freeze Buildup if you've ... | +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of the Blackblooded + apply Ancient Collarbone into open P3
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): +44 to maximum Energy Shield (13.9%) · 25% increased Freeze Buildup if you've ... (86.1%)
+    odds 0.138900 +44 to maximum Energy Shield worth 90.0000
+    odds 0.861100 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
   desecrate_ancient_open_p | DESECRATE | Ancient Collarbone | Ancient Collarbone (0 Omen — Open Prefix, min ilvl 40) | P3 | Open Prefix (9 mods, min i40) | 1.7600d | zero risk
     hit  0.295440 Unveil +44 to maximum Energy Shield | +[+44 to maximum Energy Shield (desecrated)]
     miss 0.704560 Miss +57 to maximum Mana | removes x1.0000 | +[+57 to maximum Mana (desecrated)]
@@ -901,6 +915,12 @@
     odds 0.000500 Minions deal 23% increased Damage worth 1.0005
     odds 0.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 1.0005
     odds 0.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 1.0005
+  desecrate_kurgal_ancient_open_p | DESECRATE | Blackblooded + Ancient Collarbone | Omen of the Blackblooded + Ancient Collarbone (Open Prefix, min ilvl 40) | P3 | 100% (2 Kurgal): 25% increased Freeze Buildup if you've ... | 1.7978d | zero risk
+    hit  1.000000 Guaranteed Kurgal (2 + 1 normal): 25% increased Freeze Buildup if you've ... | +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of the Blackblooded + apply Ancient Collarbone into open P3
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): 25% increased Freeze Buildup if you've ... (100.0%)
+    odds 1.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 1.0005
   desecrate_ancient_open_p | DESECRATE | Ancient Collarbone | Ancient Collarbone (0 Omen — Open Prefix, min ilvl 40) | P3 | Open Prefix (9 mods, min i40) | 1.7600d | zero risk
     hit  0.691298 Unveil +57 to maximum Mana | +[+57 to maximum Mana (desecrated)]
     hit  0.235639 Mid Adds 22 to 34 Fire damage to Attacks | +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
@@ -1148,7 +1168,7 @@
     step Apply ~30x Necrotic Catalyst to reach Q60% (Q60% Necrotic Catalyst)
   warning poe2db_1_0.json not loaded — pool-based moves (Desecrate, Lord Omens, Exalt, Forgemark, Whittle) skipped.
 == storm_whorl, one price missing
-  without ancient collarbone: -[desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ancient_full_s desecrate_ancient_echoes_full_s] +[] 
+  without ancient collarbone: -[desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ancient_full_s desecrate_ancient_echoes_full_s] +[] 
   without auric gold: -[forgemark_1x forgemark_2x forgemark_2x_p forgemark_2x_s forgemark_2x_pre_fracture_p forgemark_2x_pre_fracture_s] +[] Live price missing for Auric Gold — dependent move skipped
   without essence of the breach: -[essence_breach essence_breach_cross] +[] Live price missing for Essence of the Breach — dependent move skipped
   without eternal gold: -[forgemark_perfect_1x] +[] 
@@ -1160,12 +1180,12 @@
   without omen of dextral crystallisation: -[essence_breach_cross] +[] 
   without omen of dextral necromancy: -[desecrate_full_s desecrate_ulaman_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Omen of Dextral Necromancy — dependent move skipped
   without omen of sinistral crystallisation: -[essence_breach] +[] Live price missing for Omen of Sinistral Crystallisation — dependent move skipped
-  without omen of the blackblooded: -[] +[] Live price missing for Omen of the Blackblooded — dependent move skipped
+  without omen of the blackblooded: -[desecrate_kurgal_ancient_open_p] +[] Live price missing for Omen of the Blackblooded — dependent move skipped
   without omen of the liege: -[desecrate_amanamu_open_p] +[desecrate_kurgal_open_p] Live price missing for Omen of the Liege — dependent move skipped
   without omen of the sovereign: -[desecrate_ulaman_full_s] +[] Live price missing for Omen of the Sovereign — dependent move skipped
   without orb of annulment: -[annul_dextral] +[] 
   without perfect exalted orb: -[perfect_exalt_open_p] +[] 
-  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_full_s desecrate_ulaman_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
+  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_full_s desecrate_ulaman_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
   without void flux: -[void_flux] +[] Live price missing for Void Flux — dependent move skipped
 == phoenix_clutches, base
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
@@ -4249,6 +4269,12 @@
     odds 0.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 15.0075
     odds 0.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
     odds 0.000000 Minions deal 20% increased Damage if you've Hit Recently (lord) worth 15.0075
+  desecrate_kurgal_ancient_open_p | DESECRATE | Blackblooded + Ancient Collarbone | Omen of the Blackblooded + Ancient Collarbone (Open Prefix, min ilvl 40) | P3 | 100% (2 Kurgal): 25% increased Freeze Buildup if you've ... | 1.7978d | zero risk
+    hit  1.000000 Guaranteed Kurgal (2 + 1 normal): 25% increased Freeze Buildup if you've ... | +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of the Blackblooded + apply Ancient Collarbone into open P3
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): 25% increased Freeze Buildup if you've ... (100.0%)
+    odds 1.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
   desecrate_ancient_open_p | DESECRATE | Ancient Collarbone | Ancient Collarbone (0 Omen — Open Prefix, min ilvl 40) | P3 | Open Prefix (8 mods, min i40) | 1.7600d | zero risk
     hit  0.800110 Unveil +57 to maximum Mana | +[+57 to maximum Mana (desecrated)]
     hit  0.174496 Mid Adds 22 to 34 Fire damage to Attacks | +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
@@ -4500,6 +4526,12 @@
     odds 0.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 15.0075
     odds 0.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
     odds 0.000000 Minions deal 20% increased Damage if you've Hit Recently (lord) worth 15.0075
+  desecrate_kurgal_ancient_open_p | DESECRATE | Blackblooded + Ancient Collarbone | Omen of the Blackblooded + Ancient Collarbone (Open Prefix, min ilvl 40) | P3 | 100% (2 Kurgal): 25% increased Freeze Buildup if you've ... | 1.7978d | zero risk
+    hit  1.000000 Guaranteed Kurgal (2 + 1 normal): 25% increased Freeze Buildup if you've ... | +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of the Blackblooded + apply Ancient Collarbone into open P3
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): 25% increased Freeze Buildup if you've ... (100.0%)
+    odds 1.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
   desecrate_ancient_open_p | DESECRATE | Ancient Collarbone | Ancient Collarbone (0 Omen — Open Prefix, min ilvl 40) | P3 | Open Prefix (8 mods, min i40) | 1.7600d | zero risk
     hit  0.800110 Unveil +57 to maximum Mana | +[+57 to maximum Mana (desecrated)]
     hit  0.174496 Mid Adds 22 to 34 Fire damage to Attacks | +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
@@ -4785,6 +4817,12 @@
     odds 0.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 1.0005
     odds 0.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 1.0005
     odds 0.000000 Minions deal 20% increased Damage if you've Hit Recently (lord) worth 1.0005
+  desecrate_kurgal_ancient_open_p | DESECRATE | Blackblooded + Ancient Collarbone | Omen of the Blackblooded + Ancient Collarbone (Open Prefix, min ilvl 40) | P3 | 100% (2 Kurgal): 25% increased Freeze Buildup if you've ... | 1.7978d | zero risk
+    hit  1.000000 Guaranteed Kurgal (2 + 1 normal): 25% increased Freeze Buildup if you've ... | +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of the Blackblooded + apply Ancient Collarbone into open P3
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): 25% increased Freeze Buildup if you've ... (100.0%)
+    odds 1.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 1.0005
   desecrate_ancient_open_p | DESECRATE | Ancient Collarbone | Ancient Collarbone (0 Omen — Open Prefix, min ilvl 40) | P3 | Open Prefix (8 mods, min i40) | 1.7600d | zero risk
     hit  0.800110 Unveil +57 to maximum Mana | +[+57 to maximum Mana (desecrated)]
     hit  0.174496 Mid Adds 22 to 34 Fire damage to Attacks | +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
@@ -4968,7 +5006,7 @@
     step Apply ~20x Necrotic Catalyst to reach Q40% (Q40% Necrotic Catalyst)
   warning poe2db_1_0.json not loaded — pool-based moves (Desecrate, Lord Omens, Exalt, Forgemark, Whittle) skipped.
 == ghoul_knuckle, one price missing
-  without ancient collarbone: -[desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ancient_full_s desecrate_ancient_echoes_full_s] +[] 
+  without ancient collarbone: -[desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ancient_full_s desecrate_ancient_echoes_full_s] +[] 
   without auric gold: -[forgemark_1x] +[] Live price missing for Auric Gold — dependent move skipped
   without essence of the breach: -[essence_breach essence_breach_cross] +[] Live price missing for Essence of the Breach — dependent move skipped
   without eternal gold: -[forgemark_perfect_1x] +[] 
@@ -4982,14 +5020,14 @@
   without omen of dextral necromancy: -[desecrate_full_s desecrate_ulaman_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Omen of Dextral Necromancy — dependent move skipped
   without omen of sinistral crystallisation: -[essence_breach] +[] Live price missing for Omen of Sinistral Crystallisation — dependent move skipped
   without omen of sinistral erasure: -[whittle_sinistral_greater_chaos whittle_sinistral_perfect_chaos] +[] 
-  without omen of the blackblooded: -[] +[] Live price missing for Omen of the Blackblooded — dependent move skipped
+  without omen of the blackblooded: -[desecrate_kurgal_ancient_open_p] +[] Live price missing for Omen of the Blackblooded — dependent move skipped
   without omen of the liege: -[desecrate_amanamu_open_p] +[desecrate_kurgal_open_p] Live price missing for Omen of the Liege — dependent move skipped
   without omen of the sovereign: -[desecrate_ulaman_full_s] +[] Live price missing for Omen of the Sovereign — dependent move skipped
   without omen of whittling: -[whittle_greater_chaos whittle_perfect_chaos whittle_sinistral_greater_chaos whittle_sinistral_perfect_chaos] +[] Live price missing for Omen of Whittling — dependent move skipped
   without orb of annulment: -[annul_dextral] +[] 
   without perfect chaos orb: -[whittle_perfect_chaos whittle_sinistral_perfect_chaos] +[] 
   without perfect exalted orb: -[perfect_exalt_open_p] +[] 
-  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_full_s desecrate_ulaman_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
+  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_full_s desecrate_ulaman_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
   without void flux: -[void_flux] +[] Live price missing for Void Flux — dependent move skipped
 == amethyst_flux_ring, base
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
@@ -5045,6 +5083,12 @@
     odds 0.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 15.0075
     odds 0.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
     odds 0.000000 Minions deal 20% increased Damage if you've Hit Recently (lord) worth 15.0075
+  desecrate_kurgal_ancient_open_p | DESECRATE | Sinistral Necro + Blackblooded + Ancient Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Ancient Collarbone (Open Prefix, min ilvl 40) | P3 | 100% (2 Kurgal): 25% increased Freeze Buildup if you've ... | 2.1796d | zero risk
+    hit  1.000000 Guaranteed Kurgal (2 + 1 normal): 25% increased Freeze Buildup if you've ... | +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Blackblooded + apply Ancient Collarbone into open P3
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): 25% increased Freeze Buildup if you've ... (100.0%)
+    odds 1.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
   desecrate_ancient_open_p | DESECRATE | Sinistral Necro + Ancient Collarbone | Omen of Sinistral Necromancy + Ancient Collarbone (Open Prefix, min ilvl 40) | P3 | Open Prefix (8 mods, min i40) | 2.1418d | zero risk
     hit  0.800110 Unveil +57 to maximum Mana | +[+57 to maximum Mana (desecrated)]
     hit  0.174496 Mid Adds 22 to 34 Fire damage to Attacks | +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
@@ -5079,6 +5123,15 @@
     step Estimated odds from the poe2db pool (4 mods; assumes equal Desecrated weights): Recover 2% of maximum Life on Kill (75.0%) · +15% to Lightning and Chaos Resistances (25.0%)
     odds 0.750000 Recover 2% of maximum Life on Kill (lord) worth 15.0075
     odds 0.250000 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
+  desecrate_ulaman_echoes_open_s | DESECRATE | Dextral Necro + Echoes + Sovereign + Preserved Collarbone (S) | Omen of Dextral Necromancy + Omen of the Sovereign + Preserved Collarbone + Omen of Abyssal Echoes (Open Suffix) | S3 | 94% (4 Ulaman, 2x3 Echoes): Recover 2% of maximum Life on Kill | 2.9645d | zero risk
+    hit  0.937500 Unveil (94% Ulaman): Recover 2% of maximum Life on Kill | +[Recover 2% of maximum Life on Kill (desecrated)]
+    hit  0.062500 Alt (6% Ulaman): +15% to Lightning and Chaos Resistances | +[+15% to Lightning and Chaos Resistances (desecrated)]
+    step Activate Omen of Dextral Necromancy + Omen of the Sovereign + apply Preserved Collarbone into open S3
+    step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 Lord reroll)
+    step Well shows 3 of 4 Ulaman options (top pick 94%): Recover 2% of maximum Life on Kill | +15% to Lightning and Chaos Resistances | 4% increased Skill Speed | +12 to Strength and Dexterity
+    step Estimated odds from the poe2db pool (4 mods; assumes equal Desecrated weights): Recover 2% of maximum Life on Kill (93.8%) · +15% to Lightning and Chaos Resistances (6.2%)
+    odds 0.937500 Recover 2% of maximum Life on Kill (lord) worth 15.0075
+    odds 0.062500 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
   desecrate_open_s | DESECRATE | Dextral Necro + Preserved Collarbone (S) | Omen of Dextral Necromancy + Preserved Collarbone (Open Suffix) | S3 | Open Suffix (8 mods) | 0.1618d | zero risk
     hit  0.787078 Unveil 10% increased Light Radius | +[10% increased Light Radius (desecrated)]
     hit  0.154892 Mid +43% to Cold Resistance | +[+43% to Cold Resistance (desecrated)]
@@ -5338,6 +5391,12 @@
     odds 0.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 15.0075
     odds 0.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
     odds 0.000000 Minions deal 20% increased Damage if you've Hit Recently (lord) worth 15.0075
+  desecrate_kurgal_ancient_open_p | DESECRATE | Sinistral Necro + Blackblooded + Ancient Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Ancient Collarbone (Open Prefix, min ilvl 40) | P3 | 100% (2 Kurgal): 25% increased Freeze Buildup if you've ... | 2.1796d | zero risk
+    hit  1.000000 Guaranteed Kurgal (2 + 1 normal): 25% increased Freeze Buildup if you've ... | +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Blackblooded + apply Ancient Collarbone into open P3
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): 25% increased Freeze Buildup if you've ... (100.0%)
+    odds 1.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
   desecrate_ancient_open_p | DESECRATE | Sinistral Necro + Ancient Collarbone | Omen of Sinistral Necromancy + Ancient Collarbone (Open Prefix, min ilvl 40) | P3 | Open Prefix (8 mods, min i40) | 2.1418d | zero risk
     hit  0.800110 Unveil +57 to maximum Mana | +[+57 to maximum Mana (desecrated)]
     hit  0.174496 Mid Adds 22 to 34 Fire damage to Attacks | +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
@@ -5372,6 +5431,15 @@
     step Estimated odds from the poe2db pool (4 mods; assumes equal Desecrated weights): Recover 2% of maximum Life on Kill (75.0%) · +15% to Lightning and Chaos Resistances (25.0%)
     odds 0.750000 Recover 2% of maximum Life on Kill (lord) worth 15.0075
     odds 0.250000 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
+  desecrate_ulaman_echoes_open_s | DESECRATE | Dextral Necro + Echoes + Sovereign + Preserved Collarbone (S) | Omen of Dextral Necromancy + Omen of the Sovereign + Preserved Collarbone + Omen of Abyssal Echoes (Open Suffix) | S3 | 94% (4 Ulaman, 2x3 Echoes): Recover 2% of maximum Life on Kill | 2.9645d | zero risk
+    hit  0.937500 Unveil (94% Ulaman): Recover 2% of maximum Life on Kill | +[Recover 2% of maximum Life on Kill (desecrated)]
+    hit  0.062500 Alt (6% Ulaman): +15% to Lightning and Chaos Resistances | +[+15% to Lightning and Chaos Resistances (desecrated)]
+    step Activate Omen of Dextral Necromancy + Omen of the Sovereign + apply Preserved Collarbone into open S3
+    step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 Lord reroll)
+    step Well shows 3 of 4 Ulaman options (top pick 94%): Recover 2% of maximum Life on Kill | +15% to Lightning and Chaos Resistances | 4% increased Skill Speed | +12 to Strength and Dexterity
+    step Estimated odds from the poe2db pool (4 mods; assumes equal Desecrated weights): Recover 2% of maximum Life on Kill (93.8%) · +15% to Lightning and Chaos Resistances (6.2%)
+    odds 0.937500 Recover 2% of maximum Life on Kill (lord) worth 15.0075
+    odds 0.062500 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
   desecrate_open_s | DESECRATE | Dextral Necro + Preserved Collarbone (S) | Omen of Dextral Necromancy + Preserved Collarbone (Open Suffix) | S3 | Open Suffix (8 mods) | 0.1618d | zero risk
     hit  0.787078 Unveil 10% increased Light Radius | +[10% increased Light Radius (desecrated)]
     hit  0.154892 Mid +43% to Cold Resistance | +[+43% to Cold Resistance (desecrated)]
@@ -5642,6 +5710,12 @@
     odds 0.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 1.0005
     odds 0.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 1.0005
     odds 0.000000 Minions deal 20% increased Damage if you've Hit Recently (lord) worth 1.0005
+  desecrate_kurgal_ancient_open_p | DESECRATE | Sinistral Necro + Blackblooded + Ancient Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Ancient Collarbone (Open Prefix, min ilvl 40) | P3 | 100% (2 Kurgal): 25% increased Freeze Buildup if you've ... | 2.1796d | zero risk
+    hit  1.000000 Guaranteed Kurgal (2 + 1 normal): 25% increased Freeze Buildup if you've ... | +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Blackblooded + apply Ancient Collarbone into open P3
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): 25% increased Freeze Buildup if you've ... (100.0%)
+    odds 1.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 1.0005
   desecrate_ancient_open_p | DESECRATE | Sinistral Necro + Ancient Collarbone | Omen of Sinistral Necromancy + Ancient Collarbone (Open Prefix, min ilvl 40) | P3 | Open Prefix (8 mods, min i40) | 2.1418d | zero risk
     hit  0.800110 Unveil +57 to maximum Mana | +[+57 to maximum Mana (desecrated)]
     hit  0.174496 Mid Adds 22 to 34 Fire damage to Attacks | +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
@@ -5676,6 +5750,15 @@
     step Estimated odds from the poe2db pool (4 mods; assumes equal Desecrated weights): Recover 2% of maximum Life on Kill (75.0%) · +15% to Lightning and Chaos Resistances (25.0%)
     odds 0.750000 Recover 2% of maximum Life on Kill (lord) worth 1.0005
     odds 0.250000 +15% to Lightning and Chaos Resistances (lord) worth 1.0005
+  desecrate_ulaman_echoes_open_s | DESECRATE | Dextral Necro + Echoes + Sovereign + Preserved Collarbone (S) | Omen of Dextral Necromancy + Omen of the Sovereign + Preserved Collarbone + Omen of Abyssal Echoes (Open Suffix) | S3 | 94% (4 Ulaman, 2x3 Echoes): Recover 2% of maximum Life on Kill | 2.9645d | zero risk
+    hit  0.937500 Unveil (94% Ulaman): Recover 2% of maximum Life on Kill | +[Recover 2% of maximum Life on Kill (desecrated)]
+    hit  0.062500 Alt (6% Ulaman): +15% to Lightning and Chaos Resistances | +[+15% to Lightning and Chaos Resistances (desecrated)]
+    step Activate Omen of Dextral Necromancy + Omen of the Sovereign + apply Preserved Collarbone into open S3
+    step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 Lord reroll)
+    step Well shows 3 of 4 Ulaman options (top pick 94%): Recover 2% of maximum Life on Kill | +15% to Lightning and Chaos Resistances | 4% increased Skill Speed | +12 to Strength and Dexterity
+    step Estimated odds from the poe2db pool (4 mods; assumes equal Desecrated weights): Recover 2% of maximum Life on Kill (93.8%) · +15% to Lightning and Chaos Resistances (6.2%)
+    odds 0.937500 Recover 2% of maximum Life on Kill (lord) worth 1.0005
+    odds 0.062500 +15% to Lightning and Chaos Resistances (lord) worth 1.0005
   desecrate_open_s | DESECRATE | Dextral Necro + Preserved Collarbone (S) | Omen of Dextral Necromancy + Preserved Collarbone (Open Suffix) | S3 | Open Suffix (8 mods) | 0.1618d | zero risk
     hit  0.787078 Unveil 10% increased Light Radius | +[10% increased Light Radius (desecrated)]
     hit  0.154892 Mid +43% to Cold Resistance | +[+43% to Cold Resistance (desecrated)]
@@ -5913,26 +5996,26 @@
     step Apply ~20x Adaptive Catalyst to reach Q40% (Q40% Adaptive Catalyst)
   warning poe2db_1_0.json not loaded — pool-based moves (Desecrate, Lord Omens, Exalt, Forgemark, Whittle) skipped.
 == amethyst_flux_ring, one price missing
-  without ancient collarbone: -[desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] 
+  without ancient collarbone: -[desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] 
   without auric gold: -[forgemark_1x forgemark_2x forgemark_2x_pre_fracture_s] +[] Live price missing for Auric Gold — dependent move skipped
   without essence of the breach: -[essence_breach essence_breach_cross] +[] Live price missing for Essence of the Breach — dependent move skipped
   without eternal gold: -[forgemark_perfect_1x] +[] 
   without fracturing orb: -[forgemark_2x_pre_fracture_s fracturing_orb] +[] 
   without greater exalted orb: -[exalt_open_p exalt_open_s greater_exaltation_ps] +[] Live price missing for Greater Exalted Orb — dependent move skipped
-  without omen of abyssal echoes: -[desecrate_echoes_open_p desecrate_ancient_echoes_open_p desecrate_echoes_open_s desecrate_ancient_echoes_open_s] +[] 
+  without omen of abyssal echoes: -[desecrate_echoes_open_p desecrate_ancient_echoes_open_p desecrate_ulaman_echoes_open_s desecrate_echoes_open_s desecrate_ancient_echoes_open_s] +[] 
   without omen of catalysing exaltation: -[catalysed_exalt_open_p catalysed_exalt_open_s catalysed_greater_exaltation_ps] +[] 
   without omen of dextral crystallisation: -[essence_breach_cross] +[] 
   without omen of dextral exaltation: -[exalt_open_s perfect_exalt_open_s catalysed_exalt_open_s] +[] Live price missing for Omen of Dextral Exaltation — dependent move skipped
-  without omen of dextral necromancy: -[desecrate_ulaman_open_s desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] Live price missing for Omen of Dextral Necromancy — dependent move skipped
+  without omen of dextral necromancy: -[desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] Live price missing for Omen of Dextral Necromancy — dependent move skipped
   without omen of greater exaltation: -[greater_exaltation_ps perfect_greater_exaltation_ps catalysed_greater_exaltation_ps] +[] 
   without omen of sinistral crystallisation: -[essence_breach] +[] Live price missing for Omen of Sinistral Crystallisation — dependent move skipped
   without omen of sinistral exaltation: -[exalt_open_p perfect_exalt_open_p catalysed_exalt_open_p] +[] Live price missing for Omen of Sinistral Exaltation — dependent move skipped
-  without omen of sinistral necromancy: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p] +[] Live price missing for Omen of Sinistral Necromancy — dependent move skipped
-  without omen of the blackblooded: -[] +[] Live price missing for Omen of the Blackblooded — dependent move skipped
+  without omen of sinistral necromancy: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p] +[] Live price missing for Omen of Sinistral Necromancy — dependent move skipped
+  without omen of the blackblooded: -[desecrate_kurgal_ancient_open_p] +[] Live price missing for Omen of the Blackblooded — dependent move skipped
   without omen of the liege: -[desecrate_amanamu_open_p] +[desecrate_kurgal_open_p] Live price missing for Omen of the Liege — dependent move skipped
-  without omen of the sovereign: -[desecrate_ulaman_open_s] +[] Live price missing for Omen of the Sovereign — dependent move skipped
+  without omen of the sovereign: -[desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s] +[] Live price missing for Omen of the Sovereign — dependent move skipped
   without perfect exalted orb: -[perfect_exalt_open_p perfect_exalt_open_s perfect_greater_exaltation_ps] +[] 
-  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ulaman_open_s desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
+  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
   without void flux: -[void_flux] +[] Live price missing for Void Flux — dependent move skipped
 == quiver_one_life, base
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
@@ -5956,6 +6039,12 @@
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Estimated odds from the poe2db pool (2 mods; assumes Well of Souls split, equal Desecrated weights): Adds 16 to 29 Physical Damage to Attacks (100.0%)
     odds 1.000000 Adds 16 to 29 Physical Damage to Attacks worth 15.0075
+  desecrate_ulaman_ancient_open_p | DESECRATE | Sinistral Necro + Sovereign + Ancient Jawbone | Omen of Sinistral Necromancy + Omen of the Sovereign + Ancient Jawbone (Open Prefix, min ilvl 40) | P2 | 100% (1 Ulaman): Increases and Reductions to Projectile ... | 4.8645d | zero risk
+    hit  1.000000 Guaranteed Ulaman (1 + 2 normal): Increases and Reductions to Projectile ... | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[Increases and Reductions to Projectile Speed also apply to Damage with Bows (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Sovereign + apply Ancient Jawbone into open P2
+    step All 1 Ulaman option(s) guaranteed + 2 normal pool option(s) at Well: Increases and Reductions to Projectile ...
+    step Estimated odds from the poe2db pool (1 mods; assumes Lord mods shown first): Increases and Reductions to Projectile ... (100.0%)
+    odds 1.000000 Increases and Reductions to Projectile Speed also apply to Damage with Bows (lord) worth 15.0075
   desecrate_ancient_open_p | DESECRATE | Sinistral Necro + Ancient Jawbone | Omen of Sinistral Necromancy + Ancient Jawbone (Open Prefix, min ilvl 40) | P2 | Open Prefix (2 mods, min i40) | 4.8618d | zero risk
     hit  1.000000 Unveil Adds 16 to 29 Physical Damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[Adds 16 to 29 Physical Damage to Attacks (desecrated)]
     step Apply Ancient Jawbone (min ilvl 40) into open P2 (0% risk to existing mods)
@@ -6016,6 +6105,12 @@
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Estimated odds from the poe2db pool (2 mods; assumes Well of Souls split, equal Desecrated weights): Adds 16 to 29 Physical Damage to Attacks (100.0%)
     odds 1.000000 Adds 16 to 29 Physical Damage to Attacks worth 15.0075
+  desecrate_ulaman_ancient_open_p | DESECRATE | Sinistral Necro + Sovereign + Ancient Jawbone | Omen of Sinistral Necromancy + Omen of the Sovereign + Ancient Jawbone (Open Prefix, min ilvl 40) | P2 | 100% (1 Ulaman): Increases and Reductions to Projectile ... | 4.8645d | zero risk
+    hit  1.000000 Guaranteed Ulaman (1 + 2 normal): Increases and Reductions to Projectile ... | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[Increases and Reductions to Projectile Speed also apply to Damage with Bows (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Sovereign + apply Ancient Jawbone into open P2
+    step All 1 Ulaman option(s) guaranteed + 2 normal pool option(s) at Well: Increases and Reductions to Projectile ...
+    step Estimated odds from the poe2db pool (1 mods; assumes Lord mods shown first): Increases and Reductions to Projectile ... (100.0%)
+    odds 1.000000 Increases and Reductions to Projectile Speed also apply to Damage with Bows (lord) worth 15.0075
   desecrate_ancient_open_p | DESECRATE | Sinistral Necro + Ancient Jawbone | Omen of Sinistral Necromancy + Ancient Jawbone (Open Prefix, min ilvl 40) | P2 | Open Prefix (2 mods, min i40) | 4.8618d | zero risk
     hit  1.000000 Unveil Adds 16 to 29 Physical Damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[Adds 16 to 29 Physical Damage to Attacks (desecrated)]
     step Apply Ancient Jawbone (min ilvl 40) into open P2 (0% risk to existing mods)
@@ -6076,6 +6171,12 @@
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Estimated odds from the poe2db pool (2 mods; assumes Well of Souls split, equal Desecrated weights): Adds 16 to 29 Physical Damage to Attacks (100.0%)
     odds 1.000000 Adds 16 to 29 Physical Damage to Attacks worth 1.0005
+  desecrate_ulaman_ancient_open_p | DESECRATE | Sinistral Necro + Sovereign + Ancient Jawbone | Omen of Sinistral Necromancy + Omen of the Sovereign + Ancient Jawbone (Open Prefix, min ilvl 40) | P2 | 100% (1 Ulaman): Increases and Reductions to Projectile ... | 4.8645d | zero risk
+    hit  1.000000 Guaranteed Ulaman (1 + 2 normal): Increases and Reductions to Projectile ... | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[Increases and Reductions to Projectile Speed also apply to Damage with Bows (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Sovereign + apply Ancient Jawbone into open P2
+    step All 1 Ulaman option(s) guaranteed + 2 normal pool option(s) at Well: Increases and Reductions to Projectile ...
+    step Estimated odds from the poe2db pool (1 mods; assumes Lord mods shown first): Increases and Reductions to Projectile ... (100.0%)
+    odds 1.000000 Increases and Reductions to Projectile Speed also apply to Damage with Bows (lord) worth 1.0005
   desecrate_ancient_open_p | DESECRATE | Sinistral Necro + Ancient Jawbone | Omen of Sinistral Necromancy + Ancient Jawbone (Open Prefix, min ilvl 40) | P2 | Open Prefix (2 mods, min i40) | 4.8618d | zero risk
     hit  1.000000 Unveil Adds 16 to 29 Physical Damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[Adds 16 to 29 Physical Damage to Attacks (desecrated)]
     step Apply Ancient Jawbone (min ilvl 40) into open P2 (0% risk to existing mods)
@@ -6112,21 +6213,21 @@
     step List item directly at fair/fast Trade2 price
   warning poe2db_1_0.json not loaded — pool-based moves (Desecrate, Lord Omens, Exalt, Forgemark, Whittle) skipped.
 == quiver_one_life, one price missing
-  without ancient jawbone: -[desecrate_ancient_open_p desecrate_ancient_echoes_open_p] +[] 
+  without ancient jawbone: -[desecrate_ulaman_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p] +[] 
   without greater chaos orb: -[whittle_greater_chaos] +[] Live price missing for Greater Chaos Orb — dependent move skipped
   without greater exalted orb: -[exalt_open_p] +[] Live price missing for Greater Exalted Orb — dependent move skipped
   without omen of abyssal echoes: -[desecrate_echoes_open_p desecrate_ancient_echoes_open_p] +[] 
   without omen of dextral exaltation: -[] +[] Live price missing for Omen of Dextral Exaltation — dependent move skipped
   without omen of dextral necromancy: -[] +[] Live price missing for Omen of Dextral Necromancy — dependent move skipped
   without omen of sinistral exaltation: -[exalt_open_p perfect_exalt_open_p] +[] Live price missing for Omen of Sinistral Exaltation — dependent move skipped
-  without omen of sinistral necromancy: -[desecrate_ulaman_open_p desecrate_open_p desecrate_echoes_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p] +[] Live price missing for Omen of Sinistral Necromancy — dependent move skipped
+  without omen of sinistral necromancy: -[desecrate_ulaman_open_p desecrate_open_p desecrate_echoes_open_p desecrate_ulaman_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p] +[] Live price missing for Omen of Sinistral Necromancy — dependent move skipped
   without omen of the blackblooded: -[] +[] Live price missing for Omen of the Blackblooded — dependent move skipped
   without omen of the liege: -[] +[] Live price missing for Omen of the Liege — dependent move skipped
-  without omen of the sovereign: -[desecrate_ulaman_open_p] +[] Live price missing for Omen of the Sovereign — dependent move skipped
+  without omen of the sovereign: -[desecrate_ulaman_open_p desecrate_ulaman_ancient_open_p] +[] Live price missing for Omen of the Sovereign — dependent move skipped
   without omen of whittling: -[whittle_greater_chaos whittle_perfect_chaos] +[] Live price missing for Omen of Whittling — dependent move skipped
   without perfect chaos orb: -[whittle_perfect_chaos] +[] 
   without perfect exalted orb: -[perfect_exalt_open_p] +[] 
-  without preserved jawbone: -[desecrate_ulaman_open_p desecrate_open_p desecrate_echoes_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p] +[] Live price missing for Preserved Jawbone — dependent move skipped
+  without preserved jawbone: -[desecrate_ulaman_open_p desecrate_open_p desecrate_echoes_open_p desecrate_ulaman_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p] +[] Live price missing for Preserved Jawbone — dependent move skipped
 == ring_two_resistances, base
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
@@ -6181,6 +6282,12 @@
     odds 0.015700 Minions deal 23% increased Damage worth 15.0075
     odds 0.001400 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 15.0075
     odds 0.000500 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
+  desecrate_kurgal_ancient_open_p | DESECRATE | Sinistral Necro + Blackblooded + Ancient Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Ancient Collarbone (Open Prefix, min ilvl 40) | P2 | 100% (2 Kurgal): 25% increased Freeze Buildup if you've ... | 2.1796d | zero risk
+    hit  1.000000 Guaranteed Kurgal (2 + 1 normal): 25% increased Freeze Buildup if you've ... | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Blackblooded + apply Ancient Collarbone into open P2
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): 25% increased Freeze Buildup if you've ... (100.0%)
+    odds 1.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
   desecrate_ancient_open_p | DESECRATE | Sinistral Necro + Ancient Collarbone | Omen of Sinistral Necromancy + Ancient Collarbone (Open Prefix, min ilvl 40) | P2 | Open Prefix (10 mods, min i40) | 2.1418d | zero risk
     hit  0.607563 Unveil Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
     hit  0.120776 Mid +84 to maximum Life | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+84 to maximum Life (desecrated)]
@@ -6215,6 +6322,15 @@
     step Estimated odds from the poe2db pool (4 mods; assumes equal Desecrated weights): Recover 2% of maximum Life on Kill (75.0%) · +15% to Lightning and Chaos Resistances (25.0%)
     odds 0.750000 Recover 2% of maximum Life on Kill (lord) worth 15.0075
     odds 0.250000 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
+  desecrate_ulaman_echoes_open_s | DESECRATE | Dextral Necro + Echoes + Sovereign + Preserved Collarbone (S) | Omen of Dextral Necromancy + Omen of the Sovereign + Preserved Collarbone + Omen of Abyssal Echoes (Open Suffix) | S3 | 94% (4 Ulaman, 2x3 Echoes): Recover 2% of maximum Life on Kill | 2.9645d | zero risk
+    hit  0.937500 Unveil (94% Ulaman): Recover 2% of maximum Life on Kill | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[Recover 2% of maximum Life on Kill (desecrated)]
+    hit  0.062500 Alt (6% Ulaman): +15% to Lightning and Chaos Resistances | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+15% to Lightning and Chaos Resistances (desecrated)]
+    step Activate Omen of Dextral Necromancy + Omen of the Sovereign + apply Preserved Collarbone into open S3
+    step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 Lord reroll)
+    step Well shows 3 of 4 Ulaman options (top pick 94%): Recover 2% of maximum Life on Kill | +15% to Lightning and Chaos Resistances | 4% increased Skill Speed | +12 to Strength and Dexterity
+    step Estimated odds from the poe2db pool (4 mods; assumes equal Desecrated weights): Recover 2% of maximum Life on Kill (93.8%) · +15% to Lightning and Chaos Resistances (6.2%)
+    odds 0.937500 Recover 2% of maximum Life on Kill (lord) worth 15.0075
+    odds 0.062500 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
   desecrate_open_s | DESECRATE | Dextral Necro + Preserved Collarbone (S) | Omen of Dextral Necromancy + Preserved Collarbone (Open Suffix) | S3 | Open Suffix (7 mods) | 0.1618d | zero risk
     hit  0.911851 Unveil 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[10% increased Light Radius (desecrated)]
     hit  0.063349 Mid +15% to all Elemental Resistances | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+15% to all Elemental Resistances (desecrated)]
@@ -6456,6 +6572,15 @@
     odds 0.000500 Minions deal 23% increased Damage worth 15.0075
     odds 0.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 15.0075
     odds 0.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
+  desecrate_kurgal_ancient_open_p | DESECRATE | Sinistral Necro + Blackblooded + Ancient Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Ancient Collarbone (Open Prefix, min ilvl 40) | P2 | 14% (2 Kurgal): +44 to maximum Energy Shield | 2.1796d | zero risk
+    hit  0.567568 Normal slot (1/3) upgrade: +64 to maximum Life | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+64 to maximum Life (desecrated)]
+    hit  0.432432 Guaranteed Kurgal (2/2): 25% increased Freeze Buildup if you've ... | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Blackblooded + apply Ancient Collarbone into open P2
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): +44 to maximum Energy Shield (13.5%) · +84 to maximum Life (43.2%) · 25% increased Freeze Buildup if you've ... (43.2%)
+    odds 0.135100 +44 to maximum Energy Shield worth 90.0000
+    odds 0.432400 +84 to maximum Life worth 45.0000
+    odds 0.432400 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
   desecrate_ancient_open_p | DESECRATE | Sinistral Necro + Ancient Collarbone | Omen of Sinistral Necromancy + Ancient Collarbone (Open Prefix, min ilvl 40) | P2 | Open Prefix (10 mods, min i40) | 2.1418d | zero risk
     hit  0.290181 Unveil +44 to maximum Energy Shield | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+44 to maximum Energy Shield (desecrated)]
     hit  0.562570 Mid +64 to maximum Life | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+64 to maximum Life (desecrated)]
@@ -6490,6 +6615,15 @@
     step Estimated odds from the poe2db pool (4 mods; assumes equal Desecrated weights): Recover 2% of maximum Life on Kill (75.0%) · +15% to Lightning and Chaos Resistances (25.0%)
     odds 0.750000 Recover 2% of maximum Life on Kill (lord) worth 15.0075
     odds 0.250000 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
+  desecrate_ulaman_echoes_open_s | DESECRATE | Dextral Necro + Echoes + Sovereign + Preserved Collarbone (S) | Omen of Dextral Necromancy + Omen of the Sovereign + Preserved Collarbone + Omen of Abyssal Echoes (Open Suffix) | S3 | 94% (4 Ulaman, 2x3 Echoes): Recover 2% of maximum Life on Kill | 2.9645d | zero risk
+    hit  0.937500 Unveil (94% Ulaman): Recover 2% of maximum Life on Kill | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[Recover 2% of maximum Life on Kill (desecrated)]
+    hit  0.062500 Alt (6% Ulaman): +15% to Lightning and Chaos Resistances | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+15% to Lightning and Chaos Resistances (desecrated)]
+    step Activate Omen of Dextral Necromancy + Omen of the Sovereign + apply Preserved Collarbone into open S3
+    step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 Lord reroll)
+    step Well shows 3 of 4 Ulaman options (top pick 94%): Recover 2% of maximum Life on Kill | +15% to Lightning and Chaos Resistances | 4% increased Skill Speed | +12 to Strength and Dexterity
+    step Estimated odds from the poe2db pool (4 mods; assumes equal Desecrated weights): Recover 2% of maximum Life on Kill (93.8%) · +15% to Lightning and Chaos Resistances (6.2%)
+    odds 0.937500 Recover 2% of maximum Life on Kill (lord) worth 15.0075
+    odds 0.062500 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
   desecrate_open_s | DESECRATE | Dextral Necro + Preserved Collarbone (S) | Omen of Dextral Necromancy + Preserved Collarbone (Open Suffix) | S3 | Open Suffix (7 mods) | 0.1618d | zero risk
     hit  0.911851 Unveil 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[10% increased Light Radius (desecrated)]
     hit  0.063349 Mid +15% to all Elemental Resistances | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+15% to all Elemental Resistances (desecrated)]
@@ -6761,6 +6895,12 @@
     odds 0.015700 Minions deal 23% increased Damage worth 1.0005
     odds 0.001400 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 1.0005
     odds 0.000500 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 1.0005
+  desecrate_kurgal_ancient_open_p | DESECRATE | Sinistral Necro + Blackblooded + Ancient Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Ancient Collarbone (Open Prefix, min ilvl 40) | P2 | 100% (2 Kurgal): 25% increased Freeze Buildup if you've ... | 2.1796d | zero risk
+    hit  1.000000 Guaranteed Kurgal (2 + 1 normal): 25% increased Freeze Buildup if you've ... | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Blackblooded + apply Ancient Collarbone into open P2
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): 25% increased Freeze Buildup if you've ... (100.0%)
+    odds 1.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 1.0005
   desecrate_ancient_open_p | DESECRATE | Sinistral Necro + Ancient Collarbone | Omen of Sinistral Necromancy + Ancient Collarbone (Open Prefix, min ilvl 40) | P2 | Open Prefix (10 mods, min i40) | 2.1418d | zero risk
     hit  0.607563 Unveil Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
     hit  0.120776 Mid +84 to maximum Life | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+84 to maximum Life (desecrated)]
@@ -6795,6 +6935,15 @@
     step Estimated odds from the poe2db pool (4 mods; assumes equal Desecrated weights): Recover 2% of maximum Life on Kill (75.0%) · +15% to Lightning and Chaos Resistances (25.0%)
     odds 0.750000 Recover 2% of maximum Life on Kill (lord) worth 1.0005
     odds 0.250000 +15% to Lightning and Chaos Resistances (lord) worth 1.0005
+  desecrate_ulaman_echoes_open_s | DESECRATE | Dextral Necro + Echoes + Sovereign + Preserved Collarbone (S) | Omen of Dextral Necromancy + Omen of the Sovereign + Preserved Collarbone + Omen of Abyssal Echoes (Open Suffix) | S3 | 94% (4 Ulaman, 2x3 Echoes): Recover 2% of maximum Life on Kill | 2.9645d | zero risk
+    hit  0.937500 Unveil (94% Ulaman): Recover 2% of maximum Life on Kill | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[Recover 2% of maximum Life on Kill (desecrated)]
+    hit  0.062500 Alt (6% Ulaman): +15% to Lightning and Chaos Resistances | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+15% to Lightning and Chaos Resistances (desecrated)]
+    step Activate Omen of Dextral Necromancy + Omen of the Sovereign + apply Preserved Collarbone into open S3
+    step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 Lord reroll)
+    step Well shows 3 of 4 Ulaman options (top pick 94%): Recover 2% of maximum Life on Kill | +15% to Lightning and Chaos Resistances | 4% increased Skill Speed | +12 to Strength and Dexterity
+    step Estimated odds from the poe2db pool (4 mods; assumes equal Desecrated weights): Recover 2% of maximum Life on Kill (93.8%) · +15% to Lightning and Chaos Resistances (6.2%)
+    odds 0.937500 Recover 2% of maximum Life on Kill (lord) worth 1.0005
+    odds 0.062500 +15% to Lightning and Chaos Resistances (lord) worth 1.0005
   desecrate_open_s | DESECRATE | Dextral Necro + Preserved Collarbone (S) | Omen of Dextral Necromancy + Preserved Collarbone (Open Suffix) | S3 | Open Suffix (7 mods) | 0.1618d | zero risk
     hit  0.911851 Unveil 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[10% increased Light Radius (desecrated)]
     hit  0.063349 Mid +15% to all Elemental Resistances | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+15% to all Elemental Resistances (desecrated)]
@@ -7010,24 +7159,24 @@
     step Apply ~20x Neural Catalyst to reach Q40% (Q40% Neural Catalyst)
   warning poe2db_1_0.json not loaded — pool-based moves (Desecrate, Lord Omens, Exalt, Forgemark, Whittle) skipped.
 == ring_two_resistances, one price missing
-  without ancient collarbone: -[desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] 
+  without ancient collarbone: -[desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] 
   without chayula's catalyst: -[catalysed_exalt_open_s] +[] 
   without essence of the breach: -[essence_breach essence_breach_cross] +[] Live price missing for Essence of the Breach — dependent move skipped
   without greater exalted orb: -[exalt_open_p exalt_open_s greater_exaltation_mixed greater_exaltation_sin_2p] +[] Live price missing for Greater Exalted Orb — dependent move skipped
-  without omen of abyssal echoes: -[desecrate_echoes_open_p desecrate_ancient_echoes_open_p desecrate_echoes_open_s desecrate_ancient_echoes_open_s] +[] 
+  without omen of abyssal echoes: -[desecrate_echoes_open_p desecrate_ancient_echoes_open_p desecrate_ulaman_echoes_open_s desecrate_echoes_open_s desecrate_ancient_echoes_open_s] +[] 
   without omen of catalysing exaltation: -[catalysed_exalt_open_p catalysed_exalt_open_s catalysed_greater_exaltation_mixed catalysed_greater_exaltation_sin_2p] +[] 
   without omen of dextral crystallisation: -[essence_breach_cross] +[] 
   without omen of dextral exaltation: -[exalt_open_s perfect_exalt_open_s catalysed_exalt_open_s] +[] Live price missing for Omen of Dextral Exaltation — dependent move skipped
-  without omen of dextral necromancy: -[desecrate_ulaman_open_s desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] Live price missing for Omen of Dextral Necromancy — dependent move skipped
+  without omen of dextral necromancy: -[desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] Live price missing for Omen of Dextral Necromancy — dependent move skipped
   without omen of greater exaltation: -[greater_exaltation_mixed perfect_greater_exaltation_mixed greater_exaltation_sin_2p perfect_greater_exaltation_sin_2p catalysed_greater_exaltation_mixed catalysed_greater_exaltation_sin_2p] +[] 
   without omen of sinistral crystallisation: -[essence_breach] +[] Live price missing for Omen of Sinistral Crystallisation — dependent move skipped
   without omen of sinistral exaltation: -[exalt_open_p perfect_exalt_open_p greater_exaltation_sin_2p perfect_greater_exaltation_sin_2p catalysed_exalt_open_p catalysed_greater_exaltation_sin_2p] +[] Live price missing for Omen of Sinistral Exaltation — dependent move skipped
-  without omen of sinistral necromancy: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p] +[] Live price missing for Omen of Sinistral Necromancy — dependent move skipped
-  without omen of the blackblooded: -[] +[] Live price missing for Omen of the Blackblooded — dependent move skipped
+  without omen of sinistral necromancy: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p] +[] Live price missing for Omen of Sinistral Necromancy — dependent move skipped
+  without omen of the blackblooded: -[desecrate_kurgal_ancient_open_p] +[] Live price missing for Omen of the Blackblooded — dependent move skipped
   without omen of the liege: -[desecrate_amanamu_open_p] +[desecrate_kurgal_open_p] Live price missing for Omen of the Liege — dependent move skipped
-  without omen of the sovereign: -[desecrate_ulaman_open_s] +[] Live price missing for Omen of the Sovereign — dependent move skipped
+  without omen of the sovereign: -[desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s] +[] Live price missing for Omen of the Sovereign — dependent move skipped
   without perfect exalted orb: -[perfect_exalt_open_p perfect_exalt_open_s perfect_greater_exaltation_mixed perfect_greater_exaltation_sin_2p] +[] 
-  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ulaman_open_s desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
+  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
   without void flux: -[void_flux] +[] Live price missing for Void Flux — dependent move skipped
 == ring_open_prefixes, base
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
@@ -7080,6 +7229,12 @@
     odds 0.015100 +44 to maximum Energy Shield worth 15.0075
     odds 0.004800 Minions deal 23% increased Damage worth 15.0075
     odds 0.000800 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 15.0075
+  desecrate_kurgal_ancient_open_p | DESECRATE | Blackblooded + Ancient Collarbone | Omen of the Blackblooded + Ancient Collarbone (Open Prefix, min ilvl 40) | P1 | 100% (2 Kurgal): 25% increased Freeze Buildup if you've ... | 1.7978d | zero risk
+    hit  1.000000 Guaranteed Kurgal (2 + 1 normal): 25% increased Freeze Buildup if you've ... | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of the Blackblooded + apply Ancient Collarbone into open P1
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): 25% increased Freeze Buildup if you've ... (100.0%)
+    odds 1.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
   desecrate_ancient_open_p | DESECRATE | Ancient Collarbone | Ancient Collarbone (0 Omen — Open Prefix, min ilvl 40) | P1 | Open Prefix (11 mods, min i40) | 1.7600d | zero risk
     hit  0.514694 Unveil +57 to maximum Mana | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[+57 to maximum Mana (desecrated)]
     hit  0.279912 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
@@ -7297,6 +7452,15 @@
     odds 0.007300 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.000300 Minions deal 23% increased Damage worth 15.0075
     odds 0.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 15.0075
+  desecrate_kurgal_ancient_open_p | DESECRATE | Blackblooded + Ancient Collarbone | Omen of the Blackblooded + Ancient Collarbone (Open Prefix, min ilvl 40) | P1 | 10% (2 Kurgal): +44 to maximum Energy Shield | 1.7978d | zero risk
+    hit  0.403846 Normal slot (1/3) upgrade: +64 to maximum Life | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[+64 to maximum Life (desecrated)]
+    hit  0.596154 Guaranteed Kurgal (2/2): 25% increased Freeze Buildup if you've ... | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of the Blackblooded + apply Ancient Collarbone into open P1
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): +44 to maximum Energy Shield (9.6%) · +84 to maximum Life (30.8%) · 25% increased Freeze Buildup if you've ... (59.6%)
+    odds 0.096200 +44 to maximum Energy Shield worth 90.0000
+    odds 0.307700 +84 to maximum Life worth 45.0000
+    odds 0.596200 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
   desecrate_ancient_open_p | DESECRATE | Ancient Collarbone | Ancient Collarbone (0 Omen — Open Prefix, min ilvl 40) | P1 | Open Prefix (11 mods, min i40) | 1.7600d | zero risk
     hit  0.195901 Unveil +44 to maximum Energy Shield | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[+44 to maximum Energy Shield (desecrated)]
     hit  0.474964 Mid +64 to maximum Life | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[+64 to maximum Life (desecrated)]
@@ -7547,6 +7711,12 @@
     odds 0.015100 +44 to maximum Energy Shield worth 1.0005
     odds 0.004800 Minions deal 23% increased Damage worth 1.0005
     odds 0.000800 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 1.0005
+  desecrate_kurgal_ancient_open_p | DESECRATE | Blackblooded + Ancient Collarbone | Omen of the Blackblooded + Ancient Collarbone (Open Prefix, min ilvl 40) | P1 | 100% (2 Kurgal): 25% increased Freeze Buildup if you've ... | 1.7978d | zero risk
+    hit  1.000000 Guaranteed Kurgal (2 + 1 normal): 25% increased Freeze Buildup if you've ... | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of the Blackblooded + apply Ancient Collarbone into open P1
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): 25% increased Freeze Buildup if you've ... (100.0%)
+    odds 1.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 1.0005
   desecrate_ancient_open_p | DESECRATE | Ancient Collarbone | Ancient Collarbone (0 Omen — Open Prefix, min ilvl 40) | P1 | Open Prefix (11 mods, min i40) | 1.7600d | zero risk
     hit  0.514694 Unveil +57 to maximum Mana | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[+57 to maximum Mana (desecrated)]
     hit  0.279912 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
@@ -7738,19 +7908,19 @@
     step Apply ~20x Adaptive Catalyst to reach Q40% (Q40% Adaptive Catalyst)
   warning poe2db_1_0.json not loaded — pool-based moves (Desecrate, Lord Omens, Exalt, Forgemark, Whittle) skipped.
 == ring_open_prefixes, one price missing
-  without ancient collarbone: -[desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ancient_full_s desecrate_ancient_echoes_full_s] +[] 
+  without ancient collarbone: -[desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ancient_full_s desecrate_ancient_echoes_full_s] +[] 
   without essence of the breach: -[essence_breach_cross] +[] 
   without greater exalted orb: -[exalt_open_p greater_exaltation_2p] +[] Live price missing for Greater Exalted Orb — dependent move skipped
   without omen of abyssal echoes: -[desecrate_echoes_open_p desecrate_ancient_echoes_open_p desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] 
   without omen of catalysing exaltation: -[catalysed_exalt_open_p catalysed_greater_exaltation_2p] +[] 
   without omen of dextral necromancy: -[desecrate_full_s desecrate_ulaman_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Omen of Dextral Necromancy — dependent move skipped
   without omen of greater exaltation: -[greater_exaltation_2p perfect_greater_exaltation_2p catalysed_greater_exaltation_2p] +[] 
-  without omen of the blackblooded: -[] +[] Live price missing for Omen of the Blackblooded — dependent move skipped
+  without omen of the blackblooded: -[desecrate_kurgal_ancient_open_p] +[] Live price missing for Omen of the Blackblooded — dependent move skipped
   without omen of the liege: -[desecrate_amanamu_open_p] +[desecrate_kurgal_open_p] Live price missing for Omen of the Liege — dependent move skipped
   without omen of the sovereign: -[desecrate_ulaman_full_s] +[] Live price missing for Omen of the Sovereign — dependent move skipped
   without orb of annulment: -[annul_dextral] +[] 
   without perfect exalted orb: -[perfect_exalt_open_p perfect_greater_exaltation_2p] +[] 
-  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_full_s desecrate_ulaman_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
+  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_full_s desecrate_ulaman_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
   without void flux: -[void_flux] +[] Live price missing for Void Flux — dependent move skipped
 == ring_one_life_low, base
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
@@ -7804,6 +7974,12 @@
     odds 0.000500 Minions deal 23% increased Damage worth 15.0075
     odds 0.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 15.0075
     odds 0.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
+  desecrate_kurgal_ancient_open_p | DESECRATE | Sinistral Necro + Blackblooded + Ancient Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Ancient Collarbone (Open Prefix, min ilvl 40) | P2 | 100% (2 Kurgal): 25% increased Freeze Buildup if you've ... | 2.1796d | zero risk
+    hit  1.000000 Guaranteed Kurgal (2 + 1 normal): 25% increased Freeze Buildup if you've ... | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Blackblooded + apply Ancient Collarbone into open P2
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): 25% increased Freeze Buildup if you've ... (100.0%)
+    odds 1.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
   desecrate_ancient_open_p | DESECRATE | Sinistral Necro + Ancient Collarbone | Omen of Sinistral Necromancy + Ancient Collarbone (Open Prefix, min ilvl 40) | P2 | Open Prefix (9 mods, min i40) | 2.1418d | zero risk
     hit  0.691298 Unveil +57 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+57 to maximum Mana (desecrated)]
     hit  0.235639 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
@@ -7838,6 +8014,15 @@
     step Estimated odds from the poe2db pool (4 mods; assumes equal Desecrated weights): Recover 2% of maximum Life on Kill (75.0%) · +15% to Lightning and Chaos Resistances (25.0%)
     odds 0.750000 Recover 2% of maximum Life on Kill (lord) worth 15.0075
     odds 0.250000 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
+  desecrate_ulaman_echoes_open_s | DESECRATE | Dextral Necro + Echoes + Sovereign + Preserved Collarbone (S) | Omen of Dextral Necromancy + Omen of the Sovereign + Preserved Collarbone + Omen of Abyssal Echoes (Open Suffix) | S2 | 94% (4 Ulaman, 2x3 Echoes): Recover 2% of maximum Life on Kill | 2.9645d | zero risk
+    hit  0.937500 Unveil (94% Ulaman): Recover 2% of maximum Life on Kill | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[Recover 2% of maximum Life on Kill (desecrated)]
+    hit  0.062500 Alt (6% Ulaman): +15% to Lightning and Chaos Resistances | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+15% to Lightning and Chaos Resistances (desecrated)]
+    step Activate Omen of Dextral Necromancy + Omen of the Sovereign + apply Preserved Collarbone into open S2
+    step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 Lord reroll)
+    step Well shows 3 of 4 Ulaman options (top pick 94%): Recover 2% of maximum Life on Kill | +15% to Lightning and Chaos Resistances | 4% increased Skill Speed | +12 to Strength and Dexterity
+    step Estimated odds from the poe2db pool (4 mods; assumes equal Desecrated weights): Recover 2% of maximum Life on Kill (93.8%) · +15% to Lightning and Chaos Resistances (6.2%)
+    odds 0.937500 Recover 2% of maximum Life on Kill (lord) worth 15.0075
+    odds 0.062500 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
   desecrate_open_s | DESECRATE | Dextral Necro + Preserved Collarbone (S) | Omen of Dextral Necromancy + Preserved Collarbone (Open Suffix) | S2 | Open Suffix (8 mods) | 0.1618d | zero risk
     hit  0.787078 Unveil 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[10% increased Light Radius (desecrated)]
     hit  0.154892 Mid +43% to Cold Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+43% to Cold Resistance (desecrated)]
@@ -8115,6 +8300,14 @@
     odds 0.000500 Minions deal 23% increased Damage worth 15.0075
     odds 0.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 15.0075
     odds 0.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
+  desecrate_kurgal_ancient_open_p | DESECRATE | Sinistral Necro + Blackblooded + Ancient Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Ancient Collarbone (Open Prefix, min ilvl 40) | P2 | 14% (2 Kurgal): +44 to maximum Energy Shield | 2.1796d | zero risk
+    hit  0.138889 Normal slot (1/3) upgrade: +44 to maximum Energy Shield | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+44 to maximum Energy Shield (desecrated)]
+    hit  0.861111 Guaranteed Kurgal (2/2): 25% increased Freeze Buildup if you've ... | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Blackblooded + apply Ancient Collarbone into open P2
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): +44 to maximum Energy Shield (13.9%) · 25% increased Freeze Buildup if you've ... (86.1%)
+    odds 0.138900 +44 to maximum Energy Shield worth 90.0000
+    odds 0.861100 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
   desecrate_ancient_open_p | DESECRATE | Sinistral Necro + Ancient Collarbone | Omen of Sinistral Necromancy + Ancient Collarbone (Open Prefix, min ilvl 40) | P2 | Open Prefix (9 mods, min i40) | 2.1418d | zero risk
     hit  0.295440 Unveil +44 to maximum Energy Shield | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+44 to maximum Energy Shield (desecrated)]
     miss 0.704560 Miss +57 to maximum Mana | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+57 to maximum Mana (desecrated)]
@@ -8147,6 +8340,15 @@
     step Estimated odds from the poe2db pool (4 mods; assumes equal Desecrated weights): Recover 2% of maximum Life on Kill (75.0%) · +15% to Lightning and Chaos Resistances (25.0%)
     odds 0.750000 Recover 2% of maximum Life on Kill (lord) worth 15.0075
     odds 0.250000 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
+  desecrate_ulaman_echoes_open_s | DESECRATE | Dextral Necro + Echoes + Sovereign + Preserved Collarbone (S) | Omen of Dextral Necromancy + Omen of the Sovereign + Preserved Collarbone + Omen of Abyssal Echoes (Open Suffix) | S2 | 94% (4 Ulaman, 2x3 Echoes): Recover 2% of maximum Life on Kill | 2.9645d | zero risk
+    hit  0.937500 Unveil (94% Ulaman): Recover 2% of maximum Life on Kill | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[Recover 2% of maximum Life on Kill (desecrated)]
+    hit  0.062500 Alt (6% Ulaman): +15% to Lightning and Chaos Resistances | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+15% to Lightning and Chaos Resistances (desecrated)]
+    step Activate Omen of Dextral Necromancy + Omen of the Sovereign + apply Preserved Collarbone into open S2
+    step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 Lord reroll)
+    step Well shows 3 of 4 Ulaman options (top pick 94%): Recover 2% of maximum Life on Kill | +15% to Lightning and Chaos Resistances | 4% increased Skill Speed | +12 to Strength and Dexterity
+    step Estimated odds from the poe2db pool (4 mods; assumes equal Desecrated weights): Recover 2% of maximum Life on Kill (93.8%) · +15% to Lightning and Chaos Resistances (6.2%)
+    odds 0.937500 Recover 2% of maximum Life on Kill (lord) worth 15.0075
+    odds 0.062500 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
   desecrate_open_s | DESECRATE | Dextral Necro + Preserved Collarbone (S) | Omen of Dextral Necromancy + Preserved Collarbone (Open Suffix) | S2 | Open Suffix (8 mods) | 0.1618d | zero risk
     hit  0.787078 Unveil 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[10% increased Light Radius (desecrated)]
     hit  0.154892 Mid +43% to Cold Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+43% to Cold Resistance (desecrated)]
@@ -8415,6 +8617,12 @@
     odds 0.000500 Minions deal 23% increased Damage worth 1.0005
     odds 0.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 1.0005
     odds 0.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 1.0005
+  desecrate_kurgal_ancient_open_p | DESECRATE | Sinistral Necro + Blackblooded + Ancient Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Ancient Collarbone (Open Prefix, min ilvl 40) | P2 | 100% (2 Kurgal): 25% increased Freeze Buildup if you've ... | 2.1796d | zero risk
+    hit  1.000000 Guaranteed Kurgal (2 + 1 normal): 25% increased Freeze Buildup if you've ... | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Blackblooded + apply Ancient Collarbone into open P2
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): 25% increased Freeze Buildup if you've ... (100.0%)
+    odds 1.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 1.0005
   desecrate_ancient_open_p | DESECRATE | Sinistral Necro + Ancient Collarbone | Omen of Sinistral Necromancy + Ancient Collarbone (Open Prefix, min ilvl 40) | P2 | Open Prefix (9 mods, min i40) | 2.1418d | zero risk
     hit  0.691298 Unveil +57 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+57 to maximum Mana (desecrated)]
     hit  0.235639 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
@@ -8449,6 +8657,15 @@
     step Estimated odds from the poe2db pool (4 mods; assumes equal Desecrated weights): Recover 2% of maximum Life on Kill (75.0%) · +15% to Lightning and Chaos Resistances (25.0%)
     odds 0.750000 Recover 2% of maximum Life on Kill (lord) worth 1.0005
     odds 0.250000 +15% to Lightning and Chaos Resistances (lord) worth 1.0005
+  desecrate_ulaman_echoes_open_s | DESECRATE | Dextral Necro + Echoes + Sovereign + Preserved Collarbone (S) | Omen of Dextral Necromancy + Omen of the Sovereign + Preserved Collarbone + Omen of Abyssal Echoes (Open Suffix) | S2 | 94% (4 Ulaman, 2x3 Echoes): Recover 2% of maximum Life on Kill | 2.9645d | zero risk
+    hit  0.937500 Unveil (94% Ulaman): Recover 2% of maximum Life on Kill | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[Recover 2% of maximum Life on Kill (desecrated)]
+    hit  0.062500 Alt (6% Ulaman): +15% to Lightning and Chaos Resistances | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+15% to Lightning and Chaos Resistances (desecrated)]
+    step Activate Omen of Dextral Necromancy + Omen of the Sovereign + apply Preserved Collarbone into open S2
+    step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 Lord reroll)
+    step Well shows 3 of 4 Ulaman options (top pick 94%): Recover 2% of maximum Life on Kill | +15% to Lightning and Chaos Resistances | 4% increased Skill Speed | +12 to Strength and Dexterity
+    step Estimated odds from the poe2db pool (4 mods; assumes equal Desecrated weights): Recover 2% of maximum Life on Kill (93.8%) · +15% to Lightning and Chaos Resistances (6.2%)
+    odds 0.937500 Recover 2% of maximum Life on Kill (lord) worth 1.0005
+    odds 0.062500 +15% to Lightning and Chaos Resistances (lord) worth 1.0005
   desecrate_open_s | DESECRATE | Dextral Necro + Preserved Collarbone (S) | Omen of Dextral Necromancy + Preserved Collarbone (Open Suffix) | S2 | Open Suffix (8 mods) | 0.1618d | zero risk
     hit  0.787078 Unveil 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[10% increased Light Radius (desecrated)]
     hit  0.154892 Mid +43% to Cold Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+43% to Cold Resistance (desecrated)]
@@ -8703,23 +8920,23 @@
     step Apply ~20x Flesh Catalyst to reach Q40% (Q40% Flesh Catalyst)
   warning poe2db_1_0.json not loaded — pool-based moves (Desecrate, Lord Omens, Exalt, Forgemark, Whittle) skipped.
 == ring_one_life_low, one price missing
-  without ancient collarbone: -[desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] 
+  without ancient collarbone: -[desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] 
   without essence of the breach: -[essence_breach essence_breach_cross] +[] Live price missing for Essence of the Breach — dependent move skipped
   without greater exalted orb: -[exalt_open_p exalt_open_s greater_exaltation_mixed greater_exaltation_sin_2p greater_exaltation_dex_2s] +[] Live price missing for Greater Exalted Orb — dependent move skipped
-  without omen of abyssal echoes: -[desecrate_echoes_open_p desecrate_ancient_echoes_open_p desecrate_echoes_open_s desecrate_ancient_echoes_open_s] +[] 
+  without omen of abyssal echoes: -[desecrate_echoes_open_p desecrate_ancient_echoes_open_p desecrate_ulaman_echoes_open_s desecrate_echoes_open_s desecrate_ancient_echoes_open_s] +[] 
   without omen of catalysing exaltation: -[catalysed_exalt_open_p catalysed_exalt_open_s catalysed_greater_exaltation_mixed catalysed_greater_exaltation_sin_2p catalysed_greater_exaltation_dex_2s] +[] 
   without omen of dextral crystallisation: -[essence_breach_cross] +[] 
   without omen of dextral exaltation: -[exalt_open_s perfect_exalt_open_s greater_exaltation_dex_2s perfect_greater_exaltation_dex_2s catalysed_exalt_open_s catalysed_greater_exaltation_dex_2s] +[] Live price missing for Omen of Dextral Exaltation — dependent move skipped
-  without omen of dextral necromancy: -[desecrate_ulaman_open_s desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] Live price missing for Omen of Dextral Necromancy — dependent move skipped
+  without omen of dextral necromancy: -[desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] Live price missing for Omen of Dextral Necromancy — dependent move skipped
   without omen of greater exaltation: -[greater_exaltation_mixed perfect_greater_exaltation_mixed greater_exaltation_sin_2p perfect_greater_exaltation_sin_2p greater_exaltation_dex_2s perfect_greater_exaltation_dex_2s catalysed_greater_exaltation_mixed catalysed_greater_exaltation_sin_2p catalysed_greater_exaltation_dex_2s] +[] 
   without omen of sinistral crystallisation: -[essence_breach] +[] Live price missing for Omen of Sinistral Crystallisation — dependent move skipped
   without omen of sinistral exaltation: -[exalt_open_p perfect_exalt_open_p greater_exaltation_sin_2p perfect_greater_exaltation_sin_2p catalysed_exalt_open_p catalysed_greater_exaltation_sin_2p] +[] Live price missing for Omen of Sinistral Exaltation — dependent move skipped
-  without omen of sinistral necromancy: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p] +[] Live price missing for Omen of Sinistral Necromancy — dependent move skipped
-  without omen of the blackblooded: -[] +[] Live price missing for Omen of the Blackblooded — dependent move skipped
+  without omen of sinistral necromancy: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p] +[] Live price missing for Omen of Sinistral Necromancy — dependent move skipped
+  without omen of the blackblooded: -[desecrate_kurgal_ancient_open_p] +[] Live price missing for Omen of the Blackblooded — dependent move skipped
   without omen of the liege: -[desecrate_amanamu_open_p] +[desecrate_kurgal_open_p] Live price missing for Omen of the Liege — dependent move skipped
-  without omen of the sovereign: -[desecrate_ulaman_open_s] +[] Live price missing for Omen of the Sovereign — dependent move skipped
+  without omen of the sovereign: -[desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s] +[] Live price missing for Omen of the Sovereign — dependent move skipped
   without perfect exalted orb: -[perfect_exalt_open_p perfect_exalt_open_s perfect_greater_exaltation_mixed perfect_greater_exaltation_sin_2p perfect_greater_exaltation_dex_2s] +[] 
-  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ulaman_open_s desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
+  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
   without void flux: -[void_flux] +[] Live price missing for Void Flux — dependent move skipped
 == ring_already_desecrated, base
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
@@ -13207,6 +13424,12 @@
     odds 0.000500 Minions deal 23% increased Damage worth 15.0075
     odds 0.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 15.0075
     odds 0.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
+  desecrate_kurgal_ancient_open_p | DESECRATE | Sinistral Necro + Blackblooded + Ancient Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Ancient Collarbone (Open Prefix, min ilvl 40) | P2 | 100% (2 Kurgal): 25% increased Freeze Buildup if you've ... | 2.1796d | zero risk
+    hit  1.000000 Guaranteed Kurgal (2 + 1 normal): 25% increased Freeze Buildup if you've ... | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Blackblooded + apply Ancient Collarbone into open P2
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): 25% increased Freeze Buildup if you've ... (100.0%)
+    odds 1.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
   desecrate_ancient_open_p | DESECRATE | Sinistral Necro + Ancient Collarbone | Omen of Sinistral Necromancy + Ancient Collarbone (Open Prefix, min ilvl 40) | P2 | Open Prefix (9 mods, min i40) | 2.1418d | zero risk
     hit  0.691298 Unveil +57 to maximum Mana | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+57 to maximum Mana (desecrated)]
     hit  0.235639 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
@@ -13241,6 +13464,15 @@
     step Estimated odds from the poe2db pool (4 mods; assumes equal Desecrated weights): Recover 2% of maximum Life on Kill (75.0%) · +15% to Lightning and Chaos Resistances (25.0%)
     odds 0.750000 Recover 2% of maximum Life on Kill (lord) worth 15.0075
     odds 0.250000 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
+  desecrate_ulaman_echoes_open_s | DESECRATE | Dextral Necro + Echoes + Sovereign + Preserved Collarbone (S) | Omen of Dextral Necromancy + Omen of the Sovereign + Preserved Collarbone + Omen of Abyssal Echoes (Open Suffix) | S2 | 94% (4 Ulaman, 2x3 Echoes): Recover 2% of maximum Life on Kill | 2.9645d | zero risk
+    hit  0.937500 Unveil (94% Ulaman): Recover 2% of maximum Life on Kill | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[Recover 2% of maximum Life on Kill (desecrated)]
+    hit  0.062500 Alt (6% Ulaman): +15% to Lightning and Chaos Resistances | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+15% to Lightning and Chaos Resistances (desecrated)]
+    step Activate Omen of Dextral Necromancy + Omen of the Sovereign + apply Preserved Collarbone into open S2
+    step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 Lord reroll)
+    step Well shows 3 of 4 Ulaman options (top pick 94%): Recover 2% of maximum Life on Kill | +15% to Lightning and Chaos Resistances | 4% increased Skill Speed | +12 to Strength and Dexterity
+    step Estimated odds from the poe2db pool (4 mods; assumes equal Desecrated weights): Recover 2% of maximum Life on Kill (93.8%) · +15% to Lightning and Chaos Resistances (6.2%)
+    odds 0.937500 Recover 2% of maximum Life on Kill (lord) worth 15.0075
+    odds 0.062500 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
   desecrate_open_s | DESECRATE | Dextral Necro + Preserved Collarbone (S) | Omen of Dextral Necromancy + Preserved Collarbone (Open Suffix) | S2 | Open Suffix (7 mods) | 0.1618d | zero risk
     hit  0.822243 Unveil +43% to Cold Resistance | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+43% to Cold Resistance (desecrated)]
     hit  0.142735 Mid +15% to all Elemental Resistances | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+15% to all Elemental Resistances (desecrated)]
@@ -13555,6 +13787,14 @@
     odds 0.000500 Minions deal 23% increased Damage worth 15.0075
     odds 0.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 15.0075
     odds 0.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
+  desecrate_kurgal_ancient_open_p | DESECRATE | Sinistral Necro + Blackblooded + Ancient Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Ancient Collarbone (Open Prefix, min ilvl 40) | P2 | 14% (2 Kurgal): +44 to maximum Energy Shield | 2.1796d | zero risk
+    hit  0.138889 Normal slot (1/3) upgrade: +44 to maximum Energy Shield | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+44 to maximum Energy Shield (desecrated)]
+    hit  0.861111 Guaranteed Kurgal (2/2): 25% increased Freeze Buildup if you've ... | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Blackblooded + apply Ancient Collarbone into open P2
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): +44 to maximum Energy Shield (13.9%) · 25% increased Freeze Buildup if you've ... (86.1%)
+    odds 0.138900 +44 to maximum Energy Shield worth 90.0000
+    odds 0.861100 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
   desecrate_ancient_open_p | DESECRATE | Sinistral Necro + Ancient Collarbone | Omen of Sinistral Necromancy + Ancient Collarbone (Open Prefix, min ilvl 40) | P2 | Open Prefix (9 mods, min i40) | 2.1418d | zero risk
     hit  0.295440 Unveil +44 to maximum Energy Shield | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+44 to maximum Energy Shield (desecrated)]
     miss 0.704560 Miss +57 to maximum Mana | removes x1.0000 | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+57 to maximum Mana (desecrated)]
@@ -13587,6 +13827,15 @@
     step Estimated odds from the poe2db pool (4 mods; assumes equal Desecrated weights): Recover 2% of maximum Life on Kill (75.0%) · +15% to Lightning and Chaos Resistances (25.0%)
     odds 0.750000 Recover 2% of maximum Life on Kill (lord) worth 15.0075
     odds 0.250000 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
+  desecrate_ulaman_echoes_open_s | DESECRATE | Dextral Necro + Echoes + Sovereign + Preserved Collarbone (S) | Omen of Dextral Necromancy + Omen of the Sovereign + Preserved Collarbone + Omen of Abyssal Echoes (Open Suffix) | S2 | 94% (4 Ulaman, 2x3 Echoes): Recover 2% of maximum Life on Kill | 2.9645d | zero risk
+    hit  0.937500 Unveil (94% Ulaman): Recover 2% of maximum Life on Kill | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[Recover 2% of maximum Life on Kill (desecrated)]
+    hit  0.062500 Alt (6% Ulaman): +15% to Lightning and Chaos Resistances | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+15% to Lightning and Chaos Resistances (desecrated)]
+    step Activate Omen of Dextral Necromancy + Omen of the Sovereign + apply Preserved Collarbone into open S2
+    step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 Lord reroll)
+    step Well shows 3 of 4 Ulaman options (top pick 94%): Recover 2% of maximum Life on Kill | +15% to Lightning and Chaos Resistances | 4% increased Skill Speed | +12 to Strength and Dexterity
+    step Estimated odds from the poe2db pool (4 mods; assumes equal Desecrated weights): Recover 2% of maximum Life on Kill (93.8%) · +15% to Lightning and Chaos Resistances (6.2%)
+    odds 0.937500 Recover 2% of maximum Life on Kill (lord) worth 15.0075
+    odds 0.062500 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
   desecrate_open_s | DESECRATE | Dextral Necro + Preserved Collarbone (S) | Omen of Dextral Necromancy + Preserved Collarbone (Open Suffix) | S2 | Open Suffix (7 mods) | 0.1618d | zero risk
     hit  0.822243 Unveil +43% to Cold Resistance | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+43% to Cold Resistance (desecrated)]
     hit  0.142735 Mid +15% to all Elemental Resistances | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+15% to all Elemental Resistances (desecrated)]
@@ -13887,6 +14136,12 @@
     odds 0.000500 Minions deal 23% increased Damage worth 1.0005
     odds 0.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 1.0005
     odds 0.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 1.0005
+  desecrate_kurgal_ancient_open_p | DESECRATE | Sinistral Necro + Blackblooded + Ancient Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Ancient Collarbone (Open Prefix, min ilvl 40) | P2 | 100% (2 Kurgal): 25% increased Freeze Buildup if you've ... | 2.1796d | zero risk
+    hit  1.000000 Guaranteed Kurgal (2 + 1 normal): 25% increased Freeze Buildup if you've ... | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Blackblooded + apply Ancient Collarbone into open P2
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): 25% increased Freeze Buildup if you've ... (100.0%)
+    odds 1.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 1.0005
   desecrate_ancient_open_p | DESECRATE | Sinistral Necro + Ancient Collarbone | Omen of Sinistral Necromancy + Ancient Collarbone (Open Prefix, min ilvl 40) | P2 | Open Prefix (9 mods, min i40) | 2.1418d | zero risk
     hit  0.691298 Unveil +57 to maximum Mana | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+57 to maximum Mana (desecrated)]
     hit  0.235639 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
@@ -13921,6 +14176,15 @@
     step Estimated odds from the poe2db pool (4 mods; assumes equal Desecrated weights): Recover 2% of maximum Life on Kill (75.0%) · +15% to Lightning and Chaos Resistances (25.0%)
     odds 0.750000 Recover 2% of maximum Life on Kill (lord) worth 1.0005
     odds 0.250000 +15% to Lightning and Chaos Resistances (lord) worth 1.0005
+  desecrate_ulaman_echoes_open_s | DESECRATE | Dextral Necro + Echoes + Sovereign + Preserved Collarbone (S) | Omen of Dextral Necromancy + Omen of the Sovereign + Preserved Collarbone + Omen of Abyssal Echoes (Open Suffix) | S2 | 94% (4 Ulaman, 2x3 Echoes): Recover 2% of maximum Life on Kill | 2.9645d | zero risk
+    hit  0.937500 Unveil (94% Ulaman): Recover 2% of maximum Life on Kill | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[Recover 2% of maximum Life on Kill (desecrated)]
+    hit  0.062500 Alt (6% Ulaman): +15% to Lightning and Chaos Resistances | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+15% to Lightning and Chaos Resistances (desecrated)]
+    step Activate Omen of Dextral Necromancy + Omen of the Sovereign + apply Preserved Collarbone into open S2
+    step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 Lord reroll)
+    step Well shows 3 of 4 Ulaman options (top pick 94%): Recover 2% of maximum Life on Kill | +15% to Lightning and Chaos Resistances | 4% increased Skill Speed | +12 to Strength and Dexterity
+    step Estimated odds from the poe2db pool (4 mods; assumes equal Desecrated weights): Recover 2% of maximum Life on Kill (93.8%) · +15% to Lightning and Chaos Resistances (6.2%)
+    odds 0.937500 Recover 2% of maximum Life on Kill (lord) worth 1.0005
+    odds 0.062500 +15% to Lightning and Chaos Resistances (lord) worth 1.0005
   desecrate_open_s | DESECRATE | Dextral Necro + Preserved Collarbone (S) | Omen of Dextral Necromancy + Preserved Collarbone (Open Suffix) | S2 | Open Suffix (7 mods) | 0.1618d | zero risk
     hit  0.822243 Unveil +43% to Cold Resistance | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+43% to Cold Resistance (desecrated)]
     hit  0.142735 Mid +15% to all Elemental Resistances | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+15% to all Elemental Resistances (desecrated)]
@@ -14199,24 +14463,24 @@
     step List catalyzed finished item on Trade2
   warning poe2db_1_0.json not loaded — pool-based moves (Desecrate, Lord Omens, Exalt, Forgemark, Whittle) skipped.
 == ring_fractured_lone_mod, one price missing
-  without ancient collarbone: -[desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] 
+  without ancient collarbone: -[desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] 
   without flesh catalyst: -[finish_catalyse] +[] 
   without greater chaos orb: -[greater_chaos_frac_lone whittle_greater_chaos] +[] Live price missing for Greater Chaos Orb — dependent move skipped
   without greater exalted orb: -[exalt_open_p exalt_open_s greater_exaltation_mixed greater_exaltation_sin_2p greater_exaltation_dex_2s] +[] Live price missing for Greater Exalted Orb — dependent move skipped
-  without omen of abyssal echoes: -[desecrate_echoes_open_p desecrate_ancient_echoes_open_p desecrate_echoes_open_s desecrate_ancient_echoes_open_s] +[] 
+  without omen of abyssal echoes: -[desecrate_echoes_open_p desecrate_ancient_echoes_open_p desecrate_ulaman_echoes_open_s desecrate_echoes_open_s desecrate_ancient_echoes_open_s] +[] 
   without omen of catalysing exaltation: -[catalysed_exalt_open_p catalysed_exalt_open_s catalysed_greater_exaltation_mixed catalysed_greater_exaltation_sin_2p catalysed_greater_exaltation_dex_2s] +[] 
   without omen of dextral exaltation: -[exalt_open_s perfect_exalt_open_s greater_exaltation_dex_2s perfect_greater_exaltation_dex_2s catalysed_exalt_open_s catalysed_greater_exaltation_dex_2s] +[] Live price missing for Omen of Dextral Exaltation — dependent move skipped
-  without omen of dextral necromancy: -[desecrate_ulaman_open_s desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] Live price missing for Omen of Dextral Necromancy — dependent move skipped
+  without omen of dextral necromancy: -[desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] Live price missing for Omen of Dextral Necromancy — dependent move skipped
   without omen of greater exaltation: -[greater_exaltation_mixed perfect_greater_exaltation_mixed greater_exaltation_sin_2p perfect_greater_exaltation_sin_2p greater_exaltation_dex_2s perfect_greater_exaltation_dex_2s catalysed_greater_exaltation_mixed catalysed_greater_exaltation_sin_2p catalysed_greater_exaltation_dex_2s] +[] 
   without omen of sinistral exaltation: -[exalt_open_p perfect_exalt_open_p greater_exaltation_sin_2p perfect_greater_exaltation_sin_2p catalysed_exalt_open_p catalysed_greater_exaltation_sin_2p] +[] Live price missing for Omen of Sinistral Exaltation — dependent move skipped
-  without omen of sinistral necromancy: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p] +[] Live price missing for Omen of Sinistral Necromancy — dependent move skipped
-  without omen of the blackblooded: -[] +[] Live price missing for Omen of the Blackblooded — dependent move skipped
+  without omen of sinistral necromancy: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p] +[] Live price missing for Omen of Sinistral Necromancy — dependent move skipped
+  without omen of the blackblooded: -[desecrate_kurgal_ancient_open_p] +[] Live price missing for Omen of the Blackblooded — dependent move skipped
   without omen of the liege: -[desecrate_amanamu_open_p] +[desecrate_kurgal_open_p] Live price missing for Omen of the Liege — dependent move skipped
-  without omen of the sovereign: -[desecrate_ulaman_open_s] +[] Live price missing for Omen of the Sovereign — dependent move skipped
+  without omen of the sovereign: -[desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s] +[] Live price missing for Omen of the Sovereign — dependent move skipped
   without omen of whittling: -[whittle_greater_chaos whittle_perfect_chaos] +[] Live price missing for Omen of Whittling — dependent move skipped
   without perfect chaos orb: -[perfect_chaos_frac_lone whittle_perfect_chaos] +[] 
   without perfect exalted orb: -[perfect_exalt_open_p perfect_exalt_open_s perfect_greater_exaltation_mixed perfect_greater_exaltation_sin_2p perfect_greater_exaltation_dex_2s] +[] 
-  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ulaman_open_s desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
+  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
 == gloves_normal, base
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged

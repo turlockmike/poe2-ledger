@@ -1788,9 +1788,10 @@ pub fn set_catalyst_quality_with_db(
                 // `m.text` holds unscaled base roll values -> apply target_q directly
                 scale_mod_numbers_floor(&m.text, mult_target)
             } else {
-                // Plain Ctrl+C already scaled by `parsed.quality` -> rescale ratio safely
-                let ratio = mult_target / (1.0 + (parsed.quality as f64) * 0.01);
-                scale_mod_numbers_floor(&m.text, ratio)
+                // Plain Ctrl+C already scaled by `parsed.quality` -> recover exact base roll
+                // before applying `target_q` so double-flooring (e.g. Q39% 34 -> Q40% 35) never drops 1.
+                let unscaled = unscale_mod_numbers(&m.text, parsed.quality);
+                scale_mod_numbers_floor(&unscaled, mult_target)
             };
             (scaled_text, 0)
         } else if switching_cat {
@@ -1874,8 +1875,8 @@ pub fn build_catalyzed_parsed_item(
             m.text = if m.quality_inc_pct > 0 || !existing_same_cat || parsed.quality == 0 {
                 scale_mod_numbers_floor(&m.text, mult_target)
             } else {
-                let ratio = mult_target / (1.0 + f64::from(parsed.quality) * 0.01);
-                scale_mod_numbers_floor(&m.text, ratio)
+                let unscaled = unscale_mod_numbers(&m.text, parsed.quality);
+                scale_mod_numbers_floor(&unscaled, mult_target)
             };
             m.quality_inc_pct = 0;
         } else if switching_cat {

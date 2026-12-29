@@ -1104,7 +1104,7 @@ fn build_live_comp_search_query_with_mode(
         filter_summary.push("relaxed".to_string());
     }
 
-    // 1) Type filters (category + rarity: magic or nonunique)
+    // 1) Type filters (category + rarity: magic or nonunique + ilvl floor)
     let mut type_f = serde_json::Map::new();
     let rarity_opt = if force_magic { "magic" } else { "nonunique" };
     type_f.insert("rarity".to_string(), json_option(rarity_opt));
@@ -1114,6 +1114,21 @@ fn build_live_comp_search_query_with_mode(
     if let Some(cat) = slot_key_to_trade2_category(&input.slot_key) {
         type_f.insert("category".to_string(), json_option(cat));
         filter_summary.push(cat.to_string());
+    }
+    let min_ilvl = if force_magic && input.ilvl >= 79 {
+        Some(input.ilvl)
+    } else if input.ilvl >= 82 && input.slot_key.to_ascii_lowercase().starts_with("boots") {
+        Some(82u8)
+    } else if input.ilvl >= 80 && !relaxed {
+        Some(input.ilvl.saturating_sub(2))
+    } else if input.ilvl >= 82 && relaxed {
+        Some(input.ilvl.saturating_sub(4))
+    } else {
+        None
+    };
+    if let Some(min_ilvl) = min_ilvl {
+        type_f.insert("ilvl".to_string(), json_min(min_ilvl as u64));
+        filter_summary.push(format!("ilvl>={min_ilvl}"));
     }
     insert_filter_section(&mut filters_obj, "type_filters", type_f);
 
@@ -1189,7 +1204,7 @@ fn build_live_comp_search_query_with_mode(
     }
     insert_filter_section(&mut filters_obj, "equipment_filters", equip_f);
 
-    // 3) Misc filters (corrupted / sanctified flags + quality floor + ilvl floor)
+    // 3) Misc filters (corrupted / sanctified flags + quality floor)
     let mut misc_f = serde_json::Map::new();
     if input.is_sanctified {
         misc_f.insert("sanctified".to_string(), json_option("true"));
@@ -1214,21 +1229,6 @@ fn build_live_comp_search_query_with_mode(
         };
         misc_f.insert("quality".to_string(), json_min(eff_q as u64));
         filter_summary.push(format!("Q>={eff_q}%"));
-    }
-    let min_ilvl = if force_magic && input.ilvl >= 79 {
-        Some(input.ilvl)
-    } else if input.ilvl >= 82 && input.slot_key.to_ascii_lowercase().starts_with("boots") {
-        Some(82u8)
-    } else if input.ilvl >= 80 && !relaxed {
-        Some(input.ilvl.saturating_sub(2))
-    } else if input.ilvl >= 82 && relaxed {
-        Some(input.ilvl.saturating_sub(4))
-    } else {
-        None
-    };
-    if let Some(min_ilvl) = min_ilvl {
-        misc_f.insert("ilvl".to_string(), json_min(min_ilvl as u64));
-        filter_summary.push(format!("ilvl>={min_ilvl}"));
     }
     insert_filter_section(&mut filters_obj, "misc_filters", misc_f);
 

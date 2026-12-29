@@ -13,7 +13,8 @@
             "type_filters": {
               "filters": {
                 "category": { "option": "armour.boots" },
-                "rarity": { "option": "nonunique" }
+                "rarity": { "option": "nonunique" },
+                "ilvl": { "min": 82 }
               }
             },
             "req_filters": {
@@ -31,7 +32,6 @@
             },
             "misc_filters": {
               "filters": {
-                "ilvl": { "min": 82 },
                 "corrupted": { "option": "false" },
                 "sanctified": { "option": "false" },
                 "crafted": { "option": "false" },
@@ -125,7 +125,8 @@
             "type_filters": {
               "filters": {
                 "category": { "option": "armour.gloves" },
-                "rarity": { "option": "nonunique" }
+                "rarity": { "option": "nonunique" },
+                "ilvl": { "min": 78 }
               }
             },
             "req_filters": {
@@ -143,7 +144,6 @@
             },
             "misc_filters": {
               "filters": {
-                "ilvl": { "min": 78 },
                 "corrupted": { "option": "false" },
                 "sanctified": { "option": "false" },
                 "crafted": { "option": "false" },
@@ -228,7 +228,8 @@
             "type_filters": {
               "filters": {
                 "category": { "option": "armour.chest" },
-                "rarity": { "option": "nonunique" }
+                "rarity": { "option": "nonunique" },
+                "ilvl": { "min": 81 }
               }
             },
             "equipment_filters": {
@@ -241,7 +242,6 @@
             },
             "misc_filters": {
               "filters": {
-                "ilvl": { "min": 81 },
                 "corrupted": { "option": "false" },
                 "sanctified": { "option": "false" },
                 "crafted": { "option": "false" },
@@ -323,7 +323,8 @@
             "type_filters": {
               "filters": {
                 "category": { "option": "armour.helmet" },
-                "rarity": { "option": "nonunique" }
+                "rarity": { "option": "nonunique" },
+                "ilvl": { "min": 80 }
               }
             },
             "req_filters": {
@@ -341,7 +342,6 @@
             },
             "misc_filters": {
               "filters": {
-                "ilvl": { "min": 80 },
                 "corrupted": { "option": "false" },
                 "sanctified": { "option": "false" },
                 "crafted": { "option": "false" },
@@ -435,12 +435,12 @@
             "type_filters": {
               "filters": {
                 "category": { "option": "accessory.amulet" },
-                "rarity": { "option": "nonunique" }
+                "rarity": { "option": "nonunique" },
+                "ilvl": { "min": 75 }
               }
             },
             "misc_filters": {
               "filters": {
-                "ilvl": { "min": 75 },
                 "corrupted": { "option": "false" },
                 "sanctified": { "option": "false" },
                 "crafted": { "option": "false" },
@@ -529,12 +529,12 @@
             "type_filters": {
               "filters": {
                 "category": { "option": "accessory.ring" },
-                "rarity": { "option": "nonunique" }
+                "rarity": { "option": "nonunique" },
+                "ilvl": { "min": 75 }
               }
             },
             "misc_filters": {
               "filters": {
-                "ilvl": { "min": 75 },
                 "corrupted": { "option": "false" },
                 "sanctified": { "option": "false" },
                 "crafted": { "option": "false" },
@@ -632,12 +632,12 @@
             "type_filters": {
               "filters": {
                 "category": { "option": "accessory.ring" },
-                "rarity": { "option": "nonunique" }
+                "rarity": { "option": "nonunique" },
+                "ilvl": { "min": 75 }
               }
             },
             "misc_filters": {
               "filters": {
-                "ilvl": { "min": 75 },
                 "corrupted": { "option": "false" },
                 "sanctified": { "option": "false" },
                 "desecrated": { "option": "false" }
@@ -741,7 +741,8 @@
             "type_filters": {
               "filters": {
                 "category": { "option": "armour.focus" },
-                "rarity": { "option": "nonunique" }
+                "rarity": { "option": "nonunique" },
+                "ilvl": { "min": 81 }
               }
             },
             "req_filters": {
@@ -756,7 +757,6 @@
             },
             "misc_filters": {
               "filters": {
-                "ilvl": { "min": 81 },
                 "corrupted": { "option": "false" },
                 "sanctified": { "option": "false" },
                 "crafted": { "option": "false" },
@@ -853,7 +853,8 @@
             "type_filters": {
               "filters": {
                 "category": { "option": "armour.towershield" },
-                "rarity": { "option": "nonunique" }
+                "rarity": { "option": "nonunique" },
+                "ilvl": { "min": 81 }
               }
             },
             "equipment_filters": {
@@ -863,7 +864,6 @@
             },
             "misc_filters": {
               "filters": {
-                "ilvl": { "min": 81 },
                 "corrupted": { "option": "false" },
                 "sanctified": { "option": "false" },
                 "crafted": { "option": "false" },
@@ -950,7 +950,8 @@
             "type_filters": {
               "filters": {
                 "category": { "option": "weapon.sceptre" },
-                "rarity": { "option": "nonunique" }
+                "rarity": { "option": "nonunique" },
+                "ilvl": { "min": 78 }
               }
             },
             "equipment_filters": {
@@ -960,7 +961,6 @@
             },
             "misc_filters": {
               "filters": {
-                "ilvl": { "min": 78 },
                 "corrupted": { "option": "false" },
                 "sanctified": { "option": "false" },
                 "crafted": { "option": "false" },
@@ -1071,7 +1071,8 @@
             "type_filters": {
               "filters": {
                 "category": { "option": "weapon.warstaff" },
-                "rarity": { "option": "nonunique" }
+                "rarity": { "option": "nonunique" },
+                "ilvl": { "min": 81 }
               }
             },
             "equipment_filters": {
@@ -1082,7 +1083,6 @@
             },
             "misc_filters": {
               "filters": {
-                "ilvl": { "min": 81 },
                 "corrupted": { "option": "false" },
                 "sanctified": { "option": "false" },
                 "crafted": { "option": "false" },

@@ -27,7 +27,7 @@ pub use parser::{
     build_item_warnings_with_val, build_visual_plan, buyout_note_to_div, compute_belt_flask_score,
     compute_mod_minion_score, format_buyout_compact, format_target_slot_1based,
     infer_plain_mod_side, is_mark_of_the_abyssal_lord, parse_buyout_note, parse_poe2_item,
-    resolve_slot_key, slot_id_matches_target, state_from_parsed,
+    resolve_slot_key, scale_mod_text_by_quality_pct, slot_id_matches_target, state_from_parsed,
 };
 pub use poe2db::{
     BloodmarkMod, BreachMod, CORE_POE2DB_SLOTS, DbHealthIssue, DbHealthSeverity, DesecratedMod,

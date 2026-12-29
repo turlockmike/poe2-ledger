@@ -1869,14 +1869,15 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
         let mut tok = parsed_mod_to_token(m, &it.slot_key, &mut extra_fams);
         let ml = m.text.to_ascii_lowercase();
         let first_ml = ml.split(" + ").next().unwrap_or(&ml);
-        // Apply `Ctrl+Alt+C` Catalyst quality header (`— 60% Increased`) when PoE2 displays
-        // unscaled base roll values on the body line (exact PoE2 floor rounding).
-        if m.quality_inc_pct > 0
+        // Apply `Ctrl+Alt+C` Catalyst quality header (`— 60% Increased` / `— N% Decreased`) when
+        // PoE2 displays unscaled base roll values on the body line (exact PoE2 floor rounding).
+        let eff_q = m.effective_quality_pct();
+        if eff_q != 0
             && tok.val > 0
             && tok.fam != FAM_CRAFTED_CHASE
             && tok.fam != FAM_HORROR
         {
-            let q_scale = 1.0 + (m.quality_inc_pct as f64) * 0.01;
+            let q_scale = ((100 + eff_q).max(0) as f64) * 0.01;
             if slot_id == SLOT_RING
                 && ((tok.fam == FAM_BOW_PROJ_DMG && first_ml.contains("minions deal"))
                     || (tok.fam == FAM_ATK_SPEED
@@ -1885,14 +1886,14 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
                     || (matches!(tok.fam, FAM_CRIT_CHANCE | FAM_CRIT_MULTI)
                         && first_ml.contains("minions have ")))
             {
-                let scaled_raw = (extract_stat_f64(&m.text) * q_scale).floor();
+                let scaled_raw = (extract_stat_f64(&m.text) * q_scale + 1e-9).floor();
                 let factor = if tok.fam == FAM_BOW_PROJ_DMG { 0.35 } else { 0.20 };
                 tok.val = (scaled_raw * factor).round().clamp(1.0, 1023.0) as u16;
             } else if tok.fam == FAM_ALL_RES {
-                let per_ele = ((tok.val as f64) / 3.0 * q_scale).floor();
+                let per_ele = ((tok.val as f64) / 3.0 * q_scale + 1e-9).floor();
                 tok.val = (per_ele * 3.0).clamp(0.0, 1023.0) as u16;
             } else {
-                tok.val = ((tok.val as f64) * q_scale).floor().clamp(0.0, 1023.0) as u16;
+                tok.val = ((tok.val as f64) * q_scale + 1e-9).floor().clamp(0.0, 1023.0) as u16;
             }
         }
         if tok.side == 0 {
@@ -2027,8 +2028,9 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
         // Staff/Wand/Ring/Sceptre & flat-damage exact f64 fractional adjustments on kept mods
         let scaled_stat_f64 = |txt: &str| -> f64 {
             let v = extract_stat_f64(txt);
-            if m.quality_inc_pct > 0 {
-                (v * (1.0 + (m.quality_inc_pct as f64) * 0.01)).floor()
+            let eff_q = m.effective_quality_pct();
+            if eff_q != 0 {
+                (v * ((100 + eff_q).max(0) as f64) * 0.01 + 1e-9).floor()
             } else {
                 v
             }
@@ -2050,8 +2052,9 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
         if matches!(tok.fam, FAM_FLAT_ATK | FAM_FLAT_ELE)
             && let Some(mid_f64) = extract_added_range_midpoint_f64(first_ml)
         {
-            let eff_mid = if m.quality_inc_pct > 0 {
-                (mid_f64 * (1.0 + (m.quality_inc_pct as f64) * 0.01)).floor()
+            let eff_q = m.effective_quality_pct();
+            let eff_mid = if eff_q != 0 {
+                (mid_f64 * ((100 + eff_q).max(0) as f64) * 0.01 + 1e-9).floor()
             } else {
                 mid_f64
             };
@@ -2410,8 +2413,9 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
             *slot = crate::state::fnv1a_lower_hash(group);
         }
         let mv_raw = extract_stat_f64(&m.text);
-        let mv = if m.quality_inc_pct > 0 {
-            (mv_raw * (1.0 + (m.quality_inc_pct as f64) * 0.01)).floor() as f32
+        let eff_q = m.effective_quality_pct();
+        let mv = if eff_q != 0 {
+            (mv_raw * ((100 + eff_q).max(0) as f64) * 0.01 + 1e-9).floor() as f32
         } else {
             mv_raw as f32
         };

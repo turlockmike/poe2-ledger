@@ -185,6 +185,10 @@ pub fn resolve_slot_key(
     slot_map_default(ic)
 }
 
+fn is_zero_u8(v: &u8) -> bool {
+    *v == 0
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ParsedMod {
     pub side: String, // "prefix" | "suffix"
@@ -201,6 +205,88 @@ pub struct ParsedMod {
     /// where PoE2 prints unscaled base roll values on the body line instead of catalyzed values.
     #[serde(default)]
     pub quality_inc_pct: u8,
+    /// Optional negative quality multiplier reported on `Ctrl+Alt+C` headers (`— N% Decreased`).
+    #[serde(default, skip_serializing_if = "is_zero_u8")]
+    pub quality_dec_pct: u8,
+}
+
+impl ParsedMod {
+    /// Net signed quality percentage scaling from a `Ctrl+Alt+C` header (`+N` for `N% Increased`,
+    /// `-N` for `N% Decreased`, `0` when no quality scaling header was present).
+    #[inline]
+    pub fn effective_quality_pct(&self) -> i32 {
+        i32::from(self.quality_inc_pct) - i32::from(self.quality_dec_pct)
+    }
+}
+
+/// Scale every rolled numeric token in a PoE2 modifier line by `quality_pct` (`+60` for `60%
+/// Increased`, `-20` for `20% Decreased`) using PoE2's exact truncation rules:
+/// - Integer rolls use exact integer division `(vi * (100 + quality_pct)) / 100` (zero IEEE-754
+///   rounding errors such as `20 * 1.15 = 22.999999999999996`).
+/// - Decimal rolls (e.g. `7.5 Life Regeneration per second`) scale proportionally with 1-decimal
+///   floor (`floor(v * (100 + quality_pct) / 10) * 0.1`).
+/// - Strips any trailing `Ctrl+Alt+C` inline `(lo-hi)` roll range immediately after each scaled
+///   number so downstream feature extractors match Trade2 / plain `Ctrl+C` lines identically.
+pub fn scale_mod_text_by_quality_pct(line: &str, quality_pct: i32) -> String {
+    if quality_pct == 0 {
+        return line.to_string();
+    }
+    let scale_i64 = (100i64 + i64::from(quality_pct)).max(0);
+    let scale_f64 = scale_i64 as f64;
+    let bytes = line.as_bytes();
+    let n = bytes.len();
+    let mut out = String::with_capacity(n);
+    let mut i = 0usize;
+    while i < n {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            let mut has_dot = false;
+            while i < n
+                && (bytes[i].is_ascii_digit()
+                    || (!has_dot && bytes[i] == b'.' && i + 1 < n && bytes[i + 1].is_ascii_digit()))
+            {
+                if bytes[i] == b'.' {
+                    has_dot = true;
+                }
+                i += 1;
+            }
+            let num_str = &line[start..i];
+            let scaled = if !has_dot
+                && let Ok(vi) = num_str.parse::<i64>()
+            {
+                Some(((vi * scale_i64) / 100).to_string())
+            } else if let Ok(v) = num_str.parse::<f64>() {
+                let sv = ((v * scale_f64) / 10.0 + 1e-9).floor() * 0.1;
+                Some(format!("{sv:.1}"))
+            } else {
+                None
+            };
+            if let Some(sv_str) = scaled {
+                out.push_str(&sv_str);
+                if i < n
+                    && bytes[i] == b'('
+                    && let Some(rel_end) = line[i + 1..].find(')')
+                {
+                    let inner = &line[i + 1..i + 1 + rel_end];
+                    let is_range = inner.chars().any(|c| c.is_ascii_digit())
+                        && inner.chars().all(|c| {
+                            c.is_ascii_digit() || matches!(c, '.' | '-' | '–' | '—' | '+' | ' ')
+                        });
+                    if is_range {
+                        i += rel_end + 2;
+                    }
+                }
+            } else {
+                out.push_str(num_str);
+            }
+        } else if let Some(ch) = line[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1232,9 +1318,9 @@ fn is_good_parsed_mod(side: &str, text: &str, tier: u8) -> bool {
     false
 }
 
-/// Parse `{ [Fractured] [Desecrated] [Crafted] [Forgemarked] [Bloodmarked] [Veiled] Prefix|Suffix Modifier ["Name"] [(Tier: N)] [... — Q% Increased] }`.
-/// Returns `(fractured, desecrated, crafted, forgemarked, bloodmarked, veiled_hdr, side, name, tier, quality_inc_pct)`.
-type ModHeaderParsed = (bool, bool, bool, bool, bool, bool, String, String, u8, u8);
+/// Parse `{ [Fractured] [Desecrated] [Crafted] [Forgemarked] [Bloodmarked] [Veiled] Prefix|Suffix Modifier ["Name"] [(Tier: N)] [... — Q% Increased|Decreased] }`.
+/// Returns `(fractured, desecrated, crafted, forgemarked, bloodmarked, veiled_hdr, side, name, tier, quality_inc_pct, quality_dec_pct)`.
+type ModHeaderParsed = (bool, bool, bool, bool, bool, bool, String, String, u8, u8, u8);
 
 fn parse_mod_header(line: &str) -> Option<ModHeaderParsed> {
     let s = line.trim();
@@ -1332,6 +1418,7 @@ fn parse_mod_header(line: &str) -> Option<ModHeaderParsed> {
         }
     }
     let mut quality_inc_pct: u8 = 0;
+    let mut quality_dec_pct: u8 = 0;
     if let Some(inc_pos) = after_low.rfind("% increased") {
         let before = after_name[..inc_pos].trim_end();
         let digits: String = before
@@ -1345,6 +1432,19 @@ fn parse_mod_header(line: &str) -> Option<ModHeaderParsed> {
         if let Ok(q) = digits.parse::<u8>() {
             quality_inc_pct = q.min(100);
         }
+    } else if let Some(dec_pos) = after_low.rfind("% decreased") {
+        let before = after_name[..dec_pos].trim_end();
+        let digits: String = before
+            .chars()
+            .rev()
+            .take_while(|c| c.is_ascii_digit())
+            .collect::<String>()
+            .chars()
+            .rev()
+            .collect();
+        if let Ok(q) = digits.parse::<u8>() {
+            quality_dec_pct = q.min(100);
+        }
     }
     Some((
         fractured,
@@ -1357,6 +1457,7 @@ fn parse_mod_header(line: &str) -> Option<ModHeaderParsed> {
         name,
         tier,
         quality_inc_pct,
+        quality_dec_pct,
     ))
 }
 
@@ -2389,6 +2490,7 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
             name,
             mut tier,
             quality_inc_pct,
+            quality_dec_pct,
         )) = parse_mod_header(lines[idx])
         {
             saw_advanced_headers = true;
@@ -2500,6 +2602,7 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
                 ilvl,
                 is_good,
                 quality_inc_pct,
+                quality_dec_pct,
             });
             idx = j;
         } else if seen_ilvl_adv && has_advanced_headers && is_standalone_veil_placeholder(lines[idx])
@@ -2526,6 +2629,7 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
                 ilvl: if desec { 65 } else { 0 },
                 is_good: false,
                 quality_inc_pct: 0,
+                quality_dec_pct: 0,
             });
             idx += 1;
         } else {
@@ -2687,6 +2791,7 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
                 ilvl,
                 is_good,
                 quality_inc_pct: 0,
+                quality_dec_pct: 0,
             });
         }
         merge_plain_hybrid_mods(&mut it, &raw_magic_header, pdb);

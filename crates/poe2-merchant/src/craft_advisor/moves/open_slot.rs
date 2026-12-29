@@ -12,7 +12,7 @@ use super::{
 use crate::craft_advisor::pool_eval::{
     ExactPoolEval, TwoModSideMode, evaluate_catalysed_exalt_move,
     evaluate_full_side_desecrate_move_ex, evaluate_full_side_lord_desecrate_move,
-    evaluate_greater_exaltation_move, evaluate_lord_pool_move, evaluate_well_with_echoes_move,
+    evaluate_greater_exaltation_move, evaluate_lord_pool_move_ex, evaluate_well_with_echoes_move,
 };
 use crate::craft_advisor::synth::{
     catalyst_name_for_quality_kind, clear_catalyst_quality, detect_existing_catalyst_kind,
@@ -90,14 +90,21 @@ pub(super) fn desecrate_with_mode(
             },
         };
         let slot = BoneSlot { side, slot: side.next_slot(), bone, omen, cost_div: bone_div + omen_div };
-        if allows_lord_omens {
-            moves.extend(best_lord(ctx, &slot, bone_div, omen_div, warnings));
-        }
-        moves.extend(plain_bone(ctx, &slot));
         // Evaluate `Omen of Abyssal Echoes` (2x3 Well choices) on open-slot Desecration in `Full` mode.
         let echo_div_opt = (mode == MoveGenMode::Full)
             .then(|| ctx.prices.price_div("Omen of Abyssal Echoes"))
             .flatten();
+        if allows_lord_omens {
+            moves.extend(best_lord(ctx, &slot, 0, false, bone_div, omen_div, 0.0, warnings));
+            // Only emit `Lord Omen + Echoes` when `N > 3` (`evaluate_lord_pool_move_ex` returns
+            // `None` whenever `N <= 3` since all Lord mods are already guaranteed on roll 1).
+            if let Some(echo_div) = echo_div_opt {
+                moves.extend(best_lord(
+                    ctx, &slot, 0, true, bone_div, omen_div, echo_div, warnings,
+                ));
+            }
+        }
+        moves.extend(plain_bone(ctx, &slot));
         if let Some(echo_div) = echo_div_opt
             && let Some(ev) = evaluate_well_with_echoes_move(
                 ctx.parsed,
@@ -154,6 +161,13 @@ pub(super) fn desecrate_with_mode(
                 omen,
                 cost_div: anc_div + omen_div,
             };
+            if allows_lord_omens {
+                // `Ancient` bone + Lord Omen (`min_ilvl 40`): only emitted when `normal_fill_slots > 0`
+                // (`N < 3`, so the ordinary fill slot genuinely benefits from Ancient's ilvl-40 floor).
+                moves.extend(best_lord(
+                    ctx, &anc_slot, 40, false, anc_div, omen_div, 0.0, warnings,
+                ));
+            }
             moves.extend(ancient_bone(ctx, &anc_slot));
             if let Some(echo_div) = echo_div_opt
                 && let Some(ev) = evaluate_well_with_echoes_move(
@@ -217,26 +231,37 @@ pub(super) fn desecrate_with_mode(
     moves
 }
 
-/// The Lord whose mods are worth the most after costs.
+/// The Lord whose mods are worth the most after costs (`min_ilvl`: `0` for Preserved, `40` for
+/// Ancient; `use_echoes`: `true` evaluates `Omen of Abyssal Echoes` strictly for `N > 3` pools).
+#[allow(clippy::too_many_arguments)]
 fn best_lord(
     ctx: &MoveContext,
     slot: &BoneSlot,
+    min_ilvl: u8,
+    use_echoes: bool,
     bone_div: f64,
     side_omen_div: f64,
+    echo_div: f64,
     warnings: &mut Vec<String>,
 ) -> Option<CandidateMove> {
     let mut best: Option<(f64, CandidateMove)> = None;
     for lord in &LORDS {
-        let Some(omen_div) = require_price_div(ctx.prices, lord.omen, warnings) else {
+        let Some(omen_div) = (if min_ilvl == 0 && !use_echoes {
+            require_price_div(ctx.prices, lord.omen, warnings)
+        } else {
+            ctx.prices.price_div(lord.omen)
+        }) else {
             continue;
         };
-        let cost_div = round_4dp(omen_div + bone_div + side_omen_div);
-        let Some(ev) = evaluate_lord_pool_move(
+        let cost_div = round_4dp(omen_div + bone_div + side_omen_div + echo_div);
+        let Some(ev) = evaluate_lord_pool_move_ex(
             ctx.parsed,
             ctx.item_text,
             slot.side.key,
             lord.key,
             lord.name,
+            min_ilvl,
+            use_echoes,
             None,
             1.0,
             ctx.pdb,
@@ -246,44 +271,88 @@ fn best_lord(
         ) else {
             continue;
         };
+        // Ancient bone (`min_ilvl >= 40`) only improves the ordinary fill slots when `N < 3`;
+        // when `N >= 3` all 3 choices are Lord mods so Preserved strictly dominates Ancient.
+        if min_ilvl > 0 && ev.normal_fill_slots == 0 {
+            continue;
+        }
         let net_div = ev.local_ev_div - cost_div;
         if best.as_ref().is_none_or(|(best_net, _)| net_div > *best_net) {
-            best = Some((net_div, lord_bone(slot, lord, cost_div, ev)));
+            best = Some((net_div, lord_bone(slot, lord, min_ilvl, use_echoes, cost_div, ev)));
         }
     }
     best.map(|(_, mv)| mv)
 }
 
-fn lord_bone(slot: &BoneSlot, lord: &Lord, cost_div: f64, ev: ExactPoolEval) -> CandidateMove {
+fn lord_bone(
+    slot: &BoneSlot,
+    lord: &Lord,
+    min_ilvl: u8,
+    use_echoes: bool,
+    cost_div: f64,
+    ev: ExactPoolEval,
+) -> CandidateMove {
     let omens = match slot.omen {
         Some(side_omen) => format!("{side_omen} + {} + ", lord.omen),
         None => format!("{} + ", lord.omen),
     };
-    let mut plan_steps = vec![
-        format!("Activate {omens}apply {} into open {}", slot.bone, slot.slot),
-        lord_options(lord, &ev),
-    ];
+    let mut plan_steps = vec![format!(
+        "Activate {omens}apply {} into open {}",
+        slot.bone, slot.slot
+    )];
+    if use_echoes {
+        plan_steps.push(
+            "Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 Lord reroll)"
+                .to_string(),
+        );
+    }
+    plan_steps.push(lord_options(lord, &ev));
     plan_steps.extend(format_top_odds_line(&ev));
     let target_mod = match ev.top_mod_odds.first() {
         Some(o) => format!(
-            "{:.0}% ({} {}): {}",
+            "{:.0}% ({} {}{}): {}",
             o.prob * 100.0,
             ev.lord_pool_size,
             lord.name,
+            if use_echoes { ", 2x3 Echoes" } else { "" },
             short_mod_snippet(&o.mod_text)
         ),
         None => format!("Open {} ({})", slot.side.title, lord.name),
     };
     let short_side = if slot.side.is_prefix() { "" } else { " (S)" };
+    let variant_id = match (min_ilvl > 0, use_echoes) {
+        (false, false) => "",
+        (true, false) => "_ancient",
+        (false, true) => "_echoes",
+        (true, true) => "_ancient_echoes",
+    };
+    let echo_short = if use_echoes { "Echoes + " } else { "" };
+    let echo_action = if use_echoes {
+        " + Omen of Abyssal Echoes"
+    } else {
+        ""
+    };
+    let ilvl_note = if min_ilvl > 0 {
+        format!(", min ilvl {min_ilvl}")
+    } else {
+        String::new()
+    };
     CandidateMove {
-        move_id: format!("desecrate_{}_open_{}", lord.key, slot.side.letter.to_ascii_lowercase()),
+        move_id: format!(
+            "desecrate_{}{variant_id}_open_{}",
+            lord.key,
+            slot.side.letter.to_ascii_lowercase()
+        ),
         short_name: format!(
-            "{}{} + {}{short_side}",
+            "{}{echo_short}{} + {}{short_side}",
             slot.omen_short_prefix(),
             lord.short_omen,
             slot.bone
         ),
-        action_label: format!("{omens}{} (Open {})", slot.bone, slot.side.title),
+        action_label: format!(
+            "{omens}{}{echo_action} (Open {}{ilvl_note})",
+            slot.bone, slot.side.title
+        ),
         badge: "DESECRATE".to_string(),
         target_slot: slot.slot.clone(),
         target_mod,

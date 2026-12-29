@@ -13012,3 +13012,458 @@ Desecrated";
         );
     }
 }
+
+#[test]
+fn k34_open_slot_lord_omens_on_chimeric_knuckle_and_rage_hold_and_blocked_on_rib_cranium() {
+    // Exact Ring desecrated_prefix pool (`Amanamu` N=3 -> 100% guaranteed, 0 Echoes; `Kurgal` N=2 ->
+    // Ancient fill slot eligible; `Amanamu` suffix N=5 -> Echoes eligible!), plus Armour (`Rib`)
+    // and Jewel (`Cranium`) slots which MUST NEVER emit Lord Omens.
+    let raw = r#"{
+      "Ring": {
+        "prefix": [
+          {"family":"IncreasedLife","tags":["life"],"tiers":[{"ilvl":75,"weight":1000,"str":"+(120—139) to maximum Life","name":"Virile"}]},
+          {"family":"AddedPhysicalDamage","tags":["attack","physical"],"tiers":[{"ilvl":30,"weight":1000,"str":"Adds (4—6) to (8—11) Physical Damage to Attacks","name":"Honed"}]},
+          {"family":"MinionDamage","tags":["minion","damage"],"tiers":[{"ilvl":72,"weight":500,"str":"Minions deal (19—21)% increased Damage","name":"Conspirator's"}]}
+        ],
+        "suffix": [
+          {"family":"LightningResistance","tags":["lightning","resistance"],"tiers":[{"ilvl":60,"weight":1000,"str":"+(31—35)% to Lightning Resistance","name":"of the Maelstrom"}]},
+          {"family":"Intelligence","tags":["attribute"],"tiers":[{"ilvl":50,"weight":1000,"str":"+(21—24) to Intelligence","name":"of the Philosopher"}]}
+        ],
+        "desecrated_prefix": [
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"Amanamu's","family":"RemnantEffect","tags":[],"str":"Remnants you create have (8—15)% increased effect"},
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"Amanamu's","family":"IncreasedMinionDamageIfYouHitEnemy","tags":["minion","damage"],"str":"Minions deal (15—25)% increased Damage if you've Hit Recently"},
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"Amanamu's","family":"ElementalAilmentEffect","tags":[],"str":"(20—30)% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently"},
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"Kurgal's","family":"IncreasedSpellDamageOnFullEnergyShield","tags":["caster"],"str":"(15—25)% increased Spell Damage while on Full Energy Shield"},
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"Kurgal's","family":"ElementalAilmentEffect2","tags":[],"str":"(20—30)% increased Freeze Buildup if you've consumed an Power Charge Recently"}
+        ],
+        "desecrated_suffix": [
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"of Amanamu","family":"S1","tags":[],"str":"Minions have +(10—15)% to Chaos Resistance"},
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"of Amanamu","family":"S2","tags":[],"str":"(10—15)% increased Minion Accuracy Rating"},
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"of Amanamu","family":"S3","tags":[],"str":"(10—15)% increased Skill Effect Duration"},
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"of Amanamu","family":"S4","tags":[],"str":"(5—8)% increased Cast Speed"},
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"of Amanamu","family":"S5","tags":[],"str":"+(10—15) to Intelligence"}
+        ]
+      },
+      "Body Armour (INT)": {
+        "prefix": [
+          {"family":"EnergyShieldPercent","tags":["defences"],"tiers":[{"ilvl":75,"weight":1000,"str":"(101—110)% increased Energy Shield","name":"Unfaltering"}]}
+        ],
+        "suffix": [
+          {"family":"Intelligence","tags":["attribute"],"tiers":[{"ilvl":75,"weight":1000,"str":"+(31—33) to Intelligence","name":"of the Virtuoso"}]}
+        ],
+        "desecrated_prefix": [
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"Amanamu's","family":"BodyDesec","tags":[],"str":"Gain (5—8)% of maximum Life as Extra maximum Energy Shield"}
+        ],
+        "desecrated_suffix": []
+      },
+      "Sapphire Jewel": {
+        "prefix": [
+          {"family":"MinionDmgJewel","tags":["minion"],"tiers":[{"ilvl":1,"weight":1000,"str":"Minions deal (10—15)% increased Damage","name":"Herald's"}]}
+        ],
+        "suffix": [
+          {"family":"EsRechargeJewel","tags":["defences"],"tiers":[{"ilvl":1,"weight":1000,"str":"(10—15)% faster start of Energy Shield Recharge","name":"of Flow"}]}
+        ],
+        "desecrated_prefix": [
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"Amanamu's","family":"JewelDesec","tags":[],"str":"Minions have (5—10)% increased Attack Speed"}
+        ],
+        "desecrated_suffix": []
+      }
+    }"#;
+    let pdb = Poe2Db::load_from_str(raw).expect("parse k34 poe2db");
+    let prices = SolverPrices::from_map(
+        30.0,
+        250.0,
+        [
+            ("Preserved Collarbone", 0.08),
+            ("Ancient Collarbone", 2.20),
+            ("Preserved Rib", 0.02),
+            ("Ancient Rib", 0.80),
+            ("Preserved Cranium", 0.15),
+            ("Omen of the Liege", 0.01),
+            ("Omen of the Blackblooded", 0.05),
+            ("Omen of the Sovereign", 0.05),
+            ("Omen of Sinistral Necromancy", 0.10),
+            ("Omen of Dextral Necromancy", 0.10),
+            ("Omen of Abyssal Echoes", 2.50),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect(),
+    );
+
+    // Seed Ring curves: Hit Recently (n=49, solid lift) vs noisy n=2 Remnants + GBDT present.
+    let mut model = LocalFactorModel::new("Conquerors of Wraeclast");
+    let now_s = 1_750_000_000u64;
+    let mut examples = Vec::new();
+    for i in 0..40usize {
+        let has_hr = i % 2 == 0;
+        let mut feats = vec![
+            ("Minions deal #% increased Damage".to_string(), 21.0),
+            ("Minions have #% increased Attack and Cast Speed".to_string(), 8.0),
+            ("Minions have #% increased Critical Damage Bonus".to_string(), 25.0),
+        ];
+        if has_hr {
+            feats.push((
+                "Minions deal #% increased Damage if you've Hit Recently".to_string(),
+                20.0,
+            ));
+        }
+        examples.push(crate::local_model::SlotTrainingExample {
+            base_type: "Breach Ring".to_string(),
+            price_ex: if has_hr { 2500.0 } else { 500.0 },
+            features: feats,
+            sample_weight: 1.0,
+            timestamp_s: now_s,
+        });
+    }
+    let ov = ModelOverridesFile::default();
+    model.fit_slot_from_examples(&ov, "Ring", &examples, now_s);
+    // Inject the exact real-world n=2 noisy Remnants outlier curve that previously beat Hit Recently.
+    if let Some(ring_slot) = model.slots.get_mut("Ring") {
+        let c = ring_slot
+            .mods
+            .entry("Remnants you create have #% increased effect".to_string())
+            .or_default();
+        c.observe(11.0, 1.013, 1.0, now_s);
+        c.observe(11.0, 1.013, 1.0, now_s);
+    }
+
+    let pricing = V3PriceVerdict {
+        fair_div: 2.0,
+        fast_div: 1.8,
+        as_is_ml_div: 2.0,
+        source: V3PriceSource::LocalModel,
+        ..Default::default()
+    };
+
+    // 1. Chimeric Knuckle (line 945) & Rage Hold (line 955): open Prefix -> MUST emit
+    //    `Omen of the Liege + Preserved Collarbone` with 100% guaranteed Hit Recently and ZERO
+    //    wasted `Omen of Abyssal Echoes` (since Amanamu Ring Prefix has N=3 <= 3!).
+    let chimeric_945 = "\
+Item Class: Rings
+Rarity: Rare
+Chimeric Knuckle
+Breach Ring
+--------
+Item Level: 81
+--------
+{ Implicit Modifier }
++20% to Maximum Quality
+--------
+{ Prefix Modifier \"Conspirator's\" (Tier: 1) — Damage, Minion }
+Minions deal 21(19-21)% increased Damage
+{ Prefix Modifier \"Honed\" (Tier: 6) — Damage, Physical, Attack }
+Adds 6(4-6) to 10(8-11) Physical Damage to Attacks
+{ Suffix Modifier \"of Management\" (Tier: 1) — Attack, Caster, Speed, Minion }
+Minions have 8(7-8)% increased Attack and Cast Speed
+{ Suffix Modifier \"of Devastation\" (Tier: 1) — Damage, Minion, Critical }
+Minions have 25(21-25)% increased Critical Damage Bonus
+{ Suffix Modifier \"of the Maelstrom\" (Tier: 3) — Elemental, Lightning, Resistance }
++34(31-35)% to Lightning Resistance";
+
+    let rage_955 = "\
+Item Class: Rings
+Rarity: Rare
+Rage Hold
+Breach Ring
+--------
+Item Level: 79
+--------
+{ Implicit Modifier }
++20% to Maximum Quality
+--------
+{ Prefix Modifier \"Gleaming\" (Tier: 5) — Damage, Physical, Attack }
+Adds 5(5-7) to 10(9-13) Physical Damage to Attacks
+{ Prefix Modifier \"Exploiter's\" (Tier: 1) — Damage, Minion }
+Minions deal 23(22-24)% increased Damage
+{ Suffix Modifier \"of Devastation\" (Tier: 1) — Damage, Minion, Critical }
+Minions have 24(21-25)% increased Critical Damage Bonus
+{ Suffix Modifier \"of Management\" (Tier: 1) — Attack, Caster, Speed, Minion }
+Minions have 8(7-8)% increased Attack and Cast Speed
+{ Suffix Modifier \"of the Philosopher\" (Tier: 4) — Attribute }
++21(21-24) to Intelligence";
+
+    for (label, txt) in [("Chimeric Knuckle", chimeric_945), ("Rage Hold", rage_955)] {
+        let p = parse_poe2_item(txt, &pdb).unwrap();
+        let (mvs, _) = moves::generate_candidate_moves_with_model(
+            &p, txt, &pdb, &prices, &pricing, &model, &ov,
+        );
+        let liege = mvs
+            .iter()
+            .find(|m| m.move_id == "desecrate_amanamu_open_p")
+            .unwrap_or_else(|| {
+                panic!(
+                    "{label}: must emit open-slot Omen of the Liege + Preserved Collarbone: {:?}",
+                    mvs.iter().map(|m| &m.move_id).collect::<Vec<_>>()
+                )
+            });
+        assert!(
+            liege.action_label.contains("Omen of the Liege")
+                && liege.action_label.contains("Preserved Collarbone"),
+            "{label}: unexpected action_label: {}",
+            liege.action_label
+        );
+        assert_eq!(liege.outcomes.len(), 1, "{label}: N==3 Lord pool must have 1 deterministic 100% outcome");
+        assert!((liege.outcomes[0].prob - 1.0).abs() < 1e-6);
+        assert!(
+            liege.outcomes[0]
+                .synthesized_text
+                .as_deref()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+                .contains("hit recently"),
+            "{label}: N==3 Amanamu must pick Hit Recently (not noisy n=2 Remnants!), got label={} synth={:?}",
+            liege.outcomes[0].label,
+            liege.outcomes[0].synthesized_text
+        );
+        assert!(
+            !mvs.iter().any(|m| m.move_id == "desecrate_amanamu_echoes_open_p"),
+            "{label}: N==3 Amanamu already shows all 3 options on roll 1 -> must NOT waste Echoes!"
+        );
+    }
+
+    // 2. Open Suffix Ring (`Amanamu` N=5 > 3): MUST emit BOTH `desecrate_amanamu_open_s` AND
+    //    `desecrate_amanamu_echoes_open_s` (Echoes IS legal & useful when N > 3!).
+    let open_suf_ring = "\
+Item Class: Rings
+Rarity: Rare
+Open Suffix Loop
+Breach Ring
+--------
+Item Level: 81
+--------
+{ Prefix Modifier \"Conspirator's\" (Tier: 1) }
+Minions deal 21(19-21)% increased Damage
+{ Prefix Modifier \"Honed\" (Tier: 6) }
+Adds 6(4-6) to 10(8-11) Physical Damage to Attacks
+{ Prefix Modifier \"Virile\" (Tier: 1) }
++130(120-139) to maximum Life
+{ Suffix Modifier \"of Management\" (Tier: 1) }
+Minions have 8(7-8)% increased Attack and Cast Speed";
+    let p_os = parse_poe2_item(open_suf_ring, &pdb).unwrap();
+    let (mvs_os, _) = moves::generate_candidate_moves_with_model(
+        &p_os, open_suf_ring, &pdb, &prices, &pricing, &model, &ov,
+    );
+    assert!(
+        mvs_os.iter().any(|m| m.move_id == "desecrate_amanamu_echoes_open_s"),
+        "N=5 (>3) Lord pool on open Suffix must emit Lord + Echoes: {:?}",
+        mvs_os.iter().map(|m| &m.move_id).collect::<Vec<_>>()
+    );
+
+    // 3. Armour (`Rib`) and Jewel (`Cranium`) MUST NEVER emit any open-slot Lord Omen!
+    let body_open = "\
+Item Class: Body Armours
+Rarity: Rare
+Plain Chest
+Vile Robe
+--------
+Energy Shield: 500
+--------
+Item Level: 81
+--------
+{ Prefix Modifier \"Unfaltering\" (Tier: 1) }
+105(101-110)% increased Energy Shield
+{ Suffix Modifier \"of the Virtuoso\" (Tier: 1) }
++31(31-33) to Intelligence";
+    let jewel_open = "\
+Item Class: Jewels
+Rarity: Rare
+Plain Gem
+Sapphire Jewel
+--------
+Item Level: 81
+--------
+{ Prefix Modifier \"Herald's\" (Tier: 1) }
+Minions deal 14(10-15)% increased Damage
+{ Suffix Modifier \"of Flow\" (Tier: 1) }
+14(10-15)% faster start of Energy Shield Recharge";
+    for (label, txt) in [("Body Armour (Rib)", body_open), ("Sapphire Jewel (Cranium)", jewel_open)] {
+        let p = parse_poe2_item(txt, &pdb).unwrap();
+        let (mvs, _) = moves::generate_candidate_moves_with_model(
+            &p, txt, &pdb, &prices, &pricing, &model, &ov,
+        );
+        assert!(
+            !mvs.iter().any(|m| {
+                m.move_id.contains("amanamu")
+                    || m.move_id.contains("kurgal")
+                    || m.move_id.contains("ulaman")
+            }),
+            "{label} MUST NEVER emit open-slot Lord Omens: {:?}",
+            mvs.iter().map(|m| &m.move_id).collect::<Vec<_>>()
+        );
+    }
+}
+
+#[test]
+fn k36_loath_guardian_glued_hybrid_es_split_and_2x_forgemark_reveal_ev_not_inverted() {
+    // Verify `render_poe2db_midroll_text` cleanly splits glued `poe2db_1_0.json` hybrid mod strings
+    // so `Loath Guardian` (line 931) scores Hybrid ES prefixes (`+28 max ES + 40% inc ES` and
+    // `40% inc ES + +45 max Life`) as real ES upgrades instead of dumping them into Miss!
+    assert_eq!(
+        pool_eval::render_poe2db_midroll_text(
+            "+(26—30) to maximum Energy Shield(39—42)% increased Energy Shield"
+        ),
+        "+28 to maximum Energy Shield + 40% increased Energy Shield"
+    );
+    assert_eq!(
+        pool_eval::render_poe2db_midroll_text(
+            "(39—42)% increased Energy Shield+(42—49) to maximum Life"
+        ),
+        "40% increased Energy Shield + +45 to maximum Life"
+    );
+    // Do NOT break PoE2's `onHit` typo token!
+    assert!(
+        pool_eval::render_poe2db_midroll_text("Corrupted Blood onHit equal to (20—30)%")
+            .contains("onHit")
+    );
+
+    let raw = r#"{
+      "Body Armour (INT)": {
+        "prefix": [
+          {"family":"EnergyShieldPercent","tags":["defences"],"tiers":[{"ilvl":75,"weight":1000,"str":"(101—110)% increased Energy Shield","name":"Unfaltering"}]},
+          {"family":"BaseLocalDefences","tags":["defences"],"tiers":[{"ilvl":75,"weight":1000,"str":"+(81—90) to maximum Energy Shield","name":"Incandescent"}]},
+          {"family":"BaseLocalDefencesAndDefencePercent","tags":["defences"],"tiers":[{"ilvl":78,"weight":1000,"str":"+(26—30) to maximum Energy Shield(39—42)% increased Energy Shield","name":"Seraphim's"}]},
+          {"family":"BaseLocalDefencesAndLife","tags":["defences","life"],"tiers":[{"ilvl":78,"weight":1000,"str":"(39—42)% increased Energy Shield+(42—49) to maximum Life","name":"Elysian"}]},
+          {"family":"Spirit","tags":["spirit"],"tiers":[{"ilvl":75,"weight":500,"str":"+(51—60) to Spirit","name":"of the Spirit"}]},
+          {"family":"IncreasedLife","tags":["life"],"tiers":[{"ilvl":75,"weight":1500,"str":"+(160—180) to maximum Life","name":"Vigorous"}]}
+        ],
+        "suffix": [
+          {"family":"EnergyShieldRegeneration","tags":["defences"],"tiers":[{"ilvl":75,"weight":1000,"str":"(24—27)% increased Energy Shield Recharge Rate","name":"of Suffusion"}]},
+          {"family":"Intelligence","tags":["attribute"],"tiers":[{"ilvl":75,"weight":1000,"str":"+(31—33) to Intelligence","name":"of the Virtuoso"}]},
+          {"family":"ColdResistance","tags":["cold","resistance"],"tiers":[{"ilvl":72,"weight":1000,"str":"+(36—40)% to Cold Resistance","name":"of the Polar"}]},
+          {"family":"ChaosResistance","tags":["chaos","resistance"],"tiers":[{"ilvl":75,"weight":600,"str":"+(21—25)% to Chaos Resistance","name":"of Bameth"}]}
+        ]
+      }
+    }"#;
+    let pdb = Poe2Db::load_from_str(raw).expect("parse body poe2db");
+
+    // Train a monotone Body Armour (INT) model where higher ES + Spirit + Resistances lift value
+    // and unrevealed Forgemark placeholders have zero spurious boost.
+    let now_s = 1_750_000_000u64;
+    let mut model = LocalFactorModel::new("Conquerors of Wraeclast");
+    let mut examples = Vec::new();
+    for i in 0..48usize {
+        let es = 720.0 + (i % 8) as f64 * 45.0; // 720..1035 ES
+        let has_spirit = i % 4 == 0;
+        let has_res = i % 2 == 0;
+        let mut feats = vec![
+            ("Energy Shield: #".to_string(), es),
+            ("Rune Sockets: #".to_string(), 3.0),
+            ("+# to Intelligence".to_string(), 31.0),
+            ("#% increased Energy Shield Recharge Rate".to_string(), 26.0),
+        ];
+        if has_spirit {
+            feats.push(("+# to Spirit".to_string(), 55.0));
+        }
+        if has_res {
+            feats.push(("+#% to Cold Resistance".to_string(), 38.0));
+        }
+        let price_div =
+            3.0 * ((es - 650.0) / 140.0).max(0.5).powf(1.8)
+            * if has_spirit { 3.5 } else { 1.0 }
+            * if has_res { 1.25 } else { 1.0 };
+        examples.push(crate::local_model::SlotTrainingExample {
+            base_type: "Vile Robe".to_string(),
+            price_ex: price_div * 250.0,
+            features: feats,
+            sample_weight: 1.0,
+            timestamp_s: now_s,
+        });
+    }
+    let ov = ModelOverridesFile::default();
+    model.fit_slot_from_examples(&ov, "Body Armour (INT)", &examples, now_s);
+
+    // Exact Loath Guardian (line 931) with 2x stacked Greater Forgemarks
+    let loath_931 = "\
+Item Class: Body Armours
+Rarity: Rare
+Loath Guardian
+Vile Robe
+--------
+Quality: +20% (augmented)
+Energy Shield: 793 (augmented)
+--------
+Requires: Level 65, 116 (augmented) Int
+--------
+Sockets: S S S
+--------
+Item Level: 81
+--------
+54% increased Armour, Evasion and Energy Shield (rune)
+--------
+{ Prefix Modifier \"Unfaltering\" (Tier: 1) — Energy Shield }
+102(101-110)% increased Energy Shield
+{ Desecrated Prefix Modifier \"Incandescent\" (Tier: 2) — Energy Shield }
++87(81-90) to maximum Energy Shield
+{ Prefix Modifier \"\" (Tier: 1) }
+Greater Forgemark — Unscalable Value
+{ Suffix Modifier \"of Suffusion\" (Tier: 1) — Energy Shield }
+26(24-27)% increased Energy Shield Recharge Rate
+{ Suffix Modifier \"of the Virtuoso\" (Tier: 1) — Attribute }
++31(31-33) to Intelligence
+{ Suffix Modifier \"\" (Tier: 1) }
+Greater Forgemark — Unscalable Value";
+
+    let parsed = parse_poe2_item(loath_931, &pdb).expect("parse Loath Guardian");
+    let root_div = model.predict_item_local_scalar(
+        &ov,
+        &parsed.slot_key,
+        &parsed.base_type,
+        loath_931,
+        &parsed,
+        250.0,
+    );
+    let pricing = V3PriceVerdict {
+        fair_div: root_div,
+        fast_div: root_div * 0.9,
+        as_is_ml_div: root_div,
+        source: V3PriceSource::LocalModel,
+        ..Default::default()
+    };
+    let prices = SolverPrices::from_map(
+        30.0,
+        250.0,
+        [("Perfect Iron Rune", 2.0)]
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect(),
+    );
+
+    let (cands, _) = moves::generate_candidate_moves_with_model(
+        &parsed, loath_931, &pdb, &prices, &pricing, &model, &ov,
+    );
+    let reveal_mv = cands
+        .iter()
+        .find(|m| m.move_id == "unveil_required")
+        .expect("Loath Guardian 2x Forgemark must emit unveil_required");
+    // Synthesized Hybrid ES outcome must separate flat ES & %ES cleanly (no glued `Shield40%`)!
+    assert!(
+        !reveal_mv.outcomes.iter().any(|o| {
+            o.synthesized_text
+                .as_deref()
+                .is_some_and(|t| t.contains("Shield+") || t.contains("Shield40"))
+        }),
+        "2x Forgemark reveal outcomes must never emit glued hybrid ES text"
+    );
+    let collected = eval::collect_unique_outcome_texts(&cands, eval::MAX_ADVISOR_UNIQUE_OUTCOMES);
+    let refs: Vec<&str> = collected.unique_texts.iter().map(String::as_str).collect();
+    let batch_prices = eval::price_outcome_texts_with_loaded_model(&refs, &model, &ov, 250.0, &pdb);
+    let (ranked, _) = eval::score_candidates_with_batch_prices_checked(
+        &cands,
+        &pricing,
+        0.10,
+        &collected,
+        &batch_prices,
+    );
+    let scored_reveal = ranked
+        .iter()
+        .find(|m| m.move_id == "unveil_required")
+        .expect("scored unveil_required");
+    assert!(
+        scored_reveal.ev_div > root_div,
+        "Loath Guardian Reveal Forgemark (2x) EV ({:.2}d) must exceed unrevealed Fair ({:.2}d); outcomes={:?}",
+        scored_reveal.ev_div,
+        root_div,
+        scored_reveal.outcomes
+    );
+}
