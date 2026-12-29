@@ -3,7 +3,7 @@
 use super::MoveContext;
 use crate::local_model::normalize_mod_key_and_roll;
 use crate::poe2price::Poe2PriceModFactor;
-use poe2_craft_solver::{ParsedItem, projected_defences, state_from_parsed};
+use poe2_craft_solver::{ParsedItem, projected_defences};
 
 /// Normalize a PoE2 modifier text into a number-agnostic lowercase template for matching against
 /// Stage A `poe2price -m` `mod_factors`.
@@ -257,47 +257,55 @@ impl MoveContext<'_> {
     /// 3. The learned curve or override for `(slot, mod_key, roll)`,
     /// 4. Neutral `(1.0, false)` when unseen.
     pub(super) fn mod_factor_with_seen(&self, idx: usize) -> (f64, bool) {
-        let text = &self.parsed.mods[idx].text;
-        if let Some(f) = lookup_mod_factor(text, self.mod_factors) {
-            return (f, true);
+        if let Some(Some(cached)) = self.mod_factor_cache.borrow().get(idx) {
+            return *cached;
         }
-        let mut prod = 1.0_f64;
-        let mut hits = 0u32;
-        for part in text.split(" + ") {
-            let (mk, roll) = normalize_mod_key_and_roll(part);
-            if mk.is_empty() {
-                continue;
-            }
-            let learned = if is_horror_augment_key(&mk) {
-                let def_f = self.local_defence_factor(&mk);
-                let curve_f = self.model.lookup_learned_mod_mult(
-                    self.overrides,
-                    &self.parsed.slot_key,
-                    &mk,
-                    roll,
-                );
-                match (def_f, curve_f) {
-                    (Some(a), Some(b)) => Some(a * b),
-                    (Some(a), None) => Some(a),
-                    (None, Some(b)) => Some(b),
-                    (None, None) => None,
+        let text = &self.parsed.mods[idx].text;
+        let res = if let Some(f) = lookup_mod_factor(text, self.mod_factors) {
+            (f, true)
+        } else {
+            let mut prod = 1.0_f64;
+            let mut hits = 0u32;
+            for part in text.split(" + ") {
+                let (mk, roll) = normalize_mod_key_and_roll(part);
+                if mk.is_empty() {
+                    continue;
                 }
-            } else {
-                self.local_defence_factor(&mk).or_else(|| {
-                    self.model.lookup_learned_mod_mult(
+                let learned = if is_horror_augment_key(&mk) {
+                    let def_f = self.local_defence_factor(&mk);
+                    let curve_f = self.model.lookup_learned_mod_mult(
                         self.overrides,
                         &self.parsed.slot_key,
                         &mk,
                         roll,
-                    )
-                })
-            };
-            if let Some(factor) = learned {
-                prod *= factor;
-                hits += 1;
+                    );
+                    match (def_f, curve_f) {
+                        (Some(a), Some(b)) => Some(a * b),
+                        (Some(a), None) => Some(a),
+                        (None, Some(b)) => Some(b),
+                        (None, None) => None,
+                    }
+                } else {
+                    self.local_defence_factor(&mk).or_else(|| {
+                        self.model.lookup_learned_mod_mult(
+                            self.overrides,
+                            &self.parsed.slot_key,
+                            &mk,
+                            roll,
+                        )
+                    })
+                };
+                if let Some(factor) = learned {
+                    prod *= factor;
+                    hits += 1;
+                }
             }
+            if hits > 0 { (prod.clamp(0.5, 25.0), true) } else { (1.0, false) }
+        };
+        if let Some(slot) = self.mod_factor_cache.borrow_mut().get_mut(idx) {
+            *slot = Some(res);
         }
-        if hits > 0 { (prod.clamp(0.5, 25.0), true) } else { (1.0, false) }
+        res
     }
 
     /// What the item's mod at `idx` multiplies its value by (neutral `1.0` when unseen).
@@ -323,29 +331,42 @@ impl MoveContext<'_> {
     /// mod has no curve of its own. Its worth is the price with the full total against the price
     /// without that mod's header contribution.
     fn local_defence_factor(&self, mod_key: &str) -> Option<f64> {
+        let is_horror = is_horror_augment_key(mod_key);
+        let raised: Vec<HeaderDefence> = if is_horror {
+            Vec::new()
+        } else {
+            let r: Vec<_> = header_defences(mod_key)
+                .into_iter()
+                .filter(|&d| header_stat_positive(self.parsed, d))
+                .collect();
+            if r.is_empty() {
+                return None;
+            }
+            r
+        };
         let slot_overrides = self.overrides.mod_mult_overrides.get(&self.parsed.slot_key);
         if slot_overrides.is_some_and(|mods| mods.contains_key(mod_key)) {
             return None;
         }
 
-        let mut item = self.parsed.clone();
-        let (state, meta) = state_from_parsed(self.parsed);
-        let is_atk_weapon = poe2_craft_solver::is_attack_weapon_slot(meta.slot_id);
-        let is_horror = is_horror_augment_key(mod_key);
+        let is_atk_weapon = poe2_craft_solver::is_attack_weapon_slot(self.meta.slot_id);
+        let (proj_a, proj_b, proj_c) = projected_defences(&self.state, &self.meta, false);
 
         if is_horror {
             if is_atk_weapon {
                 return None;
             }
-            let (proj_es, proj_ev, proj_ar) = projected_defences(&state, &meta, false);
+            let (proj_es, proj_ev, proj_ar) = (proj_a, proj_b, proj_c);
+            let mut item = self.parsed.clone();
             item.energy_shield = proj_es.max(item.energy_shield);
             item.evasion = proj_ev.max(item.evasion);
             item.armour = proj_ar.max(item.armour);
             if item.energy_shield <= 0 && item.evasion <= 0 && item.armour <= 0 {
                 return None;
             }
-            let (inc_es_pct, inc_ev_pct, inc_ar_pct) = explicit_local_defence_inc_pct(&state, &meta);
-            let sockets = self.parsed.sockets.max(meta.sockets).max(2);
+            let (inc_es_pct, inc_ev_pct, inc_ar_pct) =
+                explicit_local_defence_inc_pct(&self.state, &self.meta);
+            let sockets = self.parsed.sockets.max(self.meta.sockets).max(2);
             let fallback_horror_rune_pct = (f64::from(sockets) * 18.0 * 1.60).round() as i32;
             let scale_unhorror = |val: i32, inc_pct: i32, actual_rune_pct: i32, projected_higher: bool| -> i32 {
                 if val <= 0 {
@@ -382,24 +403,27 @@ impl MoveContext<'_> {
                 self.parsed.rune_ar_inc,
                 proj_ar > self.parsed.armour,
             );
-            let price = |p: &ParsedItem| {
+            let full = *self.full_def_price_ex.get_or_init(|| {
                 self.model
-                    .predict_item_local(self.overrides, &p.slot_key, &p.base_type, "", p, 300.0)
+                    .predict_item_local_fast(self.overrides, &item.slot_key, &item.base_type, "", &item, 300.0)
                     .price_ex
-            };
-            let (full, less) = (price(&item), price(&reduced));
+            });
+            let less = self
+                .model
+                .predict_item_local_fast(
+                    self.overrides,
+                    &reduced.slot_key,
+                    &reduced.base_type,
+                    "",
+                    &reduced,
+                    300.0,
+                )
+                .price_ex;
             return (full > 0.0 && less > 0.0 && full / less > 1.05)
                 .then(|| (full / less).clamp(1.0, 25.0));
         }
 
-        let raised: Vec<_> = header_defences(mod_key)
-            .into_iter()
-            .filter(|&d| header_stat_positive(&item, d))
-            .collect();
-        if raised.is_empty() {
-            return None;
-        }
-        let (proj_a, proj_b, proj_c) = projected_defences(&state, &meta, false);
+        let mut item = self.parsed.clone();
         if is_atk_weapon {
             if proj_a > 0 {
                 item.total_dps = f64::from(proj_a).max(item.total_dps);
@@ -413,10 +437,22 @@ impl MoveContext<'_> {
         for stat in raised {
             reduce_header_stat(&mut reduced, stat);
         }
-        let price = |p: &ParsedItem| {
-            self.model.predict_item_local(self.overrides, &p.slot_key, &p.base_type, "", p, 300.0).price_ex
-        };
-        let (full, less) = (price(&item), price(&reduced));
+        let full = *self.full_def_price_ex.get_or_init(|| {
+            self.model
+                .predict_item_local_fast(self.overrides, &item.slot_key, &item.base_type, "", &item, 300.0)
+                .price_ex
+        });
+        let less = self
+            .model
+            .predict_item_local_fast(
+                self.overrides,
+                &reduced.slot_key,
+                &reduced.base_type,
+                "",
+                &reduced,
+                300.0,
+            )
+            .price_ex;
         // If the learned header curve is flat around this item's current unfinished total
         // (`full / less <= 1.05`), return `None` rather than `Some(1.0)` so downstream Forgemark
         // targeting treats the local defence/DPS mod as unseen instead of proven neutral junk.

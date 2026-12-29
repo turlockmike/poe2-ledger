@@ -195,6 +195,8 @@ struct MoveContext<'a> {
     is_crafted_full: bool,
     has_veiled: bool,
     is_rare: bool,
+    mod_factor_cache: std::cell::RefCell<Vec<Option<(f64, bool)>>>,
+    full_def_price_ex: std::cell::OnceCell<f64>,
 }
 
 impl<'a> MoveContext<'a> {
@@ -232,6 +234,8 @@ impl<'a> MoveContext<'a> {
             is_crafted_full: crafted >= crafted_cap,
             has_veiled: has_unrevealed_veil(item_text),
             is_rare: parsed.rarity.eq_ignore_ascii_case("Rare"),
+            mod_factor_cache: std::cell::RefCell::new(vec![None; parsed.mods.len()]),
+            full_def_price_ex: std::cell::OnceCell::new(),
         }
     }
 

@@ -9934,3 +9934,555 @@ Forgemarked Prefix
         cross_fm.outcomes
     );
 }
+
+/// k13 Part 1 Regression Test #1:
+/// - `discover_slot_archetypes` must keep Exceptional `2S` Horror boots isolated from `min_sockets = 0`
+///   so `0S`/`1S` junk boots never inherit a `45d` 2S Horror archetype.
+/// - Even if a legacy on-disk `local_factor_model.json` carries a `min_sockets = 0`, `market_price_div = 45d`
+///   archetype (`SoulCore + LocalEnergyShield + MovementVelocity`), `mdp_policy.rs` grounds `V_target`
+///   by synthesizing & pricing a terminal item on THIS exact `0S` `i79` base, eliminating fantasy
+///   `42d` `3-to-1 Reforge` EV (`ev_div <= 2.5d`).
+#[test]
+fn k13_junk_boots_grounded_mdp_never_emits_fantasy_42d_3to1_and_archetypes_isolate_2s() {
+    use crate::live_comps::PriceReliability;
+    use crate::local_model::{
+        LearnedCraftArchetype, LocalFactorModel, ModelOverridesFile, SlotTrainingExample,
+        discover_slot_archetypes, save_local_factor_model_atomic,
+    };
+
+    let pdb = Poe2Db::load_from_str(
+        r#"{
+      "Boots (INT)": {
+        "prefix": [
+          {"family":"MovementVelocity","tags":["speed"],"tiers":[
+            {"ilvl":82,"weight":400,"str":"35% increased Movement Speed","name":"Hellion's"},
+            {"ilvl":65,"weight":1000,"str":"30% increased Movement Speed","name":"Cheetah's"},
+            {"ilvl":50,"weight":1000,"str":"25% increased Movement Speed","name":"Gazelle's"},
+            {"ilvl":30,"weight":1000,"str":"20% increased Movement Speed","name":"Stallion's"}
+          ]},
+          {"family":"LocalEnergyShield","tags":["defences"],"tiers":[
+            {"ilvl":78,"weight":300,"str":"+(48—56) to maximum Energy Shield","name":"Resplendent"},
+            {"ilvl":60,"weight":700,"str":"+(35—47) to maximum Energy Shield","name":"Incandescent"},
+            {"ilvl":33,"weight":1000,"str":"+(18—26) to maximum Energy Shield","name":"Blazing"}
+          ]},
+          {"family":"LocalIncreasedEnergyShieldPercent","tags":["defences"],"tiers":[
+            {"ilvl":78,"weight":300,"str":"(80—95)% increased Energy Shield","name":"Unfaltering"},
+            {"ilvl":60,"weight":700,"str":"(65—79)% increased Energy Shield","name":"Indomitable"}
+          ]},
+          {"family":"IncreasedLife","tags":["life"],"tiers":[
+            {"ilvl":72,"weight":800,"str":"+(70—79) to maximum Life","name":"Athlete's"},
+            {"ilvl":20,"weight":1200,"str":"+(15—24) to maximum Life","name":"Hale"}
+          ]},
+          {"family":"IncreasedMana","tags":["mana"],"tiers":[
+            {"ilvl":44,"weight":1200,"str":"+(35—45) to maximum Mana","name":"Cobalt"},
+            {"ilvl":15,"weight":1400,"str":"+(10—20) to maximum Mana","name":"Beryl"}
+          ]}
+        ],
+        "suffix": [
+          {"family":"FireResistance","tags":["fire","resistance"],"tiers":[
+            {"ilvl":72,"weight":800,"str":"+(36—40)% to Fire Resistance","name":"of the Magma"},
+            {"ilvl":15,"weight":1400,"str":"+(8—12)% to Fire Resistance","name":"of the Whelpling"}
+          ]},
+          {"family":"ColdResistance","tags":["cold","resistance"],"tiers":[
+            {"ilvl":72,"weight":800,"str":"+(36—40)% to Cold Resistance","name":"of the Polar"},
+            {"ilvl":15,"weight":1400,"str":"+(8—12)% to Cold Resistance","name":"of the Inuit"}
+          ]},
+          {"family":"IgniteDuration","tags":[],"tiers":[
+            {"ilvl":35,"weight":1600,"str":"(12—16)% reduced Ignite Duration on you","name":"of Dousing"}
+          ]}
+        ],
+        "desecrated_prefix": [],
+        "desecrated_suffix": [],
+        "essence": [],
+        "perfect_essence": [
+          {"gen":"suffix","ilvl":1,"name":"Essence of Horror","family":"SoulCore","is_alloy":false,"str":"60% increased effect of Socketed Augment Items"}
+        ]
+      }
+    }"#,
+    )
+    .expect("parse boots pdb");
+
+    let prices = SolverPrices::test_fixture();
+    let epd = prices.effective_epd();
+    let league = "Conquerors of Wraeclast";
+    let dir = std::env::temp_dir().join(format!("poe2-k13-junk-boots-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+
+    let mut examples: Vec<SlotTrainingExample> = Vec::new();
+    // 18 jackpot 2S high-ES + 35% MS + Horror boots (40-48d)
+    for i in 0..18 {
+        examples.push(SlotTrainingExample {
+            base_type: "Sekhema Sandals".into(),
+            price_ex: (40.0 + (i as f64) * 0.45) * epd,
+            features: vec![
+                ("Energy Shield: #".into(), 260.0 + (i as f64) * 3.0),
+                ("Rune Sockets: #".into(), 2.0),
+                ("+# to maximum Energy Shield".into(), 52.0),
+                ("#% increased Movement Speed".into(), 35.0),
+                ("#% increased effect of Socketed Augment Items".into(), 60.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+    }
+    // 18 normal 0S/1S mid/low boots (0.04-0.60d)
+    for i in 0..18 {
+        let sock = if i % 2 == 0 { 0.0 } else { 1.0 };
+        examples.push(SlotTrainingExample {
+            base_type: "Linen Boots".into(),
+            price_ex: (0.04 + (i as f64) * 0.03) * epd,
+            features: vec![
+                ("Energy Shield: #".into(), 30.0 + (i as f64) * 2.0),
+                ("Rune Sockets: #".into(), sock),
+                ("+# to maximum Life".into(), 18.0),
+                ("+#% to Fire Resistance".into(), 10.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+    }
+    // 14 normal 1S decent boots with 30% MS + Flat ES (0.50-1.10d — still nowhere near 45d!)
+    for i in 0..14 {
+        examples.push(SlotTrainingExample {
+            base_type: "Linen Boots".into(),
+            price_ex: (0.50 + (i as f64) * 0.04) * epd,
+            features: vec![
+                ("Energy Shield: #".into(), 95.0 + (i as f64) * 2.0),
+                ("Rune Sockets: #".into(), 1.0),
+                ("+# to maximum Energy Shield".into(), 52.0),
+                ("#% increased Movement Speed".into(), 30.0),
+                ("#% increased effect of Socketed Augment Items".into(), 60.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+    }
+    // 14 clean Normal 2S bases (1.0d)
+    for _ in 0..14 {
+        examples.push(SlotTrainingExample {
+            base_type: "Sekhema Sandals".into(),
+            price_ex: 1.0 * epd,
+            features: vec![
+                ("Energy Shield: #".into(), 55.0),
+                ("Rune Sockets: #".into(), 2.0),
+                ("Item Rarity: Normal".into(), 1.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+    }
+
+    let mut model = LocalFactorModel::new(league);
+    let empty_ov = ModelOverridesFile::default();
+    assert!(model.fit_slot_from_examples(&empty_ov, "Boots (INT)", &examples, 1_750_000_000) > 0);
+
+    // 1. Verify `discover_slot_archetypes` isolates the 2S Horror cluster from `min_sockets = 0`!
+    let discovered = discover_slot_archetypes("Boots (INT)", &examples, epd, &pdb);
+    assert!(
+        discovered.iter().any(|a| a.min_sockets >= 2 && a.market_price_div >= 30.0),
+        "2S high-ES Horror archetype must be learned at min_sockets >= 2: {discovered:?}"
+    );
+    assert!(
+        !discovered.iter().any(|a| a.min_sockets == 0 && a.market_price_div >= 20.0),
+        "min_sockets == 0 bucket must NEVER absorb the 45d 2S Horror cluster: {discovered:?}"
+    );
+
+    // 2. Inject a legacy poisoned `min_sockets = 0`, `market_price_div = 45.0d` archetype directly
+    //    and verify `mdp_policy.rs` grounds `V_target` on this exact `0S i79` Linen Boots base!
+    model.slots.get_mut("Boots (INT)").unwrap().archetypes = vec![LearnedCraftArchetype {
+        min_sockets: 0,
+        target_families: vec![
+            ("suffix".into(), "SoulCore".into(), 1),
+            ("prefix".into(), "LocalEnergyShield".into(), 1),
+            ("prefix".into(), "MovementVelocity".into(), 2),
+        ],
+        market_price_div: 45.0,
+        base_cost_div: 0.20,
+        support: 18,
+    }];
+    save_local_factor_model_atomic(&dir, &model).expect("save boots model");
+
+    let plain_ctrlc_t7_t8_junk_boots = "\
+Item Class: Boots
+Rarity: Rare
+Bramble Pace
+Linen Boots
+--------
+Energy Shield: 32
+--------
+Item Level: 79
+--------
++18 to maximum Life
++14 to maximum Mana
++10% to Fire Resistance
++9% to Cold Resistance";
+
+    let parsed = parse_poe2_item(plain_ctrlc_t7_t8_junk_boots, &pdb).expect("parse junk boots");
+    let pred = model.predict_item_local(
+        &empty_ov,
+        &parsed.slot_key,
+        &parsed.base_type,
+        plain_ctrlc_t7_t8_junk_boots,
+        &parsed,
+        epd,
+    );
+    let pricing = V3PriceVerdict {
+        fair_div: pred.price_div.max(0.04),
+        fast_div: (pred.price_div * 0.85).max(0.03),
+        as_is_ml_div: pred.price_div.max(0.04),
+        source: V3PriceSource::LocalModel,
+        reliability: PriceReliability::High,
+        ml_estimate: Some(pred.to_poe2price_estimate(league, "h", &parsed.base_type, epd)),
+        ..Default::default()
+    };
+    let req = CraftAdvisorRequest {
+        item_text: plain_ctrlc_t7_t8_junk_boots,
+        league,
+        league_dir: &dir,
+        pdb: &pdb,
+        prices: &prices,
+        allow_live_comps: false,
+        no_cache: true,
+        min_craft_net_div: 0.10,
+        poesessid: None,
+        bin_override: None,
+    };
+    let rep = advise_item_v3_with_evaluator(&req, pricing, |texts| {
+        crate::craft_advisor::eval::price_outcome_texts_with_local_model(
+            texts, league, &dir, epd, true, true, None, &pdb,
+        )
+    })
+    .expect("advise junk boots");
+
+    assert!(
+        rep.verdict.ev_div <= 2.5,
+        "0S i79 junk boots MUST NOT emit fantasy 42d 3-to-1 MDP EV! Got verdict: {:?}",
+        rep.verdict
+    );
+    assert_ne!(
+        rep.verdict.move_id, "mdp_restart_3to1",
+        "0S i79 junk boots MUST NOT recommend 3-to-1 Reforge MDP! Got verdict: {:?}",
+        rep.verdict
+    );
+    for mv in &rep.alternatives {
+        if mv.badge == "MDP" {
+            assert!(
+                mv.ev_div <= 2.5,
+                "Grounded MDP on 0S i79 junk boots must stay <= 2.5d, got: {mv:?}"
+            );
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// k13 Part 1 Regression Test #2:
+/// On `2S i82 Vaal Gloves` (Normal / Magic / Rare brick / 1-Fractured T1 Flat ES), grounded MDP
+/// STILL produces sensible positive-EV recommendations, AND risky/destructive MDP moves
+/// (`3-to-1 Reforge`, `Chaos`) carry `is_zero_risk == false` with honest `expected_downside_div > 0`
+/// while deterministic open-slot moves (`Perfect Transmute` / `Perfect Augment`) remain zero-risk.
+#[test]
+fn k13_2s_vaal_gloves_mdp_grounded_positive_ev_and_honest_risk_hurdle() {
+    use crate::live_comps::PriceReliability;
+    use crate::local_model::{
+        LocalFactorModel, ModelOverridesFile, SlotTrainingExample, discover_slot_archetypes,
+        save_local_factor_model_atomic,
+    };
+
+    let pdb = Poe2Db::load_from_str(
+        r#"{
+      "Gloves (INT)": {
+        "prefix": [
+          {"family":"LocalEnergyShield","tags":["defences"],"tiers":[
+            {"ilvl":78,"weight":250,"str":"+(50—60) to maximum Energy Shield","name":"Resplendent"},
+            {"ilvl":60,"weight":700,"str":"+(38—49) to maximum Energy Shield","name":"Incandescent"},
+            {"ilvl":33,"weight":1000,"str":"+(19—27) to maximum Energy Shield","name":"Blazing"}
+          ]},
+          {"family":"LocalIncreasedEnergyShieldPercent","tags":["defences"],"tiers":[
+            {"ilvl":78,"weight":250,"str":"(80—95)% increased Energy Shield","name":"Unfaltering"},
+            {"ilvl":60,"weight":700,"str":"(65—79)% increased Energy Shield","name":"Indomitable"},
+            {"ilvl":33,"weight":1000,"str":"(35—49)% increased Energy Shield","name":"Resolute"}
+          ]},
+          {"family":"IncreasedLife","tags":["life"],"tiers":[
+            {"ilvl":72,"weight":600,"str":"+(70—79) to maximum Life","name":"Athlete's"},
+            {"ilvl":36,"weight":1200,"str":"+(30—39) to maximum Life","name":"Stalwart"}
+          ]},
+          {"family":"IncreasedMana","tags":["mana"],"tiers":[
+            {"ilvl":65,"weight":800,"str":"+(55—65) to maximum Mana","name":"Sapphire"},
+            {"ilvl":20,"weight":1400,"str":"+(15—25) to maximum Mana","name":"Lapis"}
+          ]},
+          {"family":"AddedPhysicalDamage","tags":["attack"],"tiers":[
+            {"ilvl":40,"weight":1200,"str":"Adds (4—6) to (8—10) Physical Damage to Attacks","name":"Vicious"}
+          ]}
+        ],
+        "suffix": [
+          {"family":"FireResistance","tags":["fire","resistance"],"tiers":[
+            {"ilvl":72,"weight":800,"str":"+(36—40)% to Fire Resistance","name":"of the Magma"}
+          ]},
+          {"family":"ColdResistance","tags":["cold","resistance"],"tiers":[
+            {"ilvl":72,"weight":800,"str":"+(36—40)% to Cold Resistance","name":"of the Polar"}
+          ]},
+          {"family":"Intelligence","tags":["attribute"],"tiers":[
+            {"ilvl":70,"weight":800,"str":"+(25—30) to Intelligence","name":"of the Genius"}
+          ]},
+          {"family":"IgniteDuration","tags":[],"tiers":[
+            {"ilvl":35,"weight":1800,"str":"(12—16)% reduced Ignite Duration on you","name":"of Dousing"}
+          ]}
+        ],
+        "desecrated_prefix": [],
+        "desecrated_suffix": [],
+        "essence": [],
+        "perfect_essence": [
+          {"gen":"suffix","ilvl":1,"name":"Essence of Horror","family":"SoulCore","is_alloy":false,"str":"60% increased effect of Socketed Augment Items"}
+        ]
+      }
+    }"#,
+    )
+    .expect("parse gloves pdb");
+
+    let prices = SolverPrices::test_fixture();
+    let epd = prices.effective_epd();
+    let league = "Conquerors of Wraeclast";
+    let dir = std::env::temp_dir().join(format!("poe2-k13-2s-gloves-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+
+    let mut examples: Vec<SlotTrainingExample> = Vec::new();
+    for i in 0..18 {
+        examples.push(SlotTrainingExample {
+            base_type: "Vaal Gloves".into(),
+            price_ex: (34.0 + (i as f64) * 0.4) * epd,
+            features: vec![
+                ("Energy Shield: #".into(), 295.0 + (i as f64) * 3.0),
+                ("Rune Sockets: #".into(), 2.0),
+                ("+# to maximum Energy Shield".into(), 56.0),
+                ("#% increased Energy Shield".into(), 90.0),
+                ("#% increased effect of Socketed Augment Items".into(), 60.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+    }
+    for i in 0..14 {
+        examples.push(SlotTrainingExample {
+            base_type: "Vaal Gloves".into(),
+            price_ex: (6.0 + (i as f64) * 0.15) * epd,
+            features: vec![
+                ("Energy Shield: #".into(), 250.0 + (i as f64) * 3.0),
+                ("Rune Sockets: #".into(), 2.0),
+                ("+# to maximum Energy Shield".into(), 55.0),
+                ("#% increased Energy Shield".into(), 88.0),
+                ("+#% to Cold Resistance".into(), 38.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+    }
+    for i in 0..16 {
+        examples.push(SlotTrainingExample {
+            base_type: "Vaal Gloves".into(),
+            price_ex: (0.45 + (i as f64) * 0.015) * epd,
+            features: vec![
+                ("Energy Shield: #".into(), 51.0 + (i as f64)),
+                ("Rune Sockets: #".into(), 2.0),
+                ("#% increased effect of Socketed Augment Items".into(), 60.0),
+                ("+# to maximum Mana".into(), 30.0),
+                ("+#% to Fire Resistance".into(), 38.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+    }
+    for i in 0..14 {
+        examples.push(SlotTrainingExample {
+            base_type: "Vaal Gloves".into(),
+            price_ex: (0.40 + (i as f64) * 0.01) * epd,
+            features: vec![
+                ("Energy Shield: #".into(), 51.0 + (i as f64)),
+                ("Rune Sockets: #".into(), 2.0),
+                ("+# to maximum Mana".into(), 30.0),
+                ("+#% to Cold Resistance".into(), 38.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+    }
+    for _ in 0..12 {
+        examples.push(SlotTrainingExample {
+            base_type: "Vaal Gloves".into(),
+            price_ex: 1.0 * epd,
+            features: vec![
+                ("Energy Shield: #".into(), 51.0),
+                ("Rune Sockets: #".into(), 2.0),
+                ("Item Rarity: Normal".into(), 1.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+    }
+
+    let mut model = LocalFactorModel::new(league);
+    let empty_ov = ModelOverridesFile::default();
+    assert!(model.fit_slot_from_examples(&empty_ov, "Gloves (INT)", &examples, 1_750_000_000) > 0);
+    let archetypes = discover_slot_archetypes("Gloves (INT)", &examples, epd, &pdb);
+    assert!(!archetypes.is_empty());
+    model.slots.get_mut("Gloves (INT)").unwrap().archetypes = archetypes;
+    save_local_factor_model_atomic(&dir, &model).expect("save gloves model");
+
+    let run = |txt: &str, floor_div: f64| {
+        let parsed = parse_poe2_item(txt, &pdb).expect("parse gloves");
+        let pred = model.predict_item_local(&empty_ov, &parsed.slot_key, &parsed.base_type, txt, &parsed, epd);
+        let fair = pred.price_div.max(floor_div);
+        let pricing = V3PriceVerdict {
+            fair_div: fair,
+            fast_div: fair * 0.85,
+            as_is_ml_div: fair,
+            source: V3PriceSource::LocalModel,
+            reliability: PriceReliability::High,
+            ml_estimate: Some(pred.to_poe2price_estimate(league, "h", &parsed.base_type, epd)),
+            ..Default::default()
+        };
+        let (cands, _) = generate_candidate_moves_with_model(
+            &parsed, txt, &pdb, &prices, &pricing, &model, &empty_ov,
+        );
+        let req = CraftAdvisorRequest {
+            item_text: txt,
+            league,
+            league_dir: &dir,
+            pdb: &pdb,
+            prices: &prices,
+            allow_live_comps: false,
+            no_cache: true,
+            min_craft_net_div: 0.10,
+            poesessid: None,
+            bin_override: None,
+        };
+        let rep = advise_item_v3_with_evaluator(&req, pricing, |texts| {
+            crate::craft_advisor::eval::price_outcome_texts_with_local_model(
+                texts, league, &dir, epd, true, true, None, &pdb,
+            )
+        })
+        .expect("advise 2S gloves");
+        (cands, rep)
+    };
+
+    // 1. Normal 2S Vaal Gloves -> positive-EV zero-risk MDP
+    let normal_2s = "\
+Item Class: Gloves
+Rarity: Normal
+Vaal Gloves
+--------
+Energy Shield: 51
+--------
+Sockets: S S
+--------
+Item Level: 82";
+    let (cands_n, rep_n) = run(normal_2s, 1.0);
+    let mdp_n = cands_n.iter().find(|c| c.badge == "MDP").expect("Normal 2S MDP candidate");
+    assert!(mdp_n.is_zero_risk, "Normal 2S Transmute MDP must be zero-risk");
+    assert_eq!(rep_n.verdict.badge, "MDP");
+    assert!(rep_n.verdict.net_div > 5.0, "Normal 2S MDP must have strong positive net EV: {:?}", rep_n.verdict);
+
+    // 2. Magic 2S Vaal Gloves -> positive-EV zero-risk MDP
+    let magic_2s = "\
+Item Class: Gloves
+Rarity: Magic
+Vaal Gloves of the Magma
+--------
+Energy Shield: 51
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Suffix Modifier \"of the Magma\" (Tier: 1) }
++38(36-40)% to Fire Resistance";
+    let (cands_m, rep_m) = run(magic_2s, 0.9);
+    let mdp_m = cands_m.iter().find(|c| c.badge == "MDP").expect("Magic 2S MDP candidate");
+    assert!(mdp_m.is_zero_risk, "Magic 2S open-slot Augment MDP must be zero-risk");
+    assert_eq!(rep_m.verdict.badge, "MDP");
+    assert!(rep_m.verdict.net_div > 5.0);
+
+    // 3. Rare 3P/3S brick 2S Vaal Gloves -> risky 3-to-1 Reforge MDP (`is_zero_risk == false`,
+    //    honest `expected_downside_div > 0.0`!)
+    let rare_brick = "\
+Item Class: Gloves
+Rarity: Rare
+Grim Clutches
+Vaal Gloves
+--------
+Energy Shield: 51
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Lapis\" (Tier: 1) }
++20 to maximum Mana
+{ Prefix Modifier \"Vicious\" (Tier: 1) }
+Adds 5 to 9 Physical Damage to Attacks
+{ Prefix Modifier \"Stalwart\" (Tier: 2) }
++35 to maximum Life
+{ Suffix Modifier \"of the Magma\" (Tier: 1) }
++38% to Fire Resistance
+{ Suffix Modifier \"of the Genius\" (Tier: 1) }
++28 to Intelligence
+{ Suffix Modifier \"of Dousing\" (Tier: 1) }
+14% reduced Ignite Duration on you";
+    let (cands_b, rep_b) = run(rare_brick, 0.90);
+    let mdp_b = cands_b.iter().find(|c| c.badge == "MDP").expect("Rare brick MDP candidate");
+    assert!(
+        !mdp_b.is_zero_risk,
+        "Destructive MDP action ({}) must have is_zero_risk == false!",
+        mdp_b.short_name
+    );
+    let mdp_b_eval = std::iter::once(&rep_b.verdict)
+        .chain(rep_b.alternatives.iter())
+        .find(|m| m.badge == "MDP")
+        .expect("evaluated Rare brick MDP");
+    assert!(
+        mdp_b_eval.expected_downside_div > 0.0,
+        "Risky MDP move ({}) on 0.90d item must expose honest expected_downside_div > 0: {mdp_b_eval:?}",
+        mdp_b_eval.short_name
+    );
+    assert!(mdp_b_eval.net_div > 5.0);
+
+    // 4. 1-Fractured T1 Flat ES 2S Vaal Gloves -> positive-EV non-restart MDP (never 3-to-1!)
+    let frac_t1_es = "\
+Item Class: Gloves
+Rarity: Rare
+Grim Clutches
+Vaal Gloves
+--------
+Energy Shield: 106 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Resplendent\" (Tier: 1) }
++55(50-60) to maximum Energy Shield (fractured)
+{ Prefix Modifier \"Lapis\" (Tier: 2) }
++20 to maximum Mana
+{ Suffix Modifier \"of the Magma\" (Tier: 1) }
++38% to Fire Resistance
+{ Suffix Modifier \"of Dousing\" (Tier: 1) }
+14% reduced Ignite Duration on you
+--------
+Fractured Item";
+    let (cands_f, rep_f) = run(frac_t1_es, 3.0);
+    let mdp_f = cands_f.iter().find(|c| c.badge == "MDP").expect("1-Fractured T1 ES MDP candidate");
+    assert_ne!(
+        mdp_f.move_id, "mdp_restart_3to1",
+        "1-Fractured T1 Flat ES gloves must NEVER emit 3-to-1 Reforge!"
+    );
+    let mdp_f_eval = std::iter::once(&rep_f.verdict)
+        .chain(rep_f.alternatives.iter())
+        .find(|m| m.badge == "MDP")
+        .expect("evaluated 1-Fractured MDP");
+    assert!(
+        mdp_f_eval.net_div > 2.0,
+        "1-Fractured T1 Flat ES 2S gloves MDP must remain strongly positive EV: {mdp_f_eval:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

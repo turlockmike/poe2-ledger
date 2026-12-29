@@ -25,7 +25,7 @@ mod golden_tests;
 #[cfg(test)]
 mod tests;
 
-use crate::local_model::{load_local_factor_model_cached, load_model_overrides_cached};
+use crate::local_model::{load_local_factor_model_cached_arc, load_model_overrides_cached_arc};
 use crate::v3_pricer::{
     V3PriceRequest, V3PriceSource, V3PriceVerdict, finish_stage_b_live_comps, stage_a_price_item_v3,
 };
@@ -235,8 +235,9 @@ where
     on_preview(preview_report);
 
     // 3. Generate candidate moves (<1ms) using Stage A pricing + live learned local model & poe2db
-    let local_model = load_local_factor_model_cached(req.league_dir, req.league);
-    let model_overrides = load_model_overrides_cached(req.league_dir);
+    let _pool_cache_guard = pool_eval::enter_scoped_pool_cache();
+    let local_model = load_local_factor_model_cached_arc(req.league_dir, req.league);
+    let model_overrides = load_model_overrides_cached_arc(req.league_dir);
     let (raw_candidates, mut warnings) = moves::generate_candidate_moves_with_model(
         &parsed,
         req.item_text,
@@ -260,14 +261,11 @@ where
             let stage_b_handle = scope.spawn(|| finish_stage_b_live_comps(&price_req, stage_a));
             let batch_prices = if run_stage_c {
                 let refs: Vec<&str> = collected.unique_texts.iter().map(String::as_str).collect();
-                eval::price_outcome_texts_with_local_model(
+                eval::price_outcome_texts_with_loaded_model(
                     &refs,
-                    req.league,
-                    req.league_dir,
+                    &local_model,
+                    &model_overrides,
                     req.prices.effective_epd(),
-                    false,
-                    req.no_cache,
-                    req.bin_override,
                     req.pdb,
                 )
             } else {
@@ -299,14 +297,11 @@ where
         &batch_prices,
         &bellman,
         |texts| {
-            eval::price_outcome_texts_with_local_model(
+            eval::price_outcome_texts_with_loaded_model(
                 texts,
-                req.league,
-                req.league_dir,
+                &local_model,
+                &model_overrides,
                 req.prices.effective_epd(),
-                false,
-                req.no_cache,
-                req.bin_override,
                 req.pdb,
             )
         },
@@ -400,8 +395,9 @@ where
             pricing.reliability = crate::live_comps::PriceReliability::Low;
         }
     }
-    let local_model = load_local_factor_model_cached(req.league_dir, req.league);
-    let model_overrides = load_model_overrides_cached(req.league_dir);
+    let _pool_cache_guard = pool_eval::enter_scoped_pool_cache();
+    let local_model = load_local_factor_model_cached_arc(req.league_dir, req.league);
+    let model_overrides = load_model_overrides_cached_arc(req.league_dir);
     let (raw_candidates, warnings) = moves::generate_candidate_moves_with_model(
         &parsed,
         req.item_text,

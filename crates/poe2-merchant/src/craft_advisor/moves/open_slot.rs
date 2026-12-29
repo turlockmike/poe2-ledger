@@ -519,28 +519,22 @@ impl JewelleryQualityContext {
                 }
             }
             let epd = ctx.prices.effective_epd();
-            let q0_pred = ctx
-                .model
-                .predict_item_local(
-                    ctx.overrides,
-                    &q0_parsed.slot_key,
-                    &q0_parsed.base_type,
-                    &q0_text,
-                    &q0_parsed,
-                    epd,
-                )
-                .price_div;
-            let cur_pred = ctx
-                .model
-                .predict_item_local(
-                    ctx.overrides,
-                    &ctx.parsed.slot_key,
-                    &ctx.parsed.base_type,
-                    ctx.item_text,
-                    ctx.parsed,
-                    epd,
-                )
-                .price_div;
+            let q0_pred = ctx.model.predict_item_local_scalar(
+                ctx.overrides,
+                &q0_parsed.slot_key,
+                &q0_parsed.base_type,
+                &q0_text,
+                &q0_parsed,
+                epd,
+            );
+            let cur_pred = ctx.model.predict_item_local_scalar(
+                ctx.overrides,
+                &ctx.parsed.slot_key,
+                &ctx.parsed.base_type,
+                ctx.item_text,
+                ctx.parsed,
+                epd,
+            );
             let q0_root_div = if q0_pred > 0.0 && cur_pred > 0.0 {
                 ctx.root_div * (q0_pred / cur_pred).clamp(0.1, 1.0)
             } else {

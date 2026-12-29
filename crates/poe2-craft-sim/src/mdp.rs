@@ -13,11 +13,12 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::fmt;
+use std::rc::Rc;
 
 use poe2_craft_solver::estimates::{
     BONE_PREFIX_CHANCE, BONE_SIDE, CATALYST_BASE_QUALITY, CATALYST_GAIN, CATALYST_WEIGHT,
-    Estimate, HIDDEN_ORDINARY_WEIGHTS, SIDE_BY_WEIGHT, SIDE_SPLIT, catalyst_weight_multiplier,
-    expected_catalysts_for_quality,
+    Estimate, HIDDEN_ORDINARY_WEIGHTS, HIDDEN_WEIGHT, SIDE_BY_WEIGHT, SIDE_SPLIT,
+    catalyst_weight_multiplier, expected_catalysts_for_quality,
 };
 use poe2_craft_solver::orbs::ABYSSAL_LORD_OMENS;
 use poe2_craft_solver::poe2db::{EssenceMod, Poe2Db, PooledTier};
@@ -644,6 +645,66 @@ fn side_to_str(side: AffixSide) -> &'static str {
 
 type CachedAlchemyTransitions = (Vec<(MdpState, f64)>, Vec<&'static Estimate>);
 
+/// Memo key for Well of Souls reveal evaluations: `(hit_mask, junk_p, junk_s, side_bit,
+/// bone_min_ilvl, lord_idx)` where `lord_idx == 0` is plain Desecration and `1..=3` index
+/// `ABYSSAL_LORD_OMENS`.
+type WellMemoKey = (u8, u8, u8, u8, u8, u8);
+
+#[derive(Clone)]
+struct CachedWellEval {
+    lord_has_target: bool,
+    ordinary_choices: usize,
+    p_any_0: f64,
+    shares: Vec<(usize, f64)>,
+    share_sum: f64,
+    estimates: Vec<&'static Estimate>,
+}
+
+struct FastOrdTier {
+    weight: u32,
+    catalyst_mask: u16,
+    weight_known: bool,
+    target_bits: u8,
+}
+
+struct FastOrdFamily {
+    fam_id: usize,
+    family: String,
+    tiers: Vec<FastOrdTier>,
+}
+
+struct FastOrdPool {
+    families: Vec<FastOrdFamily>,
+    has_unknown: bool,
+}
+
+struct FastDesecTier {
+    fam_id: usize,
+    family: String,
+    weight: u32,
+    weight_known: bool,
+    target_bits: u8,
+}
+
+struct FastDesecPool {
+    tiers: Vec<FastDesecTier>,
+    has_unknown: bool,
+}
+
+struct PrecompEssence {
+    name: String,
+    side: AffixSide,
+    fam_id: usize,
+    target_bits: u8,
+    is_breach: bool,
+}
+
+fn median_positive_weight(known: impl Iterator<Item = u32>) -> Option<u32> {
+    let mut vals: Vec<u32> = known.filter(|&w| w > 0).collect();
+    vals.sort_unstable();
+    vals.get(vals.len() / 2).copied()
+}
+
 struct CraftMdpBuilder<'a> {
     db: &'a Poe2Db,
     prices: &'a SolverPrices,
@@ -664,10 +725,25 @@ struct CraftMdpBuilder<'a> {
     /// Bitmask of targets exclusively produced by `Essence of the Breach` (`{ Fractured, Crafted }`),
     /// derived strictly from `slot_db`: once present, these hits are always fractured and hold `{ Crafted }`.
     breach_target_mask: u8,
+    /// Interned family strings across pools, targets, and essences for O(1) blocked checks.
+    fam_names: Vec<String>,
+    fam_to_id: HashMap<String, usize>,
+    /// Memoized per-family blocked bitvec keyed by `(hit_mask, junk_p, junk_s)`.
+    blocked_fam_memo: HashMap<(u8, u8, u8), Rc<Vec<bool>>>,
+    /// Lazily precomputed unfiltered ordinary pools keyed by `(side_bit, min_ilvl)`.
+    ord_pool_cache: HashMap<(u8, u8), Rc<FastOrdPool>>,
+    /// Lazily precomputed unfiltered desecrated-only pools keyed by `(side_bit, lord_idx)`.
+    desec_pool_cache: HashMap<(u8, u8), Rc<FastDesecPool>>,
+    /// Precomputed Magic-to-Rare essences (`slot_db.essence`) with resolved target bitmasks.
+    magic_essences: Vec<PrecompEssence>,
+    /// Precomputed Rare-to-Rare essences/alloys (`slot_db.perfect_essence`) with resolved target bitmasks.
+    rare_essences: Vec<PrecompEssence>,
     /// Memoized add distributions keyed by `(rarity, hit_mask, junk_p, junk_s, side, min_ilvl, cat_tag_bit)`.
     add_memo: HashMap<AddMemoKey, AddDist>,
     /// Memoized Orb of Alchemy 2P+2S distributions keyed by post-wipe base `MdpState`.
     alchemy_memo: HashMap<MdpState, CachedAlchemyTransitions>,
+    /// Memoized Well of Souls reveal evaluations keyed by `(hit_mask, junk_p, junk_s, side, min_ilvl, lord_idx)`.
+    well_memo: HashMap<WellMemoKey, CachedWellEval>,
     /// All unpriced currencies skipped during action generation.
     missing_prices: BTreeSet<String>,
 }
@@ -1017,7 +1093,83 @@ impl<'a> CraftMdpBuilder<'a> {
 
         let goal_mask = (1u8 << targets.len()) - 1;
 
-        Ok(Self {
+        let mut fam_names: Vec<String> = Vec::with_capacity(64);
+        let mut fam_to_id: HashMap<String, usize> = HashMap::with_capacity(64);
+        let mut intern_fam = |fam: &str| -> usize {
+            if let Some(&id) = fam_to_id.get(fam) {
+                return id;
+            }
+            let id = fam_names.len();
+            fam_names.push(fam.to_string());
+            fam_to_id.insert(fam.to_string(), id);
+            id
+        };
+
+        if let Some(slot_db) = db.slot_db(&slot_key) {
+            for f in &slot_db.prefix {
+                intern_fam(&f.family);
+            }
+            for f in &slot_db.suffix {
+                intern_fam(&f.family);
+            }
+            for d in &slot_db.desecrated_prefix {
+                intern_fam(&d.family);
+            }
+            for d in &slot_db.desecrated_suffix {
+                intern_fam(&d.family);
+            }
+            for e in slot_db.essence.iter().chain(slot_db.perfect_essence.iter()) {
+                intern_fam(&e.family);
+            }
+        }
+        for t in &targets {
+            for fc in &t.families_canonical {
+                intern_fam(fc);
+            }
+        }
+
+        let mut precomp_essences = |src: &[EssenceMod]| -> Vec<PrecompEssence> {
+            let mut out = Vec::new();
+            for ess in src {
+                if ess.name.trim().is_empty()
+                    || ess.name.eq_ignore_ascii_case("Essence of the Abyss")
+                {
+                    continue;
+                }
+                let ess_side = if ess.side.eq_ignore_ascii_case("prefix") {
+                    AffixSide::Prefix
+                } else if ess.side.eq_ignore_ascii_case("suffix") {
+                    AffixSide::Suffix
+                } else {
+                    continue;
+                };
+                let mut target_bits = 0u8;
+                for (i, t) in targets.iter().enumerate() {
+                    if essence_matches_target_in(db, &slot_key, ess, t) {
+                        target_bits |= 1u8 << i;
+                    }
+                }
+                let fam_id = intern_fam(&ess.family);
+                out.push(PrecompEssence {
+                    name: ess.name.clone(),
+                    side: ess_side,
+                    fam_id,
+                    target_bits,
+                    is_breach: ess.name.eq_ignore_ascii_case("Essence of the Breach"),
+                });
+            }
+            out
+        };
+        let (magic_essences, rare_essences) = if let Some(slot_db) = db.slot_db(&slot_key) {
+            (
+                precomp_essences(&slot_db.essence),
+                precomp_essences(&slot_db.perfect_essence),
+            )
+        } else {
+            (Vec::new(), Vec::new())
+        };
+
+        let mut builder = Self {
             db,
             prices,
             spec,
@@ -1033,10 +1185,153 @@ impl<'a> CraftMdpBuilder<'a> {
             junk_candidates_s,
             target_cat_masks,
             breach_target_mask,
+            fam_names,
+            fam_to_id,
+            blocked_fam_memo: HashMap::new(),
+            ord_pool_cache: HashMap::new(),
+            desec_pool_cache: HashMap::new(),
+            magic_essences,
+            rare_essences,
             add_memo: HashMap::new(),
             alchemy_memo: HashMap::new(),
+            well_memo: HashMap::new(),
             missing_prices: BTreeSet::new(),
-        })
+        };
+        // Seed `min_ilvl = 0` pools from the already-built `p_pool` / `s_pool` (0 redundant DB calls!).
+        let p0_fast = builder.compile_ord_pool(AffixSide::Prefix, p_pool);
+        let s0_fast = builder.compile_ord_pool(AffixSide::Suffix, s_pool);
+        builder.ord_pool_cache.insert((0, 0), Rc::new(p0_fast));
+        builder.ord_pool_cache.insert((1, 0), Rc::new(s0_fast));
+        Ok(builder)
+    }
+
+    fn intern_fam(&mut self, fam: &str) -> usize {
+        if let Some(&id) = self.fam_to_id.get(fam) {
+            return id;
+        }
+        let id = self.fam_names.len();
+        self.fam_names.push(fam.to_string());
+        self.fam_to_id.insert(fam.to_string(), id);
+        self.blocked_fam_memo.clear();
+        id
+    }
+
+    fn blocked_fam_mask(&mut self, hit_mask: u8, junk_p: u8, junk_s: u8) -> Rc<Vec<bool>> {
+        let key = (hit_mask, junk_p, junk_s);
+        if let Some(hit) = self.blocked_fam_memo.get(&key) {
+            return Rc::clone(hit);
+        }
+        let blocked = self.blocked_families(hit_mask, junk_p, junk_s);
+        let mask: Vec<bool> = self
+            .fam_names
+            .iter()
+            .map(|fam| blocked.iter().any(|b| shares_group(b, fam)))
+            .collect();
+        let rc = Rc::new(mask);
+        self.blocked_fam_memo.insert(key, Rc::clone(&rc));
+        rc
+    }
+
+    fn compile_ord_pool(&mut self, side: AffixSide, tiers: Vec<PooledTier>) -> FastOrdPool {
+        let mut families: Vec<FastOrdFamily> = Vec::new();
+        let mut has_unknown = false;
+        for t in tiers {
+            if !t.weight_known {
+                has_unknown = true;
+            }
+            let fam_id = self.intern_fam(&t.family);
+            let mut target_bits = 0u8;
+            for (i, tgt) in self.targets.iter().enumerate() {
+                if tgt.side == side && tgt.matches_tier(&t) {
+                    target_bits |= 1u8 << i;
+                }
+            }
+            let fast_t = FastOrdTier {
+                weight: t.weight,
+                catalyst_mask: t.catalyst_mask,
+                weight_known: t.weight_known,
+                target_bits,
+            };
+            if let Some(last) = families.last_mut()
+                && last.fam_id == fam_id
+            {
+                last.tiers.push(fast_t);
+            } else {
+                families.push(FastOrdFamily {
+                    fam_id,
+                    family: t.family,
+                    tiers: vec![fast_t],
+                });
+            }
+        }
+        FastOrdPool {
+            families,
+            has_unknown,
+        }
+    }
+
+    fn get_ord_pool(&mut self, side: AffixSide, min_ilvl: u8) -> Rc<FastOrdPool> {
+        let side_bit = u8::from(side == AffixSide::Suffix);
+        let key = (side_bit, min_ilvl);
+        if let Some(hit) = self.ord_pool_cache.get(&key) {
+            return Rc::clone(hit);
+        }
+        let empty = HashSet::new();
+        let (tiers, _) = self.db.build_mod_pool(
+            &self.slot_key,
+            side_to_str(side),
+            min_ilvl,
+            self.spec.ilvl,
+            &empty,
+        );
+        let compiled = Rc::new(self.compile_ord_pool(side, tiers));
+        self.ord_pool_cache.insert(key, Rc::clone(&compiled));
+        compiled
+    }
+
+    fn get_desec_pool(&mut self, side: AffixSide, lord_idx: u8) -> Rc<FastDesecPool> {
+        let side_bit = u8::from(side == AffixSide::Suffix);
+        let key = (side_bit, lord_idx);
+        if let Some(hit) = self.desec_pool_cache.get(&key) {
+            return Rc::clone(hit);
+        }
+        let lord_name_opt = if lord_idx > 0 {
+            ABYSSAL_LORD_OMENS.get((lord_idx - 1) as usize).map(|&(_, n)| n)
+        } else {
+            None
+        };
+        let empty = HashSet::new();
+        let raw = self.db.desecrated_only_pool(
+            &self.slot_key,
+            side_to_str(side),
+            lord_name_opt,
+            self.spec.ilvl,
+            &empty,
+        );
+        let mut tiers = Vec::with_capacity(raw.len());
+        let mut has_unknown = false;
+        for t in raw {
+            if !t.weight_known {
+                has_unknown = true;
+            }
+            let fam_id = self.intern_fam(&t.family);
+            let mut target_bits = 0u8;
+            for (i, tgt) in self.targets.iter().enumerate() {
+                if tgt.side == side && tgt.matches_tier(&t) {
+                    target_bits |= 1u8 << i;
+                }
+            }
+            tiers.push(FastDesecTier {
+                fam_id,
+                family: t.family,
+                weight: t.weight,
+                weight_known: t.weight_known,
+                target_bits,
+            });
+        }
+        let compiled = Rc::new(FastDesecPool { tiers, has_unknown });
+        self.desec_pool_cache.insert(key, Rc::clone(&compiled));
+        compiled
     }
 
     fn hit_counts(&self, hit_mask: u8) -> (u8, u8) {
@@ -1248,36 +1543,63 @@ impl<'a> CraftMdpBuilder<'a> {
         let want_p = matches!(side, AffixSide::Prefix | AffixSide::Both) && open_p > 0;
         let want_s = matches!(side, AffixSide::Suffix | AffixSide::Both) && open_s > 0;
 
-        let blocked = self.blocked_families(hit_mask, junk_p, junk_s);
-        let (p_tiers, unk_p) = if want_p {
-            self.db
-                .build_mod_pool(&self.slot_key, "prefix", min_ilvl, self.spec.ilvl, &blocked)
-        } else {
-            (Vec::new(), 0)
-        };
-        let (s_tiers, unk_s) = if want_s {
-            self.db
-                .build_mod_pool(&self.slot_key, "suffix", min_ilvl, self.spec.ilvl, &blocked)
-        } else {
-            (Vec::new(), 0)
-        };
+        let p_pool_opt = want_p.then(|| self.get_ord_pool(AffixSide::Prefix, min_ilvl));
+        let s_pool_opt = want_s.then(|| self.get_ord_pool(AffixSide::Suffix, min_ilvl));
+        let blocked_mask = self.blocked_fam_mask(hit_mask, junk_p, junk_s);
 
         let cat_mult = if cat_tag_bit != 0 {
             catalyst_weight_multiplier(CATALYST_BASE_QUALITY)
         } else {
             1.0
         };
-        let tier_weight = |t: &PooledTier| -> f64 {
-            let base = f64::from(t.weight);
-            if cat_tag_bit != 0 && (t.catalyst_mask & cat_tag_bit) != 0 {
-                base * cat_mult
-            } else {
-                base
+
+        let compute_side_prior = |pool: &FastOrdPool| -> u32 {
+            if !pool.has_unknown {
+                return 0;
             }
+            median_positive_weight(
+                pool.families
+                    .iter()
+                    .filter(|f| !blocked_mask[f.fam_id])
+                    .flat_map(|f| f.tiers.iter())
+                    .filter(|t| t.weight_known)
+                    .map(|t| t.weight),
+            )
+            .unwrap_or(1000)
+        };
+        let p_prior = p_pool_opt.as_deref().map_or(0, compute_side_prior);
+        let s_prior = s_pool_opt.as_deref().map_or(0, compute_side_prior);
+
+        let side_weight_and_unk = |pool_opt: Option<&FastOrdPool>, prior: u32| -> (f64, usize) {
+            let Some(pool) = pool_opt else {
+                return (0.0, 0);
+            };
+            let mut sum = 0.0_f64;
+            let mut unk = 0usize;
+            for fam in &pool.families {
+                if blocked_mask[fam.fam_id] {
+                    continue;
+                }
+                for t in &fam.tiers {
+                    let raw_w = if t.weight_known {
+                        t.weight
+                    } else {
+                        unk += 1;
+                        prior
+                    };
+                    let base = f64::from(raw_w);
+                    sum += if cat_tag_bit != 0 && (t.catalyst_mask & cat_tag_bit) != 0 {
+                        base * cat_mult
+                    } else {
+                        base
+                    };
+                }
+            }
+            (sum, unk)
         };
 
-        let wp: f64 = p_tiers.iter().map(tier_weight).sum();
-        let ws: f64 = s_tiers.iter().map(tier_weight).sum();
+        let (wp, unk_p) = side_weight_and_unk(p_pool_opt.as_deref(), p_prior);
+        let (ws, unk_s) = side_weight_and_unk(s_pool_opt.as_deref(), s_prior);
 
         let mut estimates: Vec<&'static Estimate> = Vec::new();
         if wp > 0.0 && ws > 0.0 {
@@ -1295,14 +1617,20 @@ impl<'a> CraftMdpBuilder<'a> {
             estimates.push(&CATALYST_GAIN);
         }
 
-        let mut acc: HashMap<AddOutcome, f64> = HashMap::new();
+        let mut hit_probs = [0.0_f64; MAX_MDP_TARGETS];
+        let mut jp_prob = 0.0_f64;
+        let mut js_prob = 0.0_f64;
         let both_active = wp > 0.0 && ws > 0.0;
         let total_w = wp + ws;
+        let unfilled_mask = !hit_mask;
 
-        for (side_kind, tiers, side_w) in [
-            (AffixSide::Prefix, &p_tiers, wp),
-            (AffixSide::Suffix, &s_tiers, ws),
+        for (side_kind, pool_opt, side_w, prior) in [
+            (AffixSide::Prefix, p_pool_opt.as_deref(), wp, p_prior),
+            (AffixSide::Suffix, s_pool_opt.as_deref(), ws, s_prior),
         ] {
+            let Some(pool) = pool_opt else {
+                continue;
+            };
             if side_w <= 0.0 {
                 continue;
             }
@@ -1315,33 +1643,46 @@ impl<'a> CraftMdpBuilder<'a> {
             } else {
                 1.0 / side_w
             };
-            for t in tiers {
-                let w = tier_weight(t);
-                if w <= 0.0 {
+            for fam in &pool.families {
+                if blocked_mask[fam.fam_id] {
                     continue;
                 }
-                let p = w * side_scale;
-                let outcome = self
-                    .first_unfilled_target_match(hit_mask, side_kind, t)
-                    .map(AddOutcome::Hit)
-                    .unwrap_or(if side_kind == AffixSide::Prefix {
-                        AddOutcome::JunkPrefix
+                for t in &fam.tiers {
+                    let raw_w = if t.weight_known { t.weight } else { prior };
+                    if raw_w == 0 {
+                        continue;
+                    }
+                    let base = f64::from(raw_w);
+                    let w = if cat_tag_bit != 0 && (t.catalyst_mask & cat_tag_bit) != 0 {
+                        base * cat_mult
                     } else {
-                        AddOutcome::JunkSuffix
-                    });
-                *acc.entry(outcome).or_insert(0.0) += p;
+                        base
+                    };
+                    let p = w * side_scale;
+                    let avail = t.target_bits & unfilled_mask;
+                    if avail != 0 {
+                        hit_probs[avail.trailing_zeros() as usize] += p;
+                    } else if side_kind == AffixSide::Prefix {
+                        jp_prob += p;
+                    } else {
+                        js_prob += p;
+                    }
+                }
             }
         }
 
-        let mut outcomes: Vec<(AddOutcome, f64)> = acc
-            .into_iter()
-            .filter(|(_, p)| p.is_finite() && *p > 1e-15)
-            .collect();
-        outcomes.sort_by_key(|(o, _)| match *o {
-            AddOutcome::Hit(i) => (0u8, i),
-            AddOutcome::JunkPrefix => (1u8, 0),
-            AddOutcome::JunkSuffix => (2u8, 0),
-        });
+        let mut outcomes: Vec<(AddOutcome, f64)> = Vec::with_capacity(self.targets.len() + 2);
+        for (i, &p) in hit_probs.iter().take(self.targets.len()).enumerate() {
+            if p.is_finite() && p > 1e-15 {
+                outcomes.push((AddOutcome::Hit(i), p));
+            }
+        }
+        if jp_prob.is_finite() && jp_prob > 1e-15 {
+            outcomes.push((AddOutcome::JunkPrefix, jp_prob));
+        }
+        if js_prob.is_finite() && js_prob > 1e-15 {
+            outcomes.push((AddOutcome::JunkSuffix, js_prob));
+        }
 
         let dist = AddDist {
             outcomes,
@@ -1349,20 +1690,6 @@ impl<'a> CraftMdpBuilder<'a> {
         };
         self.add_memo.insert(key, dist.clone());
         dist
-    }
-
-    fn first_unfilled_target_match(
-        &self,
-        hit_mask: u8,
-        side: AffixSide,
-        tier: &PooledTier,
-    ) -> Option<usize> {
-        for (i, t) in self.targets.iter().enumerate() {
-            if (hit_mask & (1u8 << i)) == 0 && t.side == side && t.matches_tier(tier) {
-                return Some(i);
-            }
-        }
-        None
     }
 
     fn add_dist_to_action(
@@ -1415,10 +1742,6 @@ impl<'a> CraftMdpBuilder<'a> {
             .iter()
             .enumerate()
             .any(|(i, t)| (hit_mask & (1u8 << i)) == 0 && t.side == side)
-    }
-
-    fn essence_matches_target(&self, ess: &EssenceMod, target: &CompiledTarget) -> bool {
-        essence_matches_target_in(self.db, &self.slot_key, ess, target)
     }
 
     fn actions_for(&mut self, st: MdpState) -> Vec<RawAction> {
@@ -1710,44 +2033,27 @@ impl<'a> CraftMdpBuilder<'a> {
     }
 
     fn push_magic_essence_actions(&mut self, st: MdpState, out: &mut Vec<RawAction>) {
-        if !self.spec.allow_essences || st.crafted_used {
+        if !self.spec.allow_essences || st.crafted_used || self.magic_essences.is_empty() {
             return;
         }
-        let Some(slot_db) = self.db.slot_db(&self.slot_key) else {
-            return;
-        };
         let (open_p, open_s) = self.open_slots_rare(st);
-        let blocked = self.blocked_families(st.hit_mask, st.junk_p, st.junk_s);
-        let essences: Vec<EssenceMod> = slot_db.essence.clone();
+        let blocked_mask = self.blocked_fam_mask(st.hit_mask, st.junk_p, st.junk_s);
+        let unfilled_mask = !st.hit_mask;
 
-        for ess in &essences {
-            if ess.name.trim().is_empty()
-                || ess.name.eq_ignore_ascii_case("Essence of the Abyss")
-            {
-                continue;
-            }
-            let ess_side = if ess.side.eq_ignore_ascii_case("prefix") {
-                AffixSide::Prefix
-            } else if ess.side.eq_ignore_ascii_case("suffix") {
-                AffixSide::Suffix
-            } else {
-                continue;
-            };
+        for idx in 0..self.magic_essences.len() {
+            let ess_side = self.magic_essences[idx].side;
             if (ess_side == AffixSide::Prefix && open_p == 0)
                 || (ess_side == AffixSide::Suffix && open_s == 0)
             {
                 continue;
             }
-            if blocked.iter().any(|b| shares_group(b, &ess.family)) {
+            let avail = self.magic_essences[idx].target_bits & unfilled_mask;
+            if avail == 0 || blocked_mask[self.magic_essences[idx].fam_id] {
                 continue;
             }
-            let matched_idx = self.targets.iter().enumerate().find_map(|(i, t)| {
-                ((st.hit_mask & (1u8 << i)) == 0 && self.essence_matches_target(ess, t)).then_some(i)
-            });
-            let Some(target_idx) = matched_idx else {
-                continue;
-            };
-            let Some(cost) = price_div_strict(self.prices, &ess.name, &mut self.missing_prices)
+            let target_idx = avail.trailing_zeros() as usize;
+            let ess_name = self.magic_essences[idx].name.clone();
+            let Some(cost) = price_div_strict(self.prices, &ess_name, &mut self.missing_prices)
             else {
                 continue;
             };
@@ -1758,7 +2064,7 @@ impl<'a> CraftMdpBuilder<'a> {
                 ..st
             };
             out.push(RawAction {
-                name: ess.name.clone(),
+                name: ess_name,
                 cost_div: cost,
                 is_restart: false,
                 transitions: vec![(nxt, 1.0)],
@@ -2009,12 +2315,9 @@ impl<'a> CraftMdpBuilder<'a> {
     }
 
     fn push_rare_essence_actions(&mut self, st: MdpState, out: &mut Vec<RawAction>) {
-        if !self.spec.allow_essences || st.crafted_used {
+        if !self.spec.allow_essences || st.crafted_used || self.rare_essences.is_empty() {
             return;
         }
-        let Some(slot_db) = self.db.slot_db(&self.slot_key) else {
-            return;
-        };
         let (open_p, open_s) = self.open_slots_rare(st);
         let (p_hits, s_hits, rem_jp, rem_js) = self.removable_counts(st);
         let unfrac_p = p_hits.len() + usize::from(rem_jp);
@@ -2023,38 +2326,23 @@ impl<'a> CraftMdpBuilder<'a> {
             return;
         }
 
-        let blocked = self.blocked_families(st.hit_mask, st.junk_p, st.junk_s);
-        let essences: Vec<EssenceMod> = slot_db.perfect_essence.clone();
+        let blocked_mask = self.blocked_fam_mask(st.hit_mask, st.junk_p, st.junk_s);
+        let unfilled_mask = !st.hit_mask;
 
-        for ess in &essences {
-            if ess.name.trim().is_empty()
-                || ess.name.eq_ignore_ascii_case("Essence of the Abyss")
-            {
+        for idx in 0..self.rare_essences.len() {
+            let avail = self.rare_essences[idx].target_bits & unfilled_mask;
+            if avail == 0 || blocked_mask[self.rare_essences[idx].fam_id] {
                 continue;
             }
-            let ess_side = if ess.side.eq_ignore_ascii_case("prefix") {
-                AffixSide::Prefix
-            } else if ess.side.eq_ignore_ascii_case("suffix") {
-                AffixSide::Suffix
-            } else {
-                continue;
-            };
-            if blocked.iter().any(|b| shares_group(b, &ess.family)) {
-                continue;
-            }
-            let matched_idx = self.targets.iter().enumerate().find_map(|(i, t)| {
-                ((st.hit_mask & (1u8 << i)) == 0 && self.essence_matches_target(ess, t)).then_some(i)
-            });
-            let Some(target_idx) = matched_idx else {
-                continue;
-            };
-
+            let is_breach = self.rare_essences[idx].is_breach;
             // Live-verified PoE2 1.0 rule: `Essence of the Breach` adds `{ Fractured, Crafted }`
             // and is STRICTLY BLOCKED on already-fractured items (`st.fractured != FRAC_NONE`).
-            let is_breach = ess.name.eq_ignore_ascii_case("Essence of the Breach");
             if is_breach && st.fractured != FRAC_NONE {
                 continue;
             }
+            let target_idx = avail.trailing_zeros() as usize;
+            let ess_side = self.rare_essences[idx].side;
+            let ess_name = self.rare_essences[idx].name.clone();
 
             let open_on_ess = if ess_side == AffixSide::Prefix {
                 open_p
@@ -2097,13 +2385,13 @@ impl<'a> CraftMdpBuilder<'a> {
             };
             if (open_on_ess > 0 || unfrac_on_ess > 0)
                 && let Some(cost) =
-                    price_div_strict(self.prices, &ess.name, &mut self.missing_prices)
+                    price_div_strict(self.prices, &ess_name, &mut self.missing_prices)
             {
                 let transitions =
                     self.removal_transitions(st, bare_remove_side, apply_essence);
                 if !transitions.is_empty() {
                     out.push(RawAction {
-                        name: ess.name.clone(),
+                        name: ess_name.clone(),
                         cost_div: cost,
                         is_restart: false,
                         transitions,
@@ -2129,7 +2417,7 @@ impl<'a> CraftMdpBuilder<'a> {
                 ] {
                     let Some(cost) = sum_prices_div_strict(
                         self.prices,
-                        &[&ess.name, omen_name],
+                        &[&ess_name, omen_name],
                         &mut self.missing_prices,
                     ) else {
                         continue;
@@ -2137,7 +2425,7 @@ impl<'a> CraftMdpBuilder<'a> {
                     let transitions = self.removal_transitions(st, rem_side, apply_essence);
                     if !transitions.is_empty() {
                         out.push(RawAction {
-                            name: format!("{lbl} + {}", ess.name),
+                            name: format!("{lbl} + {ess_name}"),
                             cost_div: cost,
                             is_restart: false,
                             transitions,
@@ -2188,35 +2476,16 @@ impl<'a> CraftMdpBuilder<'a> {
             } else {
                 st.junk_s
             };
-            let blocked_kept = self.blocked_families(st.hit_mask, kept_jp, kept_js);
+            let blocked_kept = self.blocked_fam_mask(st.hit_mask, kept_jp, kept_js);
             let mut best_scrubber: Option<(String, f64)> = None;
             let mut any_unpriced_candidate: Option<String> = None;
 
-            for ess in &essences {
-                if ess.name.trim().is_empty()
-                    || ess.name.eq_ignore_ascii_case("Essence of the Abyss")
-                    || ess.name.eq_ignore_ascii_case("Essence of the Breach")
-                {
-                    continue;
-                }
-                let ess_side = if ess.side.eq_ignore_ascii_case("prefix") {
-                    AffixSide::Prefix
-                } else if ess.side.eq_ignore_ascii_case("suffix") {
-                    AffixSide::Suffix
-                } else {
-                    continue;
-                };
-                if ess_side != frac_side {
-                    continue;
-                }
-                if blocked_kept.iter().any(|b| shares_group(b, &ess.family)) {
+            for ess in &self.rare_essences {
+                if ess.is_breach || ess.side != frac_side || blocked_kept[ess.fam_id] {
                     continue;
                 }
                 // Skip target-matching essences (already handled by the target loop above).
-                let matches_unfilled_target = self.targets.iter().enumerate().any(|(i, t)| {
-                    (st.hit_mask & (1u8 << i)) == 0 && self.essence_matches_target(ess, t)
-                });
-                if matches_unfilled_target {
+                if (ess.target_bits & unfilled_mask) != 0 {
                     continue;
                 }
                 let Some(cost) = self.prices.price_div(&ess.name) else {
@@ -2294,7 +2563,6 @@ impl<'a> CraftMdpBuilder<'a> {
             bone_opts.push((anc, CurrencyGrade::AncientBone.min_ilvl()));
         }
 
-        let blocked = self.blocked_families(st.hit_mask, st.junk_p, st.junk_s);
         let allow_lords_slot = self.spec.allow_lord_omens
             && matches!(self.slot_cat, CAT_WEAPON | CAT_QUIVER | CAT_JEWELLERY);
 
@@ -2336,37 +2604,19 @@ impl<'a> CraftMdpBuilder<'a> {
                     continue;
                 }
 
-                let (base_st, eff_blocked) = if is_full_2frac {
-                    let after_rem = MdpState {
+                let base_st = if is_full_2frac {
+                    MdpState {
                         junk_p: st.junk_p - u8::from(side == AffixSide::Prefix),
                         junk_s: st.junk_s - u8::from(side == AffixSide::Suffix),
                         crafted_used: if st.crafted_junk { false } else { st.crafted_used },
                         crafted_junk: false,
                         ..st
-                    };
-                    let blk =
-                        self.blocked_families(after_rem.hit_mask, after_rem.junk_p, after_rem.junk_s);
-                    (after_rem, blk)
+                    }
                 } else {
-                    (st, blocked.clone())
+                    st
                 };
 
                 let side_str = side_to_str(side);
-                let (ord_tiers, _) = self.db.build_mod_pool(
-                    &self.slot_key,
-                    side_str,
-                    bone_min_ilvl,
-                    self.spec.ilvl,
-                    &eff_blocked,
-                );
-                let desec_tiers = self.db.desecrated_only_pool(
-                    &self.slot_key,
-                    side_str,
-                    None,
-                    self.spec.ilvl,
-                    &eff_blocked,
-                );
-
                 // Base cost for bone (+ side Necromancy omen when opposite side is open OR when
                 // targeting a full 3/3 2-Fractured side to replace the lone unfractured mod).
                 let need_necro_omen = opp_open > 0 || is_full_2frac;
@@ -2388,14 +2638,19 @@ impl<'a> CraftMdpBuilder<'a> {
                 };
 
                 if let Some(base_cost) = bone_side_cost {
-                    let mut all_tiers = ord_tiers.clone();
-                    all_tiers.extend(desec_tiers);
-                    self.push_well_reveal_actions(
+                    let cached = self.eval_well_cached(
+                        base_st.hit_mask,
+                        base_st.junk_p,
+                        base_st.junk_s,
+                        side,
+                        bone_min_ilvl,
+                        0,
+                        &wanted,
+                    );
+                    self.push_well_reveal_actions_from_cached(
                         base_st,
                         side,
-                        &wanted,
-                        &all_tiers,
-                        false,
+                        &cached,
                         base_cost,
                         &format!("{bone_name} ({side_str}){nec_suffix}"),
                         out,
@@ -2405,30 +2660,22 @@ impl<'a> CraftMdpBuilder<'a> {
                 // Abyssal Lord Omens (strictly Weapon / Quiver / Jewellery ONLY, when the Lord's
                 // Desecrated-only pool contains a wanted target on this side!).
                 if allow_lords_slot {
-                    for &(lord_omen, lord_name) in ABYSSAL_LORD_OMENS {
-                        let lord_desec = self.db.desecrated_only_pool(
-                            &self.slot_key,
-                            side_str,
-                            Some(lord_name),
-                            self.spec.ilvl,
-                            &eff_blocked,
+                    for (li, &(lord_omen, _lord_name)) in ABYSSAL_LORD_OMENS.iter().enumerate() {
+                        let cached = self.eval_well_cached(
+                            base_st.hit_mask,
+                            base_st.junk_p,
+                            base_st.junk_s,
+                            side,
+                            bone_min_ilvl,
+                            (li + 1) as u8,
+                            &wanted,
                         );
-                        let lord_has_target = lord_desec.iter().any(|tier| {
-                            wanted.iter().any(|&ti| self.targets[ti].matches_tier(tier))
-                        });
-                        if !lord_has_target {
+                        if !cached.lord_has_target {
                             continue;
                         }
-                        let mut tiers = ord_tiers.clone();
-                        tiers.extend(lord_desec);
-
                         // Skip Ancient bone with Lord Omen if Lord fills all 3 choices (`ordinary_choices == 0`).
-                        if bone_min_ilvl > 0 {
-                            let mods: Vec<DrawMod> = tiers.iter().map(DrawMod::from).collect();
-                            let probe = Draw::well(&mods, true, WELL_CHOICES);
-                            if probe.ordinary_choices() == 0 {
-                                continue;
-                            }
+                        if bone_min_ilvl > 0 && cached.ordinary_choices == 0 {
+                            continue;
                         }
 
                         let lord_cost = if need_necro_omen {
@@ -2445,12 +2692,10 @@ impl<'a> CraftMdpBuilder<'a> {
                             )
                         };
                         let Some(total_cost) = lord_cost else { continue };
-                        self.push_well_reveal_actions(
+                        self.push_well_reveal_actions_from_cached(
                             base_st,
                             side,
-                            &wanted,
-                            &tiers,
-                            true,
+                            &cached,
                             total_cost,
                             &format!("{bone_name} ({side_str}){nec_suffix} + {lord_omen}"),
                             out,
@@ -2493,7 +2738,6 @@ impl<'a> CraftMdpBuilder<'a> {
                         bone_name,
                         bone_min_ilvl,
                         bone_cost,
-                        &blocked,
                         &wanted_p,
                         &wanted_s,
                         out,
@@ -2504,42 +2748,158 @@ impl<'a> CraftMdpBuilder<'a> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn push_well_reveal_actions(
+    fn eval_well_cached(
+        &mut self,
+        hit_mask: u8,
+        junk_p: u8,
+        junk_s: u8,
+        side: AffixSide,
+        bone_min_ilvl: u8,
+        lord_idx: u8,
+        wanted: &[usize],
+    ) -> CachedWellEval {
+        let side_bit = u8::from(side == AffixSide::Suffix);
+        let key: WellMemoKey = (hit_mask, junk_p, junk_s, side_bit, bone_min_ilvl, lord_idx);
+        if let Some(hit) = self.well_memo.get(&key) {
+            return hit.clone();
+        }
+
+        let empty_res = CachedWellEval {
+            lord_has_target: false,
+            ordinary_choices: 0,
+            p_any_0: 0.0,
+            shares: Vec::new(),
+            share_sum: 0.0,
+            estimates: Vec::new(),
+        };
+        if wanted.is_empty() {
+            self.well_memo.insert(key, empty_res.clone());
+            return empty_res;
+        }
+
+        let is_lord = lord_idx > 0;
+        let mut wanted_mask = 0u8;
+        for &ti in wanted {
+            wanted_mask |= 1u8 << ti;
+        }
+
+        let desec_pool = self.get_desec_pool(side, lord_idx);
+        let ord_pool = self.get_ord_pool(side, bone_min_ilvl);
+        let blocked_mask = self.blocked_fam_mask(hit_mask, junk_p, junk_s);
+
+        let lord_has_target = if is_lord {
+            desec_pool
+                .tiers
+                .iter()
+                .any(|t| !blocked_mask[t.fam_id] && (t.target_bits & wanted_mask) != 0)
+        } else {
+            false
+        };
+        if is_lord && !lord_has_target {
+            self.well_memo.insert(key, empty_res.clone());
+            return empty_res;
+        }
+
+        let ord_prior = if ord_pool.has_unknown {
+            median_positive_weight(
+                ord_pool
+                    .families
+                    .iter()
+                    .filter(|f| !blocked_mask[f.fam_id])
+                    .flat_map(|f| f.tiers.iter())
+                    .filter(|t| t.weight_known)
+                    .map(|t| t.weight),
+            )
+            .unwrap_or(1000)
+        } else {
+            0
+        };
+        let desec_prior = if desec_pool.has_unknown {
+            median_positive_weight(
+                desec_pool
+                    .tiers
+                    .iter()
+                    .filter(|t| !blocked_mask[t.fam_id] && t.weight_known)
+                    .map(|t| t.weight),
+            )
+            .unwrap_or(HIDDEN_WEIGHT)
+        } else {
+            0
+        };
+
+        let mut mods: Vec<DrawMod> = Vec::with_capacity(64);
+        let mut tier_target_bits: Vec<u8> = Vec::with_capacity(64);
+        for fam in &ord_pool.families {
+            if blocked_mask[fam.fam_id] {
+                continue;
+            }
+            for t in &fam.tiers {
+                let w = if t.weight_known { t.weight } else { ord_prior };
+                mods.push(DrawMod {
+                    groups: fam.family.clone(),
+                    weight: f64::from(w),
+                    weight_known: t.weight_known,
+                    desecrated_only: false,
+                });
+                tier_target_bits.push(t.target_bits);
+            }
+        }
+        for t in &desec_pool.tiers {
+            if blocked_mask[t.fam_id] {
+                continue;
+            }
+            let w = if t.weight_known { t.weight } else { desec_prior };
+            mods.push(DrawMod {
+                groups: t.family.clone(),
+                weight: f64::from(w),
+                weight_known: t.weight_known,
+                desecrated_only: true,
+            });
+            tier_target_bits.push(t.target_bits);
+        }
+        if mods.is_empty() {
+            self.well_memo.insert(key, empty_res.clone());
+            return empty_res;
+        }
+
+        let well = Draw::well(&mods, is_lord, WELL_CHOICES);
+        let ordinary_choices = well.ordinary_choices();
+        let p_any_0 = well.hit_prob(|idx| (tier_target_bits[idx] & wanted_mask) != 0);
+        let mut shares: Vec<(usize, f64)> = Vec::with_capacity(wanted.len());
+        let mut share_sum = 0.0_f64;
+        if p_any_0 > 0.0 {
+            for &ti in wanted {
+                let bit = 1u8 << ti;
+                let w = well.hit_prob(|idx| (tier_target_bits[idx] & bit) != 0);
+                if w > 0.0 {
+                    shares.push((ti, w));
+                    share_sum += w;
+                }
+            }
+        }
+        let res = CachedWellEval {
+            lord_has_target,
+            ordinary_choices,
+            p_any_0,
+            shares,
+            share_sum,
+            estimates: dedup_estimates(well.estimates()),
+        };
+        self.well_memo.insert(key, res.clone());
+        res
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn push_well_reveal_actions_from_cached(
         &mut self,
         st: MdpState,
         side: AffixSide,
-        wanted: &[usize],
-        tiers: &[PooledTier],
-        is_lord: bool,
+        cached: &CachedWellEval,
         base_cost: f64,
         label: &str,
         out: &mut Vec<RawAction>,
     ) {
-        if tiers.is_empty() {
-            return;
-        }
-        let mods: Vec<DrawMod> = tiers.iter().map(DrawMod::from).collect();
-        let well = Draw::well(&mods, is_lord, WELL_CHOICES);
-
-        let p_any_0 = well.hit_prob(|idx| {
-            wanted
-                .iter()
-                .any(|&ti| self.targets[ti].matches_tier(&tiers[idx]))
-        });
-        if p_any_0 <= 0.0 {
-            return;
-        }
-
-        let mut shares: Vec<(usize, f64)> = Vec::with_capacity(wanted.len());
-        let mut share_sum = 0.0_f64;
-        for &ti in wanted {
-            let w = well.hit_prob(|idx| self.targets[ti].matches_tier(&tiers[idx]));
-            if w > 0.0 {
-                shares.push((ti, w));
-                share_sum += w;
-            }
-        }
-        if share_sum <= 0.0 {
+        if cached.p_any_0 <= 0.0 || cached.share_sum <= 0.0 {
             return;
         }
 
@@ -2553,10 +2913,9 @@ impl<'a> CraftMdpBuilder<'a> {
             },
             ..st
         };
-        let well_ests = dedup_estimates(well.estimates());
 
         for echoes in [0u8, 1u8] {
-            if echoes > 0 && p_any_0 >= 1.0 - 1e-12 {
+            if echoes > 0 && cached.p_any_0 >= 1.0 - 1e-12 {
                 continue;
             }
             let cost = if echoes > 0 {
@@ -2571,15 +2930,15 @@ impl<'a> CraftMdpBuilder<'a> {
             } else {
                 base_cost
             };
-            let p_hit = with_rerolls(p_any_0, echoes);
-            let mut raw = Vec::with_capacity(shares.len() + 1);
-            for &(ti, w) in &shares {
+            let p_hit = with_rerolls(cached.p_any_0, echoes);
+            let mut raw = Vec::with_capacity(cached.shares.len() + 1);
+            for &(ti, w) in &cached.shares {
                 let hit_state = MdpState {
                     hit_mask: st.hit_mask | (1u8 << ti),
                     desec_state: DESEC_HIT,
                     ..st
                 };
-                raw.push((hit_state, p_hit * (w / share_sum)));
+                raw.push((hit_state, p_hit * (w / cached.share_sum)));
             }
             if p_hit < 1.0 - 1e-12 {
                 raw.push((miss_state, (1.0 - p_hit).max(0.0)));
@@ -2595,7 +2954,7 @@ impl<'a> CraftMdpBuilder<'a> {
                     cost_div: cost,
                     is_restart: false,
                     transitions,
-                    estimates: well_ests.clone(),
+                    estimates: cached.estimates.clone(),
                 });
             }
         }
@@ -2608,53 +2967,30 @@ impl<'a> CraftMdpBuilder<'a> {
         bone_name: &str,
         bone_min_ilvl: u8,
         bone_cost: f64,
-        blocked: &HashSet<String>,
         wanted_p: &[usize],
         wanted_s: &[usize],
         out: &mut Vec<RawAction>,
     ) {
-        let eval_one_side = |side_str: &str, wanted: &[usize]| -> (f64, Vec<(usize, f64)>, f64, Vec<&'static Estimate>) {
-            if wanted.is_empty() {
-                return (0.0, Vec::new(), 0.0, Vec::new());
-            }
-            let (mut tiers, _) = self.db.build_mod_pool(
-                &self.slot_key,
-                side_str,
-                bone_min_ilvl,
-                self.spec.ilvl,
-                blocked,
-            );
-            tiers.extend(self.db.desecrated_only_pool(
-                &self.slot_key,
-                side_str,
-                None,
-                self.spec.ilvl,
-                blocked,
-            ));
-            if tiers.is_empty() {
-                return (0.0, Vec::new(), 0.0, Vec::new());
-            }
-            let mods: Vec<DrawMod> = tiers.iter().map(DrawMod::from).collect();
-            let well = Draw::well(&mods, false, WELL_CHOICES);
-            let p_any_0 = well.hit_prob(|idx| {
-                wanted
-                    .iter()
-                    .any(|&ti| self.targets[ti].matches_tier(&tiers[idx]))
-            });
-            let mut shares = Vec::new();
-            let mut ssum = 0.0;
-            for &ti in wanted {
-                let w = well.hit_prob(|idx| self.targets[ti].matches_tier(&tiers[idx]));
-                if w > 0.0 {
-                    shares.push((ti, w));
-                    ssum += w;
-                }
-            }
-            (p_any_0, shares, ssum, well.estimates().to_vec())
-        };
-
-        let (p0_p, shares_p, ssum_p, est_p) = eval_one_side("prefix", wanted_p);
-        let (p0_s, shares_s, ssum_s, est_s) = eval_one_side("suffix", wanted_s);
+        let eval_p = self.eval_well_cached(
+            st.hit_mask,
+            st.junk_p,
+            st.junk_s,
+            AffixSide::Prefix,
+            bone_min_ilvl,
+            0,
+            wanted_p,
+        );
+        let eval_s = self.eval_well_cached(
+            st.hit_mask,
+            st.junk_p,
+            st.junk_s,
+            AffixSide::Suffix,
+            bone_min_ilvl,
+            0,
+            wanted_s,
+        );
+        let (p0_p, shares_p, ssum_p, est_p) = (eval_p.p_any_0, eval_p.shares, eval_p.share_sum, eval_p.estimates);
+        let (p0_s, shares_s, ssum_s, est_s) = (eval_s.p_any_0, eval_s.shares, eval_s.share_sum, eval_s.estimates);
         if p0_p <= 0.0 && p0_s <= 0.0 {
             return;
         }
@@ -3318,6 +3654,60 @@ fn evaluate_policy_exact(
             local_idx[u] = idx;
         }
 
+        if k > 24 {
+            // Exact sparse elimination for large SCCs (e.g. 500-800 states coupled solely via
+            // Restart -> state 0): eliminates degree-0/1/low-fill rows in O(k) and solves only
+            // the tiny dense core (typically 1..=15 states), preserving exact 1e-13 accuracy.
+            let mut sparse_rows: Vec<(f64, Vec<(usize, f64)>)> = Vec::with_capacity(k);
+            let mut err_msg: Option<String> = None;
+            for (i, &u) in comp.iter().enumerate() {
+                let Some(ai) = policy[u] else {
+                    err_msg = Some(format!("missing policy action for SCC state {u}"));
+                    break;
+                };
+                let act = &actions[u][ai];
+                let mut rhs_i = act.cost_div;
+                let mut p_self = 0.0_f64;
+                let mut edges: Vec<(usize, f64)> = Vec::with_capacity(act.transitions.len());
+                for &(v, p) in &act.transitions {
+                    let lv = local_idx[v];
+                    if lv == i {
+                        p_self += p;
+                    } else if lv != usize::MAX {
+                        if let Some(entry) = edges.iter_mut().find(|(c, _)| *c == lv) {
+                            entry.1 += p;
+                        } else if p != 0.0 {
+                            edges.push((lv, p));
+                        }
+                    } else {
+                        rhs_i += p * values[v];
+                    }
+                }
+                let denom = 1.0 - p_self;
+                if !denom.is_finite() || denom.abs() < SINGLETON_DENOM_TOL {
+                    err_msg = Some(format!("singular SCC diagonal at state {u}"));
+                    break;
+                }
+                let inv = 1.0 / denom;
+                rhs_i *= inv;
+                for (_, w) in &mut edges {
+                    *w *= inv;
+                }
+                sparse_rows.push((rhs_i, edges));
+            }
+            for &u in comp {
+                local_idx[u] = usize::MAX;
+            }
+            if let Some(msg) = err_msg {
+                return Err(MdpError::LinearSolveFailed(msg));
+            }
+            let sol = solve_sparse_scc_exact(sparse_rows)?;
+            for (i, &u) in comp.iter().enumerate() {
+                values[u] = sol[i];
+            }
+            continue;
+        }
+
         let mut mat = vec![vec![0.0_f64; k]; k];
         let mut rhs = vec![0.0_f64; k];
         for (i, &u) in comp.iter().enumerate() {
@@ -3354,6 +3744,215 @@ fn evaluate_policy_exact(
     }
 
     Ok(values)
+}
+
+type SparseRow = (f64, Vec<(usize, f64)>);
+type SparseElimEntry = (usize, f64, Vec<(usize, f64)>);
+
+/// Exact sparse linear solver for an SCC system `v_i = rhs_i + sum_{(j, w) in edges_i} w * v_j`:
+/// greedily eliminates degree-0, degree-1, and low-fill variables without increasing fill-in,
+/// solves the tiny remaining core with dense partial-pivoting `solve_linear_system`, and
+/// back-substitutes in reverse order.
+fn solve_sparse_scc_exact(mut rows: Vec<SparseRow>) -> Result<Vec<f64>, MdpError> {
+    let k = rows.len();
+    let mut rev: Vec<Vec<usize>> = vec![Vec::new(); k];
+    for (i, (_, edges)) in rows.iter().enumerate() {
+        for &(j, _) in edges {
+            rev[j].push(i);
+        }
+    }
+
+    let mut eliminated = vec![false; k];
+    let mut elim_stack: Vec<SparseElimEntry> = Vec::with_capacity(k);
+    let mut queue: VecDeque<usize> = VecDeque::new();
+    let mut in_queue = vec![false; k];
+
+    for (i, (_, edges)) in rows.iter().enumerate() {
+        if edges.len() <= 1 {
+            queue.push_back(i);
+            in_queue[i] = true;
+        }
+    }
+
+    let mut remaining = k;
+    let try_eliminate = |u: usize,
+                         rows: &mut [SparseRow],
+                         rev: &mut [Vec<usize>],
+                         eliminated: &mut [bool],
+                         elim_stack: &mut Vec<SparseElimEntry>,
+                         queue: &mut VecDeque<usize>,
+                         in_queue: &mut [bool]|
+     -> Result<bool, MdpError> {
+        if eliminated[u] {
+            return Ok(false);
+        }
+        let u_rhs = rows[u].0;
+        let u_edges = std::mem::take(&mut rows[u].1);
+        eliminated[u] = true;
+
+        let parents = std::mem::take(&mut rev[u]);
+        for p in parents {
+            if eliminated[p] || p == u {
+                continue;
+            }
+            let Some(pos) = rows[p].1.iter().position(|&(c, _)| c == u) else {
+                continue;
+            };
+            let coef = rows[p].1.swap_remove(pos).1;
+            if coef.abs() <= 1e-18 {
+                if rows[p].1.len() <= 1 && !in_queue[p] {
+                    queue.push_back(p);
+                    in_queue[p] = true;
+                }
+                continue;
+            }
+            rows[p].0 += coef * u_rhs;
+            let mut self_loop = 0.0_f64;
+            for &(target, w) in &u_edges {
+                let prod = coef * w;
+                if target == p {
+                    self_loop += prod;
+                } else if let Some(existing) = rows[p].1.iter_mut().find(|(c, _)| *c == target) {
+                    existing.1 += prod;
+                } else {
+                    rows[p].1.push((target, prod));
+                    rev[target].push(p);
+                }
+            }
+            rows[p].1.retain(|&(_, w)| w.abs() > 1e-18);
+            if self_loop.abs() > 1e-18 {
+                let denom = 1.0 - self_loop;
+                if !denom.is_finite() || denom.abs() < SINGLETON_DENOM_TOL {
+                    return Err(MdpError::LinearSolveFailed(format!(
+                        "singular self-loop during sparse SCC elimination at local row {p}"
+                    )));
+                }
+                let inv = 1.0 / denom;
+                rows[p].0 *= inv;
+                for (_, w) in &mut rows[p].1 {
+                    *w *= inv;
+                }
+            }
+            if rows[p].1.len() <= 1 && !in_queue[p] {
+                queue.push_back(p);
+                in_queue[p] = true;
+            }
+        }
+        elim_stack.push((u, u_rhs, u_edges));
+        Ok(true)
+    };
+
+    // Phase 1: zero-fill elimination of all degree <= 1 rows (eliminates Restart & DAG chains).
+    while let Some(u) = queue.pop_front() {
+        in_queue[u] = false;
+        if eliminated[u] || rows[u].1.len() > 1 || remaining <= 1 {
+            continue;
+        }
+        if try_eliminate(
+            u,
+            &mut rows,
+            &mut rev,
+            &mut eliminated,
+            &mut elim_stack,
+            &mut queue,
+            &mut in_queue,
+        )? {
+            remaining -= 1;
+        }
+    }
+
+    // Phase 2: Markowitz low-fill elimination (rows with <= 2 outgoing edges or <= 2 parents)
+    // until the remaining core is tiny (`<= 24` rows) or no low-fill pivot exists.
+    while remaining > 24 {
+        let mut best_u: Option<(usize, usize)> = None;
+        for u in 0..k {
+            if eliminated[u] {
+                continue;
+            }
+            let out_d = rows[u].1.len();
+            if out_d <= 1 {
+                best_u = Some((u, 0));
+                break;
+            }
+            let in_d = rev[u].iter().filter(|&&p| !eliminated[p] && p != u).count();
+            if out_d <= 2 || in_d <= 2 {
+                let score = out_d.saturating_mul(in_d);
+                if score <= 8 && best_u.is_none_or(|(_, bs)| score < bs) {
+                    best_u = Some((u, score));
+                }
+            }
+        }
+        let Some((u, _)) = best_u else {
+            break;
+        };
+        if try_eliminate(
+            u,
+            &mut rows,
+            &mut rev,
+            &mut eliminated,
+            &mut elim_stack,
+            &mut queue,
+            &mut in_queue,
+        )? {
+            remaining -= 1;
+        }
+        while let Some(q_u) = queue.pop_front() {
+            in_queue[q_u] = false;
+            if eliminated[q_u] || rows[q_u].1.len() > 1 || remaining <= 1 {
+                continue;
+            }
+            if try_eliminate(
+                q_u,
+                &mut rows,
+                &mut rev,
+                &mut eliminated,
+                &mut elim_stack,
+                &mut queue,
+                &mut in_queue,
+            )? {
+                remaining -= 1;
+            }
+        }
+    }
+
+    // Phase 3: solve the tiny remaining core with exact dense partial-pivoting Gaussian elimination.
+    let core_nodes: Vec<usize> = (0..k).filter(|&i| !eliminated[i]).collect();
+    let kc = core_nodes.len();
+    let mut core_pos = vec![usize::MAX; k];
+    for (ci, &u) in core_nodes.iter().enumerate() {
+        core_pos[u] = ci;
+    }
+
+    let mut mat = vec![vec![0.0_f64; kc]; kc];
+    let mut rhs = vec![0.0_f64; kc];
+    for (ci, &u) in core_nodes.iter().enumerate() {
+        mat[ci][ci] = 1.0;
+        rhs[ci] = rows[u].0;
+        for &(j, w) in &rows[u].1 {
+            let cj = core_pos[j];
+            if cj != usize::MAX {
+                mat[ci][cj] -= w;
+            }
+        }
+    }
+
+    let core_sol = solve_linear_system(&mat, &rhs)
+        .map_err(|e| MdpError::LinearSolveFailed(e.to_string()))?;
+
+    let mut sol = vec![0.0_f64; k];
+    for (ci, &u) in core_nodes.iter().enumerate() {
+        sol[u] = core_sol[ci];
+    }
+
+    // Phase 4: exact reverse back-substitution.
+    for (u, u_rhs, u_edges) in elim_stack.into_iter().rev() {
+        let mut v = u_rhs;
+        for (j, w) in u_edges {
+            v += w * sol[j];
+        }
+        sol[u] = v;
+    }
+    Ok(sol)
 }
 
 /// Verify via reverse BFS that every active state reaches a goal under fixed policy `policy`.

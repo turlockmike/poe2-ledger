@@ -55,6 +55,10 @@ struct Row {
     weight: f64,
     /// This row and every other row that shares a group with it.
     conflicts: Vec<usize>,
+    /// True when `conflicts` contains only this row itself (`[i]`).
+    self_only_conflict: bool,
+    /// True when `conflicts` contains at least one row of the opposite kind (`1 - kind`).
+    conflicts_other_kind: bool,
 }
 
 /// What is left to draw, per kind.
@@ -70,6 +74,12 @@ pub struct Draw {
     rows: Vec<Row>,
     /// Row indices grouped by kind (`ORDINARY = 0`, `DESECRATED_ONLY = 1`).
     kind_rows: [Vec<usize>; 2],
+    /// True when any row conflicts with a row of the opposite kind.
+    any_cross_kind_conflict: bool,
+    /// Maximum number of same-kind rows (including itself) any row of kind `k` can eliminate.
+    max_same_kind_conflicts: [usize; 2],
+    /// True when every row of kind `k` only conflicts with itself.
+    all_self_only: [bool; 2],
     /// The row and weight of each mod, or `None` for a mod that cannot be drawn.
     mods: Vec<Option<(usize, f64)>>,
     /// The ways the draws can go: a chance, and the kind each draw takes while it lasts.
@@ -153,16 +163,50 @@ impl Draw {
                 let kind = kind_of(m);
                 let same = |r: &Row| r.kind == kind && !m.groups.is_empty() && r.groups.eq_ignore_ascii_case(&m.groups);
                 let row = rows.iter().position(same).unwrap_or_else(|| {
-                    rows.push(Row { kind, groups: m.groups.clone(), weight: 0.0, conflicts: Vec::new() });
+                    rows.push(Row {
+                        kind,
+                        groups: m.groups.clone(),
+                        weight: 0.0,
+                        conflicts: Vec::new(),
+                        self_only_conflict: true,
+                        conflicts_other_kind: false,
+                    });
                     rows.len() - 1
                 });
                 rows[row].weight += m.weight;
                 Some((row, m.weight))
             })
             .collect();
+        let mut any_cross_kind_conflict = false;
+        let mut max_same_kind_conflicts = [0usize; 2];
+        let mut all_self_only = [true; 2];
         for i in 0..rows.len() {
-            rows[i].conflicts =
-                (0..rows.len()).filter(|&j| i == j || shares_group(&rows[i].groups, &rows[j].groups)).collect();
+            let conflicts: Vec<usize> = (0..rows.len())
+                .filter(|&j| i == j || shares_group(&rows[i].groups, &rows[j].groups))
+                .collect();
+            let self_only = conflicts.len() == 1;
+            let k_i = rows[i].kind;
+            let mut same_k = 0usize;
+            let mut other_k = false;
+            for &j in &conflicts {
+                if rows[j].kind == k_i {
+                    same_k += 1;
+                } else {
+                    other_k = true;
+                }
+            }
+            if other_k {
+                any_cross_kind_conflict = true;
+            }
+            if same_k > max_same_kind_conflicts[k_i] {
+                max_same_kind_conflicts[k_i] = same_k;
+            }
+            if !self_only {
+                all_self_only[k_i] = false;
+            }
+            rows[i].conflicts = conflicts;
+            rows[i].self_only_conflict = self_only;
+            rows[i].conflicts_other_kind = other_k;
         }
         let mut kind_rows = [Vec::new(), Vec::new()];
         for (i, row) in rows.iter().enumerate() {
@@ -171,6 +215,9 @@ impl Draw {
         Self {
             rows,
             kind_rows,
+            any_cross_kind_conflict,
+            max_same_kind_conflicts,
+            all_self_only,
             mods,
             plans: Vec::new(),
             estimates: Vec::new(),
@@ -252,6 +299,116 @@ impl Draw {
             left.weight[row.kind] += row.weight;
             left.miss[row.kind] += row.weight;
         }
+
+        // Exact factored fast path when no row conflicts across kinds and every plan's per-kind
+        // draw counts (<= 3) can never exhaust that kind and fall back to the other kind.
+        // Because each step of `best_of` mutates `miss[row]` for only ONE kind `rk`, the other
+        // kind's exact draw probabilities stay cached unchanged, and 2-draw pure sums update in O(1)!
+        let can_factor = !self.any_cross_kind_conflict
+            && !self.plans.is_empty()
+            && self.plans.iter().all(|(_, kinds)| {
+                let mut cnt = [0usize; 2];
+                for &k in kinds {
+                    cnt[k] += 1;
+                }
+                cnt[0] <= 3
+                    && cnt[1] <= 3
+                    && (cnt[0] == 0
+                        || left.rows[0] > (cnt[0] - 1) * self.max_same_kind_conflicts[0])
+                    && (cnt[1] == 0
+                        || left.rows[1] > (cnt[1] - 1) * self.max_same_kind_conflicts[1])
+            });
+
+        if can_factor {
+            let mut plan_counts: Vec<(f64, usize, usize)> = Vec::with_capacity(self.plans.len());
+            let mut max_d = [0usize; 2];
+            for (chance, kinds) in &self.plans {
+                let mut c0 = 0usize;
+                let mut c1 = 0usize;
+                for &k in kinds {
+                    if k == ORDINARY {
+                        c0 += 1;
+                    } else {
+                        c1 += 1;
+                    }
+                }
+                if c0 > max_d[0] {
+                    max_d[0] = c0;
+                }
+                if c1 > max_d[1] {
+                    max_d[1] = c1;
+                }
+                plan_counts.push((*chance, c0, c1));
+            }
+
+            // Precompute O(1) incremental accumulators `(A, B)` for `d == 2` when all rows of
+            // kind `k` are self-only conflicting: `P_2(k) = (M_k * A_k - B_k) / W_k`.
+            let mut inv_rem_w: Vec<f64> = vec![0.0; self.rows.len()];
+            let mut acc_a = [0.0_f64; 2];
+            let mut acc_b = [0.0_f64; 2];
+            for k in 0..2 {
+                if self.all_self_only[k] && max_d[k] >= 2 {
+                    let w_k = left.weight[k];
+                    for &i in &self.kind_rows[k] {
+                        let rem = w_k - self.rows[i].weight;
+                        let inv = if rem > 0.0 { 1.0 / rem } else { 0.0 };
+                        inv_rem_w[i] = inv;
+                        let m_i = miss[i];
+                        acc_a[k] += m_i * inv;
+                        acc_b[k] += m_i * m_i * inv;
+                    }
+                }
+            }
+
+            let mut gone = vec![0u32; self.rows.len()];
+            let mut pure_p = [[1.0_f64; 4]; 2];
+            for k in 0..2 {
+                for d in 1..=max_d[k] {
+                    pure_p[k][d] =
+                        self.pure_kind_miss(k, d, &miss, left, &mut gone, (acc_a[k], acc_b[k]));
+                }
+            }
+
+            let mut nothing_better = 1.0;
+            return self
+                .mods
+                .iter()
+                .map(|m| {
+                    let Some((row, weight)) = *m else { return 0.0 };
+                    let rk = self.rows[row].kind;
+                    let prev = miss[row];
+                    let next = (prev - weight).max(0.0);
+                    miss[row] = next;
+                    left.miss[rk] = (left.miss[rk] - (prev - next)).max(0.0);
+                    if self.all_self_only[rk] && max_d[rk] >= 2 {
+                        let inv = inv_rem_w[row];
+                        acc_a[rk] += (next - prev) * inv;
+                        acc_b[rk] += (next * next - prev * prev) * inv;
+                    }
+                    if nothing_better <= 1e-15 {
+                        return 0.0;
+                    }
+                    for d in 1..=max_d[rk] {
+                        pure_p[rk][d] = self.pure_kind_miss(
+                            rk,
+                            d,
+                            &miss,
+                            left,
+                            &mut gone,
+                            (acc_a[rk], acc_b[rk]),
+                        );
+                    }
+                    let this_neither: f64 = plan_counts
+                        .iter()
+                        .map(|&(chance, c0, c1)| chance * pure_p[0][c0] * pure_p[1][c1])
+                        .sum();
+                    let p = nothing_better - this_neither;
+                    nothing_better = this_neither;
+                    if p < 1e-12 { 0.0 } else { p }
+                })
+                .collect();
+        }
+
         let mut gone = vec![0u32; self.rows.len()];
         let mut nothing_better = 1.0;
         self.mods
@@ -272,6 +429,182 @@ impl Draw {
                 if p < 1e-12 { 0.0 } else { p }
             })
             .collect()
+    }
+
+    /// Exact probability that `d` (`1..=3`) draws from pure kind `k` (guaranteed not to exhaust
+    /// kind `k`) all miss, with zero `gone` mutations for self-only rows and `O(1)` for `d == 2`
+    /// when `all_self_only[k]`.
+    fn pure_kind_miss(
+        &self,
+        k: usize,
+        d: usize,
+        miss: &[f64],
+        left: Left,
+        gone: &mut [u32],
+        (acc_a, acc_b): (f64, f64),
+    ) -> f64 {
+        let m_k = left.miss[k];
+        if m_k <= 0.0 {
+            return 0.0;
+        }
+        let w_k = left.weight[k];
+        if d == 1 {
+            return (m_k / w_k).clamp(0.0, 1.0);
+        }
+        if d == 2 {
+            if self.all_self_only[k] {
+                return ((m_k * acc_a - acc_b) / w_k).clamp(0.0, 1.0);
+            }
+            return self.miss_pair_same_kind(k, miss, gone, left);
+        }
+        // d == 3
+        if self.all_self_only[k] {
+            let inv_w = 1.0 / w_k;
+            let krows = &self.kind_rows[k];
+            let mut total = 0.0;
+            for &i in krows {
+                let m_i = miss[i];
+                if m_i <= 0.0 {
+                    continue;
+                }
+                let w_1 = w_k - self.rows[i].weight;
+                let m_1 = m_k - m_i;
+                if m_1 <= 0.0 || w_1 <= 0.0 {
+                    continue;
+                }
+                let inv_w1 = 1.0 / w_1;
+                let mut inner = 0.0;
+                for &j in krows {
+                    if j == i {
+                        continue;
+                    }
+                    let m_j = miss[j];
+                    if m_j <= 0.0 {
+                        continue;
+                    }
+                    let m_2 = m_1 - m_j;
+                    if m_2 <= 0.0 {
+                        continue;
+                    }
+                    let w_2 = w_1 - self.rows[j].weight;
+                    inner += m_j * inv_w1 * (m_2 / w_2).clamp(0.0, 1.0);
+                }
+                total += m_i * inv_w * inner;
+            }
+            return total.clamp(0.0, 1.0);
+        }
+        let kinds = [k, k, k];
+        self.miss_rest(&kinds, miss, gone, left)
+    }
+
+    /// Zero-mutation exact 2-draw same-kind miss probability (`[k, k]`) with general conflicts.
+    fn miss_pair_same_kind(&self, kind: usize, miss: &[f64], gone: &[u32], left: Left) -> f64 {
+        if left.miss[kind] <= 0.0 {
+            return 0.0;
+        }
+        let inv_w = 1.0 / left.weight[kind];
+        let other = 1 - kind;
+        let mut sum = 0.0;
+        for &i in &self.kind_rows[kind] {
+            if gone[i] > 0 || miss[i] <= 0.0 {
+                continue;
+            }
+            let row = &self.rows[i];
+            let next_p = if row.self_only_conflict {
+                if left.rows[kind] > 1 {
+                    ((left.miss[kind] - miss[i]) / (left.weight[kind] - row.weight)).clamp(0.0, 1.0)
+                } else if left.rows[other] > 0 {
+                    (left.miss[other] / left.weight[other]).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                }
+            } else {
+                let mut rem_r_k = left.rows[kind];
+                let mut rem_w_k = left.weight[kind];
+                let mut rem_m_k = left.miss[kind];
+                let mut rem_r_o = left.rows[other];
+                let mut rem_w_o = left.weight[other];
+                let mut rem_m_o = left.miss[other];
+                for &j in &row.conflicts {
+                    if gone[j] == 0 {
+                        if self.rows[j].kind == kind {
+                            rem_r_k -= 1;
+                            rem_w_k -= self.rows[j].weight;
+                            rem_m_k -= miss[j];
+                        } else {
+                            rem_r_o -= 1;
+                            rem_w_o -= self.rows[j].weight;
+                            rem_m_o -= miss[j];
+                        }
+                    }
+                }
+                if rem_r_k > 0 {
+                    (rem_m_k / rem_w_k).clamp(0.0, 1.0)
+                } else if rem_r_o > 0 {
+                    (rem_m_o / rem_w_o).clamp(0.0, 1.0)
+                } else {
+                    1.0
+                }
+            };
+            sum += miss[i] * inv_w * next_p;
+        }
+        sum
+    }
+
+    /// Zero-mutation exact 2-draw cross-kind miss probability (`[kind, wanted1]` with `kind != wanted1`).
+    fn miss_pair_cross_kind(
+        &self,
+        kind: usize,
+        wanted1: usize,
+        miss: &[f64],
+        gone: &[u32],
+        left: Left,
+    ) -> f64 {
+        if left.miss[kind] <= 0.0 {
+            return 0.0;
+        }
+        let inv_w = 1.0 / left.weight[kind];
+        let base_p1 = (left.miss[wanted1] / left.weight[wanted1]).clamp(0.0, 1.0);
+        let mut no_cross_miss = 0.0;
+        let mut sum = 0.0;
+        for &i in &self.kind_rows[kind] {
+            if gone[i] > 0 || miss[i] <= 0.0 {
+                continue;
+            }
+            let row = &self.rows[i];
+            if !row.conflicts_other_kind {
+                no_cross_miss += miss[i];
+                continue;
+            }
+            let mut rem_r_1 = left.rows[wanted1];
+            let mut rem_w_1 = left.weight[wanted1];
+            let mut rem_m_1 = left.miss[wanted1];
+            let mut rem_r_0 = left.rows[kind];
+            let mut rem_w_0 = left.weight[kind];
+            let mut rem_m_0 = left.miss[kind];
+            for &j in &row.conflicts {
+                if gone[j] == 0 {
+                    if self.rows[j].kind == wanted1 {
+                        rem_r_1 -= 1;
+                        rem_w_1 -= self.rows[j].weight;
+                        rem_m_1 -= miss[j];
+                    } else {
+                        rem_r_0 -= 1;
+                        rem_w_0 -= self.rows[j].weight;
+                        rem_m_0 -= miss[j];
+                    }
+                }
+            }
+            let next_p = if rem_r_1 > 0 {
+                (rem_m_1 / rem_w_1).clamp(0.0, 1.0)
+            } else if rem_r_0 > 0 {
+                (rem_m_0 / rem_w_0).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            sum += miss[i] * inv_w * next_p;
+        }
+        sum + no_cross_miss * inv_w * base_p1
     }
 
     /// Chance that no drawn mod is a hit, given each row's weight that is not one.
@@ -304,7 +637,45 @@ impl Draw {
         if left.miss[kind] <= 0.0 {
             return 0.0;
         }
+        if rest.len() == 1 {
+            let wanted1 = rest[0];
+            if kind == wanted1 || left.rows[wanted1] == 0 {
+                return self.miss_pair_same_kind(kind, miss, gone, left);
+            }
+            return self.miss_pair_cross_kind(kind, wanted1, miss, gone, left);
+        }
         let inv_w = 1.0 / left.weight[kind];
+        // Depth-3 cross-kind factoring: when `kind` differs from both remaining draws `[k1, k2]`
+        // and `k1` cannot exhaust into `kind`, every non-cross-conflicting row of `kind` shares
+        // the exact same remaining `miss_rest(rest, ...)` value!
+        if rest.len() == 2
+            && kind != rest[0]
+            && kind != rest[1]
+            && left.rows[rest[0]] > self.max_same_kind_conflicts[rest[0]]
+        {
+            let shared_rest = self.miss_rest(rest, miss, gone, left);
+            let mut no_cross_miss = 0.0;
+            let mut sum = 0.0;
+            for &i in &self.kind_rows[kind] {
+                if gone[i] > 0 || miss[i] <= 0.0 {
+                    continue;
+                }
+                if !self.rows[i].conflicts_other_kind {
+                    no_cross_miss += miss[i];
+                    continue;
+                }
+                let mut after = left;
+                self.take(i, gone, |j| {
+                    let k = self.rows[j].kind;
+                    after.rows[k] -= 1;
+                    after.weight[k] -= self.rows[j].weight;
+                    after.miss[k] -= miss[j];
+                });
+                sum += miss[i] * inv_w * self.miss_rest(rest, miss, gone, after);
+                self.put_back(i, gone);
+            }
+            return sum + no_cross_miss * inv_w * shared_rest;
+        }
         let mut sum = 0.0;
         for &i in &self.kind_rows[kind] {
             if gone[i] > 0 || miss[i] <= 0.0 {
@@ -460,6 +831,53 @@ mod tests {
         walk(&mods, &mut Vec::new(), 1.0, &mut want);
         for (got, want) in Draw::by_weight(&mods, 3).best_of().into_iter().zip(want) {
             close(got, want);
+        }
+    }
+
+    #[test]
+    fn best_of_mixed_desecrated_and_ordinary_with_shared_groups_matches_brute_force() {
+        // Exercises the factored `can_factor` Well of Souls fast path (both kinds disjoint in
+        // conflicts) AND the general fallback path (overlapping multi-group conflicts).
+        let disjoint_well = [
+            m("D0", 1.0, true),
+            m("D1", 1.0, true),
+            m("D2", 1.0, true),
+            m("D3", 1.0, true),
+            m("O0", 100.0, false),
+            m("O1", 250.0, false),
+            m("O2", 500.0, false),
+            m("O3", 1000.0, false),
+            m("O4", 2000.0, false),
+        ];
+        let draw_plain = Draw::well(&disjoint_well, false, WELL_CHOICES);
+        let got_plain = draw_plain.best_of();
+        let sum_plain: f64 = got_plain.iter().sum();
+        close(sum_plain, 1.0);
+        // Independent exact identity check: P(best == i) == hit_prob(<=i) - hit_prob(<i)
+        let mut prev_hit = 0.0;
+        for (i, &p) in got_plain.iter().enumerate() {
+            let cur_hit = draw_plain.hit_prob(|idx| idx <= i);
+            close(p, cur_hit - prev_hit);
+            prev_hit = cur_hit;
+        }
+
+        let cross_conflict_well = [
+            m("A|D0", 1.0, true),
+            m("D1", 1.0, true),
+            m("D2", 1.0, true),
+            m("A", 150.0, false),
+            m("B|C", 300.0, false),
+            m("C", 600.0, false),
+            m("E", 1000.0, false),
+        ];
+        let draw_cross = Draw::well(&cross_conflict_well, false, WELL_CHOICES);
+        let got_cross = draw_cross.best_of();
+        close(got_cross.iter().sum(), 1.0);
+        let mut prev_c = 0.0;
+        for (i, &p) in got_cross.iter().enumerate() {
+            let cur_c = draw_cross.hit_prob(|idx| idx <= i);
+            close(p, cur_c - prev_c);
+            prev_c = cur_c;
         }
     }
 }

@@ -37,7 +37,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// Default maximum blend weight given to [`SlotGbdtModel`] in hybrid inference (`1.0 - alpha`
@@ -373,6 +373,72 @@ pub struct LearnedCraftArchetype {
     pub support: usize,
 }
 
+/// Lazy `O(1)` case-insensitive mod-key lookup index (`lowercase -> exact BTreeMap key`) with
+/// automatic length-signature guard against direct `pub` field mutations in tests.
+#[derive(Default)]
+struct LazySlotIndex(OnceLock<(usize, HashMap<String, String>)>);
+
+impl Clone for LazySlotIndex {
+    fn clone(&self) -> Self {
+        Self(OnceLock::new())
+    }
+}
+
+impl PartialEq for LazySlotIndex {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for LazySlotIndex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LazySlotIndex(..)")
+    }
+}
+
+/// Lazy `O(1)` cross-slot inverted index (`mod_key.to_ascii_lowercase() -> Vec<(slot_key, exact_key)>`)
+/// for curves with `total_samples >= 4`, turning `cross_slot_median_log_mult` misses from
+/// `O(N_slots * M_mods)` linear scans into a single `~15ns` hash lookup.
+type CrossSlotModMap = HashMap<String, Vec<(String, String)>>;
+
+#[derive(Default)]
+struct LazyCrossSlotIndex(OnceLock<(usize, usize, CrossSlotModMap)>);
+
+impl Clone for LazyCrossSlotIndex {
+    fn clone(&self) -> Self {
+        Self(OnceLock::new())
+    }
+}
+
+impl PartialEq for LazyCrossSlotIndex {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for LazyCrossSlotIndex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LazyCrossSlotIndex(..)")
+    }
+}
+
+/// Stack-allocated ASCII lowercase helper avoiding heap allocation on the `<= 160` byte hot path.
+#[inline]
+fn with_ascii_lower<R>(s: &str, f: impl FnOnce(&str) -> R) -> R {
+    let bytes = s.as_bytes();
+    if bytes.len() <= 160 && bytes.is_ascii() {
+        let mut buf = [0u8; 160];
+        for (dst, &src) in buf.iter_mut().zip(bytes.iter()) {
+            *dst = src.to_ascii_lowercase();
+        }
+        let lower = std::str::from_utf8(&buf[..bytes.len()]).unwrap_or("");
+        f(lower)
+    } else {
+        let owned = s.to_ascii_lowercase();
+        f(&owned)
+    }
+}
+
 /// Learned base-intercept, modifier factor curves, optional interaction-aware GBDT regressor,
 /// and discovered profitable craft archetypes for a single PoE2 item slot.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -389,16 +455,31 @@ pub struct SlotFactorModel {
     pub gbdt: Option<SlotGbdtModel>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub archetypes: Vec<LearnedCraftArchetype>,
+    #[serde(skip)]
+    mod_lower_idx: LazySlotIndex,
 }
 
 impl SlotFactorModel {
-    /// Exact-case fast-path (`O(log n)`) modifier curve lookup, falling back to ASCII
-    /// case-insensitive match so ALL-CAPS WinRT OCR unveil lines (e.g. `"+# TO DEXTERITY"`)
-    /// and mixed-case inputs match stored `local_factor_model.json` curves without invalidating
-    /// existing model files on disk.
+    /// Exact-case fast-path (`O(log n)`) modifier curve lookup, falling back to an `O(1)` lazy
+    /// ASCII-lowercase index so ALL-CAPS WinRT OCR unveil lines (e.g. `"+# TO DEXTERITY"`) and
+    /// misses never linearly scan `self.mods`.
     pub fn get_mod_curve(&self, mod_key: &str) -> Option<(&str, &ModFactorCurve)> {
         if let Some((k, v)) = self.mods.get_key_value(mod_key) {
             return Some((k.as_str(), v));
+        }
+        if self.mods.is_empty() {
+            return None;
+        }
+        let (cached_len, map) = self.mod_lower_idx.0.get_or_init(|| {
+            let mut m = HashMap::with_capacity(self.mods.len());
+            for k in self.mods.keys() {
+                m.entry(k.to_ascii_lowercase()).or_insert_with(|| k.clone());
+            }
+            (self.mods.len(), m)
+        });
+        if *cached_len == self.mods.len() {
+            let canon = with_ascii_lower(mod_key, |low| map.get(low));
+            return canon.and_then(|ck| self.mods.get_key_value(ck.as_str()).map(|(k, v)| (k.as_str(), v)));
         }
         self.mods
             .iter()
@@ -430,6 +511,7 @@ impl SlotFactorModel {
         {
             return self.mods.entry(existing).or_default();
         }
+        self.mod_lower_idx = LazySlotIndex::default();
         self.mods.entry(mod_key.to_string()).or_default()
     }
 
@@ -463,6 +545,8 @@ pub struct LocalFactorModel {
     pub total_live_comp_obs: u64,
     #[serde(default)]
     pub slots: BTreeMap<String, SlotFactorModel>,
+    #[serde(skip)]
+    cross_slot_idx: LazyCrossSlotIndex,
 }
 
 /// Explicit multi-mod / numeric-threshold synergy multiplier rule inside `model_overrides.json`.
@@ -889,6 +973,10 @@ fn normal_max_sockets(slot_key: &str) -> u8 {
 /// above normal max sockets) and every explicit/implicit/desecrated/crafted/rune modifier line.
 pub fn extract_model_features(item_text: &str, parsed: &ParsedItem) -> Vec<(String, f64)> {
     let norm_text = normalize_ctrl_alt_c_for_poe2price(item_text);
+    extract_model_features_from_norm(&norm_text, parsed)
+}
+
+fn extract_model_features_from_norm(norm_text: &str, parsed: &ParsedItem) -> Vec<(String, f64)> {
     let mut out: Vec<(String, f64)> = Vec::with_capacity(parsed.mods.len() + 8);
     let mut seen_idx: HashMap<String, usize> = HashMap::new();
 
@@ -1119,6 +1207,9 @@ fn evaluate_synergy_overrides(
     item_text: &str,
     features: &[(String, f64)],
 ) -> f64 {
+    if overrides.synergy_rules.is_empty() {
+        return 1.0;
+    }
     let mut mult = 1.0_f64;
     let base_low = base_type.to_ascii_lowercase();
     let text_low = item_text.to_ascii_lowercase();
@@ -1214,7 +1305,12 @@ impl LocalFactorModel {
             total_poe2price_obs: 0,
             total_live_comp_obs: 0,
             slots: BTreeMap::new(),
+            cross_slot_idx: LazyCrossSlotIndex::default(),
         }
+    }
+
+    fn invalidate_cross_slot_index(&mut self) {
+        self.cross_slot_idx = LazyCrossSlotIndex::default();
     }
 
     /// Total number of learned modifier curves across all slots.
@@ -1225,16 +1321,50 @@ impl LocalFactorModel {
     /// Cross-slot empirical-Bayes geometric median log-multiplier for a non-header affix `mod_key`
     /// evaluated at `roll`, damped slightly (`0.70x` in log-space) so slot-specific curves win.
     fn cross_slot_median_log_mult(&self, exclude_slot: &str, mod_key: &str, roll: f64) -> Option<f64> {
-        let mut cross_logs: Vec<f64> = Vec::new();
-        for (sk, slot) in &self.slots {
-            if sk.eq_ignore_ascii_case(exclude_slot) {
-                continue;
+        if self.slots.len() <= 1 {
+            return None;
+        }
+        let total_curves: usize = self.slots.values().map(|s| s.mods.len()).sum();
+        let (cached_slots, cached_curves, inv_idx) = self.cross_slot_idx.0.get_or_init(|| {
+            let mut idx: HashMap<String, Vec<(String, String)>> = HashMap::new();
+            for (sk, slot) in &self.slots {
+                for (mk, curve) in &slot.mods {
+                    if curve.total_samples >= 4 {
+                        idx.entry(mk.to_ascii_lowercase())
+                            .or_default()
+                            .push((sk.clone(), mk.clone()));
+                    }
+                }
             }
-            if let Some((_, curve)) = slot.get_mod_curve(mod_key)
-                && curve.total_samples >= 4
-                && let Some((log_m, _)) = curve.eval(roll)
-            {
-                cross_logs.push(log_m);
+            (self.slots.len(), total_curves, idx)
+        });
+
+        let mut cross_logs: Vec<f64> = Vec::new();
+        if *cached_slots == self.slots.len() && *cached_curves == total_curves {
+            let entries = with_ascii_lower(mod_key, |low| inv_idx.get(low))?;
+            for (sk, mk) in entries {
+                if sk.eq_ignore_ascii_case(exclude_slot) {
+                    continue;
+                }
+                if let Some(slot) = self.slots.get(sk.as_str())
+                    && let Some(curve) = slot.mods.get(mk.as_str())
+                    && curve.total_samples >= 4
+                    && let Some((log_m, _)) = curve.eval(roll)
+                {
+                    cross_logs.push(log_m);
+                }
+            }
+        } else {
+            for (sk, slot) in &self.slots {
+                if sk.eq_ignore_ascii_case(exclude_slot) {
+                    continue;
+                }
+                if let Some((_, curve)) = slot.get_mod_curve(mod_key)
+                    && curve.total_samples >= 4
+                    && let Some((log_m, _)) = curve.eval(roll)
+                {
+                    cross_logs.push(log_m);
+                }
             }
         }
         if cross_logs.is_empty() {
@@ -1335,16 +1465,60 @@ impl LocalFactorModel {
         parsed: &ParsedItem,
         ex_per_div: f64,
     ) -> LocalModelPrediction {
-        let features = extract_model_features(item_text, parsed);
         let norm_text = normalize_ctrl_alt_c_for_poe2price(item_text);
-        self.predict_from_features(
+        let features = extract_model_features_from_norm(&norm_text, parsed);
+        self.predict_from_features_inner(
             overrides,
             slot_key,
             base_type,
             &norm_text,
             &features,
             ex_per_div,
+            PredictBlendMode::Hybrid(LOCAL_MODEL_GBDT_ALPHA_MAX),
+            false,
         )
+    }
+
+    /// Fast scalar prediction computing the **bit-exact identical** `price_ex` / `price_div` /
+    /// `low_div` / `high_div` / `confidence` as [`Self::predict_item_local`] while skipping the
+    /// counterfactual Leave-One-Out (LOO) `mod_factors` loop and string formatting.
+    pub fn predict_item_local_fast(
+        &self,
+        overrides: &ModelOverridesFile,
+        slot_key: &str,
+        base_type: &str,
+        item_text: &str,
+        parsed: &ParsedItem,
+        ex_per_div: f64,
+    ) -> LocalModelPrediction {
+        let norm_text = normalize_ctrl_alt_c_for_poe2price(item_text);
+        let features = extract_model_features_from_norm(&norm_text, parsed);
+        self.predict_from_features_inner(
+            overrides,
+            slot_key,
+            base_type,
+            &norm_text,
+            &features,
+            ex_per_div,
+            PredictBlendMode::Hybrid(LOCAL_MODEL_GBDT_ALPHA_MAX),
+            true,
+        )
+    }
+
+    /// Fast scalar Divine price prediction (`bit-exact` identical to
+    /// `predict_item_local(...).price_div`), skipping LOO `mod_factors` computation and string
+    /// allocations for hot Craft Advisor outcome batches and MDP terminal grounding.
+    pub fn predict_item_local_scalar(
+        &self,
+        overrides: &ModelOverridesFile,
+        slot_key: &str,
+        base_type: &str,
+        item_text: &str,
+        parsed: &ParsedItem,
+        ex_per_div: f64,
+    ) -> f64 {
+        self.predict_item_local_fast(overrides, slot_key, base_type, item_text, parsed, ex_per_div)
+            .price_div
     }
 
     fn predict_from_features(
@@ -1356,7 +1530,7 @@ impl LocalFactorModel {
         features: &[(String, f64)],
         ex_per_div: f64,
     ) -> LocalModelPrediction {
-        self.predict_from_features_with_mode(
+        self.predict_from_features_inner(
             overrides,
             slot_key,
             base_type,
@@ -1364,6 +1538,7 @@ impl LocalFactorModel {
             features,
             ex_per_div,
             PredictBlendMode::Hybrid(LOCAL_MODEL_GBDT_ALPHA_MAX),
+            false,
         )
     }
 
@@ -1378,27 +1553,59 @@ impl LocalFactorModel {
         ex_per_div: f64,
         blend_mode: PredictBlendMode,
     ) -> LocalModelPrediction {
+        self.predict_from_features_inner(
+            overrides,
+            slot_key,
+            base_type,
+            match_text,
+            features,
+            ex_per_div,
+            blend_mode,
+            false,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn predict_from_features_inner(
+        &self,
+        overrides: &ModelOverridesFile,
+        slot_key: &str,
+        base_type: &str,
+        match_text: &str,
+        features: &[(String, f64)],
+        ex_per_div: f64,
+        blend_mode: PredictBlendMode,
+        skip_mod_factors: bool,
+    ) -> LocalModelPrediction {
         let (effective_slot_key, is_peer_fallback) = if self.slots.contains_key(slot_key) {
             (slot_key, false)
         } else if let Some(peer) = self.find_category_peer_slot(slot_key) {
             (peer, true)
         } else {
             return LocalModelPrediction {
-                unseen_mods: features
-                    .iter()
-                    .filter(|(k, _)| k != GBDT_AFFIX_COUNT_FEAT)
-                    .map(|(k, _)| k.clone())
-                    .collect(),
+                unseen_mods: if skip_mod_factors {
+                    Vec::new()
+                } else {
+                    features
+                        .iter()
+                        .filter(|(k, _)| k != GBDT_AFFIX_COUNT_FEAT)
+                        .map(|(k, _)| k.clone())
+                        .collect()
+                },
                 ..Default::default()
             };
         };
         let Some(slot) = self.slots.get(effective_slot_key) else {
             return LocalModelPrediction {
-                unseen_mods: features
-                    .iter()
-                    .filter(|(k, _)| k != GBDT_AFFIX_COUNT_FEAT)
-                    .map(|(k, _)| k.clone())
-                    .collect(),
+                unseen_mods: if skip_mod_factors {
+                    Vec::new()
+                } else {
+                    features
+                        .iter()
+                        .filter(|(k, _)| k != GBDT_AFFIX_COUNT_FEAT)
+                        .map(|(k, _)| k.clone())
+                        .collect()
+                },
                 ..Default::default()
             };
         };
@@ -1420,11 +1627,15 @@ impl LocalFactorModel {
 
         let Some(base_stat) = base_stat else {
             return LocalModelPrediction {
-                unseen_mods: features
-                    .iter()
-                    .filter(|(k, _)| k != GBDT_AFFIX_COUNT_FEAT)
-                    .map(|(k, _)| k.clone())
-                    .collect(),
+                unseen_mods: if skip_mod_factors {
+                    Vec::new()
+                } else {
+                    features
+                        .iter()
+                        .filter(|(k, _)| k != GBDT_AFFIX_COUNT_FEAT)
+                        .map(|(k, _)| k.clone())
+                        .collect()
+                },
                 ..Default::default()
             };
         };
@@ -1438,7 +1649,11 @@ impl LocalFactorModel {
         let base_samples = base_stat.samples;
 
         let mut total_log_mult = 0.0_f64;
-        let mut mod_factors: Vec<Poe2PriceModFactor> = Vec::with_capacity(features.len());
+        let mut mod_factors: Vec<Poe2PriceModFactor> = if skip_mod_factors {
+            Vec::new()
+        } else {
+            Vec::with_capacity(features.len())
+        };
         let mut unseen_mods: Vec<String> = Vec::new();
         let mut seen_weight_num = 0.0_f64;
         let mut total_weight_den = 0.0_f64;
@@ -1454,6 +1669,7 @@ impl LocalFactorModel {
             is_override: bool,
             override_mult: f64,
             is_redundant_hdr: bool,
+            had_curve: bool,
             factor_idx: Option<usize>,
         }
         let mut feat_infos: Vec<FeatAddInfo<'_>> = Vec::with_capacity(features.len());
@@ -1497,11 +1713,16 @@ impl LocalFactorModel {
             if let Some(ov_mult) = lookup_mod_override(overrides, slot_key, mod_key) {
                 let ov_log = ov_mult.ln();
                 total_log_mult += ov_log;
-                let f_idx = mod_factors.len();
-                mod_factors.push(Poe2PriceModFactor {
-                    factor: round_4dp(ov_mult),
-                    text: render_mod_with_roll(mod_key, *roll),
-                });
+                let factor_idx = if skip_mod_factors {
+                    None
+                } else {
+                    let f_idx = mod_factors.len();
+                    mod_factors.push(Poe2PriceModFactor {
+                        factor: round_4dp(ov_mult),
+                        text: render_mod_with_roll(mod_key, *roll),
+                    });
+                    Some(f_idx)
+                };
                 feat_infos.push(FeatAddInfo {
                     mod_key,
                     roll: *roll,
@@ -1509,7 +1730,8 @@ impl LocalFactorModel {
                     is_override: true,
                     override_mult: ov_mult,
                     is_redundant_hdr,
-                    factor_idx: Some(f_idx),
+                    had_curve: true,
+                    factor_idx,
                 });
                 seen_weight_num += feat_weight;
                 total_weight_den += feat_weight;
@@ -1538,13 +1760,18 @@ impl LocalFactorModel {
                 } else {
                     raw_log_m
                 };
-                let mult = log_m.exp();
                 total_log_mult += log_m;
-                let f_idx = mod_factors.len();
-                mod_factors.push(Poe2PriceModFactor {
-                    factor: round_4dp(mult),
-                    text: render_mod_with_roll(canon_key, *roll),
-                });
+                let factor_idx = if skip_mod_factors {
+                    None
+                } else {
+                    let mult = log_m.exp();
+                    let f_idx = mod_factors.len();
+                    mod_factors.push(Poe2PriceModFactor {
+                        factor: round_4dp(mult),
+                        text: render_mod_with_roll(canon_key, *roll),
+                    });
+                    Some(f_idx)
+                };
                 feat_infos.push(FeatAddInfo {
                     mod_key,
                     roll: *roll,
@@ -1552,7 +1779,8 @@ impl LocalFactorModel {
                     is_override: false,
                     override_mult: 1.0,
                     is_redundant_hdr,
-                    factor_idx: Some(f_idx),
+                    had_curve: true,
+                    factor_idx,
                 });
                 seen_weight_num += feat_weight;
                 total_weight_den += feat_weight;
@@ -1567,6 +1795,7 @@ impl LocalFactorModel {
                     is_override: false,
                     override_mult: 1.0,
                     is_redundant_hdr,
+                    had_curve: false,
                     factor_idx: None,
                 });
                 // Neutral header features (Quality / Rune Sockets) are omitted by poe2price when
@@ -1580,7 +1809,9 @@ impl LocalFactorModel {
                     || mod_key.starts_with("Item Rarity:")
                 {
                     total_weight_den += feat_weight;
-                    unseen_mods.push(mod_key.clone());
+                    if !skip_mod_factors {
+                        unseen_mods.push(mod_key.clone());
+                    }
                 }
             }
         }
@@ -1611,6 +1842,7 @@ impl LocalFactorModel {
             let mut feat_vec = vec![0.0_f64; gbdt.feature_names.len()];
             let mut mapped_idxs: Vec<Option<usize>> = Vec::with_capacity(feat_infos.len());
             let mut is_non_rare = false;
+            let need_affix_set = explicit_affix_count_opt.is_none();
             let mut seen_affixes: HashSet<String> = HashSet::new();
 
             for info in &feat_infos {
@@ -1624,13 +1856,18 @@ impl LocalFactorModel {
                 {
                     is_non_rare = true;
                 }
-                if !is_gbdt_header_or_rarity_feature(info.mod_key) {
+                if need_affix_set && !is_gbdt_header_or_rarity_feature(info.mod_key) {
                     seen_affixes.insert(info.mod_key.to_ascii_lowercase());
                 }
                 let matched_idx = gbdt
                     .feature_names
-                    .iter()
-                    .position(|fnm| fnm.eq_ignore_ascii_case(info.mod_key));
+                    .binary_search_by(|fnm| fnm.as_str().cmp(info.mod_key))
+                    .ok()
+                    .or_else(|| {
+                        gbdt.feature_names
+                            .iter()
+                            .position(|fnm| fnm.eq_ignore_ascii_case(info.mod_key))
+                    });
                 if let Some(fi) = matched_idx {
                     feat_vec[fi] = info.roll;
                 }
@@ -1679,56 +1916,80 @@ impl LocalFactorModel {
 
             // Counterfactual Leave-One-Out (LOO) `mod_factors`: replace additive factors with
             // exact interaction-aware marginal lift `GBDT(x) - GBDT(x \ m_k)` blended by `alpha`
-            // using zero-allocation dense vector mutation.
+            // using zero-allocation dense vector mutation. When `skip_mod_factors` is set, skip
+            // all LOO tree traversals and string formatting while keeping confidence counters exact!
             if alpha > 1e-6 {
-                for (info, &mapped_opt) in feat_infos.iter().zip(mapped_idxs.iter()) {
-                    if info.is_override {
-                        continue;
-                    }
-                    let Some(fi) = mapped_opt else {
-                        if let Some(f_idx) = info.factor_idx {
-                            let eff_log =
-                                ((1.0 - alpha) * info.add_log).clamp(MIN_LOG_MULT, MAX_LOG_MULT);
-                            mod_factors[f_idx].factor = round_4dp(eff_log.exp());
+                if skip_mod_factors {
+                    for (info, &mapped_opt) in feat_infos.iter().zip(mapped_idxs.iter()) {
+                        if info.is_override || info.had_curve {
+                            continue;
                         }
-                        continue;
-                    };
-                    let canon_fn = &gbdt.feature_names[fi];
-                    if canon_fn == GBDT_BASE_PRIOR_FEAT
-                        || canon_fn == GBDT_AFFIX_COUNT_FEAT
-                        || canon_fn == GBDT_RARITY_RARE_FEAT
-                    {
-                        continue;
-                    }
-                    let saved = feat_vec[fi];
-                    feat_vec[fi] = 0.0;
-                    let dec_affix = !is_gbdt_header_or_rarity_feature(canon_fn)
-                        && saved.abs() > 1e-12;
-                    if dec_affix && let Some(ac_i) = affix_count_idx {
-                        feat_vec[ac_i] = (feat_vec[ac_i] - 1.0).max(0.0);
-                    }
-                    let without_log = gbdt
-                        .predict_log_ex_from_vec(&feat_vec)
-                        .clamp(min_log, max_log);
-                    feat_vec[fi] = saved;
-                    if dec_affix && let Some(ac_i) = affix_count_idx {
-                        feat_vec[ac_i] = affix_count;
-                    }
-                    let loo_log = (raw_gbdt_log - without_log).clamp(MIN_LOG_MULT, MAX_LOG_MULT);
-                    let eff_log = (alpha * loo_log + (1.0 - alpha) * info.add_log)
-                        .clamp(MIN_LOG_MULT, MAX_LOG_MULT);
-                    if let Some(f_idx) = info.factor_idx {
-                        mod_factors[f_idx].factor = round_4dp(eff_log.exp());
-                    } else {
-                        mod_factors.push(Poe2PriceModFactor {
-                            factor: round_4dp(eff_log.exp()),
-                            text: render_mod_with_roll(canon_fn, info.roll),
-                        });
-                        unseen_mods.retain(|u| !u.eq_ignore_ascii_case(info.mod_key));
+                        let Some(fi) = mapped_opt else {
+                            continue;
+                        };
+                        let canon_fn = &gbdt.feature_names[fi];
+                        if canon_fn == GBDT_BASE_PRIOR_FEAT
+                            || canon_fn == GBDT_AFFIX_COUNT_FEAT
+                            || canon_fn == GBDT_RARITY_RARE_FEAT
+                        {
+                            continue;
+                        }
                         seen_weight_num += 1.0;
                         sample_sum += (gbdt.train_samples.min(20)) as f64;
                         freshness_sum += 1.0;
                         seen_count += 1;
+                    }
+                } else {
+                    for (info, &mapped_opt) in feat_infos.iter().zip(mapped_idxs.iter()) {
+                        if info.is_override {
+                            continue;
+                        }
+                        let Some(fi) = mapped_opt else {
+                            if let Some(f_idx) = info.factor_idx {
+                                let eff_log = ((1.0 - alpha) * info.add_log)
+                                    .clamp(MIN_LOG_MULT, MAX_LOG_MULT);
+                                mod_factors[f_idx].factor = round_4dp(eff_log.exp());
+                            }
+                            continue;
+                        };
+                        let canon_fn = &gbdt.feature_names[fi];
+                        if canon_fn == GBDT_BASE_PRIOR_FEAT
+                            || canon_fn == GBDT_AFFIX_COUNT_FEAT
+                            || canon_fn == GBDT_RARITY_RARE_FEAT
+                        {
+                            continue;
+                        }
+                        let saved = feat_vec[fi];
+                        feat_vec[fi] = 0.0;
+                        let dec_affix = !is_gbdt_header_or_rarity_feature(canon_fn)
+                            && saved.abs() > 1e-12;
+                        if dec_affix && let Some(ac_i) = affix_count_idx {
+                            feat_vec[ac_i] = (feat_vec[ac_i] - 1.0).max(0.0);
+                        }
+                        let without_log = gbdt
+                            .predict_log_ex_from_vec(&feat_vec)
+                            .clamp(min_log, max_log);
+                        feat_vec[fi] = saved;
+                        if dec_affix && let Some(ac_i) = affix_count_idx {
+                            feat_vec[ac_i] = affix_count;
+                        }
+                        let loo_log =
+                            (raw_gbdt_log - without_log).clamp(MIN_LOG_MULT, MAX_LOG_MULT);
+                        let eff_log = (alpha * loo_log + (1.0 - alpha) * info.add_log)
+                            .clamp(MIN_LOG_MULT, MAX_LOG_MULT);
+                        if let Some(f_idx) = info.factor_idx {
+                            mod_factors[f_idx].factor = round_4dp(eff_log.exp());
+                        } else {
+                            mod_factors.push(Poe2PriceModFactor {
+                                factor: round_4dp(eff_log.exp()),
+                                text: render_mod_with_roll(canon_fn, info.roll),
+                            });
+                            unseen_mods.retain(|u| !u.eq_ignore_ascii_case(info.mod_key));
+                            seen_weight_num += 1.0;
+                            sample_sum += (gbdt.train_samples.min(20)) as f64;
+                            freshness_sum += 1.0;
+                            seen_count += 1;
+                        }
                     }
                 }
             }
@@ -1779,7 +2040,9 @@ impl LocalFactorModel {
         }
 
         // Sort mod_factors by descending impact for clean UI/HUD display
-        mod_factors.sort_by(|a, b| b.factor.total_cmp(&a.factor));
+        if !skip_mod_factors {
+            mod_factors.sort_by(|a, b| b.factor.total_cmp(&a.factor));
+        }
 
         LocalModelPrediction {
             price_ex: round_4dp(raw_price_ex),
@@ -1808,6 +2071,7 @@ impl LocalFactorModel {
         est: &Poe2PriceEstimate,
         now_s: u64,
     ) {
+        self.invalidate_cross_slot_index();
         let slot_trim = slot_key.trim();
         let base_trim = base_type.trim();
         if slot_trim.is_empty() || !est.price_ex.is_finite() || est.price_ex <= 0.0 {
@@ -1935,6 +2199,7 @@ impl LocalFactorModel {
         if est.confidence < 40 {
             return;
         }
+        self.invalidate_cross_slot_index();
         let Some(slot) = self.slots.get_mut(slot_key.trim()) else {
             return;
         };
@@ -1980,6 +2245,7 @@ impl LocalFactorModel {
         comp_count: usize,
         now_s: u64,
     ) -> bool {
+        self.invalidate_cross_slot_index();
         let slot_trim = slot_key.trim();
         let base_trim = base_type.trim();
         if slot_trim.is_empty()
@@ -2112,6 +2378,7 @@ impl LocalFactorModel {
         now_s: u64,
         gbdt_cfg: GbdtConfig,
     ) -> usize {
+        self.invalidate_cross_slot_index();
         let slot_trim = slot_key.trim();
         if slot_trim.is_empty() || examples.len() < 6 {
             return 0;
@@ -2515,9 +2782,9 @@ struct CachedFile<T> {
     value: T,
 }
 
-static MODEL_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedFile<LocalFactorModel>>>> =
+static MODEL_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedFile<Arc<LocalFactorModel>>>>> =
     OnceLock::new();
-static OVERRIDES_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedFile<ModelOverridesFile>>>> =
+static OVERRIDES_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedFile<Arc<ModelOverridesFile>>>>> =
     OnceLock::new();
 static MODEL_UPDATE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
@@ -2583,9 +2850,12 @@ pub fn load_local_factor_model(league_dir: &Path, league: &str) -> LocalFactorMo
     }
 }
 
-/// Load `local_factor_model.json` via an mtime/size-validated in-memory cache (`< 0.05ms` hit,
-/// instant reload whenever the file changes on disk).
-pub fn load_local_factor_model_cached(league_dir: &Path, league: &str) -> LocalFactorModel {
+/// Load `local_factor_model.json` via an mtime/size-validated `Arc` cache (`< 0.001ms` zero-copy
+/// hit, instant reload whenever the file changes on disk).
+pub fn load_local_factor_model_cached_arc(
+    league_dir: &Path,
+    league: &str,
+) -> Arc<LocalFactorModel> {
     let path = local_factor_model_path(league_dir);
     let sig = file_sig(&path);
     let cache_mutex = MODEL_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -2596,10 +2866,10 @@ pub fn load_local_factor_model_cached(league_dir: &Path, league: &str) -> LocalF
         && entry.modified == mtime
         && entry.len == len
     {
-        return entry.value.clone();
+        return Arc::clone(&entry.value);
     }
 
-    let model = load_local_factor_model(league_dir, league);
+    let model = Arc::new(load_local_factor_model(league_dir, league));
     if let Some((mtime, len)) = sig
         && let Ok(mut guard) = cache_mutex.lock()
     {
@@ -2608,11 +2878,17 @@ pub fn load_local_factor_model_cached(league_dir: &Path, league: &str) -> LocalF
             CachedFile {
                 modified: mtime,
                 len,
-                value: model.clone(),
+                value: Arc::clone(&model),
             },
         );
     }
     model
+}
+
+/// Load `local_factor_model.json` via an mtime/size-validated in-memory cache (`< 0.05ms` hit,
+/// instant reload whenever the file changes on disk).
+pub fn load_local_factor_model_cached(league_dir: &Path, league: &str) -> LocalFactorModel {
+    (*load_local_factor_model_cached_arc(league_dir, league)).clone()
 }
 
 /// Serialized read-modify-write update of `local_factor_model.json` under an in-process mutex +
@@ -2699,7 +2975,7 @@ pub fn save_local_factor_model_atomic(
             CachedFile {
                 modified: mtime,
                 len,
-                value: model.clone(),
+                value: Arc::new(model.clone()),
             },
         );
     }
@@ -2739,9 +3015,9 @@ pub fn load_model_overrides(league_dir: &Path) -> ModelOverridesFile {
     }
 }
 
-/// Load `model_overrides.json` via an mtime/size-validated in-memory cache (`< 0.05ms` hit,
-/// instant hot-reload whenever a human or agent edits `model_overrides.json`).
-pub fn load_model_overrides_cached(league_dir: &Path) -> ModelOverridesFile {
+/// Load `model_overrides.json` via an mtime/size-validated `Arc` cache (`< 0.001ms` zero-copy
+/// hit, instant hot-reload whenever a human or agent edits `model_overrides.json`).
+pub fn load_model_overrides_cached_arc(league_dir: &Path) -> Arc<ModelOverridesFile> {
     let path = model_overrides_path(league_dir);
     let sig = file_sig(&path);
     let cache_mutex = OVERRIDES_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
@@ -2752,10 +3028,10 @@ pub fn load_model_overrides_cached(league_dir: &Path) -> ModelOverridesFile {
         && entry.modified == mtime
         && entry.len == len
     {
-        return entry.value.clone();
+        return Arc::clone(&entry.value);
     }
 
-    let overrides = load_model_overrides(league_dir);
+    let overrides = Arc::new(load_model_overrides(league_dir));
     if let Some((mtime, len)) = sig
         && let Ok(mut guard) = OVERRIDES_CACHE
             .get_or_init(|| Mutex::new(HashMap::new()))
@@ -2766,11 +3042,17 @@ pub fn load_model_overrides_cached(league_dir: &Path) -> ModelOverridesFile {
             CachedFile {
                 modified: mtime,
                 len,
-                value: overrides.clone(),
+                value: Arc::clone(&overrides),
             },
         );
     }
     overrides
+}
+
+/// Load `model_overrides.json` via an mtime/size-validated in-memory cache (`< 0.05ms` hit,
+/// instant hot-reload whenever a human or agent edits `model_overrides.json`).
+pub fn load_model_overrides_cached(league_dir: &Path) -> ModelOverridesFile {
+    (*load_model_overrides_cached_arc(league_dir)).clone()
 }
 
 /// Atomically persist human/agent-authored `model_overrides.json` (used ONLY by explicit
@@ -2792,7 +3074,7 @@ pub fn save_model_overrides_atomic(
             CachedFile {
                 modified: mtime,
                 len,
-                value: overrides.clone(),
+                value: Arc::new(overrides.clone()),
             },
         );
     }
@@ -4339,10 +4621,17 @@ pub fn discover_slot_archetypes(
     let global_p75 = all_prices[(all_prices.len() * 3) / 4];
 
     let build_for_bucket =
-        |min_sockets: u8, min_top_support: usize, max_emit: usize| -> Vec<LearnedCraftArchetype> {
+        |min_sockets: u8,
+         max_sockets_inclusive: Option<u8>,
+         min_top_support: usize,
+         max_emit: usize|
+         -> Vec<LearnedCraftArchetype> {
             let sub: Vec<&ParsedEx> = parsed_exs
                 .iter()
-                .filter(|e| e.sockets >= min_sockets)
+                .filter(|e| {
+                    e.sockets >= min_sockets
+                        && max_sockets_inclusive.is_none_or(|mx| e.sockets <= mx)
+                })
                 .collect();
             if sub.len() < 12 || max_emit == 0 {
                 return Vec::new();
@@ -4783,11 +5072,19 @@ pub fn discover_slot_archetypes(
             bucket_out
         };
 
+    let same_target_set = |a: &[(String, String, u8)], b: &[(String, String, u8)]| -> bool {
+        a.len() == b.len()
+            && a.iter().all(|(sa, fa, _)| {
+                b.iter()
+                    .any(|(sb, fb, _)| sa == sb && fa.eq_ignore_ascii_case(fb))
+            })
+    };
+
     const MAX_SLOT_ARCHETYPES: usize = 3;
     let mut out: Vec<LearnedCraftArchetype> = Vec::new();
     if norm_max_sock > 0 {
         let ex_sock = norm_max_sock.saturating_add(1);
-        for arch in build_for_bucket(ex_sock, 10, 2) {
+        for arch in build_for_bucket(ex_sock, None, 10, 2) {
             if out.len() < MAX_SLOT_ARCHETYPES {
                 out.push(arch);
             }
@@ -4795,12 +5092,15 @@ pub fn discover_slot_archetypes(
     }
     let remaining = MAX_SLOT_ARCHETYPES.saturating_sub(out.len());
     if remaining > 0 {
-        for std_arch in build_for_bucket(0, 5, remaining) {
+        // Isolate normal-socket archetype discovery from Exceptional (+1 socket) items so
+        // 2S/3S chase clusters (e.g. 2S Horror Boots) never contaminate `min_sockets = 0`!
+        let normal_max = (norm_max_sock > 0).then_some(norm_max_sock);
+        for std_arch in build_for_bucket(0, normal_max, 5, remaining) {
             if out.len() >= MAX_SLOT_ARCHETYPES {
                 break;
             }
             let duplicate_targets = out.iter().any(|a| {
-                a.target_families == std_arch.target_families
+                same_target_set(&a.target_families, &std_arch.target_families)
                     || (a.min_sockets == std_arch.min_sockets
                         && archetype_targets_overlap_within_bucket(
                             &a.target_families,
@@ -8631,6 +8931,211 @@ Desecrated Suffix";
         assert!(
             !unmodeled.unseen_mods.iter().any(|u| u == GBDT_AFFIX_COUNT_FEAT),
             "unmodeled slot must exclude __affix_count__ from unseen_mods"
+        );
+    }
+
+    #[test]
+    fn k13_predict_item_local_scalar_is_bit_exact_and_faster_than_full_loo() {
+        let epd = 250.0;
+        let now_s = 1_750_000_000u64;
+        let mut model = LocalFactorModel::new("Conquerors of Wraeclast");
+        let empty_ov = ModelOverridesFile::default();
+
+        // 1. GBDT + hybrid slot (`>= 60` examples -> trains SlotGbdtModel AND additive curves)
+        let mut gbdt_examples = Vec::new();
+        for i in 0..80 {
+            let es = 120.0 + (i as f64) * 3.0;
+            let flat = 30.0 + (i % 30) as f64;
+            let pct = 50.0 + (i % 45) as f64;
+            let fire = 20.0 + (i % 25) as f64;
+            let cold = 18.0 + (i % 24) as f64;
+            let intel = 15.0 + (i % 18) as f64;
+            let socks = if i % 3 == 0 { 2.0 } else { 1.0 };
+            let price_div = (0.2 + (es / 180.0).powi(3) * socks * (1.0 + fire / 100.0)).max(0.05);
+            gbdt_examples.push(SlotTrainingExample {
+                base_type: "Vaal Gloves".into(),
+                price_ex: price_div * epd,
+                features: vec![
+                    ("Energy Shield: #".into(), es),
+                    ("Rune Sockets: #".into(), socks),
+                    ("+# to maximum Energy Shield".into(), flat),
+                    ("#% increased Energy Shield".into(), pct),
+                    ("+#% to Fire Resistance".into(), fire),
+                    ("+#% to Cold Resistance".into(), cold),
+                    ("+# to Intelligence".into(), intel),
+                    (GBDT_AFFIX_COUNT_FEAT.into(), 5.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+        assert!(model.fit_slot_from_examples(&empty_ov, "Gloves (INT)", &gbdt_examples, now_s) > 0);
+        assert!(model.slots["Gloves (INT)"].gbdt.is_some(), "Gloves (INT) must train GBDT");
+
+        // 2. Additive-only slot (`< 60` examples -> pure additive path, no GBDT)
+        let mut add_examples = Vec::new();
+        for i in 0..20 {
+            add_examples.push(SlotTrainingExample {
+                base_type: "Gold Ring".into(),
+                price_ex: (0.4 + (i as f64) * 0.25) * epd,
+                features: vec![
+                    ("+# to maximum Life".into(), 40.0 + (i as f64) * 2.0),
+                    ("+#% to Fire Resistance".into(), 20.0 + (i as f64)),
+                    ("#% increased Rarity of Items found".into(), 10.0 + (i as f64) * 0.5),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+        assert!(model.fit_slot_from_examples(&empty_ov, "Ring", &add_examples, now_s) > 0);
+        assert!(model.slots["Ring"].gbdt.is_none(), "Ring (<60 examples) must use additive-only path");
+
+        // 3. Overrides with base multiplier, mod multiplier, AND synergy rule
+        let mut custom_ov = ModelOverridesFile::default();
+        custom_ov
+            .slot_base_mult
+            .entry("Gloves (INT)".into())
+            .or_default()
+            .insert("Vaal Gloves".into(), 1.35);
+        custom_ov
+            .mod_mult_overrides
+            .entry("Gloves (INT)".into())
+            .or_default()
+            .insert("+#% to Fire Resistance".into(), 1.22);
+        let mut min_feats = BTreeMap::new();
+        min_feats.insert("Energy Shield: #".into(), 200.0);
+        min_feats.insert("Rune Sockets: #".into(), 2.0);
+        custom_ov.synergy_rules.push(SynergyOverride {
+            slot: "Gloves (INT)".into(),
+            required_mods: vec!["+#% to Fire Resistance".into()],
+            base_type_contains: Some("Vaal".into()),
+            min_features: min_feats,
+            max_features: BTreeMap::new(),
+            multiplier: 1.40,
+            note: "test synergy".into(),
+        });
+
+        let gloves_txt = "\
+Item Class: Gloves
+Rarity: Rare
+Miracle Grip
+Vaal Gloves
+--------
+Energy Shield: 265 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
++52 to maximum Energy Shield
+84% increased Energy Shield
++38% to Fire Resistance
++34% to Cold Resistance
++26 to Intelligence";
+        let gloves_parsed =
+            poe2_craft_solver::parse_poe2_item(gloves_txt, &Poe2Db::default()).expect("parse gloves");
+
+        let ring_txt = "\
+Item Class: Rings
+Rarity: Rare
+Sol Band
+Gold Ring
+--------
+Item Level: 80
+--------
++68 to maximum Life
++32% to Fire Resistance
+16% increased Rarity of Items found";
+        let ring_parsed =
+            poe2_craft_solver::parse_poe2_item(ring_txt, &Poe2Db::default()).expect("parse ring");
+
+        let cases: &[(&str, &ModelOverridesFile, &str, &str, &str, &ParsedItem)] = &[
+            ("gbdt_plain", &empty_ov, "Gloves (INT)", "Vaal Gloves", gloves_txt, &gloves_parsed),
+            ("gbdt_overrides", &custom_ov, "Gloves (INT)", "Vaal Gloves", gloves_txt, &gloves_parsed),
+            ("additive_only", &empty_ov, "Ring", "Gold Ring", ring_txt, &ring_parsed),
+            ("unmodeled_slot", &empty_ov, "Quiver", "Primed Quiver", ring_txt, &ring_parsed),
+        ];
+
+        for &(label, ov, slot, base, txt, parsed) in cases {
+            let full = model.predict_item_local(ov, slot, base, txt, parsed, epd);
+            let fast = model.predict_item_local_fast(ov, slot, base, txt, parsed, epd);
+            let scalar = model.predict_item_local_scalar(ov, slot, base, txt, parsed, epd);
+
+            assert_eq!(
+                fast.price_div.to_bits(),
+                full.price_div.to_bits(),
+                "{label}: fast.price_div must be bit-exact to full.price_div"
+            );
+            assert_eq!(
+                scalar.to_bits(),
+                full.price_div.to_bits(),
+                "{label}: scalar must be bit-exact to full.price_div"
+            );
+            assert_eq!(
+                fast.price_ex.to_bits(),
+                full.price_ex.to_bits(),
+                "{label}: fast.price_ex must be bit-exact to full.price_ex"
+            );
+            assert_eq!(
+                fast.low_div.to_bits(),
+                full.low_div.to_bits(),
+                "{label}: fast.low_div must be bit-exact"
+            );
+            assert_eq!(
+                fast.high_div.to_bits(),
+                full.high_div.to_bits(),
+                "{label}: fast.high_div must be bit-exact"
+            );
+            assert_eq!(fast.confidence, full.confidence, "{label}: confidence must match");
+            assert!(fast.mod_factors.is_empty(), "{label}: fast path must skip mod_factors");
+        }
+
+        // Latency sanity assertion: scalar path skips N_features LOO GBDT passes and must stay
+        // sub-millisecond and at least as fast as full LOO `predict_item_local` (take min across
+        // 5 short trials so parallel `cargo test` OS scheduling spikes never cause flakes).
+        let iters = 300u32;
+        let mut best_full_ns = u128::MAX;
+        let mut best_scalar_ns = u128::MAX;
+        for _ in 0..5 {
+            let t_full = std::time::Instant::now();
+            let mut sink_full = 0.0_f64;
+            for _ in 0..iters {
+                sink_full += model
+                    .predict_item_local(
+                        &custom_ov,
+                        "Gloves (INT)",
+                        "Vaal Gloves",
+                        gloves_txt,
+                        &gloves_parsed,
+                        epd,
+                    )
+                    .price_div;
+            }
+            best_full_ns = best_full_ns.min(t_full.elapsed().as_nanos());
+
+            let t_scalar = std::time::Instant::now();
+            let mut sink_scalar = 0.0_f64;
+            for _ in 0..iters {
+                sink_scalar += model.predict_item_local_scalar(
+                    &custom_ov,
+                    "Gloves (INT)",
+                    "Vaal Gloves",
+                    gloves_txt,
+                    &gloves_parsed,
+                    epd,
+                );
+            }
+            best_scalar_ns = best_scalar_ns.min(t_scalar.elapsed().as_nanos());
+            assert_eq!(sink_scalar.to_bits(), sink_full.to_bits());
+        }
+        let avg_scalar_us = (best_scalar_ns as f64) / (f64::from(iters) * 1000.0);
+        assert!(
+            avg_scalar_us < 500.0,
+            "predict_item_local_scalar avg {avg_scalar_us:.1}us exceeded 500us budget"
+        );
+        assert!(
+            best_scalar_ns < best_full_ns,
+            "predict_item_local_scalar ({best_scalar_ns}ns) must be faster than full LOO predict_item_local ({best_full_ns}ns)"
         );
     }
 }

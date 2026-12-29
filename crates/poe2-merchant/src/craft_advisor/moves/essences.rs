@@ -16,7 +16,7 @@ use super::{
     short_mod_snippet,
 };
 use crate::craft_advisor::pool_eval::{
-    estimate_mod_value_div, held_groups, render_poe2db_midroll_text,
+    PoolModBaseline, estimate_mod_value_div_cached, held_groups, render_poe2db_midroll_text,
 };
 use crate::craft_advisor::synth::{
     BREACH_MAX_QUALITY_MOD_TEXT, add_horror_and_project_runes, remove_mod_and_add_with_side,
@@ -543,6 +543,7 @@ pub(super) fn perfect_essences_and_alloys_with_mode(
     let mut winners: [Option<EssenceBucketWinner>; 4] = [None, None, None, None];
     let sin_cryst = ctx.prices.price_div("Omen of Sinistral Crystallisation");
     let dex_cryst = ctx.prices.price_div("Omen of Dextral Crystallisation");
+    let mod_baseline = PoolModBaseline::build(ctx.parsed, ctx.model, ctx.overrides);
 
     for (name, entries) in grouped {
         let Some(ess_div) = ctx.prices.price_div(name) else {
@@ -578,8 +579,15 @@ pub(super) fn perfect_essences_and_alloys_with_mode(
         let avg_added_mult: f64 = variants
             .iter()
             .map(|v| {
-                estimate_mod_value_div(ctx.parsed, v, 1, ctx.root_div, ctx.model, ctx.overrides)
-                    / ctx.root_div.max(0.01)
+                estimate_mod_value_div_cached(
+                    ctx.parsed,
+                    v,
+                    1,
+                    ctx.root_div,
+                    ctx.model,
+                    ctx.overrides,
+                    &mod_baseline,
+                ) / ctx.root_div.max(0.01)
             })
             .sum::<f64>()
             / (variants.len() as f64);
@@ -1162,6 +1170,7 @@ pub(super) fn socket_astrid(
         grouped.entry(entry.name.as_str()).or_default().push(entry);
     }
 
+    let mod_baseline = PoolModBaseline::build(ctx.parsed, ctx.model, ctx.overrides);
     let mut best_2nd: Option<(f64, String)> = None;
     for (name, entries) in grouped {
         let Some(ess_div) = ctx.prices.price_div(name) else {
@@ -1204,8 +1213,15 @@ pub(super) fn socket_astrid(
         let avg_added_mult: f64 = variants
             .iter()
             .map(|v| {
-                estimate_mod_value_div(ctx.parsed, v, 1, ctx.root_div, ctx.model, ctx.overrides)
-                    / ctx.root_div.max(0.01)
+                estimate_mod_value_div_cached(
+                    ctx.parsed,
+                    v,
+                    1,
+                    ctx.root_div,
+                    ctx.model,
+                    ctx.overrides,
+                    &mod_baseline,
+                ) / ctx.root_div.max(0.01)
             })
             .sum::<f64>()
             / (variants.len() as f64);

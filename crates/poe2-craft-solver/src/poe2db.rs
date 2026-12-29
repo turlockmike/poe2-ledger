@@ -50,6 +50,14 @@ pub struct ModTier {
     pub(crate) first_range: Option<(f64, f64)>,
 }
 
+impl ModTier {
+    /// Precomputed subladder tier rank (`1..=15`, where `1` is T1).
+    #[inline]
+    pub fn tier_rank(&self) -> u8 {
+        self.tier_rank
+    }
+}
+
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ModFamily {
     #[serde(default)]
@@ -2281,6 +2289,19 @@ fn mod_subladder_key(text: &str) -> String {
 }
 
 fn sorted_tiers_with_rank(fam: &ModFamily) -> Vec<(u8, &ModTier)> {
+    if fam.tiers.iter().all(|t| t.tier_rank > 0) {
+        let mut out: Vec<(u8, &ModTier)> =
+            fam.tiers.iter().map(|t| (t.tier_rank, t)).collect();
+        out.sort_by(|a, b| {
+            b.1.ilvl
+                .cmp(&a.1.ilvl)
+                .then_with(|| a.0.cmp(&b.0))
+                .then_with(|| b.1.weight.cmp(&a.1.weight))
+                .then_with(|| a.1.text.cmp(&b.1.text))
+                .then_with(|| a.1.name.cmp(&b.1.name))
+        });
+        return out;
+    }
     let mut subladders: BTreeMap<String, Vec<&ModTier>> = BTreeMap::new();
     for t in &fam.tiers {
         subladders

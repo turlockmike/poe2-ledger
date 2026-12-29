@@ -15,15 +15,19 @@
 
 use super::prices::round_4dp;
 use super::{CandidateMove, CandidateOutcome, MoveContext};
-use crate::local_model::LearnedCraftArchetype;
+use crate::craft_advisor::pool_eval::{estimate_mod_value_div, render_poe2db_midroll_text};
+use crate::local_model::{LearnedCraftArchetype, normalize_mod_key_and_roll};
 use poe2_craft_sim::{
     AffixSide, DESEC_HIT, DESEC_JUNK, DESEC_JUNK_S, DESEC_NONE, FRAC_HIT, FRAC_JUNK_P,
     FRAC_JUNK_S, FRAC_NONE, MdpPolicyRow, MdpSpec, MdpState, RecoveryConfig, StartRarity,
     TargetModSpec, solve_mdp_with_full_policy,
 };
 use poe2_craft_solver::poe2db::{SlotModDb, normalize_mod_template};
-use poe2_craft_solver::state::{RARITY_MAGIC, RARITY_NORMAL, RARITY_RARE};
-use poe2_craft_solver::{ParsedItem, Poe2Db, SolverPrices, shares_group};
+use poe2_craft_solver::state::{RARITY_MAGIC, RARITY_NORMAL, RARITY_RARE, slot_key_to_id, slot_max_ps};
+use poe2_craft_solver::{
+    ParsedItem, ParsedMod, Poe2Db, SolverPrices, is_attack_weapon_slot, normal_max_sockets,
+    projected_defences, shares_group, state_from_parsed,
+};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
@@ -62,6 +66,7 @@ fn compute_mdp_cache_key(
     slot_key: &str,
     ilvl: u8,
     arch: &LearnedCraftArchetype,
+    effective_target_div: f64,
     cfg: &MdpStartConfig,
     slot_db: &SlotModDb,
     prices: &SolverPrices,
@@ -91,7 +96,8 @@ fn compute_mdp_cache_key(
         h = fnv1a_update(h, fam.as_bytes());
         h = fnv1a_update(h, &[*mt]);
     }
-    h = fnv1a_update(h, &arch.market_price_div.to_bits().to_le_bytes());
+    let quantized_target_tenths = (effective_target_div.max(0.0) * 10.0).round() as u64;
+    h = fnv1a_update(h, &quantized_target_tenths.to_le_bytes());
     let quantized_base_tenths = (cfg.base_cost_div.max(0.0) * 10.0).round() as u64;
     h = fnv1a_update(h, &quantized_base_tenths.to_le_bytes());
 
@@ -194,7 +200,7 @@ fn map_parsed_to_mdp_state_and_config(
     pdb: &Poe2Db,
     slot_db: &SlotModDb,
     frac_count: usize,
-) -> Option<(MdpState, MdpStartConfig)> {
+) -> Option<(MdpState, MdpStartConfig, Option<usize>)> {
     let rarity = if parsed.rarity.eq_ignore_ascii_case("Normal") {
         RARITY_NORMAL
     } else if parsed.rarity.eq_ignore_ascii_case("Magic") {
@@ -358,7 +364,436 @@ fn map_parsed_to_mdp_state_and_config(
         crafted_used: false,
         crafted_junk: false,
     };
-    Some((state, cfg))
+    Some((state, cfg, frac_idx_opt))
+}
+
+/// Resolve a concrete rollable `ParsedMod` for one archetype target `(side, family, max_tier)` at
+/// `ilvl` strictly from `slot_db` (`poe2db_1_0.json`) + `ctx.model`, with zero hardcoded mod lists.
+/// Returns `None` if `ilvl` cannot roll any tier matching `max_tier` in core/essence/desecrated pools.
+fn resolve_archetype_target_mod(
+    ctx: &MoveContext,
+    slot_db: &SlotModDb,
+    side: &str,
+    family: &str,
+    max_tier: u8,
+    ilvl: u8,
+) -> Option<ParsedMod> {
+    let is_prefix = side.eq_ignore_ascii_case("prefix");
+    let core_fams = if is_prefix {
+        &slot_db.prefix
+    } else {
+        &slot_db.suffix
+    };
+
+    if let Some(mf) = core_fams
+        .iter()
+        .find(|f| f.family.eq_ignore_ascii_case(family))
+    {
+        let eligible: Vec<_> = mf
+            .tiers
+            .iter()
+            .filter(|t| {
+                t.ilvl <= ilvl && (max_tier == 0 || (t.tier_rank() > 0 && t.tier_rank() <= max_tier))
+            })
+            .collect();
+        if !eligible.is_empty() {
+            // Pick the conservative target tier rank within `1..=max_tier` (exact `max_tier` if
+            // rollable, else highest available rank <= `max_tier`, or median rank if untiered).
+            let target_rank = if max_tier > 0 {
+                if eligible.iter().any(|t| t.tier_rank() == max_tier) {
+                    max_tier
+                } else {
+                    eligible
+                        .iter()
+                        .map(|t| t.tier_rank())
+                        .max()
+                        .unwrap_or(1)
+                }
+            } else {
+                let mut ranks: Vec<u8> = eligible.iter().map(|t| t.tier_rank()).collect();
+                ranks.sort_unstable();
+                ranks[ranks.len() / 2]
+            };
+
+            let at_rank: Vec<_> = eligible
+                .iter()
+                .copied()
+                .filter(|t| t.tier_rank() == target_rank)
+                .collect();
+            let pool = if at_rank.is_empty() {
+                &eligible
+            } else {
+                &at_rank
+            };
+
+            // Among subladders at the same tier rank (e.g. Amulet `+3` Minion vs Spell vs Melee),
+            // select the one with highest learned value in `ctx.model`, breaking ties by weight/ilvl.
+            let chosen = pool.iter().copied().max_by(|a, b| {
+                let ma = render_poe2db_midroll_text(&a.text);
+                let mb = render_poe2db_midroll_text(&b.text);
+                let va = estimate_mod_value_div(
+                    ctx.parsed,
+                    &ma,
+                    a.tier_rank(),
+                    ctx.root_div.max(1.0),
+                    ctx.model,
+                    ctx.overrides,
+                );
+                let vb = estimate_mod_value_div(
+                    ctx.parsed,
+                    &mb,
+                    b.tier_rank(),
+                    ctx.root_div.max(1.0),
+                    ctx.model,
+                    ctx.overrides,
+                );
+                va.total_cmp(&vb)
+                    .then_with(|| a.weight.cmp(&b.weight))
+                    .then_with(|| a.ilvl.cmp(&b.ilvl))
+                    .then_with(|| b.text.cmp(&a.text))
+            })?;
+            let text = render_poe2db_midroll_text(&chosen.text);
+            if !text.is_empty() {
+                return Some(ParsedMod {
+                    side: if is_prefix {
+                        "prefix".to_string()
+                    } else {
+                        "suffix".to_string()
+                    },
+                    text,
+                    name: chosen.name.clone(),
+                    family: mf.family.clone(),
+                    tier: chosen.tier_rank(),
+                    ilvl: chosen.ilvl,
+                    crafted: false,
+                    fractured: false,
+                    desecrated: false,
+                    quality_inc_pct: 0,
+                    is_good: true,
+                });
+            }
+        }
+    }
+
+    // Essence / Perfect Essence / Alloy target (e.g. SoulCore / Essence of Horror, Breach Max Quality).
+    if let Some(ess) = slot_db
+        .perfect_essence
+        .iter()
+        .chain(slot_db.essence.iter())
+        .find(|e| {
+            e.side.eq_ignore_ascii_case(side)
+                && e.family.eq_ignore_ascii_case(family)
+                && e.ilvl <= ilvl
+        })
+    {
+        let text = render_poe2db_midroll_text(&ess.text);
+        if !text.is_empty() {
+            return Some(ParsedMod {
+                side: if is_prefix {
+                    "prefix".to_string()
+                } else {
+                    "suffix".to_string()
+                },
+                text,
+                name: ess.name.clone(),
+                family: ess.family.clone(),
+                tier: 0,
+                ilvl: ess.ilvl,
+                crafted: true,
+                fractured: false,
+                desecrated: false,
+                quality_inc_pct: 0,
+                is_good: true,
+            });
+        }
+    }
+
+    // Desecrated-only target pool.
+    let desec_pool = if is_prefix {
+        &slot_db.desecrated_prefix
+    } else {
+        &slot_db.desecrated_suffix
+    };
+    if let Some(dm) = desec_pool
+        .iter()
+        .filter(|d| d.family.eq_ignore_ascii_case(family) && d.ilvl <= ilvl)
+        .max_by(|a, b| a.weight.cmp(&b.weight).then_with(|| a.ilvl.cmp(&b.ilvl)))
+    {
+        let text = render_poe2db_midroll_text(&dm.text);
+        if !text.is_empty() {
+            return Some(ParsedMod {
+                side: if is_prefix {
+                    "prefix".to_string()
+                } else {
+                    "suffix".to_string()
+                },
+                text,
+                name: String::new(),
+                family: dm.family.clone(),
+                tier: 0,
+                ilvl: dm.ilvl,
+                crafted: false,
+                fractured: false,
+                desecrated: true,
+                quality_inc_pct: 0,
+                is_good: true,
+            });
+        }
+    }
+
+    None
+}
+
+/// Infer unaugmented base Spirit from `item_text` + `parsed.mods` (for Sceptres carrying a
+/// `Spirit: <N>` header) and project the synthesized terminal item's Spirit header cleanly.
+fn project_terminal_spirit_header(
+    item_text: &str,
+    parsed: &ParsedItem,
+    term_mods: &[ParsedMod],
+) -> Option<i32> {
+    let mut obs_spirit = 0.0_f64;
+    for line in item_text.lines().take(24) {
+        if let Some(rest) = line.trim().strip_prefix("Spirit:") {
+            let (_, sr) = normalize_mod_key_and_roll(rest.trim());
+            if sr.is_finite() && sr > 0.0 {
+                obs_spirit = sr;
+                break;
+            }
+        }
+    }
+    if obs_spirit <= 0.0 {
+        return None;
+    }
+    let mut old_flat = 0.0_f64;
+    let mut old_pct = 0.0_f64;
+    for m in &parsed.mods {
+        let (k, r) = normalize_mod_key_and_roll(&m.text);
+        if k.eq_ignore_ascii_case("+# to Spirit") {
+            old_flat += r;
+        } else if k.eq_ignore_ascii_case("#% increased Spirit") {
+            old_pct += r;
+        }
+    }
+    let old_q_mult = 1.0 + f64::from(parsed.quality) * 0.01;
+    let denom = (1.0 + old_pct * 0.01) * old_q_mult;
+    let base_spirit = ((obs_spirit / denom.max(1e-6)) - old_flat).max(1.0);
+
+    let mut new_flat = 0.0_f64;
+    let mut new_pct = 0.0_f64;
+    for m in term_mods {
+        let (k, r) = normalize_mod_key_and_roll(&m.text);
+        if k.eq_ignore_ascii_case("+# to Spirit") {
+            new_flat += r;
+        } else if k.eq_ignore_ascii_case("#% increased Spirit") {
+            new_pct += r;
+        }
+    }
+    let proj = ((base_spirit + new_flat) * (1.0 + new_pct * 0.01) * 1.20)
+        .round()
+        .max(1.0) as i32;
+    Some(proj)
+}
+
+/// Synthesize a realistic terminal target `ParsedItem` on THIS EXACT item's `base_type`, `ilvl`,
+/// `sockets`, `implicits`, and (when 1-fractured) its actual `fractured` mod, populating the
+/// archetype's target families at rollable `poe2db_1_0.json` midpoints plus projected Q20 +
+/// Greater Iron Runes defences/DPS, and price it via `ctx.model.predict_item_local_scalar`.
+///
+/// Returns `None` if `parsed.ilvl` cannot even roll one of the archetype's target families/tiers.
+fn synthesize_and_price_archetype_target(
+    ctx: &MoveContext,
+    cfg: &MdpStartConfig,
+    slot_db: &SlotModDb,
+    frac_idx_opt: Option<usize>,
+) -> Option<f64> {
+    let parsed = ctx.parsed;
+    let ilvl = parsed.ilvl.max(1);
+    let mut term = parsed.clone();
+    term.rarity = "Rare".to_string();
+    term.mods.clear();
+    term.runes.clear();
+    term.fractured_item = frac_idx_opt.is_some();
+    term.quality = parsed.quality.max(20);
+    term.sockets = parsed.sockets.max(normal_max_sockets(&parsed.slot_key));
+    term.filled_rune_sockets = 0;
+    term.filled_iron_rune_sockets = 0;
+    term.rune_es_inc = 0;
+    term.rune_ev_inc = 0;
+    term.rune_ar_inc = 0;
+    term.rune_phys_inc = 0;
+    term.energy_shield = 0;
+    term.evasion = 0;
+    term.armour = 0;
+    term.total_dps = 0.0;
+    term.phys_dps = 0.0;
+    term.ele_dps = 0.0;
+
+    if let Some(fidx) = frac_idx_opt
+        && let Some(fm) = parsed.mods.get(fidx)
+    {
+        term.mods.push(fm.clone());
+    }
+
+    for (ti, (t_side, t_fam, t_max_tier)) in cfg.ordered_targets.iter().enumerate() {
+        if cfg.start_fractured == FRAC_HIT && ti == 0 {
+            continue;
+        }
+        let target_mod = resolve_archetype_target_mod(ctx, slot_db, t_side, t_fam, *t_max_tier, ilvl)?;
+        term.mods.push(target_mod);
+    }
+
+    // Project realistic Q20 + Greater Iron Runes (with Horror +60% scaling when SoulCore is in
+    // `term.mods`) identically to `eval.rs` / `v3_pricer.rs` on THIS base and socket count.
+    let (st, mut meta) = state_from_parsed(&term);
+    if meta.base_es == 0 {
+        meta.base_es = ctx.meta.base_es;
+    }
+    if meta.base_ev == 0 {
+        meta.base_ev = ctx.meta.base_ev;
+    }
+    if meta.base_ar == 0 {
+        meta.base_ar = ctx.meta.base_ar;
+    }
+    if meta.base_aps <= 0.0 {
+        meta.base_aps = ctx.meta.base_aps;
+        meta.base_phys_avg_dmg = ctx.meta.base_phys_avg_dmg;
+        meta.base_ele_avg_dmg = ctx.meta.base_ele_avg_dmg;
+    }
+    meta.actual_rune_es_inc = 0;
+    meta.weapon_rune_phys_inc = 0;
+    meta.filled_rune_sockets = 0;
+    meta.actual_quality = 0;
+
+    let (proj_a, proj_b, proj_c) = projected_defences(&st, &meta, false);
+    if is_attack_weapon_slot(meta.slot_id) {
+        if proj_a > 0 {
+            term.total_dps = f64::from(proj_a);
+        }
+        if proj_b > 0 {
+            term.phys_dps = f64::from(proj_b);
+        }
+        if proj_c > 0 {
+            term.ele_dps = f64::from(proj_c);
+        }
+    } else {
+        if meta.base_es > 0 || parsed.energy_shield > 0 {
+            term.energy_shield = proj_a.max(0);
+        }
+        if meta.base_ev > 0 || parsed.evasion > 0 {
+            term.evasion = proj_b.max(0);
+        }
+        if meta.base_ar > 0 || parsed.armour > 0 {
+            term.armour = proj_c.max(0);
+        }
+    }
+
+    let proj_spirit = project_terminal_spirit_header(ctx.item_text, parsed, &term.mods);
+
+    // Assemble minimal clipboard text so `extract_model_features` (Spirit header) and
+    // `evaluate_synergy_overrides` see the exact synthesized terminal item.
+    let mut lines: Vec<String> = Vec::with_capacity(term.mods.len() + term.implicits.len() + 10);
+    lines.push("Rarity: Rare".to_string());
+    lines.push(term.base_type.clone());
+    lines.push("--------".to_string());
+    if term.quality > 0 {
+        lines.push(format!("Quality: +{}% (augmented)", term.quality));
+    }
+    if term.energy_shield > 0 {
+        lines.push(format!("Energy Shield: {} (augmented)", term.energy_shield));
+    }
+    if term.evasion > 0 {
+        lines.push(format!("Evasion Rating: {} (augmented)", term.evasion));
+    }
+    if term.armour > 0 {
+        lines.push(format!("Armour: {} (augmented)", term.armour));
+    }
+    if let Some(sp) = proj_spirit {
+        lines.push(format!("Spirit: {sp} (augmented)"));
+    }
+    lines.push("--------".to_string());
+    lines.push(format!("Item Level: {}", term.ilvl));
+    if !term.implicits.is_empty() {
+        lines.push("--------".to_string());
+        for imp in &term.implicits {
+            lines.push(imp.clone());
+        }
+    }
+    if !term.mods.is_empty() {
+        lines.push("--------".to_string());
+        for m in &term.mods {
+            lines.push(m.text.clone());
+        }
+    }
+    let term_text = lines.join("\n");
+
+    let synth_div = ctx.model.predict_item_local_scalar(
+        ctx.overrides,
+        &term.slot_key,
+        &term.base_type,
+        &term_text,
+        &term,
+        ctx.prices.effective_epd(),
+    );
+    Some(synth_div)
+}
+
+/// True ONLY for genuinely zero-risk deterministic/open-slot MDP actions (never removes or
+/// overwrites existing modifiers). Destructive or stochastic actions (`Chaos`, `Annul`, `Restart` /
+/// `3-to-1 Reforge`, Rare `Essence`/`Alloy`, `Fracturing Orb`, Magic `Alchemy`, full-side
+/// `Necromancy`) return `false` so `eval.rs` enforces the `0.10 * downside` safety hurdle.
+fn mdp_action_is_zero_risk(action: &str, cur_state: &MdpState, slot_key: &str, targets: &[(String, String, u8)]) -> bool {
+    let low = action.to_ascii_lowercase();
+    if low.starts_with("restart")
+        || low.contains("reforge")
+        || low.contains("chaos")
+        || low.contains("annul")
+        || low.contains("whittl")
+        || low.contains("erasure")
+        || low.contains("fractur")
+        || low.contains("alloy")
+        || low.contains("scrub")
+    {
+        return false;
+    }
+    if low.contains("essence") {
+        // Greater Essence on a Magic item upgrades Magic -> Rare without removing existing mods.
+        return cur_state.rarity == RARITY_MAGIC && low.contains("greater essence");
+    }
+    if low.contains("alchemy") {
+        // Alchemy on Normal adds 4 mods to a blank base; on Magic it wipes existing mods.
+        return cur_state.rarity == RARITY_NORMAL;
+    }
+    if low.contains("necromancy")
+        || low.contains("rib")
+        || low.contains("collarbone")
+        || low.contains("jawbone")
+        || low.contains("cranium")
+    {
+        let (max_p, max_s) = slot_max_ps(slot_key_to_id(slot_key));
+        let mut cur_p = cur_state.junk_p;
+        let mut cur_s = cur_state.junk_s;
+        for (ti, (side, _, _)) in targets.iter().enumerate() {
+            if (cur_state.hit_mask & (1u8 << ti)) != 0 {
+                if side.eq_ignore_ascii_case("prefix") {
+                    cur_p = cur_p.saturating_add(1);
+                } else {
+                    cur_s = cur_s.saturating_add(1);
+                }
+            }
+        }
+        if low.contains("sinistral") {
+            return cur_p < max_p;
+        }
+        if low.contains("dextral") {
+            return cur_s < max_s;
+        }
+        return cur_p < max_p && cur_s < max_s;
+    }
+    low.contains("transmut")
+        || low.contains("augment")
+        || low.contains("regal")
+        || low.contains("exalt")
+        || low.starts_with("sell")
 }
 
 fn action_slug(action: &str) -> String {
@@ -386,7 +821,7 @@ fn action_slug(action: &str) -> String {
 fn build_mdp_spec(
     slot_key: &str,
     ilvl: u8,
-    arch: &LearnedCraftArchetype,
+    effective_target_div: f64,
     cfg: &MdpStartConfig,
 ) -> Option<MdpSpec> {
     if cfg.ordered_targets.is_empty() || cfg.ordered_targets.len() > 3 {
@@ -436,7 +871,7 @@ fn build_mdp_spec(
             bailout_value_div: 0.0,
             partial_hit_resale_div: Default::default(),
         },
-        market_price_div: Some(arch.market_price_div),
+        market_price_div: Some(effective_target_div),
         allow_catalysts: true,
         allow_desecrate: true,
         allow_lord_omens: true,
@@ -452,16 +887,26 @@ fn build_mdp_spec(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn solve_or_get_cached(
     slot_key: &str,
     ilvl: u8,
     arch: &LearnedCraftArchetype,
+    effective_target_div: f64,
     cfg: &MdpStartConfig,
     pdb: &Poe2Db,
     slot_db: &SlotModDb,
     prices: &SolverPrices,
 ) -> Option<CachedMdpSolution> {
-    let key = compute_mdp_cache_key(slot_key, ilvl, arch, cfg, slot_db, prices);
+    let key = compute_mdp_cache_key(
+        slot_key,
+        ilvl,
+        arch,
+        effective_target_div,
+        cfg,
+        slot_db,
+        prices,
+    );
     let cache = MDP_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     if let Ok(guard) = cache.lock()
         && let Some(hit) = guard.get(&key)
@@ -469,7 +914,7 @@ fn solve_or_get_cached(
         return Some(hit.clone());
     }
 
-    let spec = build_mdp_spec(slot_key, ilvl, arch, cfg)?;
+    let spec = build_mdp_spec(slot_key, ilvl, effective_target_div, cfg)?;
     let (sol, full_policy) = solve_mdp_with_full_policy(pdb, &spec, prices).ok()?;
     let entry = CachedMdpSolution {
         expected_cost_div: sol.expected_cost_div,
@@ -511,6 +956,8 @@ pub(super) fn optimal_mdp_move(ctx: &MoveContext) -> Option<CandidateMove> {
     let slot_db = ctx.pdb.slot_db(&parsed.slot_key)?;
 
     let mut best_choice: Option<(f64, CandidateMove)> = None;
+    let mut seen_target_sigs: std::collections::HashSet<Vec<(String, String, u8)>> =
+        std::collections::HashSet::new();
 
     for arch in &slot_model.archetypes {
         if parsed.sockets < arch.min_sockets
@@ -522,8 +969,20 @@ pub(super) fn optimal_mdp_move(ctx: &MoveContext) -> Option<CandidateMove> {
         {
             continue;
         }
+        // Order-insensitive deduplication across socket buckets so duplicate archetypes in
+        // existing `local_factor_model.json` files (e.g. `min_sockets=2` and `min_sockets=0`
+        // with the exact same 3 targets in different order) do not solve the same MDP twice.
+        let mut target_sig: Vec<(String, String, u8)> = arch
+            .target_families
+            .iter()
+            .map(|(s, f, mt)| (s.to_ascii_lowercase(), f.to_ascii_lowercase(), *mt))
+            .collect();
+        target_sig.sort();
+        if !seen_target_sigs.insert(target_sig) {
+            continue;
+        }
 
-        let Some((cur_state, start_cfg)) =
+        let Some((cur_state, mut start_cfg, frac_idx_opt)) =
             map_parsed_to_mdp_state_and_config(parsed, arch, ctx.pdb, slot_db, frac_count)
         else {
             continue;
@@ -534,10 +993,35 @@ pub(super) fn optimal_mdp_move(ctx: &MoveContext) -> Option<CandidateMove> {
             continue;
         }
 
+        // Ground `V_target` on THIS EXACT item's base_type, ilvl, sockets, implicits, and
+        // fractured mod by synthesizing the archetype's rollable target mods + Q20/Greater Iron
+        // Runes projection and pricing through `LocalFactorModel` (`predict_item_local_scalar`).
+        // Eliminates fantasy 45d/20d MDP targets on 0S/1S junk bases, low-tier bases, or 2-mod
+        // rings before solving the Bellman MDP!
+        let Some(synth_target_div) =
+            synthesize_and_price_archetype_target(ctx, &start_cfg, slot_db, frac_idx_opt)
+        else {
+            continue;
+        };
+        let effective_target_div = if synth_target_div.is_finite() && synth_target_div > 0.0 {
+            round_4dp(synth_target_div.min(arch.market_price_div))
+        } else {
+            arch.market_price_div
+        };
+        if !effective_target_div.is_finite()
+            || effective_target_div <= arch.base_cost_div * 2.0
+            || effective_target_div <= ctx.root_div + 0.05
+        {
+            continue;
+        }
+        if frac_count == 1 {
+            start_cfg.base_cost_div = (effective_target_div * 100.0).max(10_000.0);
+        }
+
         // Protect genuine high-value off-meta Rares (`0` archetype hits, worth well above base
         // floor & >= 15% of finished archetype value) from being treated as bricked craft bases.
         let offmeta_rare_cap = (arch.base_cost_div * 2.0)
-            .max(arch.market_price_div * 0.15)
+            .max(effective_target_div * 0.15)
             .max(2.0);
         if cur_state.rarity == RARITY_RARE
             && cur_state.hit_mask == 0
@@ -550,6 +1034,7 @@ pub(super) fn optimal_mdp_move(ctx: &MoveContext) -> Option<CandidateMove> {
             &parsed.slot_key,
             parsed.ilvl,
             arch,
+            effective_target_div,
             &start_cfg,
             ctx.pdb,
             slot_db,
@@ -568,15 +1053,15 @@ pub(super) fn optimal_mdp_move(ctx: &MoveContext) -> Option<CandidateMove> {
             continue;
         }
 
-        // Only activate when the solved exact Bellman MDP is genuinely profitable (< 85% of market price).
+        // Only activate when the solved exact Bellman MDP is genuinely profitable (< 85% of grounded target).
         if frac_count == 0 {
             if !cached.expected_cost_div.is_finite()
-                || cached.expected_cost_div >= arch.market_price_div * 0.85
+                || cached.expected_cost_div >= effective_target_div * 0.85
             {
                 continue;
             }
         } else if !row.expected_remaining_div.is_finite()
-            || row.expected_remaining_div >= arch.market_price_div * 0.85
+            || row.expected_remaining_div >= effective_target_div * 0.85
         {
             continue;
         }
@@ -588,13 +1073,19 @@ pub(super) fn optimal_mdp_move(ctx: &MoveContext) -> Option<CandidateMove> {
         }
 
         let step_cost_div = round_4dp(row.step_cost_div.max(0.0));
-        let mdp_net_wealth = (arch.market_price_div - row.expected_remaining_div).max(0.0);
+        let mdp_net_wealth = (effective_target_div - row.expected_remaining_div).max(0.0);
         if mdp_net_wealth <= ctx.root_div + 0.05 {
             continue;
         }
-        // `eval.rs` computes `ev_div = gross_ev - cost_div`, so setting `fixed_value_div =
-        // mdp_net_wealth + step_cost_div` preserves exact Bellman `ev_div = market - V*(s)`!
+        // `eval.rs` computes `ev_div = gross_ev - cost_div`, so setting expected gross outcome
+        // equal to `mdp_net_wealth + step_cost_div` preserves exact Bellman `ev_div = V_target - V*(s)`!
         let mdp_gross_ev = round_4dp(mdp_net_wealth + step_cost_div);
+        let is_zero_risk = mdp_action_is_zero_risk(
+            &row.action,
+            &cur_state,
+            &parsed.slot_key,
+            &start_cfg.ordered_targets,
+        );
 
         let target_summary = arch
             .target_families
@@ -618,7 +1109,7 @@ pub(super) fn optimal_mdp_move(ctx: &MoveContext) -> Option<CandidateMove> {
                     "3:1".to_string(),
                     format!(
                         "3-to-1 Reforge -> restart (~{:.1}d exp. rem -> {:.1}d target)",
-                        row.expected_remaining_div, arch.market_price_div
+                        row.expected_remaining_div, effective_target_div
                     ),
                     format!(
                         "Recycle brick via 3-to-1 Reforging Bench (amortized restart ~{step_cost_div:.2}d; expected remaining {:.2}d)",
@@ -633,7 +1124,7 @@ pub(super) fn optimal_mdp_move(ctx: &MoveContext) -> Option<CandidateMove> {
                     "MDP".to_string(),
                     format!(
                         "{} (step {step_cost_div:.2}d; ~{:.1}d exp. rem -> {:.1}d target)",
-                        row.action, row.expected_remaining_div, arch.market_price_div
+                        row.action, row.expected_remaining_div, effective_target_div
                     ),
                     format!(
                         "Apply {} (~{step_cost_div:.2}d; expected remaining to finish {:.2}d)",
@@ -644,19 +1135,71 @@ pub(super) fn optimal_mdp_move(ctx: &MoveContext) -> Option<CandidateMove> {
 
         let learned_target_step = if frac_count == 0 {
             format!(
-                "Learned target ({}+S): {target_summary} (~{:.1}d market vs {:.1}d exact MDP cost, n={})",
-                arch.min_sockets, arch.market_price_div, cached.expected_cost_div, arch.support
+                "Learned target ({}+S): {target_summary} (~{:.1}d grounded vs {:.1}d exact MDP cost, n={})",
+                arch.min_sockets, effective_target_div, cached.expected_cost_div, arch.support
             )
         } else {
             format!(
-                "Learned target ({}+S, fractured): {target_summary} (~{:.1}d market vs {:.1}d exact MDP rem., n={})",
-                arch.min_sockets, arch.market_price_div, row.expected_remaining_div, arch.support
+                "Learned target ({}+S, fractured): {target_summary} (~{:.1}d grounded vs {:.1}d exact MDP rem., n={})",
+                arch.min_sockets, effective_target_div, row.expected_remaining_div, arch.support
             )
         };
         let mut plan_steps = vec![first_step, learned_target_step];
         if !row.estimates.is_empty() {
             plan_steps.push(format!("MDP assumptions: {}", row.estimates.join(", ")));
         }
+
+        // Preserve exact Bellman `ev_div = effective_target_div - expected_remaining_div` while
+        // exposing honest downside on destructive/stochastic moves so `eval.rs`'s `0.10 * downside`
+        // safety hurdle engages cleanly.
+        let outcomes = if is_zero_risk || (!is_restart && row.p_progress >= 0.999) {
+            vec![CandidateOutcome {
+                label: outcome_label,
+                prob: 1.0,
+                is_hit: true,
+                synthesized_text: None,
+                extra_cost_div: 0.0,
+                fixed_value_div: Some(mdp_gross_ev),
+                algebra: None,
+            }]
+        } else {
+            let p_hit = if is_restart {
+                1.0 / 3.0
+            } else {
+                row.p_progress.clamp(0.05, 0.95)
+            };
+            let p_miss = 1.0 - p_hit;
+            let miss_val = round_4dp(if is_restart {
+                (arch.base_cost_div / 3.0).min(ctx.root_div).max(0.0)
+            } else {
+                arch.base_cost_div.min(ctx.root_div * 0.50).max(0.0)
+            });
+            let hit_val = round_4dp(((mdp_gross_ev - p_miss * miss_val) / p_hit).max(miss_val));
+            vec![
+                CandidateOutcome {
+                    label: outcome_label,
+                    prob: p_hit,
+                    is_hit: true,
+                    synthesized_text: None,
+                    extra_cost_div: 0.0,
+                    fixed_value_div: Some(hit_val),
+                    algebra: None,
+                },
+                CandidateOutcome {
+                    label: if is_restart {
+                        "Sacrifice current rolls to 3:1 base salvage".to_string()
+                    } else {
+                        "Miss / lose existing mod value".to_string()
+                    },
+                    prob: p_miss,
+                    is_hit: false,
+                    synthesized_text: None,
+                    extra_cost_div: 0.0,
+                    fixed_value_div: Some(miss_val),
+                    algebra: None,
+                },
+            ]
+        };
 
         let cand = CandidateMove {
             move_id,
@@ -666,16 +1209,8 @@ pub(super) fn optimal_mdp_move(ctx: &MoveContext) -> Option<CandidateMove> {
             target_slot,
             target_mod: target_summary,
             cost_div: step_cost_div,
-            is_zero_risk: true,
-            outcomes: vec![CandidateOutcome {
-                label: outcome_label,
-                prob: 1.0,
-                is_hit: true,
-                synthesized_text: None,
-                extra_cost_div: 0.0,
-                fixed_value_div: Some(mdp_gross_ev),
-                algebra: None,
-            }],
+            is_zero_risk,
+            outcomes,
             plan_steps,
             top_mod_odds: Vec::new(),
         };

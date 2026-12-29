@@ -17,7 +17,8 @@ use crate::live_comps::{
 };
 use crate::local_model::{
     ModelObservationRecord, append_model_observation, extract_model_features,
-    load_local_factor_model_cached, load_model_overrides_cached, update_local_factor_model_locked,
+    load_local_factor_model_cached_arc, load_model_overrides_cached_arc,
+    update_local_factor_model_locked,
 };
 use crate::paths::live_comps_cache_path;
 use crate::poe2price::{
@@ -465,8 +466,8 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
 
     // Stage A: Local Factor Model (<0.2ms fast path for confident <5d items) with poe2price -m backup
     let proj_text_opt = project_unfinished_defences_for_poe2price(&req.item_text, &parsed);
-    let local_model = load_local_factor_model_cached(&req.league_dir, &req.league);
-    let overrides = load_model_overrides_cached(&req.league_dir);
+    let local_model = load_local_factor_model_cached_arc(&req.league_dir, &req.league);
+    let overrides = load_model_overrides_cached_arc(&req.league_dir);
 
     let local_as_is = local_model.predict_item_local(
         &overrides,
@@ -836,13 +837,13 @@ pub fn finish_stage_b_live_comps(
         };
         let live_fair_ex = fair_div * epd;
         let now_s = now_epoch_secs();
-        let overrides = load_model_overrides_cached(&req.league_dir);
+        let overrides = load_model_overrides_cached_arc(&req.league_dir);
         let mut prior_pred_ex = 0.0f64;
         let mut prior_conf = 0u32;
         let mut observed_live = false;
         if let Err(err) =
             update_local_factor_model_locked(&req.league_dir, &req.league, |model| {
-                let prior = model.predict_item_local(
+                let prior = model.predict_item_local_fast(
                     &overrides,
                     &parsed.slot_key,
                     &parsed.base_type,

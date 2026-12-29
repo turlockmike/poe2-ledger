@@ -14,16 +14,217 @@ use crate::craft_advisor::synth::{
 };
 use crate::local_model::{LocalFactorModel, ModelOverridesFile, normalize_mod_key_and_roll};
 use poe2_craft_solver::estimates::{
-    BLOODMARK_WEIGHTS, CATALYST_WEIGHT, FORGEMARK_REVEAL, SIDE_BY_WEIGHT,
+    BLOODMARK_WEIGHTS, CATALYST_WEIGHT, FORGEMARK_REVEAL, HIDDEN_WEIGHT, SIDE_BY_WEIGHT,
     catalyst_weight_multiplier,
 };
 use poe2_craft_solver::poe2db::PooledTier;
 use poe2_craft_solver::{
-    Draw, DrawMod, Estimate, ParsedItem, Poe2Db, WELL_CHOICES, projected_defences,
+    Draw, DrawMod, Estimate, ParsedItem, Poe2Db, WELL_CHOICES, projected_defences, shares_group,
     state_from_parsed,
 };
 use serde::{Deserialize, Serialize};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+
+/// Pure pre-parsed metadata for one static `poe2db` tier text string, memoized per-thread to
+/// eliminate 100k+ redundant `render_poe2db_midroll_text` + `normalize_mod_key_and_roll` string
+/// parses across Depth-2 Bellman continuation expansions (100% deterministic, zero mutexes).
+struct CachedTierParse {
+    midroll_text: String,
+    parts: Vec<(String, f64)>,
+    is_local_def: bool,
+    extra_flat_es: i32,
+    extra_flat_ar: i32,
+    extra_flat_ev: i32,
+    extra_inc_es: i32,
+    extra_inc_ar: i32,
+    extra_inc_ev: i32,
+    is_local_wpn_phys_pct: bool,
+    is_local_wpn_adds: bool,
+    primary_roll: f64,
+}
+
+const MAX_TIER_PARSE_CACHE: usize = 4096;
+
+struct CachedPoolEntry {
+    family: String,
+    tier: u8,
+    ilvl: u8,
+    weight: u32,
+    weight_known: bool,
+    desecrated_only: bool,
+    catalyst_mask: u16,
+    tp: Rc<CachedTierParse>,
+    learned_mult: f64,
+    any_learned: bool,
+}
+
+struct CachedPoolFamily {
+    family: String,
+    entries: Vec<CachedPoolEntry>,
+}
+
+struct CachedRawPool {
+    families: Vec<CachedPoolFamily>,
+    total_entries: usize,
+    has_unknown_ord: bool,
+    has_unknown_desec: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+struct ScopedPoolKey {
+    slot_key: String,
+    is_suffix: bool,
+    min_ilvl: u8,
+    ilvl: u8,
+    desec_kind: u8,
+    lord: Option<String>,
+}
+
+struct ScopedPoolCacheState {
+    depth: usize,
+    pools: HashMap<ScopedPoolKey, Rc<CachedRawPool>>,
+}
+
+thread_local! {
+    static TIER_PARSE_CACHE: RefCell<HashMap<String, Rc<CachedTierParse>>> =
+        RefCell::new(HashMap::with_capacity(512));
+    static SCOPED_POOL_CACHE: RefCell<ScopedPoolCacheState> = RefCell::new(ScopedPoolCacheState {
+        depth: 0,
+        pools: HashMap::with_capacity(32),
+    });
+}
+
+/// RAII guard enabling per-call caching of unfiltered `(slot_key, side, min_ilvl, ilvl, desecrated)`
+/// pools and static `LocalFactorModel` multipliers across root moves and Depth-2 continuation
+/// expansions. Clears immediately on `Drop` (even on panic) so stale model/db data can never leak
+/// across calls or tests.
+pub(crate) struct ScopedPoolCacheGuard;
+
+pub(crate) fn enter_scoped_pool_cache() -> ScopedPoolCacheGuard {
+    SCOPED_POOL_CACHE.with(|cell| {
+        let mut st = cell.borrow_mut();
+        if st.depth == 0 {
+            st.pools.clear();
+        }
+        st.depth += 1;
+    });
+    ScopedPoolCacheGuard
+}
+
+impl Drop for ScopedPoolCacheGuard {
+    fn drop(&mut self) {
+        SCOPED_POOL_CACHE.with(|cell| {
+            let mut st = cell.borrow_mut();
+            st.depth = st.depth.saturating_sub(1);
+            if st.depth == 0 {
+                st.pools.clear();
+            }
+        });
+    }
+}
+
+fn median_u32(known: impl Iterator<Item = u32>) -> Option<u32> {
+    let mut vals: Vec<u32> = known.filter(|&w| w > 0).collect();
+    vals.sort_unstable();
+    vals.get(vals.len() / 2).copied()
+}
+
+fn parse_tier_text_cached(raw_text: &str) -> Rc<CachedTierParse> {
+    TIER_PARSE_CACHE.with(|cell| {
+        if let Some(hit) = cell.borrow().get(raw_text) {
+            return Rc::clone(hit);
+        }
+        let midroll_text = render_poe2db_midroll_text(raw_text);
+        let mut parts: Vec<(String, f64)> = Vec::new();
+        let mut extra_flat_es = 0i32;
+        let mut extra_flat_ar = 0i32;
+        let mut extra_flat_ev = 0i32;
+        let mut extra_inc_es = 0i32;
+        let mut extra_inc_ar = 0i32;
+        let mut extra_inc_ev = 0i32;
+
+        let low = midroll_text.to_ascii_lowercase();
+        let is_local_def = !low.contains("minions")
+            && !low.contains("from equipped")
+            && !low.contains("recharge")
+            && !low.contains("delay")
+            && !low.contains("applies to")
+            && (low.contains("energy shield")
+                || low.contains("evasion rating")
+                || low.contains("evasion")
+                || low.contains("armour"));
+
+        for part in midroll_text.split(" + ") {
+            let p = part.trim();
+            if p.is_empty() {
+                continue;
+            }
+            let (mod_key, roll) = normalize_mod_key_and_roll(p);
+            if !mod_key.is_empty() {
+                parts.push((mod_key, roll));
+            }
+            if is_local_def && roll.is_finite() && roll > 0.0 {
+                let p_low = p.to_ascii_lowercase();
+                let r = roll.round() as i32;
+                if p_low.contains("to maximum energy shield") && !p_low.contains("increased") {
+                    extra_flat_es += r;
+                } else if p_low.contains("to armour") && !p_low.contains("increased") {
+                    extra_flat_ar += r;
+                } else if p_low.contains("to evasion rating") && !p_low.contains("increased") {
+                    extra_flat_ev += r;
+                } else if p_low.contains("increased") {
+                    if p_low.contains("energy shield")
+                        && !p_low.contains("recharge")
+                        && !p_low.contains("delay")
+                    {
+                        extra_inc_es += r;
+                    }
+                    if p_low.contains("armour") && !p_low.contains("break") {
+                        extra_inc_ar += r;
+                    }
+                    if p_low.contains("evasion") {
+                        extra_inc_ev += r;
+                    }
+                }
+            }
+        }
+
+        let is_wpn_scope = !low.contains("to attacks")
+            && !low.contains("to spells")
+            && !low.contains("minions");
+        let is_local_wpn_phys_pct = is_wpn_scope && low.contains("% increased physical damage");
+        let is_local_wpn_adds =
+            is_wpn_scope && low.starts_with("adds ") && low.ends_with(" damage");
+        let primary_roll = if is_local_wpn_phys_pct || is_local_wpn_adds {
+            normalize_mod_key_and_roll(&midroll_text).1
+        } else {
+            0.0
+        };
+
+        let parsed = Rc::new(CachedTierParse {
+            midroll_text,
+            parts,
+            is_local_def,
+            extra_flat_es,
+            extra_flat_ar,
+            extra_flat_ev,
+            extra_inc_es,
+            extra_inc_ar,
+            extra_inc_ev,
+            is_local_wpn_phys_pct,
+            is_local_wpn_adds,
+            primary_roll,
+        });
+        let mut map = cell.borrow_mut();
+        if map.len() >= MAX_TIER_PARSE_CACHE {
+            map.clear();
+        }
+        map.insert(raw_text.to_string(), Rc::clone(&parsed));
+        parsed
+    })
+}
 
 /// One exact per-modifier probability entry exposed on moves for full transparency.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -186,6 +387,69 @@ pub fn held_groups(
     fams
 }
 
+/// Precomputed per-item local defence / weapon DPS baseline hoisted once outside `build_scored_pool`'s
+/// 200-tier scoring loop (eliminates redundant `state_from_parsed` + `projected_defences` +
+/// baseline `lookup_learned_mod_mult` calls per tier while staying 100% bit-exact).
+pub(crate) struct PoolModBaseline {
+    has_armour_def: bool,
+    st: poe2_craft_solver::state::CraftState,
+    meta: poe2_craft_solver::state::ItemMeta,
+    old_es: i32,
+    old_ev: i32,
+    old_ar: i32,
+    old_es_mult: Option<f64>,
+    old_ar_mult: Option<f64>,
+    old_ev_mult: Option<f64>,
+    old_dps_mult: Option<f64>,
+}
+
+impl PoolModBaseline {
+    pub(crate) fn build(parsed: &ParsedItem, model: &LocalFactorModel, overrides: &ModelOverridesFile) -> Self {
+        let has_armour_def = parsed.energy_shield > 0 || parsed.armour > 0 || parsed.evasion > 0;
+        if has_armour_def {
+            let (st, meta) = state_from_parsed(parsed);
+            let (old_es, old_ev, old_ar) = projected_defences(&st, &meta, false);
+            let old_es_mult = (old_es > 0)
+                .then(|| model.lookup_learned_mod_mult(overrides, &parsed.slot_key, "Energy Shield: #", f64::from(old_es)))
+                .flatten();
+            let old_ar_mult = (old_ar > 0)
+                .then(|| model.lookup_learned_mod_mult(overrides, &parsed.slot_key, "Armour: #", f64::from(old_ar)))
+                .flatten();
+            let old_ev_mult = (old_ev > 0)
+                .then(|| model.lookup_learned_mod_mult(overrides, &parsed.slot_key, "Evasion Rating: #", f64::from(old_ev)))
+                .flatten();
+            Self {
+                has_armour_def: true,
+                st,
+                meta,
+                old_es,
+                old_ev,
+                old_ar,
+                old_es_mult,
+                old_ar_mult,
+                old_ev_mult,
+                old_dps_mult: None,
+            }
+        } else {
+            let old_dps_mult = (parsed.total_dps.is_finite() && parsed.total_dps > 0.0)
+                .then(|| model.lookup_learned_mod_mult(overrides, &parsed.slot_key, "Weapon DPS: #", parsed.total_dps))
+                .flatten();
+            Self {
+                has_armour_def: false,
+                st: poe2_craft_solver::state::CraftState::empty(),
+                meta: poe2_craft_solver::state::ItemMeta::default(),
+                old_es: 0,
+                old_ev: 0,
+                old_ar: 0,
+                old_es_mult: None,
+                old_ar_mult: None,
+                old_ev_mult: None,
+                old_dps_mult,
+            }
+        }
+    }
+}
+
 /// Score a single candidate mod line (`midroll_text`) relative to the item's baseline value
 /// (`base_div`) using ONLY learned data from `LocalFactorModel` + `ModelOverridesFile` (plus
 /// PoE2 local defence header scaling when `Energy Shield: #` / `Armour: #` / `Evasion Rating: #`
@@ -198,123 +462,169 @@ pub(crate) fn estimate_mod_value_div(
     model: &LocalFactorModel,
     overrides: &ModelOverridesFile,
 ) -> f64 {
+    let baseline = PoolModBaseline::build(parsed, model, overrides);
+    estimate_mod_value_div_cached(parsed, midroll_text, tier, base_div, model, overrides, &baseline)
+}
+
+pub(crate) fn estimate_mod_value_div_cached(
+    parsed: &ParsedItem,
+    midroll_text: &str,
+    tier: u8,
+    base_div: f64,
+    model: &LocalFactorModel,
+    overrides: &ModelOverridesFile,
+    baseline: &PoolModBaseline,
+) -> f64 {
+    let tp = parse_tier_text_cached(midroll_text);
+    score_cached_tier(parsed, &tp, tier, base_div, model, overrides, baseline)
+}
+
+fn score_cached_tier(
+    parsed: &ParsedItem,
+    tp: &CachedTierParse,
+    tier: u8,
+    base_div: f64,
+    model: &LocalFactorModel,
+    overrides: &ModelOverridesFile,
+    baseline: &PoolModBaseline,
+) -> f64 {
     let base = base_div.max(0.01);
     let mut total_mult = 1.0_f64;
     let mut any_learned = false;
 
-    for part in midroll_text.split(" + ") {
-        let p = part.trim();
-        if p.is_empty() {
-            continue;
-        }
-        let (mod_key, roll) = normalize_mod_key_and_roll(p);
-        if mod_key.is_empty() {
-            continue;
-        }
-        if let Some(m) = model.lookup_learned_mod_mult(overrides, &parsed.slot_key, &mod_key, roll)
-        {
+    for (mod_key, roll) in &tp.parts {
+        if let Some(m) = model.lookup_learned_mod_mult(overrides, &parsed.slot_key, mod_key, *roll) {
             total_mult *= m;
             any_learned = true;
         }
     }
 
-    // If this mod alters local Armour/ES/EV on an armour piece OR local Weapon DPS on an attack
-    // weapon AND the local model has a learned header curve, apply the EXACT PoE2 projected
-    // defence header multiplier (Q20 + Iron Runes + Horror, matching Stage C apples-to-apples!).
-    let low = midroll_text.to_ascii_lowercase();
-    let is_local_def = !low.contains("minions")
-        && !low.contains("from equipped")
-        && !low.contains("recharge")
-        && !low.contains("delay")
-        && !low.contains("applies to")
-        && (low.contains("energy shield")
-            || low.contains("evasion rating")
-            || low.contains("evasion")
-            || low.contains("armour"));
-    if is_local_def && (parsed.energy_shield > 0 || parsed.armour > 0 || parsed.evasion > 0) {
-        let (st, meta) = state_from_parsed(parsed);
-        let (old_es, old_ev, old_ar) = projected_defences(&st, &meta, false);
-        let mut meta2 = meta;
-        for part in midroll_text.split(" + ") {
-            let p_low = part.trim().to_ascii_lowercase();
-            let (_, rv) = normalize_mod_key_and_roll(part);
-            if !rv.is_finite() || rv <= 0.0 {
-                continue;
-            }
-            let r = rv.round() as i32;
-            if p_low.contains("to maximum energy shield") && !p_low.contains("increased") {
-                meta2.extra_flat_es += r;
-            } else if p_low.contains("to armour") && !p_low.contains("increased") {
-                meta2.extra_flat_ar += r;
-            } else if p_low.contains("to evasion rating") && !p_low.contains("increased") {
-                meta2.extra_flat_ev += r;
-            } else if p_low.contains("increased") {
-                if p_low.contains("energy shield")
-                    && !p_low.contains("recharge")
-                    && !p_low.contains("delay")
-                {
-                    meta2.extra_inc_es += r;
-                }
-                if p_low.contains("armour") && !p_low.contains("break") {
-                    meta2.extra_inc_ar += r;
-                }
-                if p_low.contains("evasion") {
-                    meta2.extra_inc_ev += r;
-                }
-            }
-        }
-        let (new_es, new_ev, new_ar) = projected_defences(&st, &meta2, false);
-        let mut apply_def_ratio = |old_v: i32, new_v: i32, header_key: &str| {
-            if old_v > 0 && new_v > old_v
-                && let (Some(old_m), Some(new_m)) = (
-                    model.lookup_learned_mod_mult(
-                        overrides,
-                        &parsed.slot_key,
-                        header_key,
-                        f64::from(old_v),
-                    ),
-                    model.lookup_learned_mod_mult(
-                        overrides,
-                        &parsed.slot_key,
-                        header_key,
-                        f64::from(new_v),
-                    ),
-                )
+    if tp.is_local_def && baseline.has_armour_def {
+        let mut meta2 = baseline.meta;
+        meta2.extra_flat_es += tp.extra_flat_es;
+        meta2.extra_flat_ar += tp.extra_flat_ar;
+        meta2.extra_flat_ev += tp.extra_flat_ev;
+        meta2.extra_inc_es += tp.extra_inc_es;
+        meta2.extra_inc_ar += tp.extra_inc_ar;
+        meta2.extra_inc_ev += tp.extra_inc_ev;
+        let (new_es, new_ev, new_ar) = projected_defences(&baseline.st, &meta2, false);
+        let mut apply_def_ratio = |old_v: i32, new_v: i32, old_m_opt: Option<f64>, header_key: &str| {
+            if old_v > 0
+                && new_v > old_v
+                && let Some(old_m) = old_m_opt
                 && old_m > 1e-4
+                && let Some(new_m) = model.lookup_learned_mod_mult(
+                    overrides,
+                    &parsed.slot_key,
+                    header_key,
+                    f64::from(new_v),
+                )
             {
                 total_mult *= (new_m / old_m).clamp(0.8, 16.0);
                 any_learned = true;
             }
         };
-        apply_def_ratio(old_es, new_es, "Energy Shield: #");
-        apply_def_ratio(old_ar, new_ar, "Armour: #");
-        apply_def_ratio(old_ev, new_ev, "Evasion Rating: #");
+        apply_def_ratio(baseline.old_es, new_es, baseline.old_es_mult, "Energy Shield: #");
+        apply_def_ratio(baseline.old_ar, new_ar, baseline.old_ar_mult, "Armour: #");
+        apply_def_ratio(baseline.old_ev, new_ev, baseline.old_ev_mult, "Evasion Rating: #");
     } else if parsed.total_dps.is_finite()
         && parsed.total_dps > 0.0
-        && !low.contains("to attacks")
-        && !low.contains("to spells")
-        && !low.contains("minions")
-        && (low.contains("% increased physical damage")
-            || (low.starts_with("adds ") && low.ends_with(" damage")))
+        && (tp.is_local_wpn_phys_pct || tp.is_local_wpn_adds)
     {
-        let (_, roll_v) = normalize_mod_key_and_roll(midroll_text);
-        let est_new_dps = if low.contains("% increased physical damage") {
-            parsed.total_dps * (1.0 + roll_v * 0.0035)
+        let est_new_dps = if tp.is_local_wpn_phys_pct {
+            parsed.total_dps * (1.0 + tp.primary_roll * 0.0035)
         } else {
-            parsed.total_dps + roll_v * 1.5
+            parsed.total_dps + tp.primary_roll * 1.5
         };
-        if let (Some(old_m), Some(new_m)) = (
-            model.lookup_learned_mod_mult(overrides, &parsed.slot_key, "Weapon DPS: #", parsed.total_dps),
-            model.lookup_learned_mod_mult(overrides, &parsed.slot_key, "Weapon DPS: #", est_new_dps),
-        ) && old_m > 1e-4
+        if let Some(old_m) = baseline.old_dps_mult
+            && old_m > 1e-4
+            && let Some(new_m) = model.lookup_learned_mod_mult(
+                overrides,
+                &parsed.slot_key,
+                "Weapon DPS: #",
+                est_new_dps,
+            )
         {
             total_mult *= (new_m / old_m).clamp(0.8, 12.0);
             any_learned = true;
         }
     }
 
-    // Gentle deterministic tie-break ONLY among completely unseen mods so higher tiers (T1 > T5)
-    // sort cleanly ahead of lower tiers when the local model has 0 observations for either.
+    let tie_break = if any_learned {
+        1.0
+    } else {
+        1.0 + 0.0005 / (tier.max(1) as f64)
+    };
+    (base * total_mult.clamp(0.15, 40.0) * tie_break).max(0.001)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn score_cached_tier_with_precomputed(
+    parsed: &ParsedItem,
+    tp: &CachedTierParse,
+    tier: u8,
+    base_div: f64,
+    model: &LocalFactorModel,
+    overrides: &ModelOverridesFile,
+    baseline: &PoolModBaseline,
+    precomp_mult: f64,
+    precomp_any_learned: bool,
+) -> f64 {
+    let base = base_div.max(0.01);
+    let mut total_mult = precomp_mult;
+    let mut any_learned = precomp_any_learned;
+
+    if tp.is_local_def && baseline.has_armour_def {
+        let mut meta2 = baseline.meta;
+        meta2.extra_flat_es += tp.extra_flat_es;
+        meta2.extra_flat_ar += tp.extra_flat_ar;
+        meta2.extra_flat_ev += tp.extra_flat_ev;
+        meta2.extra_inc_es += tp.extra_inc_es;
+        meta2.extra_inc_ar += tp.extra_inc_ar;
+        meta2.extra_inc_ev += tp.extra_inc_ev;
+        let (new_es, new_ev, new_ar) = projected_defences(&baseline.st, &meta2, false);
+        let mut apply_def_ratio = |old_v: i32, new_v: i32, old_m_opt: Option<f64>, header_key: &str| {
+            if old_v > 0
+                && new_v > old_v
+                && let Some(old_m) = old_m_opt
+                && old_m > 1e-4
+                && let Some(new_m) = model.lookup_learned_mod_mult(
+                    overrides,
+                    &parsed.slot_key,
+                    header_key,
+                    f64::from(new_v),
+                )
+            {
+                total_mult *= (new_m / old_m).clamp(0.8, 16.0);
+                any_learned = true;
+            }
+        };
+        apply_def_ratio(baseline.old_es, new_es, baseline.old_es_mult, "Energy Shield: #");
+        apply_def_ratio(baseline.old_ar, new_ar, baseline.old_ar_mult, "Armour: #");
+        apply_def_ratio(baseline.old_ev, new_ev, baseline.old_ev_mult, "Evasion Rating: #");
+    } else if parsed.total_dps.is_finite()
+        && parsed.total_dps > 0.0
+        && (tp.is_local_wpn_phys_pct || tp.is_local_wpn_adds)
+    {
+        let est_new_dps = if tp.is_local_wpn_phys_pct {
+            parsed.total_dps * (1.0 + tp.primary_roll * 0.0035)
+        } else {
+            parsed.total_dps + tp.primary_roll * 1.5
+        };
+        if let Some(old_m) = baseline.old_dps_mult
+            && old_m > 1e-4
+            && let Some(new_m) = model.lookup_learned_mod_mult(
+                overrides,
+                &parsed.slot_key,
+                "Weapon DPS: #",
+                est_new_dps,
+            )
+        {
+            total_mult *= (new_m / old_m).clamp(0.8, 12.0);
+            any_learned = true;
+        }
+    }
+
     let tie_break = if any_learned {
         1.0
     } else {
@@ -338,6 +648,176 @@ pub fn build_scored_pool(
 ) -> Vec<ScoredPoolMod> {
     let held = held_groups(parsed, replacing_idx, pdb);
     let ilvl = parsed.ilvl.max(1);
+    let is_suffix = side.eq_ignore_ascii_case("suffix");
+    let side_static: &'static str = if is_suffix { "suffix" } else { "prefix" };
+
+    let use_scoped_cache = SCOPED_POOL_CACHE.with(|cell| cell.borrow().depth > 0);
+    if use_scoped_cache {
+        let (desec_kind, lord_opt) = match desecrated {
+            Desecrated::None => (0u8, None),
+            Desecrated::AnyLord => (1u8, None),
+            Desecrated::Lord(l) => (2u8, Some(l.to_string())),
+        };
+        let key = ScopedPoolKey {
+            slot_key: parsed.slot_key.clone(),
+            is_suffix,
+            min_ilvl,
+            ilvl,
+            desec_kind,
+            lord: lord_opt,
+        };
+        let raw_pool = SCOPED_POOL_CACHE.with(|cell| {
+            if let Some(hit) = cell.borrow().pools.get(&key) {
+                return Rc::clone(hit);
+            }
+            let empty = HashSet::new();
+            let (mut tiers, _) = pdb.build_mod_pool(&parsed.slot_key, side_static, min_ilvl, ilvl, &empty);
+            let lord = match desecrated {
+                Desecrated::Lord(l) => Some(l),
+                Desecrated::None | Desecrated::AnyLord => None,
+            };
+            if !matches!(desecrated, Desecrated::None) {
+                tiers.extend(pdb.desecrated_only_pool(&parsed.slot_key, side_static, lord, ilvl, &empty));
+            }
+            let mut has_unknown_ord = false;
+            let mut has_unknown_desec = false;
+            let mut families: Vec<CachedPoolFamily> = Vec::with_capacity(48);
+            let mut total_entries = 0usize;
+            for t in tiers {
+                if !t.weight_known {
+                    if t.desecrated_only {
+                        has_unknown_desec = true;
+                    } else {
+                        has_unknown_ord = true;
+                    }
+                }
+                let tp = parse_tier_text_cached(&t.text);
+                if tp.midroll_text.is_empty() {
+                    continue;
+                }
+                let mut learned_mult = 1.0_f64;
+                let mut any_learned = false;
+                for (mod_key, roll) in &tp.parts {
+                    if let Some(m) =
+                        model.lookup_learned_mod_mult(overrides, &parsed.slot_key, mod_key, *roll)
+                    {
+                        learned_mult *= m;
+                        any_learned = true;
+                    }
+                }
+                let entry = CachedPoolEntry {
+                    family: t.family.clone(),
+                    tier: t.tier,
+                    ilvl: t.ilvl,
+                    weight: t.weight,
+                    weight_known: t.weight_known,
+                    desecrated_only: t.desecrated_only,
+                    catalyst_mask: t.catalyst_mask,
+                    tp,
+                    learned_mult,
+                    any_learned,
+                };
+                total_entries += 1;
+                if let Some(last) = families.last_mut()
+                    && last.family == t.family
+                {
+                    last.entries.push(entry);
+                } else {
+                    families.push(CachedPoolFamily {
+                        family: t.family,
+                        entries: vec![entry],
+                    });
+                }
+            }
+            let rc = Rc::new(CachedRawPool {
+                families,
+                total_entries,
+                has_unknown_ord,
+                has_unknown_desec,
+            });
+            cell.borrow_mut().pools.insert(key, Rc::clone(&rc));
+            rc
+        });
+
+        let baseline = PoolModBaseline::build(parsed, model, overrides);
+        let fam_blocked: Vec<bool> = raw_pool
+            .families
+            .iter()
+            .map(|f| held.iter().any(|h| shares_group(h, &f.family)))
+            .collect();
+        let ord_prior = if raw_pool.has_unknown_ord {
+            median_u32(
+                raw_pool
+                    .families
+                    .iter()
+                    .zip(&fam_blocked)
+                    .filter(|&(_, &blk)| !blk)
+                    .flat_map(|(f, _)| f.entries.iter())
+                    .filter(|e| !e.desecrated_only && e.weight_known)
+                    .map(|e| e.weight),
+            )
+            .unwrap_or(1000)
+        } else {
+            0
+        };
+        let desec_prior = if raw_pool.has_unknown_desec {
+            median_u32(
+                raw_pool
+                    .families
+                    .iter()
+                    .zip(&fam_blocked)
+                    .filter(|&(_, &blk)| !blk)
+                    .flat_map(|(f, _)| f.entries.iter())
+                    .filter(|e| e.desecrated_only && e.weight_known)
+                    .map(|e| e.weight),
+            )
+            .unwrap_or(HIDDEN_WEIGHT)
+        } else {
+            0
+        };
+
+        let mut out = Vec::with_capacity(raw_pool.total_entries);
+        for (f, &blk) in raw_pool.families.iter().zip(&fam_blocked) {
+            if blk {
+                continue;
+            }
+            for e in &f.entries {
+                let weight = if e.weight_known {
+                    e.weight
+                } else if e.desecrated_only {
+                    desec_prior
+                } else {
+                    ord_prior
+                };
+                out.push(ScoredPoolMod {
+                    side: side_static,
+                    est_value_div: score_cached_tier_with_precomputed(
+                        parsed,
+                        &e.tp,
+                        e.tier,
+                        base_div,
+                        model,
+                        overrides,
+                        &baseline,
+                        e.learned_mult,
+                        e.any_learned,
+                    ),
+                    text: e.tp.midroll_text.clone(),
+                    family: e.family.clone(),
+                    tier: e.tier,
+                    ilvl: e.ilvl,
+                    weight: f64::from(weight),
+                    weight_known: e.weight_known,
+                    is_lord: e.desecrated_only,
+                    is_desecrated: e.desecrated_only,
+                    catalyst_mask: e.catalyst_mask,
+                    replaces: replacing_idx,
+                });
+            }
+        }
+        return out;
+    }
+
     let (mut tiers, _) = pdb.build_mod_pool(&parsed.slot_key, side, min_ilvl, ilvl, &held);
     let lord = match desecrated {
         Desecrated::Lord(lord) => Some(lord),
@@ -346,17 +826,15 @@ pub fn build_scored_pool(
     if !matches!(desecrated, Desecrated::None) {
         tiers.extend(pdb.desecrated_only_pool(&parsed.slot_key, side, lord, ilvl, &held));
     }
-    let side_static: &'static str = if side.eq_ignore_ascii_case("suffix") {
-        "suffix"
-    } else {
-        "prefix"
-    };
+    let baseline = PoolModBaseline::build(parsed, model, overrides);
     let score = |t: PooledTier| {
-        let text = render_poe2db_midroll_text(&t.text);
-        (!text.is_empty()).then(|| ScoredPoolMod {
+        let tp = parse_tier_text_cached(&t.text);
+        (!tp.midroll_text.is_empty()).then(|| ScoredPoolMod {
             side: side_static,
-            est_value_div: estimate_mod_value_div(parsed, &text, t.tier, base_div, model, overrides),
-            text,
+            est_value_div: score_cached_tier(
+                parsed, &tp, t.tier, base_div, model, overrides, &baseline,
+            ),
+            text: tp.midroll_text.clone(),
             family: t.family,
             tier: t.tier,
             ilvl: t.ilvl,
@@ -750,6 +1228,7 @@ pub fn evaluate_bloodmark_pool_move(
     let ilvl = parsed.ilvl.max(1);
     let base_div = value_without(root_unified_div, Some(replacing_idx), removed_factor);
     let mut any_unknown_weight = false;
+    let baseline = PoolModBaseline::build(parsed, model, overrides);
     let pool: Vec<ScoredPoolMod> = slot_db
         .bloodmark
         .iter()
@@ -762,8 +1241,8 @@ pub fn evaluate_bloodmark_pool_move(
                 && (bm.family.is_empty() || !held.contains(&bm.family))
         })
         .filter_map(|bm| {
-            let text = render_poe2db_midroll_text(&bm.text);
-            if text.is_empty() {
+            let tp = parse_tier_text_cached(&bm.text);
+            if tp.midroll_text.is_empty() {
                 return None;
             }
             if !bm.weight_known {
@@ -781,8 +1260,10 @@ pub fn evaluate_bloodmark_pool_move(
             };
             Some(ScoredPoolMod {
                 side: bm_side,
-                est_value_div: estimate_mod_value_div(parsed, &text, 1, base_div, model, overrides),
-                text,
+                est_value_div: score_cached_tier(
+                    parsed, &tp, 1, base_div, model, overrides, &baseline,
+                ),
+                text: tp.midroll_text.clone(),
                 family: bm.family.clone(),
                 tier: 1,
                 ilvl: bm.ilvl,

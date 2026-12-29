@@ -20,8 +20,8 @@ use crate::craft_advisor::policy_iter::{
 use crate::craft_advisor::{AdvisorMove, OutcomeDetail};
 use crate::history::hash_item_text;
 use crate::local_model::{
-    LocalFactorModel, ModelOverridesFile, load_local_factor_model_cached,
-    load_model_overrides_cached,
+    LocalFactorModel, ModelOverridesFile, load_local_factor_model_cached_arc,
+    load_model_overrides_cached_arc,
 };
 use crate::poe2price::{
     normalize_ctrl_alt_c_for_poe2price, project_unfinished_defences_for_poe2price,
@@ -44,11 +44,11 @@ pub const MAX_ADVISOR_UNIQUE_OUTCOMES: usize = 96;
 pub const DEFAULT_BELLMAN_DEPTH: u8 = 2;
 
 /// Maximum distinct Depth-1 branch states `s'` expanded for Depth-2 Bellman lookahead.
-pub const MAX_CONTINUATION_STATES: usize = 48;
+pub const MAX_CONTINUATION_STATES: usize = 20;
 
 /// Maximum distinct Depth-2 grandchild (plus unpriced Depth-1 Miss) item texts priced in the
 /// single batched lookahead call.
-pub const MAX_CONTINUATION_OUTCOMES: usize = 256;
+pub const MAX_CONTINUATION_OUTCOMES: usize = 128;
 
 /// Shared immutable inputs required for Depth-2 Bellman continuation lookahead (`V_1(s')`).
 #[derive(Clone, Copy)]
@@ -456,37 +456,28 @@ pub fn compute_ratio_anchor_scale(pricing: &V3PriceVerdict) -> f64 {
     }
 }
 
-/// Score synthesized Stage C outcome texts purely with our native [`LocalFactorModel`]
-/// (`local_factor_model.json` + `model_overrides.json`, `<2ms`, zero external subprocesses),
+/// Score synthesized Stage C / Depth-2 outcome texts purely with an already-loaded
+/// [`LocalFactorModel`] + [`ModelOverridesFile`] using fast scalar inference (`predict_item_local_scalar`,
+/// skipping counterfactual LOO `mod_factors` allocations while staying bit-exact on `price_div`),
 /// projecting unfinished `Q0`/empty-socket defences apples-to-apples with Stage A.
-#[allow(clippy::too_many_arguments)]
-pub fn price_outcome_texts_with_local_model(
+pub fn price_outcome_texts_with_loaded_model(
     texts: &[&str],
-    league: &str,
-    league_dir: &Path,
+    model: &LocalFactorModel,
+    overrides: &ModelOverridesFile,
     ex_per_div: f64,
-    _offline: bool,
-    _no_cache: bool,
-    _bin_override: Option<&Path>,
     pdb: &Poe2Db,
 ) -> Vec<Option<f64>> {
     if texts.is_empty() {
         return Vec::new();
     }
 
-    let model = load_local_factor_model_cached(league_dir, league);
-    let overrides = load_model_overrides_cached(league_dir);
-    let mut prices: Vec<Option<f64>> = vec![None; texts.len()];
-
-    for (idx, &txt) in texts.iter().enumerate() {
-        let Ok(parsed) = parse_poe2_item(txt, pdb) else {
-            continue;
-        };
+    let score_one = |txt: &str| -> Option<f64> {
+        let parsed = parse_poe2_item(txt, pdb).ok()?;
         if parsed.rarity.eq_ignore_ascii_case("Unique") {
-            continue;
+            return None;
         }
-        let mut best_pred = model.predict_item_local(
-            &overrides,
+        let mut best_div = model.predict_item_local_scalar(
+            overrides,
             &parsed.slot_key,
             &parsed.base_type,
             txt,
@@ -520,24 +511,44 @@ pub fn price_outcome_texts_with_local_model(
                     pp.armour = proj_c.max(pp.armour);
                 }
             }
-            let proj_pred = model.predict_item_local(
-                &overrides,
+            let proj_div = model.predict_item_local_scalar(
+                overrides,
                 &pp.slot_key,
                 &pp.base_type,
                 &proj_txt,
                 &pp,
                 ex_per_div,
             );
-            if proj_pred.price_div.is_finite() && proj_pred.price_div > best_pred.price_div {
-                best_pred = proj_pred;
+            if proj_div.is_finite() && proj_div > best_div {
+                best_div = proj_div;
             }
         }
-        if best_pred.price_div.is_finite() && best_pred.price_div > 0.0 {
-            prices[idx] = Some(best_pred.price_div);
-        }
-    }
+        (best_div.is_finite() && best_div > 0.0).then_some(best_div)
+    };
 
-    prices
+    texts.iter().map(|&txt| score_one(txt)).collect()
+}
+
+/// Score synthesized Stage C outcome texts purely with our native [`LocalFactorModel`]
+/// (`local_factor_model.json` + `model_overrides.json`, `<2ms`, zero external subprocesses),
+/// projecting unfinished `Q0`/empty-socket defences apples-to-apples with Stage A.
+#[allow(clippy::too_many_arguments)]
+pub fn price_outcome_texts_with_local_model(
+    texts: &[&str],
+    league: &str,
+    league_dir: &Path,
+    ex_per_div: f64,
+    _offline: bool,
+    _no_cache: bool,
+    _bin_override: Option<&Path>,
+    pdb: &Poe2Db,
+) -> Vec<Option<f64>> {
+    if texts.is_empty() {
+        return Vec::new();
+    }
+    let model = load_local_factor_model_cached_arc(league_dir, league);
+    let overrides = load_model_overrides_cached_arc(league_dir);
+    price_outcome_texts_with_loaded_model(texts, &model, &overrides, ex_per_div, pdb)
 }
 
 /// Evaluate all `candidates` in ONE deduplicated local-first + parallel `fetch_poe2price_batch` call.
@@ -830,6 +841,7 @@ where
     if bellman.depth <= 1 || pricing.source == V3PriceSource::Unavailable {
         return PolicyContinuations::default();
     }
+    let _pool_cache_guard = crate::craft_advisor::pool_eval::enter_scoped_pool_cache();
 
     let root_unified = if pricing.fair_div.is_finite() && pricing.fair_div > 0.0 {
         pricing.fair_div
@@ -861,7 +873,8 @@ where
         raw_norm_hash: String,
         text: String,
         est_v0: f64,
-        is_setup_child: bool,
+        /// `0` = pure setup (`FRACTURE`/`ASTRID`/`ANNUL`/`ABYSS`), `1` = `forgemark_2x`, `2` = regular.
+        setup_tier: u8,
         m2_cands: Vec<CandidateMove>,
     }
 
@@ -873,7 +886,8 @@ where
     // Policy Iteration evaluates their post-setup follow-ups. Expand all of their outcomes first
     // (typically 1-6 states), then expand all remaining candidates round-robin by outcome rank so
     // no candidate (e.g. `greater_exaltation_2s`) is starved by earlier open-slot variants.
-    let mut setup_cands: Vec<(usize, f64)> = Vec::new();
+    let mut pure_setup_cands: Vec<(usize, f64)> = Vec::new();
+    let mut forgemark_setup_cands: Vec<(usize, f64)> = Vec::new();
     let mut regular_cands: Vec<(usize, f64)> = Vec::new();
     for (cand_idx, cand) in candidates.iter().enumerate() {
         let is_stop = cand.move_id == "stop" || cand.badge.eq_ignore_ascii_case("STOP");
@@ -904,103 +918,94 @@ where
             .sum();
         let prob_norm = if prob_sum > 1e-9 { prob_sum } else { 1.0 };
         let b = &cand.badge;
-        let is_setup = b.eq_ignore_ascii_case("FRACTURE")
+        let is_pure_setup = b.eq_ignore_ascii_case("FRACTURE")
             || b.eq_ignore_ascii_case("ASTRID")
             || b.eq_ignore_ascii_case("ANNUL")
-            || b.eq_ignore_ascii_case("ABYSS")
-            || cand.move_id == "forgemark_2x"
+            || b.eq_ignore_ascii_case("ABYSS");
+        let is_fm_setup = cand.move_id == "forgemark_2x"
             || cand.move_id == "forgemark_2x_p"
             || cand.move_id == "forgemark_2x_s"
             || cand.move_id == "forgemark_2x_pre_fracture_p"
             || cand.move_id == "forgemark_2x_pre_fracture_s";
-        if is_setup {
-            setup_cands.push((cand_idx, prob_norm));
+        if is_pure_setup {
+            pure_setup_cands.push((cand_idx, prob_norm));
+        } else if is_fm_setup {
+            forgemark_setup_cands.push((cand_idx, prob_norm));
         } else {
             regular_cands.push((cand_idx, prob_norm));
         }
     }
+    struct PendingExpand {
+        canon_hash: String,
+        raw_norm_hash: String,
+        text: String,
+        est_v0: f64,
+        setup_tier: u8,
+    }
+    let mut pending: Vec<PendingExpand> = Vec::with_capacity(max_expand + 4);
+    let pending_cap = max_expand + 4;
 
-    let mut try_expand_outcome = |cand_idx: usize, prob_norm: f64, out_pos: usize, is_setup_child: bool| -> bool {
-        if states.len() >= max_expand {
-            return false;
-        }
-        let Some(out) = candidates[cand_idx].outcomes.get(out_pos) else {
-            return true;
-        };
-        let p = if out.prob.is_finite() && out.prob > 0.0 {
-            out.prob / prob_norm
-        } else {
-            0.0
-        };
-        if p < 0.002 || out.fixed_value_div.is_some() {
-            return true;
-        }
-        let Some(ref txt) = out.synthesized_text else {
-            return true;
-        };
-        let ch = canonical_state_hash(txt);
-        if ch == root_canon_hash || !queued_hashes.insert(ch.clone()) {
-            return true;
-        }
-        let raw_norm = normalize_ctrl_alt_c_for_poe2price(txt);
-        let raw_norm_hash = hash_item_text(&raw_norm);
-
-        let est_v0 = v0_by_canon_hash.get(&ch).copied().unwrap_or_else(|| {
-            match out.algebra {
-                Some(OutcomeAlgebra::RemoveModFactor { removed_factor }) => {
-                    let f = if removed_factor.is_finite() {
-                        removed_factor.clamp(0.5, 25.0)
-                    } else {
-                        1.0
-                    };
-                    (root_unified / f).min(root_unified * 1.15).max(0.01)
-                }
-                _ => root_unified.max(0.01),
+    let mut queue_outcome =
+        |cand_idx: usize, prob_norm: f64, out_pos: usize, setup_tier: u8| -> bool {
+            if pending.len() >= pending_cap {
+                return false;
             }
-        });
+            let Some(out) = candidates[cand_idx].outcomes.get(out_pos) else {
+                return true;
+            };
+            let p = if out.prob.is_finite() && out.prob > 0.0 {
+                out.prob / prob_norm
+            } else {
+                0.0
+            };
+            if p < 0.002 || out.fixed_value_div.is_some() {
+                return true;
+            }
+            let Some(ref txt) = out.synthesized_text else {
+                return true;
+            };
+            let ch = canonical_state_hash(txt);
+            if ch == root_canon_hash || !queued_hashes.insert(ch.clone()) {
+                return true;
+            }
+            let raw_norm = normalize_ctrl_alt_c_for_poe2price(txt);
+            let raw_norm_hash = hash_item_text(&raw_norm);
 
-        let Ok(s1_parsed) = parse_poe2_item(txt, bellman.pdb) else {
-            return true;
-        };
-        let child_init_pricing = V3PriceVerdict {
-            fair_div: est_v0,
-            fast_div: est_v0 * 0.90,
-            as_is_ml_div: if scale > 1e-9 { est_v0 / scale } else { est_v0 },
-            projected_ml_div: None,
-            source: V3PriceSource::LocalModel,
-            ml_estimate: None,
-            live_comps: None,
-            ..V3PriceVerdict::default()
-        };
-        let (raw_m2, _) = generate_candidate_moves_with_mode(
-            &s1_parsed,
-            txt,
-            bellman.pdb,
-            bellman.prices,
-            &child_init_pricing,
-            bellman.local_model,
-            bellman.overrides,
-            MoveGenMode::Continuation,
-        );
-        let m2_cands = prune_dominated_candidates(raw_m2);
-        if m2_cands.is_empty() {
-            return true;
-        }
-        states.push(ExpandedState {
-            canon_hash: ch,
-            raw_norm_hash,
-            text: txt.clone(),
-            est_v0,
-            is_setup_child,
-            m2_cands,
-        });
-        states.len() < max_expand
-    };
+            let est_v0 = v0_by_canon_hash.get(&ch).copied().unwrap_or_else(|| {
+                match out.algebra {
+                    Some(OutcomeAlgebra::RemoveModFactor { removed_factor }) => {
+                        let f = if removed_factor.is_finite() {
+                            removed_factor.clamp(0.5, 25.0)
+                        } else {
+                            1.0
+                        };
+                        (root_unified / f).min(root_unified * 1.15).max(0.01)
+                    }
+                    _ => root_unified.max(0.01),
+                }
+            });
 
-    'expand_setup: for &(cand_idx, prob_norm) in &setup_cands {
+            pending.push(PendingExpand {
+                canon_hash: ch,
+                raw_norm_hash,
+                text: txt.clone(),
+                est_v0,
+                setup_tier,
+            });
+            pending.len() < pending_cap
+        };
+
+    'expand_pure_setup: for &(cand_idx, prob_norm) in &pure_setup_cands {
         for out_pos in 0..candidates[cand_idx].outcomes.len() {
-            if !try_expand_outcome(cand_idx, prob_norm, out_pos, true) {
-                break 'expand_setup;
+            if !queue_outcome(cand_idx, prob_norm, out_pos, 0) {
+                break 'expand_pure_setup;
+            }
+        }
+    }
+    'expand_fm_setup: for &(cand_idx, prob_norm) in &forgemark_setup_cands {
+        for out_pos in 0..candidates[cand_idx].outcomes.len() {
+            if !queue_outcome(cand_idx, prob_norm, out_pos, 1) {
+                break 'expand_fm_setup;
             }
         }
     }
@@ -1011,9 +1016,58 @@ where
         .unwrap_or(0);
     'expand_states: for out_pos in 0..max_reg_out_len {
         for &(cand_idx, prob_norm) in &regular_cands {
-            if !try_expand_outcome(cand_idx, prob_norm, out_pos, false) {
+            if !queue_outcome(cand_idx, prob_norm, out_pos, 2) {
                 break 'expand_states;
             }
+        }
+    }
+
+    let expand_one = |task: &PendingExpand| -> Option<ExpandedState> {
+        let s1_parsed = parse_poe2_item(&task.text, bellman.pdb).ok()?;
+        let child_init_pricing = V3PriceVerdict {
+            fair_div: task.est_v0,
+            fast_div: task.est_v0 * 0.90,
+            as_is_ml_div: if scale > 1e-9 {
+                task.est_v0 / scale
+            } else {
+                task.est_v0
+            },
+            projected_ml_div: None,
+            source: V3PriceSource::LocalModel,
+            ml_estimate: None,
+            live_comps: None,
+            ..V3PriceVerdict::default()
+        };
+        let (raw_m2, _) = generate_candidate_moves_with_mode(
+            &s1_parsed,
+            &task.text,
+            bellman.pdb,
+            bellman.prices,
+            &child_init_pricing,
+            bellman.local_model,
+            bellman.overrides,
+            MoveGenMode::Continuation,
+        );
+        let m2_cands = prune_dominated_candidates(raw_m2);
+        if m2_cands.is_empty() {
+            return None;
+        }
+        Some(ExpandedState {
+            canon_hash: task.canon_hash.clone(),
+            raw_norm_hash: task.raw_norm_hash.clone(),
+            text: task.text.clone(),
+            est_v0: task.est_v0,
+            setup_tier: task.setup_tier,
+            m2_cands,
+        })
+    };
+
+    for task in &pending {
+        if states.len() >= max_expand {
+            break;
+        }
+        if let Some(st) = expand_one(task) {
+            states.push(st);
         }
     }
 
@@ -1087,25 +1141,20 @@ where
         }
         depth2_texts.len() < MAX_CONTINUATION_OUTCOMES
     };
-    'collect_setup_d2: for st in states.iter().filter(|s| s.is_setup_child) {
-        for m2 in &st.m2_cands {
-            if !collect_m2(m2) {
-                break 'collect_setup_d2;
-            }
-        }
-    }
-    let max_m2_len = states
-        .iter()
-        .filter(|s| !s.is_setup_child)
-        .map(|st| st.m2_cands.len())
-        .max()
-        .unwrap_or(0);
-    'collect_d2: for m2_pos in 0..max_m2_len {
-        for st in states.iter().filter(|s| !s.is_setup_child) {
-            if let Some(m2) = st.m2_cands.get(m2_pos)
-                && !collect_m2(m2)
-            {
-                break 'collect_d2;
+    for tier in 0u8..=2u8 {
+        let max_m2_len = states
+            .iter()
+            .filter(|s| s.setup_tier == tier)
+            .map(|st| st.m2_cands.len())
+            .max()
+            .unwrap_or(0);
+        'collect_tier: for m2_pos in 0..max_m2_len {
+            for st in states.iter().filter(|s| s.setup_tier == tier) {
+                if let Some(m2) = st.m2_cands.get(m2_pos)
+                    && !collect_m2(m2)
+                {
+                    break 'collect_tier;
+                }
             }
         }
     }

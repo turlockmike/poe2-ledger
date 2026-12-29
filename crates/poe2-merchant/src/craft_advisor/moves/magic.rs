@@ -420,7 +420,7 @@ fn best_greater_essence(ctx: &MoveContext) -> Option<CandidateMove> {
         let Ok(up_parsed) = poe2_craft_solver::parse_poe2_item(&upgraded, ctx.pdb) else {
             continue;
         };
-        let pred = ctx.model.predict_item_local(
+        let pred_div = ctx.model.predict_item_local_scalar(
             ctx.overrides,
             &up_parsed.slot_key,
             &up_parsed.base_type,
@@ -428,7 +428,7 @@ fn best_greater_essence(ctx: &MoveContext) -> Option<CandidateMove> {
             &up_parsed,
             ex_per_div,
         );
-        let net = pred.price_div - cost_div;
+        let net = pred_div - cost_div;
         let is_better = best.as_ref().is_none_or(|(bn, _)| net > *bn);
         if is_better {
             let snippet = short_mod_snippet(&mid_text);
