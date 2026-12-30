@@ -1758,4 +1758,45 @@ mod tests {
             sword.weapon_dps
         );
     }
+
+    #[test]
+    fn ange_sale_fractured_json_roundtrip_and_legacy_default() {
+        let frac_sale = AngeSale {
+            id: "sale-frac".to_string(),
+            time_utc: "2026-12-30T08:00:00Z".to_string(),
+            item_name: "Maelström Chant".to_string(),
+            base_type: "Tasalian Focus".to_string(),
+            slot_label: "Focus".to_string(),
+            ilvl: 81,
+            rarity: "Rare".to_string(),
+            fractured: true,
+            price_amount: 55.0,
+            price_currency: "divine".to_string(),
+            price_label: "55d".to_string(),
+            price_div: 55.0,
+            mods: vec!["20% increased Cooldown Recovery Rate (frac)".to_string()],
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&frac_sale).expect("serialize fractured AngeSale");
+        assert!(
+            json.contains("\"fractured\":true"),
+            "fractured=true must serialize explicitly: {json}"
+        );
+        let roundtrip: AngeSale =
+            serde_json::from_str(&json).expect("deserialize fractured AngeSale");
+        assert!(roundtrip.fractured);
+        assert_eq!(roundtrip, frac_sale);
+
+        let unfrac_sale = AngeSale {
+            fractured: false,
+            ..frac_sale
+        };
+        let unfrac_json = serde_json::to_string(&unfrac_sale).expect("serialize unfractured sale");
+        assert!(
+            !unfrac_json.contains("\"fractured\""),
+            "fractured=false should omit field cleanly: {unfrac_json}"
+        );
+        let back: AngeSale = serde_json::from_str(&unfrac_json).expect("deserialize legacy shape");
+        assert!(!back.fractured);
+    }
 }

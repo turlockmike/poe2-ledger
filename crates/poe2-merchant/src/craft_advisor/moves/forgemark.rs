@@ -3,12 +3,13 @@
 
 use super::prices::{require_price_div, round_4dp};
 use super::rules::{
-    detect_jewellery_catalyst_plan, has_max_quality_mod, is_unrevealed_mod,
-    slot_base_forgemark_name, slot_forgemark_name, slot_num_label, slot_perfect_forgemark_name,
+    detect_jewellery_catalyst_plan, has_max_quality_mod, is_merged_es_prefix_mod,
+    is_unrevealed_mod, slot_base_forgemark_name, slot_forgemark_name, slot_num_label,
+    slot_perfect_forgemark_name,
 };
 use super::{
     CandidateMove, CandidateOutcome, MoveContext, MoveGenMode, OutcomeAlgebra, format_top_odds_line,
-    is_combined_hybrid_es_trap, short_mod_snippet,
+    short_mod_snippet,
 };
 use crate::craft_advisor::eval::price_outcome_texts_with_loaded_model;
 use crate::craft_advisor::pool_eval::{ExactPoolEval, evaluate_bloodmark_pool_move};
@@ -621,10 +622,7 @@ pub(super) fn one_or_two_with_mode(
 /// A merged energy shield line can hold two mods, so marking it could lose both; it is never a target.
 fn weak_mods(ctx: &MoveContext) -> (Vec<(usize, f64)>, bool) {
     let mods = &ctx.parsed.mods;
-    let merged_es = is_combined_hybrid_es_trap(ctx.parsed);
-    let may_be_two_mods = |i: usize| {
-        merged_es && mods[i].side == "prefix" && mods[i].text.to_ascii_lowercase().contains("increased energy shield")
-    };
+    let may_be_two_mods = |i: usize| is_merged_es_prefix_mod(&mods[i], ctx.slot_id);
     let has_protected_es = (0..mods.len()).any(may_be_two_mods);
     let mut ranked: Vec<(usize, f64, f64, bool)> = (0..mods.len())
         .filter(|&i| {

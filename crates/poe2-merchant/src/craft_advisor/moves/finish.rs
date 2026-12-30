@@ -15,13 +15,14 @@ use crate::craft_advisor::synth::{
     detect_existing_catalyst_kind, set_catalyst_quality_with_db,
 };
 use crate::poe2price::{
-    project_perfect_iron_defences_for_poe2price, project_unfinished_defences_for_poe2price,
+    finishing_cost_preserving_non_iron_runes_div, project_perfect_iron_defences_for_poe2price,
+    project_unfinished_defences_for_poe2price, projected_defences_preserving_non_iron_runes,
 };
 use poe2_craft_solver::estimates::{FORGEMARK_REVEAL, expected_catalysts_for_quality};
 use poe2_craft_solver::state::{
     PERFECT_IRON_RUNE_HORROR_PCT, PERFECT_IRON_RUNE_PCT, is_attack_weapon_slot,
 };
-use poe2_craft_solver::{ParsedItem, compute_finishing_cost, projected_defences};
+use poe2_craft_solver::{ParsedItem, compute_finishing_cost};
 
 /// The baseline every other move is compared with.
 pub(super) fn sell_as_is() -> CandidateMove {
@@ -424,16 +425,16 @@ pub(super) fn quality_and_iron_runes(ctx: &MoveContext) -> Vec<CandidateMove> {
     // 1. Q20 + Greater Iron Runes (unfinished Q<20 or empty defence sockets)
     if let Some(finished) = project_unfinished_defences_for_poe2price(ctx.item_text, parsed) {
         let fin = compute_finishing_cost(&ctx.meta, ctx.prices);
-        let cost = fin.total_div;
+        let cost = finishing_cost_preserving_non_iron_runes_div(parsed, ctx.prices);
         if cost.is_finite() && cost > 0.0 {
             let cost_div = round_4dp(cost);
             let pays =
                 pricing.projected_ml_div.is_none_or(|ml| ml > pricing.as_is_ml_div + cost_div);
             if pays || pricing.as_is_ml_div <= 0.0 {
-                let (raw_es, proj_ev, proj_ar) = if is_atk_weapon {
-                    (0, 0, 0)
+                let (raw_es, proj_ev, proj_ar, empty_def_sockets) = if is_atk_weapon {
+                    (0, 0, 0, projected_defences_preserving_non_iron_runes(parsed, false).3)
                 } else {
-                    projected_defences(&ctx.state, &ctx.meta, false)
+                    projected_defences_preserving_non_iron_runes(parsed, false)
                 };
                 let proj_es = if parsed.energy_shield > 0 {
                     pricing.projected_es.unwrap_or(raw_es).max(raw_es)
@@ -441,7 +442,7 @@ pub(super) fn quality_and_iron_runes(ctx: &MoveContext) -> Vec<CandidateMove> {
                     raw_es
                 };
                 let needs_q = parsed.quality < 20;
-                let needs_runes = fin.missing_iron_runes > 0 || fin.missing_sockets > 0;
+                let needs_runes = empty_def_sockets > 0 || fin.missing_sockets > 0;
                 let (prefix, short_name) = match (needs_q, needs_runes) {
                     (true, true) => ("Q20 + Greater Iron Runes", "Q20 + Iron Runes"),
                     (false, true) => ("Greater Iron Runes", "Iron Runes"),
@@ -489,10 +490,10 @@ pub(super) fn quality_and_iron_runes(ctx: &MoveContext) -> Vec<CandidateMove> {
             + f64::from(runes_needed) * perf_rune_div;
         if perf_cost.is_finite() && perf_cost > 0.0 {
             let cost_div = round_4dp(perf_cost);
-            let (proj_es, proj_ev, proj_ar) = if is_atk_weapon {
-                (0, 0, 0)
+            let (proj_es, proj_ev, proj_ar, _) = if is_atk_weapon {
+                (0, 0, 0, 0)
             } else {
-                projected_defences(&ctx.state, &ctx.meta, true)
+                projected_defences_preserving_non_iron_runes(parsed, true)
             };
             let per_rune = if !is_atk_weapon && ctx.state.has_horror() {
                 PERFECT_IRON_RUNE_HORROR_PCT

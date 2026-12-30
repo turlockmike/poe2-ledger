@@ -603,6 +603,8 @@ fn moves_glyph_hold_blocks_annul_and_incurable_hide() {
 
 #[test]
 fn moves_unfractured_combined_hybrid_es_chest_allows_suffix_hide_but_protects_merged_es() {
+    // Plain Ctrl+C paste with a truly merged hybrid+pure `%ES` line (`136% > 110%` chest cap):
+    // must warn and protect the merged `%ES` line while still offering Forgemark on the weak suffix.
     const UNFRAC_CHEST: &str = r#"Item Class: Body Armours
 Rarity: Rare
 Rage Shell
@@ -616,30 +618,23 @@ Sockets: S S S
 --------
 Item Level: 81
 --------
-{ Prefix Modifier "Divine" (Tier: 1) — Energy Shield }
-+28(26-30) to maximum Energy Shield
-39(39-42)% increased Energy Shield
-{ Prefix Modifier "Unassailable" (Tier: 2) — Energy Shield }
-97(92-100)% increased Energy Shield
-{ Desecrated Prefix Modifier "Resplendent" (Tier: 1) — Energy Shield }
-+95(91-96) to maximum Energy Shield
-{ Suffix Modifier "of Obsidian Skin" (Tier: 1) }
-+276(254-304) to Stun Threshold
-{ Suffix Modifier "of Bameth" (Tier: 1) — Chaos, Resistance }
-+26(24-27)% to Chaos Resistance
-{ Suffix Modifier "of the Sage" (Tier: 3) — Attribute }
-+27(25-27) to Intelligence"#;
+136% increased Energy Shield
++123 to maximum Energy Shield
++276 to Stun Threshold
++26% to Chaos Resistance
++27 to Intelligence"#;
 
     let pdb = test_poe2db();
     let prices = SolverPrices::test_fixture();
     let parsed = parse_poe2_item(UNFRAC_CHEST, &pdb).expect("parse unfractured Rage Shell");
     let pricing = make_verdict(80.0, 70.0, None, None, V3PriceSource::LocalModel);
 
-    // Teach local model that Flat ES & Chaos Res are keepers on Body Armour (INT)
+    // Teach local model that Flat ES & Chaos Res are keepers and Stun Threshold is observed filler
     let mut ov = ModelOverridesFile::default();
     let slot_ov = ov.mod_mult_overrides.entry("Body Armour (INT)".into()).or_default();
     slot_ov.insert("+# to maximum Energy Shield".into(), 4.0);
     slot_ov.insert("+#% to Chaos Resistance".into(), 3.0);
+    slot_ov.insert("+# to Stun Threshold".into(), 0.95);
 
     let (cands, warnings) = generate_candidate_moves_with_model(
         &parsed,
@@ -3093,6 +3088,9 @@ Desecrated Prefix
 
 #[test]
 fn rift_cloak_keeps_merged_es_protected_and_offers_hide_undying_and_eldra() {
+    // Plain Ctrl+C Rift Cloak with truly merged hybrid+pure `%ES` (`141% > 110%` chest cap):
+    // must warn and protect the merged `141% increased Energy Shield` prefix while offering
+    // Hide, 2x Hide, Undying Hide, Bloodvial of Eldra, and Hide + Bloodvial on weak non-ES mods.
     let rift_cloak = "\
 Item Class: Body Armours
 Rarity: Rare
@@ -3107,19 +3105,12 @@ Sockets: S S S
 --------
 Item Level: 80
 --------
-{ Prefix Modifier \"Vigorous\" (Tier: 3) — Life }
-+186(180-199) to maximum Life
-{ Prefix Modifier \"Divine\" (Tier: 1) — Energy Shield }
-+30(26-30) to maximum Energy Shield
-41(39-42)% increased Energy Shield
-{ Prefix Modifier \"Unassailable\" (Tier: 2) — Energy Shield }
-100(92-100)% increased Energy Shield
-{ Suffix Modifier \"of Ardour\" (Tier: 2) — Energy Shield }
-23(20-23)% increased Energy Shield Recharge Rate
-{ Suffix Modifier \"of the Volcano\" (Tier: 3) — Elemental, Fire, Resistance }
-+33(31-35)% to Fire Resistance
-{ Suffix Modifier \"of the Hydra\" (Tier: 7) — Life }
-6.5(6.1-9) Life Regeneration per second";
++186 to maximum Life
++30 to maximum Energy Shield
+141% increased Energy Shield
+23% increased Energy Shield Recharge Rate
++33% to Fire Resistance
+6.5 Life Regeneration per second";
 
     let json = r#"{
         "Body Armour (INT)": {
@@ -3172,7 +3163,7 @@ Item Level: 80
 
     assert!(
         warnings.iter().any(|w| w.contains("Combined Hybrid %ES")),
-        "must still warn about merged %ES line: {warnings:?}"
+        "plain Ctrl+C merged 141% ES must warn about merged %ES line: {warnings:?}"
     );
     assert!(ids.contains(&"forgemark_1x"), "must offer 1x Incurable Hide on non-merged weak mod: {ids:?}");
     assert!(ids.contains(&"forgemark_2x"), "must offer 2x Incurable Hide on non-merged weak mods: {ids:?}");
@@ -3184,8 +3175,9 @@ Item Level: 80
     );
     for mv in &moves {
         if mv.move_id.starts_with("forgemark") || mv.move_id.starts_with("bloodvial") {
+            let low = mv.target_mod.to_ascii_lowercase();
             assert!(
-                !mv.target_mod.to_ascii_lowercase().contains("increased energy shield"),
+                !low.contains("141% increased energy shield"),
                 "forgemark/bloodvial must NEVER target merged %ES prefix: {} -> {}",
                 mv.move_id,
                 mv.target_mod
@@ -5525,8 +5517,8 @@ Item Level: 82
     );
 
     assert!(
-        warnings.iter().any(|w| w.contains("Combined Hybrid %ES")),
-        "merged %ES warning must still be emitted: {warnings:?}"
+        !warnings.iter().any(|w| w.contains("Combined Hybrid %ES")),
+        "Ctrl+Alt+C Empyrean Claw has separate Prefix blocks (99% & 41%) and must NOT false-warn: {warnings:?}"
     );
 
     for expected_id in ["forgemark_1x", "forgemark_perfect_1x", "bloodvial_1x"] {
@@ -16215,5 +16207,401 @@ Item Level: 81
     assert_ne!(
         reranked_m91[0].badge, "VENDOR",
         "k62: rerank_advisor_moves must NEVER falsely trigger VENDOR when a +EV craft exists"
+    );
+}
+
+#[test]
+fn k61_maelstrom_emblem_ctrl_alt_c_no_false_merged_es_while_plain_ctrl_c_135_triggers() {
+    // Exact live Ctrl+Alt+C paste of `Maelström Emblem` (craft_history.jsonl L1091):
+    // - P1 `Angel's` (39% ES + 35 Mana) and P3 `Fearless` (59% ES) have separate `{ Prefix Modifier }`
+    //   headers, and S2 `of Suffusion` (24% ES Recharge Rate) is a Suffix recharge mod (NOT local %ES!).
+    // - Must NOT trigger the merged-%ES warning and P1 `Angel's` must remain eligible for Forgemark.
+    let maelstrom_l1091 = "\
+Item Class: Foci
+Rarity: Rare
+Maelström Emblem
+Sacred Focus
+--------
+Energy Shield: 323 (augmented)
+--------
+Requires: Level 75, 103 (augmented) Int
+--------
+Item Level: 81
+--------
+{ Prefix Modifier \"Angel's\" (Tier: 1) — Mana, Energy Shield }
+39(39-42)% increased Energy Shield
++35(33-39) to maximum Mana
+{ Prefix Modifier \"Incandescent\" (Tier: 1) — Energy Shield }
++82(81-90) to maximum Energy Shield
+{ Prefix Modifier \"Fearless\" (Tier: 4) — Energy Shield }
+59(56-67)% increased Energy Shield
+{ Suffix Modifier \"of Legerdemain\" (Tier: 2) — Caster, Speed }
+22(22-24)% increased Cast Speed
+{ Suffix Modifier \"of Suffusion\" (Tier: 1) — Energy Shield }
+24(24-27)% increased Energy Shield Recharge Rate
+{ Suffix Modifier \"of the Maelstrom\" (Tier: 3) — Elemental, Lightning, Resistance }
++32(31-35)% to Lightning Resistance";
+
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture();
+    let parsed = parse_poe2_item(maelstrom_l1091, &pdb).expect("parse Maelström Emblem L1091");
+
+    assert!(
+        !crate::craft_advisor::moves::is_combined_hybrid_es_trap(&parsed),
+        "k61: Ctrl+Alt+C Maelström Emblem (39% + 59% ES + 24% ES Recharge) must NOT trip merged-%ES guard"
+    );
+
+    // Give P1 `Angel's` (+35 Mana) observed low lift and all other mods keeper lifts so Forgemark
+    // targets P1 directly, proving P1 is not falsely locked out by the merged-%ES guard.
+    let mut ov = ModelOverridesFile::default();
+    let slot_ov = ov.mod_mult_overrides.entry("Focus".into()).or_default();
+    slot_ov.insert("+# to maximum Mana".into(), 0.85);
+    slot_ov.insert("+# to maximum Energy Shield".into(), 2.50);
+    slot_ov.insert("#% increased Energy Shield".into(), 1.35);
+    slot_ov.insert("#% increased Cast Speed".into(), 1.80);
+    slot_ov.insert("#% increased Energy Shield Recharge Rate".into(), 1.50);
+    slot_ov.insert("+#% to Lightning Resistance".into(), 1.60);
+
+    let pricing = make_verdict(0.10, 0.08, None, None, V3PriceSource::LocalModel);
+    let (moves, warnings) = generate_candidate_moves_with_model(
+        &parsed,
+        maelstrom_l1091,
+        &pdb,
+        &prices,
+        &pricing,
+        &LocalFactorModel::default(),
+        &ov,
+    );
+    assert!(
+        !warnings.iter().any(|w| w.contains("Combined Hybrid %ES")),
+        "k61: Maelström Emblem L1091 must NOT emit Combined Hybrid %ES warning, got {warnings:?}"
+    );
+    let fm = moves
+        .iter()
+        .find(|m| m.move_id == "forgemark_1x")
+        .expect("k61: Maelström Emblem must offer Forgemark on unmerged prefix");
+    assert_eq!(
+        fm.target_slot, "P1",
+        "k61: P1 Angel's must be eligible for Forgemark when it is the weakest mod, got {} ({})",
+        fm.target_slot, fm.target_mod
+    );
+
+    // Contrast: truly merged plain Ctrl+C Focus with a single `135% increased Energy Shield` line
+    // (> 100% single-mod cap) MUST still trigger the guard and protect that merged line.
+    let plain_merged_focus = "\
+Item Class: Foci
+Rarity: Rare
+Merged Focus
+Sacred Focus
+--------
+Energy Shield: 390 (augmented)
+--------
+Item Level: 81
+--------
+135% increased Energy Shield
++82 to maximum Energy Shield
++35 to maximum Mana
+22% increased Cast Speed
+24% increased Energy Shield Recharge Rate
++32% to Lightning Resistance";
+
+    let parsed_merged = parse_poe2_item(plain_merged_focus, &pdb).expect("parse merged plain Focus");
+    assert!(
+        crate::craft_advisor::moves::is_combined_hybrid_es_trap(&parsed_merged),
+        "k61: plain Ctrl+C single-line `135% increased Energy Shield` (>100%) MUST trigger merged-%ES guard"
+    );
+    let (merged_moves, merged_warnings) = generate_candidate_moves_with_model(
+        &parsed_merged,
+        plain_merged_focus,
+        &pdb,
+        &prices,
+        &pricing,
+        &LocalFactorModel::default(),
+        &ov,
+    );
+    assert!(
+        merged_warnings.iter().any(|w| w.contains("Combined Hybrid %ES")),
+        "k61: plain merged 135% ES Focus must emit Combined Hybrid %ES warning, got {merged_warnings:?}"
+    );
+    for mv in &merged_moves {
+        if mv.move_id.starts_with("forgemark") {
+            assert!(
+                !mv.target_mod.to_ascii_lowercase().contains("increased energy shield"),
+                "k61: Forgemark must NEVER target merged 135% ES line: {}",
+                mv.target_mod
+            );
+        }
+    }
+}
+
+#[test]
+fn k62_viper_paw_mixed_runes_projection_parity_between_v3_eval_and_finish() {
+    // Exact live Ctrl+Alt+C `Viper Paw` (craft_history.jsonl L1074):
+    // Q0 2S Vaal Gloves (60 ES) holding 1x Greater Iron Rune (18% ES) + 1x non-Iron Mana Regen rune.
+    // All projection paths (`poe2price`, `v3_pricer`, `eval`, `finish`) must agree on 72 ES
+    // (Q20% + 1 existing Iron Rune, preserving the non-Iron rune) and 0 missing Iron Runes!
+    let viper_paw = "\
+Item Class: Gloves
+Rarity: Rare
+Viper Paw
+Vaal Gloves
+--------
+Energy Shield: 60 (augmented)
+--------
+Requires: Level 75, 90 (augmented) Int
+--------
+Sockets: S S 
+--------
+Item Level: 83
+--------
+18% increased Armour, Evasion and Energy Shield (rune)
+18% increased Mana Regeneration Rate (rune)
+--------
+{ Prefix Modifier \"Amazon's\" (Tier: 1) — Attack }
++492(451-550) to Accuracy Rating
+{ Prefix Modifier \"Aqua\" (Tier: 4) — Mana }
++69(65-79) to maximum Mana
+{ Desecrated Prefix Modifier \"Glinting\" (Tier: 9) — Damage, Physical, Attack }
+Adds 1(1-2) to 3 Physical Damage to Attacks
+{ Fractured Suffix Modifier \"of Vanquishing\" (Tier: 4) — Life }
+Gain 38(29-40) Life per enemy killed
+{ Suffix Modifier \"of Dueling\" (Tier: 1) — Attack }
++2 to Level of all Melee Skills
+{ Suffix Modifier \"of Expulsion\" (Tier: 3) — Chaos, Resistance }
++19(16-19)% to Chaos Resistance
+--------
+Fractured Item";
+
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture();
+    let parsed = parse_poe2_item(viper_paw, &pdb).expect("parse Viper Paw");
+    let (proj_es, _, _, empty_def_sockets) =
+        crate::poe2price::projected_defences_preserving_non_iron_runes(&parsed, false);
+    assert_eq!(
+        empty_def_sockets, 0,
+        "k62: 2S Viper Paw with 1x Iron + 1x Mana Regen rune has 0 empty defence sockets"
+    );
+    assert_eq!(
+        proj_es, 72,
+        "k62: Q20% preserving 1x Iron + 1x Mana Regen must project 72 ES (not 83 ES)"
+    );
+
+    let proj_txt = crate::poe2price::project_unfinished_defences_for_poe2price(viper_paw, &parsed)
+        .expect("k62: Q0 Viper Paw must project Q20%");
+    assert!(
+        proj_txt.contains("Energy Shield: 72 (augmented)"),
+        "k62: projected text header must match 72 ES:\n{proj_txt}"
+    );
+    assert!(
+        proj_txt.contains("18% increased Mana Regeneration Rate (rune)"),
+        "k62: non-Iron rune must be preserved:\n{proj_txt}"
+    );
+
+    let fin_cost = crate::poe2price::finishing_cost_preserving_non_iron_runes_div(&parsed, &prices);
+    let (_, meta) = poe2_craft_solver::state_from_parsed(&parsed);
+    let raw_fin = poe2_craft_solver::compute_finishing_cost(&meta, &prices);
+    assert!(
+        (fin_cost - raw_fin.quality_cost_div).abs() < 1e-9,
+        "k62: finishing cost must charge Q20 Scraps only ({}), not missing Iron Rune ({})",
+        raw_fin.quality_cost_div,
+        fin_cost
+    );
+
+    let pricing = V3PriceVerdict {
+        fair_div: 2.0,
+        fast_div: 1.6,
+        as_is_ml_div: 1.8,
+        projected_ml_div: Some(2.1),
+        projected_es: Some(proj_es),
+        observed_es: Some(parsed.energy_shield),
+        source: V3PriceSource::LocalModel,
+        ..Default::default()
+    };
+    let (moves, _) = generate_candidate_moves(&parsed, viper_paw, &pdb, &prices, &pricing);
+    let fin_mv = moves
+        .iter()
+        .find(|m| m.move_id == "finish_q20_iron")
+        .expect("k62: Q0 Viper Paw must emit finish_q20_iron when projected_ml > as_is + cost");
+    assert!(
+        fin_mv.action_label.contains("60 -> 72 ES"),
+        "k62: finish_q20_iron label must say 60 -> 72 ES (matching synth text), got: {}",
+        fin_mv.action_label
+    );
+    assert!(
+        fin_mv
+            .outcomes[0]
+            .synthesized_text
+            .as_deref()
+            .is_some_and(|s| s.contains("Energy Shield: 72 (augmented)")),
+        "k62: finish_q20_iron synthesized text must have Energy Shield: 72"
+    );
+}
+
+#[test]
+fn k62_focus_binary_skill_unpooled_and_disjoint_archetype_positivity_blocks_transcendent_alloy_extrapolation() {
+    use crate::gbdt::GBDT_MAX_SKILL_LEVEL_FEAT;
+    use crate::local_model::SlotTrainingExample;
+
+    // Build realistic Focus training data where:
+    // - `+1 to Level of all Spell Skills` (n=36) and `+1 to Level of all Minion Skills` (n=36)
+    //   are strictly mutually exclusive (`co == 0`, `E = 36*36/96 = 13.5 >= 5.0`) and binary (`<= 1`).
+    // - `Gain #% of Elemental Damage as Extra Cold Damage` (Transcendent Alloy) appears heavily
+    //   on expensive `+1 Spell Skills` Foci (n=20, 45d vs 22d without), with only 2 observations
+    //   on `+1 Minion Skills` Foci (`< min_samples_leaf = 4`, worth 12d vs 15d with +Int).
+    let mut examples: Vec<SlotTrainingExample> = Vec::new();
+    let ts = 1_798_600_000u64;
+    let epd = 370.0;
+
+    // 20 high-value Spell + Transcendent Alloy (Extra Cold + Cast Speed) Foci
+    for i in 0..20 {
+        examples.push(SlotTrainingExample {
+            base_type: "Tasalian Focus".to_string(),
+            price_ex: (45.0 + (i % 5) as f64 * 3.0) * epd,
+            features: vec![
+                ("Energy Shield: #".to_string(), 400.0 + (i % 6) as f64 * 10.0),
+                ("+# to Level of all Spell Skills".to_string(), 1.0),
+                ("Gain #% of Elemental Damage as Extra Cold Damage".to_string(), 7.0 + (i % 5) as f64),
+                ("#% increased Cast Speed".to_string(), 26.0 + (i % 6) as f64),
+                ("+#% to Chaos Resistance".to_string(), 19.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: ts,
+        });
+    }
+    // 16 Spell Foci without Transcendent Alloy (+Int instead)
+    for i in 0..16 {
+        examples.push(SlotTrainingExample {
+            base_type: "Tasalian Focus".to_string(),
+            price_ex: (22.0 + (i % 4) as f64 * 2.0) * epd,
+            features: vec![
+                ("Energy Shield: #".to_string(), 400.0 + (i % 6) as f64 * 10.0),
+                ("+# to Level of all Spell Skills".to_string(), 1.0),
+                ("+# to Intelligence".to_string(), 25.0 + (i % 6) as f64),
+                ("+#% to Chaos Resistance".to_string(), 19.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: ts,
+        });
+    }
+    // 34 Minion Foci with +Int (no Transcendent Alloy)
+    for i in 0..34 {
+        examples.push(SlotTrainingExample {
+            base_type: "Tasalian Focus".to_string(),
+            price_ex: (15.0 + (i % 4) as f64) * epd,
+            features: vec![
+                ("Energy Shield: #".to_string(), 400.0 + (i % 6) as f64 * 10.0),
+                ("+# to Level of all Minion Skills".to_string(), 1.0),
+                ("+# to Intelligence".to_string(), 25.0 + (i % 6) as f64),
+                ("+#% to Chaos Resistance".to_string(), 19.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: ts,
+        });
+    }
+    // Only 2 Minion + Transcendent Alloy Foci (< min_samples_leaf = 4), priced LOWER (12d)
+    for i in 0..2 {
+        examples.push(SlotTrainingExample {
+            base_type: "Tasalian Focus".to_string(),
+            price_ex: 12.0 * epd,
+            features: vec![
+                ("Energy Shield: #".to_string(), 410.0 + i as f64 * 10.0),
+                ("+# to Level of all Minion Skills".to_string(), 1.0),
+                ("Gain #% of Elemental Damage as Extra Cold Damage".to_string(), 8.0 + i as f64),
+                ("#% increased Cast Speed".to_string(), 28.0),
+                ("+#% to Chaos Resistance".to_string(), 19.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: ts,
+        });
+    }
+    // 24 baseline non-skill Foci
+    for i in 0..24 {
+        examples.push(SlotTrainingExample {
+            base_type: "Sacred Focus".to_string(),
+            price_ex: (1.0 + (i % 3) as f64 * 0.5) * epd,
+            features: vec![
+                ("Energy Shield: #".to_string(), 320.0 + (i % 5) as f64 * 20.0),
+                ("+# to Intelligence".to_string(), 20.0 + (i % 6) as f64),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: ts,
+        });
+    }
+
+    let overrides = ModelOverridesFile::default();
+    let mut model = LocalFactorModel::new("Conquerors of Wraeclast");
+    model.fit_slot_from_examples(&overrides, "Focus", &examples, ts);
+
+    let slot = model.slots.get("Focus").expect("Focus slot trained");
+    let gbdt = slot.gbdt.as_ref().expect("Focus GBDT trained");
+
+    // 1. Binary `+1` skill slot MUST NOT emit pooled `__max_skill_level__`.
+    assert!(
+        !gbdt.feature_names.iter().any(|f| f == GBDT_MAX_SKILL_LEVEL_FEAT),
+        "k62: binary +1 Focus must NOT pool Minion & Spell into {GBDT_MAX_SKILL_LEVEL_FEAT}: {:?}",
+        gbdt.feature_names
+    );
+
+    // 2. Causal positivity guard must automatically detect `(+1 Minion, Extra Cold)` from data!
+    let minion_idx = gbdt
+        .feature_index("+# to Level of all Minion Skills")
+        .expect("Minion feature") as u16;
+    let extra_cold_idx = gbdt
+        .feature_index("Gain #% of Elemental Damage as Extra Cold Damage")
+        .expect("Extra Cold feature") as u16;
+    assert!(
+        gbdt.disjoint_unsupported_pairs
+            .contains(&(minion_idx, extra_cold_idx)),
+        "k62: Focus GBDT must automatically flag (+1 Minion, Extra Cold) as disjoint-unsupported: {:?}",
+        gbdt.disjoint_unsupported_pairs
+    );
+
+    let pdb = Poe2Db::empty();
+    let minion_before = "\
+Item Class: Foci
+Rarity: Rare
+Maelström Chant
+Tasalian Focus
+--------
+Quality: +20% (augmented)
+Energy Shield: 435 (augmented)
+--------
+Sockets: S
+--------
+Item Level: 81
+--------
+18% increased Armour, Evasion and Energy Shield (rune)
+--------
+87% increased Energy Shield
++86 to maximum Energy Shield
++1 to Level of all Minion Skills (desecrated)
++19% to Chaos Resistance (fractured)
++29 to Intelligence
+--------
+Fractured Item";
+    let minion_after = minion_before.replace(
+        "+29 to Intelligence",
+        "Gain 9% of Elemental Damage as Extra Cold Damage (crafted)\n28% increased Cast Speed (crafted)",
+    );
+    let spell_before = minion_before.replace("Minion Skills", "Spell Skills");
+    let spell_after = minion_after.replace("Minion Skills", "Spell Skills");
+
+    let p_mb = parse_poe2_item(minion_before, &pdb).unwrap();
+    let p_ma = parse_poe2_item(&minion_after, &pdb).unwrap();
+    let p_sb = parse_poe2_item(&spell_before, &pdb).unwrap();
+    let p_sa = parse_poe2_item(&spell_after, &pdb).unwrap();
+
+    let v_mb = model.predict_item_local_scalar(&overrides, "Focus", "Tasalian Focus", minion_before, &p_mb, epd);
+    let v_ma = model.predict_item_local_scalar(&overrides, "Focus", "Tasalian Focus", &minion_after, &p_ma, epd);
+    let v_sb = model.predict_item_local_scalar(&overrides, "Focus", "Tasalian Focus", &spell_before, &p_sb, epd);
+    let v_sa = model.predict_item_local_scalar(&overrides, "Focus", "Tasalian Focus", &spell_after, &p_sa, epd);
+
+    assert!(
+        v_ma <= v_mb * 1.05,
+        "k62: Transcendent Alloy on +1 Minion Focus must NOT extrapolate Spell premium (before={v_mb:.2}d, after={v_ma:.2}d)"
+    );
+    assert!(
+        v_sa > v_sb * 1.35,
+        "k62: Transcendent Alloy on +1 Spell Focus MUST preserve real Caster lift (before={v_sb:.2}d, after={v_sa:.2}d)"
     );
 }

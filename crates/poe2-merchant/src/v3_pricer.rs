@@ -23,14 +23,13 @@ use crate::local_model::{
 use crate::paths::live_comps_cache_path;
 use crate::poe2price::{
     Poe2PriceEstimate, normalize_ctrl_alt_c_for_poe2price,
-    project_unfinished_defences_for_poe2price,
+    project_unfinished_defences_for_poe2price, projected_defences_preserving_non_iron_runes,
 };
 use crate::unique_rolls::analyze_unique_rolls;
 use anyhow::Result;
 use chrono::Utc;
 use poe2_craft_solver::{
-    ItemMeta, ParsedItem, Poe2Db, is_attack_weapon_slot, parse_poe2_item, projected_defences,
-    state_from_parsed,
+    ItemMeta, ParsedItem, Poe2Db, is_attack_weapon_slot, parse_poe2_item, state_from_parsed,
 };
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -474,9 +473,9 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
     }
 
     // Rare / Magic / Normal Stage A path
-    let (root, meta) = state_from_parsed(&parsed);
+    let (_root, meta) = state_from_parsed(&parsed);
     let is_atk_weapon = is_attack_weapon_slot(meta.slot_id);
-    let (proj_a, proj_b, proj_c) = projected_defences(&root, &meta, false);
+    let (proj_a, proj_b, proj_c, _) = projected_defences_preserving_non_iron_runes(&parsed, false);
     let observed_es = (!is_atk_weapon && parsed.energy_shield > 0).then_some(parsed.energy_shield);
     let projected_es =
         (!is_atk_weapon && (parsed.energy_shield > 0 || meta.base_es > 0) && proj_a > 0)

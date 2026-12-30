@@ -25,11 +25,11 @@ use crate::local_model::{
 };
 use crate::poe2price::{
     normalize_ctrl_alt_c_for_poe2price, project_unfinished_defences_for_poe2price,
+    projected_defences_preserving_non_iron_runes,
 };
 use crate::v3_pricer::{V3PriceSource, V3PriceVerdict};
 use poe2_craft_solver::{
-    Poe2Db, SolverPrices, is_attack_weapon_slot, parse_poe2_item, projected_defences,
-    state_from_parsed,
+    Poe2Db, SolverPrices, is_attack_weapon_slot, parse_poe2_item, state_from_parsed,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -499,9 +499,10 @@ pub fn price_outcome_texts_with_loaded_model(
         // Project unfinished Q0/empty-socket defences apples-to-apples with Stage A (`v3_pricer.rs`)
         // so crafting moves on Q0 bases never compare unprojected outcomes against a projected root!
         if let Some(proj_txt) = project_unfinished_defences_for_poe2price(txt, &parsed) {
-            let (st, meta) = state_from_parsed(&parsed);
+            let (_st, meta) = state_from_parsed(&parsed);
             let is_atk_weapon = is_attack_weapon_slot(meta.slot_id);
-            let (proj_a, proj_b, proj_c) = projected_defences(&st, &meta, false);
+            let (proj_a, proj_b, proj_c, _) =
+                projected_defences_preserving_non_iron_runes(&parsed, false);
             let mut pp = parsed.clone();
             pp.quality = pp.quality.max(20);
             pp.sockets = pp.sockets.max(meta.sockets);

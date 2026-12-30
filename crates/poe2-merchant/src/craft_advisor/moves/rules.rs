@@ -90,37 +90,54 @@ pub(crate) fn whittling_targets(parsed: &ParsedItem) -> Vec<usize> {
     whittling_targets_on_side(parsed, None)
 }
 
-/// True when `parsed` exhibits the PoE2 Combined Hybrid `%ES` game-mechanic trap (`> 100%`
-/// explicit `%ES` on Gloves/Boots/Helmet/Focus, or `> 110%` on Body Armour), where a single
-/// `%ES` line is a merged hybrid+pure mod and `Incurable Hide` risks bricking both.
-pub fn is_combined_hybrid_es_trap(parsed: &ParsedItem) -> bool {
-    let slot_id = slot_key_to_id(&parsed.slot_key);
+/// True when a single prefix modifier line in `m` exceeds the slot's single-mod `%ES` cap
+/// (`> 100%` on Gloves/Boots/Helmet/Focus, or `> 110%` on Body Armour), proving it is a merged
+/// plain `Ctrl+C` hybrid+pure `%ES` line where applying a Forgemark risks removing two mods at
+/// once.
+///
+/// On `Ctrl+Alt+C` pastes, each modifier has its own `{ Prefix Modifier ... }` header so separate
+/// pure `%ES` (`59%`) and hybrid `%ES + Mana` (`39%`) prefixes stay distinct and individually
+/// targetable, and Suffix lines like `% increased Energy Shield Recharge Rate` are never counted.
+pub(super) fn is_merged_es_prefix_mod(m: &ParsedMod, slot_id: u8) -> bool {
     if !matches!(
         slot_id,
         SLOT_BOOTS | SLOT_GLOVES | SLOT_HELMET | SLOT_BODY | SLOT_FOCUS
     ) {
         return false;
     }
+    if !m.side.eq_ignore_ascii_case("prefix") {
+        return false;
+    }
     let threshold = if slot_id == SLOT_BODY { 110.0 } else { 100.0 };
-    let mut total_explicit_pct_es = 0.0f64;
-    for m in &parsed.mods {
-        let low = m.text.to_ascii_lowercase();
-        if low.contains("bonded:") || low.contains("(rune)") || low.contains("minions") {
+    for part in m.text.split(" + ").flat_map(str::lines) {
+        let low = part.to_ascii_lowercase();
+        if low.contains("bonded:")
+            || low.contains("(rune)")
+            || low.contains("minions")
+            || low.contains("recharge")
+        {
             continue;
         }
-        if low.contains("% increased energy shield")
-            || (low.contains("increased")
-                && low.contains("energy shield")
-                && !low.contains("recharge"))
+        if (low.contains("% increased energy shield")
+            || (low.contains("increased") && low.contains("energy shield")))
+            && first_number(&low) > threshold
         {
-            let v = first_number(&low);
-            if v > threshold {
-                return true;
-            }
-            total_explicit_pct_es += v;
+            return true;
         }
     }
-    total_explicit_pct_es > threshold
+    false
+}
+
+/// True when `parsed` exhibits the PoE2 Combined Hybrid `%ES` game-mechanic trap: a single
+/// unsplit explicit `%ES` prefix line exceeds the slot's single-mod `%ES` cap (`> 100%` on
+/// Gloves/Boots/Helmet/Focus, or `> 110%` on Body Armour), as occurs on plain `Ctrl+C` pastes
+/// where PoE2 merges pure `%ES` and hybrid `%ES` into one line.
+pub fn is_combined_hybrid_es_trap(parsed: &ParsedItem) -> bool {
+    let slot_id = slot_key_to_id(&parsed.slot_key);
+    parsed
+        .mods
+        .iter()
+        .any(|m| is_merged_es_prefix_mod(m, slot_id))
 }
 
 /// True when a parsed modifier is an unrevealed Desecrated Prefix/Suffix placeholder

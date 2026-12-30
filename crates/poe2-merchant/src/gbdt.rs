@@ -237,6 +237,15 @@ pub struct SlotGbdtModel {
     /// Optional upper cap applied to `__affix_count__` during training and inference (`0.0` = none).
     #[serde(default)]
     pub affix_count_cap: f64,
+    /// Purely data-driven causal positivity / overlap guard pairs `(anchor_feat_idx, mod_feat_idx)`:
+    /// populated during training whenever two high-support non-header mod features `(a, b)` are
+    /// empirically disjoint (`co_count(a, b) == 0`), and a third optional mod `m` receives
+    /// `>= 50%` of its training observations under `b` while having sub-leaf support under `a`
+    /// (`co_count(m, a) < min_samples_leaf`), making it impossible for any GBDT leaf under `m > 0`
+    /// to separate `a` from `b`. At inference, active `(a, m)` pairs cannot inject spurious
+    /// positive extrapolation lift from `b` onto `a`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub disjoint_unsupported_pairs: Vec<(u16, u16)>,
     #[serde(skip)]
     feat_lower_idx: LazyFeatIndex,
 }
@@ -571,6 +580,7 @@ impl SlotGbdtModel {
         let mut has_base_tier = false;
         let mut has_ilvl = false;
         let mut skill_level_support = 0usize;
+        let mut max_observed_skill_level = 0.0_f64;
 
         // Pre-filter redundant local header mods consistently with `fit_slot_from_examples` & inference.
         struct CleanedRow {
@@ -671,6 +681,9 @@ impl SlotGbdtModel {
             }
             if max_skill_level > 0.0 {
                 skill_level_support += 1;
+                if max_skill_level > max_observed_skill_level {
+                    max_observed_skill_level = max_skill_level;
+                }
             }
             let y = ex.price_ex.ln();
             let w = ex.sample_weight.clamp(0.1, 3.0);
@@ -701,7 +714,11 @@ impl SlotGbdtModel {
         if has_ilvl {
             feature_names.push(GBDT_ILVL_FEAT.to_string());
         }
-        if skill_level_support >= min_feature_support {
+        // Only emit pooled `__max_skill_level__` when the slot actually carries multi-level
+        // skill rolls (`>= +2`, e.g. Amulets `+3 -> +4` or Weapons `+1..+7`). On binary `+1`
+        // slots (such as Focus `+1 Spell` vs `+1 Minion`), pooling collapses disjoint build
+        // archetypes into one split node without adding any breakpoint resolution.
+        if skill_level_support >= min_feature_support && max_observed_skill_level >= 2.0 {
             feature_names.push(GBDT_MAX_SKILL_LEVEL_FEAT.to_string());
         }
         for canon in header_feats.into_values() {
@@ -910,6 +927,9 @@ impl SlotGbdtModel {
             0.0
         };
 
+        let disjoint_unsupported_pairs =
+            detect_disjoint_unsupported_pairs(&feature_names, &cols, min_feature_support, min_samples_leaf);
+
         Some(Self {
             feature_names,
             base_score,
@@ -921,7 +941,22 @@ impl SlotGbdtModel {
             max_train_log_ex,
             rare_ref_affix_count,
             affix_count_cap: cfg.affix_count_cap.max(0.0),
+            disjoint_unsupported_pairs,
             feat_lower_idx: LazyFeatIndex::default(),
+        })
+    }
+
+    /// True when `feat_idx` is active on `feat_vec` alongside an empirically disjoint anchor
+    /// feature `(anchor_idx, feat_idx)` that had sub-leaf common support during training.
+    #[inline]
+    pub fn is_feature_disjoint_unsupported(&self, feat_vec: &[f64], feat_idx: usize) -> bool {
+        if self.disjoint_unsupported_pairs.is_empty()
+            || feat_vec.get(feat_idx).copied().unwrap_or(0.0) <= 0.0
+        {
+            return false;
+        }
+        self.disjoint_unsupported_pairs.iter().any(|&(a, m)| {
+            usize::from(m) == feat_idx && feat_vec.get(usize::from(a)).copied().unwrap_or(0.0) > 0.0
         })
     }
 
@@ -985,9 +1020,44 @@ impl SlotGbdtModel {
         self.predict_log_ex_from_vec(&feat_vec)
     }
 
-    /// Zero-allocation inner inference over a pre-aligned dense feature vector.
+    /// Zero-allocation inner inference over a pre-aligned dense feature vector, enforcing
+    /// training-range bounds and causal positivity clamping for empirically disjoint unsupported
+    /// `(anchor, mod)` pairs.
     #[inline]
     pub fn predict_log_ex_from_vec(&self, feat_vec: &[f64]) -> f64 {
+        let raw = self.predict_log_ex_from_vec_raw(feat_vec);
+        if self.disjoint_unsupported_pairs.is_empty() {
+            return raw;
+        }
+        let any_active = self.disjoint_unsupported_pairs.iter().any(|&(a, m)| {
+            feat_vec.get(usize::from(a)).copied().unwrap_or(0.0) > 0.0
+                && feat_vec.get(usize::from(m)).copied().unwrap_or(0.0) > 0.0
+        });
+        if !any_active {
+            return raw;
+        }
+        let n = feat_vec.len();
+        let mut stack_buf = [0.0_f64; 128];
+        let mut heap_buf: Vec<f64> = Vec::new();
+        let masked: &mut [f64] = if n <= stack_buf.len() {
+            stack_buf[..n].copy_from_slice(feat_vec);
+            &mut stack_buf[..n]
+        } else {
+            heap_buf.extend_from_slice(feat_vec);
+            &mut heap_buf[..n]
+        };
+        for &(a, m) in &self.disjoint_unsupported_pairs {
+            let ai = usize::from(a);
+            let mi = usize::from(m);
+            if ai < n && mi < n && feat_vec[ai] > 0.0 && feat_vec[mi] > 0.0 {
+                masked[mi] = 0.0;
+            }
+        }
+        raw.min(self.predict_log_ex_from_vec_raw(masked))
+    }
+
+    #[inline]
+    fn predict_log_ex_from_vec_raw(&self, feat_vec: &[f64]) -> f64 {
         let lr = if self.learning_rate.is_finite() && self.learning_rate > 0.0 {
             self.learning_rate
         } else {
@@ -1008,6 +1078,116 @@ impl SlotGbdtModel {
         }
         score
     }
+}
+
+/// Purely data-driven causal positivity / overlap detector over the slot's observed feature
+/// matrix `cols[feat][row]` (zero hardcoded slot or mod names).
+///
+/// Finds pairs `(anchor_a, mod_m)` where:
+/// 1. Two high-support skill-level archetype anchors `(a, b)` (`is_skill_level_feature`,
+///    `marg >= max(12, 1.5 * min_feature_support)`) are **statistically mutually exclusive**:
+///    `co_count(a, b) == 0` despite expected co-occurrence under independence
+///    `E[a & b] = (marg[a] * marg[b]) / n_rows >= 5.0` (`p < 0.007` by chance — catches true
+///    mutually-exclusive PoE2 build archetypes like `+1 Minion Skills` vs `+1 Spell Skills` on
+///    Focus while producing ZERO false positives from query-stratified non-skill mods).
+/// 2. Optional mod `m` (`marg >= min_feature_support`, distinct from `a` and `b`) is
+///    **per-item enriched >= 4x** under competing anchor `b` relative to `a`
+///    (`(co(m, b) / marg[b]) >= 4.0 * (max(1, co(m, a)) / marg[a])`, neutralizing anchor-size
+///    imbalance so generic mods like Resistances/ES/Crit on smaller skill anchors are NEVER
+///    flagged!), while having strictly sub-leaf support under `a` (`co(m, a) < min_samples_leaf`)
+///    despite strong expected overlap `E[m & a] = (marg[m] * marg[a]) / n_rows >= 3.5`.
+fn detect_disjoint_unsupported_pairs(
+    feature_names: &[String],
+    cols: &[Vec<f64>],
+    min_feature_support: usize,
+    min_samples_leaf: usize,
+) -> Vec<(u16, u16)> {
+    let n_feats = feature_names.len();
+    let n_rows = cols.first().map_or(0, Vec::len);
+    if n_feats < 3 || n_rows < GBDT_MIN_SAMPLES {
+        return Vec::new();
+    }
+    let n_rows_f = n_rows as f64;
+    let anchor_min = (min_feature_support * 3 / 2).max(12);
+    let mod_idxs: Vec<usize> = (0..n_feats)
+        .filter(|&i| {
+            let fnm = &feature_names[i];
+            !is_gbdt_header_or_rarity_feature(fnm) && fnm != GBDT_RARITY_RARE_FEAT
+        })
+        .collect();
+    if mod_idxs.len() < 3 {
+        return Vec::new();
+    }
+
+    let mut marg = vec![0usize; n_feats];
+    for &i in &mod_idxs {
+        marg[i] = cols[i].iter().filter(|&&v| v > 0.0).count();
+    }
+    let anchors: Vec<usize> = mod_idxs
+        .iter()
+        .copied()
+        .filter(|&i| is_skill_level_feature(&feature_names[i]) && marg[i] >= anchor_min)
+        .collect();
+    if anchors.len() < 2 {
+        return Vec::new();
+    }
+
+    let co_count = |i: usize, j: usize| -> usize {
+        cols[i]
+            .iter()
+            .zip(cols[j].iter())
+            .filter(|&(&vi, &vj)| vi > 0.0 && vj > 0.0)
+            .count()
+    };
+
+    let mut disjoint_anchors: Vec<(usize, usize)> = Vec::new();
+    for pos_a in 0..anchors.len() {
+        let a = anchors[pos_a];
+        for &b in &anchors[(pos_a + 1)..] {
+            let expected_ab = (marg[a] as f64) * (marg[b] as f64) / n_rows_f;
+            if expected_ab >= 5.0 && co_count(a, b) == 0 {
+                disjoint_anchors.push((a, b));
+                disjoint_anchors.push((b, a));
+            }
+        }
+    }
+    if disjoint_anchors.is_empty() {
+        return Vec::new();
+    }
+
+    let mut pairs: Vec<(u16, u16)> = Vec::new();
+    for &m in &mod_idxs {
+        if marg[m] < min_feature_support || is_skill_level_feature(&feature_names[m]) {
+            continue;
+        }
+        for &(a, b) in &disjoint_anchors {
+            if m == a || m == b {
+                continue;
+            }
+            let expected_ma = (marg[m] as f64) * (marg[a] as f64) / n_rows_f;
+            if expected_ma < 3.5 {
+                continue;
+            }
+            let ca = co_count(m, a);
+            if ca >= min_samples_leaf {
+                continue;
+            }
+            let cb = co_count(m, b);
+            let rate_a = (ca.max(1) as f64) / (marg[a] as f64);
+            let rate_b = (cb as f64) / (marg[b] as f64);
+            if cb >= min_samples_leaf
+                && rate_b >= 4.0 * rate_a
+                && cb >= 3 * ca.max(1)
+            {
+                let pair = (a as u16, m as u16);
+                if !pairs.contains(&pair) {
+                    pairs.push(pair);
+                }
+            }
+        }
+    }
+    pairs.sort_unstable();
+    pairs
 }
 
 fn predict_tree_from_cols(tree: &GbdtTree, cols: &[Vec<f64>], row_i: usize) -> f64 {

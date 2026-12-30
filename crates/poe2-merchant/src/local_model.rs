@@ -2071,7 +2071,24 @@ impl LocalFactorModel {
                 }
             }
             let gbdt_adj_log = (raw_gbdt_log + ov_delta_log).clamp(min_log, max_log);
-            blended_log_ex = alpha * gbdt_adj_log + (1.0 - alpha) * additive_log_ex;
+            // Causal positivity alignment for the additive residual component: if a non-override
+            // modifier is flagged by the slot's empirically disjoint unsupported `(anchor, mod)`
+            // pairs, do not let its marginal additive curve inject confounded positive lift onto
+            // the disjoint anchor either.
+            let mut unsupported_add_pos_log = 0.0_f64;
+            if !gbdt.disjoint_unsupported_pairs.is_empty() {
+                for (info, &mapped_opt) in feat_infos.iter().zip(mapped_idxs.iter()) {
+                    if !info.is_override
+                        && info.add_log > 0.0
+                        && let Some(fi) = mapped_opt
+                        && gbdt.is_feature_disjoint_unsupported(feat_vec, fi)
+                    {
+                        unsupported_add_pos_log += info.add_log;
+                    }
+                }
+            }
+            let eff_additive_log_ex = (additive_log_ex - unsupported_add_pos_log).clamp(min_log, max_log);
+            blended_log_ex = alpha * gbdt_adj_log + (1.0 - alpha) * eff_additive_log_ex;
 
             // Counterfactual Leave-One-Out (LOO) `mod_factors`: replace additive factors with
             // exact interaction-aware marginal lift `GBDT(x) - GBDT(x \ m_k)` blended by `alpha`
@@ -2152,7 +2169,12 @@ impl LocalFactorModel {
                         }
                         let loo_log =
                             (raw_gbdt_log - without_log).clamp(MIN_LOG_MULT, MAX_LOG_MULT);
-                        let eff_log = (alpha * loo_log + (1.0 - alpha) * info.add_log)
+                        let eff_add_log = if gbdt.is_feature_disjoint_unsupported(feat_vec, fi) {
+                            info.add_log.min(0.0)
+                        } else {
+                            info.add_log
+                        };
+                        let eff_log = (alpha * loo_log + (1.0 - alpha) * eff_add_log)
                             .clamp(MIN_LOG_MULT, MAX_LOG_MULT);
                         if let Some(f_idx) = info.factor_idx {
                             mod_factors[f_idx].factor = round_4dp(eff_log.exp());

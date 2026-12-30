@@ -611,6 +611,78 @@ fn scale_phys_damage_line(line: &str, ratio: f64) -> Option<String> {
     Some(format!("Physical Damage: {lo}-{hi} (augmented)"))
 }
 
+/// Compute exact projected finished defences `(proj_a, proj_b, proj_c)` and `empty_def_sockets`
+/// respecting already-occupied non-Iron augment sockets (`Soul Core`, `Idol`, `Gaze`, non-Iron
+/// runes), `Astrid's Creativity`, and Jewel-socket augments.
+///
+/// Single source of truth shared by `project_unfinished_defences_for_poe2price`, `v3_pricer`,
+/// `craft_advisor::eval`, and `craft_advisor::moves::finish` so Stage A, Stage C, and `Q20 +
+/// Iron` finishing moves never diverge on items holding mixed Iron + non-Iron runes.
+pub fn projected_defences_preserving_non_iron_runes(
+    parsed: &poe2_craft_solver::ParsedItem,
+    perfect_runes: bool,
+) -> (i32, i32, i32, u8) {
+    let (root, meta) = poe2_craft_solver::state_from_parsed(parsed);
+    let has_jewel_socket_rune = parsed.has_jewel_socket_rune
+        || parsed.runes.iter().any(|r| {
+            let low = r.to_ascii_lowercase();
+            low.contains("destroys all augment sockets") || low.contains("create a jewel socket")
+        });
+    let astrids = root.eff_astrids_rune_sockets(&meta);
+    let eff_iron_sockets = if has_jewel_socket_rune {
+        0
+    } else {
+        meta.sockets.saturating_sub(astrids)
+    };
+    let non_bonded_runes = parsed
+        .runes
+        .iter()
+        .filter(|r| !r.trim().to_ascii_lowercase().starts_with("bonded:"))
+        .count() as u8;
+    let occupied_sockets = parsed
+        .filled_rune_sockets
+        .max(parsed.filled_iron_rune_sockets)
+        .max(non_bonded_runes)
+        .saturating_sub(meta.astrids_rune_sockets)
+        .min(eff_iron_sockets);
+    let empty_def_sockets = eff_iron_sockets.saturating_sub(occupied_sockets);
+    let existing_iron_sockets = parsed.filled_iron_rune_sockets.min(occupied_sockets);
+    let iron_sockets_after = existing_iron_sockets
+        .saturating_add(empty_def_sockets)
+        .min(eff_iron_sockets);
+
+    let mut proj_meta = meta;
+    if iron_sockets_after < eff_iron_sockets {
+        proj_meta.sockets = iron_sockets_after.saturating_add(astrids);
+    }
+    let (proj_a, proj_b, proj_c) =
+        poe2_craft_solver::projected_defences(&root, &proj_meta, perfect_runes);
+    (proj_a, proj_b, proj_c, empty_def_sockets)
+}
+
+/// Effective live finishing cost (Divines) for bringing an uncorrupted item to the Q20% + empty-socket
+/// Greater Iron Rune state projected by [`projected_defences_preserving_non_iron_runes`], never
+/// charging for Iron Runes in sockets already occupied by non-Iron augments.
+pub fn finishing_cost_preserving_non_iron_runes_div(
+    parsed: &poe2_craft_solver::ParsedItem,
+    prices: &poe2_craft_solver::SolverPrices,
+) -> f64 {
+    let (_, meta) = poe2_craft_solver::state_from_parsed(parsed);
+    let fin = poe2_craft_solver::compute_finishing_cost(&meta, prices);
+    let (_, _, _, empty_def_sockets) = projected_defences_preserving_non_iron_runes(parsed, false);
+    if empty_def_sockets >= fin.missing_iron_runes {
+        return fin.total_div;
+    }
+    let rune_div = if empty_def_sockets > 0
+        && let Some(rune_c) = prices.price_chaos("Greater Iron Rune")
+    {
+        f64::from(empty_def_sockets) * rune_c / prices.effective_cpd()
+    } else {
+        0.0
+    };
+    fin.quality_cost_div + fin.socket_cost_div + rune_div
+}
+
 /// Project an unfinished armour/offhand/weapon item (`quality < 20` or empty defence rune sockets,
 /// e.g. `Phoenix Clutches` `Q0 2S 170 ES -> 264 ES` or `Rapture Emblem` `Q0 0S 296 ES -> 388 ES`)
 /// to its realistic `Q20 + Greater Iron Rune` (`18%` per socket, or `28%` with `Essence of Horror`)

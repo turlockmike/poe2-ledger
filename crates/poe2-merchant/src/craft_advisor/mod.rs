@@ -30,9 +30,7 @@ use crate::v3_pricer::{
     V3PriceRequest, V3PriceSource, V3PriceVerdict, finish_stage_b_live_comps, stage_a_price_item_v3,
 };
 use anyhow::{Result, anyhow};
-use poe2_craft_solver::{
-    ParsedItem, Poe2Db, SolverPrices, compute_finishing_cost, parse_poe2_item, state_from_parsed,
-};
+use poe2_craft_solver::{ParsedItem, Poe2Db, SolverPrices, parse_poe2_item};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::time::Instant;
@@ -182,8 +180,8 @@ where
     let t0 = Instant::now();
     let parsed = parse_poe2_item(req.item_text, req.pdb)
         .map_err(|e| anyhow!("Failed to parse PoE2 item: {e}"))?;
-    let (_, meta) = state_from_parsed(&parsed);
-    let fin = compute_finishing_cost(&meta, req.prices);
+    let fin_cost_div =
+        crate::poe2price::finishing_cost_preserving_non_iron_runes_div(&parsed, req.prices);
 
     let mut price_req = V3PriceRequest::new(
         req.item_text,
@@ -197,7 +195,7 @@ where
     price_req.poesessid = req.poesessid.map(str::to_string);
     price_req.poe2price_bin = req.bin_override.map(Path::to_path_buf);
     price_req.parsed = Some(parsed.clone());
-    price_req.finishing_cost_div = Some(fin.total_div);
+    price_req.finishing_cost_div = Some(fin_cost_div);
 
     // 1. Stage A: fast normalized (+ projected) ML estimate, zero Trade2 calls
     let stage_a = stage_a_price_item_v3(&price_req)?;
