@@ -2294,16 +2294,16 @@ pub struct TabletCraftRegexOutput {
     pub suffix_count: usize,
 }
 
-/// Canonical display order of all 8 PoE2 1.0 Precursor Tablet kinds.
+/// Canonical display order of all 8 PoE2 1.0 Precursor Tablet kinds (ranked by craft ROI & demand).
 pub const TABLET_CRAFT_KIND_ORDER: &[&str] = &[
     "Ritual Tablet",
-    "Abyss Tablet",
     "Breach Tablet",
+    "Abyss Tablet",
     "Delirium Tablet",
-    "Expedition Tablet",
-    "Overseer Tablet",
-    "Irradiated Tablet",
     "Temple Tablet",
+    "Expedition Tablet",
+    "Irradiated Tablet",
+    "Overseer Tablet",
 ];
 
 const DEFAULT_JUICE_PREFIX_STATS: &[&str] = &[
@@ -2324,9 +2324,8 @@ pub fn tablet_mod_high_roll_floor(stat: &str) -> Option<i32> {
         "map_number_of_magic_and_rare_packs_+%_and_rare_monster_modifiers_chance_%" => Some(17), // 15..20
         "map_number_of_rare_packs_+%" => Some(30),                                             // 25..35
         "map_pack_size_+%" => Some(6),                                                         // 5..7
-        // Ritual
-        "map_ritual_additional_reward_rerolls" => Some(2), // 1..3 (2-3 = multi-div)
-        "map_ritual_omen_chance_+%" => Some(60),           // 35..70
+        // Ritual (NOTE: 1 additional reroll alone is 7-10d and gets Divine Orb'd to 3 — NEVER filter out 1!)
+        "map_ritual_omen_chance_+%" => Some(50), // 35..70 (50%+ worth keeping on Magic!)
         // Abyss
         "map_abyss_depths_chance_+%" => Some(15),                       // 10..20
         "map_abyss_monster_potency_+%_per_chasm_closed" => Some(10),    // 8..12
@@ -2515,11 +2514,21 @@ fn expand_tablet_mod_range_samples(m: &TabletModInfo) -> Vec<(Option<i32>, Strin
     }
     let lo = m.min.unwrap_or(1);
     let hi = m.max.unwrap_or(lo);
+    let rng_str = if lo != hi {
+        format!("({lo}-{hi})")
+    } else {
+        String::new()
+    };
     let mut out = Vec::new();
     let step = if hi - lo > 100 { 5 } else { 1 };
     let mut v = lo;
     while v <= hi {
-        let s = m.text.replace('#', &v.to_string());
+        let plain = m.text.replace('#', &v.to_string());
+        let adv = if rng_str.is_empty() {
+            plain.clone()
+        } else {
+            m.text.replace('#', &format!("{v}{rng_str}"))
+        };
         if v == 1 {
             for (pl, sg) in [
                 ("1 additional times", "an additional time"),
@@ -2535,12 +2544,21 @@ fn expand_tablet_mod_range_samples(m: &TabletModInfo) -> Vec<(Option<i32>, Strin
                     "1 Additional Verisium Sentry",
                 ),
             ] {
-                if s.contains(pl) {
-                    out.push((Some(v), s.replace(pl, sg)));
+                if plain.contains(pl) {
+                    out.push((Some(v), plain.replace(pl, sg)));
+                }
+            }
+            if !rng_str.is_empty() {
+                let adv_times = format!("1{rng_str} additional times");
+                if adv.contains(&adv_times) {
+                    out.push((Some(v), adv.replace(&adv_times, "an additional time")));
                 }
             }
         }
-        out.push((Some(v), s));
+        out.push((Some(v), plain.clone()));
+        if adv != plain {
+            out.push((Some(v), adv));
+        }
         if v == hi {
             break;
         }
@@ -2658,21 +2676,30 @@ fn shortest_token_for_tablet_mod(
                 .any(|s| poe2_regex_matches_ascii(pat, s))
     };
 
-    // 1. If there is a numeric floor and `#` is present, build `<num_re><post>` / `<pre><num_re><post>`
+    // 1. If there is a numeric floor and `#` is present, match BOTH PoE2 stash advanced format
+    //    `62(35-70)%` (`\(` immediately after rolled value) AND plain `62%` (`%` or ` `), while
+    //    strictly rejecting `(35-70)` inside lower rolls (where `70` is followed by `)`, never `(`/`%`).
     if let (Some(floor), Some(hash_pos)) = (min_roll, target.text.find('#')) {
         let hi = target.max.unwrap_or(floor);
         let num_re = compact_int_range_regex(floor, hi);
         let pre_raw = target.text[..hash_pos].to_ascii_lowercase();
         let post_raw = target.text[hash_pos + 1..].to_ascii_lowercase();
-        let pct = if post_raw.starts_with('%') { "%" } else { "" };
+        let delim = if post_raw.starts_with('%') {
+            r"(\(|%)"
+        } else {
+            r"(\(| )"
+        };
         let post_after_pct = post_raw.strip_prefix('%').unwrap_or(&post_raw);
 
-        // Candidate unique anchor fragments from `post_after_pct` (shortest first)
+        let mut pre_toks: Vec<String> = extract_candidate_tokens(&pre_raw);
+        pre_toks.sort_by_key(|s| (s.len(), s.clone()));
+        pre_toks.dedup();
+
         let mut post_cands: Vec<String> = extract_candidate_tokens(post_after_pct);
         post_cands.sort_by_key(|s| (s.len(), s.clone()));
         post_cands.dedup();
 
-        // Pre-contexts: empty, last word before `#`, last 2 words before `#`
+        // Pre-contexts immediately before `#`: empty, last word, last 2 words
         let pre_words: Vec<&str> = pre_raw.split_whitespace().collect();
         let mut pre_cands: Vec<String> = vec![String::new()];
         if let Some(&last) = pre_words.last() {
@@ -2684,23 +2711,22 @@ fn shortest_token_for_tablet_mod(
 
         let mut best: Option<String> = None;
 
-        // Try direct suffix immediately following `#` (strictly increasing length -> break on first hit!)
-        let post_chars: Vec<char> = post_raw.chars().collect();
-        for pre in &pre_cands {
-            for take_n in 1..=post_chars.len().min(28) {
-                let frag: String = post_chars[..take_n].iter().collect();
-                let cand = format!("{pre}{num_re}{}", escape_poe2_regex_literal(&frag));
-                if best.as_ref().is_some_and(|b| cand.len() >= b.len()) {
-                    break;
-                }
-                if is_valid_regex(&cand) {
-                    best = Some(cand);
-                    break;
-                }
+        // A. Try `<pre_tok>.*<num_re><delim>` (e.g. `l fa.*([5-6]\d|70)(\(|%)`)
+        for pt in pre_toks.iter().take(40) {
+            let cand = format!("{pt}.*{num_re}{delim}");
+            if best.as_ref().is_some_and(|b| cand.len() >= b.len()) {
+                break;
             }
-            // Try `<pre><num_re>%?.*<unique_post_tok>` (shortest post_tok first -> break on first hit!)
+            if is_valid_regex(&cand) {
+                best = Some(cand);
+                break;
+            }
+        }
+
+        // B. Try `<pre><num_re><delim>.*<post_tok>` (e.g. `2(\(| ).*wh` or `(5\d|60)(\(|%).*womb`)
+        for pre in &pre_cands {
             for post_tok in post_cands.iter().take(40) {
-                let cand = format!("{pre}{num_re}{pct}.*{post_tok}");
+                let cand = format!("{pre}{num_re}{delim}.*{post_tok}");
                 if best.as_ref().is_some_and(|b| cand.len() >= b.len()) {
                     break;
                 }
@@ -2713,12 +2739,11 @@ fn shortest_token_for_tablet_mod(
         if let Some(b) = best {
             return b;
         }
-        // Fallback: full line with exact range regex replacing `#`
+        // C. Full fallback covering both `62(35-70)%` and `62%`
         let full = format!(
-            "{}{}{}",
+            "{}{num_re}{delim}.*{}",
             escape_poe2_regex_literal(&pre_raw),
-            num_re,
-            escape_poe2_regex_literal(&post_raw)
+            escape_poe2_regex_literal(post_after_pct.trim())
         );
         if is_valid_regex(&full) {
             return full;
@@ -2754,16 +2779,29 @@ fn build_tablet_or_clause(
     if selected_stats.is_empty() {
         return (String::new(), 0);
     }
-    let selected_set: std::collections::HashSet<&str> =
-        selected_stats.iter().map(|(s, _)| *s).collect();
+    let selected_map: std::collections::HashMap<&str, Option<i32>> =
+        selected_stats.iter().copied().collect();
 
-    // All non-selected mods in pool + all tooltip headers/implicits must NOT match.
+    // All non-selected mods, all sub-floor rejected rolls of selected mods, and all tooltip
+    // headers/implicits MUST NOT match ANY token in the OR clause.
     let mut safe_lines: Vec<String> = safe_headers.to_vec();
     for m in pool {
-        if !selected_set.contains(m.stat.as_str()) {
-            for (_, sample) in expand_tablet_mod_range_samples(m) {
-                safe_lines.push(sample);
+        match selected_map.get(m.stat.as_str()) {
+            None => {
+                for (_, sample) in expand_tablet_mod_range_samples(m) {
+                    safe_lines.push(sample);
+                }
             }
+            Some(Some(floor)) => {
+                for (val_opt, sample) in expand_tablet_mod_range_samples(m) {
+                    if let Some(v) = val_opt
+                        && v < *floor
+                    {
+                        safe_lines.push(sample);
+                    }
+                }
+            }
+            Some(None) => {}
         }
     }
 
@@ -2874,8 +2912,8 @@ pub fn compile_mixed_tablet_jackpot_regex(catalog: &TabletCatalog) -> TabletCraf
         .map(|&s| (s, None))
         .collect();
     let mixed_suf_specs: &[(&str, Option<i32>)] = &[
-        ("map_ritual_additional_reward_rerolls", Some(2)),
-        ("map_ritual_omen_chance_+%", Some(60)),
+        ("map_ritual_additional_reward_rerolls", None),
+        ("map_ritual_omen_chance_+%", Some(50)),
         ("map_abyss_depths_chance_+%", None),
         ("map_abyss_monster_potency_+%_per_chasm_closed", None),
         ("map_abyss_no_reward_chance_+%", None),
@@ -2886,7 +2924,7 @@ pub fn compile_mixed_tablet_jackpot_regex(catalog: &TabletCatalog) -> TabletCraf
         ("map_expedition_remnants_surpassing_chance_%", None),
         ("maps_with_powerful_bosses_additional_strongbox_+", Some(2)),
         ("map_number_of_additional_mods", None),
-        ("map_incursion_token_chance_+%", Some(8)),
+        ("map_incursion_token_chance_+%", None),
     ];
 
     let (pref_clause, pref_fp) = build_tablet_or_clause(&all_mods, &safe_headers, &pref_specs);
@@ -2903,6 +2941,583 @@ pub fn compile_mixed_tablet_jackpot_regex(catalog: &TabletCatalog) -> TabletCraf
         max_len: 250,
         prefix_count: pref_specs.len(),
         suffix_count: mixed_suf_specs.len(),
+    }
+}
+
+/// One sequential copy-paste regex pass inside a tablet's 4-stage PoE2 1.0 crafting workflow.
+#[derive(Debug, Clone)]
+pub struct TabletCraftPass {
+    pub label: String,
+    pub tag: String,
+    pub why: String,
+    pub regex: String,
+    pub len: usize,
+    pub fp: usize,
+}
+
+/// Full 4-stage PoE2 1.0 (`Conquerors of Wraeclast`) tablet crafting workflow (Transmute+Aug ->
+/// Magic Passes -> Regal+Exalt hits / Alch misses -> Sequential Rare Passes -> Dump/3:1/Divine).
+#[derive(Debug, Clone)]
+pub struct TabletCraftWorkflow {
+    pub kind_name: String,
+    pub rank_badge: String,
+    pub summary: String,
+    pub base_tip: String,
+    pub brick_strategy: String,
+    pub finish_tip: String,
+    pub magic_passes: Vec<TabletCraftPass>,
+    pub rare_passes: Vec<TabletCraftPass>,
+    pub chaos_spam_pass: Option<TabletCraftPass>,
+}
+
+fn build_single_or_pass(
+    pool: &[TabletModInfo],
+    safe_headers: &[String],
+    label: &str,
+    tag: &str,
+    why: &str,
+    specs: &[(&str, Option<i32>)],
+) -> TabletCraftPass {
+    let (regex, fp) = build_tablet_or_clause(pool, safe_headers, specs);
+    TabletCraftPass {
+        label: label.to_string(),
+        tag: tag.to_string(),
+        why: why.to_string(),
+        len: regex.len(),
+        regex,
+        fp,
+    }
+}
+
+fn build_and_pair_pass(
+    pool: &[TabletModInfo],
+    safe_headers: &[String],
+    label: &str,
+    tag: &str,
+    why: &str,
+    left: &[(&str, Option<i32>)],
+    right: &[(&str, Option<i32>)],
+) -> TabletCraftPass {
+    let (l_rx, l_fp) = build_tablet_or_clause(pool, safe_headers, left);
+    let (r_rx, r_fp) = build_tablet_or_clause(pool, safe_headers, right);
+    let regex = format!("{l_rx} {r_rx}");
+    TabletCraftPass {
+        label: label.to_string(),
+        tag: tag.to_string(),
+        why: why.to_string(),
+        len: regex.len(),
+        regex,
+        fp: l_fp + r_fp,
+    }
+}
+
+/// Compile the full 4-stage PoE2 1.0 (`Conquerors of Wraeclast`) crafting workflow and sequential
+/// `0`-false-positive regex passes for `kind_name` strictly from `catalog` (`data/tablets/mods.json`).
+pub fn compile_tablet_craft_workflow(
+    catalog: &TabletCatalog,
+    kind_name: &str,
+) -> TabletCraftWorkflow {
+    let pool = catalog.mods_for_kind(kind_name);
+    let safe = catalog.all_safe_header_lines();
+
+    match kind_name {
+        "Ritual Tablet" => TabletCraftWorkflow {
+            kind_name: kind_name.to_string(),
+            rank_badge: "#1 JACKPOT".to_string(),
+            summary: "Highest jackpot (7–20d+ on 1–3 Rerolls); prefixes barely matter — only Ritual suffixes drive price.".to_string(),
+            base_tip: "Buy 10-use Normal or 1-Prefix Magic Rituals (1-Prefix Magic is often cheaper since prefixes don't matter). Transmute + Augment to 2 mods.".to_string(),
+            brick_strategy: "List dark Rare bricks in a dump tab (~1.3x base, step down to ~3c floor). Do NOT 3:1 Reforge while 3 bricks > 1 fresh base.".to_string(),
+            finish_tip: "DIVINE ORB any 1 or 2 Reroll hit up to 3 (+3–10d lift!). Sanctifying a 3-reroll can hit 4. Avoid Vaal Orbing jackpots (~50% brick).".to_string(),
+            magic_passes: vec![build_single_or_pass(
+                &pool,
+                &safe,
+                "Magic Pass 1 — Keep BEFORE Alch",
+                "REGAL+EX",
+                "1–3 Additional Rerolls (7–10d+ alone!) OR 50–70% Omen chance. STOP — do NOT Alch highlights; Regal + Exalt to 4 mods!",
+                &[
+                    ("map_ritual_additional_reward_rerolls", None),
+                    ("map_ritual_omen_chance_+%", Some(50)),
+                ],
+            )],
+            rare_passes: vec![
+                build_single_or_pass(
+                    &pool,
+                    &safe,
+                    "Rare Pass 1 — Standalone Singles",
+                    "SINGLE",
+                    "ALL 1–3 Additional Rerolls (even 1 is 7–10d -> Divine to 3!) + ALL Omen chance rolls (3d+ with any second Ritual suffix).",
+                    &[
+                        ("map_ritual_additional_reward_rerolls", None),
+                        ("map_ritual_omen_chance_+%", None),
+                    ],
+                ),
+                build_and_pair_pass(
+                    &pool,
+                    &safe,
+                    "Rare Pass 2 — Defer Cost + Tribute",
+                    "S+S",
+                    "Deferring Favours reduced Tribute AND Sacrificed Monsters grant increased Tribute.",
+                    &[("map_ritual_defer_reward_tribute_cost_+%", None)],
+                    &[("map_ritual_tribute_+%", None)],
+                ),
+                build_and_pair_pass(
+                    &pool,
+                    &safe,
+                    "Rare Pass 3 — Defer Cost + Reroll Cost",
+                    "S+S",
+                    "Deferring Favours reduced Tribute AND Rerolling Favours reduced Tribute.",
+                    &[("map_ritual_defer_reward_tribute_cost_+%", None)],
+                    &[("map_ritual_rewards_reroll_cost_+%_final", None)],
+                ),
+                build_and_pair_pass(
+                    &pool,
+                    &safe,
+                    "Rare Pass 4 — Tribute + Reroll Cost",
+                    "S+S",
+                    "Increased Tribute gained AND Rerolling Favours reduced Tribute.",
+                    &[("map_ritual_tribute_+%", None)],
+                    &[("map_ritual_rewards_reroll_cost_+%_final", None)],
+                ),
+            ],
+            chaos_spam_pass: Some(build_and_pair_pass(
+                &pool,
+                &safe,
+                "Alt: Chaos-Spam Stop (10-Use Rares)",
+                "CHAOS",
+                "Optional SaVeQ/DivLite strat: spam Chaos on cheap 10-use Rare Rituals until hitting (Rerolls OR Omens) AND (Reroll Cost OR Defer Cost OR Tribute), then Divine Rerolls to 3.",
+                &[
+                    ("map_ritual_additional_reward_rerolls", None),
+                    ("map_ritual_omen_chance_+%", None),
+                ],
+                &[
+                    ("map_ritual_rewards_reroll_cost_+%_final", None),
+                    ("map_ritual_defer_reward_tribute_cost_+%", None),
+                    ("map_ritual_tribute_+%", None),
+                ],
+            )),
+        },
+        "Breach Tablet" => TabletCraftWorkflow {
+            kind_name: kind_name.to_string(),
+            rank_badge: "#2 STEADY".to_string(),
+            summary: "Most consistent liquid profit — 2 Rare Monsters when Stabilised is ~1d alone, 2d w/ Effectiveness, 4d w/ double Eff.".to_string(),
+            base_tip: "Buy cheap 10-use Normal/Magic Breaches. Transmute + Augment -> check Magic Pass -> Regal+Exalt hits, Alch every dark miss.".to_string(),
+            brick_strategy: "When Breach bases are cheap (~1–2c), 3:1 Reforge dark Rare bricks -> ID -> Exalt 3-mod outputs to 4 mods -> re-check Rare Passes!".to_string(),
+            finish_tip: "Must be roll of 2 on Unstable Breach Rares (1 is cheap). Wombgift or Hiveblood >=50% sells solo; BOTH together sell at ANY roll.".to_string(),
+            magic_passes: vec![build_single_or_pass(
+                &pool,
+                &safe,
+                "Magic Pass 1 — Keep BEFORE Alch",
+                "REGAL+EX",
+                "2 Rare Monsters when Stabilised, 50–60% Hiveblood, 50–60% Wombgifts, +1 Random Map Mod, or Rogue Exile. Regal + Exalt hits; Alch misses.",
+                &[
+                    ("map_unstable_breach_enrage_x_additional_rare_monsters", Some(2)),
+                    ("map_breach_hiveblood_quantity_+%", Some(50)),
+                    ("map_breach_wombgift_quantity_+%", Some(50)),
+                    ("map_number_of_additional_mods", None),
+                    ("map_spawn_extra_exiles", None),
+                ],
+            )],
+            rare_passes: vec![
+                build_single_or_pass(
+                    &pool,
+                    &safe,
+                    "Rare Pass 1 — Singles & High-Roll Jackpots",
+                    "SINGLE",
+                    "2 Rare Stabilised (~1d–4d+), 50–60% Hiveblood, 50–60% Wombgifts, +1 Random Mod, or Rogue Exile.",
+                    &[
+                        ("map_unstable_breach_enrage_x_additional_rare_monsters", Some(2)),
+                        ("map_breach_hiveblood_quantity_+%", Some(50)),
+                        ("map_breach_wombgift_quantity_+%", Some(50)),
+                        ("map_number_of_additional_mods", None),
+                        ("map_spawn_extra_exiles", None),
+                    ],
+                ),
+                build_and_pair_pass(
+                    &pool,
+                    &safe,
+                    "Rare Pass 2 — Hiveblood + Wombgifts Pair",
+                    "S+S",
+                    "ANY % Hiveblood AND ANY % Wombgifts on the same Rare tablet.",
+                    &[("map_breach_hiveblood_quantity_+%", None)],
+                    &[("map_breach_wombgift_quantity_+%", None)],
+                ),
+                build_and_pair_pass(
+                    &pool,
+                    &safe,
+                    "Rare Pass 3 — Effectiveness + Rare/Rarity",
+                    "P+P",
+                    "Monsters have Effectiveness AND (Rare Monsters OR Item Rarity) — strong generic juice base.",
+                    &[("map_monster_potency_+%", None)],
+                    &[
+                        ("map_number_of_rare_packs_+%", None),
+                        ("map_item_drop_rarity_+%", None),
+                    ],
+                ),
+            ],
+            chaos_spam_pass: None,
+        },
+        "Abyss Tablet" => TabletCraftWorkflow {
+            kind_name: kind_name.to_string(),
+            rank_badge: "#3 SAFE".to_string(),
+            summary: "Lowest downside — base & brick prices sit close together; Abyssal Depths + Double Rarity + 4-Abyss pairs sell fast.".to_string(),
+            base_tip: "Buy 10-use Normal/Magic Abyss tablets -> Transmute + Augment -> run Magic Passes 1–3 -> Regal+Exalt hits, Alch dark misses.".to_string(),
+            brick_strategy: "Dump dark Rare bricks at ~1.4x base and step down toward brick floor (~4–5c). Don't 3:1 while bricks recoup most of base cost.".to_string(),
+            finish_tip: "Big jackpots: +1 Random Mod + (4 Abysses OR Closed Pit) = 5–8d+; Abyssal Depths + Rare Monsters + Monster Rarity = multi-div.".to_string(),
+            magic_passes: vec![
+                build_single_or_pass(
+                    &pool,
+                    &safe,
+                    "Magic Pass 1 — Standalone Singles",
+                    "REGAL+EX",
+                    "Rogue Exile, Abyssal Depths, or +1 Random Map Modifier. Regal + Exalt hits!",
+                    &[
+                        ("map_spawn_extra_exiles", None),
+                        ("map_abyss_depths_chance_+%", None),
+                        ("map_number_of_additional_mods", None),
+                    ],
+                ),
+                build_and_pair_pass(
+                    &pool,
+                    &safe,
+                    "Magic Pass 2 — Effectiveness + Closed Pit",
+                    "P+S",
+                    "Monsters have Effectiveness AND Abyssal Effectiveness per closed Pit.",
+                    &[("map_monster_potency_+%", None)],
+                    &[("map_abyss_monster_potency_+%_per_chasm_closed", None)],
+                ),
+            ],
+            rare_passes: vec![
+                build_single_or_pass(
+                    &pool,
+                    &safe,
+                    "Rare Pass 1 — Standalone Singles",
+                    "SINGLE",
+                    "Rogue Exile, Abyssal Depths, or +1 Random Map Modifier.",
+                    &[
+                        ("map_spawn_extra_exiles", None),
+                        ("map_abyss_depths_chance_+%", None),
+                        ("map_number_of_additional_mods", None),
+                    ],
+                ),
+                build_and_pair_pass(
+                    &pool,
+                    &safe,
+                    "Rare Pass 2 — Double Rarity (Rare + Mon Rarity)",
+                    "P+P",
+                    "Rare Monsters AND Monster Rarity (BawLoch/Maxroll Abyss jackpot prefix pair).",
+                    &[("map_number_of_rare_packs_+%", None)],
+                    &[("map_number_of_magic_and_rare_packs_+%_and_rare_monster_modifiers_chance_%", None)],
+                ),
+                build_and_pair_pass(
+                    &pool,
+                    &safe,
+                    "Rare Pass 3 — Effectiveness + Rare/Rarity",
+                    "P+P",
+                    "Monsters have Effectiveness AND (Rare Monsters OR Item Rarity).",
+                    &[("map_monster_potency_+%", None)],
+                    &[
+                        ("map_number_of_rare_packs_+%", None),
+                        ("map_item_drop_rarity_+%", None),
+                    ],
+                ),
+                build_and_pair_pass(
+                    &pool,
+                    &safe,
+                    "Rare Pass 4 — Effectiveness + Closed Pit",
+                    "P+S",
+                    "Monsters have Effectiveness AND Abyssal Effectiveness per closed Pit.",
+                    &[("map_monster_potency_+%", None)],
+                    &[("map_abyss_monster_potency_+%_per_chasm_closed", None)],
+                ),
+                build_and_pair_pass(
+                    &pool,
+                    &safe,
+                    "Rare Pass 5 — 4 Abysses + Abyss Suffix Pair",
+                    "S+S",
+                    "4 Additional Abysses AND (Closed Pit OR Abyss Rare Monsters OR Abyssal Depths).",
+                    &[("map_chance_for_4_additional_abysses_%", None)],
+                    &[
+                        ("map_abyss_monster_potency_+%_per_chasm_closed", None),
+                        ("map_abyss_num_additional_rare_monsters", None),
+                        ("map_abyss_depths_chance_+%", None),
+                    ],
+                ),
+            ],
+            chaos_spam_pass: None,
+        },
+        "Delirium Tablet" => TabletCraftWorkflow {
+            kind_name: kind_name.to_string(),
+            rank_badge: "#4 SAFE/SLOW".to_string(),
+            summary: "Expensive base (~14c), high brick floor (~13c). Pair non-duration Delirium suffixes for multi-div; ignore fog duration.".to_string(),
+            base_tip: "Transmute + Augment white Deliriums (Magic 2-mod bases miss 2 free rolls). Or sell dropped blanks uncrafted if you hate slow pricing.".to_string(),
+            brick_strategy: "NEVER 3:1 Reforge Delirium bricks! List dark Rares at ~20c and step down to ~13c brick floor to recoup ~93% of base cost.".to_string(),
+            finish_tip: "Any 2 of (Unique Bosses, Fracturing Mirrors, Mirror Shards, Simulacrum Splinters) scales up to ~7d. Extra duration adds 0 value.".to_string(),
+            magic_passes: vec![build_single_or_pass(
+                &pool,
+                &safe,
+                "Magic Pass 1 — Keep BEFORE Alch",
+                "REGAL+EX",
+                "Rogue Exile, Unique Bosses, Mirror Shards, or +1 Random Map Modifier. Regal + Exalt hits; Alch misses!",
+                &[
+                    ("map_spawn_extra_exiles", None),
+                    ("map_affliction_encounter_boss_chance_+%", None),
+                    ("map_delirium_special_event_all_chance_+%", None),
+                    ("map_number_of_additional_mods", None),
+                ],
+            )],
+            rare_passes: vec![
+                build_single_or_pass(
+                    &pool,
+                    &safe,
+                    "Rare Pass 1 — Standalone Singles",
+                    "SINGLE",
+                    "Rogue Exile, Unique Bosses, Mirror Shards, or +1 Random Map Modifier.",
+                    &[
+                        ("map_spawn_extra_exiles", None),
+                        ("map_affliction_encounter_boss_chance_+%", None),
+                        ("map_delirium_special_event_all_chance_+%", None),
+                        ("map_number_of_additional_mods", None),
+                    ],
+                ),
+                build_and_pair_pass(
+                    &pool,
+                    &safe,
+                    "Rare Pass 2 — Fracturing Mirrors + Splinters",
+                    "S+S",
+                    "Fracturing Mirrors AND Simulacrum Splinters (multi-div Delirium suffix pair).",
+                    &[("map_delirium_doodads_+%_final", None)],
+                    &[("map_delirium_splinter_stack_size_+%", None)],
+                ),
+                build_and_pair_pass(
+                    &pool,
+                    &safe,
+                    "Rare Pass 3 — Effectiveness + Rare Monsters",
+                    "P+P",
+                    "Monsters have Effectiveness AND Rare Monsters (30–50c+).",
+                    &[("map_monster_potency_+%", None)],
+                    &[("map_number_of_rare_packs_+%", None)],
+                ),
+                build_and_pair_pass(
+                    &pool,
+                    &safe,
+                    "Rare Pass 4 — Effectiveness + Item Rarity",
+                    "P+P",
+                    "Monsters have Effectiveness AND Item Rarity (20–25c+).",
+                    &[("map_monster_potency_+%", None)],
+                    &[("map_item_drop_rarity_+%", None)],
+                ),
+            ],
+            chaos_spam_pass: None,
+        },
+        "Temple Tablet" => TabletCraftWorkflow {
+            kind_name: kind_name.to_string(),
+            rank_badge: "#5 1-MOD".to_string(),
+            summary: "1-mod or bust: 5–10% Additional Crystal from Vaal Beacons (gap between 5% and 10% is >1 div — price exact roll!).".to_string(),
+            base_tip: "Cheap ~1c bases. Transmute + Augment -> check Pass 1 -> Regal+Exalt Crystal hits, Alch every dark miss.".to_string(),
+            brick_strategy: "3:1 Reforge dark Rare bricks -> ID -> Exalt 3-mod outputs to 4 mods -> re-run Rare Passes.".to_string(),
+            finish_tip: "Always price-check exact Crystal % (9–10% sells much higher than 5–6%). Also check niche Taming combo (Pass 2).".to_string(),
+            magic_passes: vec![build_single_or_pass(
+                &pool,
+                &safe,
+                "Magic Pass 1 — Keep BEFORE Alch",
+                "REGAL+EX",
+                "Additional Crystal from Vaal Beacons (5–10%), +1 Random Map Mod, or Rogue Exile.",
+                &[
+                    ("map_incursion_token_chance_+%", None),
+                    ("map_number_of_additional_mods", None),
+                    ("map_spawn_extra_exiles", None),
+                ],
+            )],
+            rare_passes: vec![
+                build_single_or_pass(
+                    &pool,
+                    &safe,
+                    "Rare Pass 1 — Crystal & Universal Singles",
+                    "SINGLE",
+                    "5–10% Additional Crystal from Vaal Beacons (check exact roll!), +1 Random Mod, or Rogue Exile.",
+                    &[
+                        ("map_incursion_token_chance_+%", None),
+                        ("map_number_of_additional_mods", None),
+                        ("map_spawn_extra_exiles", None),
+                    ],
+                ),
+                build_and_pair_pass(
+                    &pool,
+                    &safe,
+                    "Rare Pass 2 — Niche Taming Combo",
+                    "S+S",
+                    "Unique Monsters +1 Rare Modifier AND Vaal Beacon Unique Monster.",
+                    &[("map_unique_monster_num_additional_modifiers", None)],
+                    &[("map_incursion_vaal_beacon_boss_added_to_area_chance_%", None)],
+                ),
+            ],
+            chaos_spam_pass: None,
+        },
+        "Expedition Tablet" => TabletCraftWorkflow {
+            kind_name: kind_name.to_string(),
+            rank_badge: "#6 COMBO".to_string(),
+            summary: "Verisium Remnant or bust — needs Remnant (30–40%) paired with 1–2 strong juicing/Runic mods to hit divines.".to_string(),
+            base_tip: "Very cheap ~1c bases (drops 6–15/map). Transmute + Augment -> Regal+Exalt Remnant/Random Mod hits, Alch misses.".to_string(),
+            brick_strategy: "3:1 Reforge dark Rare bricks -> ID -> Exalt to 4 mods -> re-run Rare Passes.".to_string(),
+            finish_tip: "Additional Verisium Remnant alone is modest; paired with Effectiveness / Rare Monsters / Runic Markers it jumps into divines.".to_string(),
+            magic_passes: vec![build_single_or_pass(
+                &pool,
+                &safe,
+                "Magic Pass 1 — Keep BEFORE Alch",
+                "REGAL+EX",
+                "Additional Verisium Remnant (30–40%), +1 Random Map Mod, or Rogue Exile.",
+                &[
+                    ("map_expedition_remnants_surpassing_chance_%", None),
+                    ("map_number_of_additional_mods", None),
+                    ("map_spawn_extra_exiles", None),
+                ],
+            )],
+            rare_passes: vec![
+                build_and_pair_pass(
+                    &pool,
+                    &safe,
+                    "Rare Pass 1 — Remnant + Juice Prefix",
+                    "P+S",
+                    "Additional Verisium Remnant AND (Effectiveness OR Rare Monsters OR Item Rarity OR Monster Rarity).",
+                    &[("map_expedition_remnants_surpassing_chance_%", None)],
+                    &[
+                        ("map_monster_potency_+%", None),
+                        ("map_number_of_rare_packs_+%", None),
+                        ("map_item_drop_rarity_+%", None),
+                        ("map_number_of_magic_and_rare_packs_+%_and_rare_monster_modifiers_chance_%", None),
+                    ],
+                ),
+                build_and_pair_pass(
+                    &pool,
+                    &safe,
+                    "Rare Pass 2 — Remnant + Runic Suffix",
+                    "S+S",
+                    "Additional Verisium Remnant AND (Runic Markers OR Additional Runic Mod OR Duplicate Runic).",
+                    &[("map_expedition_remnants_surpassing_chance_%", None)],
+                    &[
+                        ("map_expedition_elite_marker_count_+%", None),
+                        ("map_expedition_remnants_pass_2_runic_modifiers_chance_%", None),
+                        ("map_expedition_twinned_elites_surpassing_chance_%", None),
+                    ],
+                ),
+                build_single_or_pass(
+                    &pool,
+                    &safe,
+                    "Rare Pass 3 — Universal Singles",
+                    "SINGLE",
+                    "+1 Random Map Modifier or Rogue Exile.",
+                    &[
+                        ("map_number_of_additional_mods", None),
+                        ("map_spawn_extra_exiles", None),
+                    ],
+                ),
+            ],
+            chaos_spam_pass: None,
+        },
+        "Irradiated Tablet" => TabletCraftWorkflow {
+            kind_name: kind_name.to_string(),
+            rank_badge: "#7 SELF-USE".to_string(),
+            summary: "Generic mod pool only — oversaturated to bulk-buy, but roll your own drops for +1 Random Mod / Effectiveness + Waystones.".to_string(),
+            base_tip: "Don't bulk-buy to flip; roll self-found drops via Transmute+Aug -> Magic Pass -> Alch misses.".to_string(),
+            brick_strategy: "Run dark bricks yourself or 3:1 Reforge spare bricks -> ID -> Exalt to 4 mods.".to_string(),
+            finish_tip: "+1 Random Map Mod + Effectiveness / Waystones sells well (your Planar Directive sold for 6d!).".to_string(),
+            magic_passes: vec![build_single_or_pass(
+                &pool,
+                &safe,
+                "Magic Pass 1 — Keep BEFORE Alch",
+                "REGAL+EX",
+                "+1 Random Map Modifier or Rogue Exile.",
+                &[
+                    ("map_number_of_additional_mods", None),
+                    ("map_spawn_extra_exiles", None),
+                ],
+            )],
+            rare_passes: vec![
+                build_single_or_pass(
+                    &pool,
+                    &safe,
+                    "Rare Pass 1 — Universal Singles",
+                    "SINGLE",
+                    "+1 Random Map Modifier or Rogue Exile.",
+                    &[
+                        ("map_number_of_additional_mods", None),
+                        ("map_spawn_extra_exiles", None),
+                    ],
+                ),
+                build_and_pair_pass(
+                    &pool,
+                    &safe,
+                    "Rare Pass 2 — Effectiveness + Waystones",
+                    "P+S",
+                    "Monsters have Effectiveness AND Quantity of Waystones.",
+                    &[("map_monster_potency_+%", None)],
+                    &[("map_map_item_drop_chance_+%", None)],
+                ),
+                build_and_pair_pass(
+                    &pool,
+                    &safe,
+                    "Rare Pass 3 — Effectiveness + Rare/Rarity",
+                    "P+P",
+                    "Monsters have Effectiveness AND (Rare Monsters OR Item Rarity).",
+                    &[("map_monster_potency_+%", None)],
+                    &[
+                        ("map_number_of_rare_packs_+%", None),
+                        ("map_item_drop_rarity_+%", None),
+                    ],
+                ),
+            ],
+            chaos_spam_pass: None,
+        },
+        _ => TabletCraftWorkflow {
+            kind_name: "Overseer Tablet".to_string(),
+            rank_badge: "#8 SELF-USE".to_string(),
+            summary: "Not worth bulk-buying to flip — roll self-found drops for 2 Strongboxes / 2 Spirits / +1 Random Mod.".to_string(),
+            base_tip: "Use your own drops; Transmute+Aug -> Regal+Exalt hits, Alch misses.".to_string(),
+            brick_strategy: "Run yourself or 3:1 Reforge spare bricks.".to_string(),
+            finish_tip: "2 Additional Strongboxes + Rare Monsters/Experience still fetches several divines on live Trade2.".to_string(),
+            magic_passes: vec![build_single_or_pass(
+                &pool,
+                &safe,
+                "Magic Pass 1 — Keep BEFORE Alch",
+                "REGAL+EX",
+                "2 Additional Strongboxes, 2 Additional Azmeri Spirits, +1 Random Mod, or Rogue Exile.",
+                &[
+                    ("maps_with_powerful_bosses_additional_strongbox_+", Some(2)),
+                    ("maps_with_powerful_bosses_additional_spirit_+", Some(2)),
+                    ("map_number_of_additional_mods", None),
+                    ("map_spawn_extra_exiles", None),
+                ],
+            )],
+            rare_passes: vec![
+                build_single_or_pass(
+                    &pool,
+                    &safe,
+                    "Rare Pass 1 — 2 Strongboxes / 2 Spirits / Singles",
+                    "SINGLE",
+                    "2 Additional Strongboxes, 2 Additional Azmeri Spirits, +1 Random Mod, or Rogue Exile.",
+                    &[
+                        ("maps_with_powerful_bosses_additional_strongbox_+", Some(2)),
+                        ("maps_with_powerful_bosses_additional_spirit_+", Some(2)),
+                        ("map_number_of_additional_mods", None),
+                        ("map_spawn_extra_exiles", None),
+                    ],
+                ),
+                build_and_pair_pass(
+                    &pool,
+                    &safe,
+                    "Rare Pass 2 — Boss Qty + Juice Prefix",
+                    "P+S",
+                    "(Effectiveness OR Rare Monsters OR Item Rarity) AND Quantity of Items dropped by Map Bosses.",
+                    &[
+                        ("map_monster_potency_+%", None),
+                        ("map_number_of_rare_packs_+%", None),
+                        ("map_item_drop_rarity_+%", None),
+                    ],
+                    &[("map_boss_dropped_item_quantity_+%", None)],
+                ),
+            ],
+            chaos_spam_pass: None,
+        },
     }
 }
 
@@ -3190,6 +3805,72 @@ mod regex_tests {
             "mixed combo exceeded 250 chars ({}): {}",
             mixed.combo_len,
             mixed.combo_regex
+        );
+
+        // Verify ALL 8 4-stage workflows have 0 FP, <=250 chars, AND match PoE2 `VALUE(MIN-MAX)` format!
+        for &kind in TABLET_CRAFT_KIND_ORDER {
+            let wf = compile_tablet_craft_workflow(&cat, kind);
+            assert!(!wf.magic_passes.is_empty(), "{kind} missing magic passes");
+            assert!(!wf.rare_passes.is_empty(), "{kind} missing rare passes");
+            for p in wf
+                .magic_passes
+                .iter()
+                .chain(wf.rare_passes.iter())
+                .chain(wf.chaos_spam_pass.iter())
+            {
+                assert_eq!(p.fp, 0, "{kind} pass '{}' had FPs: {}", p.label, p.regex);
+                assert!(
+                    p.len <= 250,
+                    "{kind} pass '{}' exceeded 250 chars ({}): {}",
+                    p.label,
+                    p.len,
+                    p.regex
+                );
+            }
+        }
+
+        // Critical PoE2 `VALUE(MIN-MAX)` regression: Ritual Magic MUST match `an additional time` (1 reroll!)
+        // and `62(35-70)%` Omens, while REJECTING `40(35-70)%` Omens (must NOT match `70` inside `(35-70)`!).
+        let rit = compile_tablet_craft_workflow(&cat, "Ritual Tablet");
+        let rit_magic_body = rit.magic_passes[0].regex.trim_matches('"');
+        assert!(
+            poe2_regex_matches_ascii(
+                rit_magic_body,
+                "Ritual Altars in Map allow rerolling Favours an additional time"
+            ),
+            "Ritual Magic must catch 1-reroll (7-10d!): {rit_magic_body}"
+        );
+        assert!(
+            poe2_regex_matches_ascii(
+                rit_magic_body,
+                "Ritual Favours in Map have 62(35-70)% increased chance to be Omens"
+            ),
+            "Ritual Magic must match PoE2 advanced range 62(35-70)%: {rit_magic_body}"
+        );
+        assert!(
+            !poe2_regex_matches_ascii(
+                rit_magic_body,
+                "Ritual Favours in Map have 40(35-70)% increased chance to be Omens"
+            ),
+            "Ritual Magic must NOT false-positive on 70 inside 40(35-70)%: {rit_magic_body}"
+        );
+
+        // Breach Singles must match `2(1-2)` Rare Stabilised and reject `1(1-2)`
+        let br = compile_tablet_craft_workflow(&cat, "Breach Tablet");
+        let br_body = br.magic_passes[0].regex.trim_matches('"');
+        assert!(
+            poe2_regex_matches_ascii(
+                br_body,
+                "Unstable Breaches in Map spawn 2(1-2) additional Rare Monsters when Stabilised"
+            ),
+            "Breach must match 2(1-2) Rare Stabilised: {br_body}"
+        );
+        assert!(
+            !poe2_regex_matches_ascii(
+                br_body,
+                "Unstable Breaches in Map spawn 1(1-2) additional Rare Monsters when Stabilised"
+            ),
+            "Breach must NOT match 1(1-2) Rare Stabilised: {br_body}"
         );
     }
 }
