@@ -6,13 +6,19 @@ Read [docs/CORE_OUTCOMES_AND_INVARIANTS.md](docs/CORE_OUTCOMES_AND_INVARIANTS.md
 
 ## Core Outcomes (North Star — Strict Priority Order for All Work & Red Critics)
 
-1. **Exact Game-Reality Simulation Fidelity (Prerequisite #1):** Given any item, accurately model how PoE2 actually works — exact legal currencies/omens/combinations and exact outcome probabilities from authoritative game data (`poe2db_1_0.json`, `base_items_1_0.json`, client `.datc64`). Without accurate game simulation, profit calculations are meaningless.
-2. **Market-Calibrated Valuation & Arbitrary-Depth Multi-Step / Cyclic Craft Search:**
-   - Produce a strong, market-calibrated estimated value for any item state from real market data.
-   - Using only the game rules (#1) and market-calibrated valuations, search across arbitrary depths and crafting loops (e.g. 10-step finishes, Annul/Chaos/Desecrate retry cycles) to compute the true optimal expected value — including sequences where an individual intermediate step looks locally unprofitable because downstream steps make the full sequence profitable. *(Personal ROI floors like `50%` are configurable user preferences layered on top, not the core objective.)*
+1. **Exact Game-Reality Simulation Fidelity (Prerequisite #1):** Accurately model how the game actually works — exact legal currency combinations and exact outcome probabilities derived directly from actual game rules and authoritative game data. Without accurate game simulation, profit calculations are meaningless.
+2. **Market-Calibrated Valuation & Arbitrary-Depth Multi-Step / Cyclic Craft Search:** Produce strong, market-calibrated item valuations and search across arbitrary crafting depths and loops (including locally unprofitable intermediate steps whose downstream continuations make the full sequence net-positive) to compute true optimal expected value. *(Risk/ROI floors like `50%` are user preferences on top, not the core objective.)*
 3. **Snappy Real-Time Latency:** Target `< 100 ms` per item solve (`<= 200 ms` acceptable ceiling).
+4. **Continuously Fresh & Historically Archived Data:** All underlying market, currency, and game data is regularly updated (never more than a few hours out of date) while preserving durable historical archives of both market data and personal history.
 
-See [docs/CORE_OUTCOMES_AND_INVARIANTS.md](docs/CORE_OUTCOMES_AND_INVARIANTS.md) for the full specification.
+## Hard Invariants (Summary — See [docs/CORE_OUTCOMES_AND_INVARIANTS.md](docs/CORE_OUTCOMES_AND_INVARIANTS.md))
+
+1. **Game-Rule & Authoritative-Data Grounding:** Every transition, legality constraint, and probability derives directly from game rules and authoritative data; valuations derive from real market data.
+2. **Confidence Gating & Auto-Resolution:** Every estimate carries a calibrated confidence score; estimates below the configurable default confidence threshold error out explicitly and trigger automated resolution to gather missing data.
+3. **Empirical Out-of-Sample Validation:** All valuation and modeling decisions rest on uncontaminated out-of-sample real market validation.
+4. **Complete, Honest Search Accounting:** All reachable crafting paths and loops are evaluated on full probability-weighted market values with complete downside accounting.
+5. **Strict Terms-of-Service Compliance & Systemic Safety:** Strictly follow the game's Terms of Service with passive, rate-limit-compliant operation.
+6. **Determinism & Repository Hygiene:** Reproducible outputs secured by regression tests, with public repositories kept free of personal or private data.
 
 ## Workspace Crates (8 Crates)
 
