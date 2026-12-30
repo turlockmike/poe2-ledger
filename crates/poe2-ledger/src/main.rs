@@ -46,6 +46,8 @@ mod gpui_primitives;
 #[cfg(windows)]
 mod gpui_sim;
 #[cfg(windows)]
+mod gpui_tablets;
+#[cfg(windows)]
 mod gpui_trades;
 mod hud_cards;
 #[cfg(windows)]

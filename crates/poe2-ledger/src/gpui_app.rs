@@ -64,6 +64,7 @@ pub(crate) enum ActiveTab {
     Sales,
     Merchant,
     CraftLab,
+    Tablets,
     CraftSim,
     Build,
     ItemFilter,
@@ -82,12 +83,13 @@ enum FilterTextTarget {
 }
 
 impl ActiveTab {
-    pub(crate) const PRIMARY: [Self; 5] = [
+    pub(crate) const PRIMARY: [Self; 6] = [
         Self::Stash,
         Self::Ange,
         Self::Sales,
         Self::Merchant,
         Self::CraftLab,
+        Self::Tablets,
     ];
 
     pub(crate) fn from_slug(slug: &str) -> Option<Self> {
@@ -97,6 +99,7 @@ impl ActiveTab {
             "sales" | "ange_sales" | "sales_history" => Some(Self::Sales),
             "merchant" => Some(Self::Merchant),
             "craft" | "craftlab" | "craft_lab" => Some(Self::CraftLab),
+            "tablets" | "tablet" | "regex" => Some(Self::Tablets),
             "sim" | "craftsim" | "craft_sim" => Some(Self::CraftSim),
             "build" => Some(Self::Build),
             "filter" | "itemfilter" | "item_filter" => Some(Self::ItemFilter),
@@ -115,6 +118,7 @@ impl ActiveTab {
             Self::Sales => "Sales",
             Self::Merchant => "Merchant",
             Self::CraftLab => "Craft Lab",
+            Self::Tablets => "Tablets",
             Self::CraftSim => "Craft Sim",
             Self::Build => "Build",
             Self::ItemFilter => "Item Filter",
@@ -132,6 +136,7 @@ impl ActiveTab {
             Self::Sales => "Hinekora's Lock",
             Self::Merchant => "Fracturing Orb",
             Self::CraftLab => "Essence of Horror",
+            Self::Tablets => "Irradiated Tablet",
             Self::CraftSim => "Omen of Whittling",
             Self::Build => "Astramentis",
             Self::ItemFilter => "Orb of Alchemy",
@@ -387,6 +392,7 @@ pub struct LedgerApp {
     pub(crate) craft_lab_unread: bool,
     last_seen_craft_solved_key: Option<(u64, String)>,
     pub(crate) craft_lab_ui: crate::gpui_craft_lab::CraftLabUiState,
+    pub(crate) tablets_ui: crate::gpui_tablets::TabletsUiState,
     pub(crate) sim_ui: crate::gpui_sim::CraftSimUiState,
     pub(crate) merchant_ui: crate::gpui_merchant::MerchantUiState,
     pub(crate) craft_stash_search_focus: FocusHandle,
@@ -582,6 +588,7 @@ impl LedgerApp {
             craft_lab_unread: false,
             last_seen_craft_solved_key: initial_craft_solved_key,
             craft_lab_ui: crate::gpui_craft_lab::CraftLabUiState::default(),
+            tablets_ui: crate::gpui_tablets::TabletsUiState::default(),
             sim_ui: crate::gpui_sim::CraftSimUiState::default(),
             merchant_ui: crate::gpui_merchant::MerchantUiState::default(),
             craft_stash_search_focus,
@@ -1094,6 +1101,7 @@ impl LedgerApp {
             "3" => self.switch_to_tab(ActiveTab::Sales, cx),
             "4" => self.switch_to_tab(ActiveTab::Merchant, cx),
             "5" => self.switch_to_tab(ActiveTab::CraftLab, cx),
+            "6" => self.switch_to_tab(ActiveTab::Tablets, cx),
             "escape" => {
                 if self.merchant_ui.overflow_open || self.ange_ui.overflow_open {
                     self.merchant_ui.overflow_open = false;
@@ -3725,6 +3733,7 @@ impl Render for LedgerApp {
             ActiveTab::Sales => self.render_sales_tab(window, cx),
             ActiveTab::Merchant => crate::gpui_merchant::render_merchant_tab(self, window, cx),
             ActiveTab::CraftLab => crate::gpui_craft_lab::render_craft_lab_tab(self, cx),
+            ActiveTab::Tablets => crate::gpui_tablets::render_tablets_tab(self, cx),
             ActiveTab::CraftSim => crate::gpui_sim::render_craft_sim_tab(self, cx),
             ActiveTab::Build => self.render_build_tab(window, cx),
             ActiveTab::ItemFilter => self.render_item_filter_tab(window, cx),
@@ -4383,6 +4392,8 @@ mod tests {
         assert_eq!(ActiveTab::from_slug("sales"), Some(ActiveTab::Sales));
         assert_eq!(ActiveTab::from_slug("merchant"), Some(ActiveTab::Merchant));
         assert_eq!(ActiveTab::from_slug("craft"), Some(ActiveTab::CraftLab));
+        assert_eq!(ActiveTab::from_slug("tablets"), Some(ActiveTab::Tablets));
+        assert_eq!(ActiveTab::from_slug("regex"), Some(ActiveTab::Tablets));
         assert_eq!(ActiveTab::from_slug("sim"), Some(ActiveTab::CraftSim));
         assert_eq!(ActiveTab::from_slug("build"), Some(ActiveTab::Build));
         assert_eq!(ActiveTab::from_slug("theme"), Some(ActiveTab::Theme));
@@ -4391,7 +4402,7 @@ mod tests {
         assert_eq!(ActiveTab::from_slug("settings"), Some(ActiveTab::Settings));
         assert_eq!(ActiveTab::from_slug("unknown"), None);
 
-        // Default 5 visible primary tabs in canonical left-rail order
+        // Default 6 visible primary tabs in canonical left-rail order
         assert_eq!(
             visible_tabs(&[]),
             vec![
@@ -4400,6 +4411,7 @@ mod tests {
                 ActiveTab::Sales,
                 ActiveTab::Merchant,
                 ActiveTab::CraftLab,
+                ActiveTab::Tablets,
             ]
         );
         // extraTabs: ["runs"] appends Map Runs without duplicating primary tabs
@@ -4412,6 +4424,7 @@ mod tests {
                 ActiveTab::Sales,
                 ActiveTab::Merchant,
                 ActiveTab::CraftLab,
+                ActiveTab::Tablets,
                 ActiveTab::Runs,
             ]
         );

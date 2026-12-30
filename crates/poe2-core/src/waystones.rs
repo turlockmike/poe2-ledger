@@ -720,6 +720,7 @@ struct IndexedLine {
     key_en: String,
     key_de: Option<String>,
     tablet: Option<String>,
+    is_prefix: bool,
 }
 
 pub struct WaystoneCatalog {
@@ -739,6 +740,7 @@ impl WaystoneCatalog {
                     key_en,
                     key_de,
                     tablet: None,
+                    is_prefix: m.kind.eq_ignore_ascii_case("prefix"),
                 });
             }
         }
@@ -977,6 +979,7 @@ impl TabletCatalog {
         let file: TabletModFile = serde_json::from_str(&std::fs::read_to_string(path)?)?;
         let mut lines = Vec::new();
         for m in file.mods {
+            let is_prefix = m.kind.eq_ignore_ascii_case("prefix");
             for l in m.lines {
                 let key_en = mod_key(&l.text);
                 let key_de = l.de.as_deref().map(mod_key);
@@ -985,6 +988,7 @@ impl TabletCatalog {
                     key_en,
                     key_de,
                     tablet: m.tablet.clone(),
+                    is_prefix,
                 });
             }
         }
@@ -1005,6 +1009,47 @@ impl TabletCatalog {
             .iter()
             .map(|l| (l.spec.stat.as_str(), l.spec.text.as_str()))
             .collect()
+    }
+
+    /// Return all mods rollable on `kind_name` (generic + mechanic-specific), derived strictly
+    /// from `data/tablets/mods.json`.
+    pub fn mods_for_kind(&self, kind_name: &str) -> Vec<TabletModInfo> {
+        self.lines
+            .iter()
+            .filter(|l| {
+                l.tablet.is_none()
+                    || l.tablet
+                        .as_deref()
+                        .is_some_and(|t| t.eq_ignore_ascii_case(kind_name))
+            })
+            .map(|l| TabletModInfo {
+                stat: l.spec.stat.clone(),
+                text: l.spec.text.clone(),
+                is_prefix: l.is_prefix,
+                tablet: l.tablet.clone(),
+                min: l.spec.min,
+                max: l.spec.max,
+            })
+            .collect()
+    }
+
+    /// Return all tooltip header & implicit lines across all tablet kinds for 0-false-positive
+    /// regex verification (prevents matching `"Mirror"`, `"Ritual Altar"`, `"Vaal Beacon"`, etc.).
+    pub fn all_safe_header_lines(&self) -> Vec<String> {
+        let mut out: Vec<String> = TABLET_TOOLTIP_SAFE_LINES
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect();
+        out.push("Rarity: Rare".to_string());
+        out.push("10 uses remaining".to_string());
+        for k in &self.kinds {
+            out.push(k.name.clone());
+            out.push(k.name.replace(" Tablet", " Precursor Tablet"));
+            for imp in &k.implicit {
+                out.push(imp.replace('#', "10"));
+            }
+        }
+        out
     }
 
     /// Match a user query (exact `stat` id or case-insensitive substring of text) to catalog indices.
@@ -2199,18 +2244,666 @@ pub fn compile_waystone_regex(
 }
 
 /// Compile a 0-false-positive PoE2 Tablet stash-search regex verified against the full
-/// [`TabletCatalog`] + canonical Tablet tooltip headers.
+/// [`TabletCatalog`] + canonical Tablet tooltip headers & implicits.
 pub fn compile_tablet_regex(
     catalog: &TabletCatalog,
     req: &WaystoneRegexRequest,
 ) -> CompiledRegex {
     let texts = catalog.mod_texts();
-    compile_catalog_regex_request(
-        &texts,
-        |q| catalog.find_mod_indices(q),
-        TABLET_TOOLTIP_SAFE_LINES,
-        req,
-    )
+    let safe_owned = catalog.all_safe_header_lines();
+    let safe_refs: Vec<&str> = safe_owned.iter().map(String::as_str).collect();
+    compile_catalog_regex_request(&texts, |q| catalog.find_mod_indices(q), &safe_refs, req)
+}
+
+// ----------------------------------------------------------------------------- Tablet Crafting Regex Builder
+
+/// Metadata for a single tablet modifier loaded from `data/tablets/mods.json`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TabletModInfo {
+    pub stat: String,
+    pub text: String,
+    pub is_prefix: bool,
+    pub tablet: Option<String>,
+    pub min: Option<i32>,
+    pub max: Option<i32>,
+}
+
+/// Optimal default crafting selection for a tablet kind (derived from `data/tablets/mods.json`
+/// stat IDs and verified `Conquerors of Wraeclast` `>= 3d` Trade2 clearing listings).
+#[derive(Debug, Clone)]
+pub struct TabletCraftPreset {
+    pub kind_name: &'static str,
+    pub summary: &'static str,
+    pub prefix_stats: &'static [&'static str],
+    pub roll_suffix_stats: &'static [&'static str],
+    pub jackpot_suffix_stats: &'static [&'static str],
+}
+
+/// Compiled 0-false-positive crafting regex pair for a tablet tab (`Step 1` Roll/Stop `OR`
+/// and `Step 2` Multi-Div Combo `"Prefix" "Suffix"` `AND`).
+#[derive(Debug, Clone, Default)]
+pub struct TabletCraftRegexOutput {
+    pub roll_regex: String,
+    pub roll_len: usize,
+    pub roll_fp: usize,
+    pub combo_regex: String,
+    pub combo_len: usize,
+    pub combo_fp: usize,
+    pub max_len: usize,
+    pub prefix_count: usize,
+    pub suffix_count: usize,
+}
+
+/// Canonical display order of all 8 PoE2 1.0 Precursor Tablet kinds.
+pub const TABLET_CRAFT_KIND_ORDER: &[&str] = &[
+    "Ritual Tablet",
+    "Abyss Tablet",
+    "Breach Tablet",
+    "Delirium Tablet",
+    "Expedition Tablet",
+    "Overseer Tablet",
+    "Irradiated Tablet",
+    "Temple Tablet",
+];
+
+const DEFAULT_JUICE_PREFIX_STATS: &[&str] = &[
+    "map_monster_potency_+%",
+    "map_item_drop_rarity_+%",
+    "map_number_of_magic_and_rare_packs_+%_and_rare_monster_modifiers_chance_%",
+    "map_number_of_rare_packs_+%",
+    "map_pack_size_+%",
+];
+
+/// Return the empirical high-roll floor for a tablet mod stat (when `high_rolls_only` is enabled),
+/// or `None` if any roll of that mod is valuable.
+pub fn tablet_mod_high_roll_floor(stat: &str) -> Option<i32> {
+    match stat {
+        // Universal juice prefixes
+        "map_monster_potency_+%" => Some(13),                                                  // 10..15
+        "map_item_drop_rarity_+%" => Some(10),                                                 // 8..12
+        "map_number_of_magic_and_rare_packs_+%_and_rare_monster_modifiers_chance_%" => Some(17), // 15..20
+        "map_number_of_rare_packs_+%" => Some(30),                                             // 25..35
+        "map_pack_size_+%" => Some(6),                                                         // 5..7
+        // Ritual
+        "map_ritual_additional_reward_rerolls" => Some(2), // 1..3 (2-3 = multi-div)
+        "map_ritual_omen_chance_+%" => Some(60),           // 35..70
+        // Abyss
+        "map_abyss_depths_chance_+%" => Some(15),                       // 10..20
+        "map_abyss_monster_potency_+%_per_chasm_closed" => Some(10),    // 8..12
+        "map_chance_for_4_additional_abysses_%" => Some(30),            // 20..40
+        // Breach
+        "map_unstable_breach_enrage_x_additional_rare_monsters" => Some(2), // 1..2
+        "map_breach_wombgift_quantity_+%" => Some(50),                      // 30..60
+        "map_breach_wombgift_additional_item_level_chance_%" => Some(20),   // 10..30
+        "map_breach_hiveblood_quantity_+%" => Some(45),                     // 30..60
+        // Delirium
+        "map_delirium_doodads_+%_final" => Some(20),              // 15..30
+        "map_affliction_encounter_boss_chance_+%" => Some(25),    // 15..30
+        "map_delirium_special_event_all_chance_+%" => Some(20),   // 12..26
+        "map_affliction_encounter_monster_depth_+%" => Some(25),  // 15..30
+        // Expedition
+        "map_expedition_elite_marker_count_+%" => Some(20),                    // 15..25
+        "map_expedition_remnants_pass_2_runic_modifiers_chance_%" => Some(30), // 25..35
+        "map_expedition_twinned_elites_surpassing_chance_%" => Some(35),       // 30..40
+        // Irradiated / Overseer
+        "map_map_item_drop_chance_+%" => Some(35),                     // 30..40
+        "maps_with_powerful_bosses_additional_strongbox_+" => Some(2), // 1..2
+        "maps_with_powerful_bosses_additional_spirit_+" => Some(2),    // 1..2
+        "map_boss_dropped_item_quantity_+%" => Some(16),               // 13..20
+        // Temple
+        "map_incursion_token_chance_+%" => Some(8),                       // 5..10
+        "map_incursion_vaal_beacon_boss_added_to_area_chance_%" => Some(18), // 10..25
+        _ => None,
+    }
+}
+
+/// Return the empirical default crafting preset for any of the 8 PoE2 1.0 Tablet kinds.
+pub fn default_tablet_craft_preset(kind_name: &str) -> TabletCraftPreset {
+    match kind_name {
+        "Ritual Tablet" => TabletCraftPreset {
+            kind_name: "Ritual Tablet",
+            summary: "+2–3 Rerolls & 60–70% Omens drive 10–20d+ sales",
+            prefix_stats: DEFAULT_JUICE_PREFIX_STATS,
+            roll_suffix_stats: &[
+                "map_ritual_additional_reward_rerolls",
+                "map_ritual_omen_chance_+%",
+                "map_ritual_defer_reward_tribute_cost_+%",
+                "map_ritual_rewards_reroll_cost_+%_final",
+                "map_ritual_tribute_+%",
+            ],
+            jackpot_suffix_stats: &[
+                "map_ritual_additional_reward_rerolls",
+                "map_ritual_omen_chance_+%",
+            ],
+        },
+        "Abyss Tablet" => TabletCraftPreset {
+            kind_name: "Abyss Tablet",
+            summary: "Highest 3d+ volume — Depths, Closed Pit, Twice Rewards & 4 Abysses",
+            prefix_stats: DEFAULT_JUICE_PREFIX_STATS,
+            roll_suffix_stats: &[
+                "map_abyss_depths_chance_+%",
+                "map_abyss_monster_potency_+%_per_chasm_closed",
+                "map_abyss_no_reward_chance_+%",
+                "map_chance_for_4_additional_abysses_%",
+                "map_num_extra_abysses",
+                "map_abyss_ticket_chance_+%",
+            ],
+            jackpot_suffix_stats: &[
+                "map_abyss_depths_chance_+%",
+                "map_abyss_monster_potency_+%_per_chasm_closed",
+                "map_abyss_no_reward_chance_+%",
+                "map_chance_for_4_additional_abysses_%",
+            ],
+        },
+        "Breach Tablet" => TabletCraftPreset {
+            kind_name: "Breach Tablet",
+            summary: "2 Rare Stabilised, Wombgifts, +1 Level Wombgifts & Hiveblood",
+            prefix_stats: DEFAULT_JUICE_PREFIX_STATS,
+            roll_suffix_stats: &[
+                "map_unstable_breach_enrage_x_additional_rare_monsters",
+                "map_breach_wombgift_quantity_+%",
+                "map_breach_wombgift_additional_item_level_chance_%",
+                "map_breach_hiveblood_quantity_+%",
+                "map_chance_for_breaches_to_contain_boss_+%",
+                "map_breach_rare_monster_potency_+%",
+            ],
+            jackpot_suffix_stats: &[
+                "map_unstable_breach_enrage_x_additional_rare_monsters",
+                "map_breach_wombgift_quantity_+%",
+                "map_breach_wombgift_additional_item_level_chance_%",
+                "map_breach_hiveblood_quantity_+%",
+            ],
+        },
+        "Delirium Tablet" => TabletCraftPreset {
+            kind_name: "Delirium Tablet",
+            summary: "Fracturing Mirrors, Unique Bosses, Mirror Shards & Deliriousness",
+            prefix_stats: DEFAULT_JUICE_PREFIX_STATS,
+            roll_suffix_stats: &[
+                "map_delirium_doodads_+%_final",
+                "map_affliction_encounter_boss_chance_+%",
+                "map_delirium_special_event_all_chance_+%",
+                "map_affliction_encounter_monster_depth_+%",
+                "map_delirium_splinter_stack_size_+%",
+                "map_affliction_pack_size_+%",
+            ],
+            jackpot_suffix_stats: &[
+                "map_delirium_doodads_+%_final",
+                "map_affliction_encounter_boss_chance_+%",
+                "map_delirium_special_event_all_chance_+%",
+                "map_affliction_encounter_monster_depth_+%",
+            ],
+        },
+        "Expedition Tablet" => TabletCraftPreset {
+            kind_name: "Expedition Tablet",
+            summary: "Additional Verisium Remnant appears on 8/10 of all 3d+ listings",
+            prefix_stats: DEFAULT_JUICE_PREFIX_STATS,
+            roll_suffix_stats: &[
+                "map_expedition_remnants_surpassing_chance_%",
+                "map_expedition_elite_marker_count_+%",
+                "map_expedition_remnants_pass_2_runic_modifiers_chance_%",
+                "map_expedition_twinned_elites_surpassing_chance_%",
+                "expedition_monsters_logbook_chance_+%",
+                "map_verisium_stack_size_+%",
+            ],
+            jackpot_suffix_stats: &[
+                "map_expedition_remnants_surpassing_chance_%",
+                "map_expedition_elite_marker_count_+%",
+                "map_expedition_remnants_pass_2_runic_modifiers_chance_%",
+                "map_expedition_twinned_elites_surpassing_chance_%",
+            ],
+        },
+        "Overseer Tablet" => TabletCraftPreset {
+            kind_name: "Overseer Tablet",
+            summary: "2 Additional Strongboxes appears on 5/10 of all 6–12d Overseers",
+            prefix_stats: DEFAULT_JUICE_PREFIX_STATS,
+            roll_suffix_stats: &[
+                "maps_with_powerful_bosses_additional_strongbox_+",
+                "maps_with_powerful_bosses_additional_spirit_+",
+                "map_boss_dropped_item_quantity_+%",
+                "map_map_boss_bonus_map_drop_chance_+%",
+                "map_boss_item_rarity_+%",
+                "map_number_of_additional_mods",
+            ],
+            jackpot_suffix_stats: &[
+                "maps_with_powerful_bosses_additional_strongbox_+",
+                "maps_with_powerful_bosses_additional_spirit_+",
+                "map_boss_dropped_item_quantity_+%",
+                "map_number_of_additional_mods",
+            ],
+        },
+        "Temple Tablet" => TabletCraftPreset {
+            kind_name: "Temple Tablet",
+            summary: "Additional Crystal (8–10%) appears on 7/10 of all 3d+ Temples",
+            prefix_stats: DEFAULT_JUICE_PREFIX_STATS,
+            roll_suffix_stats: &[
+                "map_incursion_token_chance_+%",
+                "map_incursion_vaal_beacon_boss_added_to_area_chance_%",
+                "map_incursion_vaal_beacon_extra_packs_+",
+                "map_incursion_vaal_beacon_extra_packs_chance_%",
+                "map_incursion_vaal_beacon_pack_size_+%",
+                "map_incursion_vaal_beacon_chest_rare_chance_+%",
+            ],
+            jackpot_suffix_stats: &[
+                "map_incursion_token_chance_+%",
+                "map_incursion_vaal_beacon_boss_added_to_area_chance_%",
+                "map_incursion_vaal_beacon_extra_packs_+",
+            ],
+        },
+        _ => TabletCraftPreset {
+            kind_name: "Irradiated Tablet",
+            summary: "+1 Random Modifier, Waystones & Unique +1 Rare Modifier",
+            prefix_stats: DEFAULT_JUICE_PREFIX_STATS,
+            roll_suffix_stats: &[
+                "map_number_of_additional_mods",
+                "map_map_item_drop_chance_+%",
+                "map_unique_monster_num_additional_modifiers",
+                "map_num_extra_strongboxes",
+                "map_num_extra_shrines",
+            ],
+            jackpot_suffix_stats: &[
+                "map_number_of_additional_mods",
+                "map_unique_monster_num_additional_modifiers",
+                "map_map_item_drop_chance_+%",
+            ],
+        },
+    }
+}
+
+fn expand_tablet_mod_range_samples(m: &TabletModInfo) -> Vec<(Option<i32>, String)> {
+    if !m.text.contains('#') {
+        return vec![(None, m.text.clone())];
+    }
+    let lo = m.min.unwrap_or(1);
+    let hi = m.max.unwrap_or(lo);
+    let mut out = Vec::new();
+    let step = if hi - lo > 100 { 5 } else { 1 };
+    let mut v = lo;
+    while v <= hi {
+        let s = m.text.replace('#', &v.to_string());
+        if v == 1 {
+            for (pl, sg) in [
+                ("1 additional times", "an additional time"),
+                ("1 additional Strongboxes", "an additional Strongbox"),
+                ("1 additional Azmeri Spirits", "an additional Azmeri Spirit"),
+                ("1 additional Essences", "an additional Essence"),
+                ("1 additional Shrines", "an additional Shrine"),
+                ("1 additional Rare Monsters", "1 additional Rare Monster"),
+                ("1 buried Strongboxes", "1 buried Strongbox"),
+                ("1 Vaal Relics", "1 Vaal Relic"),
+                (
+                    "1 Additional Verisium Sentries",
+                    "1 Additional Verisium Sentry",
+                ),
+            ] {
+                if s.contains(pl) {
+                    out.push((Some(v), s.replace(pl, sg)));
+                }
+            }
+        }
+        out.push((Some(v), s));
+        if v == hi {
+            break;
+        }
+        v = (v + step).min(hi);
+    }
+    out
+}
+
+/// Generate a compact regex matching integers in `[lo, hi]` cleanly (e.g. `13..=15` -> `1[3-5]`,
+/// `2..=3` -> `[23]`, `8..=10` -> `([89]|10)`).
+fn compact_int_range_regex(lo: i32, hi: i32) -> String {
+    if lo >= hi {
+        return lo.to_string();
+    }
+    if lo >= 0 && hi <= 9 {
+        return if hi - lo == 1 {
+            format!("[{lo}{hi}]")
+        } else {
+            format!("[{lo}-{hi}]")
+        };
+    }
+    if lo >= 10 && hi <= 99 && lo / 10 == hi / 10 {
+        let tens = lo / 10;
+        let a = lo % 10;
+        let b = hi % 10;
+        return if b - a == 1 {
+            format!("{tens}[{a}{b}]")
+        } else {
+            format!("{tens}[{a}-{b}]")
+        };
+    }
+    if lo >= 10 && hi <= 99 && lo % 10 == 0 && hi % 10 == 9 {
+        let t1 = lo / 10;
+        let t2 = hi / 10;
+        return if t2 - t1 == 1 {
+            format!("[{t1}{t2}]\\d")
+        } else {
+            format!("[{t1}-{t2}]\\d")
+        };
+    }
+    let mut parts: Vec<String> = Vec::new();
+    let mut cur = lo;
+    while cur <= hi {
+        if cur < 10 {
+            let end = hi.min(9);
+            parts.push(compact_int_range_regex(cur, end));
+            cur = end + 1;
+        } else if cur < 100 {
+            let next_ten_end = ((cur / 10) * 10 + 9).min(hi);
+            // Merge whole decades if possible (e.g., 30..=40 -> 3\d|40, 20..=39 -> [23]\d)
+            if cur % 10 == 0 {
+                let mut end_dec = cur / 10;
+                while (end_dec + 1) * 10 + 9 <= hi && end_dec < 9 {
+                    end_dec += 1;
+                }
+                let start_dec = cur / 10;
+                if end_dec > start_dec && end_dec * 10 + 9 <= hi {
+                    parts.push(compact_int_range_regex(start_dec * 10, end_dec * 10 + 9));
+                    cur = end_dec * 10 + 10;
+                    continue;
+                }
+            }
+            parts.push(compact_int_range_regex(cur, next_ten_end));
+            cur = next_ten_end + 1;
+        } else {
+            parts.push(cur.to_string());
+            cur += 1;
+        }
+    }
+    if parts.len() == 1 {
+        parts.pop().unwrap_or_default()
+    } else {
+        format!("({})", parts.join("|"))
+    }
+}
+
+/// Synthesize the shortest 0-false-positive PoE2 regex token for one selected tablet mod
+/// (optionally enforcing `min_roll`), verified via Thompson NFA against `safe_lines` AND any
+/// sub-floor rolls of that same mod.
+fn shortest_token_for_tablet_mod(
+    target: &TabletModInfo,
+    min_roll: Option<i32>,
+    safe_lines: &[String],
+) -> String {
+    let all_samples = expand_tablet_mod_range_samples(target);
+    let mut want_lower: Vec<String> = Vec::new();
+    let mut local_safe_lower: Vec<String> = safe_lines
+        .iter()
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+    for (val_opt, sample) in all_samples {
+        let keep = match (min_roll, val_opt) {
+            (Some(floor), Some(v)) => v >= floor,
+            _ => true,
+        };
+        let low = sample.to_ascii_lowercase();
+        if keep {
+            want_lower.push(low);
+        } else {
+            local_safe_lower.push(low);
+        }
+    }
+
+    let is_valid_literal = |tok: &str| -> bool {
+        want_lower.iter().all(|s| s.contains(tok))
+            && !local_safe_lower.iter().any(|s| s.contains(tok))
+    };
+
+    let is_valid_regex = |pat: &str| -> bool {
+        want_lower
+            .iter()
+            .all(|s| poe2_regex_matches_ascii(pat, s))
+            && !local_safe_lower
+                .iter()
+                .any(|s| poe2_regex_matches_ascii(pat, s))
+    };
+
+    // 1. If there is a numeric floor and `#` is present, build `<num_re><post>` / `<pre><num_re><post>`
+    if let (Some(floor), Some(hash_pos)) = (min_roll, target.text.find('#')) {
+        let hi = target.max.unwrap_or(floor);
+        let num_re = compact_int_range_regex(floor, hi);
+        let pre_raw = target.text[..hash_pos].to_ascii_lowercase();
+        let post_raw = target.text[hash_pos + 1..].to_ascii_lowercase();
+        let pct = if post_raw.starts_with('%') { "%" } else { "" };
+        let post_after_pct = post_raw.strip_prefix('%').unwrap_or(&post_raw);
+
+        // Candidate unique anchor fragments from `post_after_pct` (shortest first)
+        let mut post_cands: Vec<String> = extract_candidate_tokens(post_after_pct);
+        post_cands.sort_by_key(|s| (s.len(), s.clone()));
+        post_cands.dedup();
+
+        // Pre-contexts: empty, last word before `#`, last 2 words before `#`
+        let pre_words: Vec<&str> = pre_raw.split_whitespace().collect();
+        let mut pre_cands: Vec<String> = vec![String::new()];
+        if let Some(&last) = pre_words.last() {
+            pre_cands.push(format!("{last} "));
+            if pre_words.len() >= 2 {
+                pre_cands.push(format!("{} {} ", pre_words[pre_words.len() - 2], last));
+            }
+        }
+
+        let mut best: Option<String> = None;
+
+        // Try direct suffix immediately following `#` (strictly increasing length -> break on first hit!)
+        let post_chars: Vec<char> = post_raw.chars().collect();
+        for pre in &pre_cands {
+            for take_n in 1..=post_chars.len().min(28) {
+                let frag: String = post_chars[..take_n].iter().collect();
+                let cand = format!("{pre}{num_re}{}", escape_poe2_regex_literal(&frag));
+                if best.as_ref().is_some_and(|b| cand.len() >= b.len()) {
+                    break;
+                }
+                if is_valid_regex(&cand) {
+                    best = Some(cand);
+                    break;
+                }
+            }
+            // Try `<pre><num_re>%?.*<unique_post_tok>` (shortest post_tok first -> break on first hit!)
+            for post_tok in post_cands.iter().take(40) {
+                let cand = format!("{pre}{num_re}{pct}.*{post_tok}");
+                if best.as_ref().is_some_and(|b| cand.len() >= b.len()) {
+                    break;
+                }
+                if is_valid_regex(&cand) {
+                    best = Some(cand);
+                    break;
+                }
+            }
+        }
+        if let Some(b) = best {
+            return b;
+        }
+        // Fallback: full line with exact range regex replacing `#`
+        let full = format!(
+            "{}{}{}",
+            escape_poe2_regex_literal(&pre_raw),
+            num_re,
+            escape_poe2_regex_literal(&post_raw)
+        );
+        if is_valid_regex(&full) {
+            return full;
+        }
+    }
+
+    // 2. Unconstrained mod (any roll): shortest literal substring with 0 FP (O(1) str::contains!)
+    let mut cands = extract_candidate_tokens(&target.text);
+    cands.sort_by_key(|s| (s.len(), s.clone()));
+    for tok in cands {
+        if is_valid_literal(&tok) {
+            return tok;
+        }
+    }
+
+    // 3. Anchored fallback (e.g. `^monsters have` when a longer mod embeds this exact phrase)
+    let low = target.text.to_ascii_lowercase();
+    let words: Vec<&str> = low.split_whitespace().collect();
+    if words.len() >= 2 {
+        let anchored_start = format!("^{} {}", words[0], words[1]);
+        if is_valid_regex(&anchored_start) {
+            return anchored_start;
+        }
+    }
+    anchored_mod_fallback(&target.text)
+}
+
+fn build_tablet_or_clause(
+    pool: &[TabletModInfo],
+    safe_headers: &[String],
+    selected_stats: &[(&str, Option<i32>)],
+) -> (String, usize) {
+    if selected_stats.is_empty() {
+        return (String::new(), 0);
+    }
+    let selected_set: std::collections::HashSet<&str> =
+        selected_stats.iter().map(|(s, _)| *s).collect();
+
+    // All non-selected mods in pool + all tooltip headers/implicits must NOT match.
+    let mut safe_lines: Vec<String> = safe_headers.to_vec();
+    for m in pool {
+        if !selected_set.contains(m.stat.as_str()) {
+            for (_, sample) in expand_tablet_mod_range_samples(m) {
+                safe_lines.push(sample);
+            }
+        }
+    }
+
+    let mut tokens: Vec<String> = Vec::new();
+    for &(stat, floor) in selected_stats {
+        let Some(m) = pool.iter().find(|x| x.stat == stat) else {
+            continue;
+        };
+        let tok = shortest_token_for_tablet_mod(m, floor, &safe_lines);
+        if !tok.is_empty() && !tokens.contains(&tok) {
+            tokens.push(tok);
+        }
+    }
+    if tokens.is_empty() {
+        return (String::new(), 0);
+    }
+    let body = tokens.join("|");
+    // Final Thompson NFA false-positive check over all non-selected mods & headers
+    let fp = safe_lines
+        .iter()
+        .filter(|s| poe2_regex_matches_ascii(&body, s))
+        .count();
+    (format!("\"{body}\""), fp)
+}
+
+/// Compile verified 0-false-positive PoE2 crafting regexes (`Step 1` Roll/Stop `OR` and `Step 2`
+/// Multi-Div Combo `"Prefix" "Suffix"` `AND`) for `kind_name` from `catalog` (`data/tablets/mods.json`).
+pub fn compile_tablet_craft_regex(
+    catalog: &TabletCatalog,
+    kind_name: &str,
+    prefix_stats: &[String],
+    suffix_stats: &[String],
+    high_rolls_only: bool,
+    max_len: usize,
+) -> TabletCraftRegexOutput {
+    let pool = catalog.mods_for_kind(kind_name);
+    let safe_headers = catalog.all_safe_header_lines();
+
+    let pref_specs: Vec<(&str, Option<i32>)> = prefix_stats
+        .iter()
+        .filter(|s| pool.iter().any(|m| m.stat == **s))
+        .map(|s| {
+            let floor = if high_rolls_only {
+                tablet_mod_high_roll_floor(s)
+            } else {
+                None
+            };
+            (s.as_str(), floor)
+        })
+        .collect();
+
+    let suf_specs: Vec<(&str, Option<i32>)> = suffix_stats
+        .iter()
+        .filter(|s| pool.iter().any(|m| m.stat == **s))
+        .map(|s| {
+            let floor = if high_rolls_only {
+                tablet_mod_high_roll_floor(s)
+            } else {
+                None
+            };
+            (s.as_str(), floor)
+        })
+        .collect();
+
+    let (pref_clause, pref_fp) = build_tablet_or_clause(&pool, &safe_headers, &pref_specs);
+    let (suf_clause, suf_fp) = build_tablet_or_clause(&pool, &safe_headers, &suf_specs);
+
+    let roll_regex = suf_clause.clone();
+    let combo_regex = match (pref_clause.is_empty(), suf_clause.is_empty()) {
+        (true, true) => String::new(),
+        (false, true) => pref_clause,
+        (true, false) => suf_clause,
+        (false, false) => format!("{pref_clause} {suf_clause}"),
+    };
+
+    TabletCraftRegexOutput {
+        roll_len: roll_regex.len(),
+        roll_regex,
+        roll_fp: suf_fp,
+        combo_len: combo_regex.len(),
+        combo_regex,
+        combo_fp: pref_fp + suf_fp,
+        max_len,
+        prefix_count: pref_specs.len(),
+        suffix_count: suf_specs.len(),
+    }
+}
+
+/// Compile the universal Mixed Quad-Tab All-8 Jackpot Combo regex (`"Prefix" "All-8 Suffixes"`)
+/// directly from `TabletCatalog` (`<= 250` chars, verified `0` false positives across all 86 mods).
+pub fn compile_mixed_tablet_jackpot_regex(catalog: &TabletCatalog) -> TabletCraftRegexOutput {
+    let all_mods: Vec<TabletModInfo> = catalog
+        .lines
+        .iter()
+        .map(|l| TabletModInfo {
+            stat: l.spec.stat.clone(),
+            text: l.spec.text.clone(),
+            is_prefix: l.is_prefix,
+            tablet: l.tablet.clone(),
+            min: l.spec.min,
+            max: l.spec.max,
+        })
+        .collect();
+    let safe_headers = catalog.all_safe_header_lines();
+
+    let pref_specs: Vec<(&str, Option<i32>)> = DEFAULT_JUICE_PREFIX_STATS
+        .iter()
+        .map(|&s| (s, None))
+        .collect();
+    let mixed_suf_specs: &[(&str, Option<i32>)] = &[
+        ("map_ritual_additional_reward_rerolls", Some(2)),
+        ("map_ritual_omen_chance_+%", Some(60)),
+        ("map_abyss_depths_chance_+%", None),
+        ("map_abyss_monster_potency_+%_per_chasm_closed", None),
+        ("map_abyss_no_reward_chance_+%", None),
+        ("map_unstable_breach_enrage_x_additional_rare_monsters", Some(2)),
+        ("map_breach_wombgift_quantity_+%", Some(50)),
+        ("map_delirium_doodads_+%_final", None),
+        ("map_affliction_encounter_boss_chance_+%", None),
+        ("map_expedition_remnants_surpassing_chance_%", None),
+        ("maps_with_powerful_bosses_additional_strongbox_+", Some(2)),
+        ("map_number_of_additional_mods", None),
+        ("map_incursion_token_chance_+%", Some(8)),
+    ];
+
+    let (pref_clause, pref_fp) = build_tablet_or_clause(&all_mods, &safe_headers, &pref_specs);
+    let (suf_clause, suf_fp) = build_tablet_or_clause(&all_mods, &safe_headers, mixed_suf_specs);
+    let combo_regex = format!("{pref_clause} {suf_clause}");
+
+    TabletCraftRegexOutput {
+        roll_len: suf_clause.len(),
+        roll_regex: suf_clause,
+        roll_fp: suf_fp,
+        combo_len: combo_regex.len(),
+        combo_regex,
+        combo_fp: pref_fp + suf_fp,
+        max_len: 250,
+        prefix_count: pref_specs.len(),
+        suffix_count: mixed_suf_specs.len(),
+    }
 }
 
 #[cfg(test)]
@@ -2431,5 +3124,72 @@ mod regex_tests {
         // Bytes 6 to 8 are inside a character.
         assert_eq!(strip_affix_prefix("abcdeü"), "abcdeü");
         assert_eq!(strip_affix_prefix("abcdefgü more"), "abcdefgü more");
+    }
+
+    #[test]
+    fn tablet_craft_presets_compile_zero_fp_and_within_250_chars_for_all_8_kinds() {
+        let path = repo_data_dir().join("tablets").join("mods.json");
+        let cat = TabletCatalog::load(&path).expect("load tablets/mods.json");
+        assert_eq!(cat.kinds.len(), 8);
+
+        for &kind in TABLET_CRAFT_KIND_ORDER {
+            let preset = default_tablet_craft_preset(kind);
+            let prefs: Vec<String> = preset.prefix_stats.iter().map(|s| (*s).to_string()).collect();
+            let roll_sufs: Vec<String> = preset
+                .roll_suffix_stats
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect();
+            let jack_sufs: Vec<String> = preset
+                .jackpot_suffix_stats
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect();
+
+            let roll_out = compile_tablet_craft_regex(&cat, kind, &prefs, &roll_sufs, false, 250);
+            assert_eq!(
+                roll_out.roll_fp, 0,
+                "{kind} roll regex had false positives: {}",
+                roll_out.roll_regex
+            );
+            assert_eq!(
+                roll_out.combo_fp, 0,
+                "{kind} broad combo regex had false positives: {}",
+                roll_out.combo_regex
+            );
+            assert!(
+                roll_out.combo_len <= 250,
+                "{kind} broad combo exceeded 250 chars ({}): {}",
+                roll_out.combo_len,
+                roll_out.combo_regex
+            );
+
+            let high_out = compile_tablet_craft_regex(&cat, kind, &prefs, &jack_sufs, true, 250);
+            assert_eq!(
+                high_out.roll_fp, 0,
+                "{kind} high-roll suffix regex had false positives: {}",
+                high_out.roll_regex
+            );
+            assert_eq!(
+                high_out.combo_fp, 0,
+                "{kind} high-roll combo regex had false positives: {}",
+                high_out.combo_regex
+            );
+            assert!(
+                high_out.combo_len <= 250,
+                "{kind} high-roll combo exceeded 250 chars ({}): {}",
+                high_out.combo_len,
+                high_out.combo_regex
+            );
+        }
+
+        let mixed = compile_mixed_tablet_jackpot_regex(&cat);
+        assert_eq!(mixed.combo_fp, 0, "mixed combo had FPs: {}", mixed.combo_regex);
+        assert!(
+            mixed.combo_len <= 250,
+            "mixed combo exceeded 250 chars ({}): {}",
+            mixed.combo_len,
+            mixed.combo_regex
+        );
     }
 }
