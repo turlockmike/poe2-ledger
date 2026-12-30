@@ -1073,6 +1073,7 @@ where
         est_v0: f64,
         setup_tier: u8,
         priority_prob: f64,
+        is_deterministic_setup: bool,
     }
 
     let max_expand = MAX_CONTINUATION_STATES.min(MAX_POLICY_STATES.saturating_sub(1));
@@ -1107,6 +1108,11 @@ where
             live_comps: None,
             ..V3PriceVerdict::default()
         };
+        let gen_mode = if task.is_deterministic_setup {
+            MoveGenMode::DeterministicContinuation
+        } else {
+            MoveGenMode::Continuation
+        };
         let (raw_m2, _) = generate_candidate_moves_with_mode(
             &s1_parsed,
             &task.text,
@@ -1115,7 +1121,7 @@ where
             &child_init_pricing,
             bellman.local_model,
             bellman.overrides,
-            MoveGenMode::Continuation,
+            gen_mode,
         );
         let m2_cands = prune_dominated_candidates(raw_m2);
         if m2_cands.is_empty() {
@@ -1202,7 +1208,8 @@ where
             if pending_hop1.len() >= pending_cap {
                 return false;
             }
-            let Some(out) = candidates[cand_idx].outcomes.get(out_pos) else {
+            let cand = &candidates[cand_idx];
+            let Some(out) = cand.outcomes.get(out_pos) else {
                 return true;
             };
             let p = if out.prob.is_finite() && out.prob > 0.0 {
@@ -1210,7 +1217,10 @@ where
             } else {
                 0.0
             };
-            let min_cont_prob = if setup_tier > 0 && candidates[cand_idx].outcomes.len() > 5 {
+            let is_det_setup = cand.outcomes.len() == 1
+                && p >= 0.999
+                && !is_buyer_accessible_one_way_conversion(cand);
+            let min_cont_prob = if setup_tier > 0 && cand.outcomes.len() > 5 {
                 0.08
             } else {
                 0.002
@@ -1222,7 +1232,15 @@ where
                 return true;
             };
             let ch = canonical_state_hash(txt);
-            if ch == root_canon_hash || !queued_hashes.insert(ch.clone()) {
+            if ch == root_canon_hash {
+                return true;
+            }
+            if !queued_hashes.insert(ch.clone()) {
+                if is_det_setup
+                    && let Some(existing) = pending_hop1.iter_mut().find(|pe| pe.canon_hash == ch)
+                {
+                    existing.is_deterministic_setup = true;
+                }
                 return true;
             }
             let raw_norm_hash = normalized_text_hash_cached(txt);
@@ -1248,6 +1266,7 @@ where
                 est_v0,
                 setup_tier,
                 priority_prob: p,
+                is_deterministic_setup: is_det_setup,
             });
             pending_hop1.len() < pending_cap
         };
@@ -1539,6 +1558,7 @@ where
                         est_v0,
                         setup_tier: move_tier,
                         priority_prob: p,
+                        is_deterministic_setup: false,
                     });
                 }
             }

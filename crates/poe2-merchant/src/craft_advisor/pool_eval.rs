@@ -1454,7 +1454,8 @@ fn pooled_outcomes_omit_any_removal(
         let Some(m) = parsed.mods.get(idx) else {
             return false;
         };
-        let first_line = m.text.lines().next().unwrap_or(&m.text).trim();
+        let clean = crate::craft_advisor::synth::strip_inline_roll_ranges(&m.text);
+        let first_line = clean.lines().next().unwrap_or(&clean).trim();
         if first_line.is_empty() {
             return false;
         }
@@ -1573,6 +1574,15 @@ pub fn evaluate_full_side_desecrate_move_ex(
         );
         if !exact_outcomes.is_empty() {
             ev.outcomes = exact_outcomes;
+        }
+    } else {
+        // Price the real synthesized replacement outcome on full-side Miss branches directly
+        // instead of approximating with `RemoveModFactor` (which ignores the newly unveiled mod's
+        // value and breaks Bellman symmetry between `Setup -> Desecrate` and `Desecrate -> Setup`).
+        for out in &mut ev.outcomes {
+            if out.synthesized_text.is_some() {
+                out.algebra = None;
+            }
         }
     }
     Some(ev)

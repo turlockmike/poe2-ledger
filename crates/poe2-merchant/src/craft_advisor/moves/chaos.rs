@@ -336,7 +336,7 @@ pub(super) fn annul_rare_with_mode(
         if side.unfractured.is_empty() {
             continue;
         }
-        if mode == MoveGenMode::Continuation && side.unfractured.len() != 1 {
+        if mode.is_continuation() && side.unfractured.len() != 1 {
             continue;
         }
         let has_crafted_or_desec = side
@@ -513,7 +513,7 @@ pub(super) fn fracturing_orb(
         .iter()
         .any(|m| poe2_craft_solver::is_mark_of_the_abyssal_lord(&m.text));
     let has_unrevealed_desecrated = ctx.parsed.mods.iter().any(is_unrevealed_desecrated_mod);
-    if (mode == MoveGenMode::Continuation && !has_abyssal_mark)
+    if (mode.is_continuation() && !has_abyssal_mark)
         || !ctx.is_rare
         || ctx.parsed.corrupted
         || has_unrevealed_desecrated

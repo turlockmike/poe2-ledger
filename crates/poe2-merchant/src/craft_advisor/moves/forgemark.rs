@@ -585,7 +585,7 @@ pub(super) fn one_or_two_with_mode(
                 && let Some(combo) =
                     mixed_two_marks(ctx, currency, unit_div, other_mark, bv_name, bv_div, &bv_mark)
             {
-                if mode == MoveGenMode::Continuation {
+                if mode.is_continuation() {
                     moves.insert(0, combo);
                 } else {
                     moves.push(combo);

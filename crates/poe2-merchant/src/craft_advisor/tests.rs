@@ -17133,3 +17133,132 @@ Item Level: 82
     }
     assert_eq!(eval::canonical_state_hash(item_a), uncached_a);
 }
+
+#[test]
+fn k77_deterministic_continuation_emits_rich_full_side_desecrate_and_strips_ctrl_alt_c_roll_ranges() {
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture();
+    let pricing = make_verdict(30.0, 27.0, None, None, V3PriceSource::LocalModel);
+
+    // 1. MoveGenMode::DeterministicContinuation emits all 4 full-side variants (including Ancient
+    //    and Echoes) while standard MoveGenMode::Continuation remains lean (primary only) and
+    //    neither emits STOP/FINISH moves.
+    let parsed_81 = parse_poe2_item(BEHEMOTH_GRASP_304, &pdb).expect("parse Behemoth Grasp");
+    let (det_moves, _) = moves::generate_candidate_moves_with_mode(
+        &parsed_81,
+        BEHEMOTH_GRASP_304,
+        &pdb,
+        &prices,
+        &pricing,
+        &LocalFactorModel::default(),
+        &ModelOverridesFile::default(),
+        MoveGenMode::DeterministicContinuation,
+    );
+    let det_ids: Vec<&str> = det_moves.iter().map(|m| m.move_id.as_str()).collect();
+    for expected in [
+        "desecrate_full_s",
+        "desecrate_ancient_full_s",
+        "desecrate_echoes_full_s",
+        "desecrate_ancient_echoes_full_s",
+    ] {
+        assert!(
+            det_ids.contains(&expected),
+            "DeterministicContinuation must emit {expected}, got {det_ids:?}"
+        );
+    }
+    assert!(
+        !det_moves
+            .iter()
+            .any(|m| m.move_id == "stop" || m.badge.eq_ignore_ascii_case("FINISH")),
+        "DeterministicContinuation must never emit STOP or FINISH moves"
+    );
+    for mv in det_moves
+        .iter()
+        .filter(|m| m.move_id.starts_with("desecrate_") && m.move_id.contains("_full_"))
+    {
+        assert!(
+            mv.outcomes.iter().all(|o| o.algebra.is_none()),
+            "full-side desecration {} must price synthesized outcomes directly (no RemoveModFactor asymmetry)",
+            mv.move_id
+        );
+    }
+
+    let (std_moves, _) = moves::generate_candidate_moves_with_mode(
+        &parsed_81,
+        BEHEMOTH_GRASP_304,
+        &pdb,
+        &prices,
+        &pricing,
+        &LocalFactorModel::default(),
+        &ModelOverridesFile::default(),
+        MoveGenMode::Continuation,
+    );
+    let std_ids: Vec<&str> = std_moves.iter().map(|m| m.move_id.as_str()).collect();
+    assert!(std_ids.contains(&"desecrate_full_s"));
+    assert!(
+        !std_ids.contains(&"desecrate_ancient_echoes_full_s"),
+        "standard Continuation must stay lean and omit Ancient+Echoes full-side"
+    );
+
+    // 2. Ctrl+Alt+C inline roll ranges (`86(80-91)% increased Energy Shield`) must NOT fool
+    //    `pooled_outcomes_omit_any_removal`: every unfractured prefix must be removed by at least
+    //    one outcome on full-side prefix desecration.
+    let ctrl_alt_c_gloves = "\
+Item Class: Gloves
+Rarity: Rare
+Rift Grasp
+Vaal Gloves
+--------
+Quality: +20% (augmented)
+Energy Shield: 230 (augmented)
+--------
+Sockets: S S 
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Blazing\" (Tier: 1) — Energy Shield }
++52(48-55) to maximum Energy Shield
+{ Prefix Modifier \"Seraphim's\" (Tier: 4) }
+41(39-42)% increased Energy Shield
++100(95-136) to Stun Threshold
+{ Prefix Modifier \"Indomitable\" (Tier: 2) — Energy Shield }
+86(80-91)% increased Energy Shield
+{ Fractured Suffix Modifier \"of the Kiln\" (Tier: 5) — Elemental, Fire, Resistance }
++21(21-25)% to Fire Resistance
+{ Fractured Suffix Modifier \"of the Sage\" (Tier: 3) — Attribute }
++26(25-27) to Intelligence
+{ Suffix Modifier \"of Haast\" (Tier: 1) — Elemental, Cold, Resistance }
++41(41-45)% to Cold Resistance
+--------
+Fractured Item
+";
+    let parsed_gloves = parse_poe2_item(ctrl_alt_c_gloves, &pdb).expect("parse Ctrl+Alt+C gloves");
+    let (glove_moves, _) = moves::generate_candidate_moves_with_mode(
+        &parsed_gloves,
+        ctrl_alt_c_gloves,
+        &pdb,
+        &prices,
+        &make_verdict(6.2, 5.5, None, None, V3PriceSource::LocalModel),
+        &LocalFactorModel::default(),
+        &ModelOverridesFile::default(),
+        MoveGenMode::Full,
+    );
+    let dae = glove_moves
+        .iter()
+        .find(|m| m.move_id == "desecrate_ancient_echoes_full_p")
+        .expect("desecrate_ancient_echoes_full_p on Ctrl+Alt+C gloves");
+    for prefix_line in [
+        "+52 to maximum Energy Shield",
+        "41% increased Energy Shield",
+        "86% increased Energy Shield",
+    ] {
+        assert!(
+            dae.outcomes.iter().any(|o| {
+                o.synthesized_text
+                    .as_deref()
+                    .is_some_and(|txt| !txt.contains(prefix_line))
+            }),
+            "every unfractured prefix ({prefix_line}) must have a removal branch in full-side desecration"
+        );
+    }
+}

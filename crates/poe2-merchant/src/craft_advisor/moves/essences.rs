@@ -918,7 +918,7 @@ pub(super) fn essence_of_the_abyss_with_mode(
     mode: MoveGenMode,
     _warnings: &mut Vec<String>,
 ) -> Vec<CandidateMove> {
-    if mode == MoveGenMode::Continuation
+    if mode.is_continuation()
         || !ctx.is_rare
         || ctx.parsed.corrupted
         || ctx.has_veiled
@@ -1154,7 +1154,7 @@ pub(super) fn socket_astrid(
     mode: MoveGenMode,
     _warnings: &mut Vec<String>,
 ) -> Option<CandidateMove> {
-    if mode == MoveGenMode::Continuation
+    if mode.is_continuation()
         || !ctx.is_rare
         || ctx.parsed.corrupted
         || ctx.has_veiled

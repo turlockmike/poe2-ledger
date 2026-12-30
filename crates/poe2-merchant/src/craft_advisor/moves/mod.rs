@@ -43,16 +43,37 @@ use poe2_craft_solver::{
 /// Move generation scope:
 /// - [`MoveGenMode::Full`] generates the complete root menu (finishing moves, all tiers, Echoes,
 ///   Ancient bones, Bloodvials, Catalysed Exalts, stacked 2x Forgemarks).
-/// - [`MoveGenMode::Continuation`] generates the lean Depth-2 Bellman lookahead menu on branch
+/// - [`MoveGenMode::Continuation`] generates the lean Depth-2+ Bellman lookahead menu on branch
 ///   states `s'`: skips terminal/finishing moves (`STOP`, `Q20+Iron`, `Catalyse`, `Catalysed Exalt`)
 ///   and secondary tier variants while keeping every strategic follow-up (`Essence of Horror`,
 ///   `Essence of the Breach`, `Void Flux`, `Magic` progression, primary `Desecrate`/`Full-Side`,
 ///   `Omen of Light`, primary `Greater Exalt`/`Greater Exaltation`, `2-Frac Cycle`, `1x Forgemark`,
 ///   `Frac Lone Chaos`, `Whittle`, and `1x3 Unveil`).
+/// - [`MoveGenMode::DeterministicContinuation`] extends [`MoveGenMode::Continuation`] for Depth-1
+///   states `s'` reached by a 100%-deterministic single-outcome setup move (e.g., `Essence of
+///   Horror`, `Essence of the Breach`, `Omen of Light`, `Astrid's Creativity`, `Perfect Essence`,
+///   `Alloy`) by enabling symmetric `Ancient` + `Echoes` + Lord desecration variants, guaranteeing
+///   exact Bellman symmetry between `Setup -> Desecrate` and `Desecrate -> Setup` at minimal latency.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MoveGenMode {
     Full,
     Continuation,
+    DeterministicContinuation,
+}
+
+impl MoveGenMode {
+    /// True for any continuation lookahead mode (`Continuation` or `DeterministicContinuation`).
+    #[inline]
+    pub(crate) fn is_continuation(self) -> bool {
+        !matches!(self, Self::Full)
+    }
+
+    /// True when full-side & open-slot desecration should include `Ancient`, `Echoes`, and Lord
+    /// full-side variants (`Full` root menu + `DeterministicContinuation` single-outcome setup).
+    #[inline]
+    pub(crate) fn allows_rich_desecration(self) -> bool {
+        matches!(self, Self::Full | Self::DeterministicContinuation)
+    }
 }
 
 /// Zero-call (`0.001ms`) local multiplicative algebra using Stage A `poe2price -m` per-mod

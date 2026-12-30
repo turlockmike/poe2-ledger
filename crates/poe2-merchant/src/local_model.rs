@@ -4659,6 +4659,12 @@ fn extract_features_from_live_surface_row(
     if row.get("has_grenade").and_then(serde_json::Value::as_bool).unwrap_or(false) {
         push("Grenade Skills have +# Cooldown Use", 1.0);
     }
+    if row.get("has_melee_splash").and_then(serde_json::Value::as_bool).unwrap_or(false) {
+        push("Minions' Strikes have Melee Splash", 1.0);
+    }
+    if row.get("has_eldra_totem").and_then(serde_json::Value::as_bool).unwrap_or(false) {
+        push("+# to maximum number of Summoned Totems which cast Spells", 1.0);
+    }
 
     // Note: `int_attr` in `live_surface_*.json` stores max(INT, STR, DEX) rather than INT alone;
     // leave INT to exact `key_stats` lines so Dex/Str rolls never pollute the Intelligence curve.
@@ -4696,6 +4702,10 @@ fn extract_features_from_live_surface_row(
         ("proj_speed", "#% increased Projectile Speed"),
         ("bow_dmg", "#% increased Damage with Bow Skills"),
         ("rithva_reseff", "#% increased Reservation Efficiency of Skills"),
+        ("charm_slots", "Has # Charm Slots"),
+        ("cooldown_recovery", "#% increased Cooldown Recovery Rate"),
+        ("global_def", "#% increased Global Defences"),
+        ("all_skills", "+# to Level of all Skills"),
     ] {
         // Sceptre `live_surface` mirrors `ally_speed` into `atk_speed` (Sceptres cannot roll local
         // Attack Speed), and Ring `live_surface` stores Unset Ring socket counts in `minion_skills`
@@ -11829,5 +11839,73 @@ Adds 38 to 65 Physical Damage";
             .is_none()
         );
         assert!(decode_local_model_bin(&bin[..bin.len() - 4], mtime, len).is_none());
+    }
+
+    #[test]
+    fn k76_extract_surface_features_maps_exact_unmapped_poe2_mod_fields() {
+        let belt_row = serde_json::json!({
+            "base_type": "Long Belt",
+            "ilvl": 80,
+            "charm_slots": 2,
+            "has_melee_splash": true,
+            "key_stats": "i80 · +40% to Cold Resistance"
+        });
+        let belt_feats = extract_features_from_live_surface_row(&belt_row, "Belt");
+        assert!(
+            belt_feats
+                .iter()
+                .any(|(k, v)| k == "Has # Charm Slots" && (*v - 2.0).abs() < 1e-6),
+            "Belt charm_slots must map to Has # Charm Slots, got {belt_feats:?}"
+        );
+        assert!(
+            belt_feats
+                .iter()
+                .any(|(k, v)| k == "Minions' Strikes have Melee Splash" && (*v - 1.0).abs() < 1e-6),
+            "Belt has_melee_splash must map cleanly, got {belt_feats:?}"
+        );
+
+        let focus_row = serde_json::json!({
+            "base_type": "Leyline Focus",
+            "ilvl": 81,
+            "listed_es": 353,
+            "cooldown_recovery": 20.0,
+            "has_eldra_totem": true,
+            "key_stats": "353 ES · i81 · +1 to Level of all Spell Skills"
+        });
+        let focus_feats = extract_features_from_live_surface_row(&focus_row, "Focus");
+        assert!(
+            focus_feats
+                .iter()
+                .any(|(k, v)| k == "#% increased Cooldown Recovery Rate" && (*v - 20.0).abs() < 1e-6),
+            "Focus cooldown_recovery must map cleanly, got {focus_feats:?}"
+        );
+        assert!(
+            focus_feats.iter().any(|(k, v)| {
+                k == "+# to maximum number of Summoned Totems which cast Spells"
+                    && (*v - 1.0).abs() < 1e-6
+            }),
+            "Focus has_eldra_totem must map cleanly, got {focus_feats:?}"
+        );
+
+        let amu_row = serde_json::json!({
+            "base_type": "Azure Amulet",
+            "ilvl": 82,
+            "global_def": 24.0,
+            "all_skills": 1.0,
+            "key_stats": "i82 · +44 to Spirit"
+        });
+        let amu_feats = extract_features_from_live_surface_row(&amu_row, "Amulet");
+        assert!(
+            amu_feats
+                .iter()
+                .any(|(k, v)| k == "#% increased Global Defences" && (*v - 24.0).abs() < 1e-6),
+            "Amulet global_def must map cleanly, got {amu_feats:?}"
+        );
+        assert!(
+            amu_feats
+                .iter()
+                .any(|(k, v)| k == "+# to Level of all Skills" && (*v - 1.0).abs() < 1e-6),
+            "Amulet all_skills must map cleanly, got {amu_feats:?}"
+        );
     }
 }

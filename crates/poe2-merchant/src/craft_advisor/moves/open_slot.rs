@@ -90,8 +90,10 @@ pub(super) fn desecrate_with_mode(
             },
         };
         let slot = BoneSlot { side, slot: side.next_slot(), bone, omen, cost_div: bone_div + omen_div };
-        // Evaluate `Omen of Abyssal Echoes` (2x3 Well choices) on open-slot Desecration in `Full` mode.
-        let echo_div_opt = (mode == MoveGenMode::Full)
+        // Evaluate `Omen of Abyssal Echoes` (2x3 Well choices) on open-slot Desecration in `Full`
+        // and `DeterministicContinuation` modes.
+        let echo_div_opt = mode
+            .allows_rich_desecration()
             .then(|| ctx.prices.price_div("Omen of Abyssal Echoes"))
             .flatten();
         if allows_lord_omens {
@@ -161,7 +163,7 @@ pub(super) fn desecrate_with_mode(
                 omen,
                 cost_div: anc_div + omen_div,
             };
-            if allows_lord_omens && mode == MoveGenMode::Full {
+            if allows_lord_omens && mode.allows_rich_desecration() {
                 // `Ancient` bone + Lord Omen (`min_ilvl 40`): only emitted when `normal_fill_slots > 0`
                 // (`N < 3`, so the ordinary fill slot genuinely benefits from Ancient's ilvl-40 floor).
                 moves.extend(best_lord(
@@ -1319,12 +1321,13 @@ pub(super) fn full_side_desecrate_with_mode(
     // PoE2 1.0 game rule: Lord Omens apply strictly to Preserved/Ancient Jawbone & Collarbone
     // (Weapons, Quivers & Jewellery — NEVER Ribs/Armour/Focus/Shield/Buckler, Craniums, or Gnawed).
     let allows_lord_omens = matches!(ctx.category, CAT_JEWELLERY | CAT_WEAPON | CAT_QUIVER);
-    let echo_div_opt = if mode == MoveGenMode::Full {
+    let rich_desec = mode.allows_rich_desecration();
+    let echo_div_opt = if rich_desec {
         ctx.prices.price_div("Omen of Abyssal Echoes")
     } else {
         None
     };
-    let anc_opt = if mode == MoveGenMode::Full && ctx.parsed.ilvl >= 40 {
+    let anc_opt = if rich_desec && ctx.parsed.ilvl >= 40 {
         slot_ancient_bone_name(ctx.category)
             .and_then(|ab| ctx.prices.price_div(ab).map(|d| (ab, d)))
     } else {
@@ -1406,7 +1409,7 @@ pub(super) fn full_side_desecrate_with_mode(
             });
         }
 
-        if mode == MoveGenMode::Continuation {
+        if !rich_desec {
             continue;
         }
 
