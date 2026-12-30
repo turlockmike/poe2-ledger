@@ -101,9 +101,18 @@ try {
     }
     Write-Host "PASS: Public-repo hygiene clean across $($tracked.Count) tracked files." -ForegroundColor Green
 
-    # 3. Documentation Drift Guard (no deleted V2 modules/subcommands)
-    Write-Step "3/6 Documentation Drift Guard (README / AGENTS / CONTRIBUTING / RUST_ARCHITECTURE)"
-    $docFiles = @("README.md", "AGENTS.md", "CONTRIBUTING.md", "docs/RUST_ARCHITECTURE.md")
+    # 3. Documentation Drift & North Star Charter Guard
+    Write-Step "3/6 Documentation Drift & North Star Charter Guard (README / AGENTS / CONTRIBUTING / CORE_OUTCOMES)"
+    $charterPath = Join-Path $RepoRoot "docs/CORE_OUTCOMES_AND_INVARIANTS.md"
+    if (-not (Test-Path $charterPath)) {
+        Write-Host "FAIL: Missing canonical North Star charter: docs/CORE_OUTCOMES_AND_INVARIANTS.md" -ForegroundColor Red
+        exit 1
+    }
+    if (-not (Select-String -Path (Join-Path $RepoRoot "AGENTS.md") -Pattern "CORE_OUTCOMES_AND_INVARIANTS\.md" -Quiet)) {
+        Write-Host "FAIL: AGENTS.md must reference docs/CORE_OUTCOMES_AND_INVARIANTS.md" -ForegroundColor Red
+        exit 1
+    }
+    $docFiles = @("README.md", "AGENTS.md", "CONTRIBUTING.md", "docs/RUST_ARCHITECTURE.md", "docs/CORE_OUTCOMES_AND_INVARIANTS.md")
     $stalePattern = "\b(gbdt\.rs|expectimax\.rs|live_surface/|warm-surface|craft-solve|POE2TR02)\b"
     $docHits = @()
     foreach ($df in $docFiles) {

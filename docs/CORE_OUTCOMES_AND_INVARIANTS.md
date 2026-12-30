@@ -7,7 +7,7 @@ This document defines the canonical success criteria and unbreakable boundaries 
 ## Core Outcomes (Strict Priority Order)
 
 ### 1. Exact Game-Reality Simulation Fidelity (Prerequisite #1)
-Given any item, the simulation accurately reflects how the game actually works: which currencies and combinations can legally be applied, how they interact, and the exact probabilities of every resulting outcome. Without an accurate simulation of game reality, profit calculations are meaningless.
+Given any item, the parser and simulation accurately capture the complete item state (every modifier, tier, socket, quality, fracture, desecration, craft, and corruption state with zero silent drops) and faithfully model how the game actually works: which currencies and combinations can legally be applied, how they interact, and the exact probabilities of every resulting outcome. Without an accurate simulation of game reality, profit calculations are meaningless.
 
 ### 2. Liquidity-Calibrated Valuation & Arbitrary-Depth Multi-Step / Cyclic Craft Search
 Given any item state, the system produces a strong, market- and liquidity-calibrated value estimate reflecting what actually sells (realized sell-through rather than thin aspirational listing prices), and combines it purely with the game rules to search across arbitrary crafting depths and loops (including multi-step sequences, retry/reset cycles, and paths where an intermediate step is locally unprofitable because downstream steps make the full sequence net-positive) to compute the true optimal expected value. *(Personal risk or ROI floors, such as a `50%` ROI preference, are user-configurable filters layered on top rather than the core optimization objective.)*
