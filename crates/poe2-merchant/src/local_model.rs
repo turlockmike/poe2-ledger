@@ -2561,7 +2561,7 @@ impl LocalFactorModel {
             return 0;
         }
 
-        let valid: Vec<&SlotTrainingExample> = examples
+        let max_ts = examples
             .iter()
             .filter(|ex| {
                 ex.price_ex.is_finite()
@@ -2570,7 +2570,29 @@ impl LocalFactorModel {
                     && ex.sample_weight > 0.0
                     && !ex.features.is_empty()
             })
+            .map(|ex| ex.timestamp_s)
+            .max()
+            .unwrap_or(0);
+        let weighted_owned: Vec<SlotTrainingExample> = examples
+            .iter()
+            .filter(|ex| {
+                ex.price_ex.is_finite()
+                    && ex.price_ex > 0.0
+                    && ex.sample_weight.is_finite()
+                    && ex.sample_weight > 0.0
+                    && !ex.features.is_empty()
+            })
+            .map(|ex| {
+                let mut cloned = ex.clone();
+                if max_ts > 0 && ex.timestamp_s > 0 && max_ts > ex.timestamp_s {
+                    let age_days = (max_ts - ex.timestamp_s) as f64 / 86_400.0;
+                    let decay = 0.5_f64.powf(age_days / 7.0).clamp(0.35, 1.0);
+                    cloned.sample_weight = (cloned.sample_weight * decay).max(0.1);
+                }
+                cloned
+            })
             .collect();
+        let valid: Vec<&SlotTrainingExample> = weighted_owned.iter().collect();
         if valid.len() < 6 {
             return 0;
         }
@@ -2876,7 +2898,7 @@ impl LocalFactorModel {
         if valid.len() >= GBDT_MIN_SAMPLES {
             let base_lookup_map = slot.base_ex_by_type.clone();
             slot.gbdt = SlotGbdtModel::fit_with_config(
-                examples,
+                &weighted_owned,
                 |bt| {
                     base_lookup_map
                         .get(bt)
@@ -3550,8 +3572,12 @@ fn project_monotone(vals: &mut [f64], weights: &[f64]) {
 }
 
 #[inline]
-fn is_jewellery_catalyst_slot(slot_key: &str) -> bool {
-    slot_key.eq_ignore_ascii_case("Ring") || slot_key.eq_ignore_ascii_case("Amulet")
+fn is_catalyst_quality_slot(slot_key: &str) -> bool {
+    slot_key.eq_ignore_ascii_case("Ring")
+        || slot_key.eq_ignore_ascii_case("Amulet")
+        || slot_key.eq_ignore_ascii_case("Sapphire Jewel")
+        || slot_key.eq_ignore_ascii_case("Ruby Jewel")
+        || slot_key.eq_ignore_ascii_case("Emerald Jewel")
 }
 
 pub(crate) fn is_redundant_local_header_mod(
@@ -3563,17 +3589,15 @@ pub(crate) fn is_redundant_local_header_mod(
     has_dps: bool,
 ) -> bool {
     let low = mod_key.to_ascii_lowercase();
-    // On Rings & Amulets, Catalyst `Quality (<Kind>): +<N>%` has ZERO standalone stat of its own:
-    // 100% of its PoE2 mechanical effect is already reflected in the scaled modifier rolls
-    // (`+3 -> +4` Spell/Minion/Melee Skills, `35% -> 49%/56%` Minion Crit, `+97 -> +135` Life).
-    // On Amulets (which have no `Breach Ring` base-type ceiling distinction), `+#% to Maximum
-    // Quality` is likewise 98%+ collinear with `+4` Skills and grants zero standalone combat stats
-    // beyond the scaled rolls it unlocks. Excluding these confounded metadata keys from training &
-    // inference ensures `+3 -> +4` Skill lift is learned on the real skill-level features instead
-    // of rewarding junk catalysts (`Carapace`/`Adaptive`/`Flesh`/`Neural`) that wipe `+4` -> `+3`.
-    if is_jewellery_catalyst_slot(slot_key)
-        && (low == "quality: +#%" || (low.starts_with("quality (") && low.ends_with("): +#%")))
-    {
+    let is_quality_hdr =
+        low == "quality: +#%" || (low.starts_with("quality (") && low.ends_with("): +#%"));
+    // On Rings, Amulets, and Jewels (Refined Catalysts), Catalyst `Quality (<Kind>): +<N>%` has
+    // ZERO standalone stat of its own: 100% of its PoE2 mechanical effect is already baked into
+    // the scaled modifier rolls (`+3 -> +4` Skills, `35% -> 49%/56%` Minion Crit, scaled Jewel
+    // rolls). On Amulets (no `Breach Ring` base ceiling distinction), `+#% to Maximum Quality` is
+    // likewise collinear with `+4` Skills. Excluding these confounded metadata keys from training
+    // and inference ensures lift is learned on the real scaled modifier values.
+    if is_quality_hdr && is_catalyst_quality_slot(slot_key) {
         return true;
     }
     if slot_key.eq_ignore_ascii_case("Amulet") && low == "+#% to maximum quality" {
@@ -3629,6 +3653,7 @@ fn project_ange_sale_defences(
     base_type: &str,
     mods: &[String],
     known_sockets: u8,
+    known_quality: u8,
 ) -> (i32, i32, i32, u8) {
     let Some(b) = lookup_base(base_type) else {
         return (0, 0, 0, 0);
@@ -3655,20 +3680,29 @@ fn project_ange_sale_defences(
                 has_horror = true;
             } else if low.contains("to maximum energy shield") && !low.contains("minions") {
                 flat_es += roll;
-            } else if low.contains("% increased energy shield") && !low.contains("recharge") {
-                pct_es += roll;
             } else if low.contains("to armour") && !low.contains("minions") {
                 flat_ar += roll;
-            } else if low.contains("% increased armour") && !low.contains("energy shield") {
-                pct_ar += roll;
             } else if low.contains("to evasion rating") && !low.contains("minions") {
                 flat_ev += roll;
-            } else if low.contains("% increased evasion") {
-                pct_ev += roll;
             } else if low.contains("% increased armour, evasion and energy shield") {
                 pct_ar += roll;
                 pct_ev += roll;
                 pct_es += roll;
+            } else if low.contains("% increased armour and energy shield") {
+                pct_ar += roll;
+                pct_es += roll;
+            } else if low.contains("% increased armour and evasion") {
+                pct_ar += roll;
+                pct_ev += roll;
+            } else if low.contains("% increased evasion and energy shield") {
+                pct_ev += roll;
+                pct_es += roll;
+            } else if low.contains("% increased energy shield") && !low.contains("recharge") {
+                pct_es += roll;
+            } else if low.contains("% increased armour") {
+                pct_ar += roll;
+            } else if low.contains("% increased evasion") {
+                pct_ev += roll;
             }
         }
     }
@@ -3691,11 +3725,16 @@ fn project_ange_sale_defences(
     } else {
         (eff_sockets as f64) * 18.0
     };
+    let qual_mult = if known_quality > 0 {
+        1.0 + f64::from(known_quality) * 0.01
+    } else {
+        1.20
+    };
     let calc = |base: f64, flat: f64, pct: f64| -> i32 {
         if base <= 0.0 {
             0
         } else {
-            ((base + flat) * (1.0 + (pct + iron_pct) * 0.01) * 1.20).round() as i32
+            ((base + flat) * (1.0 + (pct + iron_pct) * 0.01) * qual_mult).round() as i32
         }
     };
     (
@@ -3710,7 +3749,12 @@ fn project_ange_sale_defences(
 /// weapon Ange sale purely from `base_items_1_0.json` (`phys_min`, `phys_max`, `aps`) and its
 /// local weapon modifiers so weapon Ange sales live in the exact same `Weapon DPS: #` feature
 /// space as live Trade2 listings.
-fn project_ange_sale_weapon_dps(base_type: &str, slot_key: &str, mods: &[String]) -> f64 {
+fn project_ange_sale_weapon_dps(
+    base_type: &str,
+    slot_key: &str,
+    mods: &[String],
+    known_quality: u8,
+) -> f64 {
     let Some(b) = lookup_base(base_type) else {
         return 0.0;
     };
@@ -3759,7 +3803,13 @@ fn project_ange_sale_weapon_dps(base_type: &str, slot_key: &str, mods: &[String]
     let eff_socks = f64::from(normal_max_sockets(slot_key).max(1));
     let iron_pct = eff_socks * 18.0 * if has_horror { 1.6 } else { 1.0 };
     let base_phys_avg = 0.5 * (b.phys_min + b.phys_max);
-    let phys_avg = (base_phys_avg + flat_phys_avg) * (1.0 + (pct_phys + iron_pct) * 0.01) * 1.20;
+    let qual_mult = if known_quality > 0 {
+        1.0 + f64::from(known_quality) * 0.01
+    } else {
+        1.20
+    };
+    let phys_avg =
+        (base_phys_avg + flat_phys_avg) * (1.0 + (pct_phys + iron_pct) * 0.01) * qual_mult;
     let aps = b.aps * (1.0 + pct_as * 0.01);
     ((phys_avg + flat_ele_avg) * aps).round()
 }
@@ -5504,7 +5554,7 @@ fn extract_ange_sale_example(
         push_sale_feat("Item Rarity: Magic".to_string(), 1.0);
     }
     let (proj_es, proj_ar, proj_ev, est_socks) =
-        project_ange_sale_defences(base_type, &sale.mods, sale.sockets);
+        project_ange_sale_defences(base_type, &sale.mods, sale.sockets, sale.quality);
     let is_def_slot = is_defence_header_slot(&slot_key);
     let is_atk_weapon = is_attack_weapon_slot(&slot_key);
     if is_def_slot {
@@ -5533,7 +5583,7 @@ fn extract_ange_sale_example(
         let dps = if sale.weapon_dps.is_finite() && sale.weapon_dps > 0.0 {
             sale.weapon_dps.round()
         } else {
-            project_ange_sale_weapon_dps(base_type, &slot_key, &sale.mods)
+            project_ange_sale_weapon_dps(base_type, &slot_key, &sale.mods, sale.quality)
         };
         if dps > 0.0 {
             push_sale_feat("Weapon DPS: #".to_string(), dps);
@@ -8632,6 +8682,7 @@ Item Level: 82
             "Skullcrusher Quarterstaff",
             "Quarterstaff",
             &qstaff_mods,
+            20,
         );
         assert!(
             proj_dps > 650.0 && proj_dps < 800.0,
@@ -10261,6 +10312,103 @@ Adds 38 to 65 Physical Damage";
         assert!(
             fw_q26.iter().any(|(k, v)| k == "Quality: +#%" && (*v - 26.0).abs() < 1e-6),
             "Q26% Martial Weapon must emit unclipped Quality: +#% = 26.0: {fw_q26:?}"
+        );
+    }
+
+    #[test]
+    fn ml_tuner_ange_hybrid_defences_jewel_catalyst_quality_and_recency_decay() {
+        // 1. Hybrid % defence mods & real over-quality on Ange defence/weapon projections
+        let ar_es_mods = vec![
+            "+83 to Armour".to_string(),
+            "+23 to maximum Energy Shield".to_string(),
+            "60% increased Armour and Energy Shield".to_string(),
+        ];
+        let ar_es_base_only = vec![
+            "+83 to Armour".to_string(),
+            "+23 to maximum Energy Shield".to_string(),
+        ];
+        let (es_h, ar_h, _, _) =
+            project_ange_sale_defences("Gleaming Cuffs", &ar_es_mods, 2, 20);
+        let (es_0, ar_0, _, _) =
+            project_ange_sale_defences("Gleaming Cuffs", &ar_es_base_only, 2, 20);
+        assert!(
+            es_h > es_0 && ar_h > ar_0,
+            "hybrid '% increased Armour and Energy Shield' must lift BOTH AR ({ar_h} > {ar_0}) and ES ({es_h} > {es_0})"
+        );
+        let (es_q25, _, _, _) =
+            project_ange_sale_defences("Vile Robe", &["+82 to maximum Energy Shield".to_string(), "75% increased Energy Shield".to_string()], 3, 25);
+        let (es_q20, _, _, _) =
+            project_ange_sale_defences("Vile Robe", &["+82 to maximum Energy Shield".to_string(), "75% increased Energy Shield".to_string()], 3, 20);
+        assert!(
+            es_q25 > es_q20,
+            "Q25% Ange armour must project higher ES than Q20% ({es_q25} > {es_q20})"
+        );
+        let qstaff_mods = vec![
+            "169% increased Physical Damage".to_string(),
+            "5% increased Attack Speed".to_string(),
+        ];
+        let dps_q26 = project_ange_sale_weapon_dps("Skullcrusher Quarterstaff", "Quarterstaff", &qstaff_mods, 26);
+        let dps_q20 = project_ange_sale_weapon_dps("Skullcrusher Quarterstaff", "Quarterstaff", &qstaff_mods, 20);
+        assert!(
+            dps_q26 > dps_q20,
+            "Q26% Ange weapon must project higher DPS than Q20% ({dps_q26} > {dps_q20})"
+        );
+
+        // 2. Refined Catalyst `Quality: +#%` on Jewels is redundant with scaled Jewel rolls,
+        //    whereas Q25% Vaal Infuser quality on Body Armour remains preserved.
+        for jslot in ["Sapphire Jewel", "Ruby Jewel", "Emerald Jewel"] {
+            assert!(
+                is_redundant_local_header_mod(jslot, "Quality: +#%", false, false, false, false),
+                "{jslot} Quality: +#% must be treated as redundant catalyst metadata"
+            );
+            assert!(
+                is_redundant_local_header_mod(jslot, "Quality (Caster Modifiers): +#%", false, false, false, false),
+                "{jslot} typed Quality header must be treated as redundant catalyst metadata"
+            );
+        }
+        assert!(
+            !is_redundant_local_header_mod("Body Armour (INT)", "Quality: +#%", true, false, false, false),
+            "Body Armour over-quality header must stay active (separates Q25-30% Vaal Infused bases)"
+        );
+
+        // 3. Zero-leakage 7-day exponential recency decay anchored to training-slice max_ts:
+        //    fresh listings (ts = t_now) must outweigh 14-day-old listings (ts = t_now - 14d).
+        let t_now: u64 = 1_800_000_000;
+        let t_old: u64 = t_now - 14 * 86_400;
+        let mut exs = Vec::new();
+        for _ in 0..8 {
+            exs.push(SlotTrainingExample {
+                base_type: "Sapphire".to_string(),
+                price_ex: 100.0,
+                features: vec![("Minions deal #% increased Damage".to_string(), 15.0)],
+                sample_weight: 1.0,
+                timestamp_s: t_old,
+            });
+            exs.push(SlotTrainingExample {
+                base_type: "Sapphire".to_string(),
+                price_ex: 1000.0,
+                features: vec![("Minions deal #% increased Damage".to_string(), 15.0)],
+                sample_weight: 1.0,
+                timestamp_s: t_now,
+            });
+        }
+        let mut m = LocalFactorModel::new("TestLeague");
+        let ov = ModelOverridesFile::default();
+        assert!(m.fit_slot_from_examples(&ov, "Sapphire Jewel", &exs, t_now) > 0);
+        let pred = m.predict_from_features_with_mode(
+            &ov,
+            "Sapphire Jewel",
+            "Sapphire",
+            "",
+            &[("Minions deal #% increased Damage".to_string(), 15.0)],
+            370.0,
+            PredictBlendMode::AdditiveOnly,
+        );
+        // Geometric midpoint of 100 and 1000 is ~316.2; recency weighting must pull prediction strictly above it.
+        assert!(
+            pred.price_ex > 360.0,
+            "recency-weighted fit must track fresher 1000ex regime above unweighted 316ex midpoint (got {:.1}ex)",
+            pred.price_ex
         );
     }
 }
