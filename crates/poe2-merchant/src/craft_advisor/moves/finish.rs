@@ -645,9 +645,11 @@ pub(super) fn catalyse(ctx: &MoveContext, warnings: &mut Vec<String>) -> Option<
 /// physical attack weapon (`Weapon DPS > 0`) at `Quality >= 20%`, projects the exact PoE2 local
 /// stat gained at `+1%` (`Q+1`), `+2%` (`Q+2`), and `+3%` (`Q+3`) quality while holding `Quality`
 /// constant, and queries `LocalFactorModel::predict_item_local_scalar` (`~2us`). Emits a concise
-/// warning only when the trained model itself exhibits a steep discrete market cliff
-/// (`>= +1.5d` AND (`>= +10%`, or `>= +3.0d` AND `>= +7%`) — calibrated for monotone GBDTs where
-/// smooth step transitions on high-value items still represent large multi-Divine breakpoints).
+/// warning only when the trained model itself exhibits a steep discrete market cliff:
+/// - a large cumulative breakpoint jump (`>= +1.5d` AND (`>= +10%`, or `>= +3.0d` AND `>= +7%`)), OR
+/// - a sharp discrete single-step discontinuity right across a learned GBDT split (`>= +0.75d`
+///   AND `>= +2.5%` in a single `+1%` quality bump AND `>= 4.0x` steeper than the item's own
+///   smooth local pre-step slope over `[Q-2, Q0]`), so smooth curves remain completely silent.
 pub(super) fn detect_valuation_cliff_warning(ctx: &MoveContext) -> Option<String> {
     let parsed = ctx.parsed;
     if parsed.corrupted
@@ -687,6 +689,7 @@ pub(super) fn detect_valuation_cliff_warning(ctx: &MoveContext) -> Option<String
         (1.0 + f64::from(new_q) * 0.01) / (1.0 + f64::from(cur_q) * 0.01)
     };
     let scales = [q_scale(q_steps[0]), q_scale(q_steps[1]), q_scale(q_steps[2])];
+    let prev2_scale = q_scale(cur_q.saturating_sub(2));
 
     struct CliffHit {
         stat_tag: &'static str,
@@ -698,23 +701,29 @@ pub(super) fn detect_valuation_cliff_warning(ctx: &MoveContext) -> Option<String
     }
     let mut best: Option<CliffHit> = None;
 
-    let qualifies = |v: f64| -> bool {
+    let qualifies = |v: f64, step_delta: f64, pre_slope_1q: f64| -> bool {
         if !v.is_finite() {
             return false;
         }
         let delta = v - base_div;
-        delta >= 1.5 && (v >= base_div * 1.10 || (delta >= 3.0 && v >= base_div * 1.07))
+        let large_jump =
+            delta >= 1.5 && (v >= base_div * 1.10 || (delta >= 3.0 && v >= base_div * 1.07));
+        let sharp_single_step = step_delta >= 0.75
+            && v >= base_div * 1.025
+            && step_delta >= pre_slope_1q.max(0.05) * 4.0;
+        large_jump || sharp_single_step
     };
 
     let mut check_stat = |stat_tag: &'static str,
                           cur_val: i32,
+                          prev2_val: i32,
                           vals: [i32; 3],
                           apply: fn(&mut ParsedItem, i32)| {
         if cur_val <= 0 || vals.iter().all(|&v| v <= cur_val) {
             return;
         }
         let eval_at = |v: i32| -> f64 {
-            if v <= cur_val {
+            if v == cur_val || v <= 0 {
                 return base_div;
             }
             let mut pp = parsed.clone();
@@ -728,15 +737,31 @@ pub(super) fn detect_valuation_cliff_warning(ctx: &MoveContext) -> Option<String
                 epd,
             )
         };
+        let prev2_div = if prev2_val > 0 && prev2_val < cur_val {
+            eval_at(prev2_val)
+        } else {
+            base_div
+        };
+        let pre_slope_1q = if prev2_div.is_finite() {
+            ((base_div - prev2_div) / 2.0).max(0.0)
+        } else {
+            0.0
+        };
         let preds = [eval_at(vals[0]), eval_at(vals[1]), eval_at(vals[2])];
         // Pick the smallest quality step that crosses the cliff, only advancing to a higher step
         // when it adds a further meaningful jump (`> +0.25d`).
         let mut chosen: Option<(u8, i32, f64)> = None;
         for idx in 0..3 {
-            if qualifies(preds[idx]) {
+            let prev_v = if idx == 0 { base_div } else { preds[idx - 1] };
+            let step_delta = if preds[idx].is_finite() && prev_v.is_finite() {
+                preds[idx] - prev_v
+            } else {
+                0.0
+            };
+            if qualifies(preds[idx], step_delta, pre_slope_1q) {
                 match chosen {
                     None => chosen = Some((q_steps[idx], vals[idx], preds[idx])),
-                    Some((_, _, prev_v)) if preds[idx] > prev_v + 0.25 => {
+                    Some((_, _, prev_chosen)) if preds[idx] > prev_chosen + 0.25 => {
                         chosen = Some((q_steps[idx], vals[idx], preds[idx]));
                     }
                     _ => {}
@@ -763,6 +788,7 @@ pub(super) fn detect_valuation_cliff_warning(ctx: &MoveContext) -> Option<String
         check_stat(
             "ES",
             cur,
+            (f64::from(cur) * prev2_scale).round() as i32,
             [
                 (f64::from(cur) * scales[0]).round() as i32,
                 (f64::from(cur) * scales[1]).round() as i32,
@@ -776,6 +802,7 @@ pub(super) fn detect_valuation_cliff_warning(ctx: &MoveContext) -> Option<String
         check_stat(
             "Armour",
             cur,
+            (f64::from(cur) * prev2_scale).round() as i32,
             [
                 (f64::from(cur) * scales[0]).round() as i32,
                 (f64::from(cur) * scales[1]).round() as i32,
@@ -789,6 +816,7 @@ pub(super) fn detect_valuation_cliff_warning(ctx: &MoveContext) -> Option<String
         check_stat(
             "Evasion",
             cur,
+            (f64::from(cur) * prev2_scale).round() as i32,
             [
                 (f64::from(cur) * scales[0]).round() as i32,
                 (f64::from(cur) * scales[1]).round() as i32,
@@ -803,6 +831,7 @@ pub(super) fn detect_valuation_cliff_warning(ctx: &MoveContext) -> Option<String
         check_stat(
             "DPS",
             cur,
+            (ele_dps + parsed.phys_dps * prev2_scale).round() as i32,
             [
                 (ele_dps + parsed.phys_dps * scales[0]).round() as i32,
                 (ele_dps + parsed.phys_dps * scales[1]).round() as i32,

@@ -5665,7 +5665,21 @@ pub struct LocalModelCvReport {
     pub ange_overall: CvVariantScoreboard,
     pub ange_by_slot: Vec<SlotCvMetrics>,
     pub ange_worst_residuals: Vec<AngeCvResidual>,
+    /// `(C)` Fresh clearing comps (`<= 24h` known unsold age) from the newest 30% test split.
+    #[serde(default)]
+    pub fresh_time_split_slots: Vec<SlotCvMetrics>,
+    #[serde(default)]
+    pub fresh_time_split_overall: CvVariantScoreboard,
+    #[serde(default)]
+    pub fresh_test_skipped_stale_or_unknown: usize,
+    /// Pooled out-of-sample clearing accuracy combining `<= 24h` fresh test comps + held-out Ange sales.
+    #[serde(default)]
+    pub clearing_combined_overall: CvVariantScoreboard,
 }
+
+/// Maximum unsold listing age (in hours) counted as a fresh clearing comp in `(C)` CV evaluation
+/// and receiving zero staleness deflation (`1.0x`) in [`stale_ask_clearing_factor`].
+pub const FRESH_CLEARING_MAX_AGE_HOURS: f64 = 24.0;
 
 struct AngeEvalExample {
     time_utc: String,
@@ -5681,6 +5695,7 @@ type SparseHistEntry = (String, String, String, ParsedItem, f64, usize, u64);
 #[derive(Clone, Debug, Default)]
 struct MarketListingMeta {
     unsold_age_hours: f64,
+    has_known_unsold_age: bool,
     query_group: String,
 }
 
@@ -5746,13 +5761,13 @@ where
 /// smoothly by `exp(-beta_stale * ln(1 + (unsold_age_hours - 24) / 24))`.
 pub fn stale_ask_clearing_factor(unsold_age_hours: f64, beta_stale: f64) -> f64 {
     if !unsold_age_hours.is_finite()
-        || unsold_age_hours <= 24.0
+        || unsold_age_hours <= FRESH_CLEARING_MAX_AGE_HOURS
         || !beta_stale.is_finite()
         || beta_stale <= 0.0
     {
         return 1.0;
     }
-    let stale_days = (unsold_age_hours - 24.0) / 24.0;
+    let stale_days = (unsold_age_hours - FRESH_CLEARING_MAX_AGE_HOURS) / 24.0;
     let log_adj = -beta_stale.clamp(0.0, 0.25) * (1.0 + stale_days).ln();
     log_adj.exp().clamp(0.65, 1.0)
 }
@@ -6115,6 +6130,7 @@ fn load_market_sources(
                         },
                         meta: MarketListingMeta {
                             unsold_age_hours,
+                            has_known_unsold_age: indexed_opt.is_some(),
                             query_group,
                         },
                     });
@@ -6210,6 +6226,7 @@ fn load_market_sources(
                             },
                             meta: MarketListingMeta {
                                 unsold_age_hours,
+                                has_known_unsold_age: indexed_opt.is_some(),
                                 query_group,
                             },
                         });
@@ -6439,12 +6456,13 @@ pub fn evaluate_local_model_cv_with_config(
 
     // -----------------------------------------------------------------------
     // (A) Chronological 70/30 time-split per slot (zero test leakage!)
+    // (C) Fresh clearing comps slice (`<= 24h` known unsold age) on the SAME newest 30% test split
     // -----------------------------------------------------------------------
     struct SplitSlotData {
         slot_key: String,
         train_n: usize,
         train_median_ex: f64,
-        test: Vec<SlotTrainingExample>,
+        test: Vec<MarketExampleWithMeta>,
     }
 
     let mut time_split_model = LocalFactorModel::new(&sources.detected_league);
@@ -6452,7 +6470,7 @@ pub fn evaluate_local_model_cv_with_config(
 
     // First split every slot chronologically 70/30 so the ask-staleness slope is estimated
     // STRICTLY from the oldest-70% training folds (zero test leakage!).
-    let mut raw_splits: Vec<(String, Vec<MarketExampleWithMeta>, Vec<SlotTrainingExample>)> =
+    let mut raw_splits: Vec<(String, Vec<MarketExampleWithMeta>, Vec<MarketExampleWithMeta>)> =
         Vec::new();
     for (slot_key, raw_examples) in &sources.non_ange_by_slot {
         let mut valid: Vec<MarketExampleWithMeta> = raw_examples
@@ -6475,8 +6493,7 @@ pub fn evaluate_local_model_cv_with_config(
         if split_idx < 6 || valid.len() - split_idx < 3 {
             continue;
         }
-        let test: Vec<SlotTrainingExample> =
-            valid.split_off(split_idx).into_iter().map(|em| em.example).collect();
+        let test: Vec<MarketExampleWithMeta> = valid.split_off(split_idx);
         raw_splits.push((slot_key.clone(), valid, test));
     }
 
@@ -6527,6 +6544,10 @@ pub fn evaluate_local_model_cv_with_config(
 
     let mut time_split_overall_acc = ScoreboardAccumulator::default();
     let mut time_split_slots: Vec<SlotCvMetrics> = Vec::with_capacity(split_slots.len());
+    let mut fresh_time_split_overall_acc = ScoreboardAccumulator::default();
+    let mut fresh_time_split_slots: Vec<SlotCvMetrics> = Vec::with_capacity(split_slots.len());
+    let mut fresh_test_skipped_stale_or_unknown = 0usize;
+    let mut clearing_combined_acc = ScoreboardAccumulator::default();
 
     for s in &split_slots {
         let has_gbdt = time_split_model
@@ -6535,8 +6556,11 @@ pub fn evaluate_local_model_cv_with_config(
             .and_then(|sm| sm.gbdt.as_ref())
             .is_some_and(|g| g.train_samples >= GBDT_MIN_SAMPLES && !g.trees.is_empty());
         let mut slot_acc = ScoreboardAccumulator::default();
+        let mut fresh_slot_acc = ScoreboardAccumulator::default();
+        let mut fresh_slot_n = 0usize;
 
-        for ex in &s.test {
+        for em in &s.test {
+            let ex = &em.example;
             let add_pred = time_split_model.predict_from_features_with_mode(
                 overrides,
                 &s.slot_key,
@@ -6578,6 +6602,37 @@ pub fn evaluate_local_model_cv_with_config(
                 gbdt_pred.price_ex,
                 hyb_pred.price_ex,
             );
+
+            let is_fresh_clearing = em.meta.has_known_unsold_age
+                && em.meta.unsold_age_hours.is_finite()
+                && em.meta.unsold_age_hours >= 0.0
+                && em.meta.unsold_age_hours <= FRESH_CLEARING_MAX_AGE_HOURS;
+            if is_fresh_clearing {
+                fresh_slot_acc.push(
+                    ex.price_ex,
+                    s.train_median_ex,
+                    add_pred.price_ex,
+                    gbdt_pred.price_ex,
+                    hyb_pred.price_ex,
+                );
+                fresh_time_split_overall_acc.push(
+                    ex.price_ex,
+                    s.train_median_ex,
+                    add_pred.price_ex,
+                    gbdt_pred.price_ex,
+                    hyb_pred.price_ex,
+                );
+                clearing_combined_acc.push(
+                    ex.price_ex,
+                    s.train_median_ex,
+                    add_pred.price_ex,
+                    gbdt_pred.price_ex,
+                    hyb_pred.price_ex,
+                );
+                fresh_slot_n += 1;
+            } else {
+                fresh_test_skipped_stale_or_unknown += 1;
+            }
         }
 
         time_split_slots.push(SlotCvMetrics {
@@ -6587,6 +6642,15 @@ pub fn evaluate_local_model_cv_with_config(
             has_gbdt,
             variants: slot_acc.finish(),
         });
+        if fresh_slot_n > 0 {
+            fresh_time_split_slots.push(SlotCvMetrics {
+                slot_key: s.slot_key.clone(),
+                train_samples: s.train_n,
+                test_samples: fresh_slot_n,
+                has_gbdt,
+                variants: fresh_slot_acc.finish(),
+            });
+        }
     }
 
     // -----------------------------------------------------------------------
@@ -6697,6 +6761,13 @@ pub fn evaluate_local_model_cv_with_config(
             gbdt_pred.price_ex,
             hyb_pred.price_ex,
         );
+        clearing_combined_acc.push(
+            actual_ex,
+            med_ex,
+            add_pred.price_ex,
+            gbdt_pred.price_ex,
+            hyb_pred.price_ex,
+        );
         let train_n = train_count_by_slot.get(eff_slot).copied().unwrap_or(0);
         let has_gbdt = eff_slot == ae.slot_key
             && ange_train_model
@@ -6771,6 +6842,10 @@ pub fn evaluate_local_model_cv_with_config(
         ange_overall: ange_overall_acc.finish(),
         ange_by_slot,
         ange_worst_residuals: ange_residuals,
+        fresh_time_split_slots,
+        fresh_time_split_overall: fresh_time_split_overall_acc.finish(),
+        fresh_test_skipped_stale_or_unknown,
+        clearing_combined_overall: clearing_combined_acc.finish(),
     })
 }
 
@@ -10989,6 +11064,183 @@ Adds 38 to 65 Physical Damage";
             "held-out Ange target price must NEVER leak into predictions: {} vs {}",
             rep_a.ange_worst_residuals[0].hybrid_div,
             rep_b.ange_worst_residuals[0].hybrid_div
+        );
+    }
+
+    #[test]
+    fn k71_fresh_clearing_cv_slice_filters_stale_and_unknown_age_without_leakage() {
+        let dir = TestDir::new("k71-fresh-cv");
+        let epd = 250.0_f64;
+        let pdb = Poe2Db::empty();
+        let overrides = ModelOverridesFile::default();
+        let fetched_s = 1_750_500_000u64;
+
+        // Build 40 chronological listings on `Gloves (INT)`:
+        // - Oldest 28 (70% train): timestamps `fetched_s - 200h .. fetched_s - 100h`
+        // - Newest 12 (30% test):
+        //     * 4 stale listings with known age `48h..72h` (> 24h -> excluded from (C))
+        //     * 6 fresh listings with known age `2h..22h` (<= 24h -> INCLUDED in (C))
+        //     * 2 unknown-age listings missing `indexed_utc_secs` (timestamp defaults to `fetched_s`
+        //       so they sort into the newest 30% test fold, but MUST be excluded from (C)!)
+        let mut listings = Vec::new();
+        for i in 0..28u64 {
+            let high = i % 2 == 0;
+            listings.push(serde_json::json!({
+                "base_type": "Vaal Gloves",
+                "sockets": 2,
+                "proj_es": if high { 280.0 } else { 80.0 },
+                "has_horror": high,
+                "price_div": if high { 20.0 } else { 1.0 },
+                "corrupted": false,
+                "indexed_utc_secs": fetched_s - (200 - i * 3) * 3600,
+                "source_query": "q_train",
+            }));
+        }
+        // 4 stale test listings (72h, 60h, 48h, 36h old)
+        for j in 0..4u64 {
+            let high = j % 2 == 0;
+            listings.push(serde_json::json!({
+                "base_type": "Vaal Gloves",
+                "sockets": 2,
+                "proj_es": if high { 280.0 } else { 80.0 },
+                "has_horror": high,
+                "price_div": if high { 30.0 } else { 2.0 },
+                "corrupted": false,
+                "indexed_utc_secs": fetched_s - (72 - j * 12) * 3600,
+                "source_query": "q_stale",
+            }));
+        }
+        // 6 fresh test listings (22h, 18h, 14h, 10h, 6h, 2h old)
+        for j in 0..6u64 {
+            let high = j % 2 == 0;
+            listings.push(serde_json::json!({
+                "base_type": "Vaal Gloves",
+                "sockets": 2,
+                "proj_es": if high { 280.0 } else { 80.0 },
+                "has_horror": high,
+                "price_div": if high { 20.0 } else { 1.0 },
+                "corrupted": false,
+                "indexed_utc_secs": fetched_s - (22 - j * 4) * 3600,
+                "source_query": "q_fresh",
+            }));
+        }
+        // 2 unknown-age test listings (no `indexed_utc_secs` -> ts == fetched_s, newest in test fold)
+        for j in 0..2u64 {
+            let high = j % 2 == 0;
+            listings.push(serde_json::json!({
+                "base_type": "Vaal Gloves",
+                "sockets": 2,
+                "proj_es": if high { 280.0 } else { 80.0 },
+                "has_horror": high,
+                "price_div": if high { 25.0 } else { 1.5 },
+                "corrupted": false,
+                "source_query": "q_unknown",
+            }));
+        }
+
+        fs::write(
+            dir.0.join("live_surface_gloves_int.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "league": "Test League",
+                "slot_key": "Gloves (INT)",
+                "fetched_at_epoch_s": fetched_s,
+                "listings": listings,
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let rep_no_ange = evaluate_local_model_cv(&dir.0, epd, &pdb, &overrides).unwrap();
+        assert_eq!(rep_no_ange.time_split_overall.hybrid.samples, 12);
+        assert_eq!(
+            rep_no_ange.fresh_time_split_overall.hybrid.samples, 6,
+            "only the 6 known-age <=24h listings should enter (C)"
+        );
+        assert_eq!(
+            rep_no_ange.fresh_test_skipped_stale_or_unknown, 6,
+            "4 stale (>24h) + 2 unknown-age test rows must be skipped from (C)"
+        );
+        assert_eq!(rep_no_ange.fresh_time_split_slots.len(), 1);
+        assert_eq!(rep_no_ange.fresh_time_split_slots[0].train_samples, 28);
+        assert_eq!(rep_no_ange.fresh_time_split_slots[0].test_samples, 6);
+        assert_eq!(rep_no_ange.clearing_combined_overall.hybrid.samples, 6);
+        // Fresh test listings match training clearing prices while stale listings were inflated,
+        // so (C) Fresh MAE must beat (A) All-Test MAE.
+        assert!(
+            rep_no_ange.fresh_time_split_overall.hybrid.mae_log
+                < rep_no_ange.time_split_overall.hybrid.mae_log,
+            "fresh <=24h MAE ({}) should beat stale-contaminated all-test MAE ({})",
+            rep_no_ange.fresh_time_split_overall.hybrid.mae_log,
+            rep_no_ange.time_split_overall.hybrid.mae_log,
+        );
+
+        // Add 2 held-out Ange sales and verify zero leakage into (A)/(C) plus exact pooling in Combined
+        let ange_snap = crate::ange::AngeSalesSnapshot {
+            schema_version: 1,
+            fetched_at_utc: "2026-12-30T00:00:00Z".into(),
+            fetched_at_epoch_s: fetched_s + 600,
+            league: "Test League".into(),
+            chaos_per_div: 20.0,
+            ex_per_div: epd,
+            sales: vec![
+                AngeSale {
+                    id: "k71-ange-1".into(),
+                    time_utc: "2026-12-30T00:01:00Z".into(),
+                    item_name: "Clearing Grip".into(),
+                    base_type: "Vaal Gloves".into(),
+                    slot_label: "Gloves".into(),
+                    ilvl: 82,
+                    rarity: "Rare".into(),
+                    sockets: 2,
+                    quality: 20,
+                    energy_shield: 280,
+                    price_amount: 20.0,
+                    price_currency: "divine".into(),
+                    price_label: "20d".into(),
+                    price_div: 20.0,
+                    mods: vec![
+                        "+55 to maximum Energy Shield".into(),
+                        "60% increased effect of Socketed Augment Items (craft)".into(),
+                    ],
+                    ..Default::default()
+                },
+                AngeSale {
+                    id: "k71-ange-2".into(),
+                    time_utc: "2026-12-30T00:02:00Z".into(),
+                    item_name: "Budget Grip".into(),
+                    base_type: "Vaal Gloves".into(),
+                    slot_label: "Gloves".into(),
+                    ilvl: 82,
+                    rarity: "Rare".into(),
+                    sockets: 1,
+                    quality: 20,
+                    energy_shield: 80,
+                    price_amount: 1.0,
+                    price_currency: "divine".into(),
+                    price_label: "1d".into(),
+                    price_div: 1.0,
+                    mods: vec!["+25% to Fire Resistance".into()],
+                    ..Default::default()
+                },
+            ],
+        };
+        fs::write(
+            ange_sales_path(&dir.0),
+            serde_json::to_vec_pretty(&ange_snap).unwrap(),
+        )
+        .unwrap();
+
+        let rep_with_ange = evaluate_local_model_cv(&dir.0, epd, &pdb, &overrides).unwrap();
+        assert_eq!(rep_with_ange.time_split_overall, rep_no_ange.time_split_overall);
+        assert_eq!(
+            rep_with_ange.fresh_time_split_overall,
+            rep_no_ange.fresh_time_split_overall,
+            "adding Ange sales must never leak into chronological (C) Fresh CV"
+        );
+        assert_eq!(rep_with_ange.ange_evaluated, 2);
+        assert_eq!(
+            rep_with_ange.clearing_combined_overall.hybrid.samples,
+            rep_with_ange.fresh_time_split_overall.hybrid.samples + rep_with_ange.ange_evaluated
         );
     }
 }

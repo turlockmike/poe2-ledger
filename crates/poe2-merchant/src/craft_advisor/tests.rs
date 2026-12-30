@@ -16951,3 +16951,131 @@ Item Level: 82
 
     let _ = fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn k72_sharp_single_step_quality_cliff_fires_without_false_positives_on_smooth_curves() {
+    use crate::local_model::SlotTrainingExample;
+
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture();
+    let empty_ov = ModelOverridesFile::default();
+    let epd = prices.effective_epd();
+
+    // 1. High-value monotone Gloves (INT) GBDT with a realistic liquidity-calibrated single-step
+    //    cliff (~32d -> ~34.5d, ~+4-6% sharp discontinuity right across 299.5 ES, flat on both
+    //    sides) so a +1% Q bump crosses a sharp derivative spike (>4x local slope, >= +0.75d).
+    let mut cliff_examples: Vec<SlotTrainingExample> = Vec::new();
+    for &es in &[270.0, 280.0, 288.0, 294.0, 297.0, 299.0] {
+        for _ in 0..5 {
+            cliff_examples.push(SlotTrainingExample {
+                base_type: "Opulent Gloves".to_string(),
+                price_ex: 32.0 * epd,
+                features: vec![
+                    ("Energy Shield: #".to_string(), es),
+                    ("Rune Sockets: #".to_string(), 2.0),
+                    ("#% increased effect of Socketed Augment Items".to_string(), 60.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: 1_750_000_000,
+            });
+        }
+    }
+    for &es in &[300.0, 302.0, 306.0, 312.0, 320.0, 328.0] {
+        for _ in 0..5 {
+            cliff_examples.push(SlotTrainingExample {
+                base_type: "Opulent Gloves".to_string(),
+                price_ex: 34.5 * epd,
+                features: vec![
+                    ("Energy Shield: #".to_string(), es),
+                    ("Rune Sockets: #".to_string(), 2.0),
+                    ("#% increased effect of Socketed Augment Items".to_string(), 60.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: 1_750_000_000,
+            });
+        }
+    }
+
+    // 2. Smooth gradual ramp on `Body Armour (INT)` (no discrete cliff, gentle +0.4% per +1% Q)
+    let mut smooth_examples: Vec<SlotTrainingExample> = Vec::new();
+    for es in (800..=1050).step_by(5) {
+        let price_div = 40.0 + (f64::from(es - 800) / 250.0) * 15.0;
+        smooth_examples.push(SlotTrainingExample {
+            base_type: "Vile Robe".to_string(),
+            price_ex: price_div * epd,
+            features: vec![
+                ("Energy Shield: #".to_string(), f64::from(es)),
+                ("Rune Sockets: #".to_string(), 3.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+    }
+
+    let mut model = LocalFactorModel::new("Conquerors of Wraeclast");
+    assert!(model.fit_slot_from_examples(&empty_ov, "Gloves (INT)", &cliff_examples, 1_750_000_000) > 0);
+    assert!(model.fit_slot_from_examples(&empty_ov, "Body Armour (INT)", &smooth_examples, 1_750_000_000) > 0);
+    let pricing = make_verdict(32.0, 29.0, None, None, V3PriceSource::LocalModel);
+
+    let make_gloves = |es: i32| {
+        format!(
+            "Item Class: Gloves\nRarity: Rare\nBrimstone Knuckle\nOpulent Gloves\n--------\n\
+             Quality: +20% (augmented)\nEnergy Shield: {es} (augmented)\n--------\n\
+             Sockets: S S \n--------\nItem Level: 81\n--------\n\
+             56% increased Armour, Evasion and Energy Shield (rune)\n--------\n\
+             {{ Prefix Modifier \"Blazing\" (Tier: 1) }}\n+53(48-60) to maximum Energy Shield\n\
+             {{ Crafted Suffix Modifier \"of the Essence\" (Tier: 1) }}\n60% increased effect of Socketed Augment Items\n"
+        )
+    };
+
+    // (a) 299 ES right below the learned 299.5 split -> MUST emit ES CLIFF at Q21 (301 ES)!
+    let g_299_txt = make_gloves(299);
+    let g_299_p = parse_poe2_item(&g_299_txt, &pdb).expect("parse 299 ES");
+    let (_, warn_299) = moves::generate_candidate_moves_with_model(
+        &g_299_p, &g_299_txt, &pdb, &prices, &pricing, &model, &empty_ov,
+    );
+    assert!(
+        warn_299.iter().any(|w| w.contains("ES CLIFF") && w.contains("Q21") && w.contains("301 ES")),
+        "sharp single-step Q20->Q21 discontinuity must emit ES CLIFF (Q21, 301 ES), got: {warn_299:?}"
+    );
+
+    // (b) 280 ES and 310 ES in the flat plateaus on either side -> MUST stay completely silent!
+    for flat_es in [280, 310] {
+        let txt = make_gloves(flat_es);
+        let p = parse_poe2_item(&txt, &pdb).expect("parse flat ES");
+        let (_, warns) = moves::generate_candidate_moves_with_model(
+            &p, &txt, &pdb, &prices, &pricing, &model, &empty_ov,
+        );
+        assert!(
+            !warns.iter().any(|w| w.contains("CLIFF")),
+            "ordinary flat {flat_es} ES gloves must NOT emit a cliff warning, got: {warns:?}"
+        );
+    }
+
+    // (c) Smooth gradual ramp Body Armour (950 ES Q29) -> MUST stay completely silent!
+    let smooth_txt = "\
+Item Class: Body Armours
+Rarity: Rare
+Smooth Shroud
+Vile Robe
+--------
+Quality: +29% (augmented)
+Energy Shield: 950 (augmented)
+--------
+Sockets: S S S 
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Resplendent\" (Tier: 1) }
++110(100-115) to maximum Energy Shield
+";
+    let smooth_p = parse_poe2_item(smooth_txt, &pdb).expect("parse smooth chest");
+    let smooth_pricing = make_verdict(49.0, 45.0, None, None, V3PriceSource::LocalModel);
+    let (_, warn_smooth) = moves::generate_candidate_moves_with_model(
+        &smooth_p, smooth_txt, &pdb, &prices, &smooth_pricing, &model, &empty_ov,
+    );
+    assert!(
+        !warn_smooth.iter().any(|w| w.contains("CLIFF")),
+        "smooth linear ramp must NOT emit false cliff warning, got: {warn_smooth:?}"
+    );
+}

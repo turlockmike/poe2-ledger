@@ -927,6 +927,85 @@ fn format_eval_report(report: &LocalModelCvReport, used_overrides: bool) -> Stri
         }
     }
 
+    format_scoreboard_table(
+        &mut out,
+        &format!(
+            "(C) Fresh Clearing Comps (<=24h unsold age, newest 30% test split | eval={}, skipped_stale_or_unknown={}):",
+            report.fresh_time_split_overall.hybrid.samples,
+            report.fresh_test_skipped_stale_or_unknown,
+        ),
+        &report.fresh_time_split_overall,
+    );
+
+    if !report.fresh_time_split_slots.is_empty() {
+        let _ = writeln!(
+            out,
+            "\n  Per-Slot Fresh <=24h Clearing Breakdown ({} slots):",
+            report.fresh_time_split_slots.len()
+        );
+        let _ = writeln!(
+            out,
+            "  {:<22} {:>5} {:>5} {:>4} {:>7} {:>7} {:>7} {:>7} {:>7} {:>6}",
+            "Slot", "Train", "Fresh", "GBDT", "MedMAE", "AddMAE", "GbdMAE", "HybMAE", "MdAPE%", "<=50%"
+        );
+        let _ = writeln!(out, "  {}", "-".repeat(89));
+        for s in &report.fresh_time_split_slots {
+            let _ = writeln!(
+                out,
+                "  {:<22} {:>5} {:>5} {:>4} {:>7.3} {:>7.3} {:>7.3} {:>7.3} {:>6.1}% {:>5.1}%",
+                s.slot_key,
+                s.train_samples,
+                s.test_samples,
+                if s.has_gbdt { "yes" } else { "no" },
+                s.variants.slot_median.mae_log,
+                s.variants.additive_only.mae_log,
+                s.variants.gbdt_only.mae_log,
+                s.variants.hybrid.mae_log,
+                s.variants.hybrid.mdape_pct,
+                s.variants.hybrid.within_50_pct,
+            );
+        }
+    }
+
+    let _ = writeln!(
+        out,
+        "\nClearing Accuracy Summary (<=24h Fresh Test Comps + Held-Out Ange Realized Sales — Hybrid):"
+    );
+    let _ = writeln!(
+        out,
+        "  {:<30} {:>7} {:>9} {:>10} {:>10} {:>9}",
+        "Benchmark Slice", "N", "MAE_log", "MdAPE%", "Within50%", "Bias_log"
+    );
+    let _ = writeln!(out, "  {}", "-".repeat(80));
+    let fmt_slice = |out: &mut String, name: &str, m: &ModelVariantMetrics| {
+        let _ = writeln!(
+            out,
+            "  {:<30} {:>7} {:>9.4} {:>9.2}% {:>9.2}% {:>+9.4}",
+            name, m.samples, m.mae_log, m.mdape_pct, m.within_50_pct, m.bias_log
+        );
+    };
+    fmt_slice(
+        &mut out,
+        "<=24h Fresh Test Comps",
+        &report.fresh_time_split_overall.hybrid,
+    );
+    fmt_slice(
+        &mut out,
+        "Held-Out Ange Realized Sales",
+        &report.ange_overall.hybrid,
+    );
+    fmt_slice(
+        &mut out,
+        "Combined Clearing (Pooled)",
+        &report.clearing_combined_overall.hybrid,
+    );
+
+    format_scoreboard_table(
+        &mut out,
+        "Combined Clearing Scoreboard (<=24h Fresh Test Comps + Held-Out Ange Realized Sales):",
+        &report.clearing_combined_overall,
+    );
+
     out
 }
 
@@ -1208,6 +1287,8 @@ mod tests {
         let text = run_eval(&lg_dir, league, &tmp.0, &tmp.0, false, false).unwrap();
         assert!(text.contains("Chronological 70/30 Time-Split Overall"));
         assert!(text.contains("100% Held-Out Ange Confirmed Sales"));
+        assert!(text.contains("(C) Fresh Clearing Comps (<=24h unsold age"));
+        assert!(text.contains("Clearing Accuracy Summary"));
         assert!(text.contains("Gloves (INT)"));
 
         let json_out = run_eval(&lg_dir, league, &tmp.0, &tmp.0, true, true).unwrap();
@@ -1216,5 +1297,8 @@ mod tests {
         assert_eq!(parsed.time_split_slots[0].train_samples, 35);
         assert_eq!(parsed.time_split_slots[0].test_samples, 15);
         assert!(parsed.time_split_slots[0].has_gbdt);
+        assert_eq!(parsed.fresh_time_split_overall.hybrid.samples, 15);
+        assert_eq!(parsed.fresh_test_skipped_stale_or_unknown, 0);
+        assert_eq!(parsed.clearing_combined_overall.hybrid.samples, 15);
     }
 }
