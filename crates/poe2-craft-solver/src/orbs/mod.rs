@@ -730,9 +730,9 @@ pub fn describe_orb_move(
 
         OrbOp::Alchemy => OrbMoveDesc::new(
             "NONE",
-            "Orb of Alchemy (Normal -> 4-mod Rare)",
+            "Orb of Alchemy (Normal/Magic -> 4-mod Rare)",
             "Orb of Alchemy",
-            "Normal -> Rare (4 random mods from Prefix/Suffix pools)",
+            "Normal or Magic -> Rare (4 random mods; wipes unfractured Magic mods)",
         ),
 
         OrbOp::Exalt {

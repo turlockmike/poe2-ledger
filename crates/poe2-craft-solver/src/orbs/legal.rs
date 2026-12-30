@@ -426,6 +426,14 @@ fn emit_magic_actions(
     {
         out.push(Action { kind: ACT_REGAL, grade_perfect: true, target_idx: -1, cost_d: c / cpd });
     }
+    // Patch 0.5/1.0: Orb of Alchemy upgrades Normal OR Magic items to a 4-mod Rare (wiping
+    // unfractured Magic mods while keeping Fractured mods).
+    if !filter.inner_ply
+        && !has_fm_veiled
+        && let Some(c) = rpr.alchemy
+    {
+        out.push(Action { kind: ACT_ALCHEMY, grade_perfect: false, target_idx: -1, cost_d: c / cpd });
+    }
     // Single-target 1x Forgemarks on unfractured Magic items (1-2 mods), matching PoE2 1.0 rules
     // (`moves/forgemark.rs`: Base i<=64, Greater i>=35 or Jewel, Perfect i>=50; no Bloodvials/2x).
     if !fractured && !has_fm_veiled && st.len > 0 {

@@ -418,10 +418,6 @@ pub fn compute_legal_moves(
                 ),
             );
         }
-        push_reason(
-            "Orb of Alchemy",
-            "Normal-only currency — Orb of Alchemy cannot be used on Magic items (use Regal Orb or Greater Essence instead)".into(),
-        );
         if has_fractured {
             push_reason(
                 "Forgemarks",
@@ -430,7 +426,7 @@ pub fn compute_legal_moves(
         }
         push_reason(
             "Exalts / Perfect Essences / Desecration / Bloodvial / Void Flux",
-            "Rare-only crafting currency — upgrade Magic -> Rare via Regal or Greater Essence first".into(),
+            "Rare-only crafting currency — upgrade Magic -> Rare via Regal, Greater Essence, or Alchemy first".into(),
         );
     } else {
         // Rare item checks

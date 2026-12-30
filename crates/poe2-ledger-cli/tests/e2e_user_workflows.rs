@@ -885,22 +885,22 @@ fn e2e_advise_and_price_item_garbage_and_currency_rejection() {
 fn e2e_legal_moves_poe2_1_0_mechanics_invariants() {
     let env = E2eEnv::new("legal_moves");
 
-    // 1. Magic Helm MUST NOT list Orb of Alchemy (Normal-only in PoE2 1.0!)
+    // 1. Magic Helm MUST list Patch 0.5/1.0 Orb of Alchemy (Normal or Magic -> 4-mod Rare)
     let f_magic = env.write_item("magic.txt", MAGIC_HELM);
     let out_m = env.run(&["legal-moves", "--file", f_magic.to_str().unwrap(), "--json"]);
     assert!(out_m.status.success());
     let vm: serde_json::Value = serde_json::from_slice(&out_m.stdout).unwrap();
     let magic_moves = vm["legal_moves"].as_array().unwrap();
     assert!(
-        !magic_moves.iter().any(|m| {
+        magic_moves.iter().any(|m| {
             m["kind"].as_str() == Some("ALCHEMY")
-                || m["name"]
+                && m["name"]
                     .as_str()
                     .unwrap_or("")
                     .to_ascii_lowercase()
                     .contains("alchemy")
         }),
-        "Orb of Alchemy MUST NEVER appear as legal on a Magic item!"
+        "PoE2 1.0 Orb of Alchemy MUST appear as legal on a Magic item!"
     );
 
     // 2. Uncorrupted Unique Belt -> corrupted == false

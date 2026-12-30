@@ -13933,3 +13933,130 @@ Greater Forgemark — Unscalable Value";
         );
     }
 }
+
+#[test]
+fn synth_refreshes_attack_weapon_headers_on_local_damage_and_attack_speed_changes() {
+    let pdb = Poe2Db::empty();
+
+    // 1. Magic Quarterstaff: Annul 172% increased Physical Damage + add 87-131 Cold Damage MUST
+    //    drop Physical Damage down to base*Q20 (116-157) AND emit Elemental Damage: 87-131!
+    let qstaff = "\
+Item Class: Quarterstaves
+Rarity: Magic
+Merciless Dreaming Quarterstaff of Celebration
+--------
+Quality: +20% (augmented)
+Physical Damage: 317-428 (augmented)
+Critical Hit Chance: 10.00%
+Attacks per Second: 1.71 (augmented)
+--------
+Item Level: 82
+--------
+172% increased Physical Damage
+22% increased Attack Speed";
+    let qs_parsed = parse_poe2_item(qstaff, &pdb).expect("parse quarterstaff");
+    let phys_idx = qs_parsed
+        .mods
+        .iter()
+        .position(|m| m.text.contains("Physical Damage"))
+        .expect("phys prefix");
+    let as_idx = qs_parsed
+        .mods
+        .iter()
+        .position(|m| m.text.contains("Attack Speed"))
+        .expect("as suffix");
+
+    let replaced_phys = synth::remove_mod_and_add_with_side(
+        qstaff,
+        &qs_parsed,
+        Some(phys_idx),
+        Some("Adds 87 to 131 Cold Damage"),
+        Some("prefix"),
+        false,
+        false,
+        false,
+    );
+    let rep_p = parse_poe2_item(&replaced_phys, &pdb).expect("reparse cold qstaff");
+    assert!(
+        replaced_phys.contains("Physical Damage: 116-157 (augmented)"),
+        "removing 172% Phys must refresh Physical Damage to base*Q20 (116-157):\n{replaced_phys}"
+    );
+    assert!(
+        replaced_phys.contains("Elemental Damage: 87-131 (augmented)"),
+        "adding flat Cold must insert Elemental Damage header:\n{replaced_phys}"
+    );
+    assert!(
+        rep_p.total_dps < qs_parsed.total_dps - 100.0,
+        "replacing 172% Phys with flat Cold must reduce total DPS ({} vs orig {})",
+        rep_p.total_dps,
+        qs_parsed.total_dps
+    );
+
+    // Removing 22% Attack Speed must restore Attacks per Second from 1.71 to base 1.40!
+    let replaced_as = synth::remove_mod_and_add_with_side(
+        qstaff,
+        &qs_parsed,
+        Some(as_idx),
+        Some("+18% to Critical Damage Bonus"),
+        Some("suffix"),
+        false,
+        false,
+        false,
+    );
+    assert!(
+        replaced_as.contains("Attacks per Second: 1.40"),
+        "removing 22% Attack Speed must restore base 1.40 APS:\n{replaced_as}"
+    );
+
+    // 2. 6-mod Physical Crossbow: removing T1 175% Phys% via Perfect Essence of Ice must drop
+    //    Physical Damage and total_dps dramatically instead of keeping stale 285-690!
+    let xbow = "\
+Item Class: Crossbows
+Rarity: Rare
+Dread Volley
+Infernal Crossbow
+--------
+Quality: +20% (augmented)
+Physical Damage: 285-690 (augmented)
+Critical Hit Chance: 5.00%
+Attacks per Second: 1.94 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+175% increased Physical Damage
+Adds 35 to 68 Physical Damage
+62% increased Physical Damage
++125 to Accuracy Rating
++6 to Level of all Projectile Skills
+21% increased Attack Speed
++32% to Critical Damage Bonus";
+    let xb_parsed = parse_poe2_item(xbow, &pdb).expect("parse crossbow");
+    let t1_phys_idx = xb_parsed
+        .mods
+        .iter()
+        .position(|m| m.text.contains("175% increased Physical Damage"))
+        .expect("175% phys prefix");
+    let bricked_xbow = synth::remove_mod_and_add_with_side(
+        xbow,
+        &xb_parsed,
+        Some(t1_phys_idx),
+        Some("Gain 29% of Damage as Extra Cold Damage"),
+        Some("prefix"),
+        true,
+        false,
+        false,
+    );
+    let br_parsed = parse_poe2_item(&bricked_xbow, &pdb).expect("reparse bricked crossbow");
+    assert!(
+        !bricked_xbow.contains("Physical Damage: 285-690"),
+        "removing 175% Phys on Crossbow must not keep stale 285-690 header:\n{bricked_xbow}"
+    );
+    assert!(
+        br_parsed.total_dps < xb_parsed.total_dps * 0.70,
+        "removing T1 175% Phys must drop Crossbow total DPS sharply ({:.1} vs orig {:.1})",
+        br_parsed.total_dps,
+        xb_parsed.total_dps
+    );
+}

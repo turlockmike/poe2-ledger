@@ -478,7 +478,9 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
     let is_atk_weapon = is_attack_weapon_slot(meta.slot_id);
     let (proj_a, proj_b, proj_c) = projected_defences(&root, &meta, false);
     let observed_es = (!is_atk_weapon && parsed.energy_shield > 0).then_some(parsed.energy_shield);
-    let projected_es = (!is_atk_weapon && proj_a > 0).then_some(proj_a);
+    let projected_es =
+        (!is_atk_weapon && (parsed.energy_shield > 0 || meta.base_es > 0) && proj_a > 0)
+            .then_some(proj_a.max(parsed.energy_shield));
 
     // Stage A: Local Factor Model (<0.2ms fast path for confident <5d items) with poe2price -m backup
     let proj_text_opt = project_unfinished_defences_for_poe2price(&req.item_text, &parsed);
@@ -1673,5 +1675,33 @@ Item Level: 82
         };
         assert!(!is_exceptional_uncorrupted(&corr_2s_gloves));
         assert!(!should_auto_fetch_live_comps(&corr_2s_gloves, 0.10, 90));
+    }
+
+    #[test]
+    fn jewel_with_percent_max_es_does_not_leak_projected_es_header() {
+        let dir = TestDir::new("jewel-no-proj-es");
+        let league = "Conquerors of Wraeclast";
+        let jewel_txt = "\
+Item Class: Jewels
+Rarity: Rare
+Soul Eye
+Sapphire
+--------
+Item Level: 80
+--------
+16% increased maximum Energy Shield
+14% increased Minion Damage
+8% increased Cast Speed";
+        let mut req = V3PriceRequest::new(jewel_txt, league, dir.0.clone(), 15.0, 380.0);
+        req.offline = true;
+        let verdict = price_item_v3(&req).expect("jewel v3 verdict");
+        assert_eq!(
+            verdict.observed_es, None,
+            "Jewel must have observed_es=None"
+        );
+        assert_eq!(
+            verdict.projected_es, None,
+            "Jewel with % increased max ES must NOT leak projected_es as armour ES"
+        );
     }
 }

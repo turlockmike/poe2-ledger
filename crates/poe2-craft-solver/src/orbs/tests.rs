@@ -794,7 +794,7 @@ fn regression_magic_alchemy_gloves_eldra_whittle_sceptre_lords_jewel_sevira_and_
     let pdb = Poe2Db::empty();
     let pr = SolverPrices::test_fixture();
 
-    // 1. Magic Helmet (`07_Helmet_INT.txt`) MUST NOT emit Orb of Alchemy (Normal ONLY)
+    // 1. Magic Helmet (`07_Helmet_INT.txt`) MUST allow Patch 0.5/1.0 Orb of Alchemy (Normal OR Magic -> 4-mod Rare)
     let magic_helm = concat!(
         "Item Class: Helmets\nRarity: Magic\nAncestral Tiara of the Lightning\n--------\n",
         "Energy Shield: 109\n--------\nItem Level: 80\n--------\n",
@@ -806,13 +806,13 @@ fn regression_magic_alchemy_gloves_eldra_whittle_sceptre_lords_jewel_sevira_and_
     let (pools_mh, _) = pdb.build_mod_pools(&p_mh.slot_key, meta_mh.ilvl);
     let rep_mh = compute_legal_moves(&p_mh, &st_mh, &meta_mh, &pr, &pools_mh);
     assert!(
-        !rep_mh.legal_moves.iter().any(|m| m.kind == "ALCHEMY"),
-        "Magic item MUST NOT allow Orb of Alchemy: {:?}",
+        rep_mh.legal_moves.iter().any(|m| m.kind == "ALCHEMY"),
+        "PoE2 1.0 Magic item MUST allow Orb of Alchemy (Normal or Magic -> 4-mod Rare): {:?}",
         rep_mh.legal_moves
     );
     assert!(
-        rep_mh.illegal_reasons.iter().any(|r| r.category == "Orb of Alchemy"),
-        "Magic item must explain why Orb of Alchemy is illegal"
+        !rep_mh.illegal_reasons.iter().any(|r| r.category == "Orb of Alchemy"),
+        "PoE2 1.0 Magic item must NOT list Orb of Alchemy as illegal"
     );
 
     // Normal Mace MUST still allow Orb of Alchemy

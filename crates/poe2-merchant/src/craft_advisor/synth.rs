@@ -483,6 +483,387 @@ fn strip_desecrated_footer(text: &str) -> String {
         .join("\n--------\n")
 }
 
+pub(crate) fn mod_touches_local_weapon(text: &str) -> bool {
+    for raw_part in text.split(" + ").flat_map(str::lines) {
+        let low = strip_inline_roll_ranges(raw_part).trim().to_ascii_lowercase();
+        if low.is_empty()
+            || low.contains("minion")
+            || low.contains("allies")
+            || low.contains("spell")
+            || low.contains("leeches")
+            || low.contains("gain ")
+            || low.contains("to attacks")
+            || low.contains("to spells")
+        {
+            continue;
+        }
+        if (low.contains("% increased physical damage")
+            && !low.contains("bleed")
+            && !low.contains("poison")
+            && !low.contains("taken"))
+            || (low.contains("adds ")
+                && (low.contains(" physical damage")
+                    || low.contains(" fire damage")
+                    || low.contains(" cold damage")
+                    || low.contains(" lightning damage")
+                    || low.contains(" chaos damage")))
+            || (low.contains("% increased attack speed")
+                && !low.contains("recently")
+                && !low.contains("while ")
+                && !low.contains("if "))
+            || (low.contains("% to critical hit chance") && low.contains('+'))
+            || (low.contains("% increased critical hit chance")
+                && !low.contains("recently")
+                && !low.contains("while ")
+                && !low.contains("if "))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[derive(Default, Clone, Copy)]
+struct LocalWeaponMods {
+    phys_pct: f64,
+    flat_phys_min: f64,
+    flat_phys_max: f64,
+    fire_min: f64,
+    fire_max: f64,
+    cold_min: f64,
+    cold_max: f64,
+    light_min: f64,
+    light_max: f64,
+    chaos_min: f64,
+    chaos_max: f64,
+    as_pct: f64,
+    flat_crit: f64,
+    inc_crit: f64,
+}
+
+fn parse_first_f64_in_str(s: &str) -> Option<f64> {
+    let bytes = s.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() && !bytes[i].is_ascii_digit() {
+        i += 1;
+    }
+    let start = i;
+    let mut has_dot = false;
+    while i < bytes.len() && (bytes[i].is_ascii_digit() || (!has_dot && bytes[i] == b'.')) {
+        if bytes[i] == b'.' {
+            has_dot = true;
+        }
+        i += 1;
+    }
+    (i > start).then(|| s[start..i].parse::<f64>().ok()).flatten()
+}
+
+fn parse_adds_two_f64(s: &str) -> Option<(f64, f64)> {
+    let low = s.to_ascii_lowercase();
+    let after_adds = low.split_once("adds ")?.1;
+    let (lhs, rhs) = after_adds.split_once(" to ")?;
+    let a = parse_first_f64_in_str(lhs)?;
+    let b = parse_first_f64_in_str(rhs)?;
+    Some((a.min(b), a.max(b)))
+}
+
+fn parse_header_dash_pairs(line: &str) -> Vec<(f64, f64)> {
+    let mut out = Vec::new();
+    let after_colon = line.split_once(':').map_or(line, |(_, r)| r);
+    for tok in after_colon.split(|c: char| c.is_whitespace() || c == ',') {
+        let t = tok.trim();
+        if let Some((a_s, b_s)) = t.split_once('-')
+            && let (Ok(a), Ok(b)) = (a_s.parse::<f64>(), b_s.parse::<f64>())
+            && a.is_finite()
+            && b.is_finite()
+        {
+            out.push((a.min(b), a.max(b)));
+        }
+    }
+    out
+}
+
+fn sum_local_weapon_mods(mods: &[ParsedMod]) -> LocalWeaponMods {
+    let mut acc = LocalWeaponMods::default();
+    for m in mods {
+        for raw_part in m.text.split(" + ").flat_map(str::lines) {
+            let clean = strip_inline_roll_ranges(raw_part);
+            let low = clean.trim().to_ascii_lowercase();
+            if low.is_empty()
+                || low.contains("minion")
+                || low.contains("allies")
+                || low.contains("spell")
+                || low.contains("leeches")
+                || low.contains("gain ")
+                || low.contains("to attacks")
+                || low.contains("to spells")
+            {
+                continue;
+            }
+            if low.contains("% increased physical damage")
+                && !low.contains("bleed")
+                && !low.contains("poison")
+                && !low.contains("taken")
+            {
+                if let Some(v) = parse_first_f64_in_str(&clean) {
+                    acc.phys_pct += v;
+                }
+            } else if low.contains("adds ") {
+                if let Some((lo, hi)) = parse_adds_two_f64(&clean) {
+                    if low.contains(" physical damage") {
+                        acc.flat_phys_min += lo;
+                        acc.flat_phys_max += hi;
+                    } else if low.contains(" fire damage") {
+                        acc.fire_min += lo;
+                        acc.fire_max += hi;
+                    } else if low.contains(" cold damage") {
+                        acc.cold_min += lo;
+                        acc.cold_max += hi;
+                    } else if low.contains(" lightning damage") {
+                        acc.light_min += lo;
+                        acc.light_max += hi;
+                    } else if low.contains(" chaos damage") {
+                        acc.chaos_min += lo;
+                        acc.chaos_max += hi;
+                    }
+                }
+            } else if low.contains("% increased attack speed")
+                && !low.contains("recently")
+                && !low.contains("while ")
+                && !low.contains("if ")
+            {
+                if let Some(v) = parse_first_f64_in_str(&clean) {
+                    acc.as_pct += v;
+                }
+            } else if low.contains("% to critical hit chance") && low.contains('+') {
+                if let Some(v) = parse_first_f64_in_str(&clean) {
+                    acc.flat_crit += v;
+                }
+            } else if low.contains("% increased critical hit chance")
+                && !low.contains("recently")
+                && !low.contains("while ")
+                && !low.contains("if ")
+                && let Some(v) = parse_first_f64_in_str(&clean)
+            {
+                acc.inc_crit += v;
+            }
+        }
+    }
+    acc
+}
+
+/// Update attack-weapon header lines (`Physical Damage:`, `Elemental Damage:`, `Chaos Damage:`,
+/// `Critical Hit Chance:`, `Attacks per Second:`) after an explicit local weapon mod change using
+/// exact PoE2 combat formulas + `base_items_1_0.json` so `Weapon DPS: #` stays 100% accurate.
+fn refresh_weapon_combat_headers(text: &str, orig_parsed: &ParsedItem) -> String {
+    let (_, orig_meta) = state_from_parsed(orig_parsed);
+    let is_weapon =
+        poe2_craft_solver::is_attack_weapon_slot(orig_meta.slot_id) || orig_parsed.total_dps > 0.0;
+    if !is_weapon {
+        return text.to_string();
+    }
+    let pdb = Poe2Db::empty();
+    let Ok(new_parsed) = parse_poe2_item(text, &pdb) else {
+        return text.to_string();
+    };
+    let (_, new_meta) = state_from_parsed(&new_parsed);
+
+    let orig_m = sum_local_weapon_mods(&orig_parsed.mods);
+    let new_m = sum_local_weapon_mods(&new_parsed.mods);
+
+    let mut orig_phys_hdr: Option<(f64, f64)> = None;
+    let mut orig_ele_sum: (f64, f64) = (0.0, 0.0);
+    let mut orig_chaos_hdr: Option<(f64, f64)> = None;
+    let mut orig_aps_hdr: Option<f64> = None;
+    let mut orig_crit_hdr: Option<f64> = None;
+
+    for line in text.lines() {
+        let t = line.trim();
+        if t.starts_with("Physical Damage:") {
+            orig_phys_hdr = parse_header_dash_pairs(t).into_iter().next();
+        } else if t.starts_with("Elemental Damage:")
+            || t.starts_with("Fire Damage:")
+            || t.starts_with("Cold Damage:")
+            || t.starts_with("Lightning Damage:")
+        {
+            for (a, b) in parse_header_dash_pairs(t) {
+                orig_ele_sum.0 += a;
+                orig_ele_sum.1 += b;
+            }
+        } else if t.starts_with("Chaos Damage:") {
+            orig_chaos_hdr = parse_header_dash_pairs(t).into_iter().next();
+        } else if t.starts_with("Attacks per Second:") {
+            orig_aps_hdr = parse_first_f64_in_str(t);
+        } else if t.starts_with("Critical Hit Chance:") {
+            orig_crit_hdr = parse_first_f64_in_str(t);
+        }
+    }
+
+    let spec_opt = poe2_craft_solver::base_items_db().lookup(&orig_parsed.base_type);
+
+    let orig_q_mult = 1.0 + f64::from(orig_parsed.quality) * 0.01;
+    let orig_phys_mult =
+        (1.0 + (orig_m.phys_pct + f64::from(orig_meta.weapon_rune_phys_inc)) * 0.01) * orig_q_mult;
+    let (base_pmin, base_pmax) = match spec_opt {
+        Some(s) if s.phys_max > 0.0 => (s.phys_min, s.phys_max),
+        _ => match orig_phys_hdr {
+            Some((lo, hi)) if orig_phys_mult > 1e-6 => {
+                let bp_lo = (lo / orig_phys_mult - orig_m.flat_phys_min).max(0.0);
+                let bp_hi = (hi / orig_phys_mult - orig_m.flat_phys_max).max(bp_lo);
+                (bp_lo, bp_hi)
+            }
+            _ => (0.0, 0.0),
+        },
+    };
+    let base_aps = match spec_opt {
+        Some(s) if s.aps > 0.0 => s.aps,
+        _ => orig_aps_hdr
+            .map(|a| a / (1.0 + orig_m.as_pct * 0.01).max(1e-6))
+            .unwrap_or(0.0),
+    };
+    let base_crit = match spec_opt {
+        Some(s) if s.crit > 0.0 => s.crit,
+        _ => orig_crit_hdr
+            .map(|c| (c / (1.0 + orig_m.inc_crit * 0.01).max(1e-6) - orig_m.flat_crit).max(0.0))
+            .unwrap_or(0.0),
+    };
+
+    // Preserve any non-explicit elemental/chaos damage (e.g. socketed elemental runes or innate base ele).
+    let orig_exp_ele_min = orig_m.fire_min + orig_m.cold_min + orig_m.light_min;
+    let orig_exp_ele_max = orig_m.fire_max + orig_m.cold_max + orig_m.light_max;
+    let extra_ele_min = (orig_ele_sum.0 - orig_exp_ele_min).max(0.0);
+    let extra_ele_max = (orig_ele_sum.1 - orig_exp_ele_max).max(0.0);
+    let (extra_chaos_min, extra_chaos_max) = match orig_chaos_hdr {
+        Some((lo, hi)) => (
+            (lo - orig_m.chaos_min).max(0.0),
+            (hi - orig_m.chaos_max).max(0.0),
+        ),
+        None => (0.0, 0.0),
+    };
+
+    let new_q_mult = 1.0 + f64::from(new_parsed.quality) * 0.01;
+    let new_phys_mult =
+        (1.0 + (new_m.phys_pct + f64::from(new_meta.weapon_rune_phys_inc)) * 0.01) * new_q_mult;
+    let new_phys = (base_pmax + new_m.flat_phys_max > 0.0).then(|| {
+        let lo = ((base_pmin + new_m.flat_phys_min) * new_phys_mult)
+            .round()
+            .max(1.0) as i32;
+        let hi = ((base_pmax + new_m.flat_phys_max) * new_phys_mult)
+            .round()
+            .max(f64::from(lo)) as i32;
+        let aug = new_parsed.quality > 0
+            || new_m.phys_pct > 0.0
+            || new_meta.weapon_rune_phys_inc > 0
+            || new_m.flat_phys_max > 0.0;
+        if aug {
+            format!("Physical Damage: {lo}-{hi} (augmented)")
+        } else {
+            format!("Physical Damage: {lo}-{hi}")
+        }
+    });
+
+    let mut ele_pairs: Vec<String> = Vec::new();
+    for (lo, hi) in [
+        (new_m.fire_min, new_m.fire_max),
+        (new_m.cold_min, new_m.cold_max),
+        (new_m.light_min, new_m.light_max),
+        (extra_ele_min, extra_ele_max),
+    ] {
+        if hi >= 1.0 {
+            let l = lo.round().max(1.0) as i32;
+            let h = hi.round().max(f64::from(l)) as i32;
+            ele_pairs.push(format!("{l}-{h}"));
+        }
+    }
+    let new_ele = (!ele_pairs.is_empty())
+        .then(|| format!("Elemental Damage: {} (augmented)", ele_pairs.join(", ")));
+
+    let c_min = new_m.chaos_min + extra_chaos_min;
+    let c_max = new_m.chaos_max + extra_chaos_max;
+    let new_chaos = (c_max >= 1.0).then(|| {
+        let l = c_min.round().max(1.0) as i32;
+        let h = c_max.round().max(f64::from(l)) as i32;
+        format!("Chaos Damage: {l}-{h} (augmented)")
+    });
+
+    let new_aps = (base_aps > 0.0).then(|| {
+        let aps = base_aps * (1.0 + new_m.as_pct * 0.01);
+        if new_m.as_pct > 0.0 {
+            format!("Attacks per Second: {aps:.2} (augmented)")
+        } else {
+            format!("Attacks per Second: {aps:.2}")
+        }
+    });
+
+    let new_crit = (base_crit > 0.0).then(|| {
+        let crit = (base_crit + new_m.flat_crit) * (1.0 + new_m.inc_crit * 0.01);
+        if new_m.flat_crit > 0.0 || new_m.inc_crit > 0.0 {
+            format!("Critical Hit Chance: {crit:.2}% (augmented)")
+        } else {
+            format!("Critical Hit Chance: {crit:.2}%")
+        }
+    });
+
+    let mut out_lines: Vec<String> = Vec::new();
+    let mut emitted_ele = false;
+    let mut emitted_chaos = false;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("Physical Damage:") {
+            if let Some(ref p_line) = new_phys {
+                out_lines.push(p_line.clone());
+            } else {
+                out_lines.push(line.to_string());
+            }
+            if !emitted_ele
+                && let Some(ref e_line) = new_ele
+            {
+                out_lines.push(e_line.clone());
+                emitted_ele = true;
+            }
+            if !emitted_chaos
+                && let Some(ref c_line) = new_chaos
+            {
+                out_lines.push(c_line.clone());
+                emitted_chaos = true;
+            }
+        } else if trimmed.starts_with("Elemental Damage:")
+            || trimmed.starts_with("Fire Damage:")
+            || trimmed.starts_with("Cold Damage:")
+            || trimmed.starts_with("Lightning Damage:")
+        {
+            if !emitted_ele
+                && let Some(ref e_line) = new_ele
+            {
+                out_lines.push(e_line.clone());
+                emitted_ele = true;
+            }
+        } else if trimmed.starts_with("Chaos Damage:") {
+            if !emitted_chaos
+                && let Some(ref c_line) = new_chaos
+            {
+                out_lines.push(c_line.clone());
+                emitted_chaos = true;
+            }
+        } else if trimmed.starts_with("Attacks per Second:") {
+            if let Some(ref a_line) = new_aps {
+                out_lines.push(a_line.clone());
+            } else {
+                out_lines.push(line.to_string());
+            }
+        } else if trimmed.starts_with("Critical Hit Chance:") {
+            if let Some(ref cr_line) = new_crit {
+                out_lines.push(cr_line.clone());
+            } else {
+                out_lines.push(line.to_string());
+            }
+        } else {
+            out_lines.push(line.to_string());
+        }
+    }
+    out_lines.join("\n")
+}
+
 fn mod_touches_local_defence(text: &str) -> bool {
     let low = text.to_ascii_lowercase();
     (low.contains("energy shield")
@@ -826,6 +1207,7 @@ pub fn remove_mod_and_add_with_side(
     let mut any_desecrated = mark_desecrated;
     let mut removed_desecrated = false;
     let mut defence_changed = false;
+    let mut weapon_changed = false;
     let mut removed_horror = false;
 
     for (idx, m) in parsed.mods.iter().enumerate() {
@@ -835,6 +1217,9 @@ pub fn remove_mod_and_add_with_side(
             }
             if mod_touches_local_defence(&m.text) {
                 defence_changed = true;
+            }
+            if mod_touches_local_weapon(&m.text) {
+                weapon_changed = true;
             }
             if is_horror_augment_mod(&m.text) {
                 removed_horror = true;
@@ -866,6 +1251,9 @@ pub fn remove_mod_and_add_with_side(
     {
         if mod_touches_local_defence(added) {
             defence_changed = true;
+        }
+        if mod_touches_local_weapon(added) {
+            weapon_changed = true;
         }
         if let Some(entry) = build_synth_mod_entry(
             &parsed.slot_key,
@@ -907,10 +1295,12 @@ pub fn remove_mod_and_add_with_side(
         }
     }
     if defence_changed {
-        refresh_armour_defence_headers(&rebuilt, parsed, None, None)
-    } else {
-        rebuilt
+        rebuilt = refresh_armour_defence_headers(&rebuilt, parsed, None, None);
     }
+    if weapon_changed {
+        rebuilt = refresh_weapon_combat_headers(&rebuilt, parsed);
+    }
+    rebuilt
 }
 
 /// Atomically append `1..=4` (or any slice of) new explicit modifiers to an item in ONE pass,
@@ -930,6 +1320,7 @@ pub fn add_mods_with_sides(
     let mut entries: Vec<SynthModEntry> = Vec::with_capacity(parsed.mods.len() + added.len());
     let mut any_fractured = parsed.fractured_item;
     let mut defence_changed = false;
+    let mut weapon_changed = false;
 
     for m in &parsed.mods {
         if m.fractured {
@@ -953,6 +1344,9 @@ pub fn add_mods_with_sides(
             if mod_touches_local_defence(line) {
                 defence_changed = true;
             }
+            if mod_touches_local_weapon(line) {
+                weapon_changed = true;
+            }
             if let Some(entry) =
                 build_synth_mod_entry(&parsed.slot_key, side_opt, line, 0, false, false, false)
             {
@@ -971,10 +1365,12 @@ pub fn add_mods_with_sides(
         rebuilt = set_item_rarity_and_base(&rebuilt, "Magic", &parsed.base_type);
     }
     if defence_changed {
-        refresh_armour_defence_headers(&rebuilt, parsed, None, None)
-    } else {
-        rebuilt
+        rebuilt = refresh_armour_defence_headers(&rebuilt, parsed, None, None);
     }
+    if weapon_changed {
+        rebuilt = refresh_weapon_combat_headers(&rebuilt, parsed);
+    }
+    rebuilt
 }
 
 /// Atomically append TWO new explicit modifiers (`add_mod_a`, `add_mod_b`) to an item in ONE pass
@@ -1024,6 +1420,7 @@ pub fn strip_unfractured_mods_and_add_with_sides(
     let mut entries: Vec<SynthModEntry> = Vec::with_capacity(parsed.mods.len() + added.len());
     let mut any_fractured = parsed.fractured_item;
     let mut defence_changed = false;
+    let mut weapon_changed = false;
     let mut removed_horror = false;
 
     for m in &parsed.mods {
@@ -1044,6 +1441,9 @@ pub fn strip_unfractured_mods_and_add_with_sides(
             if mod_touches_local_defence(&m.text) {
                 defence_changed = true;
             }
+            if mod_touches_local_weapon(&m.text) {
+                weapon_changed = true;
+            }
             if is_horror_augment_mod(&m.text) {
                 removed_horror = true;
             }
@@ -1056,6 +1456,9 @@ pub fn strip_unfractured_mods_and_add_with_sides(
             if mod_touches_local_defence(line) {
                 defence_changed = true;
             }
+            if mod_touches_local_weapon(line) {
+                weapon_changed = true;
+            }
             if let Some(entry) =
                 build_synth_mod_entry(&parsed.slot_key, side_opt, line, 0, false, false, false)
             {
@@ -1065,7 +1468,7 @@ pub fn strip_unfractured_mods_and_add_with_sides(
     }
 
     let explicit_lines = render_explicit_entries(&entries, &parsed.slot_key);
-    let rebuilt = set_item_rarity_and_base(
+    let mut rebuilt = set_item_rarity_and_base(
         &rebuild_item_with_explicit_lines(base_text, &explicit_lines, any_fractured),
         new_rarity,
         &parsed.base_type,
@@ -1085,10 +1488,12 @@ pub fn strip_unfractured_mods_and_add_with_sides(
         }
     }
     if defence_changed {
-        refresh_armour_defence_headers(&rebuilt, parsed, None, None)
-    } else {
-        rebuilt
+        rebuilt = refresh_armour_defence_headers(&rebuilt, parsed, None, None);
     }
+    if weapon_changed {
+        rebuilt = refresh_weapon_combat_headers(&rebuilt, parsed);
+    }
+    rebuilt
 }
 
 /// Apply `Fracturing Orb` to existing explicit modifier `mod_idx`: preserves exact modifier order,
@@ -1131,11 +1536,15 @@ pub fn fracture_mod_and_reveal_two_forgemarks(
 ) -> String {
     let mut entries: Vec<SynthModEntry> = Vec::with_capacity(parsed.mods.len());
     let mut defence_changed = false;
+    let mut weapon_changed = false;
 
     for (idx, m) in parsed.mods.iter().enumerate() {
         if idx == remove_idx_a || idx == remove_idx_b {
             if mod_touches_local_defence(&m.text) {
                 defence_changed = true;
+            }
+            if mod_touches_local_weapon(&m.text) {
+                weapon_changed = true;
             }
             continue;
         }
@@ -1160,6 +1569,9 @@ pub fn fracture_mod_and_reveal_two_forgemarks(
             if mod_touches_local_defence(added) {
                 defence_changed = true;
             }
+            if mod_touches_local_weapon(added) {
+                weapon_changed = true;
+            }
             let side_opt = parsed.mods.get(removed_idx).map(|m| m.side.as_str());
             if let Some(entry) = build_synth_mod_entry(
                 &parsed.slot_key,
@@ -1176,12 +1588,14 @@ pub fn fracture_mod_and_reveal_two_forgemarks(
     }
 
     let explicit_lines = render_explicit_entries(&entries, &parsed.slot_key);
-    let rebuilt = rebuild_item_with_explicit_lines(base_text, &explicit_lines, true);
+    let mut rebuilt = rebuild_item_with_explicit_lines(base_text, &explicit_lines, true);
     if defence_changed {
-        refresh_armour_defence_headers(&rebuilt, parsed, None, None)
-    } else {
-        rebuilt
+        rebuilt = refresh_armour_defence_headers(&rebuilt, parsed, None, None);
     }
+    if weapon_changed {
+        rebuilt = refresh_weapon_combat_headers(&rebuilt, parsed);
+    }
+    rebuilt
 }
 
 /// Socket `Astrid's Creativity` permanently into 1 rune socket: inserts
@@ -1391,11 +1805,15 @@ pub fn remove_two_mods_and_add(
     let mut entries: Vec<SynthModEntry> = Vec::with_capacity(parsed.mods.len() + 2);
     let mut any_fractured = mark_fractured || parsed.fractured_item;
     let mut defence_changed = false;
+    let mut weapon_changed = false;
 
     for (idx, m) in parsed.mods.iter().enumerate() {
         if idx == remove_idx_a || idx == remove_idx_b {
             if mod_touches_local_defence(&m.text) {
                 defence_changed = true;
+            }
+            if mod_touches_local_weapon(&m.text) {
+                weapon_changed = true;
             }
             continue;
         }
@@ -1422,6 +1840,9 @@ pub fn remove_two_mods_and_add(
             if mod_touches_local_defence(added) {
                 defence_changed = true;
             }
+            if mod_touches_local_weapon(added) {
+                weapon_changed = true;
+            }
             let side_opt = parsed.mods.get(removed_idx).map(|m| m.side.as_str());
             if let Some(entry) = build_synth_mod_entry(
                 &parsed.slot_key,
@@ -1447,10 +1868,12 @@ pub fn remove_two_mods_and_add(
         rebuilt = set_item_rarity_and_base(&rebuilt, "Magic", &parsed.base_type);
     }
     if defence_changed {
-        refresh_armour_defence_headers(&rebuilt, parsed, None, None)
-    } else {
-        rebuilt
+        rebuilt = refresh_armour_defence_headers(&rebuilt, parsed, None, None);
     }
+    if weapon_changed {
+        rebuilt = refresh_weapon_combat_headers(&rebuilt, parsed);
+    }
+    rebuilt
 }
 
 /// Divide every numeric value in `line` by `1 + quality_pct / 100` to recover the unscaled

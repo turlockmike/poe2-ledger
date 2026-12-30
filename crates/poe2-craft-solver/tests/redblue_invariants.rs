@@ -504,6 +504,7 @@ fn inv_01b_magic_1mod_and_2mod_legality_matrix() {
             ACT_STOP,
             ACT_AUGMENT,
             ACT_REGAL,
+            ACT_ALCHEMY,
             ACT_G_ESSENCE,
             ACT_ANNUL,
             poe2_craft_solver::solver::ACT_HIDE_S_35,
@@ -511,15 +512,15 @@ fn inv_01b_magic_1mod_and_2mod_legality_matrix() {
         ]
         .into_iter()
         .collect(),
-        "1-mod Magic must ONLY allow {{STOP, AUGMENT, REGAL, G_ESSENCE, ANNUL, HIDE_S_35, HIDE_S_50}} (NEVER Alchemy), got {:?}",
+        "1-mod Magic must allow {{STOP, AUGMENT, REGAL, ALCHEMY, G_ESSENCE, ANNUL, HIDE_S_35, HIDE_S_50}}, got {:?}",
         acts
     );
     assert!(
-        !kinds1.contains(&ACT_ALCHEMY),
-        "Orb of Alchemy works on Normal items ONLY — NEVER Magic items"
+        kinds1.contains(&ACT_ALCHEMY),
+        "PoE2 1.0 Orb of Alchemy works on both Normal and Magic items"
     );
 
-    // 2-mod Magic (1P + 1S, unfractured i82): ONLY {STOP, REGAL, G_ESSENCE, ANNUL_P, ANNUL_S, HIDE_35, HIDE_50, HIDE_S_35, HIDE_S_50}
+    // 2-mod Magic (1P + 1S, unfractured i82): {STOP, REGAL, ALCHEMY, G_ESSENCE, ANNUL_P, ANNUL_S, HIDE_35, HIDE_50, HIDE_S_35, HIDE_S_50}
     let m2 = CraftState::from_slice(&[
         pack_mod(0, FAM_PCT_ES, 1, 65, 95, 0),
         pack_mod(1, FAM_GOOD_RES_T1, 1, 60, 38, 0),
@@ -532,6 +533,7 @@ fn inv_01b_magic_1mod_and_2mod_legality_matrix() {
         [
             ACT_STOP,
             ACT_REGAL,
+            ACT_ALCHEMY,
             ACT_G_ESSENCE,
             poe2_craft_solver::solver::ACT_ANNUL_P,
             poe2_craft_solver::solver::ACT_ANNUL_S,
@@ -542,12 +544,12 @@ fn inv_01b_magic_1mod_and_2mod_legality_matrix() {
         ]
         .into_iter()
         .collect(),
-        "2-mod Magic must ONLY allow {{STOP, REGAL, G_ESSENCE, ANNUL_P, ANNUL_S, HIDE_35, HIDE_50, HIDE_S_35, HIDE_S_50}} (no AUGMENT, no ALCHEMY), got {:?}",
+        "2-mod Magic must allow {{STOP, REGAL, ALCHEMY, G_ESSENCE, ANNUL_P, ANNUL_S, HIDE_35, HIDE_50, HIDE_S_35, HIDE_S_50}} (no AUGMENT), got {:?}",
         acts
     );
     assert!(
-        !kinds2.contains(&ACT_ALCHEMY),
-        "2-mod Magic must NOT allow Orb of Alchemy"
+        kinds2.contains(&ACT_ALCHEMY),
+        "PoE2 1.0 2-mod Magic must allow Orb of Alchemy"
     );
     assert!(
         !kinds2.contains(&ACT_AUGMENT),

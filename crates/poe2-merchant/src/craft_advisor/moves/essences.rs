@@ -49,11 +49,20 @@ fn removals(
         .map(|&i| is_unrevealed_mod(&ctx.parsed.mods[i]))
         .collect();
     let has_unrev = is_unrev.iter().any(|&u| u);
-    // Only the removal of the weakest mod is priced, the others follow from its price and their factors.
+    // Only the removal of the weakest mod is priced, the others follow from its price and their factors
+    // (skip `RelativeToAnchor` on attack weapons whose targets touch local weapon DPS, since distinct
+    // local Phys%/Flat/AS mods produce distinct refreshed `Weapon DPS: #` headers).
     let weakest = (0..factors.len())
         .min_by(|&a, &b| factors[a].total_cmp(&factors[b]))
         .unwrap_or(0);
-    let use_anchor = !has_unrev && !ctx.mod_factors.is_empty() && targets.len() >= 2;
+    let has_multi_local_weapon = poe2_craft_solver::is_attack_weapon_slot(ctx.slot_id)
+        && targets
+            .iter()
+            .filter(|&&i| crate::craft_advisor::synth::mod_touches_local_weapon(&ctx.parsed.mods[i].text))
+            .count()
+            >= 2;
+    let use_anchor =
+        !has_unrev && !has_multi_local_weapon && !ctx.mod_factors.is_empty() && targets.len() >= 2;
     let outcomes = targets
         .iter()
         .zip(&factors)
