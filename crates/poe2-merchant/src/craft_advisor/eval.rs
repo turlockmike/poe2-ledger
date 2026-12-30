@@ -31,8 +31,73 @@ use crate::v3_pricer::{V3PriceSource, V3PriceVerdict};
 use poe2_craft_solver::{
     Poe2Db, SolverPrices, is_attack_weapon_slot, parse_poe2_item, state_from_parsed,
 };
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+
+struct ScopedHashCacheState {
+    depth: usize,
+    canon: HashMap<String, String>,
+    norm: HashMap<String, String>,
+}
+
+thread_local! {
+    static SCOPED_HASH_CACHE: RefCell<ScopedHashCacheState> = RefCell::new(ScopedHashCacheState {
+        depth: 0,
+        canon: HashMap::new(),
+        norm: HashMap::new(),
+    });
+}
+
+/// RAII guard enabling thread-local per-solve memoization of [`canonical_state_hash`] and
+/// normalized-text hashes across `prune_dominated_candidates`, `collect_unique_outcome_texts`,
+/// `compute_policy_continuations`, `build_policy_action`, and `score_candidates_with_policy_and_cycles`.
+/// Clears automatically on `Drop` so memory never grows unbounded across solves.
+pub(crate) struct ScopedHashCacheGuard;
+
+pub(crate) fn enter_scoped_hash_cache() -> ScopedHashCacheGuard {
+    SCOPED_HASH_CACHE.with(|cell| {
+        let mut st = cell.borrow_mut();
+        st.depth += 1;
+    });
+    ScopedHashCacheGuard
+}
+
+impl Drop for ScopedHashCacheGuard {
+    fn drop(&mut self) {
+        SCOPED_HASH_CACHE.with(|cell| {
+            let mut st = cell.borrow_mut();
+            st.depth = st.depth.saturating_sub(1);
+            if st.depth == 0 {
+                st.canon.clear();
+                st.norm.clear();
+            }
+        });
+    }
+}
+
+fn normalized_text_hash_cached(item_text: &str) -> String {
+    let hit = SCOPED_HASH_CACHE.with(|cell| {
+        let st = cell.borrow();
+        if st.depth > 0 {
+            st.norm.get(item_text).cloned()
+        } else {
+            None
+        }
+    });
+    if let Some(h) = hit {
+        return h;
+    }
+    let norm = normalize_ctrl_alt_c_for_poe2price(item_text);
+    let h = hash_item_text(&norm);
+    SCOPED_HASH_CACHE.with(|cell| {
+        let mut st = cell.borrow_mut();
+        if st.depth > 0 && st.norm.len() < 4096 {
+            st.norm.insert(item_text.to_string(), h.clone());
+        }
+    });
+    h
+}
 
 /// Maximum unique synthesized outcome texts priced per Craft Advisor solve (prioritized by
 /// candidate move order). Native local-model scoring runs in `<0.05ms`/item, so 96 outcomes
@@ -139,6 +204,17 @@ pub struct PolicyContinuations {
 /// sorts explicit modifier lines lexicographically so removing a modifier and re-adding it at the
 /// end of the explicit block still hashes identically to the original state.
 pub fn canonical_state_hash(item_text: &str) -> String {
+    let hit = SCOPED_HASH_CACHE.with(|cell| {
+        let st = cell.borrow();
+        if st.depth > 0 {
+            st.canon.get(item_text).cloned()
+        } else {
+            None
+        }
+    });
+    if let Some(h) = hit {
+        return h;
+    }
     let norm = normalize_ctrl_alt_c_for_poe2price(item_text);
     let mut sections: Vec<Vec<&str>> = Vec::with_capacity(8);
     let mut cur: Vec<&str> = Vec::with_capacity(8);
@@ -193,41 +269,59 @@ pub fn canonical_state_hash(item_text: &str) -> String {
             }
         }
     }
-    hash_item_text(&buf)
+    let h = hash_item_text(&buf);
+    SCOPED_HASH_CACHE.with(|cell| {
+        let mut st = cell.borrow_mut();
+        if st.depth > 0 && st.canon.len() < 4096 {
+            st.canon.insert(item_text.to_string(), h.clone());
+        }
+    });
+    h
+}
+
+#[inline]
+fn contains_ascii_ci(haystack: &str, needle_lower: &[u8]) -> bool {
+    let hb = haystack.as_bytes();
+    let nl = needle_lower.len();
+    if nl == 0 || hb.len() < nl {
+        return false;
+    }
+    hb.windows(nl).any(|w| w.eq_ignore_ascii_case(needle_lower))
+}
+
+#[inline]
+fn starts_with_ascii_ci(s: &str, prefix_lower: &[u8]) -> bool {
+    let sb = s.as_bytes();
+    sb.len() >= prefix_lower.len() && sb[..prefix_lower.len()].eq_ignore_ascii_case(prefix_lower)
 }
 
 fn is_canon_rune_section(lines: &[&str]) -> bool {
     !lines.is_empty()
-        && lines.iter().all(|l| {
-            let low = l.to_ascii_lowercase();
-            low.contains("(rune)") || low.contains("bonded:")
-        })
+        && lines
+            .iter()
+            .all(|l| contains_ascii_ci(l, b"(rune)") || contains_ascii_ci(l, b"bonded:"))
 }
 
 fn is_canon_implicit_or_enchant_section(lines: &[&str]) -> bool {
     !lines.is_empty()
         && lines.iter().all(|l| {
-            let low = l.to_ascii_lowercase();
-            low.contains("(implicit)")
-                || low.contains("(enchant)")
-                || low.starts_with("grants skill: level ")
-                || low == "grants skill: raise shield"
-                || low == "grants skill: parry"
+            contains_ascii_ci(l, b"(implicit)")
+                || contains_ascii_ci(l, b"(enchant)")
+                || starts_with_ascii_ci(l, b"grants skill: level ")
+                || l.eq_ignore_ascii_case("grants skill: raise shield")
+                || l.eq_ignore_ascii_case("grants skill: parry")
         })
 }
 
 fn is_canon_footer_section(lines: &[&str]) -> bool {
     !lines.is_empty()
         && lines.iter().all(|l| {
-            matches!(
-                l.to_ascii_lowercase().as_str(),
-                "fractured item"
-                    | "corrupted"
-                    | "mirrored"
-                    | "sanctified"
-                    | "unidentified"
-                    | "desecrated"
-            )
+            l.eq_ignore_ascii_case("fractured item")
+                || l.eq_ignore_ascii_case("corrupted")
+                || l.eq_ignore_ascii_case("mirrored")
+                || l.eq_ignore_ascii_case("sanctified")
+                || l.eq_ignore_ascii_case("unidentified")
+                || l.eq_ignore_ascii_case("desecrated")
         })
 }
 
@@ -392,8 +486,7 @@ pub fn collect_unique_outcome_texts(
                 continue;
             }
             if let Some(ref txt) = out.synthesized_text {
-                let norm = normalize_ctrl_alt_c_for_poe2price(txt);
-                let h = hash_item_text(&norm);
+                let h = normalized_text_hash_cached(txt);
                 if !hash_to_idx.contains_key(&h) && !needed.iter().any(|(nh, _)| nh == &h) {
                     needed.push((h, txt.clone()));
                 }
@@ -559,11 +652,11 @@ pub fn price_outcome_texts_with_loaded_model(
         (best_div.is_finite() && best_div > 0.0).then_some(best_div)
     };
 
-    let n_threads = if texts.len() >= 48 {
+    let n_threads = if texts.len() >= 16 {
         std::thread::available_parallelism()
             .map_or(1, |n| n.get())
             .min(4)
-            .min(texts.len() / 12)
+            .min(texts.len() / 8)
             .max(1)
     } else {
         1
@@ -935,6 +1028,7 @@ where
         return PolicyContinuations::default();
     }
     let _pool_cache_guard = crate::craft_advisor::pool_eval::enter_scoped_pool_cache();
+    let _hash_cache_guard = enter_scoped_hash_cache();
 
     let root_unified = if pricing.fair_div.is_finite() && pricing.fair_div > 0.0 {
         pricing.fair_div
@@ -1131,8 +1225,7 @@ where
             if ch == root_canon_hash || !queued_hashes.insert(ch.clone()) {
                 return true;
             }
-            let raw_norm = normalize_ctrl_alt_c_for_poe2price(txt);
-            let raw_norm_hash = hash_item_text(&raw_norm);
+            let raw_norm_hash = normalized_text_hash_cached(txt);
 
             let est_v0 = v0_by_canon_hash.get(&ch).copied().unwrap_or_else(|| {
                 match out.algebra {
@@ -1201,7 +1294,7 @@ where
         if batch.is_empty() || cap == 0 {
             return out;
         }
-        let n_expand_threads = if batch.len() >= 8 {
+        let n_expand_threads = if batch.len() >= 4 {
             std::thread::available_parallelism()
                 .map_or(1, |n| n.get())
                 .min(4)
@@ -1233,6 +1326,7 @@ where
                         scope.spawn(move || {
                             let _guard = cache_clone
                                 .map(crate::craft_advisor::pool_eval::attach_scoped_pool_cache);
+                            let _hguard = enter_scoped_hash_cache();
                             chunk.iter().map(expand_ref).collect::<Vec<_>>()
                         })
                     })
@@ -1864,8 +1958,7 @@ pub fn score_candidates_with_policy_and_cycles(
                 // Resolved in Pass 2 from anchor_outcome_idx
                 0.0
             } else if let Some(ref txt) = out.synthesized_text {
-                let norm = normalize_ctrl_alt_c_for_poe2price(txt);
-                let h = hash_item_text(&norm);
+                let h = normalized_text_hash_cached(txt);
                 let ml_opt = collected
                     .hash_to_idx
                     .get(&h)
@@ -1959,7 +2052,7 @@ pub fn score_candidates_with_policy_and_cycles(
                 }
                 if let Some(ref txt) = out.synthesized_text {
                     let ch = canonical_state_hash(txt);
-                    let raw_h = hash_item_text(&normalize_ctrl_alt_c_for_poe2price(txt));
+                    let raw_h = normalized_text_hash_cached(txt);
                     let cont_opt = continuations.get(&ch).or_else(|| continuations.get(&raw_h));
                     let exact_v_opt = rm_eval_opt
                         .and_then(|rm| rm.state_values.get(&ch).copied())

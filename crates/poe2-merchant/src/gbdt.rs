@@ -286,6 +286,149 @@ impl SlotGbdtModel {
             .iter()
             .position(|fnm| fnm.eq_ignore_ascii_case(key))
     }
+
+    /// Bit-exact little-endian binary serialization for the mtime-validated `local_factor_model.bin`
+    /// sidecar cache (zero external dependencies, `#![forbid(unsafe_code)]`).
+    pub(crate) fn encode_binary(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&(self.feature_names.len() as u32).to_le_bytes());
+        for s in &self.feature_names {
+            let b = s.as_bytes();
+            out.extend_from_slice(&(b.len() as u32).to_le_bytes());
+            out.extend_from_slice(b);
+        }
+        out.extend_from_slice(&self.base_score.to_le_bytes());
+        out.extend_from_slice(&self.learning_rate.to_le_bytes());
+        out.extend_from_slice(&(self.trees.len() as u32).to_le_bytes());
+        for tree in &self.trees {
+            out.extend_from_slice(&(tree.nodes.len() as u32).to_le_bytes());
+            for node in &tree.nodes {
+                out.extend_from_slice(&node.feature_idx.to_le_bytes());
+                out.extend_from_slice(&node.threshold.to_le_bytes());
+                out.extend_from_slice(&node.left.to_le_bytes());
+                out.extend_from_slice(&node.right.to_le_bytes());
+                out.extend_from_slice(&node.value.to_le_bytes());
+            }
+        }
+        out.extend_from_slice(&(self.train_samples as u64).to_le_bytes());
+        out.extend_from_slice(&self.train_mae_log.to_le_bytes());
+        out.extend_from_slice(&self.min_train_log_ex.to_le_bytes());
+        out.extend_from_slice(&self.max_train_log_ex.to_le_bytes());
+        out.extend_from_slice(&self.rare_ref_affix_count.to_le_bytes());
+        out.extend_from_slice(&self.affix_count_cap.to_le_bytes());
+        out.extend_from_slice(&(self.disjoint_unsupported_pairs.len() as u32).to_le_bytes());
+        for &(a, b) in &self.disjoint_unsupported_pairs {
+            out.extend_from_slice(&a.to_le_bytes());
+            out.extend_from_slice(&b.to_le_bytes());
+        }
+    }
+
+    /// Bit-exact little-endian binary deserialization matching [`Self::encode_binary`].
+    pub(crate) fn decode_binary(cur: &mut &[u8]) -> Option<Self> {
+        let take_u32 = |c: &mut &[u8]| -> Option<u32> {
+            let (head, rest) = c.split_at_checked(4)?;
+            *c = rest;
+            Some(u32::from_le_bytes([head[0], head[1], head[2], head[3]]))
+        };
+        let take_u64 = |c: &mut &[u8]| -> Option<u64> {
+            let (head, rest) = c.split_at_checked(8)?;
+            *c = rest;
+            Some(u64::from_le_bytes([
+                head[0], head[1], head[2], head[3], head[4], head[5], head[6], head[7],
+            ]))
+        };
+        let take_f64 = |c: &mut &[u8]| -> Option<f64> {
+            let (head, rest) = c.split_at_checked(8)?;
+            *c = rest;
+            Some(f64::from_le_bytes([
+                head[0], head[1], head[2], head[3], head[4], head[5], head[6], head[7],
+            ]))
+        };
+        let take_i16 = |c: &mut &[u8]| -> Option<i16> {
+            let (head, rest) = c.split_at_checked(2)?;
+            *c = rest;
+            Some(i16::from_le_bytes([head[0], head[1]]))
+        };
+        let take_u16 = |c: &mut &[u8]| -> Option<u16> {
+            let (head, rest) = c.split_at_checked(2)?;
+            *c = rest;
+            Some(u16::from_le_bytes([head[0], head[1]]))
+        };
+        let take_str = |c: &mut &[u8]| -> Option<String> {
+            let len = take_u32(c)? as usize;
+            let (head, rest) = c.split_at_checked(len)?;
+            *c = rest;
+            std::str::from_utf8(head).ok().map(str::to_string)
+        };
+
+        let n_feats = take_u32(cur)? as usize;
+        if n_feats > 4096 {
+            return None;
+        }
+        let mut feature_names = Vec::with_capacity(n_feats);
+        for _ in 0..n_feats {
+            feature_names.push(take_str(cur)?);
+        }
+        let base_score = take_f64(cur)?;
+        let learning_rate = take_f64(cur)?;
+        let n_trees = take_u32(cur)? as usize;
+        if n_trees > 4096 {
+            return None;
+        }
+        let mut trees = Vec::with_capacity(n_trees);
+        for _ in 0..n_trees {
+            let n_nodes = take_u32(cur)? as usize;
+            if n_nodes > 4096 {
+                return None;
+            }
+            let mut nodes = Vec::with_capacity(n_nodes);
+            for _ in 0..n_nodes {
+                let feature_idx = take_i16(cur)?;
+                let threshold = take_f64(cur)?;
+                let left = take_u16(cur)?;
+                let right = take_u16(cur)?;
+                let value = take_f64(cur)?;
+                nodes.push(GbdtNode {
+                    feature_idx,
+                    threshold,
+                    left,
+                    right,
+                    value,
+                });
+            }
+            trees.push(GbdtTree { nodes });
+        }
+        let train_samples = take_u64(cur)? as usize;
+        let train_mae_log = take_f64(cur)?;
+        let min_train_log_ex = take_f64(cur)?;
+        let max_train_log_ex = take_f64(cur)?;
+        let rare_ref_affix_count = take_f64(cur)?;
+        let affix_count_cap = take_f64(cur)?;
+        let n_pairs = take_u32(cur)? as usize;
+        if n_pairs > 65_536 {
+            return None;
+        }
+        let mut disjoint_unsupported_pairs = Vec::with_capacity(n_pairs);
+        for _ in 0..n_pairs {
+            let a = take_u16(cur)?;
+            let b = take_u16(cur)?;
+            disjoint_unsupported_pairs.push((a, b));
+        }
+
+        Some(Self {
+            feature_names,
+            base_score,
+            learning_rate,
+            trees,
+            train_samples,
+            train_mae_log,
+            min_train_log_ex,
+            max_train_log_ex,
+            rare_ref_affix_count,
+            affix_count_cap,
+            disjoint_unsupported_pairs,
+            feat_lower_idx: LazyFeatIndex::default(),
+        })
+    }
 }
 
 pub fn is_gbdt_header_or_rarity_feature(key: &str) -> bool {

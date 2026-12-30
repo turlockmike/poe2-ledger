@@ -20,7 +20,7 @@ use poe2_craft_solver::estimates::{
 use poe2_craft_solver::poe2db::PooledTier;
 use poe2_craft_solver::{
     Draw, DrawMod, DrawModRef, Estimate, ParsedItem, Poe2Db, WELL_CHOICES, projected_defences,
-    shares_group, state_from_parsed,
+    state_from_parsed,
 };
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
@@ -62,6 +62,7 @@ struct CachedPoolEntry {
 
 struct CachedPoolFamily {
     family: String,
+    tokens_low: Vec<String>,
     entries: Vec<CachedPoolEntry>,
 }
 
@@ -70,6 +71,7 @@ struct CachedRawPool {
     total_entries: usize,
     has_unknown_ord: bool,
     has_unknown_desec: bool,
+    has_local_scaling_tier: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -746,6 +748,7 @@ pub fn build_scored_pool(
                 }
                 let mut has_unknown_ord = false;
                 let mut has_unknown_desec = false;
+                let mut has_local_scaling_tier = false;
                 let mut families: Vec<CachedPoolFamily> = Vec::with_capacity(48);
                 let mut total_entries = 0usize;
                 for t in tiers {
@@ -759,6 +762,9 @@ pub fn build_scored_pool(
                     let tp = parse_tier_text_cached(&t.text);
                     if tp.midroll_text.is_empty() {
                         continue;
+                    }
+                    if tp.is_local_def || tp.is_local_wpn_phys_pct || tp.is_local_wpn_adds {
+                        has_local_scaling_tier = true;
                     }
                     let mut learned_mult = 1.0_f64;
                     let mut any_learned = false;
@@ -788,8 +794,15 @@ pub fn build_scored_pool(
                     {
                         last.entries.push(entry);
                     } else {
+                        let tokens_low: Vec<String> = t
+                            .family
+                            .split('|')
+                            .filter(|tok| !tok.is_empty())
+                            .map(str::to_ascii_lowercase)
+                            .collect();
                         families.push(CachedPoolFamily {
                             family: t.family,
+                            tokens_low,
                             entries: vec![entry],
                         });
                     }
@@ -799,6 +812,7 @@ pub fn build_scored_pool(
                     total_entries,
                     has_unknown_ord,
                     has_unknown_desec,
+                    has_local_scaling_tier,
                 });
                 if let Ok(mut guard) = shared_cache.write() {
                     guard.entry(key).or_insert_with(|| Arc::clone(&rc));
@@ -807,11 +821,24 @@ pub fn build_scored_pool(
             }
         };
 
-        let baseline = PoolModBaseline::build(parsed, model, overrides);
+        let baseline_opt = raw_pool
+            .has_local_scaling_tier
+            .then(|| PoolModBaseline::build(parsed, model, overrides));
+        let mut held_tokens_low: Vec<String> = Vec::with_capacity(held.len() * 2);
+        for h in &held {
+            for tok in h.split('|').filter(|s| !s.is_empty()) {
+                held_tokens_low.push(tok.to_ascii_lowercase());
+            }
+        }
         let fam_blocked: Vec<bool> = raw_pool
             .families
             .iter()
-            .map(|f| held.iter().any(|h| shares_group(h, &f.family)))
+            .map(|f| {
+                !f.tokens_low.is_empty()
+                    && f.tokens_low
+                        .iter()
+                        .any(|ft| held_tokens_low.iter().any(|ht| ht == ft))
+            })
             .collect();
         let ord_prior = if raw_pool.has_unknown_ord {
             median_u32(
@@ -845,6 +872,7 @@ pub fn build_scored_pool(
         };
 
         let mut out = Vec::with_capacity(raw_pool.total_entries);
+        let base_val = base_div.max(0.01);
         for (f, &blk) in raw_pool.families.iter().zip(&fam_blocked) {
             if blk {
                 continue;
@@ -857,19 +885,33 @@ pub fn build_scored_pool(
                 } else {
                     ord_prior
                 };
-                out.push(ScoredPoolMod {
-                    side: side_static,
-                    est_value_div: score_cached_tier_with_precomputed(
+                let est_value_div = if let Some(ref baseline) = baseline_opt
+                    && (e.tp.is_local_def
+                        || e.tp.is_local_wpn_phys_pct
+                        || e.tp.is_local_wpn_adds)
+                {
+                    score_cached_tier_with_precomputed(
                         parsed,
                         &e.tp,
                         e.tier,
                         base_div,
                         model,
                         overrides,
-                        &baseline,
+                        baseline,
                         e.learned_mult,
                         e.any_learned,
-                    ),
+                    )
+                } else {
+                    let tie_break = if e.any_learned {
+                        1.0
+                    } else {
+                        1.0 + 0.0005 / (e.tier.max(1) as f64)
+                    };
+                    (base_val * e.learned_mult.clamp(0.15, 40.0) * tie_break).max(0.001)
+                };
+                out.push(ScoredPoolMod {
+                    side: side_static,
+                    est_value_div,
                     text: e.tp.midroll_text.clone(),
                     family: e.family.clone(),
                     tier: e.tier,
@@ -3547,21 +3589,22 @@ pub fn evaluate_lord_pool_move_ex(
             for entry in pool.iter_mut().filter(|e| e.is_lord) {
                 cand_feats.clear();
                 cand_feats.extend_from_slice(&base_feats);
-                // Match `extract_model_features_from_norm`: split `" + "` hybrids and increment `__affix_count__`.
+                // Match `extract_model_features_from_norm`: reuse pre-parsed `CachedTierParse.parts`
+                // (already split on `" + "` and normalized!) and increment `__affix_count__`.
+                let tp = parse_tier_text_cached(&entry.text);
                 let mut added_any = false;
-                for part in entry.text.split(" + ").map(str::trim).filter(|s| !s.is_empty()) {
-                    let (key, roll) = normalize_mod_key_and_roll(part);
+                for (key, roll) in &tp.parts {
                     if key.is_empty() || !roll.is_finite() {
                         continue;
                     }
                     added_any = true;
                     if let Some(existing) = cand_feats
                         .iter_mut()
-                        .find(|(k, _)| k.eq_ignore_ascii_case(&key))
+                        .find(|(k, _)| k.eq_ignore_ascii_case(key))
                     {
-                        existing.1 += roll;
+                        existing.1 += *roll;
                     } else {
-                        cand_feats.push((key, roll));
+                        cand_feats.push((key.clone(), *roll));
                     }
                 }
                 if added_any {

@@ -17079,3 +17079,57 @@ Item Level: 82
         "smooth linear ramp must NOT emit false cliff warning, got: {warn_smooth:?}"
     );
 }
+
+#[test]
+fn scoped_hash_cache_matches_uncached_canonical_state_hash_bit_exact() {
+    let item_a = "\
+Item Class: Gloves
+Rarity: Rare
+Test Grip
+Vaal Gloves
+--------
+Quality: +20% (augmented)
+Energy Shield: 240 (augmented)
+--------
+Item Level: 82
+--------
++45% to Fire Resistance (rune)
+--------
++52 to maximum Energy Shield
++38% to Cold Resistance
++31% to Lightning Resistance
+--------
+Note: ~b/o 5 divine
+";
+    let item_b_reordered = "\
+Item Class: Gloves
+Rarity: Rare
+Test Grip
+Vaal Gloves
+--------
+Quality: +20% (augmented)
+Energy Shield: 240 (augmented)
+--------
+Item Level: 82
+--------
++45% to Fire Resistance (rune)
+--------
++31% to Lightning Resistance
++52 to maximum Energy Shield
++38% to Cold Resistance
+";
+    let uncached_a = eval::canonical_state_hash(item_a);
+    let uncached_b = eval::canonical_state_hash(item_b_reordered);
+    assert_eq!(uncached_a, uncached_b, "reordered explicit mods & Note must hash identically");
+
+    {
+        let _guard = eval::enter_scoped_hash_cache();
+        let cached_a1 = eval::canonical_state_hash(item_a);
+        let cached_a2 = eval::canonical_state_hash(item_a);
+        let cached_b1 = eval::canonical_state_hash(item_b_reordered);
+        assert_eq!(cached_a1, uncached_a);
+        assert_eq!(cached_a2, uncached_a);
+        assert_eq!(cached_b1, uncached_b);
+    }
+    assert_eq!(eval::canonical_state_hash(item_a), uncached_a);
+}

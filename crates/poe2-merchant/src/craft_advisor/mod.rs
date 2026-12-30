@@ -334,8 +334,17 @@ where
 
     // 3. Generate candidate moves (<1ms) using Stage A pricing + live learned local model & poe2db
     let _pool_cache_guard = pool_eval::enter_scoped_pool_cache();
+    let _hash_cache_guard = eval::enter_scoped_hash_cache();
     let local_model = load_local_factor_model_cached_arc(req.league_dir, req.league);
     let model_overrides = load_model_overrides_cached_arc(req.league_dir);
+    let is_locked = parsed.corrupted || parsed.rarity.eq_ignore_ascii_case("Unique");
+    let has_veil = poe2_craft_solver::has_unrevealed_veil(req.item_text);
+    let offline_low_conf_gated = !req.allow_live_comps
+        && !is_locked
+        && !has_veil
+        && req.min_confidence > 0
+        && stage_a.preliminary_verdict.source != V3PriceSource::Unavailable
+        && stage_a.preliminary_verdict.calibrated_confidence() < req.min_confidence;
     let (raw_candidates, mut warnings) = moves::generate_candidate_moves_with_model(
         &parsed,
         req.item_text,
@@ -351,9 +360,10 @@ where
         eval::MAX_ADVISOR_UNIQUE_OUTCOMES,
     );
 
-    // 4. Run Stage B (live Trade2 comps) AND Stage C (candidate outcome poe2price batch) IN PARALLEL
-    let run_stage_c =
-        stage_a.preliminary_verdict.ml_estimate.is_some() && !collected.unique_texts.is_empty();
+    // 4. Run Stage B (live Trade2 comps) AND Stage C (candidate outcome local-model batch) IN PARALLEL
+    let run_stage_c = !offline_low_conf_gated
+        && stage_a.preliminary_verdict.ml_estimate.is_some()
+        && !collected.unique_texts.is_empty();
     let (pricing_res, batch_prices): (Result<V3PriceVerdict>, Vec<Option<f64>>) =
         std::thread::scope(|scope| {
             let stage_b_handle = scope.spawn(|| finish_stage_b_live_comps(&price_req, stage_a));
@@ -377,8 +387,14 @@ where
     let pricing = pricing_res?;
 
     // 5. Induced-graph Howard Policy Iteration + Tarjan SCC cycle solver + ratio-anchoring + move
-    //    ranking against final reconciled V3PriceVerdict.
+    //    ranking against final reconciled V3PriceVerdict. Skip speculative Depth-4 search when the
+    //    Hard Invariant #2 confidence gate will unconditionally refuse craft clicks anyway.
     let allow_vendor = !crate::v3_pricer::is_exceptional_uncorrupted(&parsed);
+    let confidence_gated_skip = !is_locked
+        && !has_veil
+        && req.min_confidence > 0
+        && pricing.source != V3PriceSource::Unavailable
+        && pricing.calibrated_confidence() < req.min_confidence;
     let bellman = eval::BellmanContext {
         root_item_text: req.item_text,
         pdb: req.pdb,
@@ -387,47 +403,55 @@ where
         overrides: &model_overrides,
         depth: eval::DEFAULT_BELLMAN_DEPTH,
     };
-    let policy_cont = eval::compute_policy_continuations(
-        &candidates,
-        &pricing,
-        req.min_craft_net_div,
-        &collected,
-        &batch_prices,
-        &bellman,
-        |texts| {
-            eval::price_outcome_texts_with_loaded_model(
-                texts,
-                &local_model,
-                &model_overrides,
-                req.prices.effective_epd(),
-                req.pdb,
-            )
-        },
-    );
-    let search_depth_reached = if pricing.source == V3PriceSource::Unavailable {
+    let policy_cont = if confidence_gated_skip {
+        eval::PolicyContinuations::default()
+    } else {
+        eval::compute_policy_continuations(
+            &candidates,
+            &pricing,
+            req.min_craft_net_div,
+            &collected,
+            &batch_prices,
+            &bellman,
+            |texts| {
+                eval::price_outcome_texts_with_loaded_model(
+                    texts,
+                    &local_model,
+                    &model_overrides,
+                    req.prices.effective_epd(),
+                    req.pdb,
+                )
+            },
+        )
+    };
+    let search_depth_reached = if pricing.source == V3PriceSource::Unavailable || confidence_gated_skip {
         1
     } else {
         policy_cont.search_depth_reached.max(1)
     };
-    let policy_states_explored = if pricing.source == V3PriceSource::Unavailable {
+    let policy_states_explored = if pricing.source == V3PriceSource::Unavailable || confidence_gated_skip {
         1
     } else {
         policy_cont.policy_states_explored.max(1)
     };
-    let actual_depth = if pricing.source == V3PriceSource::Unavailable {
+    let actual_depth = if pricing.source == V3PriceSource::Unavailable || confidence_gated_skip {
         1
     } else {
         bellman.depth.max(search_depth_reached)
     };
-    let (mut alternatives, dropped_unpriced) = eval::score_candidates_with_policy_and_cycles(
-        &candidates,
-        &pricing,
-        req.min_craft_net_div,
-        &collected,
-        &batch_prices,
-        &policy_cont,
-        allow_vendor,
-    );
+    let (mut alternatives, dropped_unpriced) = if confidence_gated_skip {
+        (Vec::new(), 0)
+    } else {
+        eval::score_candidates_with_policy_and_cycles(
+            &candidates,
+            &pricing,
+            req.min_craft_net_div,
+            &collected,
+            &batch_prices,
+            &policy_cont,
+            allow_vendor,
+        )
+    };
     if dropped_unpriced > 0 {
         warnings.push(format!(
             "Skipped {dropped_unpriced} craft move(s): ML pricer rate-limited or unavailable — retry shortly"
@@ -510,6 +534,7 @@ where
         }
     }
     let _pool_cache_guard = pool_eval::enter_scoped_pool_cache();
+    let _hash_cache_guard = eval::enter_scoped_hash_cache();
     let local_model = load_local_factor_model_cached_arc(req.league_dir, req.league);
     let model_overrides = load_model_overrides_cached_arc(req.league_dir);
     let (raw_candidates, warnings) = moves::generate_candidate_moves_with_model(
