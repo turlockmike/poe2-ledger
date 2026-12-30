@@ -391,6 +391,16 @@ pub fn format_price_block(verdict: &V3PriceVerdict, cpd: f64) -> String {
         let _ = writeln!(out, "  Finish Tip: {note}");
     }
 
+    if let Some(ref lnote) = verdict.liquidity_note {
+        let _ = writeln!(out, "  Liquidity:  {lnote}");
+    } else if verdict.liquidity_factor > 0.0 && verdict.liquidity_factor < 0.995 {
+        let _ = writeln!(
+            out,
+            "  Liquidity:  x{:.2} clearing discount",
+            verdict.liquidity_factor
+        );
+    }
+
     if let Some(ref lc) = verdict.live_comps {
         let floor_s = lc
             .floor_div
@@ -755,6 +765,7 @@ mod tests {
             projected_es: Some(336),
             unfinished_finish_note: Some("Unfinished Q0 2S (170 -> 336 ES after Q20 + Iron)".into()),
             elapsed_ms: 42,
+            ..Default::default()
         };
         let out = format_price_block(&verdict, 25.0);
         assert!(out.contains("UNIFIED PRICE: Fair 12.50d"), "out={out}");

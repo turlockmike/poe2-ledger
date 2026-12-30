@@ -15,7 +15,7 @@ use crate::craft_advisor::moves::{
 };
 use crate::craft_advisor::policy_iter::{
     CycleSummary, MAX_POLICY_STATES, PolicyAction, PolicyNode, PolicyTarget, PolicyTransition,
-    evaluate_root_action_with_cycle, run_policy_iteration,
+    evaluate_root_action_with_cycle, extract_policy_chain, run_policy_iteration,
 };
 use crate::craft_advisor::{AdvisorMove, OutcomeDetail};
 use crate::history::hash_item_text;
@@ -39,16 +39,29 @@ use std::path::Path;
 /// covers all legal moves cleanly in `<3ms` without silently dropping Exalt/Forgemark/Chaos/Fracture.
 pub const MAX_ADVISOR_UNIQUE_OUTCOMES: usize = 96;
 
-/// Default Bellman lookahead depth (`2` = evaluates optimal 1-step continuation `V_1(s')` on
-/// Depth-1 branch states `s'`, resolving any return-to-root self-loops in `O(1)` at `V_0(s0)`).
-pub const DEFAULT_BELLMAN_DEPTH: u8 = 2;
+/// Default Bellman lookahead depth (`4` = iterative multi-hop induced-graph expansion covering
+/// 2-, 3-, and 4-step chains including locally-negative intermediate setup moves AND multi-node
+/// cyclic loops solved analytically by Howard Policy Iteration + Tarjan SCCs).
+pub const DEFAULT_BELLMAN_DEPTH: u8 = 4;
 
-/// Maximum distinct Depth-1 branch states `s'` expanded for Depth-2 Bellman lookahead.
-pub const MAX_CONTINUATION_STATES: usize = 20;
+/// Maximum distinct Depth-1 branch states `s'` expanded on Hop 1.
+const MAX_DEPTH1_STATES: usize = 20;
 
-/// Maximum distinct Depth-2 grandchild (plus unpriced Depth-1 Miss) item texts priced in the
-/// single batched lookahead call.
-pub const MAX_CONTINUATION_OUTCOMES: usize = 136;
+/// Maximum distinct Depth-2 outcome texts priced on Hop 1 (exact Depth-2 latency parity).
+const MAX_DEPTH1_OUTCOMES: usize = 136;
+
+/// Maximum distinct deeper frontier states expanded per additional hop (`hop >= 2`), keeping
+/// warm solve latency strictly `< 100ms` while staying 100% bit-exact deterministic.
+const MAX_DEEP_STATES_PER_HOP: usize = 6;
+
+/// Maximum newly priced outcome texts per deeper hop (`hop >= 2`).
+const MAX_DEEP_OUTCOMES_PER_HOP: usize = 64;
+
+/// Maximum total distinct non-root branch states expanded across all hops (`<= MAX_POLICY_STATES - 1`).
+pub const MAX_CONTINUATION_STATES: usize = 36;
+
+/// Maximum total distinct continuation outcome texts priced across all lookahead hops.
+pub const MAX_CONTINUATION_OUTCOMES: usize = 224;
 
 /// Shared immutable inputs required for Depth-2 Bellman continuation lookahead (`V_1(s')`).
 #[derive(Clone, Copy)]
@@ -78,6 +91,9 @@ pub struct BranchContinuation {
     pub best_cost_div: f64,
     /// Expected net gain `V*(s') - V_0(s')` (Divines).
     pub best_net_div: f64,
+    /// Ordered optimal follow-up action chain (`short_name`s) starting at `s'` (length `>= 2`
+    /// when `s'` continues through a 3+ step chain under `pi*`).
+    pub chain_steps: Vec<String>,
 }
 
 /// Exact fixed-point evaluation for one root move `m` evaluated under policy `pi_m`
@@ -110,6 +126,10 @@ pub struct PolicyContinuations {
     pub iterations: usize,
     /// True if Howard Policy Iteration converged to a fixed point.
     pub converged: bool,
+    /// Deepest lookahead depth actually reached (`1` = root only, `2..=depth` = multi-hop graph).
+    pub search_depth_reached: u8,
+    /// Total induced MDP states (`1` root + expanded unique continuation states) in the policy graph.
+    pub policy_states_explored: usize,
 }
 
 /// Canonical order-insensitive state hash for PoE2 item texts used for induced MDP node identity
@@ -938,191 +958,35 @@ where
         }
     }
 
-    // 2. Collect unique Depth-1 branch states `s'` to expand (<= MAX_CONTINUATION_STATES and
-    //    strictly within `MAX_POLICY_STATES - 1`), INCLUDING `Miss` branches carrying
-    //    `OutcomeAlgebra::RemoveModFactor`.
+    // 2. Iteratively expand reachable states across hops `1 .. bellman.depth` (bounded by
+    //    `MAX_CONTINUATION_STATES`, `MAX_POLICY_STATES - 1`, and `MAX_CONTINUATION_OUTCOMES`) so
+    //    ANY multi-step chain (`2, 3, 4, 5+` steps, including locally-negative intermediate setups)
+    //    AND ANY multi-node cycle (`s0 -> s1 -> s2 -> s0`) merges into one shared induced MDP graph.
     struct ExpandedState {
         canon_hash: String,
         raw_norm_hash: String,
         text: String,
         est_v0: f64,
-        /// `0` = pure setup (`FRACTURE`/`ASTRID`/`ANNUL`/`ABYSS`), `1` = `forgemark_2x`, `2` = regular.
+        /// `0` = pure setup (`FRACTURE`/`ASTRID`/`ANNUL`/`ABYSS`/`exalt_open`), `1` = `forgemark_2x`, `2` = regular.
         setup_tier: u8,
         m2_cands: Vec<CandidateMove>,
     }
 
-    let max_expand = MAX_CONTINUATION_STATES.min(MAX_POLICY_STATES.saturating_sub(1));
-    let mut queued_hashes: HashSet<String> = HashSet::with_capacity(max_expand);
-    let mut states: Vec<ExpandedState> = Vec::with_capacity(max_expand);
-
-    // Pure setup moves (`FRACTURE`, `ASTRID`, `ANNUL`) have zero standalone depth-1 value until
-    // Policy Iteration evaluates their post-setup follow-ups. Expand all of their outcomes first
-    // (typically 1-6 states), then expand all remaining candidates round-robin by outcome rank so
-    // no candidate (e.g. `greater_exaltation_2s`) is starved by earlier open-slot variants.
-    let mut pure_setup_cands: Vec<(usize, f64)> = Vec::new();
-    let mut forgemark_setup_cands: Vec<(usize, f64)> = Vec::new();
-    let mut regular_cands: Vec<(usize, f64)> = Vec::new();
-    for (cand_idx, cand) in candidates.iter().enumerate() {
-        let is_stop = cand.move_id == "stop" || cand.badge.eq_ignore_ascii_case("STOP");
-        let is_finish = cand.badge.eq_ignore_ascii_case("FINISH");
-        let is_cycle = cand.badge.eq_ignore_ascii_case("CYCLE");
-        let is_mdp = cand.badge.eq_ignore_ascii_case("MDP") || cand.move_id.starts_with("mdp_");
-        let is_unveil = cand.move_id == "unveil_required"
-            || cand.move_id == "unveil_echoes"
-            || cand.badge.eq_ignore_ascii_case("UNVEIL");
-        let is_free_unveil = is_unveil && cand.cost_div <= 1e-9;
-        let has_real_outcomes = cand.outcomes.iter().any(|o| o.synthesized_text.is_some());
-        if is_stop || is_finish || is_cycle || is_mdp || (is_free_unveil && !has_real_outcomes) {
-            continue;
-        }
-        if !is_free_unveil
-            && !collected
-                .included_candidates
-                .get(cand_idx)
-                .copied()
-                .unwrap_or(false)
-        {
-            continue;
-        }
-        let prob_sum: f64 = cand
-            .outcomes
-            .iter()
-            .map(|o| if o.prob.is_finite() && o.prob > 0.0 { o.prob } else { 0.0 })
-            .sum();
-        let prob_norm = if prob_sum > 1e-9 { prob_sum } else { 1.0 };
-        let b = &cand.badge;
-        let is_fm_setup = cand.move_id == "forgemark_2x"
-            || cand.move_id == "forgemark_2x_p"
-            || cand.move_id == "forgemark_2x_s"
-            || cand.move_id == "forgemark_2x_pre_fracture_p"
-            || cand.move_id == "forgemark_2x_pre_fracture_s";
-        let is_pure_setup = !is_fm_setup
-            && (b.eq_ignore_ascii_case("FRACTURE")
-                || b.eq_ignore_ascii_case("ASTRID")
-                || b.eq_ignore_ascii_case("ANNUL")
-                || b.eq_ignore_ascii_case("ABYSS")
-                || cand.move_id == "omen_of_light_annul"
-                || cand.move_id == "exalt_open_p"
-                || cand.move_id == "exalt_open_s");
-        if is_pure_setup {
-            pure_setup_cands.push((cand_idx, prob_norm));
-        } else if is_fm_setup {
-            forgemark_setup_cands.push((cand_idx, prob_norm));
-        } else {
-            regular_cands.push((cand_idx, prob_norm));
-        }
-    }
     struct PendingExpand {
         canon_hash: String,
         raw_norm_hash: String,
         text: String,
         est_v0: f64,
         setup_tier: u8,
+        priority_prob: f64,
     }
-    let mut pending: Vec<PendingExpand> = Vec::with_capacity(max_expand + 4);
-    let pending_cap = max_expand + 4;
 
-    let mut queue_outcome =
-        |cand_idx: usize, prob_norm: f64, out_pos: usize, setup_tier: u8| -> bool {
-            if pending.len() >= pending_cap {
-                return false;
-            }
-            let Some(out) = candidates[cand_idx].outcomes.get(out_pos) else {
-                return true;
-            };
-            let p = if out.prob.is_finite() && out.prob > 0.0 {
-                out.prob / prob_norm
-            } else {
-                0.0
-            };
-            // On multi-cell Cartesian moves (e.g. 3x3 stacked Forgemark reveal = 9 cells),
-            // small tail cells (< 8% probability) keep exact V_0 GBDT pricing without
-            // spending Depth-2 Continuation budget for tiny EV impact.
-            let min_cont_prob = if setup_tier > 0 && candidates[cand_idx].outcomes.len() > 5 {
-                0.08
-            } else {
-                0.002
-            };
-            if p < min_cont_prob || out.fixed_value_div.is_some() {
-                return true;
-            }
-            let Some(ref txt) = out.synthesized_text else {
-                return true;
-            };
-            let ch = canonical_state_hash(txt);
-            if ch == root_canon_hash || !queued_hashes.insert(ch.clone()) {
-                return true;
-            }
-            let raw_norm = normalize_ctrl_alt_c_for_poe2price(txt);
-            let raw_norm_hash = hash_item_text(&raw_norm);
-
-            let est_v0 = v0_by_canon_hash.get(&ch).copied().unwrap_or_else(|| {
-                match out.algebra {
-                    Some(OutcomeAlgebra::RemoveModFactor { removed_factor }) => {
-                        let f = if removed_factor.is_finite() {
-                            removed_factor.clamp(0.5, 25.0)
-                        } else {
-                            1.0
-                        };
-                        (root_unified / f).min(root_unified * 1.15).max(0.01)
-                    }
-                    _ => root_unified.max(0.01),
-                }
-            });
-
-            pending.push(PendingExpand {
-                canon_hash: ch,
-                raw_norm_hash,
-                text: txt.clone(),
-                est_v0,
-                setup_tier,
-            });
-            pending.len() < pending_cap
-        };
-
-    // Round-robin each setup tier by outcome rank so no single multi-outcome move (e.g. 5-outcome
-    // `fracturing_orb`) can starve compact setup moves (e.g. 3-outcome `exalt_open_s` or `annul`).
-    let max_pure_out_len = pure_setup_cands
-        .iter()
-        .map(|&(idx, _)| candidates[idx].outcomes.len())
-        .max()
-        .unwrap_or(0);
-    'expand_pure_setup: for out_pos in 0..max_pure_out_len {
-        for &(cand_idx, prob_norm) in &pure_setup_cands {
-            if !queue_outcome(cand_idx, prob_norm, out_pos, 0) {
-                break 'expand_pure_setup;
-            }
-        }
-    }
-    let max_fm_out_len = forgemark_setup_cands
-        .iter()
-        .map(|&(idx, _)| candidates[idx].outcomes.len())
-        .max()
-        .unwrap_or(0);
-    'expand_fm_setup: for out_pos in 0..max_fm_out_len {
-        for &(cand_idx, prob_norm) in &forgemark_setup_cands {
-            if !queue_outcome(cand_idx, prob_norm, out_pos, 1) {
-                break 'expand_fm_setup;
-            }
-        }
-    }
-    let max_reg_out_len = regular_cands
-        .iter()
-        .map(|&(idx, _)| candidates[idx].outcomes.len())
-        .max()
-        .unwrap_or(0);
-    'expand_states: for out_pos in 0..max_reg_out_len {
-        for &(cand_idx, prob_norm) in &regular_cands {
-            if !queue_outcome(cand_idx, prob_norm, out_pos, 2) {
-                break 'expand_states;
-            }
-        }
-    }
+    let max_expand = MAX_CONTINUATION_STATES.min(MAX_POLICY_STATES.saturating_sub(1));
+    let mut queued_hashes: HashSet<String> = HashSet::with_capacity(max_expand + 8);
+    let mut states: Vec<ExpandedState> = Vec::with_capacity(max_expand);
 
     // Inherit root Stage A GBDT LOO `mod_factors` (only ~6 entries, zero extra GBDT passes!) so
-    // Depth-2 Continuation classifies retained root modifiers consistently with Depth-1 (instead
-    // of falling back to interaction-blind additive `ModFactorCurve` priors), while any newly
-    // added modifier falls through cleanly to its learned curve.
+    // Continuation moves classify retained root modifiers consistently with Depth-1.
     let inherited_ml_estimate = pricing.ml_estimate.as_ref().map(|e| {
         crate::poe2price::Poe2PriceEstimate {
             price_ex: e.price_ex,
@@ -1173,57 +1037,312 @@ where
         })
     };
 
-    let n_expand_threads = if pending.len() >= 8 {
-        std::thread::available_parallelism()
-            .map_or(1, |n| n.get())
-            .min(4)
-            .min(pending.len() / 2)
-            .max(1)
-    } else {
-        1
-    };
-    if n_expand_threads <= 1 {
-        for task in &pending {
-            if states.len() >= max_expand {
-                break;
-            }
-            if let Some(st) = expand_one(task) {
-                states.push(st);
-            }
+    let classify_setup_tier = |cand: &CandidateMove| -> u8 {
+        let b = &cand.badge;
+        let is_fm_setup = cand.move_id == "forgemark_2x"
+            || cand.move_id == "forgemark_2x_p"
+            || cand.move_id == "forgemark_2x_s"
+            || cand.move_id == "forgemark_2x_pre_fracture_p"
+            || cand.move_id == "forgemark_2x_pre_fracture_s";
+        if is_fm_setup {
+            1
+        } else if b.eq_ignore_ascii_case("FRACTURE")
+            || b.eq_ignore_ascii_case("ASTRID")
+            || b.eq_ignore_ascii_case("ANNUL")
+            || b.eq_ignore_ascii_case("ABYSS")
+            || cand.move_id == "omen_of_light_annul"
+            || cand.move_id == "exalt_open_p"
+            || cand.move_id == "exalt_open_s"
+        {
+            0
+        } else {
+            2
         }
-    } else {
-        let shared_pool_cache = crate::craft_advisor::pool_eval::current_scoped_pool_cache();
-        let chunk_size = pending.len().div_ceil(n_expand_threads);
-        let mut chunks_iter = pending.chunks(chunk_size);
-        let first_chunk = chunks_iter.next().unwrap_or(&[]);
-        let mut expanded_opts: Vec<Option<ExpandedState>> = Vec::with_capacity(pending.len());
-        std::thread::scope(|scope| {
-            let expand_ref = &expand_one;
-            let handles: Vec<_> = chunks_iter
-                .map(|chunk| {
-                    let cache_clone = shared_pool_cache.clone();
-                    scope.spawn(move || {
-                        let _guard = cache_clone
-                            .map(crate::craft_advisor::pool_eval::attach_scoped_pool_cache);
-                        chunk.iter().map(expand_ref).collect::<Vec<_>>()
-                    })
-                })
-                .collect();
-            // Run chunk 0 on the calling thread (already holds warm `SCOPED_POOL_CACHE` + `TIER_PARSE_CACHE`).
-            expanded_opts.extend(first_chunk.iter().map(expand_ref));
-            for h in handles {
-                if let Ok(part) = h.join() {
-                    expanded_opts.extend(part);
-                }
-            }
-        });
-        for st in expanded_opts.into_iter().flatten() {
-            if states.len() >= max_expand {
-                break;
-            }
-            states.push(st);
+    };
+
+    // --- Hop 1: collect Depth-1 branch states `s'` from root `candidates` (exact priority parity) ---
+    let mut pure_setup_cands: Vec<(usize, f64)> = Vec::new();
+    let mut forgemark_setup_cands: Vec<(usize, f64)> = Vec::new();
+    let mut regular_cands: Vec<(usize, f64)> = Vec::new();
+    for (cand_idx, cand) in candidates.iter().enumerate() {
+        let is_stop = cand.move_id == "stop" || cand.badge.eq_ignore_ascii_case("STOP");
+        let is_finish = cand.badge.eq_ignore_ascii_case("FINISH");
+        let is_cycle = cand.badge.eq_ignore_ascii_case("CYCLE");
+        let is_mdp = cand.badge.eq_ignore_ascii_case("MDP") || cand.move_id.starts_with("mdp_");
+        let is_unveil = cand.move_id == "unveil_required"
+            || cand.move_id == "unveil_echoes"
+            || cand.badge.eq_ignore_ascii_case("UNVEIL");
+        let is_free_unveil = is_unveil && cand.cost_div <= 1e-9;
+        let has_real_outcomes = cand.outcomes.iter().any(|o| o.synthesized_text.is_some());
+        if is_stop || is_finish || is_cycle || is_mdp || (is_free_unveil && !has_real_outcomes) {
+            continue;
+        }
+        if !is_free_unveil
+            && !collected
+                .included_candidates
+                .get(cand_idx)
+                .copied()
+                .unwrap_or(false)
+        {
+            continue;
+        }
+        let prob_sum: f64 = cand
+            .outcomes
+            .iter()
+            .map(|o| if o.prob.is_finite() && o.prob > 0.0 { o.prob } else { 0.0 })
+            .sum();
+        let prob_norm = if prob_sum > 1e-9 { prob_sum } else { 1.0 };
+        match classify_setup_tier(cand) {
+            0 => pure_setup_cands.push((cand_idx, prob_norm)),
+            1 => forgemark_setup_cands.push((cand_idx, prob_norm)),
+            _ => regular_cands.push((cand_idx, prob_norm)),
         }
     }
+
+    let hop1_cap = MAX_DEPTH1_STATES.min(max_expand);
+    let pending_cap = hop1_cap + 4;
+    let mut pending_hop1: Vec<PendingExpand> = Vec::with_capacity(pending_cap);
+
+    let mut queue_root_outcome =
+        |cand_idx: usize, prob_norm: f64, out_pos: usize, setup_tier: u8| -> bool {
+            if pending_hop1.len() >= pending_cap {
+                return false;
+            }
+            let Some(out) = candidates[cand_idx].outcomes.get(out_pos) else {
+                return true;
+            };
+            let p = if out.prob.is_finite() && out.prob > 0.0 {
+                out.prob / prob_norm
+            } else {
+                0.0
+            };
+            let min_cont_prob = if setup_tier > 0 && candidates[cand_idx].outcomes.len() > 5 {
+                0.08
+            } else {
+                0.002
+            };
+            if p < min_cont_prob || out.fixed_value_div.is_some() {
+                return true;
+            }
+            let Some(ref txt) = out.synthesized_text else {
+                return true;
+            };
+            let ch = canonical_state_hash(txt);
+            if ch == root_canon_hash || !queued_hashes.insert(ch.clone()) {
+                return true;
+            }
+            let raw_norm = normalize_ctrl_alt_c_for_poe2price(txt);
+            let raw_norm_hash = hash_item_text(&raw_norm);
+
+            let est_v0 = v0_by_canon_hash.get(&ch).copied().unwrap_or_else(|| {
+                match out.algebra {
+                    Some(OutcomeAlgebra::RemoveModFactor { removed_factor }) => {
+                        let f = if removed_factor.is_finite() {
+                            removed_factor.clamp(0.5, 25.0)
+                        } else {
+                            1.0
+                        };
+                        (root_unified / f).min(root_unified * 1.15).max(0.01)
+                    }
+                    _ => root_unified.max(0.01),
+                }
+            });
+
+            pending_hop1.push(PendingExpand {
+                canon_hash: ch,
+                raw_norm_hash,
+                text: txt.clone(),
+                est_v0,
+                setup_tier,
+                priority_prob: p,
+            });
+            pending_hop1.len() < pending_cap
+        };
+
+    let max_pure_out_len = pure_setup_cands
+        .iter()
+        .map(|&(idx, _)| candidates[idx].outcomes.len())
+        .max()
+        .unwrap_or(0);
+    'expand_pure_setup: for out_pos in 0..max_pure_out_len {
+        for &(cand_idx, prob_norm) in &pure_setup_cands {
+            if !queue_root_outcome(cand_idx, prob_norm, out_pos, 0) {
+                break 'expand_pure_setup;
+            }
+        }
+    }
+    let max_fm_out_len = forgemark_setup_cands
+        .iter()
+        .map(|&(idx, _)| candidates[idx].outcomes.len())
+        .max()
+        .unwrap_or(0);
+    'expand_fm_setup: for out_pos in 0..max_fm_out_len {
+        for &(cand_idx, prob_norm) in &forgemark_setup_cands {
+            if !queue_root_outcome(cand_idx, prob_norm, out_pos, 1) {
+                break 'expand_fm_setup;
+            }
+        }
+    }
+    let max_reg_out_len = regular_cands
+        .iter()
+        .map(|&(idx, _)| candidates[idx].outcomes.len())
+        .max()
+        .unwrap_or(0);
+    'expand_states: for out_pos in 0..max_reg_out_len {
+        for &(cand_idx, prob_norm) in &regular_cands {
+            if !queue_root_outcome(cand_idx, prob_norm, out_pos, 2) {
+                break 'expand_states;
+            }
+        }
+    }
+
+    let expand_batch = |batch: &[PendingExpand], cap: usize| -> Vec<ExpandedState> {
+        let mut out: Vec<ExpandedState> = Vec::with_capacity(cap.min(batch.len()));
+        if batch.is_empty() || cap == 0 {
+            return out;
+        }
+        let n_expand_threads = if batch.len() >= 8 {
+            std::thread::available_parallelism()
+                .map_or(1, |n| n.get())
+                .min(4)
+                .min(batch.len() / 2)
+                .max(1)
+        } else {
+            1
+        };
+        if n_expand_threads <= 1 {
+            for task in batch {
+                if out.len() >= cap {
+                    break;
+                }
+                if let Some(st) = expand_one(task) {
+                    out.push(st);
+                }
+            }
+        } else {
+            let shared_pool_cache = crate::craft_advisor::pool_eval::current_scoped_pool_cache();
+            let chunk_size = batch.len().div_ceil(n_expand_threads);
+            let mut chunks_iter = batch.chunks(chunk_size);
+            let first_chunk = chunks_iter.next().unwrap_or(&[]);
+            let mut expanded_opts: Vec<Option<ExpandedState>> = Vec::with_capacity(batch.len());
+            std::thread::scope(|scope| {
+                let expand_ref = &expand_one;
+                let handles: Vec<_> = chunks_iter
+                    .map(|chunk| {
+                        let cache_clone = shared_pool_cache.clone();
+                        scope.spawn(move || {
+                            let _guard = cache_clone
+                                .map(crate::craft_advisor::pool_eval::attach_scoped_pool_cache);
+                            chunk.iter().map(expand_ref).collect::<Vec<_>>()
+                        })
+                    })
+                    .collect();
+                expanded_opts.extend(first_chunk.iter().map(expand_ref));
+                for h in handles {
+                    if let Ok(part) = h.join() {
+                        expanded_opts.extend(part);
+                    }
+                }
+            });
+            for st in expanded_opts.into_iter().flatten() {
+                if out.len() >= cap {
+                    break;
+                }
+                out.push(st);
+            }
+        }
+        out
+    };
+
+    let mut total_priced_cont_outcomes = 0usize;
+    let mut price_layer_outcomes = |layer_states: &[ExpandedState],
+                                    layer_cap: usize,
+                                    v0_map: &mut HashMap<String, f64>,
+                                    total_priced: &mut usize| {
+        if *total_priced >= MAX_CONTINUATION_OUTCOMES || layer_states.is_empty() || layer_cap == 0 {
+            return;
+        }
+        let rem_budget = (MAX_CONTINUATION_OUTCOMES - *total_priced).min(layer_cap);
+        let mut texts: Vec<String> = Vec::new();
+        let mut hashes: Vec<String> = Vec::new();
+        let mut seen: HashSet<String> = HashSet::new();
+
+        for st in layer_states {
+            if texts.len() >= rem_budget {
+                break;
+            }
+            if !v0_map.contains_key(&st.canon_hash) && seen.insert(st.canon_hash.clone()) {
+                hashes.push(st.canon_hash.clone());
+                texts.push(st.text.clone());
+            }
+        }
+
+        let mut collect_move = |m2: &CandidateMove| -> bool {
+            if texts.len() >= rem_budget {
+                return false;
+            }
+            let mut needed: Vec<(String, String)> = Vec::new();
+            for out in &m2.outcomes {
+                if out.fixed_value_div.is_some() || out.algebra.is_some() {
+                    continue;
+                }
+                if let Some(ref txt) = out.synthesized_text {
+                    let ch = canonical_state_hash(txt);
+                    if !v0_map.contains_key(&ch)
+                        && !seen.contains(&ch)
+                        && !needed.iter().any(|(nh, _)| nh == &ch)
+                    {
+                        needed.push((ch, txt.clone()));
+                    }
+                }
+            }
+            if texts.len() + needed.len() <= rem_budget {
+                for (ch, txt) in needed {
+                    seen.insert(ch.clone());
+                    hashes.push(ch);
+                    texts.push(txt);
+                }
+            }
+            texts.len() < rem_budget
+        };
+
+        for tier in 0u8..=2u8 {
+            let max_m2_len = layer_states
+                .iter()
+                .filter(|s| s.setup_tier == tier)
+                .map(|st| st.m2_cands.len())
+                .max()
+                .unwrap_or(0);
+            'collect_tier: for m2_pos in 0..max_m2_len {
+                for st in layer_states.iter().filter(|s| s.setup_tier == tier) {
+                    if let Some(m2) = st.m2_cands.get(m2_pos)
+                        && !collect_move(m2)
+                    {
+                        break 'collect_tier;
+                    }
+                }
+            }
+        }
+
+        if !texts.is_empty() {
+            *total_priced += texts.len();
+            let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+            let layer_prices = batch_eval(&refs);
+            for (ch, ml_opt) in hashes.into_iter().zip(layer_prices) {
+                if let Some(ml_v) = ml_opt
+                    && ml_v.is_finite()
+                    && ml_v >= 0.0
+                {
+                    v0_map.insert(ch, (ml_v * scale).max(0.0));
+                }
+            }
+        }
+    };
+
+    let hop1_states = expand_batch(&pending_hop1, hop1_cap);
+    let mut prev_layer_range = 0..hop1_states.len();
+    states.extend(hop1_states);
+    let mut search_depth_reached: u8 = if states.is_empty() { 1 } else { 2 };
 
     // Check if there are direct root self-loops even when no non-root states expanded.
     let has_root_self_loop = candidates.iter().any(|c| {
@@ -1242,88 +1361,128 @@ where
             root_canon_hash,
             root_v_star: round_4dp(root_unified),
             converged: true,
+            search_depth_reached: 1,
+            policy_states_explored: 1,
             ..Default::default()
         };
     }
 
-    // 3. Collect all unique unpriced `s'` (e.g. algebraic Miss branches) AND grandchild texts `s''`
-    //    not yet in `v0_by_canon_hash` (<= MAX_CONTINUATION_OUTCOMES) for ONE single batch call.
-    let mut depth2_texts: Vec<String> = Vec::new();
-    let mut depth2_canon_hashes: Vec<String> = Vec::new();
-    let mut depth2_seen: HashSet<String> = HashSet::new();
+    // 3a. Price Hop 1 unpriced states + Depth-2 child outcome texts in ONE batch call.
+    price_layer_outcomes(
+        &states[prev_layer_range.clone()],
+        MAX_DEPTH1_OUTCOMES,
+        &mut v0_by_canon_hash,
+        &mut total_priced_cont_outcomes,
+    );
 
-    for st in &states {
-        if depth2_texts.len() >= MAX_CONTINUATION_OUTCOMES {
+    // 3b. Deeper hops `hop = 2 .. bellman.depth`: iteratively expand the highest-priority
+    //     unexpanded child states from the previous hop (including locally-negative intermediate
+    //     setup states!) so 3-, 4-, 5+-step chains and multi-node cycles merge into the graph.
+    for hop in 2..bellman.depth {
+        let rem_states = max_expand.saturating_sub(states.len());
+        if rem_states == 0
+            || prev_layer_range.is_empty()
+            || total_priced_cont_outcomes >= MAX_CONTINUATION_OUTCOMES
+        {
             break;
         }
-        if !v0_by_canon_hash.contains_key(&st.canon_hash)
-            && depth2_seen.insert(st.canon_hash.clone())
-        {
-            depth2_canon_hashes.push(st.canon_hash.clone());
-            depth2_texts.push(st.text.clone());
-        }
-    }
+        let hop_cap = MAX_DEEP_STATES_PER_HOP.min(rem_states);
+        let mut deep_candidates: Vec<PendingExpand> = Vec::new();
+        let mut deep_seen: HashSet<String> = HashSet::new();
 
-    // Collect grandchild outcomes: give pure setup children (`FRACTURE`, `ASTRID`, `ANNUL`) full
-    // continuation coverage first, then round-robin across remaining states by `m2_pos` so every
-    // expanded state gets its top continuations priced before any single state exhausts the budget.
-    let mut collect_m2 = |m2: &CandidateMove| -> bool {
-        if depth2_texts.len() >= MAX_CONTINUATION_OUTCOMES {
-            return false;
-        }
-        let mut needed: Vec<(String, String)> = Vec::new();
-        for out in &m2.outcomes {
-            if out.fixed_value_div.is_some() || out.algebra.is_some() {
-                continue;
-            }
-            if let Some(ref txt) = out.synthesized_text {
-                let ch = canonical_state_hash(txt);
-                if !v0_by_canon_hash.contains_key(&ch)
-                    && !depth2_seen.contains(&ch)
-                    && !needed.iter().any(|(nh, _)| nh == &ch)
-                {
-                    needed.push((ch, txt.clone()));
+        for parent in &states[prev_layer_range.clone()] {
+            let parent_v0 = v0_by_canon_hash
+                .get(&parent.canon_hash)
+                .copied()
+                .unwrap_or(parent.est_v0);
+            for m2 in &parent.m2_cands {
+                let is_stop = m2.move_id == "stop" || m2.badge.eq_ignore_ascii_case("STOP");
+                let is_finish = m2.badge.eq_ignore_ascii_case("FINISH");
+                let is_cycle = m2.badge.eq_ignore_ascii_case("CYCLE");
+                let is_mdp =
+                    m2.badge.eq_ignore_ascii_case("MDP") || m2.move_id.starts_with("mdp_");
+                if is_stop || is_finish || is_cycle || is_mdp {
+                    continue;
+                }
+                let prob_sum: f64 = m2
+                    .outcomes
+                    .iter()
+                    .map(|o| if o.prob.is_finite() && o.prob > 0.0 { o.prob } else { 0.0 })
+                    .sum();
+                let prob_norm = if prob_sum > 1e-9 { prob_sum } else { 1.0 };
+                let move_tier = classify_setup_tier(m2);
+                let min_prob = if m2.outcomes.len() > 5 { 0.08 } else { 0.02 };
+
+                for out in &m2.outcomes {
+                    if out.fixed_value_div.is_some() {
+                        continue;
+                    }
+                    let p = if out.prob.is_finite() && out.prob > 0.0 {
+                        out.prob / prob_norm
+                    } else {
+                        0.0
+                    };
+                    if p < min_prob {
+                        continue;
+                    }
+                    let Some(ref txt) = out.synthesized_text else {
+                        continue;
+                    };
+                    let ch = canonical_state_hash(txt);
+                    if ch == root_canon_hash
+                        || queued_hashes.contains(&ch)
+                        || !deep_seen.insert(ch.clone())
+                    {
+                        continue;
+                    }
+                    let est_v0 = v0_by_canon_hash.get(&ch).copied().unwrap_or(parent_v0);
+                    let raw_norm = normalize_ctrl_alt_c_for_poe2price(txt);
+                    let raw_norm_hash = hash_item_text(&raw_norm);
+                    deep_candidates.push(PendingExpand {
+                        canon_hash: ch,
+                        raw_norm_hash,
+                        text: txt.clone(),
+                        est_v0,
+                        setup_tier: move_tier,
+                        priority_prob: p,
+                    });
                 }
             }
         }
-        if depth2_texts.len() + needed.len() <= MAX_CONTINUATION_OUTCOMES {
-            for (ch, txt) in needed {
-                depth2_seen.insert(ch.clone());
-                depth2_canon_hashes.push(ch);
-                depth2_texts.push(txt);
-            }
-        }
-        depth2_texts.len() < MAX_CONTINUATION_OUTCOMES
-    };
-    for tier in 0u8..=2u8 {
-        let max_m2_len = states
-            .iter()
-            .filter(|s| s.setup_tier == tier)
-            .map(|st| st.m2_cands.len())
-            .max()
-            .unwrap_or(0);
-        'collect_tier: for m2_pos in 0..max_m2_len {
-            for st in states.iter().filter(|s| s.setup_tier == tier) {
-                if let Some(m2) = st.m2_cands.get(m2_pos)
-                    && !collect_m2(m2)
-                {
-                    break 'collect_tier;
-                }
-            }
-        }
-    }
 
-    if !depth2_texts.is_empty() {
-        let refs: Vec<&str> = depth2_texts.iter().map(String::as_str).collect();
-        let d2_prices = batch_eval(&refs);
-        for (ch, ml_opt) in depth2_canon_hashes.into_iter().zip(d2_prices) {
-            if let Some(ml_v) = ml_opt
-                && ml_v.is_finite()
-                && ml_v >= 0.0
-            {
-                v0_by_canon_hash.insert(ch, (ml_v * scale).max(0.0));
-            }
+        if deep_candidates.is_empty() {
+            break;
         }
+        // Deterministic priority order: setup/unlocking moves first (preserving locally-negative
+        // intermediate states!), then higher est_v0 (preventing weaker-tier orbs from starving
+        // higher-tier orbs), then higher transition probability, then hash.
+        deep_candidates.sort_by(|a, b| {
+            a.setup_tier
+                .cmp(&b.setup_tier)
+                .then_with(|| b.est_v0.total_cmp(&a.est_v0))
+                .then_with(|| b.priority_prob.total_cmp(&a.priority_prob))
+                .then_with(|| a.canon_hash.cmp(&b.canon_hash))
+        });
+        let selected: Vec<PendingExpand> = deep_candidates
+            .into_iter()
+            .take(hop_cap + 2)
+            .filter(|t| queued_hashes.insert(t.canon_hash.clone()))
+            .collect();
+        let new_states = expand_batch(&selected, hop_cap);
+        if new_states.is_empty() {
+            break;
+        }
+        let start_idx = states.len();
+        states.extend(new_states);
+        prev_layer_range = start_idx..states.len();
+        search_depth_reached = (hop + 1).max(search_depth_reached);
+
+        price_layer_outcomes(
+            &states[prev_layer_range.clone()],
+            MAX_DEEP_OUTCOMES_PER_HOP,
+            &mut v0_by_canon_hash,
+            &mut total_priced_cont_outcomes,
+        );
     }
 
     // 4. Construct the induced finite MDP graph: node 0 = root `s0`, nodes 1..=M = expanded `s'`.
@@ -1416,6 +1575,7 @@ where
         let v_star = pi_res.values.get(node_idx).copied().unwrap_or(0.0);
         let v0_s1 = nodes[node_idx].v0_div;
         if v_star.is_finite() && v_star > v0_s1 + 0.05 {
+            let chain_steps = extract_policy_chain(&nodes, &pi_res.policy, node_idx, 5);
             let bc = BranchContinuation {
                 v1_div: round_4dp(v_star),
                 v0_div: round_4dp(v0_s1),
@@ -1424,6 +1584,7 @@ where
                 best_action_label: act.action_label.clone(),
                 best_cost_div: act.cost_div,
                 best_net_div: round_4dp(v_star - v0_s1),
+                chain_steps,
             };
             continuations.insert(st.canon_hash.clone(), bc.clone());
             if st.raw_norm_hash != st.canon_hash {
@@ -1494,6 +1655,8 @@ where
         root_v_star,
         iterations: pi_res.iterations,
         converged: pi_res.converged,
+        search_depth_reached,
+        policy_states_explored: nodes.len(),
     }
 }
 
@@ -1879,6 +2042,9 @@ pub fn score_candidates_with_policy_and_cycles(
             }
 
             let label = match cont_opt {
+                Some((cont, _)) if cont.chain_steps.len() > 1 => {
+                    format!("{} -> {}", out.label, cont.chain_steps.join(" -> "))
+                }
                 Some((cont, _)) => format!("{} -> {}", out.label, cont.best_short_name),
                 None => out.label.clone(),
             };
@@ -1910,10 +2076,18 @@ pub fn score_candidates_with_policy_and_cycles(
                     });
             if all_share_dominant {
                 if let Some(Some((cont, exact_v))) = applied_conts.first() {
-                    plan_steps.push(format!(
-                        "Next step: {} (~{:.2}d -> {:.2}d)",
-                        cont.best_action_label, cont.best_cost_div, exact_v
-                    ));
+                    if cont.chain_steps.len() > 1 {
+                        plan_steps.push(format!(
+                            "Next steps: {} (-> {:.2}d)",
+                            cont.chain_steps.join(" -> "),
+                            exact_v
+                        ));
+                    } else {
+                        plan_steps.push(format!(
+                            "Next step: {} (~{:.2}d -> {:.2}d)",
+                            cont.best_action_label, cont.best_cost_div, exact_v
+                        ));
+                    }
                 }
             } else {
                 let mut seen_hit_ids: HashSet<&str> = HashSet::new();
@@ -1924,16 +2098,32 @@ pub fn score_candidates_with_policy_and_cycles(
                     };
                     if cand.outcomes[out_idx].is_hit {
                         if seen_hit_ids.insert(cont.best_move_id.as_str()) {
+                            if cont.chain_steps.len() > 1 {
+                                plan_steps.push(format!(
+                                    "Next steps: {} (-> {:.2}d)",
+                                    cont.chain_steps.join(" -> "),
+                                    exact_v
+                                ));
+                            } else {
+                                plan_steps.push(format!(
+                                    "Next step: {} (~{:.2}d -> {:.2}d)",
+                                    cont.best_action_label, cont.best_cost_div, exact_v
+                                ));
+                            }
+                        }
+                    } else if seen_miss_ids.insert(cont.best_move_id.as_str()) {
+                        if cont.chain_steps.len() > 1 {
                             plan_steps.push(format!(
-                                "Next step: {} (~{:.2}d -> {:.2}d)",
+                                "On miss: Recover with {} (-> {:.2}d)",
+                                cont.chain_steps.join(" -> "),
+                                exact_v
+                            ));
+                        } else {
+                            plan_steps.push(format!(
+                                "On miss: Recover with {} (~{:.2}d -> {:.2}d)",
                                 cont.best_action_label, cont.best_cost_div, exact_v
                             ));
                         }
-                    } else if seen_miss_ids.insert(cont.best_move_id.as_str()) {
-                        plan_steps.push(format!(
-                            "On miss: Recover with {} (~{:.2}d -> {:.2}d)",
-                            cont.best_action_label, cont.best_cost_div, exact_v
-                        ));
                     }
                 }
             }
@@ -2449,5 +2639,248 @@ Item Level: 82
         assert_eq!(res.len(), 1);
         let div = res[0].expect("confident outcome must price locally with 0 subprocess calls");
         assert!((div - 2.0).abs() < 0.35, "expected ~2.0d, got {div}");
+    }
+
+    #[test]
+    fn k68_arbitrary_depth_search_discovers_three_step_locally_negative_chain_missed_at_depth_2() {
+        use crate::craft_advisor::{CraftAdvisorRequest, advise_item_v3_with_evaluator_depth};
+        use poe2_craft_solver::SolverPrices;
+
+        // Real 3P/1S uncorrupted Rare Boots with 2 open Suffixes + 1 existing Suffix:
+        // - Root s0 (3P/1S, 2 open Suffixes) is worth 8.0d as-is.
+        // - Step 1 (`exalt_open_s`): adds 2nd Suffix -> s1 (3P/2S) drops immediate V0 to 4.0d!
+        // - Step 2 (`exalt_open_s` again): adds 3rd Suffix -> s2 (3P/3S) drops immediate V0 to 3.5d!
+        // - Step 3 (from 3P/3S, e.g. `desecrate_full_s` or `essence_*` or `forgemark`): reaches a
+        //   3P/3S + Desecrated/Essence/Fractured finished state s3 worth 45.0d!
+        // Depth 2 ONLY inspects s0 -> s1 (4.0d) -> s2 (3.5d), so it misses s3 (45.0d) and returns STOP!
+        // Depth 4 expands s2 and discovers the exact 3-step net-positive chain s0 -> s1 -> s2 -> s3!
+        let dir = TempDir::new("k68-depth3");
+        let league = "Conquerors of Wraeclast";
+        let mut model = LocalFactorModel::new(league);
+        let t0 = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+            .saturating_sub(120);
+        let seed_est = Poe2PriceEstimate {
+            price_ex: 2000.0,
+            price_div: 8.0,
+            confidence: 82,
+            mod_factors: vec![
+                Poe2PriceModFactor { factor: 2.5, text: "35% increased Movement Speed".into() },
+                Poe2PriceModFactor { factor: 2.0, text: "Energy Shield: 240".into() },
+                Poe2PriceModFactor { factor: 1.5, text: "+38% to Fire Resistance".into() },
+                Poe2PriceModFactor { factor: 1.6, text: "+38% to Cold Resistance".into() },
+                Poe2PriceModFactor { factor: 1.7, text: "+43% to Lightning Resistance".into() },
+                Poe2PriceModFactor { factor: 2.2, text: "+24% to Chaos Resistance".into() },
+                Poe2PriceModFactor {
+                    factor: 2.5,
+                    text: "10% increased Movement Speed if you haven't been Hit Recently".into(),
+                },
+                Poe2PriceModFactor {
+                    factor: 2.0,
+                    text: "+16% to Cold and Chaos Resistances".into(),
+                },
+            ],
+            ..Default::default()
+        };
+        for i in 0..6u64 {
+            model.observe_poe2price("Boots (INT)", "Sekhema Sandals", &seed_est, t0 + i * 10);
+        }
+        save_local_factor_model_atomic(&dir.0, &model).unwrap();
+
+        let root_item = "\
+Item Class: Boots
+Rarity: Rare
+Storm Stride
+Sekhema Sandals
+--------
+Quality: +20% (augmented)
+Energy Shield: 240 (augmented)
+--------
+Sockets: S
+--------
+Item Level: 82
+--------
+35% increased Movement Speed
++65 to maximum Energy Shield
+88% increased Energy Shield
++38% to Fire Resistance";
+
+        let pdb = Poe2Db::load_from_str(
+            r#"{
+              "Boots (INT)": {
+                "prefix": [
+                  {"family":"MovementVelocity","tags":["speed"],"tiers":[
+                    {"ilvl":82,"weight":500,"str":"35% increased Movement Speed","name":"Hellion's"}
+                  ]},
+                  {"family":"LocalEnergyShield","tags":["defences"],"tiers":[
+                    {"ilvl":75,"weight":500,"str":"+(60—70) to maximum Energy Shield","name":"Dazzling"}
+                  ]},
+                  {"family":"LocalIncreasedEnergyShieldPercent","tags":["defences"],"tiers":[
+                    {"ilvl":75,"weight":500,"str":"(80—92)% increased Energy Shield","name":"Unfaltering"}
+                  ]}
+                ],
+                "suffix": [
+                  {"family":"FireResistance","tags":["fire","resistance"],"tiers":[
+                    {"ilvl":72,"weight":1000,"str":"+(36—40)% to Fire Resistance","name":"of the Magma"}
+                  ]},
+                  {"family":"ColdResistance","tags":["cold","resistance"],"tiers":[
+                    {"ilvl":72,"weight":1000,"str":"+(36—40)% to Cold Resistance","name":"of the Polar"}
+                  ]},
+                  {"family":"LightningResistance","tags":["lightning","resistance"],"tiers":[
+                    {"ilvl":72,"weight":1000,"str":"+(36—40)% to Lightning Resistance","name":"of the Storm"}
+                  ]},
+                  {"family":"ChaosResistance","tags":["chaos","resistance"],"tiers":[
+                    {"ilvl":75,"weight":400,"str":"+(23—25)% to Chaos Resistance","name":"of Expulsion"}
+                  ]}
+                ],
+                "desecrated_prefix": [],
+                "desecrated_suffix": [
+                  {"ilvl":65,"weight":1,"weight_known":false,"tags":["speed"],"str":"(8—12)% increased Movement Speed if you haven't been Hit Recently","family":"DesecMS"},
+                  {"ilvl":65,"weight":1,"weight_known":false,"tags":["resistance"],"str":"+(14—18)% to Cold and Chaos Resistances","family":"DesecColdChaos"}
+                ],
+                "perfect_essence": [
+                  {"gen":"suffix","ilvl":1,"name":"Perfect Essence of Electricity","family":"LightningResistance","tags":["lightning","resistance"],"str":"+(41—45)% to Lightning Resistance"}
+                ]
+              }
+            }"#,
+        )
+        .expect("load test Boots (INT) poe2db");
+        let mut prices = SolverPrices {
+            cpd: 20.0,
+            ex_per_div: 250.0,
+            ..Default::default()
+        };
+        for (name, c) in [
+            ("Exalted Orb", 0.5),
+            ("Greater Exalted Orb", 1.0),
+            ("Perfect Exalted Orb", 4.0),
+            ("Orb of Annulment", 6.0),
+            ("Chaos Orb", 1.0),
+            ("Greater Chaos Orb", 2.0),
+            ("Perfect Chaos Orb", 10.0),
+            ("Preserved Rib", 2.0),
+            ("Ancient Rib", 25.0),
+            ("Omen of Dextral Necromancy", 2.0),
+            ("Omen of Sinistral Necromancy", 2.0),
+            ("Omen of Dextral Exaltation", 1.0),
+            ("Omen of Sinistral Exaltation", 1.0),
+            ("Omen of Dextral Erasure", 12.0),
+            ("Omen of Sinistral Erasure", 12.0),
+            ("Omen of Dextral Annulment", 12.0),
+            ("Omen of Sinistral Annulment", 12.0),
+            ("Omen of Abyssal Echoes", 4.0),
+            ("Fracturing Orb", 20.0),
+            ("Perfect Essence of Electricity", 4.0),
+            ("Perfect Essence of Insulation", 4.0),
+            ("Perfect Essence of Grounding", 4.0),
+            ("Essence of Horror", 15.0),
+            ("Incurable Hide", 6.0),
+        ] {
+            prices.prices_chaos.insert(name.to_ascii_lowercase(), c);
+        }
+
+        let pricing = V3PriceVerdict {
+            fair_div: 8.0,
+            fast_div: 7.0,
+            as_is_ml_div: 8.0,
+            ml_estimate: Some(Poe2PriceEstimate {
+                price_div: 8.0,
+                price_ex: 2000.0,
+                confidence: 85,
+                ..Default::default()
+            }),
+            source: V3PriceSource::LocalModel,
+            reliability: crate::live_comps::PriceReliability::Moderate,
+            ..Default::default()
+        };
+
+        let req = CraftAdvisorRequest {
+            item_text: root_item,
+            league: "Conquerors of Wraeclast",
+            league_dir: &dir.0,
+            pdb: &pdb,
+            prices: &prices,
+            allow_live_comps: false,
+            no_cache: true,
+            min_craft_net_div: 0.25,
+            min_confidence: 0,
+            allow_auto_resolve_queue: false,
+            poesessid: None,
+            bin_override: None,
+        };
+
+        // Synthetic oracle: ONLY 3P/3S items carrying a `(desecrated)` OR `(crafted)` mod (which
+        // require filling both open suffixes first, OR 3 steps from 3P/1S!) pay 45.0d; every 1-step
+        // and 2-step intermediate state (3P/2S, or plain 3P/3S without crafted/desecrated, or
+        // fractured-only) stays locally unprofitable (<= 4.5d vs root 8.0d)!
+        let oracle = |texts: &[&str]| -> Vec<Option<f64>> {
+            texts
+                .iter()
+                .map(|t| {
+                    let p = parse_poe2_item(t, &pdb).ok()?;
+                    let n_p = p.mods.iter().filter(|m| m.side == "prefix").count();
+                    let n_s = p.mods.iter().filter(|m| m.side == "suffix").count();
+                    let has_desec = p.mods.iter().any(|m| m.desecrated);
+                    let has_crafted = p.mods.iter().any(|m| m.crafted);
+                    // Require ALL 3 prefixes + ALL 3 suffixes + a crafted AND desecrated mod
+                    // (strictly unreachable in <= 2 steps from clean 3P/1S!).
+                    if n_p == 3 && n_s == 3 && has_desec && has_crafted {
+                        Some(45.0)
+                    } else if n_p == 3 && n_s == 1 && !has_desec && !has_crafted {
+                        Some(8.0)
+                    } else {
+                        Some(4.0)
+                    }
+                })
+                .collect()
+        };
+
+        let rep_d2 = advise_item_v3_with_evaluator_depth(&req, pricing.clone(), 2, oracle)
+            .expect("depth 2 advise");
+        let rep_d4 = advise_item_v3_with_evaluator_depth(&req, pricing, 4, oracle)
+            .expect("depth 4 advise");
+
+        assert_eq!(
+            rep_d2.verdict.badge, "STOP",
+            "Depth 2 must miss the 3-step locally-negative chain (got {} net={:+.2}d)",
+            rep_d2.verdict.short_name, rep_d2.verdict.net_div
+        );
+        assert_ne!(
+            rep_d4.verdict.badge, "STOP",
+            "Depth 4 must discover the 3-step locally-negative chain and beat STOP (slot={}, P={}/S={}, states={}, depth={}, alts={:?}, warnings={:?})",
+            rep_d4.slot_key,
+            rep_d4.prefixes,
+            rep_d4.suffixes,
+            rep_d4.policy_states_explored,
+            rep_d4.search_depth_reached,
+            rep_d4.alternatives.iter().map(|m| (&m.move_id, &m.badge, m.net_div)).collect::<Vec<_>>(),
+            rep_d4.warnings,
+        );
+        assert!(
+            rep_d4.verdict.net_div > 5.0,
+            "Depth 4 multi-step net must be strongly positive, got {:+.2}d",
+            rep_d4.verdict.net_div
+        );
+        assert!(
+            rep_d4.search_depth_reached >= 3,
+            "expected search_depth_reached >= 3, got {}",
+            rep_d4.search_depth_reached
+        );
+        assert!(
+            rep_d4.policy_states_explored >= 4,
+            "expected policy_states_explored >= 4, got {}",
+            rep_d4.policy_states_explored
+        );
+        assert!(
+            rep_d4
+                .verdict
+                .plan_steps
+                .iter()
+                .any(|s| s.contains("->")),
+            "expected multi-step chain arrow in plan_steps, got {:?}",
+            rep_d4.verdict.plan_steps
+        );
     }
 }

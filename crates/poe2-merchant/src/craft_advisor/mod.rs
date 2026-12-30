@@ -112,9 +112,10 @@ pub use eval::{
     score_candidates_with_continuation_and_policy, score_candidates_with_policy_and_cycles,
 };
 pub use policy_iter::{
-    CycleSummary, MAX_PI_ITERS, MAX_POLICY_STATES, PolicyAction, PolicyChoice, PolicyEvalResult,
-    PolicyIterationResult, PolicyNode, PolicyTarget, PolicyTransition, evaluate_policy,
-    evaluate_root_action_with_cycle, run_policy_iteration, solve_linear_system, tarjan_scc,
+    CycleSummary, INTERNAL_BELLMAN_MIN_NET_DIV, MAX_PI_ITERS, MAX_POLICY_STATES, PolicyAction,
+    PolicyChoice, PolicyEvalResult, PolicyIterationResult, PolicyNode, PolicyTarget,
+    PolicyTransition, evaluate_policy, evaluate_root_action_with_cycle, extract_policy_chain,
+    run_policy_iteration, solve_linear_system, tarjan_scc,
 };
 pub use moves::{
     CandidateMove, CandidateOutcome, MoveGenMode, OutcomeAlgebra, generate_candidate_moves,
@@ -213,9 +214,15 @@ pub struct CraftAdvisorReport {
     pub alternatives: Vec<AdvisorMove>,
     pub warnings: Vec<String>,
     pub elapsed_ms: u64,
-    /// Bellman lookahead depth actually executed (`2` for Depth-2 continuation, `1` for Depth-1).
+    /// Bellman lookahead depth actually executed (`1` = root only, `2..=4+` = multi-hop graph).
     #[serde(default)]
     pub depth: u8,
+    /// Deepest induced-graph lookahead depth actually reached during Bellman policy search.
+    #[serde(default)]
+    pub search_depth_reached: u8,
+    /// Total induced MDP states (`1` root + expanded continuation states) explored in the graph.
+    #[serde(default)]
+    pub policy_states_explored: usize,
     /// Empirically calibrated confidence score (`0..=100`) combining slot sample depth, residual
     /// accuracy, feature coverage, live comp support, and data freshness.
     #[serde(default)]
@@ -316,6 +323,8 @@ where
         Vec::new(),
         t0.elapsed().as_millis() as u64,
         1,
+        1,
+        1,
         0,
         false,
         req.league_dir,
@@ -395,10 +404,20 @@ where
             )
         },
     );
+    let search_depth_reached = if pricing.source == V3PriceSource::Unavailable {
+        1
+    } else {
+        policy_cont.search_depth_reached.max(1)
+    };
+    let policy_states_explored = if pricing.source == V3PriceSource::Unavailable {
+        1
+    } else {
+        policy_cont.policy_states_explored.max(1)
+    };
     let actual_depth = if pricing.source == V3PriceSource::Unavailable {
         1
     } else {
-        bellman.depth.max(1)
+        bellman.depth.max(search_depth_reached)
     };
     let (mut alternatives, dropped_unpriced) = eval::score_candidates_with_policy_and_cycles(
         &candidates,
@@ -434,6 +453,8 @@ where
         warnings,
         t0.elapsed().as_millis() as u64,
         actual_depth,
+        search_depth_reached,
+        policy_states_explored,
         req.min_confidence,
         req.allow_auto_resolve_queue,
         req.league_dir,
@@ -506,53 +527,61 @@ where
     } else {
         depth.max(1)
     };
-    let alternatives = if pricing.source == V3PriceSource::Unavailable {
-        eval::score_candidates_with_batch_prices_checked_with_policy(
-            &candidates,
-            &pricing,
-            req.min_craft_net_div,
-            &eval::CollectedOutcomes::default(),
-            &[],
-            !is_exceptional,
-        )
-        .0
-    } else {
-        let collected =
-            eval::collect_unique_outcome_texts(&candidates, eval::MAX_ADVISOR_UNIQUE_OUTCOMES);
-        let batch_prices: Vec<Option<f64>> = if collected.unique_texts.is_empty() {
-            Vec::new()
+    let (alternatives, search_depth_reached, policy_states_explored) =
+        if pricing.source == V3PriceSource::Unavailable {
+            (
+                eval::score_candidates_with_batch_prices_checked_with_policy(
+                    &candidates,
+                    &pricing,
+                    req.min_craft_net_div,
+                    &eval::CollectedOutcomes::default(),
+                    &[],
+                    !is_exceptional,
+                )
+                .0,
+                1u8,
+                1usize,
+            )
         } else {
-            let refs: Vec<&str> = collected.unique_texts.iter().map(String::as_str).collect();
-            batch_eval(&refs)
+            let collected =
+                eval::collect_unique_outcome_texts(&candidates, eval::MAX_ADVISOR_UNIQUE_OUTCOMES);
+            let batch_prices: Vec<Option<f64>> = if collected.unique_texts.is_empty() {
+                Vec::new()
+            } else {
+                let refs: Vec<&str> = collected.unique_texts.iter().map(String::as_str).collect();
+                batch_eval(&refs)
+            };
+            let bellman = eval::BellmanContext {
+                root_item_text: req.item_text,
+                pdb: req.pdb,
+                prices: req.prices,
+                local_model: &local_model,
+                overrides: &model_overrides,
+                depth: effective_depth,
+            };
+            let policy_cont = eval::compute_policy_continuations(
+                &candidates,
+                &pricing,
+                req.min_craft_net_div,
+                &collected,
+                &batch_prices,
+                &bellman,
+                batch_eval,
+            );
+            let depth_reached = policy_cont.search_depth_reached.max(1);
+            let states_explored = policy_cont.policy_states_explored.max(1);
+            let scored = eval::score_candidates_with_policy_and_cycles(
+                &candidates,
+                &pricing,
+                req.min_craft_net_div,
+                &collected,
+                &batch_prices,
+                &policy_cont,
+                !is_exceptional,
+            )
+            .0;
+            (scored, depth_reached, states_explored)
         };
-        let bellman = eval::BellmanContext {
-            root_item_text: req.item_text,
-            pdb: req.pdb,
-            prices: req.prices,
-            local_model: &local_model,
-            overrides: &model_overrides,
-            depth: effective_depth,
-        };
-        let policy_cont = eval::compute_policy_continuations(
-            &candidates,
-            &pricing,
-            req.min_craft_net_div,
-            &collected,
-            &batch_prices,
-            &bellman,
-            batch_eval,
-        );
-        eval::score_candidates_with_policy_and_cycles(
-            &candidates,
-            &pricing,
-            req.min_craft_net_div,
-            &collected,
-            &batch_prices,
-            &policy_cont,
-            !is_exceptional,
-        )
-        .0
-    };
 
     Ok(assemble_report(
         req.item_text,
@@ -562,6 +591,8 @@ where
         warnings,
         t0.elapsed().as_millis() as u64,
         effective_depth,
+        search_depth_reached,
+        policy_states_explored,
         req.min_confidence,
         req.allow_auto_resolve_queue,
         req.league_dir,
@@ -653,6 +684,8 @@ fn assemble_report(
     mut warnings: Vec<String>,
     elapsed_ms: u64,
     depth: u8,
+    search_depth_reached: u8,
+    policy_states_explored: usize,
     min_confidence: u8,
     allow_auto_resolve_queue: bool,
     league_dir: &Path,
@@ -813,6 +846,8 @@ fn assemble_report(
         warnings,
         elapsed_ms,
         depth,
+        search_depth_reached,
+        policy_states_explored,
         confidence_score,
         confidence_gated,
         confidence_error,

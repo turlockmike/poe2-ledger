@@ -140,12 +140,13 @@ pub use local_model::{
     LocalModelPrediction, LocalModelSeedSummary, ModFactorCurve, ModRollKnot,
     ModelObservationRecord, ModelOverridesFile, ModelVariantMetrics, SlotCvMetrics,
     SlotFactorModel, SlotTrainingExample, SynergyOverride, append_model_observation,
-    discover_slot_archetypes, evaluate_local_model_cv, evaluate_local_model_cv_with_config,
-    extract_model_features, load_local_factor_model, load_local_factor_model_cached,
-    load_local_factor_model_strict, load_model_overrides, load_model_overrides_cached,
-    load_model_overrides_strict, normalize_mod_key_and_roll, quantize_roll,
-    read_model_observations, save_local_factor_model_atomic, save_model_overrides_atomic,
-    seed_local_model_from_caches, update_local_factor_model_locked,
+    discover_slot_archetypes, estimate_within_query_staleness_slope, evaluate_local_model_cv,
+    evaluate_local_model_cv_with_config, extract_model_features, load_local_factor_model,
+    load_local_factor_model_cached, load_local_factor_model_strict, load_model_overrides,
+    load_model_overrides_cached, load_model_overrides_strict, normalize_mod_key_and_roll,
+    quantize_roll, read_model_observations, save_local_factor_model_atomic,
+    save_model_overrides_atomic, seed_local_model_from_caches, stale_ask_clearing_factor,
+    update_local_factor_model_locked,
 };
 pub use playbook::{
     CraftPlaybook, DEFAULT_PLAYBOOK_POLL_COOLDOWN, PlaybookCache, PlaybookCounts, PlaybookFilter,
@@ -178,8 +179,9 @@ pub use unique_rolls::{
     is_roll_sensitive_unique_name, parse_mod_roll_ranges, roll_percentile,
 };
 pub use v3_pricer::{
-    StageAPriceResult, V3PriceRequest, V3PriceSource, V3PriceVerdict, finish_stage_b_live_comps,
-    price_item_v3, reconcile_v3_price, should_auto_fetch_live_comps, stage_a_price_item_v3,
+    StageAPriceResult, V3PriceRequest, V3PriceSource, V3PriceVerdict, compute_live_comps_liquidity,
+    finish_stage_b_live_comps, price_item_v3, reconcile_v3_price, should_auto_fetch_live_comps,
+    stage_a_price_item_v3,
 };
 
 #[cfg(test)]

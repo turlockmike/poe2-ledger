@@ -457,6 +457,16 @@ pub struct SlotFactorModel {
     pub gbdt: Option<SlotGbdtModel>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub archetypes: Vec<LearnedCraftArchetype>,
+    /// Empirical training-fold log-Exalted price quantiles `(p50, p75, p85, p95)` used for
+    /// zero-hardcoding, data-driven upper-tail liquidity calibration and explainability.
+    #[serde(default)]
+    pub train_log_p50: f64,
+    #[serde(default)]
+    pub train_log_p75: f64,
+    #[serde(default)]
+    pub train_log_p85: f64,
+    #[serde(default)]
+    pub train_log_p95: f64,
     #[serde(skip)]
     mod_lower_idx: LazySlotIndex,
 }
@@ -545,6 +555,10 @@ pub struct LocalFactorModel {
     pub total_poe2price_obs: u64,
     #[serde(default)]
     pub total_live_comp_obs: u64,
+    /// Empirically estimated within-query Trade2 ask-price staleness slope
+    /// `d(ln price_ex) / d(ln(1 + unsold_age_days))` learned from training queries.
+    #[serde(default)]
+    pub ask_staleness_slope: f64,
     #[serde(default)]
     pub slots: BTreeMap<String, SlotFactorModel>,
     #[serde(skip)]
@@ -628,8 +642,12 @@ pub struct ModelObservationRecord {
     pub mod_keys: Vec<String>,
 }
 
+fn default_liquidity_factor() -> f64 {
+    1.0
+}
+
 /// Prediction returned in `< 0.2ms` by [`LocalFactorModel::predict_item_local`].
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LocalModelPrediction {
     pub price_ex: f64,
     pub price_div: f64,
@@ -638,6 +656,29 @@ pub struct LocalModelPrediction {
     pub confidence: u32,
     pub mod_factors: Vec<Poe2PriceModFactor>,
     pub unseen_mods: Vec<String>,
+    /// Data-driven liquidity / sell-through multiplier in `(0.0, 1.0]` applied to raw asking-price
+    /// estimates (`1.0` = liquid slot bulk; `< 1.0` = thin upper-tail survivor-bias discount).
+    #[serde(default = "default_liquidity_factor")]
+    pub liquidity_factor: f64,
+    /// Human-readable explanation of any liquidity adjustment for Outcome #5 explainability.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub liquidity_note: Option<String>,
+}
+
+impl Default for LocalModelPrediction {
+    fn default() -> Self {
+        Self {
+            price_ex: 0.0,
+            price_div: 0.0,
+            low_div: 0.0,
+            high_div: 0.0,
+            confidence: 0,
+            mod_factors: Vec::new(),
+            unseen_mods: Vec::new(),
+            liquidity_factor: 1.0,
+            liquidity_note: None,
+        }
+    }
 }
 
 impl LocalModelPrediction {
@@ -1349,6 +1390,7 @@ impl LocalFactorModel {
             updated_at_utc: now_utc_string(),
             total_poe2price_obs: 0,
             total_live_comp_obs: 0,
+            ask_staleness_slope: 0.0,
             slots: BTreeMap::new(),
             cross_slot_idx: LazyCrossSlotIndex::default(),
         }
@@ -2216,8 +2258,39 @@ impl LocalFactorModel {
         }
 
         let raw_price_ex = (blended_log_ex.exp() * synergy_mult).clamp(0.1, 2_000_000.0);
+        // Data-driven upper-tail liquidity compression (strictly monotone): above the slot's
+        // empirical training 85th percentile (`train_log_p85`), Trade2 asking prices carry thin
+        // survivor-biased ask inflation relative to realized clearing prices.
+        let mut liquidity_factor = 1.0_f64;
+        let mut liquidity_note: Option<String> = None;
+        let cal_price_ex = if !is_peer_fallback
+            && slot.train_log_p85 > 0.0
+            && slot.train_log_p95 > slot.train_log_p85 + 0.10
+        {
+            let raw_log = raw_price_ex.ln();
+            if raw_log > slot.train_log_p85 {
+                let excess = raw_log - slot.train_log_p85;
+                let discount_log = (-0.20 * excess).max(-0.75);
+                liquidity_factor = round_4dp(discount_log.exp().clamp(0.47, 1.0));
+                if !skip_mod_factors && liquidity_factor < 0.995 {
+                    let tail_label = if raw_log >= slot.train_log_p95 {
+                        "above slot p95"
+                    } else {
+                        "above slot p85"
+                    };
+                    liquidity_note = Some(format!(
+                        "Thin upper-tail liquidity x{liquidity_factor:.2} ({tail_label})"
+                    ));
+                }
+                (raw_price_ex * liquidity_factor).clamp(0.1, 2_000_000.0)
+            } else {
+                raw_price_ex
+            }
+        } else {
+            raw_price_ex
+        };
         let epd = effective_epd(ex_per_div);
-        let price_div = round_4dp(raw_price_ex / epd);
+        let price_div = round_4dp(cal_price_ex / epd);
 
         let sigma = if slot.eval_count >= 3 {
             slot.rolling_abs_log_err.clamp(0.18, 0.85)
@@ -2313,13 +2386,15 @@ impl LocalFactorModel {
         }
 
         LocalModelPrediction {
-            price_ex: round_4dp(raw_price_ex),
+            price_ex: round_4dp(cal_price_ex),
             price_div,
             low_div,
             high_div,
             confidence: conf,
             mod_factors,
             unseen_mods,
+            liquidity_factor,
+            liquidity_note,
         }
     }
 
@@ -2951,6 +3026,24 @@ impl LocalFactorModel {
             slot.eval_count = 0;
             slot.rolling_abs_log_err = 0.0;
             slot.gbdt = None;
+        }
+        // Record empirical training-fold log-Exalted price quantiles for data-driven upper-tail
+        // liquidity calibration (computed strictly from this slot's training examples).
+        if all_prices.len() >= GBDT_MIN_SAMPLES {
+            let n_p = all_prices.len();
+            let q_log = |num: usize, den: usize| -> f64 {
+                let idx = ((n_p.saturating_sub(1)) * num) / den;
+                all_prices[idx].max(0.1).ln()
+            };
+            slot.train_log_p50 = round_4dp(q_log(50, 100));
+            slot.train_log_p75 = round_4dp(q_log(75, 100));
+            slot.train_log_p85 = round_4dp(q_log(85, 100));
+            slot.train_log_p95 = round_4dp(q_log(95, 100));
+        } else {
+            slot.train_log_p50 = 0.0;
+            slot.train_log_p75 = 0.0;
+            slot.train_log_p85 = 0.0;
+            slot.train_log_p95 = 0.0;
         }
         for (bt, (b_log, cnt)) in &log_base_map {
             let b_ex = b_log.exp().clamp(MIN_BASE_EX, MAX_BASE_EX);
@@ -5585,9 +5678,88 @@ struct AngeEvalExample {
 
 type SparseHistEntry = (String, String, String, ParsedItem, f64, usize, u64);
 
+#[derive(Clone, Debug, Default)]
+struct MarketListingMeta {
+    unsold_age_hours: f64,
+    query_group: String,
+}
+
+#[derive(Clone, Debug)]
+struct MarketExampleWithMeta {
+    example: SlotTrainingExample,
+    meta: MarketListingMeta,
+}
+
+/// Estimate the empirical within-query Trade2 ask-price staleness slope
+/// `beta_stale = d(ln price_ex) / d(ln(1 + unsold_age_days))` via demeaned fixed-effects OLS
+/// across training queries having `>= 4` listings with observed unsold duration.
+///
+/// Pure data-driven estimation (zero hardcoded constants, zero leakage when called strictly on
+/// training folds): returns `0.0` when fewer than 5 informative query groups exist.
+pub fn estimate_within_query_staleness_slope<'a, I>(rows: I) -> f64
+where
+    I: IntoIterator<Item = (f64, f64, &'a str)>,
+{
+    let mut groups: BTreeMap<&'a str, Vec<(f64, f64)>> = BTreeMap::new();
+    for (price_ex, unsold_hours, qg) in rows {
+        if qg.is_empty()
+            || !price_ex.is_finite()
+            || price_ex <= 0.0
+            || !unsold_hours.is_finite()
+            || unsold_hours < 0.0
+        {
+            continue;
+        }
+        let x = (1.0 + unsold_hours / 24.0).ln();
+        let y = price_ex.ln();
+        groups.entry(qg).or_default().push((x, y));
+    }
+
+    let mut num = 0.0_f64;
+    let mut den = 0.0_f64;
+    let mut valid_groups = 0usize;
+    for obs in groups.values() {
+        if obs.len() < 4 {
+            continue;
+        }
+        let n = obs.len() as f64;
+        let mx = obs.iter().map(|(x, _)| *x).sum::<f64>() / n;
+        let my = obs.iter().map(|(_, y)| *y).sum::<f64>() / n;
+        let sxx: f64 = obs.iter().map(|(x, _)| (*x - mx) * (*x - mx)).sum();
+        if sxx <= 1e-6 {
+            continue;
+        }
+        let sxy: f64 = obs.iter().map(|(x, y)| (*x - mx) * (*y - my)).sum();
+        num += sxy;
+        den += sxx;
+        valid_groups += 1;
+    }
+    if valid_groups < 5 || den <= 1e-6 {
+        return 0.0;
+    }
+    round_4dp((num / den).clamp(0.0, 0.25))
+}
+
+/// Convert an unsold Trade2 asking price into its fresh clearing-equivalent price using the
+/// empirically estimated within-query staleness slope `beta_stale`. Fresh listings (`<= 24h`
+/// unsold) receive `1.0` (zero haircut); listings sitting unsold beyond `24h` are deflated
+/// smoothly by `exp(-beta_stale * ln(1 + (unsold_age_hours - 24) / 24))`.
+pub fn stale_ask_clearing_factor(unsold_age_hours: f64, beta_stale: f64) -> f64 {
+    if !unsold_age_hours.is_finite()
+        || unsold_age_hours <= 24.0
+        || !beta_stale.is_finite()
+        || beta_stale <= 0.0
+    {
+        return 1.0;
+    }
+    let stale_days = (unsold_age_hours - 24.0) / 24.0;
+    let log_adj = -beta_stale.clamp(0.0, 0.25) * (1.0 + stale_days).ln();
+    log_adj.exp().clamp(0.65, 1.0)
+}
+
 struct LoadedMarketSources {
     detected_league: String,
-    non_ange_by_slot: BTreeMap<String, Vec<SlotTrainingExample>>,
+    non_ange_by_slot: BTreeMap<String, Vec<MarketExampleWithMeta>>,
     ange_sales: Vec<AngeEvalExample>,
     live_surface_rows: usize,
     live_comps_rows: usize,
@@ -5814,7 +5986,7 @@ fn load_market_sources(
     let epd = effective_epd(ex_per_div);
     let target_slug = league_filter.map(league_slug);
     let mut detected_league = league_filter.unwrap_or("").trim().to_string();
-    let mut non_ange_by_slot: BTreeMap<String, Vec<SlotTrainingExample>> = BTreeMap::new();
+    let mut non_ange_by_slot: BTreeMap<String, Vec<MarketExampleWithMeta>> = BTreeMap::new();
 
     // 1. Pre-scan craft_history.jsonl
     let mut history_records: Vec<CraftHistoryRecord> = Vec::new();
@@ -5907,7 +6079,7 @@ fn load_market_sources(
                 if features.is_empty() {
                     continue;
                 }
-                let ts = row
+                let indexed_opt = row
                     .get("indexed_utc_secs")
                     .and_then(serde_json::Value::as_u64)
                     .filter(|&t| t > 0)
@@ -5916,17 +6088,35 @@ fn load_market_sources(
                             .and_then(serde_json::Value::as_str)
                             .map(|s| parse_utc_to_epoch(s, 0))
                             .filter(|&t| t > 0)
-                    })
-                    .unwrap_or(file_ts);
+                    });
+                let ts = indexed_opt.unwrap_or(file_ts);
+                let unsold_age_hours = indexed_opt
+                    .map_or(0.0, |idx_ts| (file_ts.saturating_sub(idx_ts) as f64) / 3600.0);
+                let source_q = row
+                    .get("source_query")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let query_group = if source_q.is_empty() {
+                    String::new()
+                } else {
+                    format!("sf:{slot_key}:{source_q}")
+                };
                 non_ange_by_slot
                     .entry(slot_key.clone())
                     .or_default()
-                    .push(SlotTrainingExample {
-                        base_type,
-                        price_ex: price_div * epd,
-                        features,
-                        sample_weight: 1.0,
-                        timestamp_s: ts,
+                    .push(MarketExampleWithMeta {
+                        example: SlotTrainingExample {
+                            base_type,
+                            price_ex: price_div * epd,
+                            features,
+                            sample_weight: 1.0,
+                            timestamp_s: ts,
+                        },
+                        meta: MarketListingMeta {
+                            unsold_age_hours,
+                            query_group,
+                        },
                     });
                 live_surface_rows += 1;
             }
@@ -5985,13 +6175,21 @@ fn load_market_sources(
             if price_ex > 1_000.0 * epd {
                 continue;
             }
-            let ts = rec
+            let ingested_ts = parse_utc_to_epoch(&rec.ingested_at_utc, now_s);
+            let indexed_opt = rec
                 .listing
                 .get("indexed")
                 .and_then(serde_json::Value::as_str)
                 .map(|s| parse_utc_to_epoch(s, 0))
-                .filter(|&t| t > 0)
-                .unwrap_or_else(|| parse_utc_to_epoch(&rec.ingested_at_utc, now_s));
+                .filter(|&t| t > 0);
+            let ts = indexed_opt.unwrap_or(ingested_ts);
+            let unsold_age_hours = indexed_opt
+                .map_or(0.0, |idx_ts| (ingested_ts.saturating_sub(idx_ts) as f64) / 3600.0);
+            let query_group = if rec.query_hash.trim().is_empty() {
+                String::new()
+            } else {
+                format!("lc:{}", rec.query_hash.trim())
+            };
             if let Some((synth_text, parsed)) =
                 parsed_item_from_trade2_json(&rec.item, &rec.slot_key)
                 && !parsed.corrupted
@@ -6002,12 +6200,18 @@ fn load_market_sources(
                     non_ange_by_slot
                         .entry(parsed.slot_key.clone())
                         .or_default()
-                        .push(SlotTrainingExample {
-                            base_type: parsed.base_type.clone(),
-                            price_ex,
-                            features,
-                            sample_weight: 1.25,
-                            timestamp_s: ts,
+                        .push(MarketExampleWithMeta {
+                            example: SlotTrainingExample {
+                                base_type: parsed.base_type.clone(),
+                                price_ex,
+                                features,
+                                sample_weight: 1.25,
+                                timestamp_s: ts,
+                            },
+                            meta: MarketListingMeta {
+                                unsold_age_hours,
+                                query_group,
+                            },
                         });
                     live_comps_rows += 1;
                 }
@@ -6049,12 +6253,15 @@ fn load_market_sources(
                 non_ange_by_slot
                     .entry(parsed.slot_key.clone())
                     .or_default()
-                    .push(SlotTrainingExample {
-                        base_type: parsed.base_type.clone(),
-                        price_ex: fair_ex,
-                        features,
-                        sample_weight: 1.5,
-                        timestamp_s: ts,
+                    .push(MarketExampleWithMeta {
+                        example: SlotTrainingExample {
+                            base_type: parsed.base_type.clone(),
+                            price_ex: fair_ex,
+                            features,
+                            sample_weight: 1.5,
+                            timestamp_s: ts,
+                        },
+                        meta: MarketListingMeta::default(),
                     });
                 live_comps_rows += 1;
             }
@@ -6243,10 +6450,15 @@ pub fn evaluate_local_model_cv_with_config(
     let mut time_split_model = LocalFactorModel::new(&sources.detected_league);
     let mut split_slots: Vec<SplitSlotData> = Vec::new();
 
+    // First split every slot chronologically 70/30 so the ask-staleness slope is estimated
+    // STRICTLY from the oldest-70% training folds (zero test leakage!).
+    let mut raw_splits: Vec<(String, Vec<MarketExampleWithMeta>, Vec<SlotTrainingExample>)> =
+        Vec::new();
     for (slot_key, raw_examples) in &sources.non_ange_by_slot {
-        let mut valid: Vec<SlotTrainingExample> = raw_examples
+        let mut valid: Vec<MarketExampleWithMeta> = raw_examples
             .iter()
-            .filter(|ex| {
+            .filter(|em| {
+                let ex = &em.example;
                 ex.price_ex.is_finite()
                     && ex.price_ex > 0.0
                     && ex.sample_weight.is_finite()
@@ -6258,20 +6470,46 @@ pub fn evaluate_local_model_cv_with_config(
         if valid.len() < 10 {
             continue;
         }
-        valid.sort_by(cmp_chronological_example);
+        valid.sort_by(|a, b| cmp_chronological_example(&a.example, &b.example));
         let split_idx = (valid.len() * 70) / 100;
         if split_idx < 6 || valid.len() - split_idx < 3 {
             continue;
         }
-        let test = valid.split_off(split_idx);
-        let train = valid;
+        let test: Vec<SlotTrainingExample> =
+            valid.split_off(split_idx).into_iter().map(|em| em.example).collect();
+        raw_splits.push((slot_key.clone(), valid, test));
+    }
+
+    let split_beta_stale = estimate_within_query_staleness_slope(
+        raw_splits
+            .iter()
+            .flat_map(|(_, train, _)| train.iter())
+            .map(|em| {
+                (
+                    em.example.price_ex,
+                    em.meta.unsold_age_hours,
+                    em.meta.query_group.as_str(),
+                )
+            }),
+    );
+
+    time_split_model.ask_staleness_slope = split_beta_stale;
+    for (slot_key, train_meta, test) in raw_splits {
+        let train: Vec<SlotTrainingExample> = train_meta
+            .into_iter()
+            .map(|mut em| {
+                let f = stale_ask_clearing_factor(em.meta.unsold_age_hours, split_beta_stale);
+                em.example.price_ex = (em.example.price_ex * f).max(0.1);
+                em.example
+            })
+            .collect();
         let train_median_ex = median_price_ex(&train);
         if train_median_ex <= 0.0 {
             continue;
         }
         if time_split_model.fit_slot_from_examples_with_gbdt_config(
             &neutral_overrides,
-            slot_key,
+            &slot_key,
             &train,
             now_s,
             gbdt_cfg,
@@ -6280,7 +6518,7 @@ pub fn evaluate_local_model_cv_with_config(
             continue;
         }
         split_slots.push(SplitSlotData {
-            slot_key: slot_key.clone(),
+            slot_key,
             train_n: train.len(),
             train_median_ex,
             test,
@@ -6358,13 +6596,37 @@ pub fn evaluate_local_model_cv_with_config(
     let mut train_count_by_slot: BTreeMap<String, usize> = BTreeMap::new();
     let mut train_median_by_slot: BTreeMap<String, f64> = BTreeMap::new();
 
-    for (slot_key, examples) in &sources.non_ange_by_slot {
-        let med = median_price_ex(examples);
+    let full_beta_stale = estimate_within_query_staleness_slope(
+        sources
+            .non_ange_by_slot
+            .values()
+            .flat_map(|v| v.iter())
+            .map(|em| {
+                (
+                    em.example.price_ex,
+                    em.meta.unsold_age_hours,
+                    em.meta.query_group.as_str(),
+                )
+            }),
+    );
+
+    ange_train_model.ask_staleness_slope = full_beta_stale;
+    for (slot_key, raw_examples) in &sources.non_ange_by_slot {
+        let examples: Vec<SlotTrainingExample> = raw_examples
+            .iter()
+            .map(|em| {
+                let mut ex = em.example.clone();
+                let f = stale_ask_clearing_factor(em.meta.unsold_age_hours, full_beta_stale);
+                ex.price_ex = (ex.price_ex * f).max(0.1);
+                ex
+            })
+            .collect();
+        let med = median_price_ex(&examples);
         if med > 0.0
             && ange_train_model.fit_slot_from_examples_with_gbdt_config(
                 &neutral_overrides,
                 slot_key,
-                examples,
+                &examples,
                 now_s,
                 gbdt_cfg,
             ) > 0
@@ -6535,7 +6797,35 @@ pub fn seed_local_model_from_caches(
     let poe2price_seeded = 0usize;
     let live_surface_seeded = sources.live_surface_rows;
     let mut live_comps_seeded = sources.live_comps_rows;
-    let mut examples_by_slot = sources.non_ange_by_slot;
+    let full_beta_stale = estimate_within_query_staleness_slope(
+        sources
+            .non_ange_by_slot
+            .values()
+            .flat_map(|v| v.iter())
+            .map(|em| {
+                (
+                    em.example.price_ex,
+                    em.meta.unsold_age_hours,
+                    em.meta.query_group.as_str(),
+                )
+            }),
+    );
+    model.ask_staleness_slope = full_beta_stale;
+    let mut examples_by_slot: BTreeMap<String, Vec<SlotTrainingExample>> = sources
+        .non_ange_by_slot
+        .into_iter()
+        .map(|(sk, vec_em)| {
+            let exs = vec_em
+                .into_iter()
+                .map(|mut em| {
+                    let f = stale_ask_clearing_factor(em.meta.unsold_age_hours, full_beta_stale);
+                    em.example.price_ex = (em.example.price_ex * f).max(0.1);
+                    em.example
+                })
+                .collect();
+            (sk, exs)
+        })
+        .collect();
 
     // Merge confirmed Rare Ange sales (weighted 2.5x — cleared ground truth) into training sets.
     let mut ange_sales_seeded = 0usize;
@@ -9813,9 +10103,9 @@ Item Level: 80
         let ring_exs = &src.non_ange_by_slot["Ring"];
         assert_eq!(ring_exs.len(), 1, "corrupted and >1000d rows must be skipped");
         assert!(
-            (ring_exs[0].price_ex - 20.0).abs() < 1e-6,
+            (ring_exs[0].example.price_ex - 20.0).abs() < 1e-6,
             "1c at cpd=18, epd=360 must equal 20 ex, got {}",
-            ring_exs[0].price_ex
+            ring_exs[0].example.price_ex
         );
     }
 
@@ -10503,6 +10793,202 @@ Adds 38 to 65 Physical Damage";
             pred.price_ex > 360.0,
             "recency-weighted fit must track fresher 1000ex regime above unweighted 316ex midpoint (got {:.1}ex)",
             pred.price_ex
+        );
+    }
+
+    #[test]
+    fn k67_staleness_slope_clearing_factor_and_upper_tail_liquidity_zero_leakage() {
+        // 1. Within-query fixed-effects OLS recovers positive staleness slope from stale vs fresh asks
+        let mut rows: Vec<(f64, f64, &str)> = Vec::new();
+        for q in ["q1", "q2", "q3", "q4", "q5", "q6"] {
+            let base = match q {
+                "q1" => 100.0,
+                "q2" => 250.0,
+                "q3" => 500.0,
+                "q4" => 1000.0,
+                "q5" => 2000.0,
+                _ => 4000.0,
+            };
+            // Fresh (2h, 12h) vs stale (72h, 168h) listings with +12% * ln(1 + days) ask inflation
+            for &age_h in &[2.0_f64, 12.0, 72.0, 168.0] {
+                let p = base * (0.12_f64 * (1.0 + age_h / 24.0).ln()).exp();
+                rows.push((p, age_h, q));
+            }
+        }
+        let beta = estimate_within_query_staleness_slope(rows.iter().copied());
+        assert!(
+            (beta - 0.12).abs() < 0.005,
+            "expected recovered within-query slope ~0.12, got {beta}"
+        );
+        // Sparse (< 5 groups) returns 0.0 safely (no hallucinated slope)
+        assert_eq!(estimate_within_query_staleness_slope(rows[..12].iter().copied()), 0.0);
+
+        // Fresh listings (<= 24h) get zero haircut; older listings decay monotonically
+        assert!((stale_ask_clearing_factor(12.0, beta) - 1.0).abs() < 1e-9);
+        assert!((stale_ask_clearing_factor(24.0, beta) - 1.0).abs() < 1e-9);
+        let f_72 = stale_ask_clearing_factor(72.0, beta);
+        let f_168 = stale_ask_clearing_factor(168.0, beta);
+        assert!(f_72 < 1.0 && f_168 < f_72 && f_168 >= 0.65, "f_72={f_72}, f_168={f_168}");
+
+        // 2. Training-fold upper-tail liquidity compression is strictly monotone & explainable
+        let t_now: u64 = 1_800_000_000;
+        let mut exs = Vec::new();
+        for i in 0..40usize {
+            let es = 100.0 + (i as f64) * 10.0;
+            let price_ex = 20.0 * (1.0 + 0.008 * (es - 100.0)).powf(3.2);
+            exs.push(SlotTrainingExample {
+                base_type: "Sacred Focus".to_string(),
+                price_ex,
+                features: vec![("Energy Shield: #".to_string(), es)],
+                sample_weight: 1.0,
+                timestamp_s: t_now,
+            });
+        }
+        let mut model = LocalFactorModel::new("TestLeague");
+        let ov = ModelOverridesFile::default();
+        assert!(model.fit_slot_from_examples(&ov, "Focus", &exs, t_now) > 0);
+        let slot = &model.slots["Focus"];
+        assert!(
+            slot.train_log_p50 < slot.train_log_p75
+                && slot.train_log_p75 < slot.train_log_p85
+                && slot.train_log_p85 < slot.train_log_p95,
+            "training quantiles must be strictly ordered: p50={} p75={} p85={} p95={}",
+            slot.train_log_p50,
+            slot.train_log_p75,
+            slot.train_log_p85,
+            slot.train_log_p95
+        );
+
+        let pred_bulk = model.predict_from_features(
+            &ov,
+            "Focus",
+            "Sacred Focus",
+            "",
+            &[("Energy Shield: #".to_string(), 220.0)],
+            250.0,
+        );
+        assert!(
+            (pred_bulk.liquidity_factor - 1.0).abs() < 1e-6 && pred_bulk.liquidity_note.is_none(),
+            "liquid bulk must not be discounted: factor={} note={:?}",
+            pred_bulk.liquidity_factor,
+            pred_bulk.liquidity_note
+        );
+
+        let pred_hi1 = model.predict_from_features(
+            &ov,
+            "Focus",
+            "Sacred Focus",
+            "",
+            &[("Energy Shield: #".to_string(), 470.0)],
+            250.0,
+        );
+        let pred_hi2 = model.predict_from_features(
+            &ov,
+            "Focus",
+            "Sacred Focus",
+            "",
+            &[("Energy Shield: #".to_string(), 550.0)],
+            250.0,
+        );
+        assert!(
+            pred_hi1.liquidity_factor < 1.0 && pred_hi2.liquidity_factor <= pred_hi1.liquidity_factor,
+            "upper-tail predictions must surface <1.0 liquidity factor: hi1={} hi2={}",
+            pred_hi1.liquidity_factor,
+            pred_hi2.liquidity_factor
+        );
+        assert!(
+            pred_hi2.price_ex > pred_hi1.price_ex,
+            "upper-tail liquidity compression must remain strictly monotone: {} > {}",
+            pred_hi2.price_ex,
+            pred_hi1.price_ex
+        );
+        assert!(
+            pred_hi2
+                .liquidity_note
+                .as_deref()
+                .is_some_and(|n| n.contains("upper-tail liquidity")),
+            "expected explainable upper-tail liquidity_note, got {:?}",
+            pred_hi2.liquidity_note
+        );
+
+        // 3. Zero-leakage check in chronological 70/30 CV: mutating held-out Ange or newest-30%
+        //    test prices must NEVER change the trained model's predictions on unchanged items.
+        let dir_a = TestDir::new("k67-leak-a");
+        let dir_b = TestDir::new("k67-leak-b");
+        let write_fixture = |dir: &Path, ange_price_div: f64| {
+            let mut listings = Vec::new();
+            for q in 0..6u64 {
+                for j in 0..6u64 {
+                    let idx_ts = t_now - (40 - q * 5 - j) * 3600;
+                    let es = 180 + (j * 25) as i32;
+                    let price_div = 1.0 + (j as f64) * 1.5;
+                    listings.push(serde_json::json!({
+                        "id": format!("sf-{q}-{j}"),
+                        "base_type": "Sacred Focus",
+                        "ilvl": 82,
+                        "proj_es": es,
+                        "listed_es": es,
+                        "ele_res": 35,
+                        "price_div": price_div,
+                        "indexed_utc_secs": idx_ts,
+                        "source_query": format!("tag_{q}"),
+                        "corrupted": false
+                    }));
+                }
+            }
+            fs::write(
+                dir.join("live_surface_focus.json"),
+                serde_json::to_string(&serde_json::json!({
+                    "schema_version": 1,
+                    "league": "TestLeague",
+                    "slot_key": "Focus",
+                    "fetched_at_epoch_s": t_now,
+                    "listings": listings
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            fs::write(
+                dir.join("ange_sales.json"),
+                serde_json::to_string(&serde_json::json!({
+                    "schema_version": 1,
+                    "fetched_at_utc": "2026-12-28T13:00:00Z",
+                    "fetched_at_epoch_s": t_now,
+                    "league": "TestLeague",
+                    "chaos_per_div": 20.0,
+                    "ex_per_div": 250.0,
+                    "sales": [{
+                        "id": "ange-1",
+                        "time_utc": "2026-12-28T12:00:00Z",
+                        "item_name": "Held Out Focus",
+                        "base_type": "Sacred Focus",
+                        "slot_label": "Focus",
+                        "ilvl": 82,
+                        "rarity": "Rare",
+                        "price_amount": ange_price_div,
+                        "price_currency": "divine",
+                        "price_label": format!("{ange_price_div:.0}d"),
+                        "price_div": ange_price_div,
+                        "mods": ["+80 to maximum Energy Shield", "85% increased Energy Shield", "+35% to Cold Resistance"]
+                    }]
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        };
+        write_fixture(&dir_a.0, 2.0);
+        write_fixture(&dir_b.0, 95.0);
+        let pdb = Poe2Db::default();
+        let rep_a = evaluate_local_model_cv(&dir_a.0, 250.0, &pdb, &ov).unwrap();
+        let rep_b = evaluate_local_model_cv(&dir_b.0, 250.0, &pdb, &ov).unwrap();
+        assert_eq!(rep_a.ange_worst_residuals.len(), 1);
+        assert_eq!(rep_b.ange_worst_residuals.len(), 1);
+        assert!(
+            (rep_a.ange_worst_residuals[0].hybrid_div - rep_b.ange_worst_residuals[0].hybrid_div).abs()
+                < 1e-6,
+            "held-out Ange target price must NEVER leak into predictions: {} vs {}",
+            rep_a.ange_worst_residuals[0].hybrid_div,
+            rep_b.ange_worst_residuals[0].hybrid_div
         );
     }
 }

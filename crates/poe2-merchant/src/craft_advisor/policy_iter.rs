@@ -22,8 +22,14 @@ use std::collections::{HashMap, HashSet, VecDeque};
 /// Maximum unique hashed item states in the induced finite MDP graph (node `0` = root `s0`).
 pub const MAX_POLICY_STATES: usize = 64;
 
-/// Maximum Howard Policy Iteration sweeps before stopping (typically converges in 2–5 iterations).
-pub const MAX_PI_ITERS: usize = 16;
+/// Maximum Howard Policy Iteration sweeps before stopping (typically converges in 2–6 iterations
+/// for arbitrary-depth chains and multi-node cycles).
+pub const MAX_PI_ITERS: usize = 32;
+
+/// Minimal internal friction floor (Divines) used for downstream Bellman continuation nodes
+/// `s > 0` so user-configured personal root hurdles (`min_craft_net_div`) never corrupt true
+/// internal optimal expected wealth `V*(s)` (Core Outcome #2).
+pub const INTERNAL_BELLMAN_MIN_NET_DIV: f64 = 0.05;
 
 /// Minimum escape probability required for a self-loop or SCC to be absorbing.
 const SELF_LOOP_EPS: f64 = 1e-9;
@@ -524,10 +530,10 @@ pub fn run_policy_iteration(nodes: &[PolicyNode], min_craft_net_div: f64) -> Pol
         };
     }
 
-    let base_hurdle = if min_craft_net_div.is_finite() {
-        min_craft_net_div.max(0.05)
+    let root_base_hurdle = if min_craft_net_div.is_finite() {
+        min_craft_net_div.max(INTERNAL_BELLMAN_MIN_NET_DIV)
     } else {
-        0.05
+        INTERNAL_BELLMAN_MIN_NET_DIV
     };
 
     let mut iterations = 0usize;
@@ -541,6 +547,13 @@ pub fn run_policy_iteration(nodes: &[PolicyNode], min_craft_net_div: f64) -> Pol
             let v0 = nodes[s].v0_div.max(0.0);
             let cur_v = values[s];
             let tie_tol = 1e-9 * cur_v.abs().max(1.0);
+            // Core Outcome #2: personal root ROI/min-net floors filter root recommendations (`s == 0`)
+            // without amputating profitable downstream continuations on internal nodes (`s > 0`).
+            let node_base_hurdle = if s == 0 {
+                root_base_hurdle
+            } else {
+                INTERNAL_BELLMAN_MIN_NET_DIV
+            };
 
             // Check if current non-STOP policy still passes the hurdle & beats V_0; if not, STOP.
             let mut best_choice = policy[s];
@@ -557,9 +570,9 @@ pub fn run_policy_iteration(nodes: &[PolicyNode], min_craft_net_div: f64) -> Pol
                 };
                 let net = q - v0;
                 let required_net = if act.is_zero_risk || downside <= 1e-6 {
-                    base_hurdle
+                    node_base_hurdle
                 } else {
-                    base_hurdle.max(0.10 * downside)
+                    node_base_hurdle.max(0.10 * downside)
                 };
                 if net < required_net - 1e-9 || net <= 0.0 {
                     continue;
@@ -762,6 +775,59 @@ fn detect_root_cycle(
         cycle_action_names: names,
         description,
     })
+}
+
+/// Trace the deterministic optimal multi-step action chain (`short_name`s) starting from
+/// `start_node` under `policy`, following the highest-probability unvisited non-terminal
+/// [`PolicyTarget::Node`] branch up to `max_hops` steps (stopping cleanly on `STOP`, terminal
+/// leaves, or cycle revisit).
+pub fn extract_policy_chain(
+    nodes: &[PolicyNode],
+    policy: &[PolicyChoice],
+    start_node: usize,
+    max_hops: usize,
+) -> Vec<String> {
+    let mut steps = Vec::new();
+    if start_node >= nodes.len() || max_hops == 0 {
+        return steps;
+    }
+    let mut visited: HashSet<usize> = HashSet::with_capacity(max_hops + 1);
+    let mut cur = start_node;
+    for _ in 0..max_hops {
+        if !visited.insert(cur) {
+            break;
+        }
+        let Some(a_idx) = policy.get(cur).copied().flatten() else {
+            break;
+        };
+        let Some(act) = nodes[cur].actions.get(a_idx) else {
+            break;
+        };
+        steps.push(act.short_name.clone());
+        let next_node = act
+            .transitions
+            .iter()
+            .filter_map(|tr| match tr.target {
+                PolicyTarget::Node(t)
+                    if t < nodes.len()
+                        && t != cur
+                        && !visited.contains(&t)
+                        && tr.prob.is_finite()
+                        && tr.prob > 1e-6
+                        && policy.get(t).copied().flatten().is_some() =>
+                {
+                    Some((t, tr.prob))
+                }
+                _ => None,
+            })
+            .max_by(|a, b| a.1.total_cmp(&b.1).then_with(|| b.0.cmp(&a.0)))
+            .map(|(t, _)| t);
+        match next_node {
+            Some(t) => cur = t,
+            None => break,
+        }
+    }
+    steps
 }
 
 #[cfg(test)]
@@ -1127,5 +1193,206 @@ mod tests {
         assert!(res.converged);
         assert_eq!(res.policy, vec![None]);
         assert!((res.values[0] - 30.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn k68_personal_root_hurdle_does_not_corrupt_internal_continuation_values() {
+        // s0 (V0=10d) -> Step 1 (cost 0.5d) -> s1 (V0=13.5d) -> Step 2 (cost 0.2d) -> Terminal(15.0d).
+        // Internal node s1 has +1.3d net gain (14.8 - 13.5).
+        // Even if the user sets a high personal root hurdle `min_craft_net_div = 3.5d`,
+        // internal node s1 MUST still take Step 2 (V*(s1) = 14.8d), yielding root net = 14.3 - 10.0 = +4.3d >= 3.5d!
+        let nodes = vec![
+            PolicyNode {
+                v0_div: 10.0,
+                actions: vec![mk_action(
+                    "step1",
+                    "Setup Step",
+                    0.5,
+                    true,
+                    vec![PolicyTransition {
+                        target: PolicyTarget::Node(1),
+                        prob: 1.0,
+                        extra_cost_div: 0.0,
+                    }],
+                )],
+            },
+            PolicyNode {
+                v0_div: 13.5,
+                actions: vec![mk_action(
+                    "step2",
+                    "Finish Step",
+                    0.2,
+                    true,
+                    vec![PolicyTransition {
+                        target: PolicyTarget::Terminal(15.0),
+                        prob: 1.0,
+                        extra_cost_div: 0.0,
+                    }],
+                )],
+            },
+        ];
+
+        let res = run_policy_iteration(&nodes, 3.5);
+        assert!(res.converged);
+        assert_eq!(res.policy, vec![Some(0), Some(0)]);
+        assert!((res.values[1] - 14.8).abs() < 1e-9, "V*(s1)={}", res.values[1]);
+        assert!((res.values[0] - 14.3).abs() < 1e-9, "V*(s0)={}", res.values[0]);
+    }
+
+    #[test]
+    fn k68_three_node_cycle_with_locally_negative_scrub_node_solves_exact_fixed_point() {
+        // Multi-node retry/scrub cycle where intermediate node s1 has 0% direct hit and drops V0:
+        // - s0 (V0=10): Try Craft (cost 1.0): 50% Terminal(50.0), 50% s1 (V0=4.0)
+        // - s1 (V0=4):  Scrub (cost 1.0):     100% s2 (V0=3.0)   [locally negative: 3 - 1 = 2 < 4!]
+        // - s2 (V0=3):  Reset (cost 1.0):     100% s0
+        // Exact analytical fixed point:
+        //   V(s0) = 0.5*50 + 0.5*V(s1) - 1, V(s1) = V(s2) - 1, V(s2) = V(s0) - 1
+        //   => V(s0) = 24 + 0.5*(V(s0) - 2) => 0.5*V(s0) = 23 => V*(s0) = 46.0d!
+        //   V*(s2) = 45.0d, V*(s1) = 44.0d, E[cycles] = 1 / 0.5 = 2.0.
+        let nodes = vec![
+            PolicyNode {
+                v0_div: 10.0,
+                actions: vec![mk_action(
+                    "try_craft",
+                    "Try Craft",
+                    1.0,
+                    false,
+                    vec![
+                        PolicyTransition {
+                            target: PolicyTarget::Terminal(50.0),
+                            prob: 0.5,
+                            extra_cost_div: 0.0,
+                        },
+                        PolicyTransition {
+                            target: PolicyTarget::Node(1),
+                            prob: 0.5,
+                            extra_cost_div: 0.0,
+                        },
+                    ],
+                )],
+            },
+            PolicyNode {
+                v0_div: 4.0,
+                actions: vec![mk_action(
+                    "scrub",
+                    "Scrub",
+                    1.0,
+                    true,
+                    vec![PolicyTransition {
+                        target: PolicyTarget::Node(2),
+                        prob: 1.0,
+                        extra_cost_div: 0.0,
+                    }],
+                )],
+            },
+            PolicyNode {
+                v0_div: 3.0,
+                actions: vec![mk_action(
+                    "reset",
+                    "Reset",
+                    1.0,
+                    true,
+                    vec![PolicyTransition {
+                        target: PolicyTarget::Node(0),
+                        prob: 1.0,
+                        extra_cost_div: 0.0,
+                    }],
+                )],
+            },
+        ];
+
+        let res = run_policy_iteration(&nodes, 0.25);
+        assert!(res.converged);
+        assert_eq!(res.policy, vec![Some(0), Some(0), Some(0)]);
+        assert!((res.values[0] - 46.0).abs() < 1e-9, "V*(s0)={}", res.values[0]);
+        assert!((res.values[1] - 44.0).abs() < 1e-9, "V*(s1)={}", res.values[1]);
+        assert!((res.values[2] - 45.0).abs() < 1e-9, "V*(s2)={}", res.values[2]);
+
+        let (ev, cyc) = evaluate_root_action_with_cycle(&nodes, &res.policy, 0);
+        assert!((ev.values[0] - 46.0).abs() < 1e-9);
+        let cyc = cyc.expect("3-node scrub/reset cycle must emit CycleSummary");
+        assert!((cyc.expected_cycles - 2.0).abs() < 1e-9);
+        assert_eq!(
+            cyc.description,
+            "Loop: Try Craft -> Scrub -> Reset -> repeat (~2.0 cycles avg)"
+        );
+    }
+
+    #[test]
+    fn k68_four_step_locally_negative_chain_converges_and_extracts_full_policy_chain() {
+        // 4-step chain where steps 1, 2, 3 ALL drop immediate V0 below s0 (10 -> 5 -> 4 -> 3),
+        // yet step 4 lands Terminal(30.0d):
+        //   V*(s3)=29.5, V*(s2)=29.0, V*(s1)=28.5, V*(s0)=28.0.
+        let nodes = vec![
+            PolicyNode {
+                v0_div: 10.0,
+                actions: vec![mk_action(
+                    "m1",
+                    "Step 1 Annul",
+                    0.5,
+                    true,
+                    vec![PolicyTransition {
+                        target: PolicyTarget::Node(1),
+                        prob: 1.0,
+                        extra_cost_div: 0.0,
+                    }],
+                )],
+            },
+            PolicyNode {
+                v0_div: 5.0,
+                actions: vec![mk_action(
+                    "m2",
+                    "Step 2 Exalt",
+                    0.5,
+                    true,
+                    vec![PolicyTransition {
+                        target: PolicyTarget::Node(2),
+                        prob: 1.0,
+                        extra_cost_div: 0.0,
+                    }],
+                )],
+            },
+            PolicyNode {
+                v0_div: 4.0,
+                actions: vec![mk_action(
+                    "m3",
+                    "Step 3 Desecrate",
+                    0.5,
+                    true,
+                    vec![PolicyTransition {
+                        target: PolicyTarget::Node(3),
+                        prob: 1.0,
+                        extra_cost_div: 0.0,
+                    }],
+                )],
+            },
+            PolicyNode {
+                v0_div: 3.0,
+                actions: vec![mk_action(
+                    "m4",
+                    "Step 4 Horror",
+                    0.5,
+                    true,
+                    vec![PolicyTransition {
+                        target: PolicyTarget::Terminal(30.0),
+                        prob: 1.0,
+                        extra_cost_div: 0.0,
+                    }],
+                )],
+            },
+        ];
+
+        let res = run_policy_iteration(&nodes, 0.25);
+        assert!(res.converged);
+        assert_eq!(res.policy, vec![Some(0), Some(0), Some(0), Some(0)]);
+        assert!((res.values[0] - 28.0).abs() < 1e-9);
+        assert_eq!(
+            extract_policy_chain(&nodes, &res.policy, 1, 5),
+            vec![
+                "Step 2 Exalt".to_string(),
+                "Step 3 Desecrate".to_string(),
+                "Step 4 Horror".to_string()
+            ]
+        );
     }
 }

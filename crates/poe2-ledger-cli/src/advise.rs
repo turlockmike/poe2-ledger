@@ -478,6 +478,7 @@ mod tests {
                     "Unfinished Q0 2S (170 -> 336 ES after Q20 + Iron): proj 6.80d".into(),
                 ),
                 elapsed_ms: 95,
+                ..Default::default()
             },
             verdict: AdvisorMove {
                 move_id: "essence_horror".into(),
@@ -536,6 +537,8 @@ mod tests {
             warnings: vec!["Check explicit %ES <= 100% before Hide.".into()],
             elapsed_ms: 140,
             depth: 2,
+            search_depth_reached: 2,
+            policy_states_explored: 1,
             confidence_score: 89,
             confidence_gated: false,
             confidence_error: None,

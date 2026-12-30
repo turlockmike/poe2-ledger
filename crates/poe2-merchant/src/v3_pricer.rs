@@ -18,7 +18,7 @@ use crate::live_comps::{
 use crate::local_model::{
     LocalFactorModel, ModelObservationRecord, ModelOverridesFile, append_model_observation,
     extract_model_features, load_local_factor_model_cached_arc, load_model_overrides_cached_arc,
-    update_local_factor_model_locked,
+    stale_ask_clearing_factor, update_local_factor_model_locked,
 };
 use crate::paths::live_comps_cache_path;
 use crate::poe2price::{
@@ -136,9 +136,13 @@ impl V3PriceRequest {
     }
 }
 
-/// Unified V3 pricing verdict combining Stage A (`poe2price -m` normalized/projected) and Stage B
-/// (gated live Trade2 comps).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+fn default_liquidity_factor() -> f64 {
+    1.0
+}
+
+/// Unified V3 pricing verdict combining Stage A (`LocalFactorModel` normalized/projected) and
+/// Stage B (gated live Trade2 comps) with transparent liquidity / sell-through calibration.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct V3PriceVerdict {
     pub fair_div: f64,
     pub fast_div: f64,
@@ -157,7 +161,35 @@ pub struct V3PriceVerdict {
     pub observed_es: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unfinished_finish_note: Option<String>,
+    /// Data-driven liquidity / sell-through calibration multiplier in `(0.0, 1.0]` (`1.0` = liquid
+    /// fresh clearing estimate; `< 1.0` = stale live comps or thin upper-tail ask-price discount).
+    #[serde(default = "default_liquidity_factor")]
+    pub liquidity_factor: f64,
+    /// Human-readable liquidity & sell-through explanation for Outcome #5 explainability.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub liquidity_note: Option<String>,
     pub elapsed_ms: u64,
+}
+
+impl Default for V3PriceVerdict {
+    fn default() -> Self {
+        Self {
+            fair_div: 0.0,
+            fast_div: 0.0,
+            as_is_ml_div: 0.0,
+            projected_ml_div: None,
+            ml_estimate: None,
+            live_comps: None,
+            source: V3PriceSource::default(),
+            reliability: PriceReliability::default(),
+            projected_es: None,
+            observed_es: None,
+            unfinished_finish_note: None,
+            liquidity_factor: 1.0,
+            liquidity_note: None,
+            elapsed_ms: 0,
+        }
+    }
 }
 
 impl V3PriceVerdict {
@@ -461,6 +493,51 @@ fn estimate_simple_finish_cost_div(parsed: &ParsedItem, meta: &ItemMeta, chaos_p
     round_4dp(cost_c / cpd)
 }
 
+/// Derive transparent live-comp liquidity calibration `(liquidity_factor, liquidity_note)` purely
+/// from observed listing age (`lc.median_age_hours`), interquartile spread (`q75 / q25`), comp
+/// count, and the league's empirically learned within-query `ask_staleness_slope`.
+pub fn compute_live_comps_liquidity(
+    lc: &LiveCompsResult,
+    ask_staleness_slope: f64,
+) -> (f64, Option<String>) {
+    if lc.comp_count == 0 {
+        return (1.0, None);
+    }
+    let age_opt = lc.median_age_hours.filter(|h| h.is_finite() && *h >= 0.0);
+    let factor = age_opt.map_or(1.0, |h| {
+        round_4dp(stale_ask_clearing_factor(h, ask_staleness_slope))
+    });
+    let spread_opt = match (lc.q25_div, lc.q75_div) {
+        (Some(q25), Some(q75)) if q25.is_finite() && q75.is_finite() && q25 > 0.0 && q75 >= q25 => {
+            Some(q75 / q25)
+        }
+        _ => None,
+    };
+    let spread_part = spread_opt
+        .filter(|&s| s >= 1.8)
+        .map(|s| format!(", {s:.1}x spread"))
+        .unwrap_or_default();
+    let note = match age_opt {
+        Some(age_h) if factor < 0.995 => Some(format!(
+            "Stale live comps x{factor:.2} ({age_h:.0}h med age, {} comps{spread_part})",
+            lc.comp_count
+        )),
+        Some(age_h) if age_h > 48.0 => Some(format!(
+            "Slow-moving comps ({age_h:.0}h med age, {} comps{spread_part})",
+            lc.comp_count
+        )),
+        Some(age_h) => Some(format!(
+            "Fresh live comps ({age_h:.1}h med age, {} comps{spread_part})",
+            lc.comp_count
+        )),
+        None => Some(format!(
+            "Live comps ({} comps{spread_part})",
+            lc.comp_count
+        )),
+    };
+    (factor, note)
+}
+
 /// Intermediate output from Stage A ([`stage_a_price_item_v3`]), containing the parsed item
 /// state and preliminary ML-only [`V3PriceVerdict`] ready for immediate progressive display
 /// while [`finish_stage_b_live_comps`] runs in parallel with Stage C craft evaluation.
@@ -472,6 +549,7 @@ pub struct StageAPriceResult {
     proj_text: Option<String>,
     proj_parsed: Option<ParsedItem>,
     finish_cost_div: f64,
+    ask_staleness_slope: f64,
     started_at: Instant,
 }
 
@@ -495,6 +573,13 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
     // Unique item Stage A path (roll analysis only; live Trade2 comps run in Stage B)
     if parsed.rarity.eq_ignore_ascii_case("Unique") {
         let _roll_report = analyze_unique_rolls(&req.item_text);
+        let ask_staleness_slope = req
+            .preloaded_model
+            .as_ref()
+            .map_or_else(
+                || load_local_factor_model_cached_arc(&req.league_dir, &req.league).ask_staleness_slope,
+                |m| m.ask_staleness_slope,
+            );
         let preliminary_verdict = V3PriceVerdict {
             fair_div: 0.0,
             fast_div: 0.0,
@@ -507,6 +592,8 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
             projected_es: None,
             observed_es: (parsed.energy_shield > 0).then_some(parsed.energy_shield),
             unfinished_finish_note: None,
+            liquidity_factor: 1.0,
+            liquidity_note: None,
             elapsed_ms: t0.elapsed().as_millis() as u64,
         };
         return Ok(StageAPriceResult {
@@ -516,6 +603,7 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
             proj_text: None,
             proj_parsed: None,
             finish_cost_div: 0.0,
+            ask_staleness_slope,
             started_at: t0,
         });
     }
@@ -625,6 +713,11 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
     } else {
         "Iron Runes"
     };
+    let as_is_liq = (local_as_is.liquidity_factor, local_as_is.liquidity_note.clone());
+    let proj_liq = local_proj_opt
+        .as_ref()
+        .map_or((1.0, None), |lp| (lp.liquidity_factor, lp.liquidity_note.clone()));
+    let mut chosen_liq = as_is_liq;
     let mut unfinished_finish_note: Option<String> = None;
     let chosen_ml: Option<Poe2PriceEstimate> = match (as_is_est, proj_est) {
         (Some(as_is), Some(mut proj)) => {
@@ -639,6 +732,7 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
                 ));
             }
             if net_proj > as_is.price_div {
+                chosen_liq = proj_liq;
                 proj.price_div = net_proj;
                 proj.low_div = round_4dp((proj.low_div - finish_cost_div).max(0.0));
                 proj.high_div = round_4dp((proj.high_div - finish_cost_div).max(0.0));
@@ -651,6 +745,7 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
             }
         }
         (None, Some(mut proj)) => {
+            chosen_liq = proj_liq;
             let net_proj = round_4dp((proj.price_div - finish_cost_div).max(0.0));
             if let (Some(obs), Some(pes)) = (observed_es, projected_es)
                 && pes > obs
@@ -688,8 +783,13 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
     let eff_ml_conf = chosen_ml.as_ref().map_or(0, |e| e.confidence);
 
     let is_exceptional = is_exceptional_uncorrupted(&parsed);
-    let (fair_div, fast_div, mut source, mut reliability) =
+    let (fair_div, raw_fast_div, mut source, mut reliability) =
         reconcile_v3_price(eff_ml_div, eff_ml_low, eff_ml_high, eff_ml_conf, None, false);
+    let fast_div = if chosen_liq.0 < 0.995 && fair_div > 0.0 {
+        round_4dp((raw_fast_div * (0.85 + 0.15 * chosen_liq.0)).min(fair_div))
+    } else {
+        raw_fast_div
+    };
     if used_local_model
         && (source == V3PriceSource::MlPrior
             || (is_exceptional && source == V3PriceSource::Vendor))
@@ -714,6 +814,8 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
         projected_es,
         observed_es,
         unfinished_finish_note,
+        liquidity_factor: chosen_liq.0,
+        liquidity_note: chosen_liq.1,
         elapsed_ms: t0.elapsed().as_millis() as u64,
     };
 
@@ -724,6 +826,7 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
         proj_text: proj_text_opt,
         proj_parsed: proj_parsed_opt,
         finish_cost_div,
+        ask_staleness_slope: local_model.ask_staleness_slope,
         started_at: t0,
     })
 }
@@ -739,6 +842,7 @@ fn reconcile_and_observe_stage_b(
     proj_text: Option<&str>,
     proj_parsed: Option<&ParsedItem>,
     finish_cost_div: f64,
+    ask_staleness_slope: f64,
     live_comps: Option<LiveCompsResult>,
     started_at: Instant,
 ) {
@@ -771,7 +875,7 @@ fn reconcile_and_observe_stage_b(
     } else {
         eff_ml_div
     };
-    let (live_fair_div, live_fast_div, mut source, mut reliability) = reconcile_v3_price(
+    let (raw_live_fair_div, raw_live_fast_div, mut source, mut reliability) = reconcile_v3_price(
         reconcile_ml_div,
         eff_ml_low,
         eff_ml_high,
@@ -779,6 +883,22 @@ fn reconcile_and_observe_stage_b(
         live_comps.as_ref(),
         false,
     );
+    let (live_fair_div, live_fast_div) = if let Some(ref lc) = live_comps
+        && lc.comp_count > 0
+    {
+        let (liq_f, liq_note) = compute_live_comps_liquidity(lc, ask_staleness_slope);
+        preliminary_verdict.liquidity_factor = liq_f;
+        preliminary_verdict.liquidity_note = liq_note;
+        if liq_f < 0.995 && raw_live_fair_div > 0.0 {
+            let adj_fair = round_4dp((raw_live_fair_div * liq_f).max(0.01));
+            let adj_fast = round_4dp((raw_live_fast_div * liq_f).max(0.01)).min(adj_fair);
+            (adj_fair, adj_fast)
+        } else {
+            (raw_live_fair_div, raw_live_fast_div)
+        }
+    } else {
+        (raw_live_fair_div, raw_live_fast_div)
+    };
     if was_local_model
         && (source == V3PriceSource::MlPrior
             || (is_exceptional && source == V3PriceSource::Vendor))
@@ -919,6 +1039,7 @@ pub fn finish_stage_b_live_comps(
         proj_text,
         proj_parsed,
         finish_cost_div,
+        ask_staleness_slope,
         started_at,
     } = stage_a;
 
@@ -949,7 +1070,7 @@ pub fn finish_stage_b_live_comps(
         let ml_low = ml_est.map_or(0.0, |e| e.low_div);
         let ml_high = ml_est.map_or(0.0, |e| e.high_div);
         let ml_conf = ml_est.map_or(0, |e| e.confidence);
-        let (fair_div, fast_div, source, reliability) = reconcile_v3_price(
+        let (raw_fair_div, raw_fast_div, source, reliability) = reconcile_v3_price(
             as_is_ml_div,
             ml_low,
             ml_high,
@@ -957,6 +1078,22 @@ pub fn finish_stage_b_live_comps(
             live_comps.as_ref(),
             true,
         );
+        let (fair_div, fast_div) = if let Some(ref lc) = live_comps
+            && lc.comp_count > 0
+        {
+            let (liq_f, liq_note) = compute_live_comps_liquidity(lc, ask_staleness_slope);
+            preliminary_verdict.liquidity_factor = liq_f;
+            preliminary_verdict.liquidity_note = liq_note;
+            if liq_f < 0.995 && raw_fair_div > 0.0 {
+                let adj_fair = round_4dp((raw_fair_div * liq_f).max(0.01));
+                let adj_fast = round_4dp((raw_fast_div * liq_f).max(0.01)).min(adj_fair);
+                (adj_fair, adj_fast)
+            } else {
+                (raw_fair_div, raw_fast_div)
+            }
+        } else {
+            (raw_fair_div, raw_fast_div)
+        };
 
         preliminary_verdict.fair_div = fair_div;
         preliminary_verdict.fast_div = fast_div;
@@ -1052,6 +1189,7 @@ pub fn finish_stage_b_live_comps(
         proj_text.as_deref(),
         proj_parsed.as_ref(),
         finish_cost_div,
+        ask_staleness_slope,
         live_comps,
         started_at,
     );
@@ -1610,6 +1748,7 @@ Item Level: 82
             stage_a.proj_text.as_deref(),
             stage_a.proj_parsed.as_ref(),
             stage_a.finish_cost_div,
+            stage_a.ask_staleness_slope,
             Some(fresh_lc.clone()),
             stage_a.started_at,
         );
@@ -1646,6 +1785,7 @@ Item Level: 82
             stage_a.proj_text.as_deref(),
             stage_a.proj_parsed.as_ref(),
             20.0,
+            stage_a.ask_staleness_slope,
             Some(LiveCompsResult {
                 from_cache: true,
                 ..fresh_lc
@@ -1750,6 +1890,43 @@ Item Level: 80
         assert_eq!(
             verdict.projected_es, None,
             "Jewel with % increased max ES must NOT leak projected_es as armour ES"
+        );
+    }
+
+    #[test]
+    fn k67_stale_live_comps_apply_liquidity_discount_and_surface_explainable_note() {
+        let fresh_lc = LiveCompsResult {
+            comp_count: 8,
+            floor_div: Some(9.5),
+            q25_div: Some(10.0),
+            median_div: Some(11.0),
+            q75_div: Some(12.5),
+            median_age_hours: Some(4.5),
+            reliability: PriceReliability::High,
+            ..Default::default()
+        };
+        let (f_fresh, note_fresh) = compute_live_comps_liquidity(&fresh_lc, 0.12);
+        assert!((f_fresh - 1.0).abs() < 1e-6, "fresh comps must stay 1.0x, got {f_fresh}");
+        assert!(
+            note_fresh.as_deref().is_some_and(|n| n.contains("Fresh live comps")),
+            "got {note_fresh:?}"
+        );
+
+        let stale_lc = LiveCompsResult {
+            median_age_hours: Some(120.0),
+            q75_div: Some(25.0),
+            ..fresh_lc
+        };
+        let (f_stale, note_stale) = compute_live_comps_liquidity(&stale_lc, 0.12);
+        assert!(
+            f_stale < 0.90 && f_stale > 0.70,
+            "5-day unsold comps with beta=0.12 must discount cleanly, got {f_stale}"
+        );
+        assert!(
+            note_stale
+                .as_deref()
+                .is_some_and(|n| n.contains("Stale live comps") && n.contains("spread")),
+            "expected stale + spread liquidity_note, got {note_stale:?}"
         );
     }
 }
