@@ -26,10 +26,6 @@ const NON_CRAFTABLE_ITEM_CLASSES: &[&str] = &[
     "waystone",
     "maps",
     "map",
-    "tablets",
-    "tablet",
-    "precursor tablets",
-    "precursor tablet",
     "omen",
     "omens",
     "soul cores",
@@ -116,7 +112,6 @@ pub fn non_craftable_reason(raw: &str) -> Option<String> {
         && (NON_CRAFTABLE_ITEM_CLASSES.contains(&cls.as_str())
             || cls.contains("currency")
             || cls.contains("waystone")
-            || cls.contains("tablet")
             || cls.contains("omen")
             || cls.contains("soul core")
             || cls.contains("rune")
@@ -501,7 +496,6 @@ mod tests {
         let non_craftables = [
             "Item Class: Stackable Currency\nRarity: Currency\nExalted Orb\n--------\nStack Size: 14/20",
             "Item Class: Waystones\nRarity: Rare\nDread Passage\nWaystone (Tier 15)",
-            "Item Class: Tablets\nRarity: Magic\nBreach Precursor Tablet",
             "Item Class: Omen\nRarity: Currency\nOmen of Light",
             "Item Class: Soul Cores\nRarity: Currency\nSoul Core of Tacati",
             "Item Class: Runes\nRarity: Currency\nGreater Iron Rune",

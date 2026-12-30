@@ -2492,7 +2492,7 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
             rl.contains("destroys all augment sockets") || rl.contains("create a jewel socket")
         });
 
-    let quality = if locked {
+    let quality = if locked || cat == CAT_TABLET {
         it.quality
     } else {
         it.quality.max(if has_max_quality_40 { 40 } else { 20 })
@@ -2501,7 +2501,7 @@ pub fn state_from_parsed(it: &ParsedItem) -> (CraftState, ItemMeta) {
         0
     } else if locked
         || rarity_id == RARITY_NORMAL
-        || matches!(cat, CAT_JEWELLERY | CAT_QUIVER | CAT_JEWEL)
+        || matches!(cat, CAT_JEWELLERY | CAT_QUIVER | CAT_JEWEL | CAT_TABLET)
         || slot_id == SLOT_SCEPTRE
     {
         it.sockets

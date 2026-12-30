@@ -119,6 +119,7 @@ pub const SLOT_QUARTERSTAFF: u8 = 16;
 pub const SLOT_MACE: u8 = 17;
 pub const SLOT_SHIELD: u8 = 18;
 pub const SLOT_JEWEL: u8 = 19;
+pub const SLOT_TABLET: u8 = 20;
 
 /// Sceptre implicit-skill base tier (PoE2 1.0):
 /// - `2`: `Rattling Sceptre` (`Skeletal Warrior` implicit — BiS top tier)
@@ -149,6 +150,7 @@ pub const CAT_JEWELLERY: u8 = 1;
 pub const CAT_WEAPON: u8 = 2;
 pub const CAT_QUIVER: u8 = 3;
 pub const CAT_JEWEL: u8 = 4;
+pub const CAT_TABLET: u8 = 5;
 
 #[inline]
 pub const fn slot_category(slot_id: u8) -> u8 {
@@ -157,17 +159,25 @@ pub const fn slot_category(slot_id: u8) -> u8 {
         SLOT_RING | SLOT_BELT | SLOT_AMULET => CAT_JEWELLERY,
         SLOT_QUIVER => CAT_QUIVER,
         SLOT_JEWEL => CAT_JEWEL,
+        SLOT_TABLET => CAT_TABLET,
         _ => CAT_WEAPON,
     }
 }
 
 #[inline]
 pub const fn slot_max_ps(slot_id: u8) -> (u8, u8) {
-    if slot_id == SLOT_JEWEL {
+    if matches!(slot_id, SLOT_JEWEL | SLOT_TABLET) {
         (2, 2)
     } else {
         (3, 3)
     }
+}
+
+/// True iff `slot_key` is one of the 8 PoE2 1.0 Precursor / Atlas Tablet slot keys.
+#[inline]
+pub fn is_tablet_slot_key(slot_key: &str) -> bool {
+    let low = slot_key.trim().to_ascii_lowercase();
+    low.ends_with(" tablet") || low == "tablet" || low == "tablets"
 }
 
 #[inline]
@@ -267,6 +277,14 @@ pub fn slot_key_to_short(slot_key: &str) -> &'static str {
         "Quarterstaff" | "Talisman" => "quarterstaff",
         "One-Hand Mace" | "Two-Hand Mace" | "Flail" => "mace",
         "Sapphire Jewel" | "Ruby Jewel" | "Emerald Jewel" => "jewel",
+        "Abyss Tablet"
+        | "Breach Tablet"
+        | "Delirium Tablet"
+        | "Expedition Tablet"
+        | "Irradiated Tablet"
+        | "Overseer Tablet"
+        | "Ritual Tablet"
+        | "Temple Tablet" => "tablet",
         other => {
             let low = other.to_ascii_lowercase();
             if low.contains("boot") {
@@ -313,6 +331,8 @@ pub fn slot_key_to_short(slot_key: &str) -> &'static str {
                 "sword"
             } else if low.contains("jewel") {
                 "jewel"
+            } else if low.contains("tablet") {
+                "tablet"
             } else {
                 "boots"
             }
@@ -342,6 +362,7 @@ pub fn slot_short_to_id(short: &str) -> u8 {
         "mace" => SLOT_MACE,
         "shield" => SLOT_SHIELD,
         "jewel" => SLOT_JEWEL,
+        "tablet" => SLOT_TABLET,
         _ => SLOT_BOOTS,
     }
 }
@@ -372,12 +393,15 @@ pub fn slot_id_to_short(slot_id: u8) -> &'static str {
         SLOT_MACE => "mace",
         SLOT_SHIELD => "shield",
         SLOT_JEWEL => "jewel",
+        SLOT_TABLET => "tablet",
         _ => "boots",
     }
 }
 
-/// Canonical 54 PoE2 1.0 `poe2db_1_0.json` slot keys (1-based index stored in `ItemMeta::slot_key_idx`).
+/// Canonical 62 PoE2 1.0 `poe2db_1_0.json` slot keys (54 equipment/jewel + 8 Atlas Tablets;
+/// 1-based index stored in `ItemMeta::slot_key_idx`).
 pub const CANONICAL_SLOT_KEYS: &[&str] = &[
+    "Abyss Tablet",
     "Amulet",
     "Belt",
     "Body Armour (DEX)",
@@ -394,12 +418,15 @@ pub const CANONICAL_SLOT_KEYS: &[&str] = &[
     "Boots (STR/DEX)",
     "Boots (STR/INT)",
     "Bow",
+    "Breach Tablet",
     "Buckler",
     "Claw",
     "Crest Shield",
     "Crossbow",
     "Dagger",
+    "Delirium Tablet",
     "Emerald Jewel",
+    "Expedition Tablet",
     "Flail",
     "Focus",
     "Gloves (DEX)",
@@ -414,12 +441,15 @@ pub const CANONICAL_SLOT_KEYS: &[&str] = &[
     "Helmet (STR)",
     "Helmet (STR/DEX)",
     "Helmet (STR/INT)",
+    "Irradiated Tablet",
     "One-Hand Axe",
     "One-Hand Mace",
     "One-Hand Sword",
+    "Overseer Tablet",
     "Quarterstaff",
     "Quiver",
     "Ring",
+    "Ritual Tablet",
     "Ruby Jewel",
     "Sapphire Jewel",
     "Sceptre",
@@ -427,6 +457,7 @@ pub const CANONICAL_SLOT_KEYS: &[&str] = &[
     "Staff",
     "Talisman",
     "Targe",
+    "Temple Tablet",
     "Tower Shield",
     "Trap",
     "Two-Hand Axe",

@@ -2457,8 +2457,22 @@ fn upsert_quality_line(text: &str, quality_line: &str) -> String {
 /// same-tier Chaos Resistance percentage produced by `Void Flux`:
 /// T1 `25%`, T2 `21%`, T3 `17%`, T4 `13%`, T5+ `9%`.
 pub fn void_flux_chaos_res_pct(m: &ParsedMod) -> u16 {
+    let low = m.text.to_ascii_lowercase();
+    let is_hybrid_ele_chaos = low.contains("and chaos resistances");
     let tier = if m.tier > 0 {
         m.tier
+    } else if is_hybrid_ele_chaos {
+        // Desecrated hybrid `<Ele> and Chaos Resistances`: T1 is 17-20%, T2 is 13-16%, T3 is 9-12%.
+        let roll = first_int_in_mod(&m.text).unwrap_or(0);
+        if roll >= 17 {
+            1
+        } else if roll >= 13 {
+            2
+        } else if roll >= 9 {
+            3
+        } else {
+            4
+        }
     } else {
         let roll = first_int_in_mod(&m.text).unwrap_or(0);
         if roll >= 41 {
@@ -2480,6 +2494,32 @@ pub fn void_flux_chaos_res_pct(m: &ParsedMod) -> u16 {
         4 => 13,
         _ => 9,
     }
+}
+
+/// Convert a Desecrated hybrid `<OldEle> and Chaos Resistances` suffix into
+/// `+<roll>% to <target_ele> and Chaos Resistances` (e.g. `Blazing Flux` on `Lightning and Chaos`
+/// -> `Fire and Chaos`, enabling `Xoph's Catalyst` scaling on both resistances).
+pub fn replace_hybrid_ele_chaos_with_ele(
+    text: &str,
+    parsed: &ParsedItem,
+    res_idx: usize,
+    target_ele: &str,
+) -> String {
+    let Some(target_mod) = parsed.mods.get(res_idx) else {
+        return text.to_string();
+    };
+    let roll = first_int_in_mod(&target_mod.text).unwrap_or(18);
+    let new_line = format!("+{roll}% to {target_ele} and Chaos Resistances");
+    remove_mod_and_add_with_side(
+        text,
+        parsed,
+        Some(res_idx),
+        Some(&new_line),
+        Some("suffix"),
+        false,
+        false,
+        target_mod.desecrated,
+    )
 }
 
 fn first_int_in_mod(text: &str) -> Option<u16> {

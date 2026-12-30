@@ -305,9 +305,29 @@ pub(super) fn has_pending_forgemark_or_bloodmark(item_text: &str) -> bool {
     false
 }
 
-/// Game-rule check for Void Flux eligibility: explicit non-fractured, non-crafted, non-desecrated
-/// single Elemental Resistance suffix.
+/// True iff `m` is a revealed, unfractured Desecrated hybrid `<Fire|Cold|Lightning> and Chaos
+/// Resistances` suffix (eligible for `Void Flux` -> pure Chaos Res and `Blazing`/`Chilling`/
+/// `Crackling Flux` -> same-tier different element + Chaos Res in PoE2 1.0).
+pub(super) fn is_hybrid_ele_chaos_res_suffix(m: &ParsedMod) -> bool {
+    if m.side != "suffix" || m.fractured || m.crafted {
+        return false;
+    }
+    let low = m.text.to_ascii_lowercase();
+    if low.contains("minions") || low.contains("all elemental") {
+        return false;
+    }
+    low.contains("to fire and chaos resistances")
+        || low.contains("to cold and chaos resistances")
+        || low.contains("to lightning and chaos resistances")
+}
+
+/// Game-rule check for Void Flux eligibility: explicit non-fractured, non-crafted single Elemental
+/// Resistance suffix OR revealed Desecrated hybrid `<Ele> and Chaos Resistances` suffix (verified
+/// live in PoE2 1.0: `Void Flux` converts T1 `Lightning and Chaos` into T1 pure `Chaos Resistance`).
 pub(super) fn is_single_ele_res_suffix(m: &ParsedMod) -> bool {
+    if is_hybrid_ele_chaos_res_suffix(m) {
+        return true;
+    }
     if m.side != "suffix" || m.fractured || m.crafted || m.desecrated {
         return false;
     }

@@ -246,11 +246,8 @@ fn build_v3_mod_rows_from_parsed(
     if parsed.rarity.eq_ignore_ascii_case("normal") {
         return Vec::new();
     }
-    let cap = if parsed.rarity.eq_ignore_ascii_case("magic") {
-        1usize
-    } else {
-        3usize
-    };
+    let (cap_p, cap_s) = parsed.max_prefix_suffix_caps();
+    let (cap_p, cap_s) = (usize::from(cap_p.max(1)), usize::from(cap_s.max(1)));
     let target_slot_up = target_slot.trim().to_ascii_uppercase();
     let target_mod_low = target_mod.trim().to_ascii_lowercase();
     let is_fill_move = target_mod_low.contains("open") || target_slot_up.contains("OPEN");
@@ -260,17 +257,17 @@ fn build_v3_mod_rows_from_parsed(
         .mods
         .iter()
         .filter(|m| m.side == "prefix")
-        .take(cap)
+        .take(cap_p)
         .collect();
     let suffixes: Vec<&poe2_craft_solver::ParsedMod> = parsed
         .mods
         .iter()
         .filter(|m| m.side == "suffix")
-        .take(cap)
+        .take(cap_s)
         .collect();
 
-    let mut rows = Vec::with_capacity(cap * 2);
-    for (is_prefix, list) in [(true, &prefixes), (false, &suffixes)] {
+    let mut rows = Vec::with_capacity(cap_p + cap_s);
+    for (is_prefix, cap, list) in [(true, cap_p, &prefixes), (false, cap_s, &suffixes)] {
         let side_char = if is_prefix { 'P' } else { 'S' };
         let rand_side = !is_stop
             && ((is_prefix && target_slot_up == "RAND_P")

@@ -1654,15 +1654,59 @@ pub fn normalize_mod_key_and_roll(raw: &str) -> (String, f64) {
         }
     }
 
-    let trimmed_key = match key.trim() {
-        "Has # Charm Slot" => "Has # Charm Slots".to_string(),
-        other => other.to_string(),
+    let (trimmed_key, forced_singular_roll) = match key.trim() {
+        "Has # Charm Slot" => ("Has # Charm Slots".to_string(), None),
+        "Ritual Altars in Map allow rerolling Favours an additional time" => (
+            "Ritual Altars in Map allow rerolling Favours # additional times".to_string(),
+            Some(1.0),
+        ),
+        "Unstable Breaches in Map spawn an additional Rare Monster when Stabilised" => (
+            "Unstable Breaches in Map spawn # additional Rare Monsters when Stabilised".to_string(),
+            Some(1.0),
+        ),
+        "Map contains an additional Azmeri Spirit" => (
+            "Map contains # additional Azmeri Spirits".to_string(),
+            Some(1.0),
+        ),
+        "Map contains an additional Essence" => (
+            "Map contains # additional Essences".to_string(),
+            Some(1.0),
+        ),
+        "Map contains an additional Shrine" => (
+            "Map contains # additional Shrines".to_string(),
+            Some(1.0),
+        ),
+        "Map contains an additional Strongbox" => (
+            "Map contains # additional Strongboxes".to_string(),
+            Some(1.0),
+        ),
+        "Expeditions contain an Additional Verisium Sentry in Map" => (
+            "Expeditions contain # Additional Verisium Sentries in Map".to_string(),
+            Some(1.0),
+        ),
+        "Expeditions contain a buried Strongbox in Map" => (
+            "Expeditions contain # buried Strongboxes in Map".to_string(),
+            Some(1.0),
+        ),
+        "Expeditions contain a Vaal Relic in Map" => (
+            "Expeditions contain # Vaal Relics in Map".to_string(),
+            Some(1.0),
+        ),
+        "The first unearthed Runic Monster will be a Rare Monster in Map" => (
+            "The first # unearthed Runic Monsters will be Rare Monsters in Map".to_string(),
+            Some(1.0),
+        ),
+        other => (other.to_string(), None),
     };
-    let roll = match nums.len() {
-        0 => 1.0,
-        1 => nums[0],
-        2 => (nums[0] + nums[1]) * 0.5,
-        _ => nums.iter().sum::<f64>() / (nums.len() as f64),
+    let roll = if let Some(sr) = forced_singular_roll {
+        sr
+    } else {
+        match nums.len() {
+            0 => 1.0,
+            1 => nums[0],
+            2 => (nums[0] + nums[1]) * 0.5,
+            _ => nums.iter().sum::<f64>() / (nums.len() as f64),
+        }
     };
     (trimmed_key, roll)
 }
@@ -1868,8 +1912,18 @@ fn extract_model_features_from_norm(norm_text: &str, parsed: &ParsedItem) -> Vec
     } else if parsed.rarity.eq_ignore_ascii_case("magic") {
         push_feat("Item Rarity: Magic".to_string(), 1.0);
     }
+    let uses_rem = parsed.uses_remaining.or_else(|| {
+        parsed
+            .implicits
+            .iter()
+            .find_map(|imp| poe2_craft_solver::extract_uses_remaining(imp))
+    });
+    if let Some(u) = uses_rem {
+        push_feat("Uses Remaining: #".to_string(), f64::from(u));
+    }
 
     // 2. Implicit, rune, and explicit/desecrated/crafted/fractured modifiers
+    let is_tablet_item = poe2_craft_solver::is_tablet_slot_key(&parsed.slot_key);
     let mut max_specific_spell_level = 0.0_f64;
     for imp in &parsed.implicits {
         let trimmed = imp.trim();
@@ -1880,6 +1934,16 @@ fn extract_model_features_from_norm(norm_text: &str, parsed: &ParsedItem) -> Vec
             let part = sub.trim();
             if part.is_empty() {
                 continue;
+            }
+            if is_tablet_item {
+                let p_low = part.to_ascii_lowercase();
+                if p_low.contains("uses remaining")
+                    || p_low.contains("use remaining")
+                    || (p_low.starts_with("adds ") && p_low.ends_with(" to a map"))
+                    || p_low == "empowers the map boss of a map"
+                {
+                    continue;
+                }
             }
             let (k, r) = normalize_mod_key_and_roll(part);
             if is_specific_spell_skill_level_key(&k) && r > max_specific_spell_level {
@@ -2320,6 +2384,11 @@ impl LocalFactorModel {
             return None;
         }
         let target_cat = slot_category(slot_key_to_id(slot_key));
+        // Distinct Tablet kinds have completely separate mod pools and floor economics; never
+        // borrow another Tablet kind as a peer fallback.
+        if target_cat == poe2_craft_solver::CAT_TABLET {
+            return None;
+        }
         let want_atk = is_attack_weapon_slot(slot_key);
         let want_es = is_es_defence_slot(slot_key);
         self.slots
@@ -4978,7 +5047,9 @@ fn parsed_item_from_trade2_json(item: &serde_json::Value, slot_key: &str) -> Opt
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())?;
-    let canonical = extract_canonical_base(base_type).unwrap_or(base_type);
+    let canonical = poe2_craft_solver::canonical_tablet_kind(base_type)
+        .or_else(|| extract_canonical_base(base_type))
+        .unwrap_or(base_type);
 
     // Skip Uniques (frameType == 3) and map rarity accurately (0=Normal, 1=Magic, 2/13=Rare)
     let rarity = match item.get("frameType").and_then(|v| v.as_u64()) {
@@ -4990,7 +5061,9 @@ fn parsed_item_from_trade2_json(item: &serde_json::Value, slot_key: &str) -> Opt
 
     // Resolve the item's true slot from its canonical base instead of trusting query metadata
     // (mixed weapon queries can store Quarterstaves/Crossbows/Traps under another slot_key).
-    let resolved_slot = if let Some(b) = lookup_base(canonical) {
+    let resolved_slot = if let Some(tab) = poe2_craft_solver::canonical_tablet_kind(canonical) {
+        tab.to_string()
+    } else if let Some(b) = lookup_base(canonical) {
         resolve_slot_key(
             &b.item_class,
             canonical,
@@ -5101,15 +5174,27 @@ fn parsed_item_from_trade2_json(item: &serde_json::Value, slot_key: &str) -> Opt
                 let Some(raw) = raw_opt else {
                     continue;
                 };
+                if is_imp {
+                    for seg in strip_poe2_markup(raw).lines() {
+                        let st = seg.trim();
+                        if st.is_empty() {
+                            continue;
+                        }
+                        if let Some(u) = poe2_craft_solver::extract_uses_remaining(st) {
+                            parsed.uses_remaining = Some(u);
+                        }
+                        parsed.implicits.push(st.to_string());
+                        lines.push(st.to_string());
+                    }
+                    continue;
+                }
                 let clean = strip_poe2_markup(raw).replace('\n', " / ");
                 let clean_t = clean.trim();
                 if clean_t.is_empty() {
                     continue;
                 }
                 lines.push(clean_t.to_string());
-                if is_imp {
-                    parsed.implicits.push(clean_t.to_string());
-                } else if is_rune {
+                if is_rune {
                     parsed.runes.push(clean_t.to_string());
                 } else {
                     parsed.mods.push(poe2_craft_solver::ParsedMod {
@@ -11513,7 +11598,7 @@ Item Level: 82
 
         // Now add held-out Ange sales including:
         // - 2 Rare interaction test sales (1 jackpot 30d, 1 brick 0.5d)
-        // - 1 unmodeled Tablet sale (must be counted in ange_skipped_unmodeled, NOT priced as Armour)
+        // - 1 unmodeled Waystone sale (must be counted in ange_skipped_unmodeled, NOT priced as Armour)
         let ange_snap = crate::ange::AngeSalesSnapshot {
             schema_version: 1,
             fetched_at_utc: "2026-12-29T00:00:00Z".into(),
@@ -11560,11 +11645,11 @@ Item Level: 82
                     ..Default::default()
                 },
                 AngeSale {
-                    id: "sale-tablet".into(),
+                    id: "sale-waystone".into(),
                     time_utc: "2026-12-29T00:03:00Z".into(),
-                    item_name: "Ritual Stone".into(),
-                    base_type: "Ritual Tablet".into(),
-                    slot_label: "Tablet".into(),
+                    item_name: "Dread Passage".into(),
+                    base_type: "Waystone (Tier 15)".into(),
+                    slot_label: "Waystone".into(),
                     ilvl: 80,
                     rarity: "Rare".into(),
                     price_amount: 10.0,

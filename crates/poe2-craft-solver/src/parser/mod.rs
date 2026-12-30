@@ -52,8 +52,57 @@ pub fn base_ar_for(base_type: &str) -> Option<i32> {
         .map(|spec| spec.ar.round() as i32)
 }
 
+/// Resolve any PoE2 1.0 Tablet name (Normal, Rare, Magic prefixed/suffixed like
+/// `"Elevated Ritual Tablet of the Dogma"`, or legacy `"Breach Precursor Tablet"`) to its exact
+/// canonical 1-of-8 Tablet slot/base name.
+pub fn canonical_tablet_kind(raw: &str) -> Option<&'static str> {
+    let low = raw.trim().to_ascii_lowercase();
+    if !low.contains("tablet") {
+        return None;
+    }
+    for &(needle, canonical) in &[
+        ("abyss", "Abyss Tablet"),
+        ("breach", "Breach Tablet"),
+        ("delirium", "Delirium Tablet"),
+        ("expedition", "Expedition Tablet"),
+        ("irradiated", "Irradiated Tablet"),
+        ("overseer", "Overseer Tablet"),
+        ("ritual", "Ritual Tablet"),
+        ("temple", "Temple Tablet"),
+    ] {
+        if low.contains(needle) {
+            return Some(canonical);
+        }
+    }
+    None
+}
+
+/// Extract remaining Tablet map uses (`10 uses remaining`, `10(10-10) uses remaining`,
+/// `1 use remaining`) from an implicit or tooltip line.
+pub fn extract_uses_remaining(text: &str) -> Option<u8> {
+    let low = text.to_ascii_lowercase();
+    let idx = low
+        .find(" uses remaining")
+        .or_else(|| low.find(" use remaining"))?;
+    let prefix = text[..idx].trim();
+    // Strip optional trailing `(lo-hi)` inline range from `Ctrl+Alt+C` (`10(10-10)` -> `10`).
+    let stripped = if prefix.ends_with(')')
+        && let Some(open) = prefix.rfind('(')
+    {
+        prefix[..open].trim()
+    } else {
+        prefix
+    };
+    let num_tok = stripped.split_whitespace().last()?;
+    let val: u32 = num_tok.parse().ok()?;
+    Some(val.min(255) as u8)
+}
+
 fn normalize_base_type(raw_bt: &str, rarity: &str, item_class: &str) -> String {
     let s = crate::base_items::strip_base_prefixes(raw_bt);
+    if let Some(tab) = canonical_tablet_kind(s) {
+        return tab.to_string();
+    }
     if let Some(spec) = crate::base_items::lookup_base(s) {
         return spec.name.clone();
     }
@@ -181,6 +230,12 @@ pub fn resolve_slot_key(
             return "Emerald Jewel".to_string();
         }
         return "Sapphire Jewel".to_string();
+    }
+    if ic_low.contains("tablet") || bt_low.contains("tablet") {
+        if let Some(tab) = canonical_tablet_kind(base_type) {
+            return tab.to_string();
+        }
+        return "Irradiated Tablet".to_string();
     }
     slot_map_default(ic)
 }
@@ -345,6 +400,9 @@ pub struct ParsedItem {
     /// Parsed hideout merchant buyout note `(amount, canonical_currency)` from `Note: ~b/o ...` / `Note: ~price ...`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note_buyout: Option<(f64, String)>,
+    /// Remaining uses parsed from PoE2 1.0 Tablet implicits (`10 uses remaining` -> `Some(10)`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uses_remaining: Option<u8>,
     pub mods: Vec<ParsedMod>,
 }
 
@@ -384,6 +442,7 @@ impl Default for ParsedItem {
             filled_iron_rune_sockets: 0,
             has_jewel_socket_rune: false,
             note_buyout: None,
+            uses_remaining: None,
             mods: Vec::new(),
         }
     }
@@ -1589,6 +1648,11 @@ fn is_plain_header_or_meta_line(ln: &str) -> bool {
         || low.starts_with("only affects passives")
         || ln.starts_with("Place into")
         || ln.starts_with("Right click")
+        || low.starts_with("can be used in a ")
+        || low.contains("uses remaining")
+        || low.contains("use remaining")
+        || low.starts_with("adds ") && low.ends_with(" to a map")
+        || low == "empowers the map boss of a map"
         || ln == "Corrupted"
         || ln == "Sanctified"
         || ln == "Fractured Item"
@@ -2272,6 +2336,8 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
             }
         } else if ln.starts_with("Charm Slots:") {
             it.charm_slots = extract_first_int(ln).clamp(0, 10) as u8;
+        } else if let Some(u) = extract_uses_remaining(ln) {
+            it.uses_remaining = Some(u);
         } else if let Some(rest) = ln.strip_prefix("Sockets:") {
             if rest.chars().any(|c| c == 'J') {
                 it.has_jewel_socket_rune = true;
@@ -2398,6 +2464,9 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
                     it.charm_slots = v;
                 }
             }
+            if let Some(u) = extract_uses_remaining(&joined) {
+                it.uses_remaining = Some(u);
+            }
             it.implicits.push(joined);
         };
         let mut in_implicit = false;
@@ -2459,6 +2528,9 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
                             if v > it.charm_slots {
                                 it.charm_slots = v;
                             }
+                        }
+                        if let Some(u) = extract_uses_remaining(&clean) {
+                            it.uses_remaining = Some(u);
                         }
                         it.implicits.push(clean);
                     }

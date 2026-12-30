@@ -1211,7 +1211,11 @@ fn build_live_comp_search_query_with_mode(
         type_f.insert("category".to_string(), json_option(cat));
         filter_summary.push(cat.to_string());
     }
-    let min_ilvl = if force_magic && input.ilvl >= 79 {
+    let is_tablet = poe2_craft_solver::is_tablet_slot_key(&input.slot_key)
+        || poe2_craft_solver::canonical_tablet_kind(&input.base_type).is_some();
+    let min_ilvl = if is_tablet {
+        None
+    } else if force_magic && input.ilvl >= 79 {
         Some(input.ilvl)
     } else if input.ilvl >= 82 && input.slot_key.to_ascii_lowercase().starts_with("boots") {
         Some(82u8)
@@ -1328,13 +1332,18 @@ fn build_live_comp_search_query_with_mode(
     }
     insert_filter_section(&mut filters_obj, "misc_filters", misc_f);
 
-    // Exact base type filtering (`query.type`) for explicit override, chase implicit bases, or high-ilvl Magic bases
+    // Exact base type filtering (`query.type`) for explicit override, Tablets, chase implicit bases, or high-ilvl Magic bases
     let pinned_base: Option<String> = input
         .exact_base_type
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(String::from)
+        .or_else(|| {
+            poe2_craft_solver::canonical_tablet_kind(&input.base_type)
+                .or_else(|| poe2_craft_solver::canonical_tablet_kind(&input.slot_key))
+                .map(String::from)
+        })
         .or_else(|| {
             if force_magic && input.ilvl >= 79 && !input.base_type.trim().is_empty() {
                 Some(input.base_type.trim().to_string())

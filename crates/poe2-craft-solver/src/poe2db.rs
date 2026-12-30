@@ -434,7 +434,38 @@ pub fn normalize_mod_template(text: &str) -> String {
         }
         i += 1;
     }
-    out.trim().to_string()
+    let norm = out.trim();
+    // Canonicalize PoE2 singular-1 phrasing (`an additional time`, `an additional Rare Monster`,
+    // `a buried Strongbox`, etc.) onto the plural `#` template so roll=1 matches `(1—N)` tiers.
+    match norm {
+        "ritual altars in map allow rerolling favours an additional time" => {
+            "ritual altars in map allow rerolling favours # additional times".to_string()
+        }
+        "unstable breaches in map spawn an additional rare monster when stabilised" => {
+            "unstable breaches in map spawn # additional rare monsters when stabilised".to_string()
+        }
+        "map contains an additional azmeri spirit" => {
+            "map contains # additional azmeri spirits".to_string()
+        }
+        "map contains an additional essence" => "map contains # additional essences".to_string(),
+        "map contains an additional shrine" => "map contains # additional shrines".to_string(),
+        "map contains an additional strongbox" => {
+            "map contains # additional strongboxes".to_string()
+        }
+        "expeditions contain an additional verisium sentry in map" => {
+            "expeditions contain # additional verisium sentries in map".to_string()
+        }
+        "expeditions contain a buried strongbox in map" => {
+            "expeditions contain # buried strongboxes in map".to_string()
+        }
+        "expeditions contain a vaal relic in map" => {
+            "expeditions contain # vaal relics in map".to_string()
+        }
+        "the first unearthed runic monster will be a rare monster in map" => {
+            "the first # unearthed runic monsters will be rare monsters in map".to_string()
+        }
+        _ => norm.to_string(),
+    }
 }
 
 /// Extract the rolled numeric value from a PoE2 modifier line (`f64`).

@@ -25,6 +25,7 @@ mod mdp_policy;
 mod open_slot;
 mod prices;
 mod rules;
+mod tablet;
 
 pub use factors::lookup_mod_factor;
 pub use rules::is_combined_hybrid_es_trap;
@@ -446,6 +447,11 @@ pub fn generate_candidate_moves_with_mode(
 
     let ctx = MoveContext::new(parsed, item_text, pdb, prices, pricing, local_model, overrides);
 
+    if ctx.category == poe2_craft_solver::CAT_TABLET {
+        moves.extend(tablet::tablet_moves_with_mode(&ctx, mode, &mut warnings));
+        return (moves, warnings);
+    }
+
     if is_full && let Some(cliff_warn) = finish::detect_valuation_cliff_warning(&ctx) {
         warnings.push(cliff_warn);
     }
@@ -524,6 +530,7 @@ pub fn generate_candidate_moves_with_mode(
     }
 
     moves.extend(flux::void_flux(&ctx, &mut warnings));
+    moves.extend(flux::elemental_flux_hybrid(&ctx, &mut warnings));
     moves.extend(essences::breach_with_mode(&ctx, mode, &mut warnings));
     moves.extend(essences::horror_with_mode(&ctx, mode, &mut warnings));
 
