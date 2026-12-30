@@ -2,7 +2,17 @@
 
 Pure-Rust Windows x64 Path of Exile 2 crafting advisor, merchant workbench, stash wealth ledger, map profit tracker, and 100% passive DirectComposition/Direct2D HUD (`poe2-crafting-bench.exe` + `pcb.exe`).
 
-Read [CONTRIBUTING.md](CONTRIBUTING.md), [docs/RUST_ARCHITECTURE.md](docs/RUST_ARCHITECTURE.md), and [docs/POE2_1_0_CRAFTING_MECHANICS.md](docs/POE2_1_0_CRAFTING_MECHANICS.md) for full invariants, architecture, and verified PoE2 1.0 crafting laws.
+Read [docs/CORE_OUTCOMES_AND_INVARIANTS.md](docs/CORE_OUTCOMES_AND_INVARIANTS.md), [CONTRIBUTING.md](CONTRIBUTING.md), [docs/RUST_ARCHITECTURE.md](docs/RUST_ARCHITECTURE.md), and [docs/POE2_1_0_CRAFTING_MECHANICS.md](docs/POE2_1_0_CRAFTING_MECHANICS.md) for the canonical North Star outcomes, architecture, and verified PoE2 1.0 crafting laws.
+
+## Core Outcomes (North Star — Strict Priority Order for All Work & Red Critics)
+
+1. **Exact Game-Reality Simulation Fidelity (Prerequisite #1):** Given any item, accurately model how PoE2 actually works — exact legal currencies/omens/combinations and exact outcome probabilities from authoritative game data (`poe2db_1_0.json`, `base_items_1_0.json`, client `.datc64`). Without accurate game simulation, profit calculations are meaningless.
+2. **Market-Calibrated Valuation & Arbitrary-Depth Multi-Step / Cyclic Craft Search:**
+   - Produce a strong, market-calibrated estimated value for any item state from real market data.
+   - Using only the game rules (#1) and market-calibrated valuations, search across arbitrary depths and crafting loops (e.g. 10-step finishes, Annul/Chaos/Desecrate retry cycles) to compute the true optimal expected value — including sequences where an individual intermediate step looks locally unprofitable because downstream steps make the full sequence profitable. *(Personal ROI floors like `50%` are configurable user preferences layered on top, not the core objective.)*
+3. **Snappy Real-Time Latency:** Target `< 100 ms` per item solve (`<= 200 ms` acceptable ceiling).
+
+See [docs/CORE_OUTCOMES_AND_INVARIANTS.md](docs/CORE_OUTCOMES_AND_INVARIANTS.md) for the full specification.
 
 ## Workspace Crates (8 Crates)
 
