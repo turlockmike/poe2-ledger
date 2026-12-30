@@ -466,7 +466,7 @@ pub fn compute_legal_moves(
             push_reason(
                 "Fracturing Orb",
                 format!(
-                    "Requires >= 4 fracturable modifiers (Desecrated/Veiled/Mark of the Abyssal Lord mods cannot be fractured; item has {fracturable_cnt})"
+                    "Requires >= 4 fracturable modifiers (Desecrated, unrevealed Forgemark/Bloodmark, Veiled, and Mark of the Abyssal Lord mods cannot be fractured; item has {fracturable_cnt})"
                 ),
             );
         }

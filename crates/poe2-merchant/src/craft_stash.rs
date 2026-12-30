@@ -388,6 +388,10 @@ fn default_prices() -> Vec<u32> {
     vec![997, 998, 999]
 }
 
+fn default_auto_discover_wisdom() -> bool {
+    true
+}
+
 fn default_grid_dim() -> u32 {
     DEFAULT_GRID_DIM
 }
@@ -405,6 +409,10 @@ pub struct CraftStashConfig {
     pub currency: String,
     #[serde(default = "default_prices")]
     pub prices: Vec<u32>,
+    /// Auto-discover ALL public tabs priced in `currency` (`min: 1`, e.g. `995`, `997`, `998`,
+    /// `999` wisdom) instead of only scanning hardcoded `prices`. Defaults to `true`.
+    #[serde(default = "default_auto_discover_wisdom")]
+    pub auto_discover_wisdom: bool,
     #[serde(default)]
     pub grid_override: HashMap<String, u32>,
 }
@@ -415,6 +423,7 @@ impl Default for CraftStashConfig {
             account: String::new(),
             currency: default_currency(),
             prices: default_prices(),
+            auto_discover_wisdom: true,
             grid_override: HashMap::new(),
         }
     }
@@ -455,8 +464,12 @@ impl CraftStashConfig {
     }
 
     pub fn prices_summary(&self) -> String {
-        let nums: Vec<String> = self.prices.iter().map(u32::to_string).collect();
-        format!("{} {}", nums.join("/"), self.currency.trim())
+        if self.auto_discover_wisdom {
+            format!("all {} (auto-discover >=1)", self.currency.trim())
+        } else {
+            let nums: Vec<String> = self.prices.iter().map(u32::to_string).collect();
+            format!("{} {}", nums.join("/"), self.currency.trim())
+        }
     }
 }
 
@@ -1661,5 +1674,23 @@ Item Level: 82\n\
             !is_corrupted_item_text_with_db(legit_2p_merged_es, &pdb),
             "Legitimate 2P Body Armour (%ES + Hybrid %ES/Stun) must NOT be flagged corrupted"
         );
+    }
+
+    #[test]
+    fn k51_craft_stash_config_auto_discover_wisdom_defaults_true_and_backward_compat() {
+        // Legacy JSON without `auto_discover_wisdom` defaults to `true`.
+        let legacy = r#"{"account":"Exile#1234","currency":"wisdom","prices":[997,998,999]}"#;
+        let cfg = CraftStashConfig::parse_json(legacy).expect("parse legacy config");
+        assert!(cfg.auto_discover_wisdom);
+        assert_eq!(cfg.prices, vec![997, 998, 999]);
+        assert!(cfg.prices_summary().contains("auto-discover"));
+
+        // Explicit `auto_discover_wisdom: false` is preserved for exact-price scans.
+        let explicit_off =
+            r#"{"account":"Exile#1234","currency":"wisdom","prices":[995,999],"auto_discover_wisdom":false}"#;
+        let cfg_off = CraftStashConfig::parse_json(explicit_off).expect("parse explicit-off config");
+        assert!(!cfg_off.auto_discover_wisdom);
+        assert_eq!(cfg_off.prices, vec![995, 999]);
+        assert_eq!(cfg_off.prices_summary(), "995/999 wisdom");
     }
 }

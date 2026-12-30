@@ -446,9 +446,13 @@ pub fn generate_candidate_moves_with_mode(
             }
             // Live-verified PoE2 1.0.1: while unfractured (`!is_fractured`), legal pre-reveal
             // actions remain available: `Essence of the Breach` (strictly blocked once fractured),
-            // open-slot Exalts, and stacking a 2nd Forgemark/Bloodvial when 1 mark is pending.
+            // `Fracturing Orb` when `>= 4` OTHER fracturable explicit mods exist (k43 — unrevealed
+            // Forgemark/Bloodmark mods do NOT count toward the 4-mod gate and cannot be fractured
+            // by the orb, so revealing afterwards fractures the pending mark(s) too!), open-slot
+            // Exalts, and stacking a 2nd Forgemark/Bloodvial when 1 mark is pending.
             if ctx.is_rare && !is_fractured {
                 moves.extend(essences::breach_with_mode(&ctx, mode, &mut warnings));
+                moves.extend(chaos::fracturing_orb(&ctx, mode, &mut warnings));
                 if !pdb.is_empty() {
                     moves.extend(open_slot::greater_exalt_with_mode(&ctx, mode, &mut warnings));
                     moves.extend(open_slot::greater_exaltation_with_mode(&ctx, mode, &mut warnings));

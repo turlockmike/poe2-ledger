@@ -14519,11 +14519,12 @@ Fractured Item";
         "Sinistral Annul must 100% remove Desecrated P3 Mana, got: {}",
         sin_annul.outcomes[0].label
     );
+    let light_annul_cost = light_annul.cost_div;
     assert!(
-        sin_annul.cost_div < light_annul.cost_div,
+        sin_annul.cost_div < light_annul_cost,
         "Sinistral Annul ({:.2}d) must be strictly cheaper than Omen of Light ({:.2}d)",
         sin_annul.cost_div,
-        light_annul.cost_div
+        light_annul_cost
     );
     let syn = sin_annul.outcomes[0]
         .synthesized_text
@@ -14547,5 +14548,131 @@ Fractured Item";
         "dominated more-expensive omen_of_light_annul must be pruned when Sinistral Annul produces identical state"
     );
 
+    // Bonus k47 check (Fate Rosary): on a weak Desecrated lone unfractured Prefix, the 2-step
+    // Re-Desecrate bundle MUST use the strictly cheaper Sinistral Annul (`annul_desec_redesecrate`)
+    // and NEVER emit 20d `omen_of_light_redesecrate` when Sinistral Annul is cheaper!
+    let a2_weak_desec = a2_amulet.replace(
+        "{ Desecrated Prefix Modifier \"Zaffre\" (Tier: 1) — Mana }\n+165(150-169) to maximum Mana",
+        "{ Desecrated Prefix Modifier \"Aqua\" (Tier: 8) — Mana }\n+25(20-29) to maximum Mana",
+    );
+    let parsed_weak = parse_poe2_item(&a2_weak_desec, &pdb).expect("parse weak A2");
+    let (cands_weak, _) = moves::generate_candidate_moves_with_model(
+        &parsed_weak, &a2_weak_desec, &pdb, &prices, &pricing, &model, &empty_ov,
+    );
+    assert!(
+        !cands_weak.iter().any(|c| c.move_id == "omen_of_light_redesecrate"),
+        "must NEVER emit expensive omen_of_light_redesecrate when Sinistral Annul is strictly cheaper on lone unfractured Prefix"
+    );
+    let cheaper_redesec = cands_weak
+        .iter()
+        .find(|c| c.move_id == "annul_desec_redesecrate")
+        .expect("must emit cheaper Sinistral Annul + Re-Desecrate bundle on weak lone Desecrated Prefix");
+    assert!(
+        cheaper_redesec.cost_div < light_annul_cost,
+        "Sinistral Annul + Re-Desecrate ({:.2}d) must cost strictly less than Omen of Light ({:.2}d)",
+        cheaper_redesec.cost_div,
+        light_annul_cost
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// k43 Regression Test (P1):
+/// `Fracturing Orb` excludes unrevealed Forgemark/Bloodmark mods from its `>= 4` fracturable
+/// explicit mod gate and target pool (`1/4` across the 4 ordinary explicit mods):
+/// - 4-mod + 1 Hide (3 fracturable) -> BLOCKED
+/// - 5-mod + 1 Hide (4 fracturable) -> LEGAL (`1/4`, excludes Hide)
+/// - 5-mod + 2 Hides (3 fracturable) -> BLOCKED
+/// - 6-mod + 2 Hides (4 fracturable) -> LEGAL (`1/4`, excludes both Hides)
+#[test]
+fn k43_craft_advisor_fracturing_orb_with_pending_forgemarks() {
+    use crate::live_comps::PriceReliability;
+    use crate::local_model::{LocalFactorModel, ModelOverridesFile};
+
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture();
+    let model = LocalFactorModel::new("Conquerors of Wraeclast");
+    let empty_ov = ModelOverridesFile::default();
+    let pricing = V3PriceVerdict {
+        fair_div: 4.0,
+        fast_div: 3.5,
+        as_is_ml_div: 4.0,
+        source: V3PriceSource::LocalModel,
+        reliability: PriceReliability::High,
+        ..Default::default()
+    };
+
+    let header = concat!(
+        "Item Class: Gloves\nRarity: Rare\nTest Grips\nSirenscale Gloves\n--------\n",
+        "Energy Shield: 95\n--------\nItem Level: 82\n--------\n",
+    );
+
+    let case_4_1 = format!(
+        "{header}\
+{{ Prefix Modifier \"Resplendent\" (Tier: 1) }}\n+55 to maximum Energy Shield\n\
+{{ Prefix Modifier \"Lapis\" (Tier: 5) }}\n+25 to maximum Mana\n\
+{{ Suffix Modifier \"of the Magma\" (Tier: 2) }}\n+38% to Fire Resistance\n\
+{{ Suffix Modifier }}\nGreater Forgemark — Unscalable Value\n"
+    );
+    let case_5_1 = format!(
+        "{header}\
+{{ Prefix Modifier \"Resplendent\" (Tier: 1) }}\n+55 to maximum Energy Shield\n\
+{{ Prefix Modifier \"Lapis\" (Tier: 5) }}\n+25 to maximum Mana\n\
+{{ Suffix Modifier \"of the Magma\" (Tier: 2) }}\n+38% to Fire Resistance\n\
+{{ Suffix Modifier \"of the Polar\" (Tier: 2) }}\n+38% to Cold Resistance\n\
+{{ Suffix Modifier }}\nGreater Forgemark — Unscalable Value\n"
+    );
+    let case_5_2 = format!(
+        "{header}\
+{{ Prefix Modifier \"Resplendent\" (Tier: 1) }}\n+55 to maximum Energy Shield\n\
+{{ Prefix Modifier \"Lapis\" (Tier: 5) }}\n+25 to maximum Mana\n\
+{{ Suffix Modifier \"of the Magma\" (Tier: 2) }}\n+38% to Fire Resistance\n\
+{{ Suffix Modifier }}\nGreater Forgemark — Unscalable Value\n\
+{{ Suffix Modifier }}\nBloodmarked by Eldra\n"
+    );
+    let case_6_2 = format!(
+        "{header}\
+{{ Prefix Modifier \"Resplendent\" (Tier: 1) }}\n+55 to maximum Energy Shield\n\
+{{ Prefix Modifier \"Lapis\" (Tier: 5) }}\n+25 to maximum Mana\n\
+{{ Prefix Modifier \"Unfaltering\" (Tier: 1) }}\n95% increased Energy Shield\n\
+{{ Suffix Modifier \"of the Magma\" (Tier: 2) }}\n+38% to Fire Resistance\n\
+{{ Suffix Modifier }}\nGreater Forgemark — Unscalable Value\n\
+{{ Suffix Modifier }}\nBloodmarked by Eldra\n"
+    );
+
+    for (label, txt, expect_legal) in [
+        ("4-mod + 1 Hide", case_4_1.as_str(), false),
+        ("5-mod + 1 Hide", case_5_1.as_str(), true),
+        ("5-mod + 2 Hides", case_5_2.as_str(), false),
+        ("6-mod + 2 Hides", case_6_2.as_str(), true),
+    ] {
+        let parsed = parse_poe2_item(txt, &pdb).expect(label);
+        let (cands, _) = moves::generate_candidate_moves_with_model(
+            &parsed, txt, &pdb, &prices, &pricing, &model, &empty_ov,
+        );
+        let frac = cands.iter().find(|c| c.move_id == "fracturing_orb");
+        assert_eq!(
+            frac.is_some(),
+            expect_legal,
+            "{label}: expected fracturing_orb legal={expect_legal}, got {:?}",
+            cands.iter().map(|c| &c.move_id).collect::<Vec<_>>()
+        );
+        if let Some(mv) = frac {
+            assert_eq!(
+                mv.outcomes.len(),
+                4,
+                "{label}: Fracturing Orb must have exactly 4 fracturable outcomes (1/4), got {}",
+                mv.outcomes.len()
+            );
+            for out in &mv.outcomes {
+                assert!((out.prob - 0.25).abs() < 1e-9, "{label}: expected 1/4 prob");
+                let low = out.label.to_ascii_lowercase();
+                assert!(
+                    !low.contains("forgemark") && !low.contains("bloodmark"),
+                    "{label}: Fracturing Orb must NEVER target unrevealed Forgemark/Bloodmark: {}",
+                    out.label
+                );
+            }
+        }
+    }
 }

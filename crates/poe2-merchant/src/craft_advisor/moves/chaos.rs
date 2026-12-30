@@ -2,7 +2,8 @@
 
 use super::prices::{require_price_div, round_4dp};
 use super::rules::{
-    is_unrevealed_mod, slot_num_label, whittling_effective_ilvl, whittling_targets_on_side,
+    is_unrevealed_desecrated_mod, is_unrevealed_mod, slot_num_label, whittling_effective_ilvl,
+    whittling_targets_on_side,
 };
 use super::{
     CandidateMove, CandidateOutcome, MoveContext, MoveGenMode, OutcomeAlgebra, Side,
@@ -511,10 +512,11 @@ pub(super) fn fracturing_orb(
         .mods
         .iter()
         .any(|m| poe2_craft_solver::is_mark_of_the_abyssal_lord(&m.text));
+    let has_unrevealed_desecrated = ctx.parsed.mods.iter().any(is_unrevealed_desecrated_mod);
     if (mode == MoveGenMode::Continuation && !has_abyssal_mark)
         || !ctx.is_rare
         || ctx.parsed.corrupted
-        || ctx.has_veiled
+        || has_unrevealed_desecrated
         || ctx.category == CAT_JEWEL
     {
         return None;
@@ -540,6 +542,12 @@ pub(super) fn fracturing_orb(
     if fracturable.len() < 4 {
         return None;
     }
+    let pending_mark_cnt = ctx
+        .parsed
+        .mods
+        .iter()
+        .filter(|m| is_unrevealed_mod(m) && !is_unrevealed_desecrated_mod(m))
+        .count();
     let frac_div = ctx.prices.price_div("Fracturing Orb")?;
 
     let is_keeper = |idx: usize| -> bool {
@@ -586,13 +594,25 @@ pub(super) fn fracturing_orb(
         cost_div: round_4dp(frac_div),
         is_zero_risk: false,
         outcomes,
-        plan_steps: vec![
-            format!(
-                "Apply Fracturing Orb (uniform 1/{n} across {n} non-Desecrated explicit mods)"
-            ),
-            "Locks the chosen modifier permanently as Fractured (blocks future Forgemarks/Bloodvials)"
-                .to_string(),
-        ],
+        plan_steps: if pending_mark_cnt > 0 {
+            vec![
+                format!(
+                    "Apply Fracturing Orb (uniform 1/{n} across {n} fracturable explicit mods; excludes {pending_mark_cnt} unrevealed Forgemark/Bloodmark mod(s))"
+                ),
+                format!(
+                    "Locks 1 mod permanently as Fractured, then clicking Reveal at Reforging Bench fractures the {pending_mark_cnt} pending Forgemark/Bloodmark mod(s) too (total {} Fractured mods)",
+                    1 + pending_mark_cnt
+                ),
+            ]
+        } else {
+            vec![
+                format!(
+                    "Apply Fracturing Orb (uniform 1/{n} across {n} non-Desecrated explicit mods)"
+                ),
+                "Locks the chosen modifier permanently as Fractured (blocks future Forgemarks/Bloodvials)"
+                    .to_string(),
+            ]
+        },
         top_mod_odds: Vec::new(),
     })
 }

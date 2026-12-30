@@ -1159,6 +1159,222 @@ impl TradeClient {
         )
     }
 
+    /// Auto-discover and fetch ALL public stash listings for `account` in `league` priced in
+    /// `currency` (`min: 1`, e.g. every `~price N wisdom` tab such as `995`, `997`, `998`, `999`
+    /// without hardcoding price integers).
+    ///
+    /// Starts with a single `min: 1` (`sort: { price: "asc" }`) search. When Trade2's 50-ID cap is
+    /// exceeded (`total > returned_len`), probes `sort: { price: "desc" }` to bracket the active
+    /// price range, then dynamically splits into exact discovered prices and unexplored interior
+    /// gaps via [`plan_buyout_discovery_subranges`]. Any single price bucket exceeding 50 items
+    /// falls back to the exact `indexed` asc/desc + rarity + `ilvl` splitters so tabs with 100+
+    /// items (e.g. a 134-jewel `995 wisdom` tab) are captured completely.
+    pub fn fetch_account_buyout_all_stash_cached_with_checkpoint(
+        &self,
+        league: &str,
+        account: &str,
+        currency: &str,
+        cache: &mut HashMap<String, TradeStashEntry>,
+        checkpoint_path: Option<&Path>,
+    ) -> anyhow::Result<Vec<TradeStashEntry>> {
+        let acct = account.trim();
+        if acct.is_empty() {
+            anyhow::bail!("Trade2 buyout stash scan requires a non-empty account name");
+        }
+        let curr = if currency.trim().is_empty() {
+            "wisdom"
+        } else {
+            currency.trim()
+        };
+
+        let rl_path = self.rate_limit_path_for_league(league);
+        let search_url = format!(
+            "{}/api/trade2/search/poe2/{}",
+            Self::BASE,
+            url_encode(league)
+        );
+        let mut seen_ids: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut out: Vec<TradeStashEntry> = Vec::new();
+        let mut root_seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        self.fetch_buyout_discover_range(
+            &rl_path,
+            &search_url,
+            acct,
+            curr,
+            1,
+            None,
+            0,
+            &mut seen_ids,
+            &mut root_seen,
+            cache,
+            &mut out,
+            checkpoint_path,
+        )?;
+        Ok(out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fetch_buyout_discover_range(
+        &self,
+        rl_path: &Path,
+        search_url: &str,
+        account: &str,
+        currency: &str,
+        lo: u32,
+        hi: Option<u32>,
+        depth: u8,
+        seen_ids: &mut std::collections::HashSet<String>,
+        parent_seen: &mut std::collections::HashSet<String>,
+        cache: &mut HashMap<String, TradeStashEntry>,
+        out: &mut Vec<TradeStashEntry>,
+        checkpoint_path: Option<&Path>,
+    ) -> anyhow::Result<()> {
+        if let Some(h) = hi
+            && lo > h
+        {
+            return Ok(());
+        }
+        let mut range_seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let before_len = out.len();
+
+        // Exact single-price bucket: use indexed asc/desc + rarity + ilvl splitters directly.
+        if hi == Some(lo) {
+            let single_query = build_buyout_range_search_query_sorted(
+                account, currency, lo, lo, None, None, "indexed", "asc",
+            );
+            let (p_total, p_ret) = self.fetch_buyout_query_batch(
+                rl_path,
+                search_url,
+                &single_query,
+                seen_ids,
+                &mut range_seen,
+                cache,
+                out,
+                checkpoint_path,
+            )?;
+            if p_total > p_ret {
+                if p_ret > 0 && p_total <= p_ret.saturating_mul(2) {
+                    let rev_query = build_buyout_range_search_query_sorted(
+                        account, currency, lo, lo, None, None, "indexed", "desc",
+                    );
+                    let _ = self.fetch_buyout_query_batch(
+                        rl_path,
+                        search_url,
+                        &rev_query,
+                        seen_ids,
+                        &mut range_seen,
+                        cache,
+                        out,
+                        checkpoint_path,
+                    )?;
+                }
+                if p_total >= 10_000 || range_seen.len() < p_total {
+                    self.fetch_buyout_rarity_split(
+                        rl_path,
+                        search_url,
+                        account,
+                        currency,
+                        lo,
+                        p_total,
+                        seen_ids,
+                        &mut range_seen,
+                        cache,
+                        out,
+                        checkpoint_path,
+                    )?;
+                }
+            }
+            parent_seen.extend(range_seen);
+            return Ok(());
+        }
+
+        let asc_query = build_buyout_all_search_query_sorted(
+            account, currency, lo, hi, None, None, "price", "asc",
+        );
+        let (total, ret_asc) = self.fetch_buyout_query_batch(
+            rl_path,
+            search_url,
+            &asc_query,
+            seen_ids,
+            &mut range_seen,
+            cache,
+            out,
+            checkpoint_path,
+        )?;
+        if total == 0 || total <= ret_asc || depth >= 10 {
+            parent_seen.extend(range_seen);
+            return Ok(());
+        }
+
+        // Probe descending end of the same `(lo, hi)` range to discover the highest active price
+        // and collect up to 50 additional IDs in one search.
+        let desc_query = build_buyout_all_search_query_sorted(
+            account, currency, lo, hi, None, None, "price", "desc",
+        );
+        let _ = self.fetch_buyout_query_batch(
+            rl_path,
+            search_url,
+            &desc_query,
+            seen_ids,
+            &mut range_seen,
+            cache,
+            out,
+            checkpoint_path,
+        )?;
+
+        if total < 10_000 && range_seen.len() >= total {
+            parent_seen.extend(range_seen);
+            return Ok(());
+        }
+
+        // Gather every observed integer buyout price from items matched in this range (from both
+        // newly appended `out[before_len..]` and any previously cached entries in `range_seen`).
+        let mut observed_prices: Vec<u32> = Vec::new();
+        for id in &range_seen {
+            if let Some(entry) = cache.get(id)
+                && let Some(p) = extract_buyout_price_amount(entry)
+                && p >= lo
+                && hi.is_none_or(|h| p <= h)
+            {
+                observed_prices.push(p);
+            }
+        }
+        for entry in &out[before_len..] {
+            if let Some(p) = extract_buyout_price_amount(entry)
+                && p >= lo
+                && hi.is_none_or(|h| p <= h)
+            {
+                observed_prices.push(p);
+            }
+        }
+
+        let subranges = plan_buyout_discovery_subranges(lo, hi, &observed_prices);
+        for (sub_lo, sub_hi) in subranges {
+            if total < 10_000 && range_seen.len() >= total {
+                break;
+            }
+            if sub_lo == lo && sub_hi == hi {
+                continue;
+            }
+            self.fetch_buyout_discover_range(
+                rl_path,
+                search_url,
+                account,
+                currency,
+                sub_lo,
+                sub_hi,
+                depth.saturating_add(1),
+                seen_ids,
+                &mut range_seen,
+                cache,
+                out,
+                checkpoint_path,
+            )?;
+        }
+        parent_seen.extend(range_seen);
+        Ok(())
+    }
+
     /// Like [`Self::fetch_account_buyout_stash_cached`], but atomically checkpoints `cache` to
     /// `checkpoint_path` after every `/fetch` chunk so an interrupted multi-tab scan never loses
     /// already-fetched items.
@@ -2963,31 +3179,98 @@ pub fn group_contiguous_prices(prices: &[u32]) -> Vec<(u32, u32)> {
     ranges
 }
 
+/// Extract the positive integer buyout price from a [`TradeStashEntry`]'s `price_tag`
+/// (e.g. `"995 wisdom"` -> `Some(995)`, `"~price 998 wisdom"` -> `Some(998)`).
+pub fn extract_buyout_price_amount(entry: &TradeStashEntry) -> Option<u32> {
+    extract_price_amount_from_tag(&entry.price_tag)
+}
+
+/// Extract the first positive integer buyout amount from a price tag string
+/// (e.g. `"995 wisdom"` -> `Some(995)`).
+pub fn extract_price_amount_from_tag(tag: &str) -> Option<u32> {
+    for tok in tag.split_whitespace() {
+        let clean = tok.trim_matches(|c: char| !c.is_ascii_digit());
+        if !clean.is_empty()
+            && let Ok(v) = clean.parse::<u32>()
+            && v > 0
+        {
+            return Some(v);
+        }
+    }
+    None
+}
+
+/// Plan disjoint, strictly narrower `(lo, hi)` price sub-ranges to resolve an overflowed
+/// Trade2 buyout auto-discovery search (`total > returned_len`) after running `price: asc` and
+/// `price: desc` on `(lo, hi)`.
+///
+/// - If all observed items share a single price `p`, returns `[(p, Some(p))]` (hands off to
+///   exact-price indexed/rarity/ilvl pagination).
+/// - If multiple distinct prices `p_0 < p_1 < ... < p_k` were observed, emits each exact price
+///   `(p_i, Some(p_i))` plus every unexplored interior gap `(p_i + 1, Some(p_{i+1} - 1))`.
+pub fn plan_buyout_discovery_subranges(
+    lo: u32,
+    hi: Option<u32>,
+    observed_prices: &[u32],
+) -> Vec<(u32, Option<u32>)> {
+    let mut uniq: Vec<u32> = observed_prices
+        .iter()
+        .copied()
+        .filter(|&p| p >= lo && hi.is_none_or(|h| p <= h))
+        .collect();
+    uniq.sort_unstable();
+    uniq.dedup();
+    if uniq.is_empty() {
+        return Vec::new();
+    }
+    if uniq.len() == 1 {
+        let p = uniq[0];
+        return vec![(p, Some(p))];
+    }
+    let mut out: Vec<(u32, Option<u32>)> = Vec::with_capacity(uniq.len() * 2 - 1);
+    for (idx, &p) in uniq.iter().enumerate() {
+        out.push((p, Some(p)));
+        if let Some(&next_p) = uniq.get(idx + 1)
+            && let Some(gap_lo) = p.checked_add(1)
+            && let Some(gap_hi) = next_p.checked_sub(1)
+            && gap_lo <= gap_hi
+        {
+            out.push((gap_lo, Some(gap_hi)));
+        }
+    }
+    out
+}
+
 /// Build a Trade2 `/api/trade2/search/poe2/{league}` JSON body for an account's buyout
-/// stash listings across an inclusive price range `[min_price, max_price]` with explicit sort
-/// field (`"price"` or `"indexed"`) and direction (`"asc"` or `"desc"`).
+/// stash listings with `price: { option: currency, min: min_price }` and optional `max: max_price`
+/// (omitting `max` discovers ALL public tabs priced in `currency` with amount `>= min_price`).
 #[allow(clippy::too_many_arguments)]
-pub fn build_buyout_range_search_query_sorted(
+pub fn build_buyout_all_search_query_sorted(
     account: &str,
     currency: &str,
     min_price: u32,
-    max_price: u32,
+    max_price: Option<u32>,
     rarity_opt: Option<&str>,
     ilvl_range: Option<(u8, u8)>,
     sort_field: &str,
     sort_dir: &str,
 ) -> serde_json::Value {
+    let mut price_obj = serde_json::Map::new();
+    price_obj.insert(
+        "option".to_string(),
+        serde_json::Value::String(currency.trim().to_string()),
+    );
+    price_obj.insert("min".to_string(), serde_json::json!(min_price));
+    if let Some(max_p) = max_price {
+        price_obj.insert("max".to_string(), serde_json::json!(max_p));
+    }
     let mut filters = serde_json::Map::new();
     filters.insert(
         "trade_filters".to_string(),
         serde_json::json!({
             "filters": {
                 "account": { "input": account.trim() },
-                "price": {
-                    "option": currency.trim(),
-                    "min": min_price,
-                    "max": max_price
-                }
+                "price": serde_json::Value::Object(price_obj)
             }
         }),
     );
@@ -3033,6 +3316,32 @@ pub fn build_buyout_range_search_query_sorted(
         },
         "sort": serde_json::Value::Object(sort)
     })
+}
+
+/// Build a Trade2 `/api/trade2/search/poe2/{league}` JSON body for an account's buyout
+/// stash listings across an inclusive price range `[min_price, max_price]` with explicit sort
+/// field (`"price"` or `"indexed"`) and direction (`"asc"` or `"desc"`).
+#[allow(clippy::too_many_arguments)]
+pub fn build_buyout_range_search_query_sorted(
+    account: &str,
+    currency: &str,
+    min_price: u32,
+    max_price: u32,
+    rarity_opt: Option<&str>,
+    ilvl_range: Option<(u8, u8)>,
+    sort_field: &str,
+    sort_dir: &str,
+) -> serde_json::Value {
+    build_buyout_all_search_query_sorted(
+        account,
+        currency,
+        min_price,
+        Some(max_price),
+        rarity_opt,
+        ilvl_range,
+        sort_field,
+        sort_dir,
+    )
 }
 
 /// Build a Trade2 `/api/trade2/search/poe2/{league}` JSON body for an account's buyout
@@ -4972,6 +5281,84 @@ mod rate_state_tests {
         assert_eq!(
             client.current_session_cookie().as_deref(),
             Some("rawtoken999")
+        );
+    }
+
+    #[test]
+    fn k51_auto_discover_wisdom_query_and_dynamic_price_splitting() {
+        // 1. Open-ended auto-discovery query (`max_price = None`) sets `option: "wisdom", min: 1`
+        //    and omits `max` so ALL wisdom-priced tabs (`995`, `997`, `998`, `999`, etc.) match.
+        let q_all = build_buyout_all_search_query_sorted(
+            "TestExile#1234",
+            "wisdom",
+            1,
+            None,
+            None,
+            None,
+            "price",
+            "asc",
+        );
+        assert_eq!(q_all["query"]["status"]["option"], "any");
+        let price_filter = &q_all["query"]["filters"]["trade_filters"]["filters"]["price"];
+        assert_eq!(price_filter["option"], "wisdom");
+        assert_eq!(price_filter["min"], 1);
+        assert!(
+            price_filter.get("max").is_none(),
+            "auto-discover query must omit max price: {price_filter}"
+        );
+        assert_eq!(q_all["sort"]["price"], "asc");
+
+        // Bounded sub-range query includes `max`.
+        let q_gap = build_buyout_all_search_query_sorted(
+            "TestExile#1234",
+            "wisdom",
+            996,
+            Some(997),
+            None,
+            None,
+            "price",
+            "desc",
+        );
+        assert_eq!(
+            q_gap["query"]["filters"]["trade_filters"]["filters"]["price"]["min"],
+            996
+        );
+        assert_eq!(
+            q_gap["query"]["filters"]["trade_filters"]["filters"]["price"]["max"],
+            997
+        );
+        assert_eq!(q_gap["sort"]["price"], "desc");
+
+        // 2. Price-tag integer extraction
+        assert_eq!(extract_price_amount_from_tag("995 wisdom"), Some(995));
+        assert_eq!(extract_price_amount_from_tag("~price 998 wisdom"), Some(998));
+        assert_eq!(extract_price_amount_from_tag("no price"), None);
+
+        // 3. Dynamic subrange splitting:
+        //    (a) Single price overflow (e.g. 134 jewels at 995 wisdom) -> exact single-price bucket
+        assert_eq!(
+            plan_buyout_discovery_subranges(1, None, &[995, 995, 995]),
+            vec![(995, Some(995))]
+        );
+        //    (b) Multi-tab discovery (`995`, `998`, `999`) -> exact prices + interior gap `(996, 997)`
+        assert_eq!(
+            plan_buyout_discovery_subranges(1, None, &[999, 995, 998, 995]),
+            vec![
+                (995, Some(995)),
+                (996, Some(997)),
+                (998, Some(998)),
+                (999, Some(999)),
+            ]
+        );
+        //    (c) Contiguous prices `[997, 998, 999]` -> exact single-price buckets, zero empty gaps
+        assert_eq!(
+            plan_buyout_discovery_subranges(997, Some(999), &[997, 998, 999]),
+            vec![(997, Some(997)), (998, Some(998)), (999, Some(999))]
+        );
+        //    (d) Out-of-bounds prices filtered out cleanly
+        assert_eq!(
+            plan_buyout_discovery_subranges(996, Some(998), &[995, 996, 998, 999]),
+            vec![(996, Some(996)), (997, Some(997)), (998, Some(998))]
         );
     }
 }

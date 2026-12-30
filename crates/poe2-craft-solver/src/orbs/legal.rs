@@ -321,7 +321,7 @@ pub(crate) fn generate_legal_actions_resolved(
                 emit_annul_and_omens(st, rpr, has_fm_veiled, filter, cpd, out);
             }
             if !filter.inner_ply {
-                emit_fracture(st, meta, rpr, fractured, has_fm_veiled, cpd, out);
+                emit_fracture(st, meta, rpr, fractured, cpd, out);
             }
         }
     }
@@ -1681,13 +1681,16 @@ fn emit_fracture(
     meta: &ItemMeta,
     rpr: &ResolvedPrices,
     fractured: bool,
-    has_fm_veiled: bool,
     cpd: f64,
     out: &mut Vec<Action>,
 ) {
-    if fractured || has_fm_veiled || slot_category(meta.slot_id) == CAT_JEWEL {
+    if fractured || slot_category(meta.slot_id) == CAT_JEWEL {
         return;
     }
+    // Live-verified PoE2 1.0.1 (k43): unrevealed Forgemark/Bloodmark mods (`FLG_FM_VEILED`) are
+    // NOT fractured yet and do NOT count toward `Fracturing Orb`'s `>= 4` fracturable modifier
+    // gate (handled directly by `is_mod_flags_fracturable`). A 6-mod Rare with 2 unrevealed
+    // Forgemarks has 4 fracturable explicit mods -> LEGAL at 1/4 odds!
     let fracturable_cnt = (0..(st.len as usize))
         .filter(|&i| crate::state::is_mod_flags_fracturable(mod_flags(st.mods[i])))
         .count();

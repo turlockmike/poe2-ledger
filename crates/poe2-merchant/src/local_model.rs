@@ -1989,7 +1989,14 @@ impl LocalFactorModel {
                 if fname == GBDT_BASE_PRIOR_FEAT {
                     feat_vec[fi] = base_prior_raw;
                 } else if fname == GBDT_AFFIX_COUNT_FEAT {
-                    feat_vec[fi] = affix_count;
+                    let eff_ac = if !is_non_rare && gbdt.rare_ref_affix_count > 0.0 {
+                        gbdt.rare_ref_affix_count
+                    } else if gbdt.affix_count_cap > 0.0 {
+                        affix_count.min(gbdt.affix_count_cap)
+                    } else {
+                        affix_count
+                    };
+                    feat_vec[fi] = eff_ac;
                     affix_count_idx = Some(fi);
                 } else if fname == GBDT_BASE_TIER_FEAT {
                     feat_vec[fi] = base_tier;
@@ -2076,16 +2083,23 @@ impl LocalFactorModel {
                         let saved = feat_vec[fi];
                         feat_vec[fi] = 0.0;
                         let dec_affix = !is_gbdt_header_or_rarity_feature(canon_fn)
-                            && saved.abs() > 1e-12;
+                            && saved.abs() > 1e-12
+                            && (is_non_rare || gbdt.rare_ref_affix_count <= 0.0);
+                        let saved_ac = affix_count_idx.map(|i| feat_vec[i]).unwrap_or(0.0);
                         if dec_affix && let Some(ac_i) = affix_count_idx {
-                            feat_vec[ac_i] = (feat_vec[ac_i] - 1.0).max(0.0);
+                            let next_ac = (affix_count - 1.0).max(0.0);
+                            feat_vec[ac_i] = if gbdt.affix_count_cap > 0.0 {
+                                next_ac.min(gbdt.affix_count_cap)
+                            } else {
+                                next_ac
+                            };
                         }
                         let without_log = gbdt
                             .predict_log_ex_from_vec(&feat_vec)
                             .clamp(min_log, max_log);
                         feat_vec[fi] = saved;
                         if dec_affix && let Some(ac_i) = affix_count_idx {
-                            feat_vec[ac_i] = affix_count;
+                            feat_vec[ac_i] = saved_ac;
                         }
                         let loo_log =
                             (raw_gbdt_log - without_log).clamp(MIN_LOG_MULT, MAX_LOG_MULT);
@@ -10038,5 +10052,145 @@ Greater Forgemark — Unscalable Value";
             .map(|(_, v)| *v)
             .unwrap_or(-1.0);
         assert_eq!(s_ac, 4.0, "live_surface affix_count must deduct 2 skipped placeholders");
+    }
+
+    #[test]
+    fn k52_local_model_affix_count_and_rare_feature_guard_and_k44_over_quality_features() {
+        let pdb = Poe2Db::empty();
+        let now_s = 1_750_000_000u64;
+        let epd = 250.0;
+
+        // 1. k52: 4-mod vs 6-mod confounded Amulet training data + 3-sample rare feature
+        let mut examples = Vec::new();
+        for i in 0..24 {
+            examples.push(SlotTrainingExample {
+                base_type: "Solar Amulet".to_string(),
+                price_ex: 8.0 * epd,
+                features: vec![
+                    ("+# to Spirit".to_string(), 45.0 + (i % 4) as f64),
+                    ("+# to Level of all Spell Skills".to_string(), 4.0),
+                    (GBDT_AFFIX_COUNT_FEAT.to_string(), 4.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+            examples.push(SlotTrainingExample {
+                base_type: "Solar Amulet".to_string(),
+                price_ex: 80.0 * epd,
+                features: vec![
+                    ("+# to Spirit".to_string(), 45.0 + (i % 4) as f64),
+                    ("+# to Level of all Spell Skills".to_string(), 4.0),
+                    (GBDT_AFFIX_COUNT_FEAT.to_string(), 6.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+        for _ in 0..3 {
+            examples.push(SlotTrainingExample {
+                base_type: "Gold Amulet".to_string(),
+                price_ex: 200.0 * epd,
+                features: vec![
+                    ("+# to Spirit".to_string(), 50.0),
+                    ("Aura Skills have #% increased Magnitudes".to_string(), 12.0),
+                    (GBDT_AFFIX_COUNT_FEAT.to_string(), 6.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+
+        let mut model = LocalFactorModel::new("Conquerors of Wraeclast");
+        let ov = ModelOverridesFile::default();
+        model.fit_slot_from_examples(&ov, "Amulet", &examples, now_s);
+
+        let base_4 = "\
+Item Class: Amulets
+Rarity: Rare
+Brimstone Charm
+Solar Amulet
+--------
+Item Level: 82
+--------
++15 to Spirit (implicit)
+--------
+{ Prefix Modifier }
++48 to Spirit
+{ Prefix Modifier }
++20% to Maximum Quality
+{ Suffix Modifier }
++4 to Level of all Spell Skills
+{ Suffix Modifier }
+63% increased Spell Damage";
+        let with_filler_6 = format!(
+            "{base_4}\n{{ Prefix Modifier }}\n+158 to Evasion Rating\n{{ Suffix Modifier }}\n15.6 Life Regeneration per second"
+        );
+        let with_rare_aura = format!(
+            "{base_4}\n{{ Desecrated Suffix Modifier }}\nAura Skills have 12% increased Magnitudes (desecrated)"
+        );
+
+        let p4 = parse_poe2_item(base_4, &pdb).expect("parse 4");
+        let p6 = parse_poe2_item(&with_filler_6, &pdb).expect("parse 6");
+        let pa = parse_poe2_item(&with_rare_aura, &pdb).expect("parse aura");
+
+        let v4 = model.predict_item_local_scalar(&ov, "Amulet", "Solar Amulet", base_4, &p4, epd);
+        let v6 = model.predict_item_local_scalar(&ov, "Amulet", "Solar Amulet", &with_filler_6, &p6, epd);
+        let va = model.predict_item_local_scalar(&ov, "Amulet", "Solar Amulet", &with_rare_aura, &pa, epd);
+
+        assert!(
+            v6 / v4.max(1e-6) < 1.25,
+            "adding 2 unseen filler mods (4 -> 6) must NOT cause a spurious 2.5x+ jump (v4={v4:.2}d, v6={v6:.2}d)"
+        );
+        assert!(
+            va <= 260.0,
+            "adding rare 3-sample feature must NOT explode 10x above max_train 200d (got {va:.2}d)"
+        );
+
+        // 2. k44: 26% over-quality Armour & Weapon (Vaal Armourer's / Blacksmith's Infuser) preserve `Quality: +#% = 26.0`
+        let q26_armour = "\
+Item Class: Body Armours
+Rarity: Rare
+Vaal Shroud
+Vile Robe
+--------
+Quality: +26% (augmented)
+Energy Shield: 820 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
++110 to maximum Energy Shield
+105% increased Energy Shield";
+        let q26_weapon = "\
+Item Class: Two Hand Swords
+Rarity: Rare
+Vaal Edge
+Broad Greatsword
+--------
+Quality: +26% (augmented)
+Physical Damage: 350-580 (augmented)
+Attacks per Second: 1.45 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+165% increased Physical Damage
+Adds 38 to 65 Physical Damage";
+        let pa_q26 = parse_poe2_item(q26_armour, &pdb).expect("parse q26 armour");
+        let pw_q26 = parse_poe2_item(q26_weapon, &pdb).expect("parse q26 weapon");
+        assert_eq!(pa_q26.quality, 26);
+        assert_eq!(pw_q26.quality, 26);
+        let fa_q26 = extract_model_features(q26_armour, &pa_q26);
+        let fw_q26 = extract_model_features(q26_weapon, &pw_q26);
+        assert!(
+            fa_q26.iter().any(|(k, v)| k == "Quality: +#%" && (*v - 26.0).abs() < 1e-6),
+            "Q26% Armour must emit unclipped Quality: +#% = 26.0: {fa_q26:?}"
+        );
+        assert!(
+            fw_q26.iter().any(|(k, v)| k == "Quality: +#%" && (*v - 26.0).abs() < 1e-6),
+            "Q26% Martial Weapon must emit unclipped Quality: +#% = 26.0: {fw_q26:?}"
+        );
     }
 }

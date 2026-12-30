@@ -9255,11 +9255,11 @@
   omen_of_light_annul | LIGHT | Omen of Light (Annul) | Omen of Light + Orb of Annulment (100% removes Desecrated S1: 4% increased Skill Speed -> open Suffix) | S1 | 4% increased Skill Speed | 10.3067d | zero risk
     hit  1.000000 Omen of Light removes Desecrated 4% increased Skill Speed (open Suffix) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life]
     step Activate Omen of Light + Orb of Annulment (100% removes Desecrated S1: 4% increased Skill Speed; clears Desecrated tag and opens Suffix)
-  omen_of_light_redesecrate | LIGHT | Omen of Light + Re-Desecrate (Dextral Necro) | Omen of Light + Annul + Omen of Dextral Necromancy + Preserved Collarbone on Desecrated S1 (4% increased Skill Speed) | S1 | 4% increased Skill Speed | 10.4684d | zero risk
+  annul_desec_redesecrate | ANNUL | Dextral Annul + Re-Desecrate (Dextral Necro) | Omen of Dextral Annulment + Annul + Omen of Dextral Necromancy + Preserved Collarbone on Desecrated S1 (4% increased Skill Speed) | S1 | 4% increased Skill Speed | 5.1307d | zero risk
     hit  0.787078 Re-Unveil 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[10% increased Light Radius (desecrated)]
     hit  0.154892 Mid +43% to Cold Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[+43% to Cold Resistance (desecrated)]
     miss 0.058030 Miss +15% to all Elemental Resistances | removes x0.8000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[+15% to all Elemental Resistances (desecrated)]
-    step Activate Omen of Light + Orb of Annulment (100% removes Desecrated S1: 4% increased Skill Speed)
+    step Activate Omen of Dextral Annulment + Orb of Annulment (100% removes Desecrated S1: 4% increased Skill Speed)
     step Activate Omen of Dextral Necromancy + apply Preserved Collarbone and re-unveil at Well of Souls
     step Estimated odds from the poe2db pool (8 mods; assumes Well of Souls split, equal Desecrated weights): 10% increased Light Radius (78.7%) · +43% to Cold Resistance (15.5%) · +15% to all Elemental Resistances (3.8%) · +24% to Chaos Resistance (1.4%)
     odds 0.787100 10% increased Light Radius worth 18.7594

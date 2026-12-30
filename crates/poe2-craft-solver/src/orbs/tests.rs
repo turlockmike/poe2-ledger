@@ -1139,4 +1139,108 @@ fn k17_magic_item_forgemark_and_unveil_fm_parity() {
     );
 }
 
+#[test]
+fn k43_fracturing_orb_excludes_unrevealed_forgemark_and_bloodmark_mods() {
+    use crate::parser::{parse_poe2_item, state_from_parsed};
+    use crate::solver::compute_legal_moves;
+
+    let pdb = Poe2Db::empty();
+    let pr = SolverPrices::test_fixture();
+
+    let header = concat!(
+        "Item Class: Gloves\nRarity: Rare\nTest Grips\nSirenscale Gloves\n--------\n",
+        "Energy Shield: 95\n--------\nItem Level: 82\n--------\n",
+    );
+
+    // 1. 4-mod Rare + 1 unrevealed Forgemark = 3 fracturable (< 4) -> BLOCKED!
+    let item_4mod_1hide = format!(
+        "{header}\
+{{ Prefix Modifier \"Resplendent\" (Tier: 1) }}\n+55 to maximum Energy Shield\n\
+{{ Prefix Modifier \"Lapis\" (Tier: 5) }}\n+25 to maximum Mana\n\
+{{ Suffix Modifier \"of the Magma\" (Tier: 2) }}\n+38% to Fire Resistance\n\
+{{ Suffix Modifier }}\nGreater Forgemark — Unscalable Value\n"
+    );
+    let p_4_1 = parse_poe2_item(&item_4mod_1hide, &pdb).expect("parse 4+1");
+    let (st_4_1, meta_4_1) = state_from_parsed(&p_4_1);
+    let mut acts_4_1 = Vec::new();
+    generate_legal_actions(&st_4_1, &meta_4_1, &pr, None, &mut acts_4_1);
+    assert!(
+        !acts_4_1.iter().any(|a| a.kind == ACT_FRACTURE),
+        "4-mod Rare + 1 unrevealed Forgemark (3 fracturable < 4) must BLOCK Fracturing Orb"
+    );
+    let rep_4_1 = compute_legal_moves(&p_4_1, &st_4_1, &meta_4_1, &pr, &ModPools::default());
+    assert!(
+        rep_4_1.illegal_reasons.iter().any(|r| r.category == "Fracturing Orb"),
+        "LegalMovesReport must explain Fracturing Orb blocked on 3 fracturable + 1 Forgemark: {:?}",
+        rep_4_1.illegal_reasons
+    );
+
+    // 2. 5-mod Rare + 1 unrevealed Forgemark = 4 fracturable (>= 4) -> LEGAL (1/4)!
+    let item_5mod_1hide = format!(
+        "{header}\
+{{ Prefix Modifier \"Resplendent\" (Tier: 1) }}\n+55 to maximum Energy Shield\n\
+{{ Prefix Modifier \"Lapis\" (Tier: 5) }}\n+25 to maximum Mana\n\
+{{ Suffix Modifier \"of the Magma\" (Tier: 2) }}\n+38% to Fire Resistance\n\
+{{ Suffix Modifier \"of the Polar\" (Tier: 2) }}\n+38% to Cold Resistance\n\
+{{ Suffix Modifier }}\nGreater Forgemark — Unscalable Value\n"
+    );
+    let p_5_1 = parse_poe2_item(&item_5mod_1hide, &pdb).expect("parse 5+1");
+    let (st_5_1, meta_5_1) = state_from_parsed(&p_5_1);
+    let mut acts_5_1 = Vec::new();
+    generate_legal_actions(&st_5_1, &meta_5_1, &pr, None, &mut acts_5_1);
+    let frac_5_1 = acts_5_1
+        .iter()
+        .find(|a| a.kind == ACT_FRACTURE)
+        .expect("5-mod Rare + 1 unrevealed Forgemark (4 fracturable >= 4) MUST allow Fracturing Orb");
+    let desc_5_1 = describe_orb_move(&st_5_1, frac_5_1, &meta_5_1, &pr, None);
+    assert!(
+        desc_5_1.outcome_summary.contains("1/4"),
+        "5-mod + 1 unrevealed Forgemark must report 1/4 odds (excluding Forgemark): {}",
+        desc_5_1.outcome_summary
+    );
+
+    // 3. 5-mod Rare + 2 unrevealed Forgemarks = 3 fracturable (< 4) -> BLOCKED!
+    let item_5mod_2hide = format!(
+        "{header}\
+{{ Prefix Modifier \"Resplendent\" (Tier: 1) }}\n+55 to maximum Energy Shield\n\
+{{ Prefix Modifier \"Lapis\" (Tier: 5) }}\n+25 to maximum Mana\n\
+{{ Suffix Modifier \"of the Magma\" (Tier: 2) }}\n+38% to Fire Resistance\n\
+{{ Suffix Modifier }}\nGreater Forgemark — Unscalable Value\n\
+{{ Suffix Modifier }}\nBloodmarked by Eldra\n"
+    );
+    let p_5_2 = parse_poe2_item(&item_5mod_2hide, &pdb).expect("parse 5+2");
+    let (st_5_2, meta_5_2) = state_from_parsed(&p_5_2);
+    let mut acts_5_2 = Vec::new();
+    generate_legal_actions(&st_5_2, &meta_5_2, &pr, None, &mut acts_5_2);
+    assert!(
+        !acts_5_2.iter().any(|a| a.kind == ACT_FRACTURE),
+        "5-mod Rare + 2 unrevealed Forgemarks (3 fracturable < 4) must BLOCK Fracturing Orb"
+    );
+
+    // 4. 6-mod Rare + 2 unrevealed Forgemarks = 4 fracturable (>= 4) -> LEGAL (1/4)!
+    let item_6mod_2hide = format!(
+        "{header}\
+{{ Prefix Modifier \"Resplendent\" (Tier: 1) }}\n+55 to maximum Energy Shield\n\
+{{ Prefix Modifier \"Lapis\" (Tier: 5) }}\n+25 to maximum Mana\n\
+{{ Prefix Modifier \"Unfaltering\" (Tier: 1) }}\n95% increased Energy Shield\n\
+{{ Suffix Modifier \"of the Magma\" (Tier: 2) }}\n+38% to Fire Resistance\n\
+{{ Suffix Modifier }}\nGreater Forgemark — Unscalable Value\n\
+{{ Suffix Modifier }}\nBloodmarked by Eldra\n"
+    );
+    let p_6_2 = parse_poe2_item(&item_6mod_2hide, &pdb).expect("parse 6+2");
+    let (st_6_2, meta_6_2) = state_from_parsed(&p_6_2);
+    let mut acts_6_2 = Vec::new();
+    generate_legal_actions(&st_6_2, &meta_6_2, &pr, None, &mut acts_6_2);
+    let frac_6_2 = acts_6_2
+        .iter()
+        .find(|a| a.kind == ACT_FRACTURE)
+        .expect("6-mod Rare + 2 unrevealed Forgemarks (4 fracturable >= 4) MUST allow Fracturing Orb");
+    let desc_6_2 = describe_orb_move(&st_6_2, frac_6_2, &meta_6_2, &pr, None);
+    assert!(
+        desc_6_2.outcome_summary.contains("1/4"),
+        "6-mod + 2 unrevealed Forgemarks must report 1/4 odds (excluding both Forgemarks): {}",
+        desc_6_2.outcome_summary
+    );
+}
+
 

@@ -54,6 +54,13 @@ pub const GBDT_LEARNING_RATE: f64 = 0.08;
 pub const GBDT_L2_REG: f64 = 4.0;
 /// Default minimum samples in each child leaf.
 pub const GBDT_MIN_SAMPLES_LEAF: usize = 4;
+/// Default minimum non-zero training observations required for a modifier feature to enter GBDT
+/// split selection (prevents sparse `n = 3..7` tail mods from absorbing dozens of tree splits).
+pub const GBDT_MIN_FEATURE_SUPPORT: usize = 8;
+/// Empirical target-range extrapolation margin in log-Exalted space (`exp(0.25) ~= 1.28x`)
+/// above/below `[min_train_log_ex, max_train_log_ex]` so additive tree sums never extrapolate
+/// orders of magnitude beyond the slot's observed market distribution.
+pub const GBDT_EXTRAP_MARGIN_LOG: f64 = 0.25;
 /// Default Huber residual clipping delta in log-Exalted space.
 pub const GBDT_HUBER_DELTA: f64 = 2.0;
 /// Default maximum distinct quantile split thresholds per feature.
@@ -67,6 +74,14 @@ fn default_gbdt_learning_rate() -> f64 {
     GBDT_LEARNING_RATE
 }
 
+fn default_gbdt_min_feature_support() -> usize {
+    GBDT_MIN_FEATURE_SUPPORT
+}
+
+fn default_true() -> bool {
+    true
+}
+
 /// Configurable hyperparameters for [`SlotGbdtModel::fit_with_config`].
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct GbdtConfig {
@@ -75,6 +90,22 @@ pub struct GbdtConfig {
     pub learning_rate: f64,
     pub l2_reg: f64,
     pub min_samples_leaf: usize,
+    #[serde(default = "default_gbdt_min_feature_support")]
+    pub min_feature_support: usize,
+    /// Whether to include [`GBDT_AFFIX_COUNT_FEAT`] in tree splits.
+    #[serde(default = "default_true")]
+    pub include_affix_count: bool,
+    /// Optional upper cap on [`GBDT_AFFIX_COUNT_FEAT`] during training & inference (`0.0` = uncapped).
+    /// E.g., `3.0` separates Normal/Magic (`0, 1, 2`) from Rare (`3+`) without allowing splits
+    /// between 3-, 4-, 5-, and 6-mod Rares.
+    #[serde(default)]
+    pub affix_count_cap: f64,
+    /// When `true` and `include_affix_count` is enabled, Rare-item inference evaluates the GBDT at
+    /// the slot's empirical `rare_ref_affix_count` (Pearl back-door causal adjustment) so adding
+    /// dead/filler mods (`4 -> 5 -> 6`) has zero spurious affix-count lift while training still
+    /// de-confounds unobserved mods.
+    #[serde(default = "default_true")]
+    pub rare_affix_backdoor: bool,
     pub huber_delta: f64,
     pub max_thresholds: usize,
     pub top_mod_features: usize,
@@ -88,6 +119,10 @@ impl Default for GbdtConfig {
             learning_rate: GBDT_LEARNING_RATE,
             l2_reg: GBDT_L2_REG,
             min_samples_leaf: GBDT_MIN_SAMPLES_LEAF,
+            min_feature_support: GBDT_MIN_FEATURE_SUPPORT,
+            include_affix_count: true,
+            affix_count_cap: 0.0,
+            rare_affix_backdoor: true,
             huber_delta: GBDT_HUBER_DELTA,
             max_thresholds: GBDT_MAX_THRESHOLDS,
             top_mod_features: GBDT_TOP_MOD_FEATURES,
@@ -149,6 +184,21 @@ pub struct SlotGbdtModel {
     pub trees: Vec<GbdtTree>,
     pub train_samples: usize,
     pub train_mae_log: f64,
+    /// Empirical minimum `ln(price_ex)` observed in this slot's training set (`0.0` if unset in
+    /// legacy serialized models).
+    #[serde(default)]
+    pub min_train_log_ex: f64,
+    /// Empirical maximum `ln(price_ex)` observed in this slot's training set (`0.0` if unset in
+    /// legacy serialized models).
+    #[serde(default)]
+    pub max_train_log_ex: f64,
+    /// Optional causal back-door reference affix count for Rare-item inference (`> 0.0` enables
+    /// holding `__affix_count__` constant on Rare items during inference).
+    #[serde(default)]
+    pub rare_ref_affix_count: f64,
+    /// Optional upper cap applied to `__affix_count__` during training and inference (`0.0` = none).
+    #[serde(default)]
+    pub affix_count_cap: f64,
 }
 
 pub fn is_gbdt_header_or_rarity_feature(key: &str) -> bool {
@@ -387,6 +437,7 @@ impl SlotGbdtModel {
             GBDT_L2_REG
         };
         let min_samples_leaf = cfg.min_samples_leaf.max(1);
+        let min_feature_support = cfg.min_feature_support.max(min_samples_leaf);
         let huber_delta = if cfg.huber_delta.is_finite() && cfg.huber_delta > 0.0 {
             cfg.huber_delta.clamp(0.25, 10.0)
         } else {
@@ -422,6 +473,7 @@ impl SlotGbdtModel {
             w: f64,
             base_prior: f64,
             affix_count: f64,
+            has_explicit_affix_count: bool,
             base_tier: Option<f64>,
             ilvl: Option<f64>,
             feats: Vec<(String, f64)>,
@@ -487,7 +539,11 @@ impl SlotGbdtModel {
                 row_feats.push((GBDT_RARITY_RARE_FEAT.to_string(), 1.0));
             }
             let base_prior = base_ex_lookup(ex.base_type.trim()).clamp(0.2, 50_000.0);
-            let affix_count = explicit_affix_count.unwrap_or(seen_in_row.len() as f64);
+            let has_explicit_affix_count = explicit_affix_count.is_some();
+            let mut affix_count = explicit_affix_count.unwrap_or(seen_in_row.len() as f64);
+            if cfg.affix_count_cap > 0.0 {
+                affix_count = affix_count.min(cfg.affix_count_cap);
+            }
             let base_tier = explicit_base_tier.or_else(|| {
                 poe2_craft_solver::base_items_db().base_tier_ratio_by_name(ex.base_type.trim())
             });
@@ -504,6 +560,7 @@ impl SlotGbdtModel {
                 w,
                 base_prior,
                 affix_count,
+                has_explicit_affix_count,
                 base_tier,
                 ilvl: explicit_ilvl,
                 feats: row_feats,
@@ -515,7 +572,9 @@ impl SlotGbdtModel {
 
         let mut feature_names: Vec<String> = Vec::with_capacity(header_feats.len() + top_mod_features + 5);
         feature_names.push(GBDT_BASE_PRIOR_FEAT.to_string());
-        feature_names.push(GBDT_AFFIX_COUNT_FEAT.to_string());
+        if cfg.include_affix_count {
+            feature_names.push(GBDT_AFFIX_COUNT_FEAT.to_string());
+        }
         if has_base_tier {
             feature_names.push(GBDT_BASE_TIER_FEAT.to_string());
         }
@@ -534,9 +593,17 @@ impl SlotGbdtModel {
         {
             feature_names.push(GBDT_RARITY_RARE_FEAT.to_string());
         }
-        for (canon, _cnt) in mod_list.into_iter().take(top_mod_features) {
+        let mut mods_added = 0usize;
+        for (canon, cnt) in mod_list.into_iter() {
+            if cnt < min_feature_support {
+                continue;
+            }
+            if mods_added >= top_mod_features {
+                break;
+            }
             if !feature_names.iter().any(|f| f.eq_ignore_ascii_case(&canon)) {
                 feature_names.push(canon);
+                mods_added += 1;
             }
         }
         feature_names.sort();
@@ -678,6 +745,41 @@ impl SlotGbdtModel {
             .map(|i| ws[i] * (ys[i] - preds[i]).abs())
             .sum();
         let train_mae_log = round_4dp(mae_num / w_sum);
+        let min_train_log_ex = round_4dp(ys.iter().copied().fold(f64::INFINITY, f64::min));
+        let max_train_log_ex = round_4dp(ys.iter().copied().fold(f64::NEG_INFINITY, f64::max));
+        let rare_ref_affix_count = if cfg.rare_affix_backdoor && cfg.include_affix_count {
+            let mut rare_acs: Vec<f64> = cleaned_rows
+                .iter()
+                .filter(|r| {
+                    r.has_explicit_affix_count
+                        && r.affix_count >= 3.0
+                        && r.feats
+                            .iter()
+                            .any(|(k, v)| k == GBDT_RARITY_RARE_FEAT && *v > 0.5)
+                })
+                .map(|r| r.affix_count)
+                .collect();
+            if rare_acs.is_empty() {
+                rare_acs = cleaned_rows
+                    .iter()
+                    .filter(|r| {
+                        r.affix_count >= 3.0
+                            && r.feats
+                                .iter()
+                                .any(|(k, v)| k == GBDT_RARITY_RARE_FEAT && *v > 0.5)
+                    })
+                    .map(|r| r.affix_count)
+                    .collect();
+            }
+            if rare_acs.is_empty() {
+                0.0
+            } else {
+                rare_acs.sort_by(f64::total_cmp);
+                rare_acs[rare_acs.len() / 2]
+            }
+        } else {
+            0.0
+        };
 
         Some(Self {
             feature_names,
@@ -686,6 +788,10 @@ impl SlotGbdtModel {
             trees,
             train_samples: n,
             train_mae_log,
+            min_train_log_ex,
+            max_train_log_ex,
+            rare_ref_affix_count,
+            affix_count_cap: cfg.affix_count_cap.max(0.0),
         })
     }
 
@@ -718,7 +824,14 @@ impl SlotGbdtModel {
             if fname == GBDT_BASE_PRIOR_FEAT {
                 feat_vec[idx] = base_prior_ex.clamp(0.2, 50_000.0);
             } else if fname == GBDT_AFFIX_COUNT_FEAT {
-                feat_vec[idx] = affix_count;
+                let eff_ac = if !is_non_rare && self.rare_ref_affix_count > 0.0 {
+                    self.rare_ref_affix_count
+                } else if self.affix_count_cap > 0.0 {
+                    affix_count.min(self.affix_count_cap)
+                } else {
+                    affix_count
+                };
+                feat_vec[idx] = eff_ac;
             } else if fname == GBDT_BASE_TIER_FEAT {
                 feat_vec[idx] = feat_map
                     .get(GBDT_BASE_TIER_FEAT)
@@ -753,6 +866,15 @@ impl SlotGbdtModel {
         let mut score = self.base_score;
         for tree in &self.trees {
             score += lr * tree.predict_vec(feat_vec);
+        }
+        if self.max_train_log_ex.is_finite()
+            && self.min_train_log_ex.is_finite()
+            && self.max_train_log_ex > self.min_train_log_ex
+        {
+            score = score.clamp(
+                self.min_train_log_ex - GBDT_EXTRAP_MARGIN_LOG,
+                self.max_train_log_ex + GBDT_EXTRAP_MARGIN_LOG,
+            );
         }
         score
     }
@@ -1273,7 +1395,12 @@ Item Level: 82";
             });
         }
 
-        let model = SlotGbdtModel::fit(&examples, |_| 100.0, "Gloves (INT)").expect("fit gbdt");
+        let raw_cfg = GbdtConfig {
+            rare_affix_backdoor: false,
+            ..GbdtConfig::default()
+        };
+        let model = SlotGbdtModel::fit_with_config(&examples, |_| 100.0, "Gloves (INT)", raw_cfg)
+            .expect("fit gbdt");
         assert!(
             model.feature_names.iter().any(|f| f == GBDT_AFFIX_COUNT_FEAT),
             "GBDT must always register {GBDT_AFFIX_COUNT_FEAT}: {:?}",
@@ -1361,7 +1488,12 @@ Item Level: 82";
             });
         }
 
-        let model = SlotGbdtModel::fit(&examples, |_| 100.0, "Gloves (INT)").expect("fit gbdt");
+        let raw_cfg = GbdtConfig {
+            rare_affix_backdoor: false,
+            ..GbdtConfig::default()
+        };
+        let model = SlotGbdtModel::fit_with_config(&examples, |_| 100.0, "Gloves (INT)", raw_cfg)
+            .expect("fit gbdt");
         let mut prev_log = f64::NEG_INFINITY;
         for es in [51.0, 69.0, 95.0, 102.0, 135.0, 144.0, 260.0] {
             let mut m: HashMap<&str, f64> = HashMap::new();
@@ -1413,6 +1545,146 @@ Item Level: 82";
         assert!(
             ths.iter().any(|&t| (t - 299.5).abs() < 1e-6),
             "1D monotone CART thresholds must discover exact 299.5 breakpoint from data: {ths:?}"
+        );
+    }
+
+    #[test]
+    fn k52_rare_3_sample_feature_cannot_explode_gbdt_and_stays_bounded_by_train_max() {
+        // 60 regular Amulets (1d..20d) + ONLY 3 extreme 200d Amulets carrying a rare modifier.
+        // The rare 3-sample feature MUST be excluded from GBDT feature splits (`min_feature_support >= 8`)
+        // and predictions MUST remain bounded by `max_train_log_ex + GBDT_EXTRAP_MARGIN_LOG`.
+        let mut examples = Vec::new();
+        for i in 0..30 {
+            examples.push(SlotTrainingExample {
+                base_type: "Solar Amulet".to_string(),
+                price_ex: (2.0 + (i % 5) as f64) * 250.0,
+                features: vec![
+                    ("+# to Spirit".to_string(), 45.0),
+                    ("+# to Level of all Spell Skills".to_string(), 3.0),
+                    (GBDT_AFFIX_COUNT_FEAT.to_string(), 5.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: 1_750_000_000,
+            });
+            examples.push(SlotTrainingExample {
+                base_type: "Solar Amulet".to_string(),
+                price_ex: (15.0 + (i % 5) as f64) * 250.0,
+                features: vec![
+                    ("+# to Spirit".to_string(), 50.0),
+                    ("+# to Level of all Spell Skills".to_string(), 4.0),
+                    ("#% increased Spell Damage".to_string(), 60.0),
+                    (GBDT_AFFIX_COUNT_FEAT.to_string(), 6.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: 1_750_000_000,
+            });
+        }
+        let rare_mod = "Aura Skills have #% increased Magnitudes";
+        for _ in 0..3 {
+            examples.push(SlotTrainingExample {
+                base_type: "Gold Amulet".to_string(),
+                price_ex: 200.0 * 250.0,
+                features: vec![
+                    ("+# to Spirit".to_string(), 50.0),
+                    (rare_mod.to_string(), 12.0),
+                    (GBDT_AFFIX_COUNT_FEAT.to_string(), 6.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: 1_750_000_000,
+            });
+        }
+
+        let model = SlotGbdtModel::fit(&examples, |_| 250.0, "Amulet").expect("fit gbdt");
+        assert!(
+            !model.feature_names.iter().any(|f| f == rare_mod),
+            "rare 3-sample feature must NOT enter GBDT splits: {:?}",
+            model.feature_names
+        );
+        assert!(
+            model.max_train_log_ex > 0.0 && model.max_train_log_ex >= model.min_train_log_ex,
+            "SlotGbdtModel must record empirical training target bounds"
+        );
+
+        let mut base_map: HashMap<&str, f64> = HashMap::new();
+        base_map.insert("+# to Spirit", 50.0);
+        base_map.insert("+# to Level of all Spell Skills", 4.0);
+        base_map.insert("#% increased Spell Damage", 60.0);
+        base_map.insert(GBDT_AFFIX_COUNT_FEAT, 4.0);
+        let base_div = model.predict_log_ex(&base_map, 250.0).exp() / 250.0;
+
+        let mut with_rare = base_map.clone();
+        with_rare.insert(rare_mod, 12.0);
+        with_rare.insert(GBDT_AFFIX_COUNT_FEAT, 6.0);
+        let with_rare_log = model.predict_log_ex(&with_rare, 250.0);
+        let with_rare_div = with_rare_log.exp() / 250.0;
+        let max_allowed_div = (model.max_train_log_ex + GBDT_EXTRAP_MARGIN_LOG).exp() / 250.0;
+
+        assert!(
+            with_rare_div <= max_allowed_div + 1e-6,
+            "prediction ({with_rare_div:.2}d) must stay bounded by max_train+margin ({max_allowed_div:.2}d)"
+        );
+        assert!(
+            (with_rare_div - base_div).abs() < 1e-6,
+            "adding unseen 3-sample rare mod + affix_count jump must NOT explode prediction ({base_div:.2}d -> {with_rare_div:.2}d)"
+        );
+    }
+
+    #[test]
+    fn k52_changing_affix_count_alone_on_rare_grants_zero_spurious_price_jump() {
+        // Strong observational confounding: 4-mod Rares trade at 5d while 6-mod Rares trade at 50d.
+        // Under default causal back-door adjustment (`rare_affix_backdoor = true`), changing ONLY
+        // `__affix_count__` from 4 -> 5 -> 6 on a Rare item with ZERO new valuable mods MUST NOT
+        // grant a spurious 2.5x+ price jump (exact 1.000x).
+        let mut examples = Vec::new();
+        for i in 0..24 {
+            examples.push(SlotTrainingExample {
+                base_type: "Solar Amulet".to_string(),
+                price_ex: 5.0 * 250.0,
+                features: vec![
+                    ("+# to Spirit".to_string(), 45.0 + (i % 4) as f64),
+                    ("+# to Level of all Spell Skills".to_string(), 4.0),
+                    (GBDT_AFFIX_COUNT_FEAT.to_string(), 4.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: 1_750_000_000,
+            });
+            examples.push(SlotTrainingExample {
+                base_type: "Solar Amulet".to_string(),
+                price_ex: 50.0 * 250.0,
+                features: vec![
+                    ("+# to Spirit".to_string(), 45.0 + (i % 4) as f64),
+                    ("+# to Level of all Spell Skills".to_string(), 4.0),
+                    (GBDT_AFFIX_COUNT_FEAT.to_string(), 6.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: 1_750_000_000,
+            });
+        }
+
+        let model = SlotGbdtModel::fit(&examples, |_| 250.0, "Amulet").expect("fit gbdt");
+        assert!(
+            model.rare_ref_affix_count >= 4.0,
+            "rare_ref_affix_count must be learned from Rare training rows, got {}",
+            model.rare_ref_affix_count
+        );
+
+        let mut map4: HashMap<&str, f64> = HashMap::new();
+        map4.insert("+# to Spirit", 48.0);
+        map4.insert("+# to Level of all Spell Skills", 4.0);
+        map4.insert(GBDT_AFFIX_COUNT_FEAT, 4.0);
+
+        let mut map5 = map4.clone();
+        map5.insert(GBDT_AFFIX_COUNT_FEAT, 5.0);
+
+        let mut map6 = map4.clone();
+        map6.insert(GBDT_AFFIX_COUNT_FEAT, 6.0);
+
+        let p4 = model.predict_log_ex(&map4, 250.0).exp() / 250.0;
+        let p5 = model.predict_log_ex(&map5, 250.0).exp() / 250.0;
+        let p6 = model.predict_log_ex(&map6, 250.0).exp() / 250.0;
+        assert!(
+            (p5 / p4 - 1.0).abs() < 1e-9 && (p6 / p4 - 1.0).abs() < 1e-9,
+            "changing only __affix_count__ on a Rare must produce 1.000x (got 4-mod={p4:.2}d, 5-mod={p5:.2}d, 6-mod={p6:.2}d)"
         );
     }
 }

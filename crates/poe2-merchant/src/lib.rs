@@ -808,6 +808,7 @@ mod tests {
             account: "TestExile#1234".into(),
             currency: "wisdom".into(),
             prices: vec![997, 998, 999],
+            auto_discover_wisdom: false,
             grid_override,
         };
         let cfg_path = craft_stash_config_path(&tmp.path, league);

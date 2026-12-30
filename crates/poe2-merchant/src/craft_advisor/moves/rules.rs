@@ -143,15 +143,25 @@ pub(super) fn is_unrevealed_desecrated_mod(m: &ParsedMod) -> bool {
 }
 
 /// True when a parsed modifier is ANY unrevealed veil (Desecrated, Forgemark, or Bloodmark).
-/// Forgemarks and Bloodvials must NEVER target an unrevealed modifier.
+/// Forgemarks, Bloodvials, and Fracturing Orbs must NEVER target or count an unrevealed modifier.
 pub(super) fn is_unrevealed_mod(m: &ParsedMod) -> bool {
     if is_unrevealed_desecrated_mod(m) {
         return true;
     }
     let low = m.text.to_ascii_lowercase();
     low.contains("forgemark")
-        || low.contains("bloodmarked")
+        || low.contains("bloodmark")
         || low.contains("unrevealed")
+        || low.contains("incurable hide")
+        || low.contains("undying hide")
+        || low.contains("scarlet hide")
+        || low.contains("auric gold")
+        || low.contains("eternal gold")
+        || low.contains("vermilion gold")
+        || low.contains("sanguine iron")
+        || low.contains("sovereign iron")
+        || low.contains("crimson iron")
+        || low.contains("raw bloodstone")
 }
 
 /// Classification of one pending unrevealed Forgemark or Bloodmark modifier on an item.

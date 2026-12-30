@@ -1621,3 +1621,72 @@ fn regression_magic_cap_1p1s_jewel_socket_gloves_labels_and_normal_exceptional_m
         "STR Gloves must NEVER label Hybrid AR/Life as Hybrid ES/Life: {descs:?}"
     );
 }
+
+#[test]
+fn k44_over_quality_armour_and_weapon_preserved_without_clipping() {
+    let pdb = Poe2Db::empty();
+    let pr = SolverPrices::test_fixture();
+
+    // 1. 26% Quality Armour (Vaal Armourer's Infuser / Exceptional over-quality)
+    let q26_robe = concat!(
+        "Item Class: Body Armours\n",
+        "Rarity: Rare\n",
+        "Vaal Vestment\n",
+        "Vile Robe\n",
+        "--------\n",
+        "Quality: +26% (augmented)\n",
+        "Energy Shield: 820 (augmented)\n",
+        "--------\n",
+        "Sockets: S S\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "{ Prefix Modifier \"Resplendent\" (Tier: 1) }\n",
+        "+110 to maximum Energy Shield\n",
+        "{ Prefix Modifier \"Unfaltering\" (Tier: 1) }\n",
+        "105% increased Energy Shield\n",
+    );
+    let p_robe = parse_poe2_item(q26_robe, &pdb).expect("parse Q26 robe");
+    assert_eq!(p_robe.quality, 26, "Q26% Armour must not clip to 20%");
+    let (st_robe, meta_robe) = state_from_parsed(&p_robe);
+    assert_eq!(meta_robe.actual_quality, 26);
+    assert_eq!(meta_robe.quality, 26);
+    let fc_robe = crate::state::compute_finishing_cost_for_state(&st_robe, &meta_robe, &pr);
+    assert_eq!(
+        fc_robe.missing_quality, 0,
+        "Q26% Armour must require 0 Armourer's Scraps"
+    );
+    assert_eq!(fc_robe.quality_cost_div, 0.0);
+
+    // 2. 26% Quality Martial Weapon (Vaal Blacksmith's Infuser / Exceptional over-quality)
+    let q26_sword = concat!(
+        "Item Class: Two Hand Swords\n",
+        "Rarity: Rare\n",
+        "Vaal Greatsword\n",
+        "Broad Greatsword\n",
+        "--------\n",
+        "Quality: +26% (augmented)\n",
+        "Physical Damage: 350-580 (augmented)\n",
+        "Attacks per Second: 1.45 (augmented)\n",
+        "--------\n",
+        "Sockets: S S\n",
+        "--------\n",
+        "Item Level: 82\n",
+        "--------\n",
+        "{ Prefix Modifier \"Merciless\" (Tier: 1) }\n",
+        "165% increased Physical Damage\n",
+        "{ Prefix Modifier \"Flaring\" (Tier: 1) }\n",
+        "Adds 38 to 65 Physical Damage\n",
+    );
+    let p_sw = parse_poe2_item(q26_sword, &pdb).expect("parse Q26 sword");
+    assert_eq!(p_sw.quality, 26, "Q26% Martial Weapon must not clip to 20%");
+    let (st_sw, meta_sw) = state_from_parsed(&p_sw);
+    assert_eq!(meta_sw.actual_quality, 26);
+    assert_eq!(meta_sw.quality, 26);
+    let fc_sw = crate::state::compute_finishing_cost_for_state(&st_sw, &meta_sw, &pr);
+    assert_eq!(
+        fc_sw.missing_quality, 0,
+        "Q26% Martial Weapon must require 0 Blacksmith's Whetstones"
+    );
+    assert_eq!(fc_sw.quality_cost_div, 0.0);
+}

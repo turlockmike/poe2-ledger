@@ -1201,7 +1201,7 @@ pub fn describe_orb_move(
 
         OrbOp::Fracture => {
             let frac_cnt = (0..(st.len as usize))
-                .filter(|&i| (mod_flags(st.mods[i]) & (FLG_FRAC | FLG_DESEC | FLG_VEILED | FLG_FM_VEILED)) == 0)
+                .filter(|&i| crate::state::is_mod_flags_fracturable(mod_flags(st.mods[i])))
                 .count()
                 .max(1);
             OrbMoveDesc::new(

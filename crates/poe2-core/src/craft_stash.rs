@@ -1757,6 +1757,7 @@ pub fn run_craft_stash_scan(
         && !prices.is_empty()
     {
         cfg.prices = prices.clone();
+        cfg.auto_discover_wisdom = false;
     }
 
     if !cfg.is_configured() {
@@ -1805,16 +1806,28 @@ pub fn run_craft_stash_scan(
             }
         };
 
-        let fetched = client
-            .fetch_account_buyout_stash_cached_with_checkpoint(
-                &opts.league,
-                &cfg.account,
-                &cfg.currency,
-                &cfg.prices,
-                &mut item_cache,
-                Some(&item_cache_path),
-            )
-            .context("Trade2 Wisdom-tab buyout scan failed")?;
+        let fetched = if cfg.auto_discover_wisdom {
+            client
+                .fetch_account_buyout_all_stash_cached_with_checkpoint(
+                    &opts.league,
+                    &cfg.account,
+                    &cfg.currency,
+                    &mut item_cache,
+                    Some(&item_cache_path),
+                )
+                .context("Trade2 Wisdom-tab auto-discovery buyout scan failed")?
+        } else {
+            client
+                .fetch_account_buyout_stash_cached_with_checkpoint(
+                    &opts.league,
+                    &cfg.account,
+                    &cfg.currency,
+                    &cfg.prices,
+                    &mut item_cache,
+                    Some(&item_cache_path),
+                )
+                .context("Trade2 Wisdom-tab buyout scan failed")?
+        };
 
         // Keep only current live IDs + persist cache atomically so unchanged items skip /fetch on rescan.
         let active_ids: HashSet<&str> = fetched.iter().map(|e| e.id.as_str()).collect();

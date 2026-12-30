@@ -120,9 +120,13 @@ In PoE2 1.0, currencies with a `min_ilvl` floor follow **Family Retention**:
    - **`Omen of Abyssal Echoes`** rerolls all 3 Well of Souls unveil options once — **MUST be activated BEFORE opening the Well of Souls**, and is **ALWAYS consumed on reveal** once activated (even if you pick from the first 3 options without clicking reroll).
 5. **`Omen of Homogenising` Removed in PoE2 1.0:**
    - `Omen of Homogenising` is disabled from dropping in PoE2 1.0 trade leagues. Never recommend it (pre-1.0 guides still cite it).
-6. **`Fracturing Orb` Gate (`>= 4` Non-Desecrated Explicit Mods):**
-   - Requires **`>= 4` fracturable (non-desecrated, non-unrevealed)** explicit modifiers.
-   - Desecrated modifiers **cannot** be fractured and do **not** count toward the 4-modifier gate.
+6. **`Fracturing Orb` Gate (`>= 4` Fracturable Explicit Mods — Verified Live 1.0.1):**
+   - Requires **`>= 4` fracturable (non-desecrated, non-unrevealed, non-`Mark of the Abyssal Lord`)** explicit modifiers on an unfractured non-Jewel Rare.
+   - **Desecrated** modifiers AND **unrevealed Forgemark / Bloodmark** modifiers (`Hidden` / `Forgemarked` / `Bloodmarked` / `Incurable Hide` / `Undying Hide` / etc.) **cannot** be fractured by `Fracturing Orb` and do **NOT** count toward the 4-modifier gate:
+     - `4`-mod Rare + `1` unrevealed Forgemark = `3` fracturable mods (`< 4` -> **ILLEGAL**).
+     - `5`-mod Rare + `1` unrevealed Forgemark = `4` fracturable mods (`>= 4` -> **LEGAL** at `1/4` odds across the 4 ordinary mods).
+     - `5`-mod Rare + `2` unrevealed Forgemarks = `3` fracturable mods (`< 4` -> **ILLEGAL**).
+     - `6`-mod Rare + `2` unrevealed Forgemarks = `4` fracturable mods (`>= 4` -> **LEGAL** at `1/4` odds, excludes the 2 unrevealed Forgemarks; clicking Reveal afterwards fractures the 2 Forgemarks too -> **3 permanent Fractured mods**!).
 7. **`Void Flux` (Elemental Resistance -> Same-Tier Chaos Resistance):**
    - Rerolls `1` random unfractured, non-crafted explicit single Elemental Resistance (`Fire`, `Cold`, or `Lightning`) into **Chaos Resistance at the exact same tier** (up to T1 `25%`).
    - Requires **`explicit_chaos_res == 0`** (`Amethyst Ring` Chaos Res **implicit** IS eligible).
@@ -132,6 +136,11 @@ In PoE2 1.0, currencies with a `min_ilvl` floor follow **Family Retention**:
    - Other key `ilvl` breakpoints: `Boots` `35%` Movement Speed (`Hellion's`) requires **`ilvl >= 82`** (`ilvl 80–81` caps at `30%`); `Amulet` `+3` Minion Suffix requires `ilvl 75`; `Helmet` `+2` Minion Suffix requires `ilvl 41`.
 9. **Masterwork Rune Arbitrage:**
    - `Greater Iron Rune + Masterwork Rune` beats buying a direct `Perfect Iron Rune` whenever `P(Greater) + P(Masterwork) < P(Perfect)`. Always compare live exchange prices before socketing endgame armour/weapons.
+10. **Over-Quality (`21%–30%`) via `Vaal Armourer's Infuser` & `Vaal Blacksmith's Infuser` (Atziri's Temple / Incursion):**
+    - **`Vaal Armourer's Infuser`** (Armours & Shields) and **`Vaal Blacksmith's Infuser`** (Martial Weapons) push an item's quality **beyond its standard `20%` cap** — up to **`+10%` over maximum (`21%–30%`)**.
+    - **Prerequisite:** Item must already be at or above its standard maximum quality (`>= 20%`).
+    - **Corruption Risk:** Each Infuser application carries a chance to **Corrupt** the item (locking all further non-corrupted crafting).
+    - **Solver & Pricer Invariant:** `poe2-craft-solver` and `poe2-merchant` preserve `21%–30%` quality unclipped through parsing (`ParsedItem::quality` / `ItemMeta::actual_quality`), defence/DPS projection (`projected_defences` scales at `1 + quality/100`), finishing costs (`missing_quality == 0` when `actual_quality >= 20`), and ML feature extraction (`Quality: +#%` emitted verbatim whenever `quality > 20`).
 
 ---
 

@@ -1635,18 +1635,22 @@ pub(super) fn omen_of_light_with_mode(
     else {
         return moves;
     };
-    let Some(light_div) = ctx.prices.price_div("Omen of Light") else {
-        return moves;
-    };
+    let light_div_opt = ctx.prices.price_div("Omen of Light");
     let (factor, seen) = ctx.mod_factor_with_seen(desec_idx);
     let tier = ctx.parsed.mods[desec_idx].tier;
     let side_key = ctx.parsed.mods[desec_idx].side.as_str();
     let side_title = if side_key == "prefix" { "Prefix" } else { "Suffix" };
+    let (same_side, other_side) = if side_key == "prefix" {
+        (&ctx.prefixes, &ctx.suffixes)
+    } else {
+        (&ctx.suffixes, &ctx.prefixes)
+    };
     let slot = slot_num_label(ctx.parsed, desec_idx);
     let snippet = short_mod_snippet(&ctx.parsed.mods[desec_idx].text);
 
     // 1. Standalone deterministic `Omen of Light + Orb of Annulment` continuation setup (`Full` mode).
     if mode == MoveGenMode::Full
+        && let Some(light_div) = light_div_opt
         && let Some(annul_div) = ctx.prices.price_div("Orb of Annulment")
     {
         let opened_text = remove_mod_and_add(
@@ -1680,21 +1684,49 @@ pub(super) fn omen_of_light_with_mode(
         });
     }
 
-    // 2. Bundled `Omen of Light + Annul + Preserved Bone (1x3)` on weak revealed Desecrated mods.
+    // 2. Bundled `Annul Desecrated + Preserved Bone (1x3)` on weak revealed Desecrated mods.
+    //    When the Desecrated mod is the lone unfractured mod on its side (`same_side.unfractured.len() == 1`),
+    //    `Omen of Sinistral/Dextral Annulment` (or 0-omen plain `Orb of Annulment` if the opposite side has
+    //    no unfractured mods) achieves the EXACT 100%-identical removal! Pick whichever deterministic
+    //    removal is strictly cheaper so we NEVER pay 20d for `Omen of Light` when a 9d Sinistral Annul suffices.
     let is_weak = MoveContext::is_weak_mod_factor(tier, factor, seen);
     if !is_weak {
         return moves;
     }
-    let annul_div = ctx.prices.price_div("Orb of Annulment").unwrap_or(0.0);
+    let Some(annul_div) = ctx.prices.price_div("Orb of Annulment") else {
+        return moves;
+    };
+    let lone_unfrac_on_side =
+        same_side.unfractured.len() == 1 && same_side.unfractured[0] == desec_idx;
+    let deterministic_side_annul: Option<(Option<&'static str>, f64)> = if lone_unfrac_on_side {
+        if other_side.unfractured.is_empty() {
+            Some((None, 0.0))
+        } else {
+            let side_annul_omen = if side_key == "prefix" {
+                "Omen of Sinistral Annulment"
+            } else {
+                "Omen of Dextral Annulment"
+            };
+            ctx.prices
+                .price_div(side_annul_omen)
+                .map(|d| (Some(side_annul_omen), d))
+        }
+    } else {
+        None
+    };
+    let (use_side_annul, remove_omen_opt, remove_omen_div) =
+        match (deterministic_side_annul, light_div_opt) {
+            (Some((sa_omen, sa_div)), Some(l_div)) if sa_div < l_div => (true, sa_omen, sa_div),
+            (Some((sa_omen, sa_div)), None) => (true, sa_omen, sa_div),
+            (_, Some(l_div)) => (false, Some("Omen of Light"), l_div),
+            (None, None) => return moves,
+        };
+
     let bone = slot_bone_name(ctx.category);
     let Some(bone_div) = ctx.prices.price_div(bone) else {
         return moves;
     };
-    let other_open = if side_key == "prefix" {
-        ctx.suffixes.open_slots() > 0
-    } else {
-        ctx.prefixes.open_slots() > 0
-    };
+    let other_open = other_side.open_slots() > 0;
     let side_omen = if other_open {
         Some(if side_key == "prefix" {
             "Omen of Sinistral Necromancy"
@@ -1714,35 +1746,61 @@ pub(super) fn omen_of_light_with_mode(
     let Some(ev) = ctx.best_at_well(side_key, Some((desec_idx, factor)), "Re-Unveil") else {
         return moves;
     };
+    let remove_step = match remove_omen_opt {
+        Some(om) => format!(
+            "Activate {om} + Orb of Annulment (100% removes Desecrated {slot}: {snippet})"
+        ),
+        None => format!(
+            "Apply Orb of Annulment directly (0 Omen — 100% removes sole unfractured Desecrated {slot}: {snippet})"
+        ),
+    };
     let mut plan_steps = vec![
-        format!("Activate Omen of Light + Orb of Annulment (100% removes Desecrated {slot}: {snippet})"),
+        remove_step,
         match side_omen {
             Some(o) => format!("Activate {o} + apply {bone} and re-unveil at Well of Souls"),
             None => format!("Apply {bone} into open {slot} and re-unveil at Well of Souls"),
         },
     ];
     plan_steps.extend(format_top_odds_line(&ev));
+    let remove_short = if use_side_annul {
+        match remove_omen_opt {
+            Some("Omen of Sinistral Annulment") => "Sinistral Annul",
+            Some("Omen of Dextral Annulment") => "Dextral Annul",
+            _ => "Annul",
+        }
+    } else {
+        "Omen of Light"
+    };
     let short_name = match side_omen {
         Some("Omen of Sinistral Necromancy") => {
-            "Omen of Light + Re-Desecrate (Sinistral Necro)".to_string()
+            format!("{remove_short} + Re-Desecrate (Sinistral Necro)")
         }
         Some("Omen of Dextral Necromancy") => {
-            "Omen of Light + Re-Desecrate (Dextral Necro)".to_string()
+            format!("{remove_short} + Re-Desecrate (Dextral Necro)")
         }
-        _ => "Omen of Light + Re-Desecrate".to_string(),
+        _ => format!("{remove_short} + Re-Desecrate"),
+    };
+    let remove_action_pfx = match remove_omen_opt {
+        Some(om) => format!("{om} + Annul"),
+        None => "Orb of Annulment".to_string(),
     };
     let action_label = match side_omen {
-        Some(o) => format!("Omen of Light + Annul + {o} + {bone} on Desecrated {slot} ({snippet})"),
-        None => format!("Omen of Light + Annul + {bone} on Desecrated {slot} ({snippet})"),
+        Some(o) => format!("{remove_action_pfx} + {o} + {bone} on Desecrated {slot} ({snippet})"),
+        None => format!("{remove_action_pfx} + {bone} on Desecrated {slot} ({snippet})"),
+    };
+    let (move_id, badge) = if use_side_annul {
+        ("annul_desec_redesecrate".to_string(), "ANNUL".to_string())
+    } else {
+        ("omen_of_light_redesecrate".to_string(), "LIGHT".to_string())
     };
     moves.push(CandidateMove {
-        move_id: "omen_of_light_redesecrate".to_string(),
+        move_id,
         short_name,
         action_label,
-        badge: "LIGHT".to_string(),
+        badge,
         target_slot: slot,
         target_mod: snippet,
-        cost_div: round_4dp(light_div + annul_div + bone_div + side_omen_div),
+        cost_div: round_4dp(remove_omen_div + annul_div + bone_div + side_omen_div),
         is_zero_risk: true,
         outcomes: ev.outcomes,
         plan_steps,
