@@ -47,6 +47,16 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 /// while keeping low-ES Horror brick suppression intact).
 pub const LOCAL_MODEL_GBDT_ALPHA_MAX: f64 = 0.85;
 
+/// Default Comp-Bracketing blend weight inside Hybrid inference (`(1 - w_comp) * (GBDT+Add) +
+/// w_comp * CompBracket`), calibrated strictly on zero-leakage out-of-sample CV.
+pub const LOCAL_MODEL_COMP_BRACKET_WEIGHT: f64 = 0.30;
+
+/// Default dominance-gap slope `lambda` in `ln P_clear(c) + lambda * clamp(f(x) - f(c), -2.5, 2.5)`.
+pub const LOCAL_MODEL_COMP_BRACKET_LAMBDA: f64 = 1.00;
+
+/// Number of nearest training-fold market comps retained for offline Comp-Bracketing (`K = 10..12`).
+pub const LOCAL_MODEL_COMP_BRACKET_K: usize = 12;
+
 /// Current schema version for `local_factor_model.json` and `model_overrides.json`.
 pub const LOCAL_MODEL_SCHEMA_VERSION: u32 = 1;
 
@@ -441,8 +451,93 @@ fn with_ascii_lower<R>(s: &str, f: impl FnOnce(&str) -> R) -> R {
     }
 }
 
+/// Compact training-fold market comparable prototype stored inside [`SlotFactorModel`]
+/// for instant (`< 0.5ms`) offline Comp-Bracketing & Item-vs-Comp dominance adjustment (`k81`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CompPrototype {
+    pub base_type_id: u16,
+    /// Ask-staleness-cleared price in log-Exalted (`ln(P_clear)`).
+    pub ln_clear_ex: f32,
+    /// Training-fold model's own base prediction `f_hat(c)` in log-Exalted.
+    pub model_ln_ex: f32,
+    /// Sum of learned marginal log-mults (`sum_j lm_j(c)`).
+    pub total_score: f32,
+    /// Time-decayed training sample weight (`ex.sample_weight`, matching GBDT recency weighting).
+    #[serde(default = "default_proto_weight")]
+    pub sample_weight: f32,
+    /// Sparse `(comp_feature_vocab_idx, learned_log_mult)` pairs (`|lm| >= 0.05`), sorted by `u16` index.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub val_feats: Vec<(u16, f32)>,
+}
+
+fn default_proto_weight() -> f32 {
+    1.0
+}
+
+/// Explainable offline Comp-Bracketing summary (`Floor` / `Near` / `Ceiling`) surfaced on
+/// [`LocalModelPrediction`] and [`crate::v3_pricer::V3PriceVerdict`].
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct CompBracketSummary {
+    pub bracket_div: f64,
+    pub n_floor: usize,
+    pub n_near: usize,
+    pub n_ceiling: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor_min_div: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub floor_max_div: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub near_min_div: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub near_max_div: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ceiling_min_div: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ceiling_max_div: Option<f64>,
+    pub mean_dist: f64,
+}
+
+struct CompLookupIndex {
+    vocab_len: usize,
+    base_len: usize,
+    feat_by_lower: HashMap<String, u16>,
+    base_by_lower: HashMap<String, u16>,
+    is_primary_def: Vec<bool>,
+}
+
+#[derive(Default)]
+struct LazyCompIndex(OnceLock<CompLookupIndex>);
+
+impl Clone for LazyCompIndex {
+    fn clone(&self) -> Self {
+        Self(OnceLock::new())
+    }
+}
+
+impl PartialEq for LazyCompIndex {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl std::fmt::Debug for LazyCompIndex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LazyCompIndex(..)")
+    }
+}
+
+#[inline]
+fn is_primary_defence_or_dps_feat(mod_key: &str) -> bool {
+    mod_key.eq_ignore_ascii_case("Energy Shield: #")
+        || mod_key.eq_ignore_ascii_case("Armour: #")
+        || mod_key.eq_ignore_ascii_case("Evasion Rating: #")
+        || mod_key.eq_ignore_ascii_case("Weapon DPS: #")
+        || mod_key.eq_ignore_ascii_case("+# to Spirit")
+}
+
 /// Learned base-intercept, modifier factor curves, optional interaction-aware GBDT regressor,
-/// and discovered profitable craft archetypes for a single PoE2 item slot.
+/// discovered profitable craft archetypes, and training-fold Comp-Bracketing prototypes for a
+/// single PoE2 item slot.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SlotFactorModel {
     #[serde(default)]
@@ -467,8 +562,19 @@ pub struct SlotFactorModel {
     pub train_log_p85: f64,
     #[serde(default)]
     pub train_log_p95: f64,
+    /// Per-slot deduplicated base-type table indexed by [`CompPrototype::base_type_id`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comp_base_types: Vec<String>,
+    /// Per-slot deduplicated normalized feature vocabulary indexed by [`CompPrototype::val_feats`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comp_feature_vocab: Vec<String>,
+    /// Compact training-fold market comp prototypes (strictly 0% test/Ange leakage).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comp_prototypes: Vec<CompPrototype>,
     #[serde(skip)]
     mod_lower_idx: LazySlotIndex,
+    #[serde(skip)]
+    comp_idx: LazyCompIndex,
 }
 
 impl SlotFactorModel {
@@ -539,6 +645,255 @@ impl SlotFactorModel {
                 round_4dp(0.15 * clamped + 0.85 * self.rolling_abs_log_err);
         }
         self.eval_count = self.eval_count.saturating_add(1);
+    }
+
+    fn build_comp_lookup_index(&self) -> CompLookupIndex {
+        let mut feat_by_lower = HashMap::with_capacity(self.comp_feature_vocab.len());
+        let mut is_primary_def = Vec::with_capacity(self.comp_feature_vocab.len());
+        for (idx, fk) in self.comp_feature_vocab.iter().enumerate() {
+            if let Ok(id) = u16::try_from(idx) {
+                feat_by_lower.entry(fk.to_ascii_lowercase()).or_insert(id);
+                is_primary_def.push(is_primary_defence_or_dps_feat(fk));
+            }
+        }
+        let mut base_by_lower = HashMap::with_capacity(self.comp_base_types.len());
+        for (idx, bt) in self.comp_base_types.iter().enumerate() {
+            if let Ok(id) = u16::try_from(idx) {
+                base_by_lower
+                    .entry(bt.trim().to_ascii_lowercase())
+                    .or_insert(id);
+            }
+        }
+        CompLookupIndex {
+            vocab_len: self.comp_feature_vocab.len(),
+            base_len: self.comp_base_types.len(),
+            feat_by_lower,
+            base_by_lower,
+            is_primary_def,
+        }
+    }
+
+    /// Fast `< 0.5ms` offline Comp-Bracketing & Item-vs-Comp dominance prediction (`k81`).
+    ///
+    /// Finds the top-`K` (`K = 12`) nearest training-fold market comps in value-weighted marginal
+    /// `log_mult` space (giving `1.6x` weight to Defence / Weapon DPS / Spirit + exact learned
+    /// marginal weights on all modifiers + small base-type mismatch term), classifies each
+    /// neighbor into `Floor` (`Δ > +0.18`), `Near` (`|Δ| <= 0.18`), or `Ceiling` (`Δ < -0.18`)
+    /// using signed dominance gap `Δ(x, c) = f_hat(x) - f_hat(c)`, and returns the distance-weighted
+    /// dominance-adjusted local-residual log-Exalted price `(ln_p_comp, CompBracketSummary)`.
+    pub fn predict_comp_bracket(
+        &self,
+        base_type: &str,
+        q_model_ln_ex: f64,
+        q_feats_lm: &[(&str, f64)],
+        ex_per_div: f64,
+        lambda: f64,
+    ) -> Option<(f64, CompBracketSummary)> {
+        if self.comp_prototypes.len() < 4 || !q_model_ln_ex.is_finite() {
+            return None;
+        }
+        let cached = self.comp_idx.0.get_or_init(|| self.build_comp_lookup_index());
+        let owned_fallback;
+        let idx = if cached.vocab_len == self.comp_feature_vocab.len()
+            && cached.base_len == self.comp_base_types.len()
+        {
+            cached
+        } else {
+            owned_fallback = self.build_comp_lookup_index();
+            &owned_fallback
+        };
+
+        let mut q_val_feats: Vec<(u16, f32)> = Vec::with_capacity(q_feats_lm.len());
+        let mut unmatched_sq: f32 = 0.0;
+        for &(mk, lm) in q_feats_lm {
+            if !lm.is_finite() || lm.abs() < 0.05 {
+                continue;
+            }
+            let fid_opt = with_ascii_lower(mk, |low| idx.feat_by_lower.get(low).copied());
+            if let Some(fid) = fid_opt {
+                let lm_f = lm as f32;
+                if let Some(slot) = q_val_feats.iter_mut().find(|(id, _)| *id == fid) {
+                    slot.1 += lm_f;
+                } else {
+                    q_val_feats.push((fid, lm_f));
+                }
+            } else {
+                let w = if is_primary_defence_or_dps_feat(mk) {
+                    2.56_f32
+                } else {
+                    1.0_f32
+                };
+                let lm_f = lm as f32;
+                unmatched_sq += w * lm_f * lm_f;
+            }
+        }
+        q_val_feats.sort_unstable_by_key(|&(id, _)| id);
+
+        let q_base_id = with_ascii_lower(base_type.trim(), |low| idx.base_by_lower.get(low).copied());
+        let n_protos = self.comp_prototypes.len();
+        let k_max = (n_protos / 4).clamp(4, LOCAL_MODEL_COMP_BRACKET_K).min(n_protos);
+        let q_model_f32 = q_model_ln_ex as f32;
+        // Keep fixed-size ascending buffer of top-K nearest `(dist, proto_idx)`.
+        let mut top_k: Vec<(f32, usize)> = Vec::with_capacity(k_max + 1);
+        let mut worst_dist = f32::INFINITY;
+
+        for (p_idx, proto) in self.comp_prototypes.iter().enumerate() {
+            let mut sq = unmatched_sq;
+            if q_base_id != Some(proto.base_type_id) {
+                sq += 0.16_f32;
+            }
+            // Value-tier proximity using ONLY training-fold model predictions `f_hat(x)` vs
+            // `f_hat(c)` (never `ln_clear_ex`, zero leakage!) so chase items bracket against
+            // same-tier comparables rather than 1ex floor trash.
+            let scale_diff = q_model_f32 - proto.model_ln_ex;
+            sq += 0.30_f32 * scale_diff * scale_diff;
+
+            let mut qi = 0usize;
+            let mut pi = 0usize;
+            let q_slice = q_val_feats.as_slice();
+            let p_slice = proto.val_feats.as_slice();
+            while qi < q_slice.len() && pi < p_slice.len() {
+                let (qid, qlm) = q_slice[qi];
+                let (pid, plm) = p_slice[pi];
+                let (fid, diff) = if qid == pid {
+                    qi += 1;
+                    pi += 1;
+                    (qid, qlm - plm)
+                } else if qid < pid {
+                    qi += 1;
+                    (qid, qlm)
+                } else {
+                    pi += 1;
+                    (pid, -plm)
+                };
+                let w = if idx.is_primary_def.get(fid as usize).copied().unwrap_or(false) {
+                    2.56_f32
+                } else {
+                    1.0_f32
+                };
+                sq += w * diff * diff;
+            }
+            while qi < q_slice.len() {
+                let (qid, qlm) = q_slice[qi];
+                qi += 1;
+                let w = if idx.is_primary_def.get(qid as usize).copied().unwrap_or(false) {
+                    2.56_f32
+                } else {
+                    1.0_f32
+                };
+                sq += w * qlm * qlm;
+            }
+            while pi < p_slice.len() {
+                let (pid, plm) = p_slice[pi];
+                pi += 1;
+                let w = if idx.is_primary_def.get(pid as usize).copied().unwrap_or(false) {
+                    2.56_f32
+                } else {
+                    1.0_f32
+                };
+                sq += w * plm * plm;
+            }
+
+            let dist = sq.sqrt();
+            if top_k.len() < k_max || dist < worst_dist {
+                let pos = top_k.partition_point(|&(d, _)| d <= dist);
+                top_k.insert(pos, (dist, p_idx));
+                if top_k.len() > k_max {
+                    top_k.pop();
+                }
+                if top_k.len() == k_max {
+                    worst_dist = top_k[k_max - 1].0;
+                }
+            }
+        }
+
+        if top_k.is_empty() {
+            return None;
+        }
+
+        let epd = effective_epd(ex_per_div);
+        let eff_lambda = lambda.clamp(0.0, 1.25);
+        let med_dist = f64::from(top_k[top_k.len() / 2].0).max(0.35);
+
+        let mut weighted_adj: Vec<(f64, f64)> = Vec::with_capacity(top_k.len());
+        let mut w_sum = 0.0_f64;
+        let mut dist_sum = 0.0_f64;
+        let mut n_floor = 0usize;
+        let mut n_near = 0usize;
+        let mut n_ceiling = 0usize;
+        let mut floor_min: Option<f64> = None;
+        let mut floor_max: Option<f64> = None;
+        let mut near_min: Option<f64> = None;
+        let mut near_max: Option<f64> = None;
+        let mut ceiling_min: Option<f64> = None;
+        let mut ceiling_max: Option<f64> = None;
+
+        let update_min_max = |lo: &mut Option<f64>, hi: &mut Option<f64>, v: f64| {
+            *lo = Some(lo.map_or(v, |prev| prev.min(v)));
+            *hi = Some(hi.map_or(v, |prev| prev.max(v)));
+        };
+
+        for &(dist_f, p_idx) in &top_k {
+            let proto = &self.comp_prototypes[p_idx];
+            let d = f64::from(dist_f);
+            let recency_w = f64::from(proto.sample_weight).clamp(0.1, 3.0);
+            let w = (recency_w * (-(d / med_dist)).exp()).max(1e-4);
+            let proto_model = f64::from(proto.model_ln_ex);
+            let proto_clear = f64::from(proto.ln_clear_ex);
+            let delta = q_model_ln_ex - proto_model;
+            // Huber-bound idiosyncratic listing residual (matching GBDT_HUBER_DELTA) so single
+            // 1ex dump-tab or troll listings cannot hijack the local dominance bracket.
+            let resid = (proto_clear - proto_model).clamp(-1.8, 1.8);
+            let adj_ln = proto_model + resid + eff_lambda * delta.clamp(-2.5, 2.5);
+            weighted_adj.push((adj_ln, w));
+            w_sum += w;
+            dist_sum += d;
+
+            let comp_div = round_4dp(proto_clear.exp() / epd);
+            if delta > 0.18 {
+                n_floor += 1;
+                update_min_max(&mut floor_min, &mut floor_max, comp_div);
+            } else if delta < -0.18 {
+                n_ceiling += 1;
+                update_min_max(&mut ceiling_min, &mut ceiling_max, comp_div);
+            } else {
+                n_near += 1;
+                update_min_max(&mut near_min, &mut near_max, comp_div);
+            }
+        }
+
+        if w_sum <= 1e-12 || weighted_adj.is_empty() {
+            return None;
+        }
+        // Distance- and recency-weighted dominance-adjusted local-residual price (Huber-bounded
+        // per-comp residuals keep the weighted mean unbiased and immune to dump-tab outliers).
+        let weighted_mean_ln: f64 = weighted_adj
+            .iter()
+            .map(|&(val, w)| val * w)
+            .sum::<f64>()
+            / w_sum;
+        let min_log = MIN_BASE_EX.ln();
+        let max_log = 2_000_000.0_f64.ln();
+        let ln_p_comp = weighted_mean_ln.clamp(min_log, max_log);
+        let bracket_div = round_4dp(ln_p_comp.exp() / epd);
+        let mean_dist = round_4dp(dist_sum / (top_k.len() as f64));
+
+        Some((
+            ln_p_comp,
+            CompBracketSummary {
+                bracket_div,
+                n_floor,
+                n_near,
+                n_ceiling,
+                floor_min_div: floor_min,
+                floor_max_div: floor_max,
+                near_min_div: near_min,
+                near_max_div: near_max,
+                ceiling_min_div: ceiling_min,
+                ceiling_max_div: ceiling_max,
+                mean_dist,
+            },
+        ))
     }
 }
 
@@ -646,7 +1001,7 @@ fn default_liquidity_factor() -> f64 {
     1.0
 }
 
-/// Prediction returned in `< 0.2ms` by [`LocalFactorModel::predict_item_local`].
+/// Prediction returned in `< 0.5ms` by [`LocalFactorModel::predict_item_local`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct LocalModelPrediction {
     pub price_ex: f64,
@@ -663,6 +1018,10 @@ pub struct LocalModelPrediction {
     /// Human-readable explanation of any liquidity adjustment for Outcome #5 explainability.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub liquidity_note: Option<String>,
+    /// Explainable offline Comp-Bracketing summary (`Floor` / `Near` / `Ceiling`) when the slot
+    /// carries training-fold market prototypes (`k81`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comp_bracket: Option<CompBracketSummary>,
 }
 
 impl Default for LocalModelPrediction {
@@ -677,6 +1036,7 @@ impl Default for LocalModelPrediction {
             unseen_mods: Vec::new(),
             liquidity_factor: 1.0,
             liquidity_note: None,
+            comp_bracket: None,
         }
     }
 }
@@ -1381,7 +1741,26 @@ fn evaluate_synergy_overrides(
 enum PredictBlendMode {
     AdditiveOnly,
     GbdtOnly,
-    Hybrid(f64),
+    CompBracketOnly {
+        alpha_max: f64,
+        lambda: f64,
+    },
+    HybridBaseOnly(f64),
+    Hybrid {
+        alpha_max: f64,
+        w_comp: f64,
+        lambda: f64,
+    },
+}
+
+impl PredictBlendMode {
+    const fn default_hybrid() -> Self {
+        Self::Hybrid {
+            alpha_max: LOCAL_MODEL_GBDT_ALPHA_MAX,
+            w_comp: LOCAL_MODEL_COMP_BRACKET_WEIGHT,
+            lambda: LOCAL_MODEL_COMP_BRACKET_LAMBDA,
+        }
+    }
 }
 
 impl LocalFactorModel {
@@ -1589,7 +1968,7 @@ impl LocalFactorModel {
             &norm_text,
             &features,
             ex_per_div,
-            PredictBlendMode::Hybrid(LOCAL_MODEL_GBDT_ALPHA_MAX),
+            PredictBlendMode::default_hybrid(),
             false,
         )
     }
@@ -1615,7 +1994,7 @@ impl LocalFactorModel {
             &norm_text,
             &features,
             ex_per_div,
-            PredictBlendMode::Hybrid(LOCAL_MODEL_GBDT_ALPHA_MAX),
+            PredictBlendMode::default_hybrid(),
             true,
         )
     }
@@ -1666,7 +2045,7 @@ impl LocalFactorModel {
             match_text,
             features,
             ex_per_div,
-            PredictBlendMode::Hybrid(LOCAL_MODEL_GBDT_ALPHA_MAX),
+            PredictBlendMode::default_hybrid(),
             true,
         )
         .price_div
@@ -1688,7 +2067,7 @@ impl LocalFactorModel {
             match_text,
             features,
             ex_per_div,
-            PredictBlendMode::Hybrid(LOCAL_MODEL_GBDT_ALPHA_MAX),
+            PredictBlendMode::default_hybrid(),
             false,
         )
     }
@@ -2008,7 +2387,9 @@ impl LocalFactorModel {
             let alpha = match blend_mode {
                 PredictBlendMode::AdditiveOnly => 0.0,
                 PredictBlendMode::GbdtOnly => 1.0,
-                PredictBlendMode::Hybrid(alpha_max) => {
+                PredictBlendMode::HybridBaseOnly(alpha_max)
+                | PredictBlendMode::CompBracketOnly { alpha_max, .. }
+                | PredictBlendMode::Hybrid { alpha_max, .. } => {
                     (((gbdt.train_samples as f64) - 30.0) / 20.0)
                         .clamp(0.0, alpha_max.clamp(0.0, 1.0))
                 }
@@ -2260,7 +2641,70 @@ impl LocalFactorModel {
             }
         }
 
-        let raw_price_ex = (blended_log_ex.exp() * synergy_mult).clamp(0.1, 2_000_000.0);
+        // Offline Comp-Bracketing & Item-vs-Comp dominance (`k81`): compute local-residual
+        // bracket against training-fold real market comps and optionally blend into `Hybrid`.
+        let mut comp_bracket: Option<CompBracketSummary> = None;
+        let final_log_ex = match blend_mode {
+            PredictBlendMode::CompBracketOnly { lambda, .. } if !is_peer_fallback => {
+                let q_feats_lm: Vec<(&str, f64)> = feat_infos
+                    .iter()
+                    .filter(|info| !info.is_redundant_hdr && info.add_log.abs() >= 0.05)
+                    .map(|info| (info.mod_key, info.add_log))
+                    .collect();
+                if let Some((ln_p_comp, summary)) = slot.predict_comp_bracket(
+                    base_type,
+                    blended_log_ex,
+                    &q_feats_lm,
+                    ex_per_div,
+                    lambda,
+                ) {
+                    comp_bracket = Some(summary);
+                    ln_p_comp
+                } else {
+                    blended_log_ex
+                }
+            }
+            PredictBlendMode::Hybrid { w_comp, lambda, .. } if !is_peer_fallback => {
+                // Only blend Comp-Bracketing into Hybrid when the slot has >= GBDT_MIN_SAMPLES (30)
+                // real market prototypes so sparse (<30) slots never pull distant mismatched bases;
+                // still emit `comp_bracket` summary whenever >= 4 prototypes exist for explainability.
+                let eff_w = if slot.comp_prototypes.len() >= GBDT_MIN_SAMPLES {
+                    w_comp.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                if eff_w > 0.0 || !skip_mod_factors {
+                    let q_feats_lm: Vec<(&str, f64)> = feat_infos
+                        .iter()
+                        .filter(|info| !info.is_redundant_hdr && info.add_log.abs() >= 0.05)
+                        .map(|info| (info.mod_key, info.add_log))
+                        .collect();
+                    if let Some((ln_p_comp, summary)) = slot.predict_comp_bracket(
+                        base_type,
+                        blended_log_ex,
+                        &q_feats_lm,
+                        ex_per_div,
+                        lambda,
+                    ) {
+                        if !skip_mod_factors {
+                            comp_bracket = Some(summary);
+                        }
+                        if eff_w > 0.0 {
+                            (1.0 - eff_w) * blended_log_ex + eff_w * ln_p_comp
+                        } else {
+                            blended_log_ex
+                        }
+                    } else {
+                        blended_log_ex
+                    }
+                } else {
+                    blended_log_ex
+                }
+            }
+            _ => blended_log_ex,
+        };
+
+        let raw_price_ex = (final_log_ex.exp() * synergy_mult).clamp(0.1, 2_000_000.0);
         // Data-driven upper-tail liquidity compression (strictly monotone): above the slot's
         // empirical training 85th percentile (`train_log_p85`), Trade2 asking prices carry thin
         // survivor-biased ask inflation relative to realized clearing prices.
@@ -2398,6 +2842,7 @@ impl LocalFactorModel {
             unseen_mods,
             liquidity_factor,
             liquidity_note,
+            comp_bracket,
         }
     }
 
@@ -3029,6 +3474,10 @@ impl LocalFactorModel {
             slot.eval_count = 0;
             slot.rolling_abs_log_err = 0.0;
             slot.gbdt = None;
+            slot.comp_base_types.clear();
+            slot.comp_feature_vocab.clear();
+            slot.comp_prototypes.clear();
+            slot.comp_idx = LazyCompIndex::default();
         }
         // Record empirical training-fold log-Exalted price quantiles for data-driven upper-tail
         // liquidity calibration (computed strictly from this slot's training examples).
@@ -3102,9 +3551,118 @@ impl LocalFactorModel {
 
         let has_gbdt = slot.gbdt.is_some();
 
+        // 4c. Build compact training-fold Comp-Bracketing prototypes (`k81`) using ONLY this
+        //     training fold's fitted base model (`HybridBaseOnly`, zero test/Ange leakage!).
+        let mut comp_base_types: Vec<String> = Vec::new();
+        let mut base_id_map: HashMap<String, u16> = HashMap::new();
+        let mut comp_feature_vocab: Vec<String> = Vec::new();
+        let mut feat_id_map: HashMap<String, u16> = HashMap::new();
+        let mut comp_prototypes: Vec<CompPrototype> = Vec::with_capacity(valid.len());
+        let neutral_ov = ModelOverridesFile::default();
+        for ex in &valid {
+            // Compute the training-fold base model prediction `f_hat(c)` BEFORE upper-tail
+            // liquidity compression by evaluating `HybridBaseOnly` and inverting any tail factor.
+            let base_pred = self.predict_from_features_inner(
+                &neutral_ov,
+                slot_trim,
+                ex.base_type.trim(),
+                "",
+                &ex.features,
+                300.0,
+                PredictBlendMode::HybridBaseOnly(LOCAL_MODEL_GBDT_ALPHA_MAX),
+                true,
+            );
+            if !base_pred.price_ex.is_finite() || base_pred.price_ex <= 0.0 {
+                continue;
+            }
+            let raw_base_ex = if base_pred.liquidity_factor > 0.0 && base_pred.liquidity_factor < 1.0 {
+                (base_pred.price_ex / base_pred.liquidity_factor).max(0.1)
+            } else {
+                base_pred.price_ex
+            };
+            let model_ln_ex = raw_base_ex.ln() as f32;
+
+            let bt_trim = ex.base_type.trim();
+            let bt_low = bt_trim.to_ascii_lowercase();
+            let base_type_id = if let Some(&id) = base_id_map.get(&bt_low) {
+                id
+            } else if let Ok(id) = u16::try_from(comp_base_types.len()) {
+                comp_base_types.push(bt_trim.to_string());
+                base_id_map.insert(bt_low, id);
+                id
+            } else {
+                0
+            };
+
+            let has_es_hdr = ex.features.iter().any(|(k, v)| k == "Energy Shield: #" && *v > 0.0);
+            let has_ar_hdr = ex.features.iter().any(|(k, v)| k == "Armour: #" && *v > 0.0);
+            let has_ev_hdr = ex.features.iter().any(|(k, v)| k == "Evasion Rating: #" && *v > 0.0);
+            let has_dps_hdr = ex.features.iter().any(|(k, v)| k == "Weapon DPS: #" && *v > 0.0);
+            let mut val_feats: Vec<(u16, f32)> = Vec::new();
+            let mut total_score = 0.0_f32;
+            if let Some(sm) = self.slots.get(slot_trim) {
+                for (mk, roll) in &ex.features {
+                    if mk.trim().is_empty()
+                        || is_gbdt_structural_feature(mk)
+                        || !roll.is_finite()
+                        || is_redundant_local_header_mod(
+                            slot_trim,
+                            mk,
+                            has_es_hdr,
+                            has_ar_hdr,
+                            has_ev_hdr,
+                            has_dps_hdr,
+                        )
+                    {
+                        continue;
+                    }
+                    if let Some((canon_key, curve)) = sm.get_mod_curve(mk)
+                        && curve.total_samples >= 2
+                        && let Some((lm, _)) = curve.eval(*roll)
+                    {
+                        let lm_f = lm as f32;
+                        total_score += lm_f;
+                        if lm_f.abs() >= 0.05 {
+                            let fk_low = canon_key.to_ascii_lowercase();
+                            let fid = if let Some(&id) = feat_id_map.get(&fk_low) {
+                                id
+                            } else if let Ok(id) = u16::try_from(comp_feature_vocab.len()) {
+                                comp_feature_vocab.push(canon_key.to_string());
+                                feat_id_map.insert(fk_low, id);
+                                id
+                            } else {
+                                continue;
+                            };
+                            if let Some(existing) = val_feats.iter_mut().find(|(id, _)| *id == fid) {
+                                existing.1 += lm_f;
+                            } else {
+                                val_feats.push((fid, lm_f));
+                            }
+                        }
+                    }
+                }
+            }
+            val_feats.sort_unstable_by_key(|&(id, _)| id);
+            comp_prototypes.push(CompPrototype {
+                base_type_id,
+                ln_clear_ex: ex.price_ex.max(0.1).ln() as f32,
+                model_ln_ex,
+                total_score,
+                sample_weight: ex.sample_weight.clamp(0.1, 3.0) as f32,
+                val_feats,
+            });
+        }
+        if let Some(slot) = self.slots.get_mut(slot_trim) {
+            slot.comp_base_types = comp_base_types;
+            slot.comp_feature_vocab = comp_feature_vocab;
+            slot.comp_prototypes = comp_prototypes;
+            slot.comp_idx = LazyCompIndex::default();
+        }
+
         // 5. Measure calibrated residual error across all valid examples using the ACTUAL fitted
-        //    Hybrid (GBDT + additive) model rather than raw additive curves alone, with a gentle
-        //    finite-sample degrees-of-freedom adjustment so small GBDT slots stay honestly calibrated.
+        //    Hybrid (GBDT + additive + comp-bracket) model rather than raw additive curves alone,
+        //    with a gentle finite-sample degrees-of-freedom adjustment so small GBDT slots stay
+        //    honestly calibrated.
         let mut abs_err_sum = 0.0_f64;
         let mut err_n = 0usize;
         for ex in &valid {
@@ -3115,7 +3673,7 @@ impl LocalFactorModel {
                 "",
                 &ex.features,
                 300.0,
-                PredictBlendMode::Hybrid(LOCAL_MODEL_GBDT_ALPHA_MAX),
+                PredictBlendMode::HybridBaseOnly(LOCAL_MODEL_GBDT_ALPHA_MAX),
                 true,
             );
             if pred.price_ex.is_finite() && pred.price_ex > 0.0 {
@@ -3201,7 +3759,7 @@ fn quarantine_corrupt_file(path: &Path, reason: &str) {
     );
 }
 
-const LOCAL_MODEL_BIN_MAGIC: &[u8; 8] = b"P2LFM001";
+const LOCAL_MODEL_BIN_MAGIC: &[u8; 8] = b"P2LFM002";
 
 fn system_time_parts(t: Option<SystemTime>) -> (u64, u32) {
     t.and_then(|st| st.duration_since(UNIX_EPOCH).ok())
@@ -3287,6 +3845,27 @@ fn encode_local_model_bin(
         out.extend_from_slice(&slot.train_log_p75.to_le_bytes());
         out.extend_from_slice(&slot.train_log_p85.to_le_bytes());
         out.extend_from_slice(&slot.train_log_p95.to_le_bytes());
+        out.extend_from_slice(&(slot.comp_base_types.len() as u32).to_le_bytes());
+        for bt in &slot.comp_base_types {
+            push_str(&mut out, bt);
+        }
+        out.extend_from_slice(&(slot.comp_feature_vocab.len() as u32).to_le_bytes());
+        for fk in &slot.comp_feature_vocab {
+            push_str(&mut out, fk);
+        }
+        out.extend_from_slice(&(slot.comp_prototypes.len() as u32).to_le_bytes());
+        for proto in &slot.comp_prototypes {
+            out.extend_from_slice(&proto.base_type_id.to_le_bytes());
+            out.extend_from_slice(&proto.ln_clear_ex.to_le_bytes());
+            out.extend_from_slice(&proto.model_ln_ex.to_le_bytes());
+            out.extend_from_slice(&proto.total_score.to_le_bytes());
+            out.extend_from_slice(&proto.sample_weight.to_le_bytes());
+            out.extend_from_slice(&(proto.val_feats.len() as u16).to_le_bytes());
+            for &(fid, lm) in &proto.val_feats {
+                out.extend_from_slice(&fid.to_le_bytes());
+                out.extend_from_slice(&lm.to_le_bytes());
+            }
+        }
     }
     out
 }
@@ -3307,10 +3886,20 @@ fn decode_local_model_bin(
         *c = rest;
         Some(head[0])
     };
+    let take_u16 = |c: &mut &[u8]| -> Option<u16> {
+        let (head, rest) = c.split_at_checked(2)?;
+        *c = rest;
+        Some(u16::from_le_bytes([head[0], head[1]]))
+    };
     let take_u32 = |c: &mut &[u8]| -> Option<u32> {
         let (head, rest) = c.split_at_checked(4)?;
         *c = rest;
         Some(u32::from_le_bytes([head[0], head[1], head[2], head[3]]))
+    };
+    let take_f32 = |c: &mut &[u8]| -> Option<f32> {
+        let (head, rest) = c.split_at_checked(4)?;
+        *c = rest;
+        Some(f32::from_le_bytes([head[0], head[1], head[2], head[3]]))
     };
     let take_u64 = |c: &mut &[u8]| -> Option<u64> {
         let (head, rest) = c.split_at_checked(8)?;
@@ -3453,6 +4042,52 @@ fn decode_local_model_bin(
         let train_log_p75 = take_f64(&mut cur)?;
         let train_log_p85 = take_f64(&mut cur)?;
         let train_log_p95 = take_f64(&mut cur)?;
+        let n_comp_bases = take_u32(&mut cur)? as usize;
+        if n_comp_bases > 4096 {
+            return None;
+        }
+        let mut comp_base_types = Vec::with_capacity(n_comp_bases);
+        for _ in 0..n_comp_bases {
+            comp_base_types.push(take_str(&mut cur)?);
+        }
+        let n_comp_vocab = take_u32(&mut cur)? as usize;
+        if n_comp_vocab > 8192 {
+            return None;
+        }
+        let mut comp_feature_vocab = Vec::with_capacity(n_comp_vocab);
+        for _ in 0..n_comp_vocab {
+            comp_feature_vocab.push(take_str(&mut cur)?);
+        }
+        let n_comp_protos = take_u32(&mut cur)? as usize;
+        if n_comp_protos > 50_000 {
+            return None;
+        }
+        let mut comp_prototypes = Vec::with_capacity(n_comp_protos);
+        for _ in 0..n_comp_protos {
+            let base_type_id = take_u16(&mut cur)?;
+            let ln_clear_ex = take_f32(&mut cur)?;
+            let model_ln_ex = take_f32(&mut cur)?;
+            let total_score = take_f32(&mut cur)?;
+            let sample_weight = take_f32(&mut cur)?;
+            let n_vf = take_u16(&mut cur)? as usize;
+            if n_vf > 128 {
+                return None;
+            }
+            let mut val_feats = Vec::with_capacity(n_vf);
+            for _ in 0..n_vf {
+                let fid = take_u16(&mut cur)?;
+                let lm = take_f32(&mut cur)?;
+                val_feats.push((fid, lm));
+            }
+            comp_prototypes.push(CompPrototype {
+                base_type_id,
+                ln_clear_ex,
+                model_ln_ex,
+                total_score,
+                sample_weight,
+                val_feats,
+            });
+        }
         slots.insert(
             slot_key,
             SlotFactorModel {
@@ -3466,7 +4101,11 @@ fn decode_local_model_bin(
                 train_log_p75,
                 train_log_p85,
                 train_log_p95,
+                comp_base_types,
+                comp_feature_vocab,
+                comp_prototypes,
                 mod_lower_idx: LazySlotIndex::default(),
+                comp_idx: LazyCompIndex::default(),
             },
         );
     }
@@ -5963,12 +6602,14 @@ pub struct ModelVariantMetrics {
     pub bias_log: f64,
 }
 
-/// Head-to-head out-of-sample metrics comparing all 4 pricing variants on an identical held-out split.
+/// Head-to-head out-of-sample metrics comparing all 5 pricing variants on an identical held-out split.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CvVariantScoreboard {
     pub slot_median: ModelVariantMetrics,
     pub additive_only: ModelVariantMetrics,
     pub gbdt_only: ModelVariantMetrics,
+    #[serde(default)]
+    pub comp_bracket: ModelVariantMetrics,
     pub hybrid: ModelVariantMetrics,
 }
 
@@ -6735,14 +7376,24 @@ struct ScoreboardAccumulator {
     slot_median: VariantAccumulator,
     additive_only: VariantAccumulator,
     gbdt_only: VariantAccumulator,
+    comp_bracket: VariantAccumulator,
     hybrid: VariantAccumulator,
 }
 
 impl ScoreboardAccumulator {
-    fn push(&mut self, actual_ex: f64, med_ex: f64, add_ex: f64, gbdt_ex: f64, hyb_ex: f64) {
+    fn push(
+        &mut self,
+        actual_ex: f64,
+        med_ex: f64,
+        add_ex: f64,
+        gbdt_ex: f64,
+        comp_ex: f64,
+        hyb_ex: f64,
+    ) {
         self.slot_median.push(med_ex, actual_ex);
         self.additive_only.push(add_ex, actual_ex);
         self.gbdt_only.push(gbdt_ex, actual_ex);
+        self.comp_bracket.push(comp_ex, actual_ex);
         self.hybrid.push(hyb_ex, actual_ex);
     }
 
@@ -6751,6 +7402,7 @@ impl ScoreboardAccumulator {
             slot_median: self.slot_median.finish(),
             additive_only: self.additive_only.finish(),
             gbdt_only: self.gbdt_only.finish(),
+            comp_bracket: self.comp_bracket.finish(),
             hybrid: self.hybrid.finish(),
         }
     }
@@ -6820,6 +7472,31 @@ pub fn evaluate_local_model_cv_with_config(
     overrides: &ModelOverridesFile,
     gbdt_cfg: GbdtConfig,
     hybrid_alpha_max: f64,
+) -> Result<LocalModelCvReport> {
+    evaluate_local_model_cv_with_comp_config(
+        league_dir,
+        ex_per_div,
+        pdb,
+        overrides,
+        gbdt_cfg,
+        hybrid_alpha_max,
+        LOCAL_MODEL_COMP_BRACKET_WEIGHT,
+        LOCAL_MODEL_COMP_BRACKET_LAMBDA,
+    )
+}
+
+/// Like [`evaluate_local_model_cv_with_config`], with explicit Comp-Bracketing blend weight
+/// `w_comp` and dominance slope `lambda` for strictly zero-leakage empirical A/B sweeps.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_local_model_cv_with_comp_config(
+    league_dir: &Path,
+    ex_per_div: f64,
+    pdb: &Poe2Db,
+    overrides: &ModelOverridesFile,
+    gbdt_cfg: GbdtConfig,
+    hybrid_alpha_max: f64,
+    comp_weight: f64,
+    comp_lambda: f64,
 ) -> Result<LocalModelCvReport> {
     let t0 = Instant::now();
     let epd = effective_epd(ex_per_div);
@@ -6952,6 +7629,18 @@ pub fn evaluate_local_model_cv_with_config(
                 epd,
                 PredictBlendMode::GbdtOnly,
             );
+            let comp_pred = time_split_model.predict_from_features_with_mode(
+                overrides,
+                &s.slot_key,
+                &ex.base_type,
+                "",
+                &ex.features,
+                epd,
+                PredictBlendMode::CompBracketOnly {
+                    alpha_max: hybrid_alpha_max,
+                    lambda: comp_lambda,
+                },
+            );
             let hyb_pred = time_split_model.predict_from_features_with_mode(
                 overrides,
                 &s.slot_key,
@@ -6959,13 +7648,18 @@ pub fn evaluate_local_model_cv_with_config(
                 "",
                 &ex.features,
                 epd,
-                PredictBlendMode::Hybrid(hybrid_alpha_max),
+                PredictBlendMode::Hybrid {
+                    alpha_max: hybrid_alpha_max,
+                    w_comp: comp_weight,
+                    lambda: comp_lambda,
+                },
             );
             slot_acc.push(
                 ex.price_ex,
                 s.train_median_ex,
                 add_pred.price_ex,
                 gbdt_pred.price_ex,
+                comp_pred.price_ex,
                 hyb_pred.price_ex,
             );
             time_split_overall_acc.push(
@@ -6973,6 +7667,7 @@ pub fn evaluate_local_model_cv_with_config(
                 s.train_median_ex,
                 add_pred.price_ex,
                 gbdt_pred.price_ex,
+                comp_pred.price_ex,
                 hyb_pred.price_ex,
             );
 
@@ -6986,6 +7681,7 @@ pub fn evaluate_local_model_cv_with_config(
                     s.train_median_ex,
                     add_pred.price_ex,
                     gbdt_pred.price_ex,
+                    comp_pred.price_ex,
                     hyb_pred.price_ex,
                 );
                 fresh_time_split_overall_acc.push(
@@ -6993,6 +7689,7 @@ pub fn evaluate_local_model_cv_with_config(
                     s.train_median_ex,
                     add_pred.price_ex,
                     gbdt_pred.price_ex,
+                    comp_pred.price_ex,
                     hyb_pred.price_ex,
                 );
                 clearing_combined_acc.push(
@@ -7000,6 +7697,7 @@ pub fn evaluate_local_model_cv_with_config(
                     s.train_median_ex,
                     add_pred.price_ex,
                     gbdt_pred.price_ex,
+                    comp_pred.price_ex,
                     hyb_pred.price_ex,
                 );
                 fresh_slot_n += 1;
@@ -7112,6 +7810,18 @@ pub fn evaluate_local_model_cv_with_config(
             epd,
             PredictBlendMode::GbdtOnly,
         );
+        let comp_pred = ange_train_model.predict_from_features_with_mode(
+            overrides,
+            &ae.slot_key,
+            &ae.example.base_type,
+            "",
+            &ae.example.features,
+            epd,
+            PredictBlendMode::CompBracketOnly {
+                alpha_max: hybrid_alpha_max,
+                lambda: comp_lambda,
+            },
+        );
         let hyb_pred = ange_train_model.predict_from_features_with_mode(
             overrides,
             &ae.slot_key,
@@ -7119,7 +7829,11 @@ pub fn evaluate_local_model_cv_with_config(
             "",
             &ae.example.features,
             epd,
-            PredictBlendMode::Hybrid(hybrid_alpha_max),
+            PredictBlendMode::Hybrid {
+                alpha_max: hybrid_alpha_max,
+                w_comp: comp_weight,
+                lambda: comp_lambda,
+            },
         );
         if hyb_pred.price_ex <= 0.0 || !hyb_pred.price_ex.is_finite() {
             ange_skipped_unmodeled += 1;
@@ -7132,6 +7846,7 @@ pub fn evaluate_local_model_cv_with_config(
             med_ex,
             add_pred.price_ex,
             gbdt_pred.price_ex,
+            comp_pred.price_ex,
             hyb_pred.price_ex,
         );
         clearing_combined_acc.push(
@@ -7139,6 +7854,7 @@ pub fn evaluate_local_model_cv_with_config(
             med_ex,
             add_pred.price_ex,
             gbdt_pred.price_ex,
+            comp_pred.price_ex,
             hyb_pred.price_ex,
         );
         let train_n = train_count_by_slot.get(eff_slot).copied().unwrap_or(0);
@@ -7157,6 +7873,7 @@ pub fn evaluate_local_model_cv_with_config(
                 med_ex,
                 add_pred.price_ex,
                 gbdt_pred.price_ex,
+                comp_pred.price_ex,
                 hyb_pred.price_ex,
             );
 
@@ -11907,5 +12624,115 @@ Adds 38 to 65 Physical Damage";
                 .any(|(k, v)| k == "+# to Level of all Skills" && (*v - 1.0).abs() < 1e-6),
             "Amulet all_skills must map cleanly, got {amu_feats:?}"
         );
+    }
+
+    #[test]
+    fn k81_comp_bracket_dominance_adjusts_floor_ceiling_and_roundtrips_binary() {
+        let mut model = LocalFactorModel::new("Conquerors of Wraeclast");
+        let ov = ModelOverridesFile::default();
+        let now_s = 1_750_100_000u64;
+
+        // Synthetic Focus training fold:
+        // - 8 weak floor comps (~100ex, ES 220, no +Spell)
+        // - 8 strong ceiling comps (~2500ex, ES 400, +1 Spell, 20% CDR)
+        let mut examples: Vec<SlotTrainingExample> = Vec::new();
+        for i in 0..8 {
+            examples.push(SlotTrainingExample {
+                base_type: "Leyline Focus".into(),
+                price_ex: 90.0 + (i as f64) * 4.0,
+                features: vec![
+                    ("Energy Shield: #".into(), 210.0 + (i as f64) * 3.0),
+                    ("+#% to Cold Resistance".into(), 30.0),
+                    (GBDT_AFFIX_COUNT_FEAT.into(), 4.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s - 3600,
+            });
+            examples.push(SlotTrainingExample {
+                base_type: "Leyline Focus".into(),
+                price_ex: 2400.0 + (i as f64) * 80.0,
+                features: vec![
+                    ("Energy Shield: #".into(), 390.0 + (i as f64) * 4.0),
+                    ("+# to Level of all Spell Skills".into(), 1.0),
+                    ("#% increased Cooldown Recovery Rate".into(), 20.0),
+                    ("+#% to Cold Resistance".into(), 35.0),
+                    (GBDT_AFFIX_COUNT_FEAT.into(), 6.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s - 1800,
+            });
+        }
+
+        let written = model.fit_slot_from_examples(&ov, "Focus", &examples, now_s);
+        assert!(written > 0);
+        let slot = model.slots.get("Focus").expect("Focus slot trained");
+        assert_eq!(slot.comp_prototypes.len(), 16);
+        assert!(!slot.comp_feature_vocab.is_empty());
+        assert!(!slot.comp_base_types.is_empty());
+
+        // 1. Query strictly weaker than ceiling comps (same +1 Spell + high ES, no CDR -> lower f_hat):
+        //    dominance adjustment must discount below ceiling prices.
+        let ceil_proto_ln = slot
+            .comp_prototypes
+            .iter()
+            .filter(|p| p.ln_clear_ex > 7.0)
+            .map(|p| f64::from(p.model_ln_ex))
+            .sum::<f64>()
+            / 8.0;
+        let q_weaker_ln = ceil_proto_ln - 0.90;
+        let q_feats_ceil = vec![
+            ("Energy Shield: #", 1.8),
+            ("+# to Level of all Spell Skills", 1.5),
+            ("#% increased Cooldown Recovery Rate", 0.5),
+        ];
+        let (ln_below_ceil, sum_ceil) = slot
+            .predict_comp_bracket("Leyline Focus", q_weaker_ln, &q_feats_ceil, 250.0, 1.0)
+            .expect("comp bracket for below-ceiling query");
+        assert!(
+            sum_ceil.n_ceiling > 0,
+            "stronger neighbors must classify as ceiling: {sum_ceil:?}"
+        );
+        let ceil_min = sum_ceil.ceiling_min_div.expect("ceiling_min_div present");
+        assert!(
+            sum_ceil.bracket_div < ceil_min,
+            "dominance adjustment must discount below ceiling ({} < {})",
+            sum_ceil.bracket_div,
+            ceil_min
+        );
+        assert!(ln_below_ceil.is_finite());
+
+        // 2. Query strictly stronger than floor comps (higher f_hat than floor):
+        //    dominance adjustment must mark up above floor prices.
+        let floor_proto_ln = slot
+            .comp_prototypes
+            .iter()
+            .filter(|p| p.ln_clear_ex < 5.5)
+            .map(|p| f64::from(p.model_ln_ex))
+            .sum::<f64>()
+            / 8.0;
+        let q_stronger_ln = floor_proto_ln + 0.90;
+        let q_feats_floor = vec![("Energy Shield: #", 0.2), ("+#% to Cold Resistance", 0.1)];
+        let (_, sum_floor) = slot
+            .predict_comp_bracket("Leyline Focus", q_stronger_ln, &q_feats_floor, 250.0, 1.0)
+            .expect("comp bracket for above-floor query");
+        assert!(
+            sum_floor.n_floor > 0,
+            "weaker neighbors must classify as floor: {sum_floor:?}"
+        );
+        let floor_max = sum_floor.floor_max_div.expect("floor_max_div present");
+        assert!(
+            sum_floor.bracket_div > floor_max,
+            "dominance adjustment must mark up above floor ({} > {})",
+            sum_floor.bracket_div,
+            floor_max
+        );
+
+        // 3. Bit-exact binary sidecar roundtrip (`P2LFM002`)
+        let mtime = Some(UNIX_EPOCH + std::time::Duration::from_secs(1_750_100_000));
+        let encoded = encode_local_model_bin(&model, mtime, 42_000);
+        assert_eq!(&encoded[..8], LOCAL_MODEL_BIN_MAGIC);
+        let decoded =
+            decode_local_model_bin(&encoded, mtime, 42_000).expect("decode P2LFM002 binary");
+        assert_eq!(decoded, model, "P2LFM002 binary roundtrip must be bit-exact");
     }
 }

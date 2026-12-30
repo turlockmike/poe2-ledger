@@ -467,6 +467,7 @@ mod tests {
                         price_label: "5.2d".into(),
                         indexed_utc: "2026-12-26T18:00:00Z".into(),
                         key_stats: "340 ES".into(),
+                        ..Default::default()
                     }],
                     ..Default::default()
                 }),

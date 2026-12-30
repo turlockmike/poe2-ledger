@@ -1033,13 +1033,14 @@ fn poe2price_priority_delta(family: StatFamily, mod_factors: &[(String, f64)]) -
 
 enum CandidateStatKind {
     Single { id: Cow<'static, str>, min_v: u64 },
+    Dynamic { id: String, min_v: Option<u64> },
     MoreSpellCount { min_v: u64, desecrated: bool },
     RarityWeightSum { min_v: u64, fallback_exp_min: u64 },
     SpiritWeightSum { min_v: u64, fallback_exp_min: u64 },
 }
 
 struct CandidateStatFilter {
-    family: StatFamily,
+    family: Option<StatFamily>,
     order: usize,
     score: f64,
     cost: usize,
@@ -1058,20 +1059,113 @@ fn is_magic_base_input(input: &LiveCompQueryInput) -> bool {
 /// Build a Trade2 search query specifically for a high-ilvl Magic crafting base (`rarity: magic`,
 /// `ilvl >= 79` exact floor, and exact base type).
 pub fn build_magic_base_search_query(input: &LiveCompQueryInput) -> BuiltLiveCompQuery {
-    build_live_comp_search_query_with_mode(input, true, false)
+    build_live_comp_search_query_with_mode(input, true, false, None, None)
 }
 
 /// Build a clean, rate-limit-safe PoE2 Trade2 search query (max 4 stat filters, `securable`,
 /// `sort: price asc`) from a parsed item summary (Step 1 tight query at ~85% roll mins).
 pub fn build_live_comp_search_query(input: &LiveCompQueryInput) -> BuiltLiveCompQuery {
-    build_live_comp_search_query_with_mode(input, is_magic_base_input(input), false)
+    build_live_comp_search_query_with_mode(input, is_magic_base_input(input), false, None, None)
 }
 
 /// Build a relaxed Step 2 Trade2 comp query from `input` for automatic fallback when Step 1
 /// returns `< 3` listings: drops the lowest-weight stat filter (keeping `>= 2` when `>= 2` were
 /// selected) and relaxes continuous numeric minimums from ~85% down to ~70%.
 pub fn build_relaxed_live_comp_search_query(input: &LiveCompQueryInput) -> BuiltLiveCompQuery {
-    build_live_comp_search_query_with_mode(input, is_magic_base_input(input), true)
+    build_live_comp_search_query_with_mode(input, is_magic_base_input(input), true, None, None)
+}
+
+/// Build a model-ranked PoE2 Trade2 search query using `data/trade2_stats_1_0.json` and
+/// [`crate::local_model::LocalFactorModel`]: keeps item Defences/DPS in `equipment_filters`
+/// first, then ranks every modifier on the item by learned marginal `|log_mult|` across the full
+/// dynamic PoE2 1.0 stat catalog (strictly capped at `MAX_UNAUTH_STAT_FILTERS = 4`).
+pub fn build_live_comp_query_with_model(
+    input: &LiveCompQueryInput,
+    model: Option<&crate::local_model::LocalFactorModel>,
+    overrides: Option<&crate::local_model::ModelOverridesFile>,
+    relaxed: bool,
+) -> BuiltLiveCompQuery {
+    build_live_comp_search_query_with_mode(
+        input,
+        is_magic_base_input(input),
+        relaxed,
+        model,
+        overrides,
+    )
+}
+
+fn is_redundant_local_equip_mod(low: &str, input: &LiveCompQueryInput) -> bool {
+    let has_armour_def = input.es > 0.0 || input.ev > 0.0 || input.ar > 0.0;
+    if has_armour_def
+        && !low.contains("minions")
+        && !low.contains("allies")
+        && !low.contains("maximum life")
+        && !low.contains("maximum mana")
+        && !low.contains("recharge")
+        && !low.contains("stun")
+        && !low.contains("increased maximum energy shield")
+        && (low.contains("increased energy shield")
+            || low.contains("to maximum energy shield")
+            || low.contains("increased evasion")
+            || low.contains("to evasion rating")
+            || low.contains("increased armour")
+            || low.contains("to armour"))
+    {
+        return true;
+    }
+    if input.total_dps > 0.0
+        && !low.contains("minions")
+        && !low.contains("allies")
+        && !low.contains("to attacks")
+        && !low.contains("to spells")
+        && (low.contains("increased physical damage")
+            || (low.contains("adds")
+                && (low.contains("physical damage")
+                    || low.contains("fire damage")
+                    || low.contains("cold damage")
+                    || low.contains("lightning damage"))))
+    {
+        return true;
+    }
+    false
+}
+
+fn compact_dynamic_stat_label(mod_key: &str, min_v: Option<u64>) -> String {
+    let clean = mod_key
+        .replace("+#% ", "")
+        .replace("+# ", "")
+        .replace("#% ", "")
+        .replace("# ", "");
+    let short: String = clean.trim().chars().take(28).collect();
+    match min_v {
+        Some(v) => format!("{short}>={v}"),
+        None => short,
+    }
+}
+
+fn match_mod_factor_for_key(mod_key: &str, mod_factors: &[(String, f64)]) -> Option<f64> {
+    let norm_target = normalize_trade2_template_key(mod_key);
+    let mut best: Option<f64> = None;
+    for (txt, factor) in mod_factors {
+        if !factor.is_finite() || *factor <= 0.0 {
+            continue;
+        }
+        if normalize_trade2_stat_text(txt) == norm_target {
+            best = Some(match best {
+                Some(prev) => prev.max(*factor),
+                None => *factor,
+            });
+        }
+    }
+    best
+}
+
+fn candidate_primary_stat_id(kind: &CandidateStatKind) -> Option<&str> {
+    match kind {
+        CandidateStatKind::Single { id, .. } => Some(id.as_ref()),
+        CandidateStatKind::Dynamic { id, .. } => Some(id.as_str()),
+        _ => None,
+    }
 }
 
 fn family_is_exact_breakpoint(family: StatFamily) -> bool {
@@ -1096,6 +1190,8 @@ fn build_live_comp_search_query_with_mode(
     input: &LiveCompQueryInput,
     force_magic: bool,
     relaxed: bool,
+    model: Option<&crate::local_model::LocalFactorModel>,
+    overrides: Option<&crate::local_model::ModelOverridesFile>,
 ) -> BuiltLiveCompQuery {
     let mut filter_summary: Vec<String> = Vec::new();
     let mut filters_obj = serde_json::Map::new();
@@ -1260,6 +1356,60 @@ fn build_live_comp_search_query_with_mode(
     let is_martial_weapon = is_martial_weapon_slot(&input.slot_key);
     let is_quiver = slot_key_to_trade2_category(&input.slot_key) == Some("armour.quiver");
 
+    // Precompute per-mod learned marginal `log_mult` from `LocalFactorModel` when provided.
+    let empty_overrides = crate::local_model::ModelOverridesFile::default();
+    let eff_overrides = overrides.unwrap_or(&empty_overrides);
+    let mut learned_mod_entries: Vec<(String, f64, f64, Trade2StatCategory, String)> = Vec::new();
+    if model.is_some() || !input.mod_factors.is_empty() {
+        for raw_mod in &input.mods {
+            let raw_low = raw_mod.to_ascii_lowercase();
+            if raw_low.starts_with("bonded:")
+                || crate::local_model::is_unrevealed_placeholder_mod(raw_mod)
+            {
+                continue;
+            }
+            let raw_desec = raw_low.contains("(desecrated)");
+            let raw_imp = raw_low.contains("(implicit)");
+            let raw_craft = raw_low.contains("(crafted)");
+            for clause in split_mod_clauses(raw_mod) {
+                let low = clause.to_ascii_lowercase();
+                if low.is_empty()
+                    || low.starts_with("bonded:")
+                    || crate::local_model::is_unrevealed_placeholder_mod(clause)
+                    || is_redundant_local_equip_mod(&low, input)
+                {
+                    continue;
+                }
+                let (mod_key, roll) = crate::local_model::normalize_mod_key_and_roll(clause);
+                if mod_key.is_empty() {
+                    continue;
+                }
+                let cat_hint = if raw_desec || low.contains("(desecrated)") {
+                    Trade2StatCategory::Desecrated
+                } else if raw_imp || low.contains("(implicit)") {
+                    Trade2StatCategory::Implicit
+                } else if raw_craft || low.contains("(crafted)") {
+                    Trade2StatCategory::Crafted
+                } else {
+                    Trade2StatCategory::Explicit
+                };
+                let log_mult_opt = if let Some(m) = model {
+                    m.lookup_learned_mod_mult(eff_overrides, &input.slot_key, &mod_key, roll)
+                        .filter(|v| v.is_finite() && *v > 0.0)
+                        .map(f64::ln)
+                        .or_else(|| {
+                            match_mod_factor_for_key(&mod_key, &input.mod_factors).map(f64::ln)
+                        })
+                } else {
+                    match_mod_factor_for_key(&mod_key, &input.mod_factors).map(f64::ln)
+                };
+                if let Some(lm) = log_mult_opt {
+                    learned_mod_entries.push((mod_key, roll, lm, cat_hint, clause.to_string()));
+                }
+            }
+        }
+    }
+
     let mut candidates: Vec<CandidateStatFilter> = Vec::new();
     for spec in STAT_FILTER_SPECS {
         let val = totals[spec.family as usize];
@@ -1284,7 +1434,32 @@ fn build_live_comp_search_query_with_mode(
             continue;
         }
         let order = candidates.len();
-        let score = spec.base_priority + poe2price_priority_delta(spec.family, &input.mod_factors);
+        let score = if model.is_some() {
+            let best_lm = learned_mod_entries
+                .iter()
+                .filter(|(mk, _, _, _, _)| stat_family_matches_factor(spec.family, mk))
+                .map(|(_, _, lm, _, _)| *lm)
+                .fold(None::<f64>, |acc, lm| {
+                    Some(match acc {
+                        Some(prev) => prev.max(lm),
+                        None => lm,
+                    })
+                });
+            match best_lm {
+                Some(lm) if lm > 0.0 => {
+                    let bp_bonus = if family_is_exact_breakpoint(spec.family) {
+                        10.0
+                    } else {
+                        0.0
+                    };
+                    50.0 + 100.0 * lm + 15.0 * lm.abs() + bp_bonus
+                }
+                Some(_) => spec.base_priority * 0.35,
+                None => spec.base_priority * 0.65,
+            }
+        } else {
+            spec.base_priority + poe2price_priority_delta(spec.family, &input.mod_factors)
+        };
         let fam_desec = all_desecrated[spec.family as usize];
 
         let (cost, kind) = if spec.family == StatFamily::MoreSpellDmg {
@@ -1360,13 +1535,72 @@ fn build_live_comp_search_query_with_mode(
         };
 
         candidates.push(CandidateStatFilter {
-            family: spec.family,
+            family: Some(spec.family),
             order,
             score,
             cost,
             label: format!("{}{min_v}{}", spec.prefix, spec.suffix),
             kind,
         });
+    }
+
+    // Dynamic PoE2 1.0 stat-catalog candidates (`k80`): resolve ANY learned high-value modifier
+    // outside the legacy `StatFamily` table (e.g. `Cooldown Recovery Rate`, `Gain #% of Elemental
+    // Damage as Extra Cold Damage`, `Minions' Strikes have Melee Splash`) directly from
+    // `data/trade2_stats_1_0.json` and rank by learned marginal `|log_mult|`.
+    if !learned_mod_entries.is_empty() {
+        let mut seen_stat_ids: HashSet<String> = candidates
+            .iter()
+            .filter_map(|c| candidate_primary_stat_id(&c.kind).map(String::from))
+            .collect();
+        for (mod_key, roll, lm, cat_hint, raw_clause) in &learned_mod_entries {
+            // Skip if already represented by a `StatFamily` candidate (e.g. EleRes/Life/SkillLvl).
+            if STAT_FILTER_SPECS
+                .iter()
+                .any(|s| stat_family_matches_factor(s.family, mod_key))
+            {
+                continue;
+            }
+            let min_lm = if model.is_some() { 0.12 } else { 1.20_f64.ln() };
+            if *lm < min_lm {
+                continue;
+            }
+            let Some(stat_id) = resolve_trade2_stat_id(raw_clause, *cat_hint) else {
+                continue;
+            };
+            if !seen_stat_ids.insert(stat_id.clone()) {
+                continue;
+            }
+            let is_numeric = mod_key.contains('#') && *roll > 0.0;
+            let min_v = if is_numeric {
+                let eff_scale = if mod_key.to_ascii_lowercase().contains("level of all ")
+                    || *roll <= 2.0
+                {
+                    1.0
+                } else if relaxed {
+                    0.70
+                } else {
+                    0.85
+                };
+                Some(((*roll * eff_scale).floor() as u64).max(1))
+            } else {
+                None
+            };
+            let score = if model.is_some() {
+                50.0 + 100.0 * (*lm) + 15.0 * lm.abs()
+            } else {
+                45.0 + 45.0 * (*lm)
+            };
+            let order = candidates.len();
+            candidates.push(CandidateStatFilter {
+                family: None,
+                order,
+                score,
+                cost: 1,
+                label: compact_dynamic_stat_label(mod_key, min_v),
+                kind: CandidateStatKind::Dynamic { id: stat_id, min_v },
+            });
+        }
     }
 
     // Rank highest priority score first; exact baseline order breaks ties when `mod_factors` is empty
@@ -1377,12 +1611,15 @@ fn build_live_comp_search_query_with_mode(
     });
 
     // Prune mutually-exclusive Attack vs Spell/Chaos-Caster candidates BEFORE filling the 4 slots
-    let has_atk = candidates
-        .iter()
-        .any(|c| family_archetype(c.family) == StatArchetype::Attack);
-    let has_cast = candidates
-        .iter()
-        .any(|c| family_archetype(c.family) == StatArchetype::Caster);
+    let cand_arch = |c: &CandidateStatFilter| -> StatArchetype {
+        match c.family {
+            Some(f) => family_archetype(f),
+            None => candidate_primary_stat_id(&c.kind)
+                .map_or(StatArchetype::Neutral, stat_id_archetype),
+        }
+    };
+    let has_atk = candidates.iter().any(|c| cand_arch(c) == StatArchetype::Attack);
+    let has_cast = candidates.iter().any(|c| cand_arch(c) == StatArchetype::Caster);
     if has_atk && has_cast {
         let drop_arch = if is_pure_attack_slot(&input.slot_key)
             || (input.total_dps >= 150.0 && !is_pure_caster_slot(&input.slot_key))
@@ -1393,12 +1630,12 @@ fn build_live_comp_search_query_with_mode(
         } else {
             let atk_best = candidates
                 .iter()
-                .filter(|c| family_archetype(c.family) == StatArchetype::Attack)
+                .filter(|c| cand_arch(c) == StatArchetype::Attack)
                 .map(|c| c.score)
                 .fold(f64::NEG_INFINITY, f64::max);
             let cast_best = candidates
                 .iter()
-                .filter(|c| family_archetype(c.family) == StatArchetype::Caster)
+                .filter(|c| cand_arch(c) == StatArchetype::Caster)
                 .map(|c| c.score)
                 .fold(f64::NEG_INFINITY, f64::max);
             if atk_best >= cast_best {
@@ -1407,7 +1644,7 @@ fn build_live_comp_search_query_with_mode(
                 StatArchetype::Attack
             }
         };
-        candidates.retain(|c| family_archetype(c.family) != drop_arch);
+        candidates.retain(|c| cand_arch(c) != drop_arch);
     }
 
     // Step 2 relaxation drops the lowest-weight stat filter when >=3 would be selected (keeping >=2).
@@ -1438,7 +1675,7 @@ fn build_live_comp_search_query_with_mode(
 
     for cand in candidates {
         // Avoid duplicating generic `Attrs` on a Ring when a T1 single-attribute already captured it
-        if cand.family == StatFamily::Attrs
+        if cand.family == Some(StatFamily::Attrs)
             && selected_ring_single_attr_max > 0.0
             && totals[StatFamily::Attrs as usize] <= selected_ring_single_attr_max + 15.0
         {
@@ -1452,15 +1689,28 @@ fn build_live_comp_search_query_with_mode(
                 stat_filters.push(json_stat_min(id.as_ref(), min_v));
                 filter_summary.push(cand.label);
                 used_stat_slots += cand.cost;
-                if matches!(
-                    cand.family,
-                    StatFamily::RingSingleStr
-                        | StatFamily::RingSingleDex
-                        | StatFamily::RingSingleInt
-                ) {
+                if let Some(fam) = cand.family
+                    && matches!(
+                        fam,
+                        StatFamily::RingSingleStr
+                            | StatFamily::RingSingleDex
+                            | StatFamily::RingSingleInt
+                    )
+                {
                     selected_ring_single_attr_max =
-                        selected_ring_single_attr_max.max(totals[cand.family as usize]);
+                        selected_ring_single_attr_max.max(totals[fam as usize]);
                 }
+            }
+            CandidateStatKind::Dynamic { id, min_v } => {
+                if used_stat_slots + cand.cost > slot_budget {
+                    continue;
+                }
+                match min_v {
+                    Some(v) => stat_filters.push(json_stat_min(&id, v)),
+                    None => stat_filters.push(serde_json::json!({ "id": id })),
+                }
+                filter_summary.push(cand.label);
+                used_stat_slots += cand.cost;
             }
             CandidateStatKind::MoreSpellCount { min_v, desecrated } => {
                 if used_stat_slots + cand.cost > slot_budget {

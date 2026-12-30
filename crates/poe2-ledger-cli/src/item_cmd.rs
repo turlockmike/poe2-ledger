@@ -401,6 +401,52 @@ pub fn format_price_block(verdict: &V3PriceVerdict, cpd: f64) -> String {
         );
     }
 
+    if let Some(ref cb) = verdict.comp_bracket {
+        let fmt_range = |lo: Option<f64>, hi: Option<f64>| -> String {
+            match (lo, hi) {
+                (Some(a), Some(b)) if (b - a).abs() >= 0.01 => {
+                    format!("{}–{}", fmt_val(a, cpd), fmt_val(b, cpd))
+                }
+                (Some(a), _) => fmt_val(a, cpd),
+                _ => "—".to_string(),
+            }
+        };
+        let mut segs: Vec<String> = Vec::new();
+        if cb.n_floor > 0 {
+            segs.push(format!(
+                "Floor {} ({})",
+                fmt_range(cb.floor_min_div, cb.floor_max_div),
+                cb.n_floor
+            ));
+        }
+        if cb.n_near > 0 {
+            segs.push(format!(
+                "Near {} ({})",
+                fmt_range(cb.near_min_div, cb.near_max_div),
+                cb.n_near
+            ));
+        }
+        if cb.n_ceiling > 0 {
+            segs.push(format!(
+                "Ceil {} ({})",
+                fmt_range(cb.ceiling_min_div, cb.ceiling_max_div),
+                cb.n_ceiling
+            ));
+        }
+        if !segs.is_empty() {
+            let _ = writeln!(
+                out,
+                "  Bracket:    {} -> {}",
+                segs.join(" · "),
+                fmt_val(cb.bracket_div, cpd),
+            );
+        }
+    }
+
+    if let Some(ref dnote) = verdict.dominance_note {
+        let _ = writeln!(out, "  Dominance:  {dnote}");
+    }
+
     if let Some(ref lc) = verdict.live_comps {
         let floor_s = lc
             .floor_div
@@ -764,6 +810,20 @@ mod tests {
             observed_es: Some(170),
             projected_es: Some(336),
             unfinished_finish_note: Some("Unfinished Q0 2S (170 -> 336 ES after Q20 + Iron)".into()),
+            comp_bracket: Some(poe2_merchant::CompBracketSummary {
+                bracket_div: 99.4,
+                n_floor: 3,
+                n_near: 3,
+                n_ceiling: 2,
+                floor_min_div: Some(60.0),
+                floor_max_div: Some(65.0),
+                near_min_div: Some(55.0),
+                near_max_div: Some(130.0),
+                ceiling_min_div: Some(150.0),
+                ceiling_max_div: Some(150.0),
+                mean_dist: 0.42,
+            }),
+            dominance_note: Some("Live comps stronger than item -> discounted below ceiling".into()),
             elapsed_ms: 42,
             ..Default::default()
         };
@@ -772,6 +832,11 @@ mod tests {
         assert!(out.contains("Fast 10.20d"), "out={out}");
         assert!(out.contains("Live Trade2 + ML"), "out={out}");
         assert!(out.contains("Conf 82%"), "out={out}");
+        assert!(
+            out.contains("Bracket:    Floor 60.00d–65.00d (3) · Near 55.00d–130.00d (3) · Ceil 150.00d (2) -> 99.40d"),
+            "out={out}"
+        );
+        assert!(out.contains("Dominance:  Live comps stronger than item"), "out={out}");
         assert!(out.contains("Floor 10.00d | q25 11.50d | Med 13.50d"), "out={out}");
         assert!(out.contains("https://www.pathofexile.com/trade2/search/poe2/Test/abc"));
     }

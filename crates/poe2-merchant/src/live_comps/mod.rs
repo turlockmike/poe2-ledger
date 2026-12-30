@@ -14,6 +14,7 @@
 mod fetch;
 mod listing;
 mod query;
+mod stats_catalog;
 mod store;
 
 use crate::paths::{live_comps_cache_path, live_comps_ingested_path, trade2_rate_limit_path};
@@ -30,6 +31,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub use fetch::*;
 pub use listing::*;
 pub use query::*;
+pub use stats_catalog::*;
 pub use store::*;
 
 /// Current schema version for `live_comps_cache.json` and `live_comps_ingested.jsonl`.
@@ -254,7 +256,7 @@ pub struct BuiltLiveCompQuery {
 }
 
 /// One parsed live Trade2 listing returned to CLI & Craft Lab UI.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LiveCompListing {
     pub id: String,
     pub name: String,
@@ -267,6 +269,24 @@ pub struct LiveCompListing {
     pub indexed_utc: String,
     #[serde(default)]
     pub key_stats: String,
+    /// Optional parsed defences & modifiers extracted from GGG Trade2 `item` JSON for
+    /// Item-vs-Comp dominance reconciliation (`k82`).
+    #[serde(default)]
+    pub es: i32,
+    #[serde(default)]
+    pub ev: i32,
+    #[serde(default)]
+    pub ar: i32,
+    #[serde(default)]
+    pub total_dps: f64,
+    #[serde(default)]
+    pub sockets: u8,
+    #[serde(default)]
+    pub quality: u8,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mods: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub implicits: Vec<String>,
 }
 
 /// Complete Live Trade2 Comps result (either from 15m disk cache or fresh GGG Trade2 fetch).

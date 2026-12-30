@@ -331,6 +331,7 @@ fn disk_cache_hit_within_ttl_and_stale_fallback_during_429_cooldown() {
                 price_label: "8d".into(),
                 indexed_utc: "2026-12-18T23:00:00Z".into(),
                 key_stats: "412 ES · i82".into(),
+                ..Default::default()
             },
         ],
     };
@@ -1434,4 +1435,123 @@ fn k32_trade2_ilvl_in_type_filters_and_never_sets_name_on_rare() {
             tight.query_body
         );
     }
+}
+
+#[test]
+fn k80_dynamic_trade2_stat_catalog_resolves_mods_and_ranks_pandemonium_wish() {
+    // 1. Dynamic PoE2 1.0 catalog resolves previously-unmapped mods cleanly
+    let cat = trade2_stat_catalog();
+    assert!(cat.len() >= 3000, "catalog must cover 3000+ PoE2 1.0 stats, got {}", cat.len());
+    assert_eq!(
+        resolve_trade2_stat_id("20% increased Cooldown Recovery Rate", Trade2StatCategory::Explicit)
+            .as_deref(),
+        Some("explicit.stat_1004011302")
+    );
+    assert_eq!(
+        resolve_trade2_stat_id(
+            "Minions' Strikes have Melee Splash",
+            Trade2StatCategory::Explicit
+        )
+        .as_deref(),
+        Some("explicit.stat_3249412463")
+    );
+    assert_eq!(
+        resolve_trade2_stat_id(
+            "Gain 11% of Elemental Damage as Extra Cold Damage",
+            Trade2StatCategory::Explicit
+        )
+        .as_deref(),
+        Some("explicit.stat_1158842087")
+    );
+    // Fallback works even when catalog is None
+    assert_eq!(
+        resolve_trade2_stat_id_with_catalog(
+            None,
+            "+1 to Level of all Spell Skills",
+            Trade2StatCategory::Explicit
+        )
+        .as_deref(),
+        Some("explicit.stat_124131830")
+    );
+
+    // 2. Model-ranked query on Pandemonium Wish selects ES >= 90% + top 4 learned value drivers
+    let mut model = crate::local_model::LocalFactorModel::new("Conquerors of Wraeclast");
+    let slot = model.slots.entry("Focus".into()).or_default();
+    let mut add_curve = |k: &str, roll: f64, log_m: f64| {
+        let c = slot.mods.entry(k.into()).or_default();
+        c.observe(roll, log_m, 10.0, 1_750_000_000);
+        c.total_samples = 20;
+    };
+    add_curve("+# to Level of all Spell Skills", 1.0, 4.05);
+    add_curve("#% increased Cooldown Recovery Rate", 20.0, 2.18);
+    add_curve("Gain #% of Elemental Damage as Extra Cold Damage", 11.0, 1.00);
+    add_curve("#% increased Cast Speed", 30.0, 0.46);
+    add_curve("#% increased Mana Regeneration Rate", 65.0, 0.44);
+    add_curve("Minions' Strikes have Melee Splash", 1.0, 1.50);
+
+    let pandemonium = LiveCompQueryInput {
+        league: "Conquerors of Wraeclast".into(),
+        slot_key: "Focus".into(),
+        base_type: "Leyline Focus".into(),
+        ilvl: 81,
+        es: 353.0,
+        mods: vec![
+            "20% increased Cooldown Recovery Rate".into(),
+            "+80 to maximum Energy Shield".into(),
+            "77% increased Energy Shield".into(),
+            "+1 to Level of all Spell Skills".into(),
+            "65% increased Mana Regeneration Rate".into(),
+            "Gain 11% of Elemental Damage as Extra Cold Damage".into(),
+            "30% increased Cast Speed".into(),
+        ],
+        ..Default::default()
+    };
+
+    let ov = crate::local_model::ModelOverridesFile::default();
+    let q = build_live_comp_query_with_model(&pandemonium, Some(&model), Some(&ov), false);
+    assert_eq!(
+        q.query_body["query"]["filters"]["equipment_filters"]["filters"]["es"]["min"],
+        317,
+        "353 ES (>=350) must filter ES >= 90% (317): {}",
+        q.query_body
+    );
+    let filters = q.query_body["query"]["stats"][0]["filters"]
+        .as_array()
+        .expect("and filters array");
+    assert_eq!(filters.len(), MAX_UNAUTH_STAT_FILTERS);
+    let ids: Vec<&str> = filters
+        .iter()
+        .filter_map(|f| f.get("id").and_then(|v| v.as_str()))
+        .collect();
+    assert_eq!(
+        ids,
+        vec![
+            "explicit.stat_124131830",
+            "explicit.stat_1004011302",
+            "explicit.stat_1158842087",
+            "explicit.stat_2891184298",
+        ],
+        "Pandemonium Wish top 4 must be +Spell, CDR, Extra Cold, Cast Speed (dropping Mana Regen & local ES): {ids:?}"
+    );
+
+    // 3. Numberless boolean mod emits `{ "id": ... }` without a bogus numeric `min`
+    let splash_item = LiveCompQueryInput {
+        league: "Conquerors of Wraeclast".into(),
+        slot_key: "Focus".into(),
+        base_type: "Leyline Focus".into(),
+        ilvl: 81,
+        es: 300.0,
+        mods: vec!["Minions' Strikes have Melee Splash".into()],
+        ..Default::default()
+    };
+    let q_splash = build_live_comp_query_with_model(&splash_item, Some(&model), Some(&ov), false);
+    let splash_filters = q_splash.query_body["query"]["stats"][0]["filters"]
+        .as_array()
+        .expect("splash filters");
+    assert_eq!(splash_filters[0]["id"], "explicit.stat_3249412463");
+    assert!(
+        splash_filters[0].get("value").is_none(),
+        "boolean mod must omit numeric value.min: {}",
+        splash_filters[0]
+    );
 }

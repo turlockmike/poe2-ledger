@@ -7,11 +7,13 @@ use poe2_core::market::NinjaClient;
 use poe2_core::state::league_state_dir;
 use poe2_craft_solver::Poe2Db;
 use poe2_merchant::{
-    CvVariantScoreboard, DEFAULT_BASE_TYPE_KEY, LocalFactorModel, LocalModelCvReport,
-    ModelOverridesFile, ModelVariantMetrics, SynergyOverride, evaluate_local_model_cv,
-    load_local_factor_model, load_model_overrides, load_model_overrides_strict,
-    local_factor_model_path, model_observations_path, model_overrides_path,
-    read_model_observations, save_model_overrides_atomic, seed_local_model_from_caches,
+    CvVariantScoreboard, DEFAULT_BASE_TYPE_KEY, GbdtConfig, LOCAL_MODEL_COMP_BRACKET_LAMBDA,
+    LOCAL_MODEL_COMP_BRACKET_WEIGHT, LOCAL_MODEL_GBDT_ALPHA_MAX, LocalFactorModel,
+    LocalModelCvReport, ModelOverridesFile, ModelVariantMetrics, SynergyOverride,
+    evaluate_local_model_cv_with_comp_config, load_local_factor_model, load_model_overrides,
+    load_model_overrides_strict, local_factor_model_path, model_observations_path,
+    model_overrides_path, read_model_observations, save_model_overrides_atomic,
+    seed_local_model_from_caches,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
@@ -106,6 +108,12 @@ pub enum ModelSubcommand {
         /// Evaluate raw base model without applying `model_overrides.json`.
         #[arg(long = "no-overrides")]
         no_overrides: bool,
+        /// Optional Comp-Bracketing blend weight override (`0.0..=1.0`) for zero-leakage CV sweeps.
+        #[arg(long = "comp-weight")]
+        comp_weight: Option<f64>,
+        /// Optional Comp-Bracketing dominance slope `lambda` override (`0.0..=1.25`) for CV sweeps.
+        #[arg(long = "comp-lambda")]
+        comp_lambda: Option<f64>,
         /// Emit structured JSON to stdout.
         #[arg(long)]
         json: bool,
@@ -274,8 +282,21 @@ pub fn run_model(
             run_inspect(&league_dir, resolved_league, slot, *json)
         }
         ModelSubcommand::Eval {
-            no_overrides, json, ..
-        } => run_eval(&league_dir, resolved_league, state_dir, data_dir, *no_overrides, *json),
+            no_overrides,
+            comp_weight,
+            comp_lambda,
+            json,
+            ..
+        } => run_eval(
+            &league_dir,
+            resolved_league,
+            state_dir,
+            data_dir,
+            *no_overrides,
+            *comp_weight,
+            *comp_lambda,
+            *json,
+        ),
     }
 }
 
@@ -800,6 +821,9 @@ fn format_scoreboard_table(out: &mut String, title: &str, sb: &CvVariantScoreboa
     format_variant_row(out, "slot_median", &sb.slot_median);
     format_variant_row(out, "additive_only", &sb.additive_only);
     format_variant_row(out, "gbdt_only", &sb.gbdt_only);
+    if sb.comp_bracket.samples > 0 {
+        format_variant_row(out, "comp_bracket", &sb.comp_bracket);
+    }
     format_variant_row(out, "hybrid", &sb.hybrid);
 }
 
@@ -1009,12 +1033,15 @@ fn format_eval_report(report: &LocalModelCvReport, used_overrides: bool) -> Stri
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn run_eval(
     league_dir: &Path,
     league: &str,
     state_dir: &Path,
     data_dir: &Path,
     no_overrides: bool,
+    comp_weight: Option<f64>,
+    comp_lambda: Option<f64>,
     json: bool,
 ) -> Result<String> {
     let epd = cached_ex_per_div(state_dir, league);
@@ -1024,7 +1051,18 @@ fn run_eval(
     } else {
         load_model_overrides(league_dir)
     };
-    let report = evaluate_local_model_cv(league_dir, epd, &pdb, &overrides)?;
+    let w_comp = comp_weight.unwrap_or(LOCAL_MODEL_COMP_BRACKET_WEIGHT);
+    let lambda = comp_lambda.unwrap_or(LOCAL_MODEL_COMP_BRACKET_LAMBDA);
+    let report = evaluate_local_model_cv_with_comp_config(
+        league_dir,
+        epd,
+        &pdb,
+        &overrides,
+        GbdtConfig::default(),
+        LOCAL_MODEL_GBDT_ALPHA_MAX,
+        w_comp,
+        lambda,
+    )?;
     if json {
         return Ok(serde_json::to_string_pretty(&report)?);
     }
@@ -1284,14 +1322,14 @@ mod tests {
         )
         .unwrap();
 
-        let text = run_eval(&lg_dir, league, &tmp.0, &tmp.0, false, false).unwrap();
+        let text = run_eval(&lg_dir, league, &tmp.0, &tmp.0, false, None, None, false).unwrap();
         assert!(text.contains("Chronological 70/30 Time-Split Overall"));
         assert!(text.contains("100% Held-Out Ange Confirmed Sales"));
         assert!(text.contains("(C) Fresh Clearing Comps (<=24h unsold age"));
         assert!(text.contains("Clearing Accuracy Summary"));
         assert!(text.contains("Gloves (INT)"));
 
-        let json_out = run_eval(&lg_dir, league, &tmp.0, &tmp.0, true, true).unwrap();
+        let json_out = run_eval(&lg_dir, league, &tmp.0, &tmp.0, true, None, None, true).unwrap();
         let parsed: LocalModelCvReport = serde_json::from_str(&json_out).unwrap();
         assert_eq!(parsed.time_split_slots.len(), 1);
         assert_eq!(parsed.time_split_slots[0].train_samples, 35);

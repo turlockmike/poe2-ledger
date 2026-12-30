@@ -333,6 +333,8 @@ fn execute_trade2_comp_query(
                     .to_string();
 
                 let key_stats = extract_listing_key_stats(item, ilvl);
+                let (l_es, l_ev, l_ar, l_dps, l_sockets, l_quality, l_mods, l_implicits) =
+                    extract_listing_parsed_fields(item);
 
                 listings.push(LiveCompListing {
                     id: id.to_string(),
@@ -345,6 +347,14 @@ fn execute_trade2_comp_query(
                     price_label: format_price_label(amount, currency),
                     indexed_utc,
                     key_stats,
+                    es: l_es,
+                    ev: l_ev,
+                    ar: l_ar,
+                    total_dps: l_dps,
+                    sockets: l_sockets,
+                    quality: l_quality,
+                    mods: l_mods,
+                    implicits: l_implicits,
                 });
 
                 ingested_records.push(IngestedLiveCompRecord {
@@ -455,7 +465,32 @@ pub fn fetch_live_comps_auto(
     no_cache: bool,
     poesessid: Option<&str>,
 ) -> Result<LiveCompsResult> {
-    let tight = build_live_comp_search_query(input);
+    fetch_live_comps_auto_with_model(
+        input,
+        None,
+        None,
+        league_dir,
+        chaos_per_div,
+        ex_per_div,
+        no_cache,
+        poesessid,
+    )
+}
+
+/// Model-aware 2-step auto-relaxing live Trade2 comp fetcher using [`build_live_comp_query_with_model`]
+/// so the dynamic PoE2 1.0 stat catalog ranks defences + value-driving modifiers by learned `|log_mult|`.
+#[allow(clippy::too_many_arguments)]
+pub fn fetch_live_comps_auto_with_model(
+    input: &LiveCompQueryInput,
+    model: Option<&crate::local_model::LocalFactorModel>,
+    overrides: Option<&crate::local_model::ModelOverridesFile>,
+    league_dir: &Path,
+    chaos_per_div: f64,
+    ex_per_div: f64,
+    no_cache: bool,
+    poesessid: Option<&str>,
+) -> Result<LiveCompsResult> {
+    let tight = build_live_comp_query_with_model(input, model, overrides, false);
     let step1 = execute_trade2_comp_query(
         &tight.query_body,
         &tight.query_hash,
@@ -475,7 +510,7 @@ pub fn fetch_live_comps_auto(
         return Ok(step1);
     }
 
-    let relaxed_q = build_relaxed_live_comp_search_query(input);
+    let relaxed_q = build_live_comp_query_with_model(input, model, overrides, true);
     if relaxed_q.query_hash == tight.query_hash {
         return Ok(step1);
     }

@@ -210,3 +210,118 @@ pub fn extract_listing_key_stats(item: &serde_json::Value, ilvl: u8) -> String {
 
     stat_bits.join(" · ")
 }
+
+/// Extract parsed defences, sockets, quality, explicit/desecrated/fractured/crafted modifiers,
+/// and implicit modifiers directly from a GGG Trade2 `item` JSON object (with `[Tag|Label]`
+/// markup stripped) for Item-vs-Comp dominance reconciliation (`k82`).
+#[allow(clippy::type_complexity)]
+pub fn extract_listing_parsed_fields(
+    item: &serde_json::Value,
+) -> (i32, i32, i32, f64, u8, u8, Vec<String>, Vec<String>) {
+    let mut es = 0i32;
+    let mut ev = 0i32;
+    let mut ar = 0i32;
+    let mut total_dps = 0.0f64;
+    let mut quality = 0u8;
+
+    if let Some(ext) = item.get("extended") {
+        if let Some(v) = ext.get("es").and_then(|v| v.as_f64())
+            && v > 0.0
+        {
+            es = v.round() as i32;
+        }
+        if let Some(v) = ext.get("ev").and_then(|v| v.as_f64())
+            && v > 0.0
+        {
+            ev = v.round() as i32;
+        }
+        if let Some(v) = ext.get("ar").and_then(|v| v.as_f64())
+            && v > 0.0
+        {
+            ar = v.round() as i32;
+        }
+        if let Some(v) = ext.get("dps").and_then(|v| v.as_f64())
+            && v > 0.0
+        {
+            total_dps = v;
+        }
+    }
+
+    if let Some(props) = item.get("properties").and_then(|v| v.as_array()) {
+        for p in props {
+            let raw_name = p.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let pname = strip_poe2_markup(raw_name);
+            let pname_t = pname.trim();
+            let first_val = p
+                .get("values")
+                .and_then(|v| v.as_array())
+                .and_then(|a| a.first())
+                .and_then(|a| a.as_array())
+                .and_then(|a| a.first())
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let digits: String = first_val
+                .chars()
+                .filter(|c| c.is_ascii_digit() || *c == '.')
+                .collect();
+            let parsed_num = digits.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0);
+            if let Some(v) = parsed_num {
+                if pname_t == "Energy Shield" && es == 0 {
+                    es = v.round() as i32;
+                } else if pname_t == "Evasion Rating" && ev == 0 {
+                    ev = v.round() as i32;
+                } else if pname_t == "Armour" && ar == 0 {
+                    ar = v.round() as i32;
+                } else if pname_t.starts_with("Quality") && quality == 0 {
+                    quality = v.round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        }
+    }
+
+    let sockets = item
+        .get("sockets")
+        .and_then(|v| v.as_array())
+        .map_or(0u8, |arr| arr.len().min(255) as u8);
+
+    let mut mods: Vec<String> = Vec::new();
+    for field in [
+        "fracturedMods",
+        "desecratedMods",
+        "craftedMods",
+        "explicitMods",
+    ] {
+        if let Some(arr) = item.get(field).and_then(|v| v.as_array()) {
+            for mv in arr {
+                let raw_opt = mv
+                    .as_str()
+                    .or_else(|| mv.get("description").and_then(|d| d.as_str()));
+                if let Some(raw) = raw_opt {
+                    let clean = strip_poe2_markup(raw).replace('\n', " + ");
+                    let clean_t = clean.trim();
+                    if !clean_t.is_empty() {
+                        mods.push(clean_t.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    let mut implicits: Vec<String> = Vec::new();
+    if let Some(arr) = item.get("implicitMods").and_then(|v| v.as_array()) {
+        for mv in arr {
+            let raw_opt = mv
+                .as_str()
+                .or_else(|| mv.get("description").and_then(|d| d.as_str()));
+            if let Some(raw) = raw_opt {
+                let clean = strip_poe2_markup(raw).replace('\n', " + ");
+                let clean_t = clean.trim();
+                if !clean_t.is_empty() {
+                    implicits.push(clean_t.to_string());
+                }
+            }
+        }
+    }
+
+    (es, ev, ar, total_dps, sockets, quality, mods, implicits)
+}

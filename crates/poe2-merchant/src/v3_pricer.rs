@@ -10,15 +10,18 @@
 
 use crate::brief::live_comp_input_from_parsed;
 use crate::history::hash_item_text;
-use crate::live_comps::{
-    LIVE_COMPS_CACHE_TTL_SECS, LiveCompsResult, PriceReliability, build_live_comp_search_query,
-    build_relaxed_live_comp_search_query, fetch_live_comps_auto, fetch_unique_high_roll_comps,
-    is_chase_implicit_base, lookup_cached_live_comps, lookup_cached_unique_high_roll_comps,
-};
+    #[cfg(test)]
+    use crate::live_comps::build_live_comp_search_query;
+    use crate::live_comps::{
+        LIVE_COMPS_CACHE_TTL_SECS, LiveCompsResult, PriceReliability,
+        build_live_comp_query_with_model, fetch_live_comps_auto_with_model,
+        fetch_unique_high_roll_comps, is_chase_implicit_base, lookup_cached_live_comps,
+        lookup_cached_unique_high_roll_comps,
+    };
 use crate::local_model::{
-    LocalFactorModel, ModelObservationRecord, ModelOverridesFile, append_model_observation,
-    extract_model_features, load_local_factor_model_cached_arc, load_model_overrides_cached_arc,
-    stale_ask_clearing_factor, update_local_factor_model_locked,
+    CompBracketSummary, LocalFactorModel, ModelObservationRecord, ModelOverridesFile,
+    append_model_observation, extract_model_features, load_local_factor_model_cached_arc,
+    load_model_overrides_cached_arc, stale_ask_clearing_factor, update_local_factor_model_locked,
 };
 use crate::paths::live_comps_cache_path;
 use crate::poe2price::{
@@ -168,6 +171,13 @@ pub struct V3PriceVerdict {
     /// Human-readable liquidity & sell-through explanation for Outcome #5 explainability.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub liquidity_note: Option<String>,
+    /// Offline Comp-Bracketing summary (`Floor` / `Near` / `Ceiling`) from Stage A (`k81`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comp_bracket: Option<CompBracketSummary>,
+    /// Explainable Live Trade2 Item-vs-Comp dominance adjustment note when live comps are
+    /// systematically stronger or weaker than the queried item (`k82`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dominance_note: Option<String>,
     pub elapsed_ms: u64,
 }
 
@@ -187,6 +197,8 @@ impl Default for V3PriceVerdict {
             unfinished_finish_note: None,
             liquidity_factor: 1.0,
             liquidity_note: None,
+            comp_bracket: None,
+            dominance_note: None,
             elapsed_ms: 0,
         }
     }
@@ -538,6 +550,159 @@ pub fn compute_live_comps_liquidity(
     (factor, note)
 }
 
+/// Live Trade2 Item-vs-Comp dominance reconciliation summary (`k82`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LiveCompDominanceSummary {
+    pub live_floor: usize,
+    pub live_near: usize,
+    pub live_ceiling: usize,
+    pub median_delta: f64,
+    pub adjustment_factor: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// Compare the user's item `x` against each fetched live Trade2 comp `c` using the learned
+/// `LocalFactorModel` dominance gap `Δ(x, c) = f_hat(x) - f_hat(c)` (`k82`).
+///
+/// - Classifies each parsed comp into `live_floor` (`Δ > +0.18`, weaker than `x`), `live_near`
+///   (`|Δ| <= 0.18`), or `live_ceiling` (`Δ < -0.18`, stronger than `x`).
+/// - When `median Δ < -0.25` (comps systematically stronger than `x`) or `median Δ > +0.25`
+///   (comps systematically weaker than `x`), returns a bounded dominance multiplier
+///   `exp(clamp(0.5 * median_delta, -0.8, 0.8))` plus an explicit explanation note.
+pub fn compute_live_comps_dominance(
+    parsed: &ParsedItem,
+    item_text: &str,
+    lc: &LiveCompsResult,
+    model: &LocalFactorModel,
+    overrides: &ModelOverridesFile,
+    ex_per_div: f64,
+) -> Option<LiveCompDominanceSummary> {
+    if lc.listings.len() < 2 {
+        return None;
+    }
+    let pred_x = model.predict_item_local_fast(
+        overrides,
+        &parsed.slot_key,
+        &parsed.base_type,
+        item_text,
+        parsed,
+        ex_per_div,
+    );
+    if !pred_x.price_ex.is_finite() || pred_x.price_ex <= 0.0 {
+        return None;
+    }
+    let f_hat_x = pred_x.price_ex.ln();
+
+    let mut deltas: Vec<f64> = Vec::with_capacity(lc.listings.len());
+    let mut live_floor = 0usize;
+    let mut live_near = 0usize;
+    let mut live_ceiling = 0usize;
+
+    for listing in &lc.listings {
+        if listing.mods.is_empty()
+            && listing.implicits.is_empty()
+            && listing.es <= 0
+            && listing.ev <= 0
+            && listing.ar <= 0
+            && listing.total_dps <= 0.0
+        {
+            continue;
+        }
+        let comp_parsed = ParsedItem {
+            name: listing.name.clone(),
+            base_type: if listing.base_type.trim().is_empty() {
+                parsed.base_type.clone()
+            } else {
+                listing.base_type.clone()
+            },
+            slot_key: parsed.slot_key.clone(),
+            rarity: parsed.rarity.clone(),
+            ilvl: if listing.ilvl > 0 {
+                listing.ilvl
+            } else {
+                parsed.ilvl
+            },
+            quality: listing.quality,
+            sockets: listing.sockets,
+            energy_shield: listing.es,
+            evasion: listing.ev,
+            armour: listing.ar,
+            total_dps: listing.total_dps,
+            implicits: listing.implicits.clone(),
+            mods: listing
+                .mods
+                .iter()
+                .map(|m| poe2_craft_solver::ParsedMod {
+                    text: m.clone(),
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let pred_c = model.predict_item_local_fast(
+            overrides,
+            &comp_parsed.slot_key,
+            &comp_parsed.base_type,
+            "",
+            &comp_parsed,
+            ex_per_div,
+        );
+        if !pred_c.price_ex.is_finite() || pred_c.price_ex <= 0.0 {
+            continue;
+        }
+        let delta = f_hat_x - pred_c.price_ex.ln();
+        if delta > 0.18 {
+            live_floor += 1;
+        } else if delta < -0.18 {
+            live_ceiling += 1;
+        } else {
+            live_near += 1;
+        }
+        deltas.push(delta);
+    }
+
+    if deltas.len() < 2 {
+        return None;
+    }
+    deltas.sort_by(f64::total_cmp);
+    let mid = deltas.len() / 2;
+    let median_delta = if deltas.len() % 2 == 1 {
+        deltas[mid]
+    } else {
+        0.5 * (deltas[mid - 1] + deltas[mid])
+    };
+
+    let (adjustment_factor, note) = if median_delta < -0.25 {
+        let f = round_4dp((0.5 * median_delta).clamp(-0.8, 0.8).exp());
+        (
+            f,
+            Some(format!(
+                "Live comps stronger than item -> discounted below ceiling (x{f:.2}, med Δ={median_delta:+.2}, floor {live_floor} · near {live_near} · ceil {live_ceiling})"
+            )),
+        )
+    } else if median_delta > 0.25 {
+        let f = round_4dp((0.5 * median_delta).clamp(-0.8, 0.8).exp());
+        (
+            f,
+            Some(format!(
+                "Live comps weaker than item -> marked up above floor (x{f:.2}, med Δ={median_delta:+.2}, floor {live_floor} · near {live_near} · ceil {live_ceiling})"
+            )),
+        )
+    } else {
+        (1.0, None)
+    };
+
+    Some(LiveCompDominanceSummary {
+        live_floor,
+        live_near,
+        live_ceiling,
+        median_delta: (median_delta * 10_000.0).round() * 0.0001,
+        adjustment_factor,
+        note,
+    })
+}
+
 /// Intermediate output from Stage A ([`stage_a_price_item_v3`]), containing the parsed item
 /// state and preliminary ML-only [`V3PriceVerdict`] ready for immediate progressive display
 /// while [`finish_stage_b_live_comps`] runs in parallel with Stage C craft evaluation.
@@ -550,6 +715,8 @@ pub struct StageAPriceResult {
     proj_parsed: Option<ParsedItem>,
     finish_cost_div: f64,
     ask_staleness_slope: f64,
+    local_model: Option<Arc<LocalFactorModel>>,
+    overrides: Option<Arc<ModelOverridesFile>>,
     started_at: Instant,
 }
 
@@ -594,6 +761,8 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
             unfinished_finish_note: None,
             liquidity_factor: 1.0,
             liquidity_note: None,
+            comp_bracket: None,
+            dominance_note: None,
             elapsed_ms: t0.elapsed().as_millis() as u64,
         };
         return Ok(StageAPriceResult {
@@ -604,6 +773,8 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
             proj_parsed: None,
             finish_cost_div: 0.0,
             ask_staleness_slope,
+            local_model: None,
+            overrides: None,
             started_at: t0,
         });
     }
@@ -718,6 +889,10 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
         .as_ref()
         .map_or((1.0, None), |lp| (lp.liquidity_factor, lp.liquidity_note.clone()));
     let mut chosen_liq = as_is_liq;
+    let mut chosen_bracket = local_as_is.comp_bracket.clone();
+    let proj_bracket = local_proj_opt
+        .as_ref()
+        .and_then(|lp| lp.comp_bracket.clone());
     let mut unfinished_finish_note: Option<String> = None;
     let chosen_ml: Option<Poe2PriceEstimate> = match (as_is_est, proj_est) {
         (Some(as_is), Some(mut proj)) => {
@@ -733,6 +908,7 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
             }
             if net_proj > as_is.price_div {
                 chosen_liq = proj_liq;
+                chosen_bracket = proj_bracket;
                 proj.price_div = net_proj;
                 proj.low_div = round_4dp((proj.low_div - finish_cost_div).max(0.0));
                 proj.high_div = round_4dp((proj.high_div - finish_cost_div).max(0.0));
@@ -746,6 +922,7 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
         }
         (None, Some(mut proj)) => {
             chosen_liq = proj_liq;
+            chosen_bracket = proj_bracket;
             let net_proj = round_4dp((proj.price_div - finish_cost_div).max(0.0));
             if let (Some(obs), Some(pes)) = (observed_es, projected_es)
                 && pes > obs
@@ -816,9 +993,12 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
         unfinished_finish_note,
         liquidity_factor: chosen_liq.0,
         liquidity_note: chosen_liq.1,
+        comp_bracket: chosen_bracket,
+        dominance_note: None,
         elapsed_ms: t0.elapsed().as_millis() as u64,
     };
 
+    let ask_staleness_slope = local_model.ask_staleness_slope;
     Ok(StageAPriceResult {
         parsed,
         is_unique: false,
@@ -826,7 +1006,9 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
         proj_text: proj_text_opt,
         proj_parsed: proj_parsed_opt,
         finish_cost_div,
-        ask_staleness_slope: local_model.ask_staleness_slope,
+        ask_staleness_slope,
+        local_model: Some(local_model),
+        overrides: Some(overrides),
         started_at: t0,
     })
 }
@@ -843,6 +1025,8 @@ fn reconcile_and_observe_stage_b(
     proj_parsed: Option<&ParsedItem>,
     finish_cost_div: f64,
     ask_staleness_slope: f64,
+    local_model: Option<&LocalFactorModel>,
+    overrides: Option<&ModelOverridesFile>,
     live_comps: Option<LiveCompsResult>,
     started_at: Instant,
 ) {
@@ -889,9 +1073,34 @@ fn reconcile_and_observe_stage_b(
         let (liq_f, liq_note) = compute_live_comps_liquidity(lc, ask_staleness_slope);
         preliminary_verdict.liquidity_factor = liq_f;
         preliminary_verdict.liquidity_note = liq_note;
-        if liq_f < 0.995 && raw_live_fair_div > 0.0 {
-            let adj_fair = round_4dp((raw_live_fair_div * liq_f).max(0.01));
-            let adj_fast = round_4dp((raw_live_fast_div * liq_f).max(0.01)).min(adj_fair);
+
+        // Live Trade2 Item-vs-Comp dominance reconciliation (`k82`): discount when fetched comps
+        // are systematically stronger than the queried item, or mark up when comps are weaker.
+        let mut dom_factor = 1.0_f64;
+        if let Some(lm) = local_model {
+            let empty_ov = ModelOverridesFile::default();
+            let eff_ov = overrides.unwrap_or(&empty_ov);
+            let (cmp_parsed, cmp_text) = match (proj_parsed, proj_text) {
+                (Some(pp), Some(pt)) if stage_b_projected => (pp, pt),
+                _ => (parsed, req.item_text.as_str()),
+            };
+            if let Some(dom) = compute_live_comps_dominance(
+                cmp_parsed,
+                cmp_text,
+                lc,
+                lm,
+                eff_ov,
+                req.ex_per_div,
+            ) {
+                dom_factor = dom.adjustment_factor;
+                preliminary_verdict.dominance_note = dom.note;
+            }
+        }
+
+        let total_adj = liq_f * dom_factor;
+        if (total_adj - 1.0).abs() > 0.005 && raw_live_fair_div > 0.0 {
+            let adj_fair = round_4dp((raw_live_fair_div * total_adj).max(0.01));
+            let adj_fast = round_4dp((raw_live_fast_div * total_adj).max(0.01)).min(adj_fair);
             (adj_fair, adj_fast)
         } else {
             (raw_live_fair_div, raw_live_fast_div)
@@ -1040,6 +1249,8 @@ pub fn finish_stage_b_live_comps(
         proj_parsed,
         finish_cost_div,
         ask_staleness_slope,
+        local_model,
+        overrides,
         started_at,
     } = stage_a;
 
@@ -1117,6 +1328,8 @@ pub fn finish_stage_b_live_comps(
     // When `allow_live_comps == false` (instant Ctrl+C mode), still reuse any fresh on-disk
     // `live_comps_cache.json` entry in <1ms with ZERO Trade2 network calls!
     let conf_trigger = req.allow_live_comps && eff_ml_conf < u32::from(req.min_confidence);
+    let model_ref = local_model.as_deref();
+    let overrides_ref = overrides.as_deref();
     let live_comps = if conf_trigger || should_auto_fetch_live_comps(&parsed, eff_ml_div, eff_ml_conf) {
         let cache_path = live_comps_cache_path(&req.league_dir);
         if req.allow_live_comps {
@@ -1126,7 +1339,8 @@ pub fn finish_stage_b_live_comps(
             }
             if req.offline {
                 let now_s = now_epoch_secs();
-                let tight = build_live_comp_search_query(&lc_input);
+                let tight =
+                    build_live_comp_query_with_model(&lc_input, model_ref, overrides_ref, false);
                 lookup_cached_live_comps(
                     &cache_path,
                     &tight.query_hash,
@@ -1134,7 +1348,12 @@ pub fn finish_stage_b_live_comps(
                     LIVE_COMPS_CACHE_TTL_SECS,
                 )
                 .or_else(|| {
-                    let relaxed = build_relaxed_live_comp_search_query(&lc_input);
+                    let relaxed = build_live_comp_query_with_model(
+                        &lc_input,
+                        model_ref,
+                        overrides_ref,
+                        true,
+                    );
                     lookup_cached_live_comps(
                         &cache_path,
                         &relaxed.query_hash,
@@ -1143,8 +1362,10 @@ pub fn finish_stage_b_live_comps(
                     )
                 })
             } else {
-                fetch_live_comps_auto(
+                fetch_live_comps_auto_with_model(
                     &lc_input,
+                    model_ref,
+                    overrides_ref,
                     &req.league_dir,
                     req.chaos_per_div,
                     req.ex_per_div,
@@ -1159,7 +1380,8 @@ pub fn finish_stage_b_live_comps(
                 lc_input.mod_factors = est.as_factor_pairs();
             }
             let now_s = now_epoch_secs();
-            let tight = build_live_comp_search_query(&lc_input);
+            let tight =
+                build_live_comp_query_with_model(&lc_input, model_ref, overrides_ref, false);
             lookup_cached_live_comps(
                 &cache_path,
                 &tight.query_hash,
@@ -1167,7 +1389,8 @@ pub fn finish_stage_b_live_comps(
                 LIVE_COMPS_CACHE_TTL_SECS,
             )
             .or_else(|| {
-                let relaxed = build_relaxed_live_comp_search_query(&lc_input);
+                let relaxed =
+                    build_live_comp_query_with_model(&lc_input, model_ref, overrides_ref, true);
                 lookup_cached_live_comps(
                     &cache_path,
                     &relaxed.query_hash,
@@ -1190,6 +1413,8 @@ pub fn finish_stage_b_live_comps(
         proj_parsed.as_ref(),
         finish_cost_div,
         ask_staleness_slope,
+        model_ref,
+        overrides_ref,
         live_comps,
         started_at,
     );
@@ -1749,6 +1974,8 @@ Item Level: 82
             stage_a.proj_parsed.as_ref(),
             stage_a.finish_cost_div,
             stage_a.ask_staleness_slope,
+            stage_a.local_model.as_deref(),
+            stage_a.overrides.as_deref(),
             Some(fresh_lc.clone()),
             stage_a.started_at,
         );
@@ -1786,6 +2013,8 @@ Item Level: 82
             stage_a.proj_parsed.as_ref(),
             20.0,
             stage_a.ask_staleness_slope,
+            stage_a.local_model.as_deref(),
+            stage_a.overrides.as_deref(),
             Some(LiveCompsResult {
                 from_cache: true,
                 ..fresh_lc
@@ -1927,6 +2156,170 @@ Item Level: 80
                 .as_deref()
                 .is_some_and(|n| n.contains("Stale live comps") && n.contains("spread")),
             "expected stale + spread liquidity_note, got {note_stale:?}"
+        );
+    }
+
+    #[test]
+    fn k82_live_comps_dominance_discounts_below_ceiling_and_marks_up_above_floor() {
+        let mut model = LocalFactorModel::new("Conquerors of Wraeclast");
+        let ov = ModelOverridesFile::default();
+        let now_s = 1_750_100_000u64;
+        let slot = model.slots.entry("Focus".into()).or_default();
+        slot.base_ex_by_type.insert(
+            crate::local_model::DEFAULT_BASE_TYPE_KEY.into(),
+            crate::local_model::DecayedStat {
+                value: 100.0,
+                weight: 20.0,
+                samples: 40,
+                last_seen_epoch_s: now_s,
+            },
+        );
+        let es_curve = slot.mods.entry("Energy Shield: #".into()).or_default();
+        es_curve.observe(220.0, 0.20, 15.0, now_s);
+        es_curve.observe(420.0, 1.80, 15.0, now_s);
+        es_curve.total_samples = 30;
+        let spell_curve = slot
+            .mods
+            .entry("+# to Level of all Spell Skills".into())
+            .or_default();
+        spell_curve.observe(1.0, 2.00, 15.0, now_s);
+        spell_curve.total_samples = 30;
+
+        // Weak queried Focus (220 ES, no +1 Spell)
+        let weak_parsed = ParsedItem {
+            name: "Grim Ward".into(),
+            base_type: "Leyline Focus".into(),
+            slot_key: "Focus".into(),
+            rarity: "Rare".into(),
+            ilvl: 81,
+            energy_shield: 220,
+            ..Default::default()
+        };
+        // Stronger live Trade2 comps (420 ES + +1 Spell, priced 20d)
+        let strong_lc = LiveCompsResult {
+            comp_count: 4,
+            floor_div: Some(18.0),
+            q25_div: Some(19.0),
+            median_div: Some(21.0),
+            q75_div: Some(23.0),
+            median_age_hours: Some(2.0),
+            reliability: PriceReliability::Moderate,
+            listings: (0..4)
+                .map(|i| crate::live_comps::LiveCompListing {
+                    id: format!("c{i}"),
+                    base_type: "Leyline Focus".into(),
+                    ilvl: 82,
+                    price_amount: 20.0,
+                    price_currency: "divine".into(),
+                    price_div: 20.0,
+                    price_label: "20d".into(),
+                    es: 420,
+                    mods: vec!["+1 to Level of all Spell Skills".into()],
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+
+        let dom_ceil = compute_live_comps_dominance(&weak_parsed, "", &strong_lc, &model, &ov, 250.0)
+            .expect("dominance computed for parsed live comps");
+        assert_eq!(dom_ceil.live_ceiling, 4);
+        assert!(dom_ceil.median_delta < -0.25, "expected negative delta, got {:?}", dom_ceil);
+        assert!(
+            dom_ceil.adjustment_factor < 0.70,
+            "stronger live comps must discount below ceiling: {:?}",
+            dom_ceil
+        );
+        assert!(
+            dom_ceil
+                .note
+                .as_deref()
+                .is_some_and(|n| n.contains("Live comps stronger than item -> discounted below ceiling")),
+            "unexpected note: {:?}",
+            dom_ceil.note
+        );
+
+        // Verify Stage B reconciliation applies the dominance discount and sets dominance_note
+        let dir = TestDir::new("k82-dom");
+        let req = V3PriceRequest::new("", "Conquerors of Wraeclast", dir.0.clone(), 25.0, 250.0);
+        let mut verdict = V3PriceVerdict {
+            source: V3PriceSource::LocalModel,
+            ml_estimate: Some(Poe2PriceEstimate {
+                price_div: 1.0,
+                confidence: 80,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        reconcile_and_observe_stage_b(
+            &req,
+            &weak_parsed,
+            &mut verdict,
+            None,
+            None,
+            0.0,
+            0.0,
+            Some(&model),
+            Some(&ov),
+            Some(LiveCompsResult {
+                from_cache: true,
+                ..strong_lc
+            }),
+            Instant::now(),
+        );
+        let unadjusted = 0.60 * 19.0 + 0.40 * 21.0; // 19.8d
+        assert!(
+            verdict.fair_div < unadjusted * 0.75,
+            "Stage B must discount fair_div ({}) below unadjusted ceiling ({unadjusted})",
+            verdict.fair_div
+        );
+        assert!(
+            verdict
+                .dominance_note
+                .as_deref()
+                .is_some_and(|n| n.contains("discounted below ceiling")),
+            "verdict must surface dominance_note: {:?}",
+            verdict.dominance_note
+        );
+
+        // Symmetric check: strong queried item vs weaker live comps -> marked up above floor
+        let strong_parsed = ParsedItem {
+            energy_shield: 420,
+            mods: vec![poe2_craft_solver::ParsedMod {
+                text: "+1 to Level of all Spell Skills".into(),
+                ..Default::default()
+            }],
+            ..weak_parsed
+        };
+        let weak_lc = LiveCompsResult {
+            comp_count: 4,
+            listings: (0..4)
+                .map(|i| crate::live_comps::LiveCompListing {
+                    id: format!("w{i}"),
+                    base_type: "Leyline Focus".into(),
+                    ilvl: 81,
+                    price_amount: 1.0,
+                    price_currency: "divine".into(),
+                    price_div: 1.0,
+                    price_label: "1d".into(),
+                    es: 220,
+                    ..Default::default()
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let dom_floor = compute_live_comps_dominance(&strong_parsed, "", &weak_lc, &model, &ov, 250.0)
+            .expect("dominance computed for floor comps");
+        assert_eq!(dom_floor.live_floor, 4);
+        assert!(dom_floor.median_delta > 0.25);
+        assert!(dom_floor.adjustment_factor > 1.30);
+        assert!(
+            dom_floor
+                .note
+                .as_deref()
+                .is_some_and(|n| n.contains("Live comps weaker than item -> marked up above floor")),
+            "unexpected floor note: {:?}",
+            dom_floor.note
         );
     }
 }
