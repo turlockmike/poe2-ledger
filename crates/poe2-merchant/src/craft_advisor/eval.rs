@@ -48,7 +48,7 @@ pub const MAX_CONTINUATION_STATES: usize = 20;
 
 /// Maximum distinct Depth-2 grandchild (plus unpriced Depth-1 Miss) item texts priced in the
 /// single batched lookahead call.
-pub const MAX_CONTINUATION_OUTCOMES: usize = 128;
+pub const MAX_CONTINUATION_OUTCOMES: usize = 136;
 
 /// Shared immutable inputs required for Depth-2 Bellman continuation lookahead (`V_1(s')`).
 #[derive(Clone, Copy)]
@@ -950,16 +950,19 @@ where
             .sum();
         let prob_norm = if prob_sum > 1e-9 { prob_sum } else { 1.0 };
         let b = &cand.badge;
-        let is_pure_setup = b.eq_ignore_ascii_case("FRACTURE")
-            || b.eq_ignore_ascii_case("ASTRID")
-            || b.eq_ignore_ascii_case("ANNUL")
-            || b.eq_ignore_ascii_case("ABYSS")
-            || cand.move_id == "omen_of_light_annul";
         let is_fm_setup = cand.move_id == "forgemark_2x"
             || cand.move_id == "forgemark_2x_p"
             || cand.move_id == "forgemark_2x_s"
             || cand.move_id == "forgemark_2x_pre_fracture_p"
             || cand.move_id == "forgemark_2x_pre_fracture_s";
+        let is_pure_setup = !is_fm_setup
+            && (b.eq_ignore_ascii_case("FRACTURE")
+                || b.eq_ignore_ascii_case("ASTRID")
+                || b.eq_ignore_ascii_case("ANNUL")
+                || b.eq_ignore_ascii_case("ABYSS")
+                || cand.move_id == "omen_of_light_annul"
+                || cand.move_id == "exalt_open_p"
+                || cand.move_id == "exalt_open_s");
         if is_pure_setup {
             pure_setup_cands.push((cand_idx, prob_norm));
         } else if is_fm_setup {
@@ -1036,15 +1039,27 @@ where
             pending.len() < pending_cap
         };
 
-    'expand_pure_setup: for &(cand_idx, prob_norm) in &pure_setup_cands {
-        for out_pos in 0..candidates[cand_idx].outcomes.len() {
+    // Round-robin each setup tier by outcome rank so no single multi-outcome move (e.g. 5-outcome
+    // `fracturing_orb`) can starve compact setup moves (e.g. 3-outcome `exalt_open_s` or `annul`).
+    let max_pure_out_len = pure_setup_cands
+        .iter()
+        .map(|&(idx, _)| candidates[idx].outcomes.len())
+        .max()
+        .unwrap_or(0);
+    'expand_pure_setup: for out_pos in 0..max_pure_out_len {
+        for &(cand_idx, prob_norm) in &pure_setup_cands {
             if !queue_outcome(cand_idx, prob_norm, out_pos, 0) {
                 break 'expand_pure_setup;
             }
         }
     }
-    'expand_fm_setup: for &(cand_idx, prob_norm) in &forgemark_setup_cands {
-        for out_pos in 0..candidates[cand_idx].outcomes.len() {
+    let max_fm_out_len = forgemark_setup_cands
+        .iter()
+        .map(|&(idx, _)| candidates[idx].outcomes.len())
+        .max()
+        .unwrap_or(0);
+    'expand_fm_setup: for out_pos in 0..max_fm_out_len {
+        for &(cand_idx, prob_norm) in &forgemark_setup_cands {
             if !queue_outcome(cand_idx, prob_norm, out_pos, 1) {
                 break 'expand_fm_setup;
             }
@@ -1063,6 +1078,20 @@ where
         }
     }
 
+    // Inherit root Stage A GBDT LOO `mod_factors` (only ~6 entries, zero extra GBDT passes!) so
+    // Depth-2 Continuation classifies retained root modifiers consistently with Depth-1 (instead
+    // of falling back to interaction-blind additive `ModFactorCurve` priors), while any newly
+    // added modifier falls through cleanly to its learned curve.
+    let inherited_ml_estimate = pricing.ml_estimate.as_ref().map(|e| {
+        crate::poe2price::Poe2PriceEstimate {
+            price_ex: e.price_ex,
+            price_div: e.price_div,
+            confidence: e.confidence,
+            mod_factors: e.mod_factors.clone(),
+            ..Default::default()
+        }
+    });
+
     let expand_one = |task: &PendingExpand| -> Option<ExpandedState> {
         let s1_parsed = parse_poe2_item(&task.text, bellman.pdb).ok()?;
         let child_init_pricing = V3PriceVerdict {
@@ -1075,7 +1104,7 @@ where
             },
             projected_ml_div: None,
             source: V3PriceSource::LocalModel,
-            ml_estimate: None,
+            ml_estimate: inherited_ml_estimate.clone(),
             live_comps: None,
             ..V3PriceVerdict::default()
         };
@@ -1755,6 +1784,7 @@ pub fn score_candidates_with_policy_and_cycles(
             } else {
                 (out.is_hit && val >= root_unified * 0.90)
                     || (used_cont && val >= root_unified * 1.05)
+                    || (val > root_unified + cost_div + 1e-6 && val >= root_unified * 1.05)
             };
             if branch_is_hit {
                 hit_prob += p;

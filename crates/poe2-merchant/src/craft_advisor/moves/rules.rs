@@ -255,6 +255,18 @@ pub(super) fn count_pending_forgemarks_or_bloodmarks(parsed: &ParsedItem, catego
         .count()
 }
 
+/// True when the item already holds a pending unrevealed Bloodmark modifier (`Bloodmarked by
+/// Eldra/Rithva/Sevira/Komaki` or `Bloodstone of Sevira`). PoE2 1.0.1 caps items at **1 Bloodmark**
+/// (you may still stack additional ordinary Forgemarks before Reveal, never a 2nd Bloodvial).
+pub(super) fn has_pending_bloodmark(parsed: &ParsedItem, category: u8) -> bool {
+    parsed.mods.iter().any(|m| {
+        matches!(
+            classify_pending_mark(m, category),
+            Some(PendingMarkKind::Bloodmark { .. })
+        )
+    })
+}
+
 /// True when the item's post-`Item Level:` modifier text contains a pending Forgemark or Bloodmark
 /// veil (which must be revealed at the Reforging Bench before further crafting).
 pub(super) fn has_pending_forgemark_or_bloodmark(item_text: &str) -> bool {

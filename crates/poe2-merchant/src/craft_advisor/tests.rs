@@ -14676,3 +14676,467 @@ fn k43_craft_advisor_fracturing_orb_with_pending_forgemarks() {
         }
     }
 }
+
+/// k55 Regression Test (Spirit Wish — Tasalian Focus i81, P=3/3 S=2/3):
+/// 1. Bloodvial / Forgemark+Bloodvial target selection evaluates ALL removable weak targets on the
+///    side via counterfactual post-reveal valuation rather than first-match `.find_map()`, keeping
+///    the higher-value `S1 (23% Cast Speed)` over weaker `S2 (+38% Cold Resistance)`.
+/// 2. 3-mod Bloodmark pool splits cleanly into all 3 buckets (`Top`, `Mid`, `Miss`) with zero
+///    2-element floating-point tie-break collapse.
+/// 3. General Bellman Depth-2 Continuation expands `exalt_open_s` (`Greater Exalt (S)`) and
+///    includes `forgemark_plus_bloodvial` / `bloodvial_1x` in `MoveGenMode::Continuation`, so
+///    filling open `S3` before stacking `Incurable Hide + Bloodvial of Eldra` naturally outranks
+///    immediately overwriting an existing Suffix while `S3` is open.
+#[test]
+fn k55_spirit_wish_open_suffix_exalt_beats_destroying_cast_speed_and_bloodvial_targets_weaker_suffix() {
+    use crate::craft_advisor::eval::{
+        BellmanContext, collect_unique_outcome_texts, compute_policy_continuations,
+        price_outcome_texts_with_loaded_model, prune_dominated_candidates,
+        score_candidates_with_policy_and_cycles,
+    };
+    use crate::live_comps::PriceReliability;
+    use crate::local_model::{LocalFactorModel, ModelOverridesFile};
+    use crate::poe2price::{Poe2PriceEstimate, Poe2PriceModFactor};
+
+    let focus_db_json = r#"{
+      "Focus": {
+        "prefix": [
+          {"family":"BaseLocalDefences","tags":["defences"],"tiers":[
+            {"ilvl":70,"weight":1000,"str":"+(81—90) to maximum Energy Shield","name":"Incandescent"}
+          ]},
+          {"family":"DefencesPercent","tags":["defences"],"tiers":[
+            {"ilvl":65,"weight":1000,"str":"(68—79)% increased Energy Shield","name":"Dauntless"}
+          ]},
+          {"family":"BaseLocalDefencesAndMana","tags":["defences","mana"],"tiers":[
+            {"ilvl":78,"weight":1000,"str":"(39—42)% increased Energy Shield+(60—69) to maximum Mana","name":"Seraphim's"},
+            {"ilvl":60,"weight":1000,"str":"(33—38)% increased Energy Shield+(45—55) to maximum Mana","name":"Heavenly"}
+          ]},
+          {"family":"WeaponCasterDamagePrefix","tags":["caster","damage"],"tiers":[
+            {"ilvl":55,"weight":400,"str":"(18—22)% more Spell Damage","name":"Runic"}
+          ]},
+          {"family":"IncreaseSocketedGemLevel","tags":["caster","gem"],"tiers":[
+            {"ilvl":33,"weight":500,"str":"+1 to Level of all Spell Skills","name":"Mage's"}
+          ]},
+          {"family":"IncreasedMana","tags":["mana"],"tiers":[
+            {"ilvl":70,"weight":1000,"str":"+(140—165) to maximum Mana","name":"Zaffre"},
+            {"ilvl":46,"weight":1000,"str":"+(80—89) to maximum Mana","name":"Opalescent"}
+          ]}
+        ],
+        "suffix": [
+          {"family":"IncreasedCastSpeed","tags":["caster","speed"],"tiers":[
+            {"ilvl":60,"weight":1000,"str":"(22—24)% increased Cast Speed","name":"of Legerdemain"}
+          ]},
+          {"family":"ColdResistance","tags":["cold","resistance"],"tiers":[
+            {"ilvl":60,"weight":1000,"str":"+(36—40)% to Cold Resistance","name":"of the Ice"}
+          ]},
+          {"family":"LightningResistance","tags":["lightning","resistance"],"tiers":[
+            {"ilvl":60,"weight":1000,"str":"+(36—40)% to Lightning Resistance","name":"of the Storm"}
+          ]},
+          {"family":"ManaRegeneration","tags":["mana"],"tiers":[
+            {"ilvl":45,"weight":1200,"str":"(50—59)% increased Mana Regeneration Rate","name":"of Exuberance"}
+          ]}
+        ],
+        "desecrated_prefix": [],
+        "desecrated_suffix": [],
+        "bloodmark": [
+          {"gen":"suffix","ilvl":65,"weight":1,"weight_known":false,"family":"CooldownRecovery","tags":["conquerors_ezomyte_mod"],"str":"(20—30)% increased Cooldown Recovery Rate"},
+          {"gen":"suffix","ilvl":65,"weight":1,"weight_known":false,"family":"EnemyCriticalMultiplier","tags":["conquerors_ezomyte_mod","damage","critical"],"str":"Hits against you have (75—100)% reduced Critical Damage Bonus"},
+          {"gen":"suffix","ilvl":65,"weight":1,"weight_known":false,"family":"AdditionalTotems","tags":["conquerors_ezomyte_mod"],"str":"+1 to maximum number of Summoned Totems"}
+        ]
+      }
+    }"#;
+    let pdb = Poe2Db::load_from_str(focus_db_json).expect("load focus test db");
+    let prices = SolverPrices::test_fixture();
+
+    let spirit_wish = "\
+Item Class: Foci
+Rarity: Rare
+Spirit Wish
+Tasalian Focus
+--------
+Energy Shield: 324 (augmented)
+--------
+Requires: Level 80, 110 (augmented) Int
+--------
+Sockets: S 
+--------
+Item Level: 81
+--------
+{ Prefix Modifier \"Opalescent\" (Tier: 5) — Mana }
++81(80-89) to maximum Mana
+{ Prefix Modifier \"Incandescent\" (Tier: 1) — Energy Shield }
++90(81-90) to maximum Energy Shield
+{ Prefix Modifier \"Dauntless\" (Tier: 3) — Energy Shield }
+79(68-79)% increased Energy Shield
+{ Suffix Modifier \"of Legerdemain\" (Tier: 2) — Caster, Speed }
+23(22-24)% increased Cast Speed
+{ Suffix Modifier \"of the Ice\" (Tier: 2) — Elemental, Cold, Resistance }
++38(36-40)% to Cold Resistance";
+
+    // Build a clean learned Focus model where Cast Speed > Cold Res and CDR / Hybrid ES / +1 Spell
+    // carry real market lift, while +81 Mana is weak filler.
+    let mut model = LocalFactorModel::new("Conquerors of Wraeclast");
+    let mut overrides = ModelOverridesFile::default();
+    let slot_ov = overrides.mod_mult_overrides.entry("Focus".into()).or_default();
+    slot_ov.insert("#% increased Cast Speed".into(), 1.35);
+    slot_ov.insert("+#% to Cold Resistance".into(), 1.20);
+    slot_ov.insert("+#% to Lightning Resistance".into(), 1.25);
+    slot_ov.insert("#% increased Mana Regeneration Rate".into(), 1.0);
+    slot_ov.insert("+# to maximum Mana".into(), 1.0);
+    slot_ov.insert("#% increased Cooldown Recovery Rate".into(), 12.0);
+    slot_ov.insert("Hits against you have #% reduced Critical Damage Bonus".into(), 4.5);
+    slot_ov.insert("+# to maximum number of Summoned Totems".into(), 1.4);
+    slot_ov.insert("+# to Level of all Spell Skills".into(), 14.0);
+    slot_ov.insert("#% more Spell Damage".into(), 2.5);
+    slot_ov.insert("Energy Shield: #".into(), 3.0);
+
+    // Seed Focus base prior in `model.slots["Focus"]` so `score_mark_ev_div` uses the model.
+    let t0 = 1_798_000_000u64;
+    let seed_est = Poe2PriceEstimate {
+        price_ex: 20.0,
+        price_div: 0.08,
+        confidence: 80,
+        mod_factors: vec![
+            Poe2PriceModFactor { factor: 3.0, text: "Energy Shield: 428".into() },
+            Poe2PriceModFactor { factor: 1.35, text: "23% increased Cast Speed".into() },
+            Poe2PriceModFactor { factor: 1.20, text: "+38% to Cold Resistance".into() },
+        ],
+        ..Default::default()
+    };
+    for i in 0..5u64 {
+        model.observe_poe2price("Focus", "Tasalian Focus", &seed_est, t0 + i * 10);
+    }
+
+    let parsed = parse_poe2_item(spirit_wish, &pdb).expect("parse Spirit Wish");
+    let pricing = V3PriceVerdict {
+        fair_div: 0.08,
+        fast_div: 0.06,
+        as_is_ml_div: 0.08,
+        source: V3PriceSource::LocalModel,
+        reliability: PriceReliability::High,
+        ml_estimate: Some(Poe2PriceEstimate {
+            price_ex: 20.0,
+            price_div: 0.08,
+            confidence: 80,
+            mod_factors: vec![
+                Poe2PriceModFactor { factor: 3.0, text: "Energy Shield: 428".into() },
+                // Deliberately give S1 and S2 near-equal Stage A factors so naive `.find_map()`
+                // on `weak` would have picked S1 (first in list) unless counterfactual scoring runs!
+                Poe2PriceModFactor { factor: 1.15, text: "23% increased Cast Speed".into() },
+                Poe2PriceModFactor { factor: 1.15, text: "+38% to Cold Resistance".into() },
+                Poe2PriceModFactor { factor: 0.50, text: "+81 to maximum Mana".into() },
+            ],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
+    let (raw_cands, _) = moves::generate_candidate_moves_with_model(
+        &parsed,
+        spirit_wish,
+        &pdb,
+        &prices,
+        &pricing,
+        &model,
+        &overrides,
+    );
+    let cands = prune_dominated_candidates(raw_cands);
+
+    // 1. Bloodvial must evaluate BOTH S1 and S2 and overwrite weaker S2 (+38% Cold Res), keeping S1 (23% Cast Speed).
+    let bv = cands
+        .iter()
+        .find(|c| c.move_id == "bloodvial_1x")
+        .expect("bloodvial_1x must be emitted on i81 Focus");
+    assert_eq!(
+        bv.target_slot, "S2",
+        "Bloodvial must target weaker S2 (+38% Cold Res) instead of destroying S1 (23% Cast Speed), got {} ({})",
+        bv.target_slot, bv.target_mod
+    );
+    assert_eq!(
+        bv.outcomes.len(),
+        3,
+        "3-mod Eldra Bloodmark pool must split into all 3 distinct buckets (Top/Mid/Miss), got {}",
+        bv.outcomes.len()
+    );
+
+    let combo = cands
+        .iter()
+        .find(|c| c.move_id == "forgemark_plus_bloodvial")
+        .expect("forgemark_plus_bloodvial must be emitted");
+    assert!(
+        combo.target_slot.contains("S2") && !combo.target_slot.contains("S1"),
+        "Stack Hide + Eldra must target P1+S2 instead of destroying S1 (23% Cast Speed), got {}",
+        combo.target_slot
+    );
+
+    // 2. Bellman Depth-2 Continuation must expand `exalt_open_s` -> `forgemark_plus_bloodvial`
+    //    and rank `Greater Exalt (S)` (#1) strictly ahead of immediately destroying an existing Suffix!
+    let collected = collect_unique_outcome_texts(&cands, eval::MAX_ADVISOR_UNIQUE_OUTCOMES);
+    let epd = prices.effective_epd();
+    let refs: Vec<&str> = collected.unique_texts.iter().map(String::as_str).collect();
+    let batch_prices =
+        price_outcome_texts_with_loaded_model(&refs, &model, &overrides, epd, &pdb);
+    let bellman = BellmanContext {
+        root_item_text: spirit_wish,
+        pdb: &pdb,
+        prices: &prices,
+        local_model: &model,
+        overrides: &overrides,
+        depth: eval::DEFAULT_BELLMAN_DEPTH,
+    };
+    let policy_cont = compute_policy_continuations(
+        &cands,
+        &pricing,
+        0.05,
+        &collected,
+        &batch_prices,
+        &bellman,
+        |txts| price_outcome_texts_with_loaded_model(txts, &model, &overrides, epd, &pdb),
+    );
+    let (ranked, _) = score_candidates_with_policy_and_cycles(
+        &cands,
+        &pricing,
+        0.05,
+        &collected,
+        &batch_prices,
+        &policy_cont,
+        true,
+    );
+
+    let exalt_pos = ranked
+        .iter()
+        .position(|m| m.move_id == "exalt_open_s")
+        .expect("exalt_open_s must be ranked");
+    let combo_pos = ranked
+        .iter()
+        .position(|m| m.move_id == "forgemark_plus_bloodvial")
+        .expect("forgemark_plus_bloodvial must be ranked");
+    assert!(
+        exalt_pos < combo_pos,
+        "Greater Exalt (S3) -> Stack Hide + Eldra (#{} EV={:.2}d) must outrank blindly overwriting a suffix while S3 is open (#{} EV={:.2}d)",
+        exalt_pos + 1,
+        ranked[exalt_pos].ev_div,
+        combo_pos + 1,
+        ranked[combo_pos].ev_div
+    );
+    assert!(
+        ranked[exalt_pos]
+            .outcomes
+            .iter()
+            .any(|o| o.label.contains("Incurable Hide + Bloodvial of Eldra")),
+        "Greater Exalt (S3) outcomes must carry Bellman continuation to Incurable Hide + Bloodvial of Eldra: {:?}",
+        ranked[exalt_pos].outcomes.iter().map(|o| &o.label).collect::<Vec<_>>()
+    );
+}
+
+/// k58 Regression Test:
+/// 1. An item already holding an unrevealed Bloodmark (`Bloodmarked by Eldra — Unscalable Value`)
+///    must NEVER be offered a 2nd Bloodvial (`bloodvial_1x` / `forgemark_plus_bloodvial`), while
+///    still legally allowing an ordinary Forgemark (`forgemark_1x`) before single Reveal.
+/// 2. Any move outcome whose priced value strictly profits above `root_unified + cost_div` and
+///    `1.05 * root_unified` is counted as a hit (`hit_prob > 0.0`), never `"0% keep / 100% miss"`.
+/// 3. Removing distinct local defence prefixes (e.g. `Foe Song`: `+79 Flat ES` vs `90% inc ES`)
+///    refreshes `Energy Shield:` downward to distinct headers without `RelativeToAnchor`.
+#[test]
+fn k58_bloodmark_cap_and_profitable_essence_hit_prob_and_local_defence_anchor_guard() {
+    use crate::craft_advisor::eval::{
+        collect_unique_outcome_texts, score_candidates_with_batch_prices_checked,
+    };
+    use crate::live_comps::PriceReliability;
+    use crate::local_model::{LocalFactorModel, ModelOverridesFile};
+    use crate::poe2price::{Poe2PriceEstimate, Poe2PriceModFactor};
+
+    let focus_db_json = r#"{
+      "Focus": {
+        "prefix": [
+          {"family":"BaseLocalDefences","tags":["defences"],"tiers":[
+            {"ilvl":70,"weight":1000,"str":"+(75—85) to maximum Energy Shield","name":"Scintillating"}
+          ]},
+          {"family":"DefencesPercent","tags":["defences"],"tiers":[
+            {"ilvl":65,"weight":1000,"str":"(80—92)% increased Energy Shield","name":"Unfaltering"}
+          ]},
+          {"family":"IncreasedMana","tags":["mana"],"tiers":[
+            {"ilvl":46,"weight":1000,"str":"+(80—95) to maximum Mana","name":"Gentian"}
+          ]}
+        ],
+        "suffix": [
+          {"family":"IncreasedCastSpeed","tags":["caster","speed"],"tiers":[
+            {"ilvl":60,"weight":1000,"str":"(22—24)% increased Cast Speed","name":"of Legerdemain"}
+          ]}
+        ],
+        "desecrated_prefix": [],
+        "desecrated_suffix": [],
+        "bloodmark": [
+          {"gen":"suffix","ilvl":65,"weight":1,"weight_known":false,"family":"CooldownRecovery","tags":["conquerors_ezomyte_mod"],"str":"(20—30)% increased Cooldown Recovery Rate"},
+          {"gen":"suffix","ilvl":65,"weight":1,"weight_known":false,"family":"EnemyCriticalMultiplier","tags":["conquerors_ezomyte_mod"],"str":"Hits against you have (75—100)% reduced Critical Damage Bonus"},
+          {"gen":"suffix","ilvl":65,"weight":1,"weight_known":false,"family":"AdditionalTotems","tags":["conquerors_ezomyte_mod"],"str":"+1 to maximum number of Summoned Totems"}
+        ],
+        "perfect_essence": [
+          {"gen":"suffix","ilvl":65,"name":"Transcendent Alloy","family":"IncreasedCastSpeed","is_alloy":true,"str":"Gain (7—11)% of Elemental Damage as Extra Cold Damage(26—31)% increased Cast Speed"}
+        ]
+      }
+    }"#;
+    let pdb = Poe2Db::load_from_str(focus_db_json).expect("load focus db");
+    let prices = SolverPrices::test_fixture();
+    let model = LocalFactorModel::new("Conquerors of Wraeclast");
+    let mut overrides = ModelOverridesFile::default();
+    overrides
+        .mod_mult_overrides
+        .entry("Focus".into())
+        .or_default()
+        .insert("#% increased Cast Speed".into(), 3.0);
+
+    // 1. Onslaught Chant already holding `Bloodmarked by Eldra — Unscalable Value` -> NO 2nd Bloodvial!
+    let onslaught = "\
+Item Class: Foci
+Rarity: Rare
+Onslaught Chant
+Tasalian Focus
+--------
+Energy Shield: 324 (augmented)
+--------
+Item Level: 81
+--------
+{ Prefix Modifier \"Gentian\" (Tier: 4) — Mana }
++81 to maximum Mana
+{ Prefix Modifier \"Scintillating\" (Tier: 1) — Energy Shield }
++85 to maximum Energy Shield
+{ Prefix Modifier \"Unfaltering\" (Tier: 1) — Energy Shield }
+90% increased Energy Shield
+{ Suffix Modifier \"of Legerdemain\" (Tier: 2) — Caster, Speed }
+23% increased Cast Speed
+{ Suffix Modifier }
+Bloodmarked by Eldra — Unscalable Value";
+    let parsed_on = parse_poe2_item(onslaught, &pdb).expect("parse Onslaught Chant");
+    let pricing_on = V3PriceVerdict {
+        fair_div: 0.5,
+        fast_div: 0.4,
+        as_is_ml_div: 0.5,
+        source: V3PriceSource::LocalModel,
+        reliability: PriceReliability::High,
+        ml_estimate: Some(Poe2PriceEstimate {
+            price_ex: 125.0,
+            price_div: 0.5,
+            confidence: 80,
+            mod_factors: vec![
+                Poe2PriceModFactor { factor: 3.0, text: "Energy Shield: 324".into() },
+                Poe2PriceModFactor { factor: 0.8, text: "+81 to maximum Mana".into() },
+            ],
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let (on_cands, _) = moves::generate_candidate_moves_with_model(
+        &parsed_on, onslaught, &pdb, &prices, &pricing_on, &model, &overrides,
+    );
+    assert!(
+        !on_cands
+            .iter()
+            .any(|c| c.move_id.starts_with("bloodvial_") || c.move_id == "forgemark_plus_bloodvial"),
+        "item already holding Bloodmarked by Eldra must NEVER be offered a 2nd Bloodvial: {:?}",
+        on_cands.iter().map(|c| &c.move_id).collect::<Vec<_>>()
+    );
+    assert!(
+        on_cands.iter().any(|c| c.move_id == "forgemark_1x"),
+        "ordinary Forgemark stacking alongside 1 pending Bloodmark must remain legal before Reveal"
+    );
+
+    // 2. Profitable outcome with `out.is_hit = false` (e.g. Alloy removing keeper) must still report `hit_prob > 0`.
+    let synthetic_move = moves::CandidateMove {
+        move_id: "essence_cross_s".into(),
+        short_name: "Sinistral Cryst + Transcendent Alloy".into(),
+        action_label: "Sinistral Cryst + Transcendent Alloy".into(),
+        badge: "ALLOY".into(),
+        target_slot: "RAND_P".into(),
+        target_mod: "Removes 1 of 2 Prefixes".into(),
+        cost_div: 0.48,
+        is_zero_risk: false,
+        outcomes: vec![
+            moves::CandidateOutcome {
+                label: "Deletes P1".into(),
+                prob: 0.5,
+                is_hit: false,
+                synthesized_text: Some("item_a".into()),
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            },
+            moves::CandidateOutcome {
+                label: "Deletes P2".into(),
+                prob: 0.5,
+                is_hit: false,
+                synthesized_text: Some("item_b".into()),
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            },
+        ],
+        plan_steps: vec![],
+        top_mod_odds: vec![],
+    };
+    let collected = collect_unique_outcome_texts(std::slice::from_ref(&synthetic_move), 16);
+    let batch_prices = vec![Some(4.3), Some(0.3)];
+    let (ranked, _) = score_candidates_with_batch_prices_checked(
+        std::slice::from_ref(&synthetic_move),
+        &pricing_on,
+        0.05,
+        &collected,
+        &batch_prices,
+    );
+    let alloy = ranked.iter().find(|m| m.move_id == "essence_cross_s").expect("alloy scored");
+    assert!(
+        (alloy.hit_prob - 0.5).abs() < 1e-6,
+        "profitable 4.3d branch on 0.5d item must count as a hit (0.50), got {}",
+        alloy.hit_prob
+    );
+
+    // 3. Foe Song: removing distinct local ES prefixes (+79 ES vs 90% ES) refreshes ES downward
+    //    and skips `RelativeToAnchor` so both reduced ES headers are priced directly.
+    let foe_song = "\
+Item Class: Foci
+Rarity: Rare
+Foe Song
+Sacred Focus
+--------
+Energy Shield: 333 (augmented)
+--------
+Sockets: S
+--------
+Item Level: 82
+--------
+18% increased Armour, Evasion and Energy Shield (rune)
+--------
+{ Fractured Prefix Modifier \"Gentian\" (Tier: 4) — Mana }
++91 to maximum Mana (fractured)
+{ Prefix Modifier \"Scintillating\" (Tier: 2) — Energy Shield }
++79 to maximum Energy Shield
+{ Prefix Modifier \"Unfaltering\" (Tier: 2) — Energy Shield }
+90% increased Energy Shield
+{ Fractured Suffix Modifier }
+Hits against you have 76% reduced Critical Damage Bonus (fractured)
+--------
+Fractured Item";
+    let parsed_foe = parse_poe2_item(foe_song, &pdb).expect("parse Foe Song");
+    let (foe_cands, _) = moves::generate_candidate_moves_with_model(
+        &parsed_foe, foe_song, &pdb, &prices, &pricing_on, &model, &overrides,
+    );
+    let cross_alloy = foe_cands
+        .iter()
+        .find(|c| c.move_id == "essence_cross_s")
+        .expect("Transcendent Alloy cross-side emitted on Foe Song");
+    assert_eq!(cross_alloy.outcomes.len(), 2);
+    for out in &cross_alloy.outcomes {
+        assert!(
+            out.algebra.is_none(),
+            "distinct local defence removals must price refreshed headers directly without RelativeToAnchor: {:?}",
+            out.algebra
+        );
+        let txt = out.synthesized_text.as_deref().expect("synthesized text");
+        let p_out = parse_poe2_item(txt, &pdb).expect("parse reduced ES outcome");
+        assert!(
+            p_out.energy_shield < 250,
+            "removing local ES prefix must refresh Energy Shield downward (<250), got {}",
+            p_out.energy_shield
+        );
+    }
+}

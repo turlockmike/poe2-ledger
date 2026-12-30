@@ -939,9 +939,15 @@ fn representative_bucket_entry(slice: &[(ScoredPoolMod, f64)]) -> Option<&Scored
         .iter()
         .map(|(e, _)| e)
         .min_by(|a, b| {
-            (a.est_value_div - mean_v)
-                .abs()
-                .total_cmp(&(b.est_value_div - mean_v).abs())
+            let da = (a.est_value_div - mean_v).abs();
+            let db = (b.est_value_div - mean_v).abs();
+            let eps = 1e-9 * mean_v.abs().max(1.0);
+            let dist_ord = if (da - db).abs() <= eps {
+                std::cmp::Ordering::Equal
+            } else {
+                da.total_cmp(&db)
+            };
+            dist_ord
                 .then_with(|| b.weight.total_cmp(&a.weight))
                 .then_with(|| b.tier.cmp(&a.tier))
                 .then_with(|| a.family.cmp(&b.family))
@@ -1686,6 +1692,68 @@ fn partition_pool_buckets(
             } else {
                 let split_at = (mid_slice.len() / 3).max(1);
                 top_slice = mid_slice.drain(..split_at).collect();
+            }
+        }
+
+        // When `miss_slice` is empty while `mid_slice` or `top_slice` still spans distinct value
+        // tiers (`>= 2` items with `> 25%` value spread, e.g. a 3-mod Bloodmark pool where all 3
+        // mods exceed `hit_thresh`, or a Forgemark pool whose `Mid` mixes a solid hit with a low
+        // roll), split the heterogeneous bucket at its geometric midpoint so all 3 buckets are
+        // utilized cleanly without collapsing distinct outcomes into an exact tie.
+        if miss_slice.is_empty() && mid_slice.len() >= 2 {
+            let mid_max = mid_slice
+                .iter()
+                .map(|(e, _)| e.est_value_div)
+                .fold(0.0_f64, f64::max);
+            let mid_min = mid_slice
+                .iter()
+                .map(|(e, _)| e.est_value_div)
+                .fold(f64::INFINITY, f64::min);
+            if mid_max > mid_min * 1.25 {
+                let split_v = (mid_max * mid_min).sqrt();
+                let mut new_mid = Vec::with_capacity(mid_slice.len());
+                let mut demoted_miss = Vec::new();
+                for item in mid_slice {
+                    if item.0.est_value_div >= split_v {
+                        new_mid.push(item);
+                    } else {
+                        demoted_miss.push(item);
+                    }
+                }
+                if !new_mid.is_empty() && !demoted_miss.is_empty() {
+                    mid_slice = new_mid;
+                    miss_slice = demoted_miss;
+                } else {
+                    mid_slice = if !new_mid.is_empty() { new_mid } else { demoted_miss };
+                }
+            }
+        } else if miss_slice.is_empty() && mid_slice.len() == 1 && top_slice.len() >= 2 {
+            let top_hi = top_slice
+                .iter()
+                .map(|(e, _)| e.est_value_div)
+                .fold(0.0_f64, f64::max);
+            let top_lo = top_slice
+                .iter()
+                .map(|(e, _)| e.est_value_div)
+                .fold(f64::INFINITY, f64::min);
+            if top_hi > top_lo * 1.25 {
+                let split_v = (top_hi * top_lo).sqrt();
+                let mut new_top = Vec::with_capacity(top_slice.len());
+                let mut demoted_mid = Vec::new();
+                for item in top_slice {
+                    if item.0.est_value_div >= split_v {
+                        new_top.push(item);
+                    } else {
+                        demoted_mid.push(item);
+                    }
+                }
+                if !new_top.is_empty() && !demoted_mid.is_empty() {
+                    miss_slice = mid_slice;
+                    mid_slice = demoted_mid;
+                    top_slice = new_top;
+                } else {
+                    top_slice = if !new_top.is_empty() { new_top } else { demoted_mid };
+                }
             }
         }
     }

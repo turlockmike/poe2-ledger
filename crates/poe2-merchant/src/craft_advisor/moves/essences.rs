@@ -61,8 +61,19 @@ fn removals(
             .filter(|&&i| crate::craft_advisor::synth::mod_touches_local_weapon(&ctx.parsed.mods[i].text))
             .count()
             >= 2;
-    let use_anchor =
-        !has_unrev && !has_multi_local_weapon && !ctx.mod_factors.is_empty() && targets.len() >= 2;
+    let has_multi_local_defence = (ctx.parsed.energy_shield > 0
+        || ctx.parsed.evasion > 0
+        || ctx.parsed.armour > 0)
+        && targets
+            .iter()
+            .filter(|&&i| crate::craft_advisor::synth::mod_touches_local_defence(&ctx.parsed.mods[i].text))
+            .count()
+            >= 2;
+    let use_anchor = !has_unrev
+        && !has_multi_local_weapon
+        && !has_multi_local_defence
+        && !ctx.mod_factors.is_empty()
+        && targets.len() >= 2;
     let outcomes = targets
         .iter()
         .zip(&factors)
@@ -720,10 +731,33 @@ pub(super) fn perfect_essences_and_alloys_with_mode(
             continue;
         }
         let factors: Vec<f64> = targets.iter().map(|&i| ctx.mod_factor(i)).collect();
+        let has_unrev = targets.iter().any(|&i| is_unrevealed_mod(&ctx.parsed.mods[i]));
+        let has_multi_local_weapon = poe2_craft_solver::is_attack_weapon_slot(ctx.slot_id)
+            && targets
+                .iter()
+                .filter(|&&i| {
+                    crate::craft_advisor::synth::mod_touches_local_weapon(&ctx.parsed.mods[i].text)
+                })
+                .count()
+                >= 2;
+        let has_multi_local_defence = (ctx.parsed.energy_shield > 0
+            || ctx.parsed.evasion > 0
+            || ctx.parsed.armour > 0)
+            && targets
+                .iter()
+                .filter(|&&i| {
+                    crate::craft_advisor::synth::mod_touches_local_defence(&ctx.parsed.mods[i].text)
+                })
+                .count()
+                >= 2;
         let weakest = (0..factors.len())
             .min_by(|&a, &b| factors[a].total_cmp(&factors[b]))
             .unwrap_or(0);
-        let use_anchor = !ctx.mod_factors.is_empty() && targets.len() >= 2;
+        let use_anchor = !has_unrev
+            && !has_multi_local_weapon
+            && !has_multi_local_defence
+            && !ctx.mod_factors.is_empty()
+            && targets.len() >= 2;
         let snippet = |i: usize| short_mod_snippet(&ctx.parsed.mods[i].text);
         let m_count = winner.variants.len();
         let prob_each = 1.0 / ((targets.len() * m_count) as f64);

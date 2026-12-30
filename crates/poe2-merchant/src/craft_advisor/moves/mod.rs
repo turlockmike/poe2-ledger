@@ -514,6 +514,10 @@ pub fn generate_candidate_moves_with_mode(
         );
         return (moves, warnings);
     }
+    if !is_full {
+        moves.extend(chaos::fracturing_orb(&ctx, mode, &mut warnings));
+        moves.extend(forgemark::one_or_two_with_mode(&ctx, mode, &mut warnings));
+    }
     moves.extend(essences::perfect_essences_and_alloys_with_mode(&ctx, mode, &mut warnings));
     moves.extend(essences::essence_of_the_abyss_with_mode(&ctx, mode, &mut warnings));
     moves.extend(essences::socket_astrid(&ctx, mode, &mut warnings));
@@ -527,10 +531,14 @@ pub fn generate_candidate_moves_with_mode(
         moves.extend(open_slot::catalysed_greater_exaltation(&ctx, &mut warnings));
     }
     moves.extend(cycle::two_fractured_sides(&ctx, &mut warnings));
-    moves.extend(forgemark::one_or_two_with_mode(&ctx, mode, &mut warnings));
+    if is_full {
+        moves.extend(forgemark::one_or_two_with_mode(&ctx, mode, &mut warnings));
+    }
     moves.extend(chaos::fractured_lone_mod_chaos_with_mode(&ctx, mode, &mut warnings));
     moves.extend(chaos::whittle_with_mode(&ctx, mode, &mut warnings));
     moves.extend(chaos::annul_rare_with_mode(&ctx, mode, &mut warnings));
-    moves.extend(chaos::fracturing_orb(&ctx, mode, &mut warnings));
+    if is_full {
+        moves.extend(chaos::fracturing_orb(&ctx, mode, &mut warnings));
+    }
     (moves, warnings)
 }

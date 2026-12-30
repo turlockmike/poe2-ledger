@@ -864,7 +864,7 @@ fn refresh_weapon_combat_headers(text: &str, orig_parsed: &ParsedItem) -> String
     out_lines.join("\n")
 }
 
-fn mod_touches_local_defence(text: &str) -> bool {
+pub(crate) fn mod_touches_local_defence(text: &str) -> bool {
     let low = text.to_ascii_lowercase();
     (low.contains("energy shield")
         || low.contains("evasion rating")
