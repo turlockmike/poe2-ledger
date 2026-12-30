@@ -62,32 +62,32 @@
     odds 0.000300 +45 to Spirit worth 15.0075
     odds 0.000000 42% increased Energy Shield from Equipped Body Armour (lord) worth 15.0075
   desecrate_full_s | DESECRATE | Dextral Necro + Preserved Collarbone | Omen of Dextral Necromancy + Preserved Collarbone (Full Suffix -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 0.1618d | risky
+    hit  0.333333 Full-Side Unveil +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
     hit  0.333333 Full-Side Unveil +38% to Fire Resistance | -[+38% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
-    hit  0.333333 Mid +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Preserved Collarbone (replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Unveil best of 3 options at Well of Souls
     step Exact poe2db pool (2 mods): +3 to Level of all Minion Skills (33.3%) · +38% to Fire Resistance (33.3%)
     odds 0.333300 +3 to Level of all Minion Skills worth 15.0075
     odds 0.333300 +38% to Fire Resistance worth 15.0075
   desecrate_ancient_full_s | DESECRATE | Dextral Necro + Ancient Collarbone | Omen of Dextral Necromancy + Ancient Collarbone (Full Suffix, min ilvl 40 -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 1.8551d | risky
+    hit  0.333333 Full-Side Unveil +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
     hit  0.333333 Full-Side Unveil +38% to Fire Resistance | -[+38% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
-    hit  0.333333 Mid +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Ancient Collarbone (min ilvl 40; replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Unveil best of 3 options at Well of Souls
     step Exact poe2db pool (2 mods): +3 to Level of all Minion Skills (33.3%) · +38% to Fire Resistance (33.3%)
     odds 0.333300 +3 to Level of all Minion Skills worth 15.0075
     odds 0.333300 +38% to Fire Resistance worth 15.0075
   desecrate_echoes_full_s | DESECRATE | Dextral Necro + Echoes + Preserved Collarbone | Omen of Dextral Necromancy + Preserved Collarbone + Omen of Abyssal Echoes (Full Suffix -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 2.9618d | risky
+    hit  0.333333 Full-Side Echo Unveil +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
     hit  0.333333 Full-Side Echo Unveil +38% to Fire Resistance | -[+38% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
-    hit  0.333333 Mid +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Preserved Collarbone (replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Exact poe2db pool (2 mods): +3 to Level of all Minion Skills (33.3%) · +38% to Fire Resistance (33.3%)
     odds 0.333300 +3 to Level of all Minion Skills worth 15.0075
     odds 0.333300 +38% to Fire Resistance worth 15.0075
   desecrate_ancient_echoes_full_s | DESECRATE | Dextral Necro + Echoes + Ancient Collarbone | Omen of Dextral Necromancy + Ancient Collarbone + Omen of Abyssal Echoes (Full Suffix, min ilvl 40 -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 4.6551d | risky
+    hit  0.333333 Full-Side Echo Unveil +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
     hit  0.333333 Full-Side Echo Unveil +38% to Fire Resistance | -[+38% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
-    hit  0.333333 Mid +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Ancient Collarbone (min ilvl 40; replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Exact poe2db pool (2 mods): +3 to Level of all Minion Skills (33.3%) · +38% to Fire Resistance (33.3%)
@@ -166,32 +166,32 @@
     odds 0.000300 +45 to Spirit worth 18.7594
     odds 0.000000 42% increased Energy Shield from Equipped Body Armour (lord) worth 18.7594
   desecrate_full_s | DESECRATE | Dextral Necro + Preserved Collarbone | Omen of Dextral Necromancy + Preserved Collarbone (Full Suffix -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 0.1618d | risky
-    hit  0.333333 Mid +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
-    miss 0.333333 Miss +38% to Fire Resistance | removes x2.4000 | -[+38% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
+    hit  0.333333 Full-Side Unveil +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
+    hit  0.333333 Full-Side Unveil +38% to Fire Resistance | -[+38% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Preserved Collarbone (replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Unveil best of 3 options at Well of Souls
     step Exact poe2db pool (2 mods): +3 to Level of all Minion Skills (33.3%) · +38% to Fire Resistance (33.3%)
     odds 0.333300 +3 to Level of all Minion Skills worth 15.0075
     odds 0.333300 +38% to Fire Resistance worth 6.2531
   desecrate_ancient_full_s | DESECRATE | Dextral Necro + Ancient Collarbone | Omen of Dextral Necromancy + Ancient Collarbone (Full Suffix, min ilvl 40 -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 1.8551d | risky
-    hit  0.333333 Mid +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
-    miss 0.333333 Miss +38% to Fire Resistance | removes x2.4000 | -[+38% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
+    hit  0.333333 Full-Side Unveil +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
+    hit  0.333333 Full-Side Unveil +38% to Fire Resistance | -[+38% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Ancient Collarbone (min ilvl 40; replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Unveil best of 3 options at Well of Souls
     step Exact poe2db pool (2 mods): +3 to Level of all Minion Skills (33.3%) · +38% to Fire Resistance (33.3%)
     odds 0.333300 +3 to Level of all Minion Skills worth 15.0075
     odds 0.333300 +38% to Fire Resistance worth 6.2531
   desecrate_echoes_full_s | DESECRATE | Dextral Necro + Echoes + Preserved Collarbone | Omen of Dextral Necromancy + Preserved Collarbone + Omen of Abyssal Echoes (Full Suffix -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 2.9618d | risky
-    hit  0.333333 Mid +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
-    miss 0.333333 Miss +38% to Fire Resistance | removes x2.4000 | -[+38% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
+    hit  0.333333 Full-Side Echo Unveil +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
+    hit  0.333333 Full-Side Echo Unveil +38% to Fire Resistance | -[+38% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Preserved Collarbone (replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Exact poe2db pool (2 mods): +3 to Level of all Minion Skills (33.3%) · +38% to Fire Resistance (33.3%)
     odds 0.333300 +3 to Level of all Minion Skills worth 15.0075
     odds 0.333300 +38% to Fire Resistance worth 6.2531
   desecrate_ancient_echoes_full_s | DESECRATE | Dextral Necro + Echoes + Ancient Collarbone | Omen of Dextral Necromancy + Ancient Collarbone + Omen of Abyssal Echoes (Full Suffix, min ilvl 40 -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 4.6551d | risky
-    hit  0.333333 Mid +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
-    miss 0.333333 Miss +38% to Fire Resistance | removes x2.4000 | -[+38% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
+    hit  0.333333 Full-Side Echo Unveil +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
+    hit  0.333333 Full-Side Echo Unveil +38% to Fire Resistance | -[+38% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Ancient Collarbone (min ilvl 40; replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Exact poe2db pool (2 mods): +3 to Level of all Minion Skills (33.3%) · +38% to Fire Resistance (33.3%)
@@ -270,32 +270,32 @@
     odds 0.000300 +45 to Spirit worth 1.0005
     odds 0.000000 42% increased Energy Shield from Equipped Body Armour (lord) worth 1.0005
   desecrate_full_s | DESECRATE | Dextral Necro + Preserved Collarbone | Omen of Dextral Necromancy + Preserved Collarbone (Full Suffix -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 0.1618d | risky
+    hit  0.333333 Full-Side Unveil +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
     hit  0.333333 Full-Side Unveil +38% to Fire Resistance | -[+38% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
-    hit  0.333333 Mid +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Preserved Collarbone (replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Unveil best of 3 options at Well of Souls
     step Exact poe2db pool (2 mods): +3 to Level of all Minion Skills (33.3%) · +38% to Fire Resistance (33.3%)
     odds 0.333300 +3 to Level of all Minion Skills worth 1.0005
     odds 0.333300 +38% to Fire Resistance worth 1.0005
   desecrate_ancient_full_s | DESECRATE | Dextral Necro + Ancient Collarbone | Omen of Dextral Necromancy + Ancient Collarbone (Full Suffix, min ilvl 40 -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 1.8551d | risky
+    hit  0.333333 Full-Side Unveil +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
     hit  0.333333 Full-Side Unveil +38% to Fire Resistance | -[+38% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
-    hit  0.333333 Mid +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Ancient Collarbone (min ilvl 40; replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Unveil best of 3 options at Well of Souls
     step Exact poe2db pool (2 mods): +3 to Level of all Minion Skills (33.3%) · +38% to Fire Resistance (33.3%)
     odds 0.333300 +3 to Level of all Minion Skills worth 1.0005
     odds 0.333300 +38% to Fire Resistance worth 1.0005
   desecrate_echoes_full_s | DESECRATE | Dextral Necro + Echoes + Preserved Collarbone | Omen of Dextral Necromancy + Preserved Collarbone + Omen of Abyssal Echoes (Full Suffix -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 2.9618d | risky
+    hit  0.333333 Full-Side Echo Unveil +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
     hit  0.333333 Full-Side Echo Unveil +38% to Fire Resistance | -[+38% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
-    hit  0.333333 Mid +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Preserved Collarbone (replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Exact poe2db pool (2 mods): +3 to Level of all Minion Skills (33.3%) · +38% to Fire Resistance (33.3%)
     odds 0.333300 +3 to Level of all Minion Skills worth 1.0005
     odds 0.333300 +38% to Fire Resistance worth 1.0005
   desecrate_ancient_echoes_full_s | DESECRATE | Dextral Necro + Echoes + Ancient Collarbone | Omen of Dextral Necromancy + Ancient Collarbone + Omen of Abyssal Echoes (Full Suffix, min ilvl 40 -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 4.6551d | risky
+    hit  0.333333 Full-Side Echo Unveil +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
     hit  0.333333 Full-Side Echo Unveil +38% to Fire Resistance | -[+38% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
-    hit  0.333333 Mid +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Ancient Collarbone (min ilvl 40; replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Exact poe2db pool (2 mods): +3 to Level of all Minion Skills (33.3%) · +38% to Fire Resistance (33.3%)
@@ -714,9 +714,15 @@
     odds 0.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 15.0075
     odds 0.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
   desecrate_full_s | DESECRATE | Dextral Necro + Preserved Collarbone | Omen of Dextral Necromancy + Preserved Collarbone (Full Suffix -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 0.1618d | risky
-    hit  0.313990 Full-Side Unveil 10% increased Light Radius | -[Minions have +20% to Critical Damage Bonus] +[10% increased Light Radius (desecrated)]
-    hit  0.019343 Mid +15% to all Elemental Resistances | -[Minions have +20% to Critical Damage Bonus] +[+15% to all Elemental Resistances (desecrated)]
-    miss 0.666667 Miss 10% increased Light Radius | removes x1.6000 | -[Minions have 35% increased Critical Hit Chance] +[10% increased Light Radius (desecrated)]
+    hit  0.262359 Full-Side Unveil 10% increased Light Radius | -[Minions have 35% increased Critical Hit Chance] +[10% increased Light Radius (desecrated)]
+    hit  0.051631 Mid +43% to Cold Resistance | -[Minions have 35% increased Critical Hit Chance] +[+43% to Cold Resistance (desecrated)]
+    miss 0.019343 Miss +15% to all Elemental Resistances | -[Minions have 35% increased Critical Hit Chance] +[+15% to all Elemental Resistances (desecrated)]
+    hit  0.262359 Full-Side Unveil 10% increased Light Radius | -[Minions have +20% to Critical Damage Bonus] +[10% increased Light Radius (desecrated)]
+    hit  0.051631 Mid +43% to Cold Resistance | -[Minions have +20% to Critical Damage Bonus] +[+43% to Cold Resistance (desecrated)]
+    miss 0.019343 Miss +15% to all Elemental Resistances | -[Minions have +20% to Critical Damage Bonus] +[+15% to all Elemental Resistances (desecrated)]
+    hit  0.262359 Full-Side Unveil 10% increased Light Radius | -[+36% to Lightning Resistance] +[10% increased Light Radius (desecrated)]
+    hit  0.051631 Mid +43% to Cold Resistance | -[+36% to Lightning Resistance] +[+43% to Cold Resistance (desecrated)]
+    miss 0.019343 Miss +15% to all Elemental Resistances | -[+36% to Lightning Resistance] +[+15% to all Elemental Resistances (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Preserved Collarbone (replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Unveil best of 3 options at Well of Souls
     step Estimated odds from the poe2db pool (6 mods; assumes Well of Souls split, equal Desecrated weights): 10% increased Light Radius (78.7%) · +43% to Cold Resistance (15.5%) · +15% to all Elemental Resistances (3.8%) · +24% to Chaos Resistance (1.4%)
@@ -727,18 +733,27 @@
     odds 0.004800 Recover 2% of maximum Life on Kill (lord) worth 15.0075
     odds 0.001600 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
   desecrate_ulaman_full_s | DESECRATE | Dextral Necro + Sovereign + Preserved Collarbone | Omen of Dextral Necromancy + Omen of the Sovereign + Preserved Collarbone (Full Suffix -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 75% (4 Ulaman): Recover 2% of maximum Life on Kill -> replaces 1 of 3 unfractured Suffixes | 0.1644d | risky
+    hit  0.250000 Full-Side Lord Unveil Recover 2% of maximum Life on Kill | -[Minions have 35% increased Critical Hit Chance] +[Recover 2% of maximum Life on Kill (desecrated)]
+    miss 0.083333 Miss +15% to Lightning and Chaos Resistances | -[Minions have 35% increased Critical Hit Chance] +[+15% to Lightning and Chaos Resistances (desecrated)]
     hit  0.250000 Full-Side Lord Unveil Recover 2% of maximum Life on Kill | -[Minions have +20% to Critical Damage Bonus] +[Recover 2% of maximum Life on Kill (desecrated)]
-    hit  0.083333 Mid +15% to Lightning and Chaos Resistances | -[Minions have +20% to Critical Damage Bonus] +[+15% to Lightning and Chaos Resistances (desecrated)]
-    miss 0.666667 Miss Recover 2% of maximum Life on Kill | removes x1.6000 | -[Minions have 35% increased Critical Hit Chance] +[Recover 2% of maximum Life on Kill (desecrated)]
+    miss 0.083333 Miss +15% to Lightning and Chaos Resistances | -[Minions have +20% to Critical Damage Bonus] +[+15% to Lightning and Chaos Resistances (desecrated)]
+    hit  0.250000 Full-Side Lord Unveil Recover 2% of maximum Life on Kill | -[+36% to Lightning Resistance] +[Recover 2% of maximum Life on Kill (desecrated)]
+    miss 0.083333 Miss +15% to Lightning and Chaos Resistances | -[+36% to Lightning Resistance] +[+15% to Lightning and Chaos Resistances (desecrated)]
     step Activate Omen of Dextral Necromancy + Omen of the Sovereign + apply Preserved Collarbone (replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Well shows 3 of 4 Ulaman options (top pick 75%): Recover 2% of maximum Life on Kill | +15% to Lightning and Chaos Resistances | 4% increased Skill Speed | +12 to Strength and Dexterity
     step Estimated odds from the poe2db pool (2 mods; assumes equal Desecrated weights): Recover 2% of maximum Life on Kill (75.0%) · +15% to Lightning and Chaos Resistances (25.0%)
     odds 0.750000 Recover 2% of maximum Life on Kill (lord) worth 15.0075
     odds 0.250000 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
   desecrate_ancient_full_s | DESECRATE | Dextral Necro + Ancient Collarbone | Omen of Dextral Necromancy + Ancient Collarbone (Full Suffix, min ilvl 40 -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 1.8551d | risky
-    hit  0.313990 Full-Side Unveil 10% increased Light Radius | -[Minions have +20% to Critical Damage Bonus] +[10% increased Light Radius (desecrated)]
-    hit  0.019343 Mid +15% to all Elemental Resistances | -[Minions have +20% to Critical Damage Bonus] +[+15% to all Elemental Resistances (desecrated)]
-    miss 0.666667 Miss 10% increased Light Radius | removes x1.6000 | -[Minions have 35% increased Critical Hit Chance] +[10% increased Light Radius (desecrated)]
+    hit  0.262359 Full-Side Unveil 10% increased Light Radius | -[Minions have 35% increased Critical Hit Chance] +[10% increased Light Radius (desecrated)]
+    hit  0.051631 Mid +43% to Cold Resistance | -[Minions have 35% increased Critical Hit Chance] +[+43% to Cold Resistance (desecrated)]
+    miss 0.019343 Miss +15% to all Elemental Resistances | -[Minions have 35% increased Critical Hit Chance] +[+15% to all Elemental Resistances (desecrated)]
+    hit  0.262359 Full-Side Unveil 10% increased Light Radius | -[Minions have +20% to Critical Damage Bonus] +[10% increased Light Radius (desecrated)]
+    hit  0.051631 Mid +43% to Cold Resistance | -[Minions have +20% to Critical Damage Bonus] +[+43% to Cold Resistance (desecrated)]
+    miss 0.019343 Miss +15% to all Elemental Resistances | -[Minions have +20% to Critical Damage Bonus] +[+15% to all Elemental Resistances (desecrated)]
+    hit  0.262359 Full-Side Unveil 10% increased Light Radius | -[+36% to Lightning Resistance] +[10% increased Light Radius (desecrated)]
+    hit  0.051631 Mid +43% to Cold Resistance | -[+36% to Lightning Resistance] +[+43% to Cold Resistance (desecrated)]
+    miss 0.019343 Miss +15% to all Elemental Resistances | -[+36% to Lightning Resistance] +[+15% to all Elemental Resistances (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Ancient Collarbone (min ilvl 40; replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Unveil best of 3 options at Well of Souls
     step Estimated odds from the poe2db pool (6 mods; assumes Well of Souls split, equal Desecrated weights): 10% increased Light Radius (78.7%) · +43% to Cold Resistance (15.5%) · +15% to all Elemental Resistances (3.8%) · +24% to Chaos Resistance (1.4%)
@@ -749,9 +764,15 @@
     odds 0.004800 Recover 2% of maximum Life on Kill (lord) worth 15.0075
     odds 0.001600 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
   desecrate_echoes_full_s | DESECRATE | Dextral Necro + Echoes + Preserved Collarbone | Omen of Dextral Necromancy + Preserved Collarbone + Omen of Abyssal Echoes (Full Suffix -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 2.9618d | risky
-    hit  0.332211 Full-Side Echo Unveil 10% increased Light Radius | -[Minions have +20% to Critical Damage Bonus] +[10% increased Light Radius (desecrated)]
-    hit  0.001122 Mid +15% to all Elemental Resistances | -[Minions have +20% to Critical Damage Bonus] +[+15% to all Elemental Resistances (desecrated)]
-    miss 0.666667 Miss 10% increased Light Radius | removes x1.6000 | -[Minions have 35% increased Critical Hit Chance] +[10% increased Light Radius (desecrated)]
+    hit  0.318221 Full-Side Echo Unveil 10% increased Light Radius | -[Minions have 35% increased Critical Hit Chance] +[10% increased Light Radius (desecrated)]
+    hit  0.013989 Mid +43% to Cold Resistance | -[Minions have 35% increased Critical Hit Chance] +[+43% to Cold Resistance (desecrated)]
+    miss 0.001122 Miss +15% to all Elemental Resistances | -[Minions have 35% increased Critical Hit Chance] +[+15% to all Elemental Resistances (desecrated)]
+    hit  0.318221 Full-Side Echo Unveil 10% increased Light Radius | -[Minions have +20% to Critical Damage Bonus] +[10% increased Light Radius (desecrated)]
+    hit  0.013989 Mid +43% to Cold Resistance | -[Minions have +20% to Critical Damage Bonus] +[+43% to Cold Resistance (desecrated)]
+    miss 0.001122 Miss +15% to all Elemental Resistances | -[Minions have +20% to Critical Damage Bonus] +[+15% to all Elemental Resistances (desecrated)]
+    hit  0.318221 Full-Side Echo Unveil 10% increased Light Radius | -[+36% to Lightning Resistance] +[10% increased Light Radius (desecrated)]
+    hit  0.013989 Mid +43% to Cold Resistance | -[+36% to Lightning Resistance] +[+43% to Cold Resistance (desecrated)]
+    miss 0.001122 Miss +15% to all Elemental Resistances | -[+36% to Lightning Resistance] +[+15% to all Elemental Resistances (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Preserved Collarbone (replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Estimated odds from the poe2db pool (6 mods; assumes Well of Souls split, equal Desecrated weights): 10% increased Light Radius (95.5%) · +43% to Cold Resistance (4.2%) · +15% to all Elemental Resistances (0.3%) · +24% to Chaos Resistance (0.0%)
@@ -762,9 +783,15 @@
     odds 0.000000 Recover 2% of maximum Life on Kill (lord) worth 15.0075
     odds 0.000000 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
   desecrate_ancient_echoes_full_s | DESECRATE | Dextral Necro + Echoes + Ancient Collarbone | Omen of Dextral Necromancy + Ancient Collarbone + Omen of Abyssal Echoes (Full Suffix, min ilvl 40 -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 4.6551d | risky
-    hit  0.332211 Full-Side Echo Unveil 10% increased Light Radius | -[Minions have +20% to Critical Damage Bonus] +[10% increased Light Radius (desecrated)]
-    hit  0.001122 Mid +15% to all Elemental Resistances | -[Minions have +20% to Critical Damage Bonus] +[+15% to all Elemental Resistances (desecrated)]
-    miss 0.666667 Miss 10% increased Light Radius | removes x1.6000 | -[Minions have 35% increased Critical Hit Chance] +[10% increased Light Radius (desecrated)]
+    hit  0.318221 Full-Side Echo Unveil 10% increased Light Radius | -[Minions have 35% increased Critical Hit Chance] +[10% increased Light Radius (desecrated)]
+    hit  0.013989 Mid +43% to Cold Resistance | -[Minions have 35% increased Critical Hit Chance] +[+43% to Cold Resistance (desecrated)]
+    miss 0.001122 Miss +15% to all Elemental Resistances | -[Minions have 35% increased Critical Hit Chance] +[+15% to all Elemental Resistances (desecrated)]
+    hit  0.318221 Full-Side Echo Unveil 10% increased Light Radius | -[Minions have +20% to Critical Damage Bonus] +[10% increased Light Radius (desecrated)]
+    hit  0.013989 Mid +43% to Cold Resistance | -[Minions have +20% to Critical Damage Bonus] +[+43% to Cold Resistance (desecrated)]
+    miss 0.001122 Miss +15% to all Elemental Resistances | -[Minions have +20% to Critical Damage Bonus] +[+15% to all Elemental Resistances (desecrated)]
+    hit  0.318221 Full-Side Echo Unveil 10% increased Light Radius | -[+36% to Lightning Resistance] +[10% increased Light Radius (desecrated)]
+    hit  0.013989 Mid +43% to Cold Resistance | -[+36% to Lightning Resistance] +[+43% to Cold Resistance (desecrated)]
+    miss 0.001122 Miss +15% to all Elemental Resistances | -[+36% to Lightning Resistance] +[+15% to all Elemental Resistances (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Ancient Collarbone (min ilvl 40; replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Estimated odds from the poe2db pool (6 mods; assumes Well of Souls split, equal Desecrated weights): 10% increased Light Radius (95.5%) · +43% to Cold Resistance (4.2%) · +15% to all Elemental Resistances (0.3%) · +24% to Chaos Resistance (0.0%)
@@ -1439,8 +1466,14 @@
     odds 0.666700 +27 to maximum Mana worth 18.7594
   desecrate_full_s | DESECRATE | Dextral Necro + Preserved Rib | Omen of Dextral Necromancy + Preserved Rib (Full Suffix -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 0.1551d | risky
     hit  0.227960 Full-Side Unveil +38% to Fire Resistance | -[+38% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
-    hit  0.105374 Mid +38% to Lightning Resistance | -[+38% to Fire Resistance] +[+38% to Lightning Resistance (desecrated)]
-    miss 0.666667 Miss 14% reduced Ignite Duration on you | removes x1.2000 | -[14% reduced Ignite Duration on you] +[14% reduced Ignite Duration on you (desecrated)]
+    hit  0.088840 Mid +38% to Lightning Resistance | -[+38% to Fire Resistance] +[+38% to Lightning Resistance (desecrated)]
+    miss 0.016534 Miss +27 to Dexterity | -[+38% to Fire Resistance] +[+27 to Dexterity (desecrated)]
+    hit  0.227960 Full-Side Unveil +38% to Cold Resistance | -[+34% to Cold Resistance] +[+38% to Cold Resistance (desecrated)]
+    hit  0.088840 Mid +38% to Lightning Resistance | -[+34% to Cold Resistance] +[+38% to Lightning Resistance (desecrated)]
+    miss 0.016534 Miss +27 to Dexterity | -[+34% to Cold Resistance] +[+27 to Dexterity (desecrated)]
+    hit  0.279352 Full-Side Unveil 14% reduced Ignite Duration on you | -[14% reduced Ignite Duration on you] +[14% reduced Ignite Duration on you (desecrated)]
+    hit  0.045302 Mid +38% to Lightning Resistance | -[14% reduced Ignite Duration on you] +[+38% to Lightning Resistance (desecrated)]
+    miss 0.008679 Miss +27 to Dexterity | -[14% reduced Ignite Duration on you] +[+27 to Dexterity (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Preserved Rib (replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Unveil best of 3 options at Well of Souls
     step Exact poe2db pool (5 mods): +38% to Fire Resistance (22.8%) · +38% to Lightning Resistance (22.3%) · +27 to Dexterity (4.2%) · 14% reduced Ignite Duration on you (27.9%)
@@ -1451,8 +1484,14 @@
     odds 0.228000 +38% to Cold Resistance worth 6.2531
   desecrate_ancient_full_s | DESECRATE | Dextral Necro + Ancient Rib | Omen of Dextral Necromancy + Ancient Rib (Full Suffix, min ilvl 40 -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 1.7351d | risky
     hit  0.227960 Full-Side Unveil +38% to Fire Resistance | -[+38% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
-    hit  0.105374 Mid +38% to Lightning Resistance | -[+38% to Fire Resistance] +[+38% to Lightning Resistance (desecrated)]
-    miss 0.666667 Miss 14% reduced Ignite Duration on you | removes x1.2000 | -[14% reduced Ignite Duration on you] +[14% reduced Ignite Duration on you (desecrated)]
+    hit  0.088840 Mid +38% to Lightning Resistance | -[+38% to Fire Resistance] +[+38% to Lightning Resistance (desecrated)]
+    miss 0.016534 Miss +27 to Dexterity | -[+38% to Fire Resistance] +[+27 to Dexterity (desecrated)]
+    hit  0.227960 Full-Side Unveil +38% to Cold Resistance | -[+34% to Cold Resistance] +[+38% to Cold Resistance (desecrated)]
+    hit  0.088840 Mid +38% to Lightning Resistance | -[+34% to Cold Resistance] +[+38% to Lightning Resistance (desecrated)]
+    miss 0.016534 Miss +27 to Dexterity | -[+34% to Cold Resistance] +[+27 to Dexterity (desecrated)]
+    hit  0.279352 Full-Side Unveil 14% reduced Ignite Duration on you | -[14% reduced Ignite Duration on you] +[14% reduced Ignite Duration on you (desecrated)]
+    hit  0.045302 Mid +38% to Lightning Resistance | -[14% reduced Ignite Duration on you] +[+38% to Lightning Resistance (desecrated)]
+    miss 0.008679 Miss +27 to Dexterity | -[14% reduced Ignite Duration on you] +[+27 to Dexterity (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Ancient Rib (min ilvl 40; replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Unveil best of 3 options at Well of Souls
     step Exact poe2db pool (5 mods): +38% to Fire Resistance (22.8%) · +38% to Lightning Resistance (22.3%) · +27 to Dexterity (4.2%) · 14% reduced Ignite Duration on you (27.9%)
@@ -1463,8 +1502,14 @@
     odds 0.228000 +38% to Cold Resistance worth 6.2531
   desecrate_echoes_full_s | DESECRATE | Dextral Necro + Echoes + Preserved Rib | Omen of Dextral Necromancy + Preserved Rib + Omen of Abyssal Echoes (Full Suffix -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 2.9551d | risky
     hit  0.300022 Full-Side Echo Unveil +38% to Fire Resistance | -[+38% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
-    hit  0.033311 Mid +38% to Lightning Resistance | -[+38% to Fire Resistance] +[+38% to Lightning Resistance (desecrated)]
-    miss 0.666667 Miss 14% reduced Ignite Duration on you | removes x1.2000 | -[14% reduced Ignite Duration on you] +[14% reduced Ignite Duration on you (desecrated)]
+    hit  0.032491 Mid +38% to Lightning Resistance | -[+38% to Fire Resistance] +[+38% to Lightning Resistance (desecrated)]
+    miss 0.000820 Miss +27 to Dexterity | -[+38% to Fire Resistance] +[+27 to Dexterity (desecrated)]
+    hit  0.300022 Full-Side Echo Unveil +38% to Cold Resistance | -[+34% to Cold Resistance] +[+38% to Cold Resistance (desecrated)]
+    hit  0.032491 Mid +38% to Lightning Resistance | -[+34% to Cold Resistance] +[+38% to Lightning Resistance (desecrated)]
+    miss 0.000820 Miss +27 to Dexterity | -[+34% to Cold Resistance] +[+27 to Dexterity (desecrated)]
+    hit  0.324591 Full-Side Echo Unveil 14% reduced Ignite Duration on you | -[14% reduced Ignite Duration on you] +[14% reduced Ignite Duration on you (desecrated)]
+    hit  0.008516 Mid +38% to Lightning Resistance | -[14% reduced Ignite Duration on you] +[+38% to Lightning Resistance (desecrated)]
+    miss 0.000226 Miss +27 to Dexterity | -[14% reduced Ignite Duration on you] +[+27 to Dexterity (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Preserved Rib (replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Exact poe2db pool (5 mods): +38% to Fire Resistance (30.0%) · +38% to Lightning Resistance (7.4%) · +27 to Dexterity (0.2%) · 14% reduced Ignite Duration on you (32.5%)
@@ -1475,8 +1520,14 @@
     odds 0.300000 +38% to Cold Resistance worth 6.2531
   desecrate_ancient_echoes_full_s | DESECRATE | Dextral Necro + Echoes + Ancient Rib | Omen of Dextral Necromancy + Ancient Rib + Omen of Abyssal Echoes (Full Suffix, min ilvl 40 -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 4.5351d | risky
     hit  0.300022 Full-Side Echo Unveil +38% to Fire Resistance | -[+38% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
-    hit  0.033311 Mid +38% to Lightning Resistance | -[+38% to Fire Resistance] +[+38% to Lightning Resistance (desecrated)]
-    miss 0.666667 Miss 14% reduced Ignite Duration on you | removes x1.2000 | -[14% reduced Ignite Duration on you] +[14% reduced Ignite Duration on you (desecrated)]
+    hit  0.032491 Mid +38% to Lightning Resistance | -[+38% to Fire Resistance] +[+38% to Lightning Resistance (desecrated)]
+    miss 0.000820 Miss +27 to Dexterity | -[+38% to Fire Resistance] +[+27 to Dexterity (desecrated)]
+    hit  0.300022 Full-Side Echo Unveil +38% to Cold Resistance | -[+34% to Cold Resistance] +[+38% to Cold Resistance (desecrated)]
+    hit  0.032491 Mid +38% to Lightning Resistance | -[+34% to Cold Resistance] +[+38% to Lightning Resistance (desecrated)]
+    miss 0.000820 Miss +27 to Dexterity | -[+34% to Cold Resistance] +[+27 to Dexterity (desecrated)]
+    hit  0.324591 Full-Side Echo Unveil 14% reduced Ignite Duration on you | -[14% reduced Ignite Duration on you] +[14% reduced Ignite Duration on you (desecrated)]
+    hit  0.008516 Mid +38% to Lightning Resistance | -[14% reduced Ignite Duration on you] +[+38% to Lightning Resistance (desecrated)]
+    miss 0.000226 Miss +27 to Dexterity | -[14% reduced Ignite Duration on you] +[+27 to Dexterity (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Ancient Rib (min ilvl 40; replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Exact poe2db pool (5 mods): +38% to Fire Resistance (30.0%) · +38% to Lightning Resistance (7.4%) · +27 to Dexterity (0.2%) · 14% reduced Ignite Duration on you (32.5%)
@@ -2655,9 +2706,15 @@
     step Exact poe2db pool (2 mods): +27 to maximum Mana (100.0%)
     odds 1.000000 +27 to maximum Mana worth 15.0075
   desecrate_full_s | DESECRATE | Dextral Necro + Preserved Rib | Omen of Dextral Necromancy + Preserved Rib (Full Suffix -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 0.1551d | risky
+    hit  0.262261 Full-Side Unveil 14% reduced Ignite Duration on you | -[Energy Shield: 326 (augmented)] -[58% increased Armour, Evasion and Energy Shield (rune)] -[60% increased effect of Socketed Augment Items (crafted)] +[Energy Shield: 411 (augmented)] +[36% increased Armour, Evasion and Energy Shield (rune)] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[14% reduced Ignite Duration on you (desecrated)]
+    hit  0.054462 Mid +38% to Cold Resistance | -[Energy Shield: 326 (augmented)] -[58% increased Armour, Evasion and Energy Shield (rune)] -[60% increased effect of Socketed Augment Items (crafted)] +[Energy Shield: 411 (augmented)] +[36% increased Armour, Evasion and Energy Shield (rune)] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[+38% to Cold Resistance (desecrated)]
+    miss 0.016610 Miss +38% to Lightning Resistance | -[Energy Shield: 326 (augmented)] -[58% increased Armour, Evasion and Energy Shield (rune)] -[60% increased effect of Socketed Augment Items (crafted)] +[Energy Shield: 411 (augmented)] +[36% increased Armour, Evasion and Energy Shield (rune)] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[+38% to Lightning Resistance (desecrated)]
     hit  0.231852 Full-Side Unveil 14% reduced Ignite Duration on you | -[+42% to Fire Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Crafted Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[14% reduced Ignite Duration on you (desecrated)]
-    hit  0.101482 Mid +38% to Cold Resistance | -[+42% to Fire Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Crafted Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[+38% to Cold Resistance (desecrated)]
-    miss 0.666667 Miss 14% reduced Ignite Duration on you | removes x1.6000 | -[Energy Shield: 326 (augmented)] -[58% increased Armour, Evasion and Energy Shield (rune)] -[60% increased effect of Socketed Augment Items (crafted)] +[Energy Shield: 411 (augmented)] +[36% increased Armour, Evasion and Energy Shield (rune)] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[14% reduced Ignite Duration on you (desecrated)]
+    hit  0.062423 Mid +38% to Cold Resistance | -[+42% to Fire Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Crafted Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[+38% to Cold Resistance (desecrated)]
+    miss 0.039059 Miss +38% to Fire Resistance | -[+42% to Fire Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Crafted Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[+38% to Fire Resistance (desecrated)]
+    hit  0.247101 Full-Side Unveil 14% reduced Ignite Duration on you | -[+24% to Chaos Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Crafted Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[14% reduced Ignite Duration on you (desecrated)]
+    hit  0.058442 Mid +38% to Cold Resistance | -[+24% to Chaos Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Crafted Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[+38% to Cold Resistance (desecrated)]
+    miss 0.027791 Miss +38% to Lightning Resistance | -[+24% to Chaos Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Crafted Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[+38% to Lightning Resistance (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Preserved Rib (replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Unveil best of 3 options at Well of Souls
     step Exact poe2db pool (5 mods): 14% reduced Ignite Duration on you (74.1%) · +38% to Cold Resistance (17.5%) · +38% to Lightning Resistance (4.9%) · +38% to Fire Resistance (3.0%)
@@ -2667,9 +2724,15 @@
     odds 0.029900 +38% to Fire Resistance worth 15.0075
     odds 0.004600 +27 to Dexterity worth 6.2531
   desecrate_ancient_full_s | DESECRATE | Dextral Necro + Ancient Rib | Omen of Dextral Necromancy + Ancient Rib (Full Suffix, min ilvl 40 -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 1.7351d | risky
+    hit  0.262261 Full-Side Unveil 14% reduced Ignite Duration on you | -[Energy Shield: 326 (augmented)] -[58% increased Armour, Evasion and Energy Shield (rune)] -[60% increased effect of Socketed Augment Items (crafted)] +[Energy Shield: 411 (augmented)] +[36% increased Armour, Evasion and Energy Shield (rune)] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[14% reduced Ignite Duration on you (desecrated)]
+    hit  0.054462 Mid +38% to Cold Resistance | -[Energy Shield: 326 (augmented)] -[58% increased Armour, Evasion and Energy Shield (rune)] -[60% increased effect of Socketed Augment Items (crafted)] +[Energy Shield: 411 (augmented)] +[36% increased Armour, Evasion and Energy Shield (rune)] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[+38% to Cold Resistance (desecrated)]
+    miss 0.016610 Miss +38% to Lightning Resistance | -[Energy Shield: 326 (augmented)] -[58% increased Armour, Evasion and Energy Shield (rune)] -[60% increased effect of Socketed Augment Items (crafted)] +[Energy Shield: 411 (augmented)] +[36% increased Armour, Evasion and Energy Shield (rune)] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[+38% to Lightning Resistance (desecrated)]
     hit  0.231852 Full-Side Unveil 14% reduced Ignite Duration on you | -[+42% to Fire Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Crafted Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[14% reduced Ignite Duration on you (desecrated)]
-    hit  0.101482 Mid +38% to Cold Resistance | -[+42% to Fire Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Crafted Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[+38% to Cold Resistance (desecrated)]
-    miss 0.666667 Miss 14% reduced Ignite Duration on you | removes x1.6000 | -[Energy Shield: 326 (augmented)] -[58% increased Armour, Evasion and Energy Shield (rune)] -[60% increased effect of Socketed Augment Items (crafted)] +[Energy Shield: 411 (augmented)] +[36% increased Armour, Evasion and Energy Shield (rune)] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[14% reduced Ignite Duration on you (desecrated)]
+    hit  0.062423 Mid +38% to Cold Resistance | -[+42% to Fire Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Crafted Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[+38% to Cold Resistance (desecrated)]
+    miss 0.039059 Miss +38% to Fire Resistance | -[+42% to Fire Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Crafted Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[+38% to Fire Resistance (desecrated)]
+    hit  0.247101 Full-Side Unveil 14% reduced Ignite Duration on you | -[+24% to Chaos Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Crafted Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[14% reduced Ignite Duration on you (desecrated)]
+    hit  0.058442 Mid +38% to Cold Resistance | -[+24% to Chaos Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Crafted Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[+38% to Cold Resistance (desecrated)]
+    miss 0.027791 Miss +38% to Lightning Resistance | -[+24% to Chaos Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Crafted Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[+38% to Lightning Resistance (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Ancient Rib (min ilvl 40; replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Unveil best of 3 options at Well of Souls
     step Exact poe2db pool (5 mods): 14% reduced Ignite Duration on you (74.1%) · +38% to Cold Resistance (17.5%) · +38% to Lightning Resistance (4.9%) · +38% to Fire Resistance (3.0%)
@@ -2679,9 +2742,15 @@
     odds 0.029900 +38% to Fire Resistance worth 15.0075
     odds 0.004600 +27 to Dexterity worth 6.2531
   desecrate_echoes_full_s | DESECRATE | Dextral Necro + Echoes + Preserved Rib | Omen of Dextral Necromancy + Preserved Rib + Omen of Abyssal Echoes (Full Suffix -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 2.9551d | risky
+    hit  0.318180 Full-Side Echo Unveil 14% reduced Ignite Duration on you | -[Energy Shield: 326 (augmented)] -[58% increased Armour, Evasion and Energy Shield (rune)] -[60% increased effect of Socketed Augment Items (crafted)] +[Energy Shield: 411 (augmented)] +[36% increased Armour, Evasion and Energy Shield (rune)] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[14% reduced Ignite Duration on you (desecrated)]
+    hit  0.014326 Mid +38% to Cold Resistance | -[Energy Shield: 326 (augmented)] -[58% increased Armour, Evasion and Energy Shield (rune)] -[60% increased effect of Socketed Augment Items (crafted)] +[Energy Shield: 411 (augmented)] +[36% increased Armour, Evasion and Energy Shield (rune)] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[+38% to Cold Resistance (desecrated)]
+    miss 0.000828 Miss +38% to Lightning Resistance | -[Energy Shield: 326 (augmented)] -[58% increased Armour, Evasion and Energy Shield (rune)] -[60% increased effect of Socketed Augment Items (crafted)] +[Energy Shield: 411 (augmented)] +[36% increased Armour, Evasion and Energy Shield (rune)] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[+38% to Lightning Resistance (desecrated)]
     hit  0.302438 Full-Side Echo Unveil 14% reduced Ignite Duration on you | -[+42% to Fire Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Crafted Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[14% reduced Ignite Duration on you (desecrated)]
-    hit  0.030896 Mid +38% to Cold Resistance | -[+42% to Fire Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Crafted Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[+38% to Cold Resistance (desecrated)]
-    miss 0.666667 Miss 14% reduced Ignite Duration on you | removes x1.6000 | -[Energy Shield: 326 (augmented)] -[58% increased Armour, Evasion and Energy Shield (rune)] -[60% increased effect of Socketed Augment Items (crafted)] +[Energy Shield: 411 (augmented)] +[36% increased Armour, Evasion and Energy Shield (rune)] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[14% reduced Ignite Duration on you (desecrated)]
+    hit  0.026319 Mid +38% to Cold Resistance | -[+42% to Fire Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Crafted Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[+38% to Cold Resistance (desecrated)]
+    miss 0.004577 Miss +38% to Fire Resistance | -[+42% to Fire Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Crafted Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[+38% to Fire Resistance (desecrated)]
+    hit  0.311025 Full-Side Echo Unveil 14% reduced Ignite Duration on you | -[+24% to Chaos Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Crafted Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[14% reduced Ignite Duration on you (desecrated)]
+    hit  0.019991 Mid +38% to Cold Resistance | -[+24% to Chaos Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Crafted Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[+38% to Cold Resistance (desecrated)]
+    miss 0.002317 Miss +38% to Lightning Resistance | -[+24% to Chaos Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Crafted Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[+38% to Lightning Resistance (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Preserved Rib (replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Exact poe2db pool (5 mods): 14% reduced Ignite Duration on you (93.2%) · +38% to Cold Resistance (6.1%) · +38% to Fire Resistance (0.4%) · +38% to Lightning Resistance (0.3%)
@@ -2691,9 +2760,15 @@
     odds 0.003300 +38% to Lightning Resistance worth 15.0075
     odds 0.000100 +27 to Dexterity worth 6.2531
   desecrate_ancient_echoes_full_s | DESECRATE | Dextral Necro + Echoes + Ancient Rib | Omen of Dextral Necromancy + Ancient Rib + Omen of Abyssal Echoes (Full Suffix, min ilvl 40 -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 4.5351d | risky
+    hit  0.318180 Full-Side Echo Unveil 14% reduced Ignite Duration on you | -[Energy Shield: 326 (augmented)] -[58% increased Armour, Evasion and Energy Shield (rune)] -[60% increased effect of Socketed Augment Items (crafted)] +[Energy Shield: 411 (augmented)] +[36% increased Armour, Evasion and Energy Shield (rune)] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[14% reduced Ignite Duration on you (desecrated)]
+    hit  0.014326 Mid +38% to Cold Resistance | -[Energy Shield: 326 (augmented)] -[58% increased Armour, Evasion and Energy Shield (rune)] -[60% increased effect of Socketed Augment Items (crafted)] +[Energy Shield: 411 (augmented)] +[36% increased Armour, Evasion and Energy Shield (rune)] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[+38% to Cold Resistance (desecrated)]
+    miss 0.000828 Miss +38% to Lightning Resistance | -[Energy Shield: 326 (augmented)] -[58% increased Armour, Evasion and Energy Shield (rune)] -[60% increased effect of Socketed Augment Items (crafted)] +[Energy Shield: 411 (augmented)] +[36% increased Armour, Evasion and Energy Shield (rune)] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[+38% to Lightning Resistance (desecrated)]
     hit  0.302438 Full-Side Echo Unveil 14% reduced Ignite Duration on you | -[+42% to Fire Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Crafted Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[14% reduced Ignite Duration on you (desecrated)]
-    hit  0.030896 Mid +38% to Cold Resistance | -[+42% to Fire Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Crafted Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[+38% to Cold Resistance (desecrated)]
-    miss 0.666667 Miss 14% reduced Ignite Duration on you | removes x1.6000 | -[Energy Shield: 326 (augmented)] -[58% increased Armour, Evasion and Energy Shield (rune)] -[60% increased effect of Socketed Augment Items (crafted)] +[Energy Shield: 411 (augmented)] +[36% increased Armour, Evasion and Energy Shield (rune)] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[14% reduced Ignite Duration on you (desecrated)]
+    hit  0.026319 Mid +38% to Cold Resistance | -[+42% to Fire Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Crafted Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[+38% to Cold Resistance (desecrated)]
+    miss 0.004577 Miss +38% to Fire Resistance | -[+42% to Fire Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Crafted Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[+38% to Fire Resistance (desecrated)]
+    hit  0.311025 Full-Side Echo Unveil 14% reduced Ignite Duration on you | -[+24% to Chaos Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Crafted Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[14% reduced Ignite Duration on you (desecrated)]
+    hit  0.019991 Mid +38% to Cold Resistance | -[+24% to Chaos Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Crafted Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[+38% to Cold Resistance (desecrated)]
+    miss 0.002317 Miss +38% to Lightning Resistance | -[+24% to Chaos Resistance] +[{ Prefix Modifier }] +[{ Prefix Modifier }] +[{ Crafted Suffix Modifier }] +[{ Suffix Modifier }] +[{ Desecrated Suffix Modifier }] +[+38% to Lightning Resistance (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Ancient Rib (min ilvl 40; replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Exact poe2db pool (5 mods): 14% reduced Ignite Duration on you (93.2%) · +38% to Cold Resistance (6.1%) · +38% to Fire Resistance (0.4%) · +38% to Lightning Resistance (0.3%)
@@ -3314,9 +3389,14 @@
     step Apply Essence of the Breach directly (3/3 Prefixes full -> 0 Omen needed)
     step Apply ~17x Necrotic Catalyst to reach Q34% (Q34% Necrotic Catalyst)
   desecrate_full_p | DESECRATE | Sinistral Necro + Preserved Collarbone | Omen of Sinistral Necromancy + Preserved Collarbone (Full Prefix -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 1 of 3 unfractured Prefixes | 0.4485d | risky
+    hit  0.317818 Full-Side Unveil +85 to maximum Life | -[+45 to Spirit] +[+85 to maximum Life (desecrated)]
+    hit  0.013382 Mid +45 to Spirit | -[+45 to Spirit] +[+45 to Spirit (desecrated)]
+    miss 0.002133 Miss 42% increased Energy Shield from Equipp... | -[+45 to Spirit] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
     hit  0.313358 Full-Side Unveil +70 to Accuracy Rating | -[+74 to Accuracy Rating] +[+70 to Accuracy Rating (desecrated)]
-    hit  0.317818 Mid +85 to maximum Life | -[+45 to Spirit] +[+85 to maximum Life (desecrated)]
-    miss 0.368824 Miss +85 to maximum Life | removes x1.0000 | -[+74 to Accuracy Rating] +[+85 to maximum Life (desecrated)]
+    hit  0.017842 Mid +85 to maximum Life | -[+74 to Accuracy Rating] +[+85 to maximum Life (desecrated)]
+    miss 0.002133 Miss 42% increased Energy Shield from Equipp... | -[+74 to Accuracy Rating] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    hit  0.331200 Full-Side Unveil +85 to maximum Life | -[42% increased maximum Energy Shield] +[+85 to maximum Life (desecrated)]
+    miss 0.002133 Miss 42% increased Energy Shield from Equipp... | -[42% increased maximum Energy Shield] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
     step Activate Omen of Sinistral Necromancy + apply Preserved Collarbone (replaces 1 of 3 unfractured Prefixes with veiled Prefix)
     step Unveil best of 3 options at Well of Souls
     step Estimated odds from the poe2db pool (4 mods; assumes Well of Souls split, equal Desecrated weights): +85 to maximum Life (66.7%) · +70 to Accuracy Rating (31.3%) · +45 to Spirit (1.3%) · 42% increased Energy Shield from Equipp... (0.6%)
@@ -3333,9 +3413,14 @@
     step Exact poe2db pool (1 mods): 42% increased Energy Shield from Equipp... (100.0%)
     odds 1.000000 42% increased Energy Shield from Equipped Body Armour (lord) worth 15.0075
   desecrate_ancient_full_p | DESECRATE | Sinistral Necro + Ancient Collarbone | Omen of Sinistral Necromancy + Ancient Collarbone (Full Prefix, min ilvl 40 -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 1 of 3 unfractured Prefixes | 2.1418d | risky
+    hit  0.317818 Full-Side Unveil +85 to maximum Life | -[+45 to Spirit] +[+85 to maximum Life (desecrated)]
+    hit  0.013382 Mid +45 to Spirit | -[+45 to Spirit] +[+45 to Spirit (desecrated)]
+    miss 0.002133 Miss 42% increased Energy Shield from Equipp... | -[+45 to Spirit] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
     hit  0.313358 Full-Side Unveil +70 to Accuracy Rating | -[+74 to Accuracy Rating] +[+70 to Accuracy Rating (desecrated)]
-    hit  0.317818 Mid +85 to maximum Life | -[+45 to Spirit] +[+85 to maximum Life (desecrated)]
-    miss 0.368824 Miss +85 to maximum Life | removes x1.0000 | -[+74 to Accuracy Rating] +[+85 to maximum Life (desecrated)]
+    hit  0.017842 Mid +85 to maximum Life | -[+74 to Accuracy Rating] +[+85 to maximum Life (desecrated)]
+    miss 0.002133 Miss 42% increased Energy Shield from Equipp... | -[+74 to Accuracy Rating] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    hit  0.331200 Full-Side Unveil +85 to maximum Life | -[42% increased maximum Energy Shield] +[+85 to maximum Life (desecrated)]
+    miss 0.002133 Miss 42% increased Energy Shield from Equipp... | -[42% increased maximum Energy Shield] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
     step Activate Omen of Sinistral Necromancy + apply Ancient Collarbone (min ilvl 40; replaces 1 of 3 unfractured Prefixes with veiled Prefix)
     step Unveil best of 3 options at Well of Souls
     step Estimated odds from the poe2db pool (4 mods; assumes Well of Souls split, equal Desecrated weights): +85 to maximum Life (66.7%) · +70 to Accuracy Rating (31.3%) · +45 to Spirit (1.3%) · 42% increased Energy Shield from Equipp... (0.6%)
@@ -3344,9 +3429,14 @@
     odds 0.013400 +45 to Spirit worth 15.0075
     odds 0.006400 42% increased Energy Shield from Equipped Body Armour (lord) worth 15.0075
   desecrate_echoes_full_p | DESECRATE | Sinistral Necro + Echoes + Preserved Collarbone | Omen of Sinistral Necromancy + Preserved Collarbone + Omen of Abyssal Echoes (Full Prefix -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 1 of 3 unfractured Prefixes | 3.2485d | risky
+    hit  0.332611 Full-Side Echo Unveil +85 to maximum Life | -[+45 to Spirit] +[+85 to maximum Life (desecrated)]
+    hit  0.000709 Mid +45 to Spirit | -[+45 to Spirit] +[+45 to Spirit (desecrated)]
+    miss 0.000014 Miss 42% increased Energy Shield from Equipp... | -[+45 to Spirit] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
     hit  0.332136 Full-Side Echo Unveil +70 to Accuracy Rating | -[+74 to Accuracy Rating] +[+70 to Accuracy Rating (desecrated)]
-    hit  0.332611 Mid +85 to maximum Life | -[+45 to Spirit] +[+85 to maximum Life (desecrated)]
-    miss 0.335253 Miss +85 to maximum Life | removes x1.0000 | -[+74 to Accuracy Rating] +[+85 to maximum Life (desecrated)]
+    hit  0.001183 Mid +85 to maximum Life | -[+74 to Accuracy Rating] +[+85 to maximum Life (desecrated)]
+    miss 0.000014 Miss 42% increased Energy Shield from Equipp... | -[+74 to Accuracy Rating] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    hit  0.333320 Full-Side Echo Unveil +85 to maximum Life | -[42% increased maximum Energy Shield] +[+85 to maximum Life (desecrated)]
+    miss 0.000014 Miss 42% increased Energy Shield from Equipp... | -[42% increased maximum Energy Shield] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
     step Activate Omen of Sinistral Necromancy + apply Preserved Collarbone (replaces 1 of 3 unfractured Prefixes with veiled Prefix)
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Estimated odds from the poe2db pool (4 mods; assumes Well of Souls split, equal Desecrated weights): +85 to maximum Life (66.7%) · +70 to Accuracy Rating (33.2%) · +45 to Spirit (0.1%) · 42% increased Energy Shield from Equipp... (0.0%)
@@ -3355,9 +3445,14 @@
     odds 0.000700 +45 to Spirit worth 15.0075
     odds 0.000000 42% increased Energy Shield from Equipped Body Armour (lord) worth 15.0075
   desecrate_ancient_echoes_full_p | DESECRATE | Sinistral Necro + Echoes + Ancient Collarbone | Omen of Sinistral Necromancy + Ancient Collarbone + Omen of Abyssal Echoes (Full Prefix, min ilvl 40 -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 1 of 3 unfractured Prefixes | 4.9418d | risky
+    hit  0.332611 Full-Side Echo Unveil +85 to maximum Life | -[+45 to Spirit] +[+85 to maximum Life (desecrated)]
+    hit  0.000709 Mid +45 to Spirit | -[+45 to Spirit] +[+45 to Spirit (desecrated)]
+    miss 0.000014 Miss 42% increased Energy Shield from Equipp... | -[+45 to Spirit] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
     hit  0.332136 Full-Side Echo Unveil +70 to Accuracy Rating | -[+74 to Accuracy Rating] +[+70 to Accuracy Rating (desecrated)]
-    hit  0.332611 Mid +85 to maximum Life | -[+45 to Spirit] +[+85 to maximum Life (desecrated)]
-    miss 0.335253 Miss +85 to maximum Life | removes x1.0000 | -[+74 to Accuracy Rating] +[+85 to maximum Life (desecrated)]
+    hit  0.001183 Mid +85 to maximum Life | -[+74 to Accuracy Rating] +[+85 to maximum Life (desecrated)]
+    miss 0.000014 Miss 42% increased Energy Shield from Equipp... | -[+74 to Accuracy Rating] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    hit  0.333320 Full-Side Echo Unveil +85 to maximum Life | -[42% increased maximum Energy Shield] +[+85 to maximum Life (desecrated)]
+    miss 0.000014 Miss 42% increased Energy Shield from Equipp... | -[42% increased maximum Energy Shield] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
     step Activate Omen of Sinistral Necromancy + apply Ancient Collarbone (min ilvl 40; replaces 1 of 3 unfractured Prefixes with veiled Prefix)
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Estimated odds from the poe2db pool (4 mods; assumes Well of Souls split, equal Desecrated weights): +85 to maximum Life (66.7%) · +70 to Accuracy Rating (33.2%) · +45 to Spirit (0.1%) · 42% increased Energy Shield from Equipp... (0.0%)
@@ -3366,32 +3461,32 @@
     odds 0.000700 +45 to Spirit worth 15.0075
     odds 0.000000 42% increased Energy Shield from Equipped Body Armour (lord) worth 15.0075
   desecrate_full_s | DESECRATE | Dextral Necro + Preserved Collarbone | Omen of Dextral Necromancy + Preserved Collarbone (Full Suffix -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 0.1618d | risky
+    hit  0.333333 Full-Side Unveil +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
     hit  0.333333 Full-Side Unveil +38% to Fire Resistance | -[+41% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
-    hit  0.333333 Mid +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Preserved Collarbone (replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Unveil best of 3 options at Well of Souls
     step Exact poe2db pool (2 mods): +3 to Level of all Minion Skills (33.3%) · +38% to Fire Resistance (33.3%)
     odds 0.333300 +3 to Level of all Minion Skills worth 15.0075
     odds 0.333300 +38% to Fire Resistance worth 15.0075
   desecrate_ancient_full_s | DESECRATE | Dextral Necro + Ancient Collarbone | Omen of Dextral Necromancy + Ancient Collarbone (Full Suffix, min ilvl 40 -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 1.8551d | risky
+    hit  0.333333 Full-Side Unveil +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
     hit  0.333333 Full-Side Unveil +38% to Fire Resistance | -[+41% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
-    hit  0.333333 Mid +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Ancient Collarbone (min ilvl 40; replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Unveil best of 3 options at Well of Souls
     step Exact poe2db pool (2 mods): +3 to Level of all Minion Skills (33.3%) · +38% to Fire Resistance (33.3%)
     odds 0.333300 +3 to Level of all Minion Skills worth 15.0075
     odds 0.333300 +38% to Fire Resistance worth 15.0075
   desecrate_echoes_full_s | DESECRATE | Dextral Necro + Echoes + Preserved Collarbone | Omen of Dextral Necromancy + Preserved Collarbone + Omen of Abyssal Echoes (Full Suffix -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 2.9618d | risky
+    hit  0.333333 Full-Side Echo Unveil +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
     hit  0.333333 Full-Side Echo Unveil +38% to Fire Resistance | -[+41% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
-    hit  0.333333 Mid +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Preserved Collarbone (replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Exact poe2db pool (2 mods): +3 to Level of all Minion Skills (33.3%) · +38% to Fire Resistance (33.3%)
     odds 0.333300 +3 to Level of all Minion Skills worth 15.0075
     odds 0.333300 +38% to Fire Resistance worth 15.0075
   desecrate_ancient_echoes_full_s | DESECRATE | Dextral Necro + Echoes + Ancient Collarbone | Omen of Dextral Necromancy + Ancient Collarbone + Omen of Abyssal Echoes (Full Suffix, min ilvl 40 -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 4.6551d | risky
+    hit  0.333333 Full-Side Echo Unveil +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
     hit  0.333333 Full-Side Echo Unveil +38% to Fire Resistance | -[+41% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
-    hit  0.333333 Mid +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Ancient Collarbone (min ilvl 40; replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Exact poe2db pool (2 mods): +3 to Level of all Minion Skills (33.3%) · +38% to Fire Resistance (33.3%)
@@ -3447,9 +3542,12 @@
     step Apply Essence of the Breach directly (3/3 Prefixes full -> 0 Omen needed)
     step Apply ~17x Necrotic Catalyst to reach Q34% (Q34% Necrotic Catalyst)
   desecrate_full_p | DESECRATE | Sinistral Necro + Preserved Collarbone | Omen of Sinistral Necromancy + Preserved Collarbone (Full Prefix -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 1 of 3 unfractured Prefixes | 0.4485d | risky
-    hit  0.617794 Full-Side Unveil +85 to maximum Life | -[+45 to Spirit] +[+85 to maximum Life (desecrated)]
-    hit  0.364558 Mid +85 to maximum Life | -[42% increased maximum Energy Shield] +[+85 to maximum Life (desecrated)]
-    miss 0.017648 Miss +45 to Spirit | removes x1.1000 | -[+45 to Spirit] +[+45 to Spirit (desecrated)]
+    hit  0.317818 Full-Side Unveil +85 to maximum Life | -[+45 to Spirit] +[+85 to maximum Life (desecrated)]
+    miss 0.015515 Miss +45 to Spirit | -[+45 to Spirit] +[+45 to Spirit (desecrated)]
+    hit  0.299976 Full-Side Unveil +85 to maximum Life | -[+74 to Accuracy Rating] +[+85 to maximum Life (desecrated)]
+    miss 0.033358 Miss +70 to Accuracy Rating | -[+74 to Accuracy Rating] +[+70 to Accuracy Rating (desecrated)]
+    hit  0.331200 Full-Side Unveil +85 to maximum Life | -[42% increased maximum Energy Shield] +[+85 to maximum Life (desecrated)]
+    miss 0.002133 Miss 42% increased Energy Shield from Equipp... | -[42% increased maximum Energy Shield] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
     step Activate Omen of Sinistral Necromancy + apply Preserved Collarbone (replaces 1 of 3 unfractured Prefixes with veiled Prefix)
     step Unveil best of 3 options at Well of Souls
     step Estimated odds from the poe2db pool (4 mods; assumes Well of Souls split, equal Desecrated weights): +85 to maximum Life (94.9%) · +70 to Accuracy Rating (3.1%) · 42% increased Energy Shield from Equipp... (0.6%) · +45 to Spirit (1.3%)
@@ -3458,16 +3556,20 @@
     odds 0.006400 42% increased Energy Shield from Equipped Body Armour (lord) worth 18.7594
     odds 0.013400 +45 to Spirit worth 13.6432
   desecrate_kurgal_full_p | DESECRATE | Sinistral Necro + Blackblooded + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Preserved Collarbone (Full Prefix -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 100% (3 Kurgal): 42% increased Energy Shield from Equipp... -> replaces 1 of 3 unfractured Prefixes | 0.4862d | risky
-    hit  0.333333 Mid 42% increased Energy Shield from Equipp... | -[+74 to Accuracy Rating] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
-    miss 0.666667 Miss 42% increased Energy Shield from Equipp... | removes x1.1000 | -[+45 to Spirit] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    hit  0.333333 Full-Side Lord Unveil 42% increased Energy Shield from Equipp... | -[+45 to Spirit] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    hit  0.333333 Full-Side Lord Unveil 42% increased Energy Shield from Equipp... | -[+74 to Accuracy Rating] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    hit  0.333333 Full-Side Lord Unveil 42% increased Energy Shield from Equipp... | -[42% increased maximum Energy Shield] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
     step Activate Omen of Sinistral Necromancy + Omen of the Blackblooded + apply Preserved Collarbone (replaces 1 of 3 unfractured Prefixes with veiled Prefix)
     step 100% guaranteed (3/3 Kurgal options — all shown at Well): 42% increased Energy Shield from Equipp... | Invocated Spells have 15% chance to con... | 20% increased Spell Damage while on Ful...
     step Exact poe2db pool (1 mods): 42% increased Energy Shield from Equipp... (100.0%)
     odds 1.000000 42% increased Energy Shield from Equipped Body Armour (lord) worth 18.7594
   desecrate_ancient_full_p | DESECRATE | Sinistral Necro + Ancient Collarbone | Omen of Sinistral Necromancy + Ancient Collarbone (Full Prefix, min ilvl 40 -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 1 of 3 unfractured Prefixes | 2.1418d | risky
-    hit  0.617794 Full-Side Unveil +85 to maximum Life | -[+45 to Spirit] +[+85 to maximum Life (desecrated)]
-    hit  0.364558 Mid +85 to maximum Life | -[42% increased maximum Energy Shield] +[+85 to maximum Life (desecrated)]
-    miss 0.017648 Miss +45 to Spirit | removes x1.1000 | -[+45 to Spirit] +[+45 to Spirit (desecrated)]
+    hit  0.317818 Full-Side Unveil +85 to maximum Life | -[+45 to Spirit] +[+85 to maximum Life (desecrated)]
+    miss 0.015515 Miss +45 to Spirit | -[+45 to Spirit] +[+45 to Spirit (desecrated)]
+    hit  0.299976 Full-Side Unveil +85 to maximum Life | -[+74 to Accuracy Rating] +[+85 to maximum Life (desecrated)]
+    miss 0.033358 Miss +70 to Accuracy Rating | -[+74 to Accuracy Rating] +[+70 to Accuracy Rating (desecrated)]
+    hit  0.331200 Full-Side Unveil +85 to maximum Life | -[42% increased maximum Energy Shield] +[+85 to maximum Life (desecrated)]
+    miss 0.002133 Miss 42% increased Energy Shield from Equipp... | -[42% increased maximum Energy Shield] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
     step Activate Omen of Sinistral Necromancy + apply Ancient Collarbone (min ilvl 40; replaces 1 of 3 unfractured Prefixes with veiled Prefix)
     step Unveil best of 3 options at Well of Souls
     step Estimated odds from the poe2db pool (4 mods; assumes Well of Souls split, equal Desecrated weights): +85 to maximum Life (94.9%) · +70 to Accuracy Rating (3.1%) · 42% increased Energy Shield from Equipp... (0.6%) · +45 to Spirit (1.3%)
@@ -3476,9 +3578,12 @@
     odds 0.006400 42% increased Energy Shield from Equipped Body Armour (lord) worth 18.7594
     odds 0.013400 +45 to Spirit worth 13.6432
   desecrate_echoes_full_p | DESECRATE | Sinistral Necro + Echoes + Preserved Collarbone | Omen of Sinistral Necromancy + Preserved Collarbone + Omen of Abyssal Echoes (Full Prefix -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 1 of 3 unfractured Prefixes | 3.2485d | risky
-    hit  0.662606 Full-Side Echo Unveil +85 to maximum Life | -[+45 to Spirit] +[+85 to maximum Life (desecrated)]
-    hit  0.336658 Mid +85 to maximum Life | -[42% increased maximum Energy Shield] +[+85 to maximum Life (desecrated)]
-    miss 0.000736 Miss +45 to Spirit | removes x1.1000 | -[+45 to Spirit] +[+45 to Spirit (desecrated)]
+    hit  0.332611 Full-Side Echo Unveil +85 to maximum Life | -[+45 to Spirit] +[+85 to maximum Life (desecrated)]
+    miss 0.000722 Miss +45 to Spirit | -[+45 to Spirit] +[+45 to Spirit (desecrated)]
+    hit  0.329995 Full-Side Echo Unveil +85 to maximum Life | -[+74 to Accuracy Rating] +[+85 to maximum Life (desecrated)]
+    miss 0.003338 Miss +70 to Accuracy Rating | -[+74 to Accuracy Rating] +[+70 to Accuracy Rating (desecrated)]
+    hit  0.333320 Full-Side Echo Unveil +85 to maximum Life | -[42% increased maximum Energy Shield] +[+85 to maximum Life (desecrated)]
+    miss 0.000014 Miss 42% increased Energy Shield from Equipp... | -[42% increased maximum Energy Shield] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
     step Activate Omen of Sinistral Necromancy + apply Preserved Collarbone (replaces 1 of 3 unfractured Prefixes with veiled Prefix)
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Estimated odds from the poe2db pool (4 mods; assumes Well of Souls split, equal Desecrated weights): +85 to maximum Life (99.6%) · +70 to Accuracy Rating (0.3%) · 42% increased Energy Shield from Equipp... (0.0%) · +45 to Spirit (0.1%)
@@ -3487,9 +3592,12 @@
     odds 0.000000 42% increased Energy Shield from Equipped Body Armour (lord) worth 18.7594
     odds 0.000700 +45 to Spirit worth 13.6432
   desecrate_ancient_echoes_full_p | DESECRATE | Sinistral Necro + Echoes + Ancient Collarbone | Omen of Sinistral Necromancy + Ancient Collarbone + Omen of Abyssal Echoes (Full Prefix, min ilvl 40 -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 1 of 3 unfractured Prefixes | 4.9418d | risky
-    hit  0.662606 Full-Side Echo Unveil +85 to maximum Life | -[+45 to Spirit] +[+85 to maximum Life (desecrated)]
-    hit  0.336658 Mid +85 to maximum Life | -[42% increased maximum Energy Shield] +[+85 to maximum Life (desecrated)]
-    miss 0.000736 Miss +45 to Spirit | removes x1.1000 | -[+45 to Spirit] +[+45 to Spirit (desecrated)]
+    hit  0.332611 Full-Side Echo Unveil +85 to maximum Life | -[+45 to Spirit] +[+85 to maximum Life (desecrated)]
+    miss 0.000722 Miss +45 to Spirit | -[+45 to Spirit] +[+45 to Spirit (desecrated)]
+    hit  0.329995 Full-Side Echo Unveil +85 to maximum Life | -[+74 to Accuracy Rating] +[+85 to maximum Life (desecrated)]
+    miss 0.003338 Miss +70 to Accuracy Rating | -[+74 to Accuracy Rating] +[+70 to Accuracy Rating (desecrated)]
+    hit  0.333320 Full-Side Echo Unveil +85 to maximum Life | -[42% increased maximum Energy Shield] +[+85 to maximum Life (desecrated)]
+    miss 0.000014 Miss 42% increased Energy Shield from Equipp... | -[42% increased maximum Energy Shield] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
     step Activate Omen of Sinistral Necromancy + apply Ancient Collarbone (min ilvl 40; replaces 1 of 3 unfractured Prefixes with veiled Prefix)
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Estimated odds from the poe2db pool (4 mods; assumes Well of Souls split, equal Desecrated weights): +85 to maximum Life (99.6%) · +70 to Accuracy Rating (0.3%) · 42% increased Energy Shield from Equipp... (0.0%) · +45 to Spirit (0.1%)
@@ -3498,32 +3606,32 @@
     odds 0.000000 42% increased Energy Shield from Equipped Body Armour (lord) worth 18.7594
     odds 0.000700 +45 to Spirit worth 13.6432
   desecrate_full_s | DESECRATE | Dextral Necro + Preserved Collarbone | Omen of Dextral Necromancy + Preserved Collarbone (Full Suffix -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 0.1618d | risky
-    hit  0.333333 Mid +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
-    miss 0.333333 Miss +38% to Fire Resistance | removes x2.4000 | -[+41% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
+    hit  0.333333 Full-Side Unveil +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
+    hit  0.333333 Full-Side Unveil +38% to Fire Resistance | -[+41% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Preserved Collarbone (replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Unveil best of 3 options at Well of Souls
     step Exact poe2db pool (2 mods): +3 to Level of all Minion Skills (33.3%) · +38% to Fire Resistance (33.3%)
     odds 0.333300 +3 to Level of all Minion Skills worth 15.0075
     odds 0.333300 +38% to Fire Resistance worth 6.2531
   desecrate_ancient_full_s | DESECRATE | Dextral Necro + Ancient Collarbone | Omen of Dextral Necromancy + Ancient Collarbone (Full Suffix, min ilvl 40 -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 1.8551d | risky
-    hit  0.333333 Mid +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
-    miss 0.333333 Miss +38% to Fire Resistance | removes x2.4000 | -[+41% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
+    hit  0.333333 Full-Side Unveil +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
+    hit  0.333333 Full-Side Unveil +38% to Fire Resistance | -[+41% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Ancient Collarbone (min ilvl 40; replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Unveil best of 3 options at Well of Souls
     step Exact poe2db pool (2 mods): +3 to Level of all Minion Skills (33.3%) · +38% to Fire Resistance (33.3%)
     odds 0.333300 +3 to Level of all Minion Skills worth 15.0075
     odds 0.333300 +38% to Fire Resistance worth 6.2531
   desecrate_echoes_full_s | DESECRATE | Dextral Necro + Echoes + Preserved Collarbone | Omen of Dextral Necromancy + Preserved Collarbone + Omen of Abyssal Echoes (Full Suffix -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 2.9618d | risky
-    hit  0.333333 Mid +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
-    miss 0.333333 Miss +38% to Fire Resistance | removes x2.4000 | -[+41% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
+    hit  0.333333 Full-Side Echo Unveil +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
+    hit  0.333333 Full-Side Echo Unveil +38% to Fire Resistance | -[+41% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Preserved Collarbone (replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Exact poe2db pool (2 mods): +3 to Level of all Minion Skills (33.3%) · +38% to Fire Resistance (33.3%)
     odds 0.333300 +3 to Level of all Minion Skills worth 15.0075
     odds 0.333300 +38% to Fire Resistance worth 6.2531
   desecrate_ancient_echoes_full_s | DESECRATE | Dextral Necro + Echoes + Ancient Collarbone | Omen of Dextral Necromancy + Ancient Collarbone + Omen of Abyssal Echoes (Full Suffix, min ilvl 40 -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 4.6551d | risky
-    hit  0.333333 Mid +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
-    miss 0.333333 Miss +38% to Fire Resistance | removes x2.4000 | -[+41% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
+    hit  0.333333 Full-Side Echo Unveil +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
+    hit  0.333333 Full-Side Echo Unveil +38% to Fire Resistance | -[+41% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Ancient Collarbone (min ilvl 40; replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Exact poe2db pool (2 mods): +3 to Level of all Minion Skills (33.3%) · +38% to Fire Resistance (33.3%)
@@ -3613,9 +3721,14 @@
     step Apply Essence of the Breach directly (3/3 Prefixes full -> 0 Omen needed)
     step Apply ~17x Necrotic Catalyst to reach Q34% (Q34% Necrotic Catalyst)
   desecrate_full_p | DESECRATE | Sinistral Necro + Preserved Collarbone | Omen of Sinistral Necromancy + Preserved Collarbone (Full Prefix -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 1 of 3 unfractured Prefixes | 0.4485d | risky
+    hit  0.317818 Full-Side Unveil +85 to maximum Life | -[+45 to Spirit] +[+85 to maximum Life (desecrated)]
+    hit  0.013382 Mid +45 to Spirit | -[+45 to Spirit] +[+45 to Spirit (desecrated)]
+    miss 0.002133 Miss 42% increased Energy Shield from Equipp... | -[+45 to Spirit] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
     hit  0.313358 Full-Side Unveil +70 to Accuracy Rating | -[+74 to Accuracy Rating] +[+70 to Accuracy Rating (desecrated)]
-    hit  0.317818 Mid +85 to maximum Life | -[+45 to Spirit] +[+85 to maximum Life (desecrated)]
-    miss 0.368824 Miss +85 to maximum Life | removes x1.0000 | -[+74 to Accuracy Rating] +[+85 to maximum Life (desecrated)]
+    hit  0.017842 Mid +85 to maximum Life | -[+74 to Accuracy Rating] +[+85 to maximum Life (desecrated)]
+    miss 0.002133 Miss 42% increased Energy Shield from Equipp... | -[+74 to Accuracy Rating] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    hit  0.331200 Full-Side Unveil +85 to maximum Life | -[42% increased maximum Energy Shield] +[+85 to maximum Life (desecrated)]
+    miss 0.002133 Miss 42% increased Energy Shield from Equipp... | -[42% increased maximum Energy Shield] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
     step Activate Omen of Sinistral Necromancy + apply Preserved Collarbone (replaces 1 of 3 unfractured Prefixes with veiled Prefix)
     step Unveil best of 3 options at Well of Souls
     step Estimated odds from the poe2db pool (4 mods; assumes Well of Souls split, equal Desecrated weights): +85 to maximum Life (66.7%) · +70 to Accuracy Rating (31.3%) · +45 to Spirit (1.3%) · 42% increased Energy Shield from Equipp... (0.6%)
@@ -3632,9 +3745,14 @@
     step Exact poe2db pool (1 mods): 42% increased Energy Shield from Equipp... (100.0%)
     odds 1.000000 42% increased Energy Shield from Equipped Body Armour (lord) worth 1.0005
   desecrate_ancient_full_p | DESECRATE | Sinistral Necro + Ancient Collarbone | Omen of Sinistral Necromancy + Ancient Collarbone (Full Prefix, min ilvl 40 -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 1 of 3 unfractured Prefixes | 2.1418d | risky
+    hit  0.317818 Full-Side Unveil +85 to maximum Life | -[+45 to Spirit] +[+85 to maximum Life (desecrated)]
+    hit  0.013382 Mid +45 to Spirit | -[+45 to Spirit] +[+45 to Spirit (desecrated)]
+    miss 0.002133 Miss 42% increased Energy Shield from Equipp... | -[+45 to Spirit] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
     hit  0.313358 Full-Side Unveil +70 to Accuracy Rating | -[+74 to Accuracy Rating] +[+70 to Accuracy Rating (desecrated)]
-    hit  0.317818 Mid +85 to maximum Life | -[+45 to Spirit] +[+85 to maximum Life (desecrated)]
-    miss 0.368824 Miss +85 to maximum Life | removes x1.0000 | -[+74 to Accuracy Rating] +[+85 to maximum Life (desecrated)]
+    hit  0.017842 Mid +85 to maximum Life | -[+74 to Accuracy Rating] +[+85 to maximum Life (desecrated)]
+    miss 0.002133 Miss 42% increased Energy Shield from Equipp... | -[+74 to Accuracy Rating] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    hit  0.331200 Full-Side Unveil +85 to maximum Life | -[42% increased maximum Energy Shield] +[+85 to maximum Life (desecrated)]
+    miss 0.002133 Miss 42% increased Energy Shield from Equipp... | -[42% increased maximum Energy Shield] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
     step Activate Omen of Sinistral Necromancy + apply Ancient Collarbone (min ilvl 40; replaces 1 of 3 unfractured Prefixes with veiled Prefix)
     step Unveil best of 3 options at Well of Souls
     step Estimated odds from the poe2db pool (4 mods; assumes Well of Souls split, equal Desecrated weights): +85 to maximum Life (66.7%) · +70 to Accuracy Rating (31.3%) · +45 to Spirit (1.3%) · 42% increased Energy Shield from Equipp... (0.6%)
@@ -3643,9 +3761,14 @@
     odds 0.013400 +45 to Spirit worth 1.0005
     odds 0.006400 42% increased Energy Shield from Equipped Body Armour (lord) worth 1.0005
   desecrate_echoes_full_p | DESECRATE | Sinistral Necro + Echoes + Preserved Collarbone | Omen of Sinistral Necromancy + Preserved Collarbone + Omen of Abyssal Echoes (Full Prefix -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 1 of 3 unfractured Prefixes | 3.2485d | risky
+    hit  0.332611 Full-Side Echo Unveil +85 to maximum Life | -[+45 to Spirit] +[+85 to maximum Life (desecrated)]
+    hit  0.000709 Mid +45 to Spirit | -[+45 to Spirit] +[+45 to Spirit (desecrated)]
+    miss 0.000014 Miss 42% increased Energy Shield from Equipp... | -[+45 to Spirit] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
     hit  0.332136 Full-Side Echo Unveil +70 to Accuracy Rating | -[+74 to Accuracy Rating] +[+70 to Accuracy Rating (desecrated)]
-    hit  0.332611 Mid +85 to maximum Life | -[+45 to Spirit] +[+85 to maximum Life (desecrated)]
-    miss 0.335253 Miss +85 to maximum Life | removes x1.0000 | -[+74 to Accuracy Rating] +[+85 to maximum Life (desecrated)]
+    hit  0.001183 Mid +85 to maximum Life | -[+74 to Accuracy Rating] +[+85 to maximum Life (desecrated)]
+    miss 0.000014 Miss 42% increased Energy Shield from Equipp... | -[+74 to Accuracy Rating] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    hit  0.333320 Full-Side Echo Unveil +85 to maximum Life | -[42% increased maximum Energy Shield] +[+85 to maximum Life (desecrated)]
+    miss 0.000014 Miss 42% increased Energy Shield from Equipp... | -[42% increased maximum Energy Shield] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
     step Activate Omen of Sinistral Necromancy + apply Preserved Collarbone (replaces 1 of 3 unfractured Prefixes with veiled Prefix)
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Estimated odds from the poe2db pool (4 mods; assumes Well of Souls split, equal Desecrated weights): +85 to maximum Life (66.7%) · +70 to Accuracy Rating (33.2%) · +45 to Spirit (0.1%) · 42% increased Energy Shield from Equipp... (0.0%)
@@ -3654,9 +3777,14 @@
     odds 0.000700 +45 to Spirit worth 1.0005
     odds 0.000000 42% increased Energy Shield from Equipped Body Armour (lord) worth 1.0005
   desecrate_ancient_echoes_full_p | DESECRATE | Sinistral Necro + Echoes + Ancient Collarbone | Omen of Sinistral Necromancy + Ancient Collarbone + Omen of Abyssal Echoes (Full Prefix, min ilvl 40 -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 1 of 3 unfractured Prefixes | 4.9418d | risky
+    hit  0.332611 Full-Side Echo Unveil +85 to maximum Life | -[+45 to Spirit] +[+85 to maximum Life (desecrated)]
+    hit  0.000709 Mid +45 to Spirit | -[+45 to Spirit] +[+45 to Spirit (desecrated)]
+    miss 0.000014 Miss 42% increased Energy Shield from Equipp... | -[+45 to Spirit] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
     hit  0.332136 Full-Side Echo Unveil +70 to Accuracy Rating | -[+74 to Accuracy Rating] +[+70 to Accuracy Rating (desecrated)]
-    hit  0.332611 Mid +85 to maximum Life | -[+45 to Spirit] +[+85 to maximum Life (desecrated)]
-    miss 0.335253 Miss +85 to maximum Life | removes x1.0000 | -[+74 to Accuracy Rating] +[+85 to maximum Life (desecrated)]
+    hit  0.001183 Mid +85 to maximum Life | -[+74 to Accuracy Rating] +[+85 to maximum Life (desecrated)]
+    miss 0.000014 Miss 42% increased Energy Shield from Equipp... | -[+74 to Accuracy Rating] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    hit  0.333320 Full-Side Echo Unveil +85 to maximum Life | -[42% increased maximum Energy Shield] +[+85 to maximum Life (desecrated)]
+    miss 0.000014 Miss 42% increased Energy Shield from Equipp... | -[42% increased maximum Energy Shield] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
     step Activate Omen of Sinistral Necromancy + apply Ancient Collarbone (min ilvl 40; replaces 1 of 3 unfractured Prefixes with veiled Prefix)
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Estimated odds from the poe2db pool (4 mods; assumes Well of Souls split, equal Desecrated weights): +85 to maximum Life (66.7%) · +70 to Accuracy Rating (33.2%) · +45 to Spirit (0.1%) · 42% increased Energy Shield from Equipp... (0.0%)
@@ -3665,32 +3793,32 @@
     odds 0.000700 +45 to Spirit worth 1.0005
     odds 0.000000 42% increased Energy Shield from Equipped Body Armour (lord) worth 1.0005
   desecrate_full_s | DESECRATE | Dextral Necro + Preserved Collarbone | Omen of Dextral Necromancy + Preserved Collarbone (Full Suffix -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 0.1618d | risky
+    hit  0.333333 Full-Side Unveil +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
     hit  0.333333 Full-Side Unveil +38% to Fire Resistance | -[+41% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
-    hit  0.333333 Mid +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Preserved Collarbone (replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Unveil best of 3 options at Well of Souls
     step Exact poe2db pool (2 mods): +3 to Level of all Minion Skills (33.3%) · +38% to Fire Resistance (33.3%)
     odds 0.333300 +3 to Level of all Minion Skills worth 1.0005
     odds 0.333300 +38% to Fire Resistance worth 1.0005
   desecrate_ancient_full_s | DESECRATE | Dextral Necro + Ancient Collarbone | Omen of Dextral Necromancy + Ancient Collarbone (Full Suffix, min ilvl 40 -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 1.8551d | risky
+    hit  0.333333 Full-Side Unveil +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
     hit  0.333333 Full-Side Unveil +38% to Fire Resistance | -[+41% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
-    hit  0.333333 Mid +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Ancient Collarbone (min ilvl 40; replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Unveil best of 3 options at Well of Souls
     step Exact poe2db pool (2 mods): +3 to Level of all Minion Skills (33.3%) · +38% to Fire Resistance (33.3%)
     odds 0.333300 +3 to Level of all Minion Skills worth 1.0005
     odds 0.333300 +38% to Fire Resistance worth 1.0005
   desecrate_echoes_full_s | DESECRATE | Dextral Necro + Echoes + Preserved Collarbone | Omen of Dextral Necromancy + Preserved Collarbone + Omen of Abyssal Echoes (Full Suffix -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 2.9618d | risky
+    hit  0.333333 Full-Side Echo Unveil +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
     hit  0.333333 Full-Side Echo Unveil +38% to Fire Resistance | -[+41% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
-    hit  0.333333 Mid +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Preserved Collarbone (replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Exact poe2db pool (2 mods): +3 to Level of all Minion Skills (33.3%) · +38% to Fire Resistance (33.3%)
     odds 0.333300 +3 to Level of all Minion Skills worth 1.0005
     odds 0.333300 +38% to Fire Resistance worth 1.0005
   desecrate_ancient_echoes_full_s | DESECRATE | Dextral Necro + Echoes + Ancient Collarbone | Omen of Dextral Necromancy + Ancient Collarbone + Omen of Abyssal Echoes (Full Suffix, min ilvl 40 -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 4.6551d | risky
+    hit  0.333333 Full-Side Echo Unveil +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
     hit  0.333333 Full-Side Echo Unveil +38% to Fire Resistance | -[+41% to Fire Resistance] +[+38% to Fire Resistance (desecrated)]
-    hit  0.333333 Mid +3 to Level of all Minion Skills | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Ancient Collarbone (min ilvl 40; replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Exact poe2db pool (2 mods): +3 to Level of all Minion Skills (33.3%) · +38% to Fire Resistance (33.3%)
@@ -3921,9 +4049,13 @@
     step Apply Essence of the Breach directly (3/3 Prefixes full -> 0 Omen needed)
     step Apply ~17x Necrotic Catalyst to reach Q34% (Q34% Necrotic Catalyst)
   desecrate_full_p | DESECRATE | Sinistral Necro + Preserved Collarbone | Omen of Sinistral Necromancy + Preserved Collarbone (Full Prefix -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 1 of 3 unfractured Prefixes | 0.4485d | risky
+    hit  0.322541 Full-Side Unveil +70 to Accuracy Rating | -[+48 to Spirit] +[+70 to Accuracy Rating (desecrated)]
+    hit  0.008659 Mid +45 to Spirit | -[+48 to Spirit] +[+45 to Spirit (desecrated)]
+    miss 0.002133 Miss 42% increased Energy Shield from Equipp... | -[+48 to Spirit] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
     hit  0.299976 Full-Side Unveil +85 to maximum Life | -[+66 to maximum Life] +[+85 to maximum Life (desecrated)]
-    hit  0.033358 Mid +70 to Accuracy Rating | -[+66 to maximum Life] +[+70 to Accuracy Rating (desecrated)]
-    miss 0.666667 Miss +70 to Accuracy Rating | removes x1.1000 | -[+48 to Spirit] +[+70 to Accuracy Rating (desecrated)]
+    miss 0.033358 Miss +70 to Accuracy Rating | -[+66 to maximum Life] +[+70 to Accuracy Rating (desecrated)]
+    hit  0.331200 Full-Side Unveil +70 to Accuracy Rating | -[+38 to maximum Mana] +[+70 to Accuracy Rating (desecrated)]
+    miss 0.002133 Miss 42% increased Energy Shield from Equipp... | -[+38 to maximum Mana] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
     step Activate Omen of Sinistral Necromancy + apply Preserved Collarbone (replaces 1 of 3 unfractured Prefixes with veiled Prefix)
     step Unveil best of 3 options at Well of Souls
     step Estimated odds from the poe2db pool (4 mods; assumes Well of Souls split, equal Desecrated weights): +85 to maximum Life (30.0%) · +70 to Accuracy Rating (68.5%) · 42% increased Energy Shield from Equipp... (0.6%) · +45 to Spirit (0.9%)
@@ -3932,16 +4064,21 @@
     odds 0.006400 42% increased Energy Shield from Equipped Body Armour (lord) worth 18.7594
     odds 0.008700 +45 to Spirit worth 13.6432
   desecrate_kurgal_full_p | DESECRATE | Sinistral Necro + Blackblooded + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Preserved Collarbone (Full Prefix -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 100% (3 Kurgal): 42% increased Energy Shield from Equipp... -> replaces 1 of 3 unfractured Prefixes | 0.4862d | risky
-    hit  0.333333 Mid 42% increased Energy Shield from Equipp... | -[+66 to maximum Life] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
-    miss 0.666667 Miss 42% increased Energy Shield from Equipp... | removes x1.1000 | -[+48 to Spirit] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    hit  0.333333 Full-Side Lord Unveil 42% increased Energy Shield from Equipp... | -[+48 to Spirit] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    hit  0.333333 Full-Side Lord Unveil 42% increased Energy Shield from Equipp... | -[+66 to maximum Life] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    hit  0.333333 Full-Side Lord Unveil 42% increased Energy Shield from Equipp... | -[+38 to maximum Mana] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
     step Activate Omen of Sinistral Necromancy + Omen of the Blackblooded + apply Preserved Collarbone (replaces 1 of 3 unfractured Prefixes with veiled Prefix)
     step 100% guaranteed (3/3 Kurgal options — all shown at Well): 42% increased Energy Shield from Equipp... | Invocated Spells have 15% chance to con... | 20% increased Spell Damage while on Ful...
     step Exact poe2db pool (1 mods): 42% increased Energy Shield from Equipp... (100.0%)
     odds 1.000000 42% increased Energy Shield from Equipped Body Armour (lord) worth 18.7594
   desecrate_ancient_full_p | DESECRATE | Sinistral Necro + Ancient Collarbone | Omen of Sinistral Necromancy + Ancient Collarbone (Full Prefix, min ilvl 40 -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 1 of 3 unfractured Prefixes | 2.1418d | risky
+    hit  0.322541 Full-Side Unveil +70 to Accuracy Rating | -[+48 to Spirit] +[+70 to Accuracy Rating (desecrated)]
+    hit  0.008659 Mid +45 to Spirit | -[+48 to Spirit] +[+45 to Spirit (desecrated)]
+    miss 0.002133 Miss 42% increased Energy Shield from Equipp... | -[+48 to Spirit] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
     hit  0.299976 Full-Side Unveil +85 to maximum Life | -[+66 to maximum Life] +[+85 to maximum Life (desecrated)]
-    hit  0.033358 Mid +70 to Accuracy Rating | -[+66 to maximum Life] +[+70 to Accuracy Rating (desecrated)]
-    miss 0.666667 Miss +70 to Accuracy Rating | removes x1.1000 | -[+48 to Spirit] +[+70 to Accuracy Rating (desecrated)]
+    miss 0.033358 Miss +70 to Accuracy Rating | -[+66 to maximum Life] +[+70 to Accuracy Rating (desecrated)]
+    hit  0.331200 Full-Side Unveil +70 to Accuracy Rating | -[+38 to maximum Mana] +[+70 to Accuracy Rating (desecrated)]
+    miss 0.002133 Miss 42% increased Energy Shield from Equipp... | -[+38 to maximum Mana] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
     step Activate Omen of Sinistral Necromancy + apply Ancient Collarbone (min ilvl 40; replaces 1 of 3 unfractured Prefixes with veiled Prefix)
     step Unveil best of 3 options at Well of Souls
     step Estimated odds from the poe2db pool (4 mods; assumes Well of Souls split, equal Desecrated weights): +85 to maximum Life (30.0%) · +70 to Accuracy Rating (68.5%) · 42% increased Energy Shield from Equipp... (0.6%) · +45 to Spirit (0.9%)
@@ -3950,9 +4087,13 @@
     odds 0.006400 42% increased Energy Shield from Equipped Body Armour (lord) worth 18.7594
     odds 0.008700 +45 to Spirit worth 13.6432
   desecrate_echoes_full_p | DESECRATE | Sinistral Necro + Echoes + Preserved Collarbone | Omen of Sinistral Necromancy + Preserved Collarbone + Omen of Abyssal Echoes (Full Prefix -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 1 of 3 unfractured Prefixes | 3.2485d | risky
+    hit  0.332984 Full-Side Echo Unveil +70 to Accuracy Rating | -[+48 to Spirit] +[+70 to Accuracy Rating (desecrated)]
+    hit  0.000336 Mid +45 to Spirit | -[+48 to Spirit] +[+45 to Spirit (desecrated)]
+    miss 0.000014 Miss 42% increased Energy Shield from Equipp... | -[+48 to Spirit] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
     hit  0.329995 Full-Side Echo Unveil +85 to maximum Life | -[+66 to maximum Life] +[+85 to maximum Life (desecrated)]
-    hit  0.003338 Mid +70 to Accuracy Rating | -[+66 to maximum Life] +[+70 to Accuracy Rating (desecrated)]
-    miss 0.666667 Miss +70 to Accuracy Rating | removes x1.1000 | -[+48 to Spirit] +[+70 to Accuracy Rating (desecrated)]
+    miss 0.003338 Miss +70 to Accuracy Rating | -[+66 to maximum Life] +[+70 to Accuracy Rating (desecrated)]
+    hit  0.333320 Full-Side Echo Unveil +70 to Accuracy Rating | -[+38 to maximum Mana] +[+70 to Accuracy Rating (desecrated)]
+    miss 0.000014 Miss 42% increased Energy Shield from Equipp... | -[+38 to maximum Mana] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
     step Activate Omen of Sinistral Necromancy + apply Preserved Collarbone (replaces 1 of 3 unfractured Prefixes with veiled Prefix)
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Estimated odds from the poe2db pool (4 mods; assumes Well of Souls split, equal Desecrated weights): +85 to maximum Life (33.0%) · +70 to Accuracy Rating (67.0%) · 42% increased Energy Shield from Equipp... (0.0%) · +45 to Spirit (0.0%)
@@ -3961,9 +4102,13 @@
     odds 0.000000 42% increased Energy Shield from Equipped Body Armour (lord) worth 18.7594
     odds 0.000300 +45 to Spirit worth 13.6432
   desecrate_ancient_echoes_full_p | DESECRATE | Sinistral Necro + Echoes + Ancient Collarbone | Omen of Sinistral Necromancy + Ancient Collarbone + Omen of Abyssal Echoes (Full Prefix, min ilvl 40 -> replaces 1 of 3 unfractured Prefixes) | RAND_P | 1 of 3 unfractured Prefixes | 4.9418d | risky
+    hit  0.332984 Full-Side Echo Unveil +70 to Accuracy Rating | -[+48 to Spirit] +[+70 to Accuracy Rating (desecrated)]
+    hit  0.000336 Mid +45 to Spirit | -[+48 to Spirit] +[+45 to Spirit (desecrated)]
+    miss 0.000014 Miss 42% increased Energy Shield from Equipp... | -[+48 to Spirit] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
     hit  0.329995 Full-Side Echo Unveil +85 to maximum Life | -[+66 to maximum Life] +[+85 to maximum Life (desecrated)]
-    hit  0.003338 Mid +70 to Accuracy Rating | -[+66 to maximum Life] +[+70 to Accuracy Rating (desecrated)]
-    miss 0.666667 Miss +70 to Accuracy Rating | removes x1.1000 | -[+48 to Spirit] +[+70 to Accuracy Rating (desecrated)]
+    miss 0.003338 Miss +70 to Accuracy Rating | -[+66 to maximum Life] +[+70 to Accuracy Rating (desecrated)]
+    hit  0.333320 Full-Side Echo Unveil +70 to Accuracy Rating | -[+38 to maximum Mana] +[+70 to Accuracy Rating (desecrated)]
+    miss 0.000014 Miss 42% increased Energy Shield from Equipp... | -[+38 to maximum Mana] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
     step Activate Omen of Sinistral Necromancy + apply Ancient Collarbone (min ilvl 40; replaces 1 of 3 unfractured Prefixes with veiled Prefix)
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Estimated odds from the poe2db pool (4 mods; assumes Well of Souls split, equal Desecrated weights): +85 to maximum Life (33.0%) · +70 to Accuracy Rating (67.0%) · 42% increased Energy Shield from Equipp... (0.0%) · +45 to Spirit (0.0%)
@@ -3972,29 +4117,33 @@
     odds 0.000000 42% increased Energy Shield from Equipped Body Armour (lord) worth 18.7594
     odds 0.000300 +45 to Spirit worth 13.6432
   desecrate_full_s | DESECRATE | Dextral Necro + Preserved Collarbone | Omen of Dextral Necromancy + Preserved Collarbone (Full Suffix -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 0.1618d | risky
-    hit  0.333333 Mid +38% to Fire Resistance | -[+3 to Level of all Minion Skills] +[+38% to Fire Resistance (desecrated)]
-    miss 0.666667 Miss +38% to Fire Resistance | removes x1.2000 | -[+21% to Chaos Resistance] +[+38% to Fire Resistance (desecrated)]
+    hit  0.333333 Full-Side Unveil +38% to Fire Resistance | -[+3 to Level of all Minion Skills] +[+38% to Fire Resistance (desecrated)]
+    hit  0.333333 Full-Side Unveil +38% to Fire Resistance | -[+39% to Cold Resistance] +[+38% to Fire Resistance (desecrated)]
+    hit  0.333333 Full-Side Unveil +38% to Fire Resistance | -[+21% to Chaos Resistance] +[+38% to Fire Resistance (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Preserved Collarbone (replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Unveil best of 3 options at Well of Souls
     step Exact poe2db pool (1 mods): +38% to Fire Resistance (100.0%)
     odds 1.000000 +38% to Fire Resistance worth 15.0075
   desecrate_ancient_full_s | DESECRATE | Dextral Necro + Ancient Collarbone | Omen of Dextral Necromancy + Ancient Collarbone (Full Suffix, min ilvl 40 -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 1.8551d | risky
-    hit  0.333333 Mid +38% to Fire Resistance | -[+3 to Level of all Minion Skills] +[+38% to Fire Resistance (desecrated)]
-    miss 0.666667 Miss +38% to Fire Resistance | removes x1.2000 | -[+21% to Chaos Resistance] +[+38% to Fire Resistance (desecrated)]
+    hit  0.333333 Full-Side Unveil +38% to Fire Resistance | -[+3 to Level of all Minion Skills] +[+38% to Fire Resistance (desecrated)]
+    hit  0.333333 Full-Side Unveil +38% to Fire Resistance | -[+39% to Cold Resistance] +[+38% to Fire Resistance (desecrated)]
+    hit  0.333333 Full-Side Unveil +38% to Fire Resistance | -[+21% to Chaos Resistance] +[+38% to Fire Resistance (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Ancient Collarbone (min ilvl 40; replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Unveil best of 3 options at Well of Souls
     step Exact poe2db pool (1 mods): +38% to Fire Resistance (100.0%)
     odds 1.000000 +38% to Fire Resistance worth 15.0075
   desecrate_echoes_full_s | DESECRATE | Dextral Necro + Echoes + Preserved Collarbone | Omen of Dextral Necromancy + Preserved Collarbone + Omen of Abyssal Echoes (Full Suffix -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 2.9618d | risky
-    hit  0.333333 Mid +38% to Fire Resistance | -[+3 to Level of all Minion Skills] +[+38% to Fire Resistance (desecrated)]
-    miss 0.666667 Miss +38% to Fire Resistance | removes x1.2000 | -[+21% to Chaos Resistance] +[+38% to Fire Resistance (desecrated)]
+    hit  0.333333 Full-Side Echo Unveil +38% to Fire Resistance | -[+3 to Level of all Minion Skills] +[+38% to Fire Resistance (desecrated)]
+    hit  0.333333 Full-Side Echo Unveil +38% to Fire Resistance | -[+39% to Cold Resistance] +[+38% to Fire Resistance (desecrated)]
+    hit  0.333333 Full-Side Echo Unveil +38% to Fire Resistance | -[+21% to Chaos Resistance] +[+38% to Fire Resistance (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Preserved Collarbone (replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Exact poe2db pool (1 mods): +38% to Fire Resistance (100.0%)
     odds 1.000000 +38% to Fire Resistance worth 15.0075
   desecrate_ancient_echoes_full_s | DESECRATE | Dextral Necro + Echoes + Ancient Collarbone | Omen of Dextral Necromancy + Ancient Collarbone + Omen of Abyssal Echoes (Full Suffix, min ilvl 40 -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 4.6551d | risky
-    hit  0.333333 Mid +38% to Fire Resistance | -[+3 to Level of all Minion Skills] +[+38% to Fire Resistance (desecrated)]
-    miss 0.666667 Miss +38% to Fire Resistance | removes x1.2000 | -[+21% to Chaos Resistance] +[+38% to Fire Resistance (desecrated)]
+    hit  0.333333 Full-Side Echo Unveil +38% to Fire Resistance | -[+3 to Level of all Minion Skills] +[+38% to Fire Resistance (desecrated)]
+    hit  0.333333 Full-Side Echo Unveil +38% to Fire Resistance | -[+39% to Cold Resistance] +[+38% to Fire Resistance (desecrated)]
+    hit  0.333333 Full-Side Echo Unveil +38% to Fire Resistance | -[+21% to Chaos Resistance] +[+38% to Fire Resistance (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Ancient Collarbone (min ilvl 40; replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Exact poe2db pool (1 mods): +38% to Fire Resistance (100.0%)
@@ -4594,9 +4743,15 @@
     odds 0.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
     odds 0.000000 Minions deal 20% increased Damage if you've Hit Recently (lord) worth 15.0075
   desecrate_full_s | DESECRATE | Dextral Necro + Preserved Collarbone | Omen of Dextral Necromancy + Preserved Collarbone (Full Suffix -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 0.1618d | risky
+    hit  0.303950 Full-Side Unveil 10% increased Light Radius | -[Minions have 34% increased Critical Hit Chance] +[10% increased Light Radius (desecrated)]
+    hit  0.021116 Mid +15% to all Elemental Resistances | -[Minions have 34% increased Critical Hit Chance] +[+15% to all Elemental Resistances (desecrated)]
+    miss 0.008267 Miss +24% to Chaos Resistance | -[Minions have 34% increased Critical Hit Chance] +[+24% to Chaos Resistance (desecrated)]
     hit  0.303950 Full-Side Unveil 10% increased Light Radius | -[Minions have +19% to Critical Damage Bonus] +[10% increased Light Radius (desecrated)]
-    hit  0.029383 Mid +15% to all Elemental Resistances | -[Minions have +19% to Critical Damage Bonus] +[+15% to all Elemental Resistances (desecrated)]
-    miss 0.666667 Miss 10% increased Light Radius | removes x1.6000 | -[Minions have 34% increased Critical Hit Chance] +[10% increased Light Radius (desecrated)]
+    hit  0.021116 Mid +15% to all Elemental Resistances | -[Minions have +19% to Critical Damage Bonus] +[+15% to all Elemental Resistances (desecrated)]
+    miss 0.008267 Miss +24% to Chaos Resistance | -[Minions have +19% to Critical Damage Bonus] +[+24% to Chaos Resistance (desecrated)]
+    hit  0.262359 Full-Side Unveil 10% increased Light Radius | -[+39% to Cold Resistance] +[10% increased Light Radius (desecrated)]
+    hit  0.051631 Mid +43% to Cold Resistance | -[+39% to Cold Resistance] +[+43% to Cold Resistance (desecrated)]
+    miss 0.019343 Miss +15% to all Elemental Resistances | -[+39% to Cold Resistance] +[+15% to all Elemental Resistances (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Preserved Collarbone (replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Unveil best of 3 options at Well of Souls
     step Estimated odds from the poe2db pool (6 mods; assumes Well of Souls split, equal Desecrated weights): 10% increased Light Radius (87.0%) · +15% to all Elemental Resistances (5.5%) · +24% to Chaos Resistance (1.7%) · Recover 2% of maximum Life on Kill (0.5%)
@@ -4607,18 +4762,27 @@
     odds 0.001600 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
     odds 0.051600 +43% to Cold Resistance worth 6.2531
   desecrate_ulaman_full_s | DESECRATE | Dextral Necro + Sovereign + Preserved Collarbone | Omen of Dextral Necromancy + Omen of the Sovereign + Preserved Collarbone (Full Suffix -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 75% (4 Ulaman): Recover 2% of maximum Life on Kill -> replaces 1 of 3 unfractured Suffixes | 0.1644d | risky
+    hit  0.250000 Full-Side Lord Unveil Recover 2% of maximum Life on Kill | -[Minions have 34% increased Critical Hit Chance] +[Recover 2% of maximum Life on Kill (desecrated)]
+    miss 0.083333 Miss +15% to Lightning and Chaos Resistances | -[Minions have 34% increased Critical Hit Chance] +[+15% to Lightning and Chaos Resistances (desecrated)]
     hit  0.250000 Full-Side Lord Unveil Recover 2% of maximum Life on Kill | -[Minions have +19% to Critical Damage Bonus] +[Recover 2% of maximum Life on Kill (desecrated)]
-    hit  0.083333 Mid +15% to Lightning and Chaos Resistances | -[Minions have +19% to Critical Damage Bonus] +[+15% to Lightning and Chaos Resistances (desecrated)]
-    miss 0.666667 Miss Recover 2% of maximum Life on Kill | removes x1.6000 | -[Minions have 34% increased Critical Hit Chance] +[Recover 2% of maximum Life on Kill (desecrated)]
+    miss 0.083333 Miss +15% to Lightning and Chaos Resistances | -[Minions have +19% to Critical Damage Bonus] +[+15% to Lightning and Chaos Resistances (desecrated)]
+    hit  0.250000 Full-Side Lord Unveil Recover 2% of maximum Life on Kill | -[+39% to Cold Resistance] +[Recover 2% of maximum Life on Kill (desecrated)]
+    miss 0.083333 Miss +15% to Lightning and Chaos Resistances | -[+39% to Cold Resistance] +[+15% to Lightning and Chaos Resistances (desecrated)]
     step Activate Omen of Dextral Necromancy + Omen of the Sovereign + apply Preserved Collarbone (replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Well shows 3 of 4 Ulaman options (top pick 75%): Recover 2% of maximum Life on Kill | +15% to Lightning and Chaos Resistances | 4% increased Skill Speed | +12 to Strength and Dexterity
     step Estimated odds from the poe2db pool (2 mods; assumes equal Desecrated weights): Recover 2% of maximum Life on Kill (75.0%) · +15% to Lightning and Chaos Resistances (25.0%)
     odds 0.750000 Recover 2% of maximum Life on Kill (lord) worth 15.0075
     odds 0.250000 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
   desecrate_ancient_full_s | DESECRATE | Dextral Necro + Ancient Collarbone | Omen of Dextral Necromancy + Ancient Collarbone (Full Suffix, min ilvl 40 -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 1.8551d | risky
+    hit  0.303950 Full-Side Unveil 10% increased Light Radius | -[Minions have 34% increased Critical Hit Chance] +[10% increased Light Radius (desecrated)]
+    hit  0.021116 Mid +15% to all Elemental Resistances | -[Minions have 34% increased Critical Hit Chance] +[+15% to all Elemental Resistances (desecrated)]
+    miss 0.008267 Miss +24% to Chaos Resistance | -[Minions have 34% increased Critical Hit Chance] +[+24% to Chaos Resistance (desecrated)]
     hit  0.303950 Full-Side Unveil 10% increased Light Radius | -[Minions have +19% to Critical Damage Bonus] +[10% increased Light Radius (desecrated)]
-    hit  0.029383 Mid +15% to all Elemental Resistances | -[Minions have +19% to Critical Damage Bonus] +[+15% to all Elemental Resistances (desecrated)]
-    miss 0.666667 Miss 10% increased Light Radius | removes x1.6000 | -[Minions have 34% increased Critical Hit Chance] +[10% increased Light Radius (desecrated)]
+    hit  0.021116 Mid +15% to all Elemental Resistances | -[Minions have +19% to Critical Damage Bonus] +[+15% to all Elemental Resistances (desecrated)]
+    miss 0.008267 Miss +24% to Chaos Resistance | -[Minions have +19% to Critical Damage Bonus] +[+24% to Chaos Resistance (desecrated)]
+    hit  0.262359 Full-Side Unveil 10% increased Light Radius | -[+39% to Cold Resistance] +[10% increased Light Radius (desecrated)]
+    hit  0.051631 Mid +43% to Cold Resistance | -[+39% to Cold Resistance] +[+43% to Cold Resistance (desecrated)]
+    miss 0.019343 Miss +15% to all Elemental Resistances | -[+39% to Cold Resistance] +[+15% to all Elemental Resistances (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Ancient Collarbone (min ilvl 40; replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Unveil best of 3 options at Well of Souls
     step Estimated odds from the poe2db pool (6 mods; assumes Well of Souls split, equal Desecrated weights): 10% increased Light Radius (87.0%) · +15% to all Elemental Resistances (5.5%) · +24% to Chaos Resistance (1.7%) · Recover 2% of maximum Life on Kill (0.5%)
@@ -4629,9 +4793,15 @@
     odds 0.001600 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
     odds 0.051600 +43% to Cold Resistance worth 6.2531
   desecrate_echoes_full_s | DESECRATE | Dextral Necro + Echoes + Preserved Collarbone | Omen of Dextral Necromancy + Preserved Collarbone + Omen of Abyssal Echoes (Full Suffix -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 2.9618d | risky
+    hit  0.330743 Full-Side Echo Unveil 10% increased Light Radius | -[Minions have 34% increased Critical Hit Chance] +[10% increased Light Radius (desecrated)]
+    hit  0.002385 Mid +15% to all Elemental Resistances | -[Minions have 34% increased Critical Hit Chance] +[+15% to all Elemental Resistances (desecrated)]
+    miss 0.000205 Miss +24% to Chaos Resistance | -[Minions have 34% increased Critical Hit Chance] +[+24% to Chaos Resistance (desecrated)]
     hit  0.330743 Full-Side Echo Unveil 10% increased Light Radius | -[Minions have +19% to Critical Damage Bonus] +[10% increased Light Radius (desecrated)]
-    hit  0.002590 Mid +15% to all Elemental Resistances | -[Minions have +19% to Critical Damage Bonus] +[+15% to all Elemental Resistances (desecrated)]
-    miss 0.666667 Miss 10% increased Light Radius | removes x1.6000 | -[Minions have 34% increased Critical Hit Chance] +[10% increased Light Radius (desecrated)]
+    hit  0.002385 Mid +15% to all Elemental Resistances | -[Minions have +19% to Critical Damage Bonus] +[+15% to all Elemental Resistances (desecrated)]
+    miss 0.000205 Miss +24% to Chaos Resistance | -[Minions have +19% to Critical Damage Bonus] +[+24% to Chaos Resistance (desecrated)]
+    hit  0.318221 Full-Side Echo Unveil 10% increased Light Radius | -[+39% to Cold Resistance] +[10% increased Light Radius (desecrated)]
+    hit  0.013989 Mid +43% to Cold Resistance | -[+39% to Cold Resistance] +[+43% to Cold Resistance (desecrated)]
+    miss 0.001122 Miss +15% to all Elemental Resistances | -[+39% to Cold Resistance] +[+15% to all Elemental Resistances (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Preserved Collarbone (replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Estimated odds from the poe2db pool (6 mods; assumes Well of Souls split, equal Desecrated weights): 10% increased Light Radius (98.0%) · +15% to all Elemental Resistances (0.6%) · +24% to Chaos Resistance (0.1%) · Recover 2% of maximum Life on Kill (0.0%)
@@ -4642,9 +4812,15 @@
     odds 0.000000 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
     odds 0.014000 +43% to Cold Resistance worth 6.2531
   desecrate_ancient_echoes_full_s | DESECRATE | Dextral Necro + Echoes + Ancient Collarbone | Omen of Dextral Necromancy + Ancient Collarbone + Omen of Abyssal Echoes (Full Suffix, min ilvl 40 -> replaces 1 of 3 unfractured Suffixes) | RAND_S | 1 of 3 unfractured Suffixes | 4.6551d | risky
+    hit  0.330743 Full-Side Echo Unveil 10% increased Light Radius | -[Minions have 34% increased Critical Hit Chance] +[10% increased Light Radius (desecrated)]
+    hit  0.002385 Mid +15% to all Elemental Resistances | -[Minions have 34% increased Critical Hit Chance] +[+15% to all Elemental Resistances (desecrated)]
+    miss 0.000205 Miss +24% to Chaos Resistance | -[Minions have 34% increased Critical Hit Chance] +[+24% to Chaos Resistance (desecrated)]
     hit  0.330743 Full-Side Echo Unveil 10% increased Light Radius | -[Minions have +19% to Critical Damage Bonus] +[10% increased Light Radius (desecrated)]
-    hit  0.002590 Mid +15% to all Elemental Resistances | -[Minions have +19% to Critical Damage Bonus] +[+15% to all Elemental Resistances (desecrated)]
-    miss 0.666667 Miss 10% increased Light Radius | removes x1.6000 | -[Minions have 34% increased Critical Hit Chance] +[10% increased Light Radius (desecrated)]
+    hit  0.002385 Mid +15% to all Elemental Resistances | -[Minions have +19% to Critical Damage Bonus] +[+15% to all Elemental Resistances (desecrated)]
+    miss 0.000205 Miss +24% to Chaos Resistance | -[Minions have +19% to Critical Damage Bonus] +[+24% to Chaos Resistance (desecrated)]
+    hit  0.318221 Full-Side Echo Unveil 10% increased Light Radius | -[+39% to Cold Resistance] +[10% increased Light Radius (desecrated)]
+    hit  0.013989 Mid +43% to Cold Resistance | -[+39% to Cold Resistance] +[+43% to Cold Resistance (desecrated)]
+    miss 0.001122 Miss +15% to all Elemental Resistances | -[+39% to Cold Resistance] +[+15% to all Elemental Resistances (desecrated)]
     step Activate Omen of Dextral Necromancy + apply Ancient Collarbone (min ilvl 40; replaces 1 of 3 unfractured Suffixes with veiled Suffix)
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Estimated odds from the poe2db pool (6 mods; assumes Well of Souls split, equal Desecrated weights): 10% increased Light Radius (98.0%) · +15% to all Elemental Resistances (0.6%) · +24% to Chaos Resistance (0.1%) · Recover 2% of maximum Life on Kill (0.0%)

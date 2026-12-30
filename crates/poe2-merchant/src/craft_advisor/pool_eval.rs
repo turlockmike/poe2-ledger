@@ -1343,6 +1343,129 @@ pub fn evaluate_full_side_desecrate_move(
     )
 }
 
+struct RemovalBranch {
+    idx: usize,
+    factor: f64,
+    dist: Vec<(ScoredPoolMod, f64)>,
+    single_dist: Option<Vec<(ScoredPoolMod, f64)>>,
+}
+
+/// Build exact `1/n`-weighted outcomes per disjoint removal branch (`removals.len() > 1`) so
+/// every unfractured modifier on a full `3/3` side retains its exact `1/n` removal probability
+/// mass in `CandidateMove.outcomes` (preventing pooled-bucket collapse from erasing a `1/3`
+/// brick branch such as removing `35% Movement Speed` on Boots).
+fn build_per_removal_outcomes(
+    parsed: &ParsedItem,
+    item_text: &str,
+    branches: &[RemovalBranch],
+    root_unified_div: f64,
+    mark_fractured: bool,
+    mark_desecrated: bool,
+    verb_label: &str,
+) -> Vec<CandidateOutcome> {
+    if branches.is_empty() {
+        return Vec::new();
+    }
+    let inv_n = 1.0 / (branches.len() as f64);
+    let mut outcomes: Vec<CandidateOutcome> = Vec::with_capacity(branches.len() * 2);
+
+    for branch in branches {
+        let b_dist = &branch.dist;
+        if b_dist.is_empty() {
+            continue;
+        }
+        let base_div = value_without(root_unified_div, Some(branch.idx), branch.factor);
+        let ref_div = root_unified_div.max(base_div);
+        let (top_idxs, mid_idxs, miss_idxs) =
+            partition_pool_buckets_idx(b_dist, ref_div, base_div, branch.single_dist.as_deref());
+
+        let p_top: f64 = top_idxs.iter().map(|&i| b_dist[i].1).sum();
+        let p_mid: f64 = mid_idxs.iter().map(|&i| b_dist[i].1).sum();
+        let p_miss: f64 = miss_idxs.iter().map(|&i| b_dist[i].1).sum();
+
+        let synth = |rep: &ScoredPoolMod| {
+            remove_mod_and_add_with_side(
+                item_text,
+                parsed,
+                rep.replaces,
+                Some(&rep.text),
+                Some(rep.side),
+                false,
+                mark_fractured,
+                mark_desecrated || rep.is_desecrated,
+            )
+        };
+
+        if !top_idxs.is_empty()
+            && let Some(rep) = representative_bucket_entry_idx(b_dist, &top_idxs)
+        {
+            outcomes.push(CandidateOutcome {
+                label: format!("{verb_label} {}", short_snippet(&rep.text)),
+                prob: p_top * inv_n,
+                is_hit: true,
+                synthesized_text: Some(synth(rep)),
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            });
+        }
+        if !mid_idxs.is_empty()
+            && let Some(rep) = representative_bucket_entry_idx(b_dist, &mid_idxs)
+        {
+            outcomes.push(CandidateOutcome {
+                label: format!("Mid {}", short_snippet(&rep.text)),
+                prob: p_mid * inv_n,
+                is_hit: true,
+                synthesized_text: Some(synth(rep)),
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            });
+        }
+        if !miss_idxs.is_empty()
+            && let Some(rep) = representative_bucket_entry_idx(b_dist, &miss_idxs)
+        {
+            outcomes.push(CandidateOutcome {
+                label: format!("Miss {}", short_snippet(&rep.text)),
+                prob: p_miss * inv_n,
+                is_hit: false,
+                synthesized_text: Some(synth(rep)),
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            });
+        }
+    }
+    outcomes
+}
+
+/// True iff pooled `summarize_pool_move` outcomes completely omitted at least one unfractured
+/// removal modifier in `removals` (i.e., every synthesized outcome still retains that modifier's
+/// verbatim text, erasing its true `1/n` removal probability mass).
+fn pooled_outcomes_omit_any_removal(
+    parsed: &ParsedItem,
+    removals: &[(usize, f64)],
+    outcomes: &[CandidateOutcome],
+) -> bool {
+    if removals.len() <= 1 || outcomes.is_empty() {
+        return false;
+    }
+    removals.iter().any(|&(idx, _)| {
+        let Some(m) = parsed.mods.get(idx) else {
+            return false;
+        };
+        let first_line = m.text.lines().next().unwrap_or(&m.text).trim();
+        if first_line.is_empty() {
+            return false;
+        }
+        outcomes.iter().all(|o| {
+            o.synthesized_text
+                .as_deref()
+                .is_some_and(|txt| txt.contains(first_line))
+        })
+    })
+}
+
 /// Evaluate a full-side `Omen of Sinistral / Dextral Necromancy` + Bone move with optional
 /// `Omen of Abyssal Echoes` (`use_echoes = true` applies exact `2x3` order-statistic dominance
 /// per removal and passes the combined `1x3` distribution as `single_dist_for_quantiles` so
@@ -1366,6 +1489,7 @@ pub fn evaluate_full_side_desecrate_move_ex(
     }
     let mut single_dist: Vec<(ScoredPoolMod, f64)> = Vec::new();
     let mut dist: Vec<(ScoredPoolMod, f64)> = Vec::new();
+    let mut per_removal_branches: Vec<RemovalBranch> = Vec::with_capacity(removals.len());
     let mut estimates: Vec<&'static Estimate> = Vec::new();
     let inv_n = 1.0 / (removals.len() as f64);
     for &(idx, factor) in removals {
@@ -1376,10 +1500,26 @@ pub fn evaluate_full_side_desecrate_move_ex(
         let (odds, draw) = best_offered(pool, false);
         if use_echoes {
             let echo_odds = apply_abyssal_echoes_best_of_two(&odds);
-            dist.extend(echo_odds.into_iter().map(|(m, p)| (m, p * inv_n)));
-            single_dist.extend(odds.into_iter().map(|(m, p)| (m, p * inv_n)));
+            dist.extend(echo_odds.iter().map(|(m, p)| (m.clone(), p * inv_n)));
+            single_dist.extend(odds.iter().map(|(m, p)| (m.clone(), p * inv_n)));
+            if removals.len() > 1 {
+                per_removal_branches.push(RemovalBranch {
+                    idx,
+                    factor,
+                    dist: echo_odds,
+                    single_dist: Some(odds),
+                });
+            }
         } else {
-            dist.extend(odds.into_iter().map(|(m, p)| (m, p * inv_n)));
+            dist.extend(odds.iter().map(|(m, p)| (m.clone(), p * inv_n)));
+            if removals.len() > 1 {
+                per_removal_branches.push(RemovalBranch {
+                    idx,
+                    factor,
+                    dist: odds,
+                    single_dist: None,
+                });
+            }
         }
         for &e in draw.estimates() {
             if !estimates.contains(&e) {
@@ -1407,7 +1547,7 @@ pub fn evaluate_full_side_desecrate_move_ex(
         .fold(ref_div, f64::min);
     let pool_size =
         dist.iter().map(|(m, _)| (&m.family, &m.text, m.tier)).collect::<HashSet<_>>().len();
-    summarize_pool_move(
+    let mut ev = summarize_pool_move(
         parsed,
         item_text,
         &dist,
@@ -1420,7 +1560,22 @@ pub fn evaluate_full_side_desecrate_move_ex(
         ref_div,
         min_base_div,
         use_echoes.then_some(single_dist.as_slice()),
-    )
+    )?;
+    if removals.len() > 1 && pooled_outcomes_omit_any_removal(parsed, removals, &ev.outcomes) {
+        let exact_outcomes = build_per_removal_outcomes(
+            parsed,
+            item_text,
+            &per_removal_branches,
+            root_unified_div,
+            false,
+            true,
+            verb_label,
+        );
+        if !exact_outcomes.is_empty() {
+            ev.outcomes = exact_outcomes;
+        }
+    }
+    Some(ev)
 }
 
 /// Evaluate a full-side `Omen of Sinistral / Dextral Necromancy` + Abyssal Lord Omen (`amanamu` /
@@ -1463,6 +1618,7 @@ pub fn evaluate_full_side_lord_desecrate_move(
         );
     }
     let mut dist: Vec<(ScoredPoolMod, f64)> = Vec::new();
+    let mut per_removal_branches: Vec<RemovalBranch> = Vec::with_capacity(removals.len());
     let mut estimates: Vec<&'static Estimate> = Vec::new();
     let mut lord_pool_size = 0usize;
     let mut lord_option_texts: Vec<String> = Vec::new();
@@ -1496,7 +1652,13 @@ pub fn evaluate_full_side_lord_desecrate_move(
             all_lord_options_shown = draw.shows_all_desecrated_only();
             normal_fill_slots = draw.ordinary_choices();
         }
-        dist.extend(odds.into_iter().map(|(m, p)| (m, p * inv_n)));
+        dist.extend(odds.iter().map(|(m, p)| (m.clone(), p * inv_n)));
+        per_removal_branches.push(RemovalBranch {
+            idx,
+            factor,
+            dist: odds,
+            single_dist: None,
+        });
         for &e in draw.estimates() {
             if !estimates.contains(&e) {
                 estimates.push(e);
@@ -1534,6 +1696,22 @@ pub fn evaluate_full_side_lord_desecrate_move(
         min_base_div,
         None,
     )?;
+    if per_removal_branches.len() > 1
+        && pooled_outcomes_omit_any_removal(parsed, removals, &ev.outcomes)
+    {
+        let exact_outcomes = build_per_removal_outcomes(
+            parsed,
+            item_text,
+            &per_removal_branches,
+            root_unified_div,
+            false,
+            true,
+            verb_label,
+        );
+        if !exact_outcomes.is_empty() {
+            ev.outcomes = exact_outcomes;
+        }
+    }
     ev.lord_pool_size = lord_pool_size;
     ev.lord_option_texts = lord_option_texts;
     ev.all_lord_options_shown = all_lord_options_shown;
@@ -3981,5 +4159,93 @@ mod pool_eval_unit_tests {
         // Notice: with uneven weights, naive wa*wb*wc (Plackett-Luce without sequential denominator)
         // would NOT equal exact sequential draw probability for index 0!
         assert!(got[0] > 0.08 && got[0] < 0.15);
+    }
+
+    #[test]
+    fn full_side_desecrate_preserves_exact_one_over_n_mass_for_each_removed_mod() {
+        let item_text = "\
+Item Class: Boots
+Rarity: Rare
+Rift Road
+Luxurious Slippers
+--------
+Quality: +20% (augmented)
+Energy Shield: 230 (augmented)
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Hellion's\" (Tier: 1) — Speed }
+35% increased Movement Speed
+{ Prefix Modifier \"Seraphim's\" (Tier: 1) }
+41% increased Energy Shield
++100 to Stun Threshold
+{ Prefix Modifier \"Indomitable\" (Tier: 2) — Energy Shield }
+86% increased Energy Shield
+{ Suffix Modifier \"of Haast\" (Tier: 1) }
++41% to Cold Resistance
+";
+        let pdb = poe2_craft_solver::Poe2Db::load_from_str(
+            r#"{
+              "Boots (INT)": {
+                "prefix": [
+                  {"family": "MovementVelocity", "tiers": [{"name": "Hellion's", "ilvl": 82, "weight": 200, "str": "35% increased Movement Speed"}]},
+                  {"family": "LocalIncreasedEnergyShield", "tiers": [{"name": "Indomitable", "ilvl": 60, "weight": 1000, "str": "(80-91)% increased Energy Shield"}]},
+                  {"family": "BaseLocalDefences", "tiers": [{"name": "Blazing", "ilvl": 60, "weight": 1000, "str": "+(40-54) to maximum Energy Shield"}]},
+                  {"family": "IncreasedMana", "tiers": [{"name": "Zaffre", "ilvl": 40, "weight": 1000, "str": "+(70-90) to maximum Mana"}]},
+                  {"family": "IncreasedLife", "tiers": [{"name": "Virile", "ilvl": 40, "weight": 1000, "str": "+(60-80) to maximum Life"}]}
+                ],
+                "suffix": [
+                  {"family": "ColdResistance", "tiers": [{"name": "of Haast", "ilvl": 60, "weight": 1000, "str": "+(41-45)% to Cold Resistance"}]}
+                ],
+                "desecrated_prefix": [],
+                "desecrated_suffix": [],
+                "essence": [],
+                "perfect_essence": []
+              }
+            }"#,
+        )
+        .expect("parse fixture db");
+        let parsed = poe2_craft_solver::parse_poe2_item(item_text, &pdb).expect("parse boots");
+        let model = LocalFactorModel::default();
+        let overrides = ModelOverridesFile::default();
+        // 3 unfractured prefixes: idx 0 = 35% MS (high value factor 4.0), idx 1 & 2 = ES mods
+        let removals = [(0usize, 4.0_f64), (1usize, 1.3_f64), (2usize, 1.6_f64)];
+        let ev = evaluate_full_side_desecrate_move_ex(
+            &parsed,
+            item_text,
+            "prefix",
+            40,
+            &removals,
+            true,
+            "Full-Side Echo Unveil",
+            &pdb,
+            &model,
+            &overrides,
+            10.0,
+        )
+        .expect("full-side desecrate eval");
+
+        let total_p: f64 = ev.outcomes.iter().map(|o| o.prob).sum();
+        assert!((total_p - 1.0).abs() < 1e-6, "outcomes must sum to 1.0, got {total_p}");
+        assert!(
+            !pooled_outcomes_omit_any_removal(&parsed, &removals, &ev.outcomes),
+            "every unfractured prefix must be represented in synthesized outcomes"
+        );
+
+        // Every single removal (especially removing 35% Movement Speed!) must carry non-zero mass.
+        let p_removed_ms: f64 = ev
+            .outcomes
+            .iter()
+            .filter(|o| {
+                o.synthesized_text
+                    .as_deref()
+                    .is_some_and(|t| !t.contains("35% increased Movement Speed"))
+            })
+            .map(|o| o.prob)
+            .sum();
+        assert!(
+            p_removed_ms >= 0.25,
+            "removing 35% MS must keep ~1/3 probability mass (never erased by pooled bucketing), got {p_removed_ms}"
+        );
     }
 }
