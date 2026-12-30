@@ -9151,12 +9151,12 @@ fn gbdt_and_exact_mdp_eliminate_2s_vaal_gloves_reward_hacking_across_all_4_state
     //    bricked 51 ES Rares with/without Horror/Rarity/Mana, and 290+ ES + Horror jackpot Rares)
     //    so BOTH SlotGbdtModel AND LearnedCraftArchetype are learned 100% from data!
     let mut examples: Vec<SlotTrainingExample> = Vec::new();
-    // 18 jackpot 2S ES + Horror Rares (32-40d)
+    // 18 jackpot 2S ES + Horror Rares (42-50d)
     for i in 0..18 {
         let es = 290.0 + (i as f64) * 3.0;
         examples.push(SlotTrainingExample {
             base_type: "Vaal Gloves".into(),
-            price_ex: (32.0 + (i as f64) * 0.4) * epd,
+            price_ex: (42.0 + (i as f64) * 0.4) * epd,
             features: vec![
                 ("Energy Shield: #".into(), es),
                 ("Rune Sockets: #".into(), 2.0),
@@ -9364,7 +9364,9 @@ Item Level: 82
         "Magic 0P/1S 2S must NEVER recommend Greater Essence"
     );
 
-    // State 3: Rare 51 ES 3P/3S brick 2S Vaal Gloves -> MUST recommend 3-to-1 Reforge (NEVER Essence of Horror!)
+    // State 3: Rare 51 ES 3P/3S brick 2S Vaal Gloves (0.45d brick on 1.0d base -> 1/3 salvage
+    // = 0.33d < 0.45d Sell As-Is!) -> MUST NEVER recommend Essence of Horror AND MUST NEVER
+    // hallucinate +14d 3-to-1 Reforge!
     let rare_brick = "\
 Item Class: Gloves
 Rarity: Rare
@@ -9390,15 +9392,15 @@ Adds 4 to 8 Physical Damage to Attacks
 { Suffix Modifier \"of Dousing\" (Tier: 1) }
 14(12-16)% reduced Ignite Duration on you";
     let rep_brick = run_advise(rare_brick);
-    assert_eq!(rep_brick.verdict.badge, "MDP", "Rare brick verdict: {:?}", rep_brick.verdict);
-    assert!(
-        rep_brick.verdict.short_name.contains("3-to-1 Reforge"),
-        "Rare 51 ES 3P/3S brick must recommend 3-to-1 Reforge, got: {:?}",
-        rep_brick.verdict
-    );
     assert!(
         !rep_brick.verdict.action_label.contains("Horror"),
-        "Rare 51 ES brick must NEVER recommend Essence of Horror"
+        "Rare 51 ES brick must NEVER recommend Essence of Horror, got: {:?}",
+        rep_brick.verdict
+    );
+    assert_ne!(
+        rep_brick.verdict.move_id, "mdp_restart_3to1",
+        "0.45d Rare brick on 1.0d base (1/3 salvage = 0.33d < 0.45d) must NEVER recommend 3-to-1 Reforge: {:?}",
+        rep_brick.verdict
     );
 
     // State 4: Rare 290 ES 2S Vaal Gloves with T1 %ES + T1 Flat ES -> MUST recommend Essence of Horror!
@@ -14059,4 +14061,491 @@ Adds 35 to 68 Physical Damage
         br_parsed.total_dps,
         xb_parsed.total_dps
     );
+}
+
+/// k49 Regression Test (P0):
+/// Economic Law of `3-to-1 Reforge` — recycling 1 brick consumes 3 bricks to yield 1 fresh item
+/// of the SAME rarity, recovering ONLY `1/3 × fresh_base_value_div`, NEVER `100%` of the
+/// multi-step crafting profit (`V_target - V*(fresh_base)`) and NEVER fabricating a fake `3×`
+/// hit value (`42.5d` / `49.5d`).
+/// 1. Verbatim `Rift Chant` (i82 Rattling Sceptre, Fair = 0.02d, base_cost = 0.13d) -> must NOT
+///    recommend `3-to-1 Reforge` at `> 0.5d` EV and must NEVER hallucinate `42.5d`!
+/// 2. Verbatim `Beast Gorget` (i82 Solar Amulet, Fair = 0.10d, base_cost = 0.14d) -> must NOT
+///    recommend `3-to-1 Reforge` at `> 0.5d` EV and must NEVER hallucinate `49.5d`!
+/// 3. Expensive `15.0d` Exceptional `2S` Vaal Gloves bricked to `0.50d` -> `3-to-1 Reforge` IS
+///    emitted with honest `100%` salvage worth `15.0 / 3 = 5.0d` (`+4.5d` net, `0.0d` currency
+///    cost, and every outcome `<= 15.0d` — never `3×`!).
+#[test]
+fn k49_rift_chant_beast_gorget_and_expensive_base_3to1_reforge_opportunity_cost() {
+    use crate::live_comps::PriceReliability;
+    use crate::local_model::{
+        LearnedCraftArchetype, LocalFactorModel, ModelOverridesFile, SlotTrainingExample,
+        save_local_factor_model_atomic,
+    };
+
+    let pdb = Poe2Db::load_from_str(
+        r#"{
+      "Sceptre": {
+        "prefix": [
+          {"family":"IncreaseSocketedGemLevel","tags":["gem","minion"],"tiers":[
+            {"ilvl":78,"weight":250,"str":"+(4—4) to Level of all Minion Skills","name":"Overseer's"}
+          ]},
+          {"family":"AllDamage","tags":["damage","minion"],"tiers":[
+            {"ilvl":70,"weight":500,"str":"Allies in your Presence deal (75—94)% increased Damage","name":"Commander's"}
+          ]},
+          {"family":"LocalIncreasedSpiritPercent","tags":["spirit"],"tiers":[
+            {"ilvl":65,"weight":700,"str":"(31—34)% increased Spirit","name":"Diplomat's"}
+          ]},
+          {"family":"AddedLightningDamage","tags":["damage","lightning"],"tiers":[
+            {"ilvl":35,"weight":1200,"str":"Allies in your Presence deal 1 to (23—27) added Attack Lightning Damage","name":"Crackling"}
+          ]}
+        ],
+        "suffix": [
+          {"family":"ManaRegeneration","tags":["mana"],"tiers":[
+            {"ilvl":60,"weight":900,"str":"(60—69)% increased Mana Regeneration Rate","name":"of Nirvana"}
+          ]},
+          {"family":"AllElementalResistances","tags":["resistance"],"tiers":[
+            {"ilvl":40,"weight":1000,"str":"Allies in your Presence have +(6—8)% to all Elemental Resistances","name":"of Acclimatisation"}
+          ]}
+        ],
+        "desecrated_prefix": [],
+        "desecrated_suffix": [],
+        "essence": [],
+        "perfect_essence": []
+      },
+      "Amulet": {
+        "prefix": [
+          {"family":"BaseSpirit","tags":["spirit"],"tiers":[
+            {"ilvl":74,"weight":300,"str":"+(47—50) to Spirit","name":"Sovereign's"},
+            {"ilvl":56,"weight":600,"str":"+(43—46) to Spirit","name":"Monarch's"}
+          ]},
+          {"family":"IncreasedLife","tags":["life"],"tiers":[
+            {"ilvl":75,"weight":800,"str":"+(140—159) to maximum Life","name":"Athlete's"}
+          ]},
+          {"family":"IncreasedMana","tags":["mana"],"tiers":[
+            {"ilvl":75,"weight":800,"str":"+(150—169) to maximum Mana","name":"Zaffre"},
+            {"ilvl":35,"weight":1200,"str":"+(80—89) to maximum Mana","name":"Opalescent"}
+          ]},
+          {"family":"MaximumManaPercent","tags":["mana"],"tiers":[
+            {"ilvl":60,"weight":800,"str":"(7—8)% increased maximum Mana","name":"Mnemonic"}
+          ]}
+        ],
+        "suffix": [
+          {"family":"IncreaseSocketedGemLevel","tags":["gem"],"tiers":[
+            {"ilvl":75,"weight":250,"str":"+(3—3) to Level of all Melee Skills","name":"of the Duelist"}
+          ]},
+          {"family":"FireResistance","tags":["fire","resistance"],"tiers":[
+            {"ilvl":72,"weight":800,"str":"+(36—40)% to Fire Resistance","name":"of the Magma"},
+            {"ilvl":24,"weight":1200,"str":"+(16—20)% to Fire Resistance","name":"of the Drake"}
+          ]},
+          {"family":"ColdResistance","tags":["cold","resistance"],"tiers":[
+            {"ilvl":72,"weight":800,"str":"+(36—40)% to Cold Resistance","name":"of the Polar"}
+          ]}
+        ],
+        "desecrated_prefix": [],
+        "desecrated_suffix": [],
+        "essence": [],
+        "perfect_essence": [
+          {"gen":"prefix","ilvl":1,"name":"Essence of the Breach","family":"LocalMaximumQuality","is_alloy":false,"str":"+20% to Maximum Quality"}
+        ]
+      },
+      "Gloves (INT)": {
+        "prefix": [
+          {"family":"BaseLocalDefences","tags":["defences"],"tiers":[
+            {"ilvl":78,"weight":250,"str":"+(50—60) to maximum Energy Shield","name":"Resplendent"}
+          ]},
+          {"family":"DefencesPercent","tags":["defences"],"tiers":[
+            {"ilvl":78,"weight":250,"str":"(80—95)% increased Energy Shield","name":"Unfaltering"}
+          ]},
+          {"family":"IncreasedLife","tags":["life"],"tiers":[
+            {"ilvl":20,"weight":1200,"str":"+(15—24) to maximum Life","name":"Hale"}
+          ]},
+          {"family":"IncreasedMana","tags":["mana"],"tiers":[
+            {"ilvl":20,"weight":1400,"str":"+(15—25) to maximum Mana","name":"Lapis"}
+          ]},
+          {"family":"AddedPhysicalDamage","tags":["attack"],"tiers":[
+            {"ilvl":16,"weight":1400,"str":"Adds (1—2) to (4—5) Physical Damage to Attacks","name":"Heavy"}
+          ]}
+        ],
+        "suffix": [
+          {"family":"FireResistance","tags":["fire","resistance"],"tiers":[
+            {"ilvl":20,"weight":1200,"str":"+(10—15)% to Fire Resistance","name":"of the Whelpling"}
+          ]},
+          {"family":"Intelligence","tags":["attribute"],"tiers":[
+            {"ilvl":18,"weight":1200,"str":"+(8—12) to Intelligence","name":"of the Student"}
+          ]},
+          {"family":"IgniteDuration","tags":[],"tiers":[
+            {"ilvl":35,"weight":1800,"str":"(12—16)% reduced Ignite Duration on you","name":"of Dousing"}
+          ]}
+        ],
+        "desecrated_prefix": [],
+        "desecrated_suffix": [],
+        "essence": [],
+        "perfect_essence": [
+          {"gen":"suffix","ilvl":1,"name":"Essence of Horror","family":"SoulCore","is_alloy":false,"str":"60% increased effect of Socketed Augment Items"}
+        ]
+      }
+    }"#,
+    )
+    .expect("parse k49 pdb");
+    let prices = SolverPrices::test_fixture();
+    let epd = prices.effective_epd();
+    let league = "Conquerors of Wraeclast";
+    let dir = std::env::temp_dir().join(format!("poe2-k49-3to1-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+
+    let empty_ov = ModelOverridesFile::default();
+    let mut model = LocalFactorModel::new(league);
+
+    // Seed Sceptre, Amulet, and Gloves (INT) slots with learned archetypes matching live values.
+    let sceptre_ex: Vec<SlotTrainingExample> = (0..12)
+        .map(|i| SlotTrainingExample {
+            base_type: "Rattling Sceptre".into(),
+            price_ex: (0.10 + (i as f64) * 2.0) * epd,
+            features: vec![
+                ("+4 to Level of all Minion Skills".into(), 4.0),
+                ("Allies in your Presence deal #% increased Damage".into(), 80.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        })
+        .collect();
+    model.fit_slot_from_examples(&empty_ov, "Sceptre", &sceptre_ex, 1_750_000_000);
+    model.slots.get_mut("Sceptre").unwrap().archetypes = vec![LearnedCraftArchetype {
+        min_sockets: 0,
+        target_families: vec![
+            ("prefix".into(), "IncreaseSocketedGemLevel".into(), 1),
+            ("prefix".into(), "AllDamage".into(), 3),
+        ],
+        market_price_div: 25.0,
+        base_cost_div: 0.1301,
+        support: 11,
+    }];
+
+    let amulet_ex: Vec<SlotTrainingExample> = (0..12)
+        .map(|i| SlotTrainingExample {
+            base_type: "Solar Amulet".into(),
+            price_ex: (0.14 + (i as f64) * 2.0) * epd,
+            features: vec![
+                ("+# to Spirit".into(), 45.0),
+                ("+#% to Maximum Quality".into(), 20.0),
+                ("+# to Level of all Melee Skills".into(), 3.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        })
+        .collect();
+    model.fit_slot_from_examples(&empty_ov, "Amulet", &amulet_ex, 1_750_000_000);
+    model.slots.get_mut("Amulet").unwrap().archetypes = vec![LearnedCraftArchetype {
+        min_sockets: 0,
+        target_families: vec![
+            ("prefix".into(), "BaseSpirit".into(), 2),
+            ("prefix".into(), "LocalMaximumQuality".into(), 0),
+            ("suffix".into(), "IncreaseSocketedGemLevel".into(), 1),
+        ],
+        market_price_div: 27.5,
+        base_cost_div: 0.141,
+        support: 40,
+    }];
+
+    let gloves_ex: Vec<SlotTrainingExample> = (0..14)
+        .map(|i| SlotTrainingExample {
+            base_type: "Vaal Gloves".into(),
+            price_ex: (45.0 + (i as f64) * 2.0) * epd,
+            features: vec![
+                ("Energy Shield: #".into(), 295.0 + (i as f64) * 2.0),
+                ("Rune Sockets: #".into(), 2.0),
+                ("+# to maximum Energy Shield".into(), 58.0),
+                ("#% increased Energy Shield".into(), 95.0),
+                ("#% increased effect of Socketed Augment Items".into(), 60.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        })
+        .collect();
+    model.fit_slot_from_examples(&empty_ov, "Gloves (INT)", &gloves_ex, 1_750_000_000);
+    model.slots.get_mut("Gloves (INT)").unwrap().archetypes = vec![LearnedCraftArchetype {
+        min_sockets: 2,
+        target_families: vec![
+            ("prefix".into(), "BaseLocalDefences".into(), 1),
+            ("prefix".into(), "DefencesPercent".into(), 1),
+            ("suffix".into(), "SoulCore".into(), 0),
+        ],
+        market_price_div: 60.0,
+        base_cost_div: 15.0,
+        support: 25,
+    }];
+    save_local_factor_model_atomic(&dir, &model).expect("save k49 model");
+
+    let run = |txt: &str, fair_div: f64| {
+        let parsed = parse_poe2_item(txt, &pdb).expect("parse item");
+        let pricing = V3PriceVerdict {
+            fair_div,
+            fast_div: fair_div * 0.85,
+            as_is_ml_div: fair_div,
+            source: V3PriceSource::LocalModel,
+            reliability: PriceReliability::High,
+            ..Default::default()
+        };
+        let (cands, _) = moves::generate_candidate_moves_with_model(
+            &parsed, txt, &pdb, &prices, &pricing, &model, &empty_ov,
+        );
+        let req = CraftAdvisorRequest {
+            item_text: txt,
+            league,
+            league_dir: &dir,
+            pdb: &pdb,
+            prices: &prices,
+            allow_live_comps: false,
+            no_cache: true,
+            min_craft_net_div: 0.10,
+            poesessid: None,
+            bin_override: None,
+        };
+        let rep = advise_item_v3_with_evaluator(&req, pricing, |texts| {
+            crate::craft_advisor::eval::price_outcome_texts_with_local_model(
+                texts, league, &dir, epd, true, true, None, &pdb,
+            )
+        })
+        .expect("advise k49");
+        (cands, rep)
+    };
+
+    // 1. Verbatim Rift Chant (i82 Rattling Sceptre, Fair = 0.0218d)
+    let rift_chant = "\
+Item Class: Sceptres
+Rarity: Rare
+Rift Chant
+Rattling Sceptre
+--------
+Spirit: 131 (augmented)
+--------
+Requires: Level 63
+--------
+Item Level: 82
+--------
+Grants Skill: Level 18 Skeletal Warrior Minion
+--------
+{ Prefix Modifier \"Diplomat's\" (Tier: 2) }
+31(31-34)% increased Spirit
++39(38-41) to maximum Mana
+{ Prefix Modifier \"Crackling\" (Tier: 6) — Damage, Elemental, Lightning, Attack }
+Allies in your Presence deal 1 to 27(23-27) added Attack Lightning Damage
+{ Suffix Modifier \"of Nirvana\" (Tier: 1) — Mana }
+64(60-69)% increased Mana Regeneration Rate
+{ Suffix Modifier \"of Acclimatisation\" (Tier: 5) — Elemental, Fire, Cold, Lightning, Resistance }
+Allies in your Presence have +8(6-8)% to all Elemental Resistances";
+    let (cands_rc, rep_rc) = run(rift_chant, 0.0218);
+    assert!(
+        cands_rc.iter().all(|c| c.move_id != "mdp_restart_3to1"),
+        "Rift Chant (0.13d base -> 0.043d salvage) must NOT emit 3-to-1 Reforge: {:?}",
+        cands_rc.iter().find(|c| c.move_id == "mdp_restart_3to1")
+    );
+    assert_ne!(rep_rc.verdict.move_id, "mdp_restart_3to1");
+    for mv in std::iter::once(&rep_rc.verdict).chain(rep_rc.alternatives.iter()) {
+        if mv.move_id == "mdp_restart_3to1" {
+            assert!(mv.ev_div <= 0.5, "Rift Chant 3-to-1 EV hallucinated: {mv:?}");
+            for out in &mv.outcomes {
+                assert!(out.value_div < 1.0, "Rift Chant must never hallucinate 42.5d hit: {out:?}");
+            }
+        }
+    }
+
+    // 2. Verbatim Beast Gorget (i82 Solar Amulet, Fair = 0.0984d)
+    let beast_gorget = "\
+Item Class: Amulets
+Rarity: Rare
+Beast Gorget
+Solar Amulet
+--------
+Requires: Level 60
+--------
+Item Level: 82
+--------
+{ Implicit Modifier }
++14(10-15) to Spirit
+--------
+{ Prefix Modifier \"Mnemonic\" (Tier: 1) — Mana }
+7(7-8)% increased maximum Mana
+{ Prefix Modifier \"Athlete's\" (Tier: 1) — Life }
++141(140-159) to maximum Life
+{ Prefix Modifier \"Opalescent\" (Tier: 7) — Mana }
++82(80-89) to maximum Mana
+{ Suffix Modifier \"of the Drake\" (Tier: 6) — Elemental, Fire, Resistance }
++16(16-20)% to Fire Resistance";
+    let (cands_bg, rep_bg) = run(beast_gorget, 0.0984);
+    assert!(
+        cands_bg.iter().all(|c| c.move_id != "mdp_restart_3to1"),
+        "Beast Gorget (0.14d base -> 0.047d salvage < 0.098d Fair) must NOT emit 3-to-1 Reforge"
+    );
+    assert_ne!(rep_bg.verdict.move_id, "mdp_restart_3to1");
+    for mv in std::iter::once(&rep_bg.verdict).chain(rep_bg.alternatives.iter()) {
+        if mv.move_id == "mdp_restart_3to1" {
+            assert!(mv.ev_div <= 0.5, "Beast Gorget 3-to-1 EV hallucinated: {mv:?}");
+            for out in &mv.outcomes {
+                assert!(out.value_div < 1.0, "Beast Gorget must never hallucinate 49.5d hit: {out:?}");
+            }
+        }
+    }
+
+    // 3. Expensive 15.0d Exceptional 2S Vaal Gloves bricked to 0.50d -> honest 5.0d salvage (100%
+    //    salvage of 1/3 * 15.0d, ZERO fake 3x hit value!)
+    let expensive_brick = "\
+Item Class: Gloves
+Rarity: Rare
+Grim Clutches
+Vaal Gloves
+--------
+Energy Shield: 51
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Lapis\" (Tier: 8) }
++20 to maximum Mana
+{ Prefix Modifier \"Heavy\" (Tier: 8) }
+Adds 2 to 4 Physical Damage to Attacks
+{ Prefix Modifier \"Hale\" (Tier: 8) }
++20 to maximum Life
+{ Suffix Modifier \"of the Whelpling\" (Tier: 7) }
++12% to Fire Resistance
+{ Suffix Modifier \"of the Student\" (Tier: 7) }
++9 to Intelligence
+{ Suffix Modifier \"of Dousing\" (Tier: 1) }
+14% reduced Ignite Duration on you";
+    let (cands_exp, rep_exp) = run(expensive_brick, 0.50);
+    if let Some(mv) = cands_exp.iter().find(|c| c.move_id == "mdp_restart_3to1") {
+        assert_eq!(mv.cost_div, 0.0, "3-to-1 Reforge currency cost must be 0.0d");
+        assert_eq!(mv.outcomes.len(), 1, "3-to-1 Reforge must emit honest 100% salvage outcome (no fake 3x split)");
+        assert!((mv.outcomes[0].prob - 1.0).abs() < 1e-9);
+        let val = mv.outcomes[0].fixed_value_div.expect("fixed salvage value");
+        assert!(
+            (val - 5.0).abs() < 0.01,
+            "15.0d fresh base -> 1/3 salvage must equal 5.0d, got {val}"
+        );
+        assert!(val <= 15.0, "salvage value must NEVER exceed fresh_base_value_div");
+    }
+    for mv in std::iter::once(&rep_exp.verdict).chain(rep_exp.alternatives.iter()) {
+        if mv.move_id == "mdp_restart_3to1" {
+            assert!((mv.ev_div - 5.0).abs() < 0.05, "expected ~5.0d EV, got {mv:?}");
+            assert!((mv.net_div - 4.5).abs() < 0.05, "expected ~+4.5d net, got {mv:?}");
+            for out in &mv.outcomes {
+                assert!(
+                    out.value_div <= 15.0,
+                    "3-to-1 outcome must NEVER fabricate > fresh_base_value_div: {out:?}"
+                );
+            }
+        }
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// k47 Regression Test (P1):
+/// On an Amulet with 2 Fractured Prefixes (`+48 Spirit`, `+20% Max Quality`) and 1 revealed
+/// Desecrated Prefix (`+165 to maximum Mana`, Tier 1), `Orb of Annulment` + `Omen of Sinistral
+/// Annulment` removes the sole unfractured (Desecrated) Prefix at 100% odds — strictly cheaper
+/// than `Omen of Light + Annul`!
+#[test]
+fn k47_two_fractured_prefixes_plus_desecrated_mana_emits_deterministic_sinistral_annul() {
+    use crate::live_comps::PriceReliability;
+    use crate::local_model::{LocalFactorModel, ModelOverridesFile};
+
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture();
+    let league = "Conquerors of Wraeclast";
+    let dir = std::env::temp_dir().join(format!("poe2-k47-sinistral-annul-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("create temp dir");
+
+    let a2_amulet = "\
+Item Class: Amulets
+Rarity: Rare
+Brimstone Torc
+Solar Amulet
+--------
+Requires: Level 64
+--------
+Item Level: 82
+--------
+{ Implicit Modifier }
++15(10-15) to Spirit
+--------
+{ Fractured Prefix Modifier \"Sovereign's\" (Tier: 1) }
++48(47-50) to Spirit
+{ Fractured Crafted Prefix Modifier \"Breachlord's\" (Tier: 1) }
++20% to Maximum Quality — Unscalable Value
+{ Desecrated Prefix Modifier \"Zaffre\" (Tier: 1) — Mana }
++165(150-169) to maximum Mana
+{ Suffix Modifier \"of the Magma\" (Tier: 1) — Elemental, Fire, Resistance }
++38(36-40)% to Fire Resistance
+{ Suffix Modifier \"of the Polar\" (Tier: 1) — Elemental, Cold, Resistance }
++37(36-40)% to Cold Resistance
+--------
+Fractured Item";
+
+    let parsed = parse_poe2_item(a2_amulet, &pdb).expect("parse A2 amulet");
+    let pricing = V3PriceVerdict {
+        fair_div: 5.0,
+        fast_div: 4.5,
+        as_is_ml_div: 5.0,
+        source: V3PriceSource::LocalModel,
+        reliability: PriceReliability::High,
+        ..Default::default()
+    };
+    let model = LocalFactorModel::new(league);
+    let empty_ov = ModelOverridesFile::default();
+    let (cands, _) = moves::generate_candidate_moves_with_model(
+        &parsed, a2_amulet, &pdb, &prices, &pricing, &model, &empty_ov,
+    );
+
+    let sin_annul = cands
+        .iter()
+        .find(|c| c.move_id == "annul_sinistral")
+        .expect("MUST emit Omen of Sinistral Annulment + Orb of Annulment on 2-Frac Prefix + Desecrated P3 Mana");
+    let light_annul = cands
+        .iter()
+        .find(|c| c.move_id == "omen_of_light_annul")
+        .expect("expected omen_of_light_annul for price comparison");
+
+    assert_eq!(sin_annul.target_slot, "P3");
+    assert_eq!(sin_annul.outcomes.len(), 1);
+    assert!((sin_annul.outcomes[0].prob - 1.0).abs() < 1e-9);
+    assert!(sin_annul.outcomes[0].is_hit);
+    assert!(
+        sin_annul.outcomes[0].label.contains("+165 to maximum Mana"),
+        "Sinistral Annul must 100% remove Desecrated P3 Mana, got: {}",
+        sin_annul.outcomes[0].label
+    );
+    assert!(
+        sin_annul.cost_div < light_annul.cost_div,
+        "Sinistral Annul ({:.2}d) must be strictly cheaper than Omen of Light ({:.2}d)",
+        sin_annul.cost_div,
+        light_annul.cost_div
+    );
+    let syn = sin_annul.outcomes[0]
+        .synthesized_text
+        .as_deref()
+        .expect("synthesized text");
+    assert!(!syn.contains("maximum Mana"), "removed Mana must not remain:\n{syn}");
+    assert!(syn.contains("+48 to Spirit"), "fractured Spirit must remain:\n{syn}");
+    assert!(
+        syn.contains("+20% to Maximum Quality"),
+        "fractured Breach Max Quality must remain:\n{syn}"
+    );
+
+    // Pareto dominance pruning must keep the cheaper Sinistral Annul and prune Omen of Light (Annul).
+    let pruned = eval::prune_dominated_candidates(cands);
+    assert!(
+        pruned.iter().any(|c| c.move_id == "annul_sinistral"),
+        "pruned candidates must keep annul_sinistral"
+    );
+    assert!(
+        pruned.iter().all(|c| c.move_id != "omen_of_light_annul"),
+        "dominated more-expensive omen_of_light_annul must be pruned when Sinistral Annul produces identical state"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

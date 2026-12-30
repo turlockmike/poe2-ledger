@@ -1622,21 +1622,6 @@ pub(super) fn optimal_mdp_move(ctx: &MoveContext) -> Option<CandidateMove> {
             continue;
         }
 
-        let step_cost_div = round_4dp(row.step_cost_div.max(0.0));
-        let mdp_net_wealth = (effective_target_div - row.expected_remaining_div).max(0.0);
-        if mdp_net_wealth <= ctx.root_div + 0.05 {
-            continue;
-        }
-        // `eval.rs` computes `ev_div = gross_ev - cost_div`, so setting expected gross outcome
-        // equal to `mdp_net_wealth + step_cost_div` preserves exact Bellman `ev_div = V_target - V*(s)`!
-        let mdp_gross_ev = round_4dp(mdp_net_wealth + step_cost_div);
-        let is_zero_risk = mdp_action_is_zero_risk(
-            &row.action,
-            &cur_state,
-            &parsed.slot_key,
-            &start_cfg.ordered_targets,
-        );
-
         let target_labels: Vec<String> = arch
             .target_families
             .iter()
@@ -1659,39 +1644,6 @@ pub(super) fn optimal_mdp_move(ctx: &MoveContext) -> Option<CandidateMove> {
             .collect::<Vec<_>>()
             .join(" + ");
 
-        let (move_id, short_name, action_label, target_slot, outcome_label, first_step) =
-            if is_restart {
-                (
-                    "mdp_restart_3to1".to_string(),
-                    "3-to-1 Reforge".to_string(),
-                    "3-to-1 Reforge Bench (Restart Base)".to_string(),
-                    "3:1".to_string(),
-                    format!(
-                        "3-to-1 Reforge -> restart (~{:.1}d exp. rem -> {:.1}d target)",
-                        row.expected_remaining_div, effective_target_div
-                    ),
-                    format!(
-                        "Recycle brick via 3-to-1 Reforging Bench (amortized restart ~{step_cost_div:.2}d; expected remaining {:.2}d)",
-                        row.expected_remaining_div
-                    ),
-                )
-            } else {
-                (
-                    format!("mdp_{}", action_slug(&row.action)),
-                    row.action.clone(),
-                    format!("{} (Exact Bellman MDP)", row.action),
-                    "MDP".to_string(),
-                    format!(
-                        "{} (step {step_cost_div:.2}d; ~{:.1}d exp. rem -> {:.1}d target)",
-                        row.action, row.expected_remaining_div, effective_target_div
-                    ),
-                    format!(
-                        "Apply {} (~{step_cost_div:.2}d; expected remaining to finish {:.2}d)",
-                        row.action, row.expected_remaining_div
-                    ),
-                )
-            };
-
         let learned_target_step = if frac_count == 0 {
             format!(
                 "Learned target ({}+S): {target_detail} (~{:.1}d grounded vs {:.1}d exact MDP cost, n={})",
@@ -1703,62 +1655,131 @@ pub(super) fn optimal_mdp_move(ctx: &MoveContext) -> Option<CandidateMove> {
                 arch.min_sockets, effective_target_div, row.expected_remaining_div, arch.support
             )
         };
-        let mut plan_steps = vec![first_step, learned_target_step];
-        if !row.estimates.is_empty() {
-            plan_steps.push(format!("MDP assumptions: {}", row.estimates.join(", ")));
-        }
 
-        // Preserve exact Bellman `ev_div = effective_target_div - expected_remaining_div` while
-        // exposing honest downside on destructive/stochastic moves so `eval.rs`'s `0.10 * downside`
-        // safety hurdle engages cleanly.
-        let outcomes = if is_zero_risk || (!is_restart && row.p_progress >= 0.999) {
-            vec![CandidateOutcome {
-                label: outcome_label,
-                prob: 1.0,
-                is_hit: true,
-                synthesized_text: None,
-                extra_cost_div: 0.0,
-                fixed_value_div: Some(mdp_gross_ev),
-                algebra: None,
-            }]
-        } else {
-            let p_hit = if is_restart {
-                1.0 / 3.0
-            } else {
-                row.p_progress.clamp(0.05, 0.95)
-            };
-            let p_miss = 1.0 - p_hit;
-            let miss_val = round_4dp(if is_restart {
-                (arch.base_cost_div / 3.0).min(ctx.root_div).max(0.0)
-            } else {
-                arch.base_cost_div.min(ctx.root_div * 0.50).max(0.0)
-            });
-            let hit_val = round_4dp(((mdp_gross_ev - p_miss * miss_val) / p_hit).max(miss_val));
-            vec![
-                CandidateOutcome {
+        let (mdp_net_wealth, step_cost_div, is_zero_risk, move_id, short_name, action_label, target_slot, outcomes, mut plan_steps) =
+            if is_restart {
+                // PoE2 1.0 Economic Law (Opportunity Cost of 3-to-1 Reforge):
+                // Recycling 1 brick via the Reforging Bench (3 bricks of the same base & rarity ->
+                // 1 fresh item of that SAME rarity, never Rare -> Normal) ONLY recovers its 1/3
+                // base-salvage share (`fresh_base_value_div / 3.0`), NEVER the multi-step crafting
+                // profit (`V_target - V*(fresh_base)`) which can be earned directly by buying a
+                // fresh base on Trade2 without sacrificing 3 bricks.
+                let fresh_base_value_div = round_4dp(arch.base_cost_div.max(0.0));
+                let salvage_div = round_4dp(poe2_craft_sim::recycle_3_to_1_salvage_value(
+                    fresh_base_value_div,
+                    true,
+                    parsed.corrupted,
+                    0.0,
+                ));
+                if salvage_div <= ctx.root_div + 0.05 {
+                    continue;
+                }
+                let rarity_name = parsed.rarity.as_str();
+                let outcome_label = format!(
+                    "3-to-1 Reforge salvage (1/3 of ~{fresh_base_value_div:.2}d fresh {rarity_name} base = {salvage_div:.2}d)"
+                );
+                let first_step = format!(
+                    "Recycle brick via 3-to-1 Reforging Bench (3 {rarity_name}s -> 1 fresh {rarity_name}; 1/3 base salvage = {salvage_div:.2}d vs ~{fresh_base_value_div:.2}d fresh base)"
+                );
+                let outcomes = vec![CandidateOutcome {
                     label: outcome_label,
-                    prob: p_hit,
+                    prob: 1.0,
                     is_hit: true,
                     synthesized_text: None,
                     extra_cost_div: 0.0,
-                    fixed_value_div: Some(hit_val),
+                    fixed_value_div: Some(salvage_div),
                     algebra: None,
-                },
-                CandidateOutcome {
-                    label: if is_restart {
-                        "Sacrifice current rolls to 3:1 base salvage".to_string()
-                    } else {
-                        "Miss / lose existing mod value".to_string()
-                    },
-                    prob: p_miss,
-                    is_hit: false,
-                    synthesized_text: None,
-                    extra_cost_div: 0.0,
-                    fixed_value_div: Some(miss_val),
-                    algebra: None,
-                },
-            ]
-        };
+                }];
+                (
+                    salvage_div,
+                    0.0,
+                    false,
+                    "mdp_restart_3to1".to_string(),
+                    "3-to-1 Reforge".to_string(),
+                    format!("3-to-1 Reforge Bench (1/3 {rarity_name} Base Salvage)"),
+                    "3:1".to_string(),
+                    outcomes,
+                    vec![first_step, learned_target_step],
+                )
+            } else {
+                let step_cost_div = round_4dp(row.step_cost_div.max(0.0));
+                let mdp_net_wealth = (effective_target_div - row.expected_remaining_div).max(0.0);
+                if mdp_net_wealth <= ctx.root_div + 0.05 {
+                    continue;
+                }
+                // `eval.rs` computes `ev_div = gross_ev - cost_div`, so setting expected gross outcome
+                // equal to `mdp_net_wealth + step_cost_div` preserves exact Bellman `ev_div = V_target - V*(s)`!
+                let mdp_gross_ev = round_4dp(mdp_net_wealth + step_cost_div);
+                let is_zero_risk = mdp_action_is_zero_risk(
+                    &row.action,
+                    &cur_state,
+                    &parsed.slot_key,
+                    &start_cfg.ordered_targets,
+                );
+                let outcome_label = format!(
+                    "{} (step {step_cost_div:.2}d; ~{:.1}d exp. rem -> {:.1}d target)",
+                    row.action, row.expected_remaining_div, effective_target_div
+                );
+                let first_step = format!(
+                    "Apply {} (~{step_cost_div:.2}d; expected remaining to finish {:.2}d)",
+                    row.action, row.expected_remaining_div
+                );
+                // Preserve exact Bellman `ev_div = effective_target_div - expected_remaining_div` while
+                // exposing honest downside on destructive/stochastic moves so `eval.rs`'s `0.10 * downside`
+                // safety hurdle engages cleanly.
+                let outcomes = if is_zero_risk || row.p_progress >= 0.999 {
+                    vec![CandidateOutcome {
+                        label: outcome_label,
+                        prob: 1.0,
+                        is_hit: true,
+                        synthesized_text: None,
+                        extra_cost_div: 0.0,
+                        fixed_value_div: Some(mdp_gross_ev),
+                        algebra: None,
+                    }]
+                } else {
+                    let p_hit = row.p_progress.clamp(0.05, 0.95);
+                    let p_miss = 1.0 - p_hit;
+                    let miss_val = round_4dp(arch.base_cost_div.min(ctx.root_div * 0.50).max(0.0));
+                    let hit_val =
+                        round_4dp(((mdp_gross_ev - p_miss * miss_val) / p_hit).max(miss_val));
+                    vec![
+                        CandidateOutcome {
+                            label: outcome_label,
+                            prob: p_hit,
+                            is_hit: true,
+                            synthesized_text: None,
+                            extra_cost_div: 0.0,
+                            fixed_value_div: Some(hit_val),
+                            algebra: None,
+                        },
+                        CandidateOutcome {
+                            label: "Miss / lose existing mod value".to_string(),
+                            prob: p_miss,
+                            is_hit: false,
+                            synthesized_text: None,
+                            extra_cost_div: 0.0,
+                            fixed_value_div: Some(miss_val),
+                            algebra: None,
+                        },
+                    ]
+                };
+                (
+                    mdp_net_wealth,
+                    step_cost_div,
+                    is_zero_risk,
+                    format!("mdp_{}", action_slug(&row.action)),
+                    row.action.clone(),
+                    format!("{} (Exact Bellman MDP)", row.action),
+                    "MDP".to_string(),
+                    outcomes,
+                    vec![first_step, learned_target_step],
+                )
+            };
+
+        if !row.estimates.is_empty() {
+            plan_steps.push(format!("MDP assumptions: {}", row.estimates.join(", ")));
+        }
 
         let cand = CandidateMove {
             move_id,

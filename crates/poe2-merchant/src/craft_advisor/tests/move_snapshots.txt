@@ -9233,6 +9233,9 @@
     odds 0.133300 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.111100 +43% to Cold Resistance worth 15.0075
     odds 0.055600 +44 to maximum Energy Shield worth 15.0075
+  annul_dextral | ANNUL | Dextral Annul | Omen of Dextral Annulment + Orb of Annulment (Suffix) | S1 | Removes 1 of 1 unfractured Suffix | 4.9689d | zero risk
+    hit  1.000000 Annul removes 4% increased Skill Speed | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life]
+    step Activate Omen of Dextral Annulment + apply Orb of Annulment (removes 1 of 1 unfractured Suffix)
 == ring_already_desecrated, learned
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
@@ -9674,6 +9677,9 @@
     odds 0.658900 +24% to Chaos Resistance worth 1.0005
     odds 0.428300 +43% to Cold Resistance worth 1.0005
     odds 0.205100 +15% to all Elemental Resistances worth 1.0005
+  annul_dextral | ANNUL | Dextral Annul | Omen of Dextral Annulment + Orb of Annulment (Suffix) | S1 | Removes 1 of 1 unfractured Suffix | 4.9689d | zero risk
+    hit  1.000000 Annul removes 4% increased Skill Speed | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life]
+    step Activate Omen of Dextral Annulment + apply Orb of Annulment (removes 1 of 1 unfractured Suffix)
 == ring_already_desecrated, no prices
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
@@ -9704,6 +9710,7 @@
   without greater chaos orb: -[whittle_greater_chaos whittle_sinistral_greater_chaos] +[] Live price missing for Greater Chaos Orb — dependent move skipped
   without greater exalted orb: -[exalt_open_p exalt_open_s greater_exaltation_mixed greater_exaltation_sin_2p greater_exaltation_dex_2s] +[] Live price missing for Greater Exalted Orb — dependent move skipped
   without omen of catalysing exaltation: -[catalysed_exalt_open_p catalysed_exalt_open_s catalysed_greater_exaltation_mixed catalysed_greater_exaltation_sin_2p catalysed_greater_exaltation_dex_2s] +[] 
+  without omen of dextral annulment: -[annul_dextral] +[] 
   without omen of dextral crystallisation: -[essence_breach_cross] +[] 
   without omen of dextral exaltation: -[exalt_open_s perfect_exalt_open_s greater_exaltation_dex_2s perfect_greater_exaltation_dex_2s catalysed_exalt_open_s catalysed_greater_exaltation_dex_2s] +[] Live price missing for Omen of Dextral Exaltation — dependent move skipped
   without omen of greater exaltation: -[greater_exaltation_mixed perfect_greater_exaltation_mixed greater_exaltation_sin_2p perfect_greater_exaltation_sin_2p greater_exaltation_dex_2s perfect_greater_exaltation_dex_2s catalysed_greater_exaltation_mixed catalysed_greater_exaltation_sin_2p catalysed_greater_exaltation_dex_2s] +[] 
@@ -9712,7 +9719,7 @@
   without omen of sinistral erasure: -[whittle_sinistral_greater_chaos whittle_sinistral_perfect_chaos] +[] 
   without omen of sinistral exaltation: -[exalt_open_p perfect_exalt_open_p greater_exaltation_sin_2p perfect_greater_exaltation_sin_2p catalysed_exalt_open_p catalysed_greater_exaltation_sin_2p] +[] Live price missing for Omen of Sinistral Exaltation — dependent move skipped
   without omen of whittling: -[whittle_greater_chaos whittle_perfect_chaos whittle_sinistral_greater_chaos whittle_sinistral_perfect_chaos] +[] Live price missing for Omen of Whittling — dependent move skipped
-  without orb of annulment: -[omen_of_light_annul] +[] 
+  without orb of annulment: -[omen_of_light_annul annul_dextral] +[] 
   without perfect chaos orb: -[whittle_perfect_chaos whittle_sinistral_perfect_chaos] +[] 
   without perfect exalted orb: -[perfect_exalt_open_p perfect_exalt_open_s perfect_greater_exaltation_mixed perfect_greater_exaltation_sin_2p perfect_greater_exaltation_dex_2s] +[] 
 == amulet_plain, base

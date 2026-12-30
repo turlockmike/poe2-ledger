@@ -345,11 +345,20 @@ pub(super) fn annul_rare_with_mode(
         if side.open_slots() > 0 && !has_crafted_or_desec {
             continue;
         }
+        // PoE2 1.0: `Orb of Annulment` (with `Omen of Sinistral/Dextral Annulment` when the
+        // opposite side has unfractured mods) CAN remove revealed `Desecrated` and `{ Crafted }`
+        // mods. When ONLY 1 unfractured mod exists on this side (e.g. 2 Fractured Prefixes + 1
+        // Desecrated Prefix), removal is 100% deterministic — emit it unconditionally (just like
+        // `omen_of_light_annul`) so a strictly cheaper Sinistral/Dextral Annulment is never hidden
+        // behind a tier/factor gate when `Omen of Light` (~20d) is offered!
+        let deterministic_desec_or_crafted_scrub = side.unfractured.len() == 1
+            && (ctx.parsed.mods[side.unfractured[0]].desecrated
+                || ctx.parsed.mods[side.unfractured[0]].crafted);
         let has_weak = side.unfractured.iter().any(|&i| {
             let (f, seen) = ctx.mod_factor_with_seen(i);
             MoveContext::is_weak_mod_factor(ctx.parsed.mods[i].tier, f, seen)
         });
-        if !has_weak {
+        if !has_weak && !deterministic_desec_or_crafted_scrub {
             continue;
         }
 
@@ -396,7 +405,7 @@ pub(super) fn annul_rare_with_mode(
                 CandidateOutcome {
                     label,
                     prob: 1.0 / (targets.len() as f64),
-                    is_hit: factor <= 1.25,
+                    is_hit: targets.len() == 1 || factor <= 1.25,
                     synthesized_text: Some(remove_mod_and_add(
                         ctx.item_text,
                         ctx.parsed,

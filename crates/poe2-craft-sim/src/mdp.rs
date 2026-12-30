@@ -1454,15 +1454,20 @@ impl<'a> CraftMdpBuilder<'a> {
         blocked_list.into_iter().collect()
     }
 
-    fn restart_action(&self, hit_mask: u8) -> RawAction {
+    fn restart_action(&self, st: MdpState) -> RawAction {
         let rec = &self.spec.recovery;
-        let hits = hit_mask.count_ones() as u8;
+        let hits = st.hit_mask.count_ones() as u8;
+        // PoE2 1.0 Reforging Bench 3-to-1 preserves item rarity (3 Normal -> 1 Normal,
+        // 3 Magic -> 1 Magic, 3 Rare -> 1 Rare — never Rare -> Normal). Only apply 3-to-1
+        // recycling when the brick's rarity matches `self.start.rarity`.
+        let can_recycle_3to1 =
+            rec.recycle_3_to_1 && !rec.corrupted && st.rarity == self.start.rarity;
         let resale_here = rec.resale_for_hits(hits);
         let resale = rec.bailout_value_div.max(resale_here);
         let recovered = effective_bailout_value(
             rec.base_cost_div,
             rec.bailout_value_div,
-            rec.recycle_3_to_1,
+            can_recycle_3to1,
             rec.corrupted,
             rec.reforge_fee_div,
             resale_here,
@@ -1470,7 +1475,7 @@ impl<'a> CraftMdpBuilder<'a> {
         let cost = if resale <= 0.0 {
             effective_restart_cost_with_3_to_1(
                 rec.base_cost_div,
-                rec.recycle_3_to_1,
+                can_recycle_3to1,
                 rec.corrupted,
                 rec.reforge_fee_div,
             )
@@ -1764,7 +1769,7 @@ impl<'a> CraftMdpBuilder<'a> {
         }
         let mut acts = Vec::new();
         if st != self.start {
-            acts.push(self.restart_action(st.hit_mask));
+            acts.push(self.restart_action(st));
         }
         if st.rarity == RARITY_NORMAL {
             self.push_transmute_actions(st, &mut acts);
@@ -4915,6 +4920,95 @@ mod tests {
         assert!((effective_bailout_value(9.0, 2.0, true, false, 0.0, 1.5) - 3.0).abs() < 1e-12);
         assert!((effective_bailout_value(9.0, 2.0, true, false, 0.0, 4.5) - 4.5).abs() < 1e-12);
         assert!((effective_bailout_value(9.0, 2.0, true, true, 0.0, 1.5) - 2.0).abs() < 1e-12);
+    }
+
+    #[test]
+    fn restart_3_to_1_preserves_rarity_never_reforges_rare_into_normal() {
+        let db = Poe2Db::load_from_str(
+            r#"{
+              "Ring": {
+                "prefix": [
+                  {"family":"TargetP","tags":[],"tiers":[{"ilvl":70,"weight":500,"str":"+(80—90) to maximum Life","name":"Athlete's"}]},
+                  {"family":"JunkP","tags":[],"tiers":[{"ilvl":1,"weight":1500,"str":"+(10—20) to maximum Mana","name":"Lapis"}]}
+                ],
+                "suffix": [
+                  {"family":"JunkS","tags":[],"tiers":[{"ilvl":1,"weight":1500,"str":"+(10—15)% to Fire Resistance","name":"of the Whelpling"}]}
+                ],
+                "desecrated_prefix": [],
+                "desecrated_suffix": [],
+                "essence": [],
+                "perfect_essence": []
+              }
+            }"#,
+        )
+        .expect("parse ring db");
+        let prices = SolverPrices::test_fixture();
+        let mk_spec = |start_rarity: StartRarity| MdpSpec {
+            name: "rarity_3to1_check".into(),
+            slot_key: "Ring".into(),
+            ilvl: 82,
+            start_rarity,
+            start_hits: Vec::new(),
+            start_junk_p: if start_rarity == StartRarity::Rare { 2 } else { 0 },
+            start_junk_s: if start_rarity == StartRarity::Rare { 2 } else { 0 },
+            start_desec_state: DESEC_NONE,
+            start_fractured: FRAC_NONE,
+            start_crafted_used: false,
+            targets: vec![TargetModSpec {
+                label: "TargetP".into(),
+                side: AffixSide::Prefix,
+                families: vec!["TargetP".into()],
+                max_tier: Some(1),
+                allow_desecrated: false,
+                allow_essence: false,
+            }],
+            recovery: RecoveryConfig {
+                base_cost_div: 3.0,
+                recycle_3_to_1: true,
+                corrupted: false,
+                reforge_fee_div: 0.0,
+                bailout_value_div: 0.0,
+                partial_hit_resale_div: BTreeMap::new(),
+            },
+            market_price_div: None,
+            allow_catalysts: false,
+            allow_desecrate: false,
+            allow_lord_omens: false,
+            allow_annul: false,
+            allow_chaos: false,
+            allow_omen_of_light: false,
+            allow_essences: false,
+            allow_fracture: false,
+            side_split: false,
+            rollouts: 0,
+            seed: 42,
+            max_states: Some(1000),
+        };
+
+        let rare_brick = MdpState {
+            rarity: RARITY_RARE,
+            hit_mask: 0,
+            junk_p: 3,
+            junk_s: 3,
+            desec_state: DESEC_NONE,
+            fractured: FRAC_NONE,
+            crafted_used: false,
+            crafted_junk: false,
+        };
+
+        // StartRarity::Normal -> Rare brick CANNOT 3-to-1 reforge into a Normal base (3 Rare -> 1 Rare).
+        let spec_norm = mk_spec(StartRarity::Normal);
+        let b_norm = CraftMdpBuilder::new(&db, &spec_norm, &prices, &[]).expect("norm builder");
+        let act_norm = b_norm.restart_action(rare_brick);
+        assert_eq!(act_norm.name, "Restart (buy new base)");
+        assert!((act_norm.cost_div - 3.0).abs() < 1e-12);
+
+        // StartRarity::Rare -> Rare brick CAN 3-to-1 reforge into a fresh Rare (2/3 base cost = 2.0d).
+        let spec_rare = mk_spec(StartRarity::Rare);
+        let b_rare = CraftMdpBuilder::new(&db, &spec_rare, &prices, &[]).expect("rare builder");
+        let act_rare = b_rare.restart_action(rare_brick);
+        assert_eq!(act_rare.name, "Restart (3-to-1 reforge base)");
+        assert!((act_rare.cost_div - 2.0).abs() < 1e-12);
     }
 
     #[test]
