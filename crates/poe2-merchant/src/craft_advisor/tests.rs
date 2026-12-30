@@ -15140,3 +15140,1080 @@ Fractured Item";
         );
     }
 }
+
+#[test]
+fn k59_jewellery_catalyst_physics_blocks_confounded_switches_and_enables_pre_breach_bloodvial() {
+    use crate::Poe2PriceEstimate;
+    use crate::craft_advisor::eval::{
+        price_outcome_texts_with_loaded_model, score_candidates_with_batch_prices_checked,
+    };
+    use crate::craft_advisor::synth::{
+        build_catalyzed_parsed_item, set_catalyst_quality_with_db,
+    };
+    use crate::gbdt::GBDT_MAX_SKILL_LEVEL_FEAT;
+    use crate::local_model::{
+        LocalFactorModel, ModelOverridesFile, SlotTrainingExample,
+    };
+
+    // Minimal pure-data PoE2 1.0.1 Amulet poe2db covering Spell/Minion/Melee +3, Life, Mana,
+    // Armour, Evasion, ES, Spell Damage, Attributes, Spirit, Res, and Rithva Bloodmark pool.
+    let pdb = Poe2Db::load_from_str(
+        r#"{
+            "Amulet": {
+                "prefix": [
+                    { "family": "Spirit", "tags": ["spirit"], "tiers": [{ "ilvl": 75, "weight": 500, "str": "+(38-42) to Spirit" }] },
+                    { "family": "IncreasedLife", "tags": ["life"], "tiers": [{ "ilvl": 60, "weight": 1000, "str": "+(80-99) to maximum Life" }] },
+                    { "family": "IncreasedMana", "tags": ["mana"], "tiers": [{ "ilvl": 50, "weight": 1000, "str": "+(55-79) to maximum Mana" }] },
+                    { "family": "ArmourPercent", "tags": ["defences", "armour"], "tiers": [{ "ilvl": 60, "weight": 1000, "str": "(33-38)% increased Armour" }] },
+                    { "family": "EvasionPercent", "tags": ["defences", "evasion"], "tiers": [{ "ilvl": 72, "weight": 1000, "str": "(45-50)% increased Evasion Rating" }] },
+                    { "family": "EnergyShieldPercent", "tags": ["defences", "energy_shield"], "tiers": [{ "ilvl": 44, "weight": 1000, "str": "(15-20)% increased maximum Energy Shield" }] },
+                    { "family": "SpellDamage", "tags": ["damage", "caster"], "tiers": [{ "ilvl": 46, "weight": 1000, "str": "(29-34)% increased Spell Damage" }] },
+                    { "family": "Accuracy", "tags": ["attack"], "tiers": [{ "ilvl": 50, "weight": 1000, "str": "+(120-160) to Accuracy Rating" }] },
+                    { "family": "AddedFireDamage", "tags": ["damage", "elemental", "fire", "attack"], "tiers": [{ "ilvl": 50, "weight": 1000, "str": "Adds (10-14) to (20-26) Fire damage to Attacks" }] },
+                    { "family": "AddedColdDamage", "tags": ["damage", "elemental", "cold", "attack"], "tiers": [{ "ilvl": 50, "weight": 1000, "str": "Adds (10-14) to (20-26) Cold damage to Attacks" }] },
+                    { "family": "AddedLightningDamage", "tags": ["damage", "elemental", "lightning", "attack"], "tiers": [{ "ilvl": 50, "weight": 1000, "str": "Adds (2-4) to (32-42) Lightning damage to Attacks" }] },
+                    { "family": "AddedPhysicalDamage", "tags": ["damage", "physical", "attack"], "tiers": [{ "ilvl": 50, "weight": 1000, "str": "Adds (8-12) to (18-24) Physical damage to Attacks" }] }
+                ],
+                "suffix": [
+                    { "family": "IncreaseSocketedGemLevel", "tags": ["caster", "gem"], "tiers": [
+                        { "ilvl": 75, "weight": 100, "str": "+3 to Level of all Spell Skills" },
+                        { "ilvl": 75, "weight": 100, "str": "+3 to Level of all Minion Skills" },
+                        { "ilvl": 75, "weight": 100, "str": "+3 to Level of all Melee Skills" }
+                    ]},
+                    { "family": "AllAttributes", "tags": ["attribute"], "tiers": [{ "ilvl": 60, "weight": 800, "str": "+(19-20) to all Attributes" }] },
+                    { "family": "Strength", "tags": ["attribute"], "tiers": [{ "ilvl": 44, "weight": 1000, "str": "+(21-24) to Strength" }] },
+                    { "family": "Dexterity", "tags": ["attribute"], "tiers": [{ "ilvl": 60, "weight": 1000, "str": "+(25-27) to Dexterity" }] },
+                    { "family": "Intelligence", "tags": ["attribute"], "tiers": [{ "ilvl": 70, "weight": 1000, "str": "+(28-30) to Intelligence" }] },
+                    { "family": "LifeRegeneration", "tags": ["life"], "tiers": [{ "ilvl": 20, "weight": 1000, "str": "(3.1-4) Life Regeneration per second" }] },
+                    { "family": "FireResistance", "tags": ["elemental", "fire", "resistance"], "tiers": [{ "ilvl": 35, "weight": 1000, "str": "+(21-25)% to Fire Resistance" }] },
+                    { "family": "ColdResistance", "tags": ["elemental", "cold", "resistance"], "tiers": [{ "ilvl": 14, "weight": 1000, "str": "+(11-15)% to Cold Resistance" }] },
+                    { "family": "LightningResistance", "tags": ["elemental", "lightning", "resistance"], "tiers": [{ "ilvl": 10, "weight": 1000, "str": "+(6-10)% to Lightning Resistance" }] },
+                    { "family": "ChaosResistance", "tags": ["chaos", "resistance"], "tiers": [{ "ilvl": 16, "weight": 500, "str": "+(4-7)% to Chaos Resistance" }] },
+                    { "family": "CriticalStrikeChance", "tags": ["critical"], "tiers": [{ "ilvl": 20, "weight": 1000, "str": "(15-19)% increased Critical Hit Chance" }] }
+                ],
+                "bloodmark": [
+                    { "gen": "suffix", "ilvl": 65, "weight": 1, "weight_known": false, "tags": ["conquerors_maraketh_mod"], "family": "GrantedSkill", "str": "Grants Skill: Unleash" },
+                    { "gen": "suffix", "ilvl": 65, "weight": 1, "weight_known": false, "tags": ["conquerors_maraketh_mod"], "family": "Blind", "str": "Warcries inflict Blind" }
+                ]
+            }
+        }"#,
+    )
+    .expect("load amulet test poe2db");
+
+    // 1. Train a real Amulet LocalFactorModel reproducing the exact live Trade2 100% collinearity
+    //    confounder: every +4 Amulet has Quality=34..40 AND +20% Max Quality, while every +3
+    //    Amulet has Quality=0! Our k59 physics fix must strip `Quality: +#%` on Ring/Amulet and
+    //    learn the true `+3 -> +4` premium via `__max_skill_level__` + individual skill keys.
+    let epd = 120.0_f64;
+    let now_s = 1_798_600_000u64;
+    let mut examples: Vec<SlotTrainingExample> = Vec::new();
+    for i in 0..20usize {
+        let sp = 36.0 + (i % 10) as f64;
+        let life = 80.0 + (i % 20) as f64;
+        let ev = 35.0 + (i % 15) as f64;
+        let mana = 60.0 + (i % 25) as f64;
+        let attr = 16.0 + (i % 8) as f64;
+        let q4 = if i % 4 == 0 { 40.0 } else { 34.0 };
+        let base_t = if i % 2 == 0 { "Jade Amulet" } else { "Lapis Amulet" };
+
+        // +3 Spell + Spirit (Q=0) -> ~11d
+        examples.push(SlotTrainingExample {
+            base_type: base_t.into(),
+            price_ex: 11.0 * epd,
+            features: vec![
+                ("+# to Spirit".into(), sp),
+                ("+# to Level of all Spell Skills".into(), 3.0),
+                ("+# to maximum Life".into(), life),
+                ("+# to maximum Mana".into(), mana),
+                ("#% increased Evasion Rating".into(), ev),
+                ("+# to all Attributes".into(), attr),
+                ("__affix_count__".into(), 6.0),
+                ("__ilvl__".into(), 82.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: now_s,
+        });
+        // +4 Spell + Spirit (Q=34..40, +20% MQ) -> ~27d
+        examples.push(SlotTrainingExample {
+            base_type: base_t.into(),
+            price_ex: 27.0 * epd,
+            features: vec![
+                ("Quality: +#%".into(), q4),
+                ("+#% to Maximum Quality".into(), 20.0),
+                ("+# to Spirit".into(), sp),
+                ("+# to Level of all Spell Skills".into(), 4.0),
+                ("+# to maximum Life".into(), life),
+                ("#% increased Evasion Rating".into(), ev),
+                ("__affix_count__".into(), 6.0),
+                ("__ilvl__".into(), 82.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: now_s,
+        });
+        // +3 Spell (no Spirit, Q=0) -> ~1.0d
+        examples.push(SlotTrainingExample {
+            base_type: base_t.into(),
+            price_ex: 1.0 * epd,
+            features: vec![
+                ("+# to Level of all Spell Skills".into(), 3.0),
+                ("#% increased Armour".into(), 35.0),
+                ("+# to maximum Mana".into(), mana),
+                ("+# to all Attributes".into(), attr),
+                ("__affix_count__".into(), 6.0),
+                ("__ilvl__".into(), 81.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: now_s,
+        });
+        // +4 Spell (no Spirit, Q=34..40, +20% MQ) -> ~6.0d
+        examples.push(SlotTrainingExample {
+            base_type: base_t.into(),
+            price_ex: 6.0 * epd,
+            features: vec![
+                ("Quality: +#%".into(), q4),
+                ("+#% to Maximum Quality".into(), 20.0),
+                ("+# to Level of all Spell Skills".into(), 4.0),
+                ("#% increased Armour".into(), 35.0),
+                ("+# to maximum Mana".into(), mana),
+                ("+# to all Attributes".into(), attr),
+                ("__affix_count__".into(), 6.0),
+                ("__ilvl__".into(), 81.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: now_s,
+        });
+        // +3 Minion + Spirit (Q=0) -> ~6d & +4 Minion + Spirit (Q=34..40, +20% MQ) -> ~17d
+        examples.push(SlotTrainingExample {
+            base_type: base_t.into(),
+            price_ex: 6.0 * epd,
+            features: vec![
+                ("+# to Spirit".into(), sp),
+                ("+# to Level of all Minion Skills".into(), 3.0),
+                ("+# to maximum Life".into(), life),
+                ("__affix_count__".into(), 6.0),
+                ("__ilvl__".into(), 82.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: now_s,
+        });
+        examples.push(SlotTrainingExample {
+            base_type: base_t.into(),
+            price_ex: 17.0 * epd,
+            features: vec![
+                ("Quality: +#%".into(), q4),
+                ("+#% to Maximum Quality".into(), 20.0),
+                ("+# to Spirit".into(), sp),
+                ("+# to Level of all Minion Skills".into(), 4.0),
+                ("+# to maximum Life".into(), life),
+                ("__affix_count__".into(), 6.0),
+                ("__ilvl__".into(), 82.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: now_s,
+        });
+        // +3 Melee + Spirit (Q=0) -> ~14d & +4 Melee + Spirit (Q=34..40, +20% MQ) -> ~40d
+        examples.push(SlotTrainingExample {
+            base_type: base_t.into(),
+            price_ex: 14.0 * epd,
+            features: vec![
+                ("+# to Spirit".into(), sp),
+                ("+# to Level of all Melee Skills".into(), 3.0),
+                ("+# to maximum Life".into(), life),
+                ("__affix_count__".into(), 6.0),
+                ("__ilvl__".into(), 82.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: now_s,
+        });
+        examples.push(SlotTrainingExample {
+            base_type: base_t.into(),
+            price_ex: 40.0 * epd,
+            features: vec![
+                ("Quality: +#%".into(), q4),
+                ("+#% to Maximum Quality".into(), 20.0),
+                ("+# to Spirit".into(), sp),
+                ("+# to Level of all Melee Skills".into(), 4.0),
+                ("+# to maximum Life".into(), life),
+                ("__affix_count__".into(), 6.0),
+                ("__ilvl__".into(), 82.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: now_s,
+        });
+    }
+
+    let overrides = ModelOverridesFile::default();
+    let mut model = LocalFactorModel::new("Test");
+    model.fit_slot_from_examples(&overrides, "Amulet", &examples, now_s);
+    let slot_m = model.slots.get("Amulet").expect("Amulet slot trained");
+    assert!(
+        !slot_m.mods.contains_key("Quality: +#%"),
+        "Amulet additive curves must NOT contain confounded Quality: +#%"
+    );
+    let gbdt = slot_m.gbdt.as_ref().expect("Amulet GBDT trained");
+    assert!(
+        !gbdt.feature_names.iter().any(|f| f == "Quality: +#%"),
+        "Amulet GBDT must NOT contain confounded Quality: +#%: {:?}",
+        gbdt.feature_names
+    );
+    assert!(
+        gbdt.feature_names.iter().any(|f| f == GBDT_MAX_SKILL_LEVEL_FEAT),
+        "Amulet GBDT must derive {GBDT_MAX_SKILL_LEVEL_FEAT}: {:?}",
+        gbdt.feature_names
+    );
+
+    // Live currency prices matching Mike's 5-Amulet session (epd = 120, chaos_per_div = 16.5).
+    let mut prices = SolverPrices::test_fixture();
+    prices.ex_per_div = epd;
+    prices.cpd = 16.5;
+    for (name, div_px) in [
+        ("Essence of the Breach", 0.132),
+        ("Bloodvial of Rithva", 0.0602),
+        ("Sibilant Catalyst", 0.1631),
+        ("Neural Catalyst", 0.03274),
+        ("Flesh Catalyst", 0.0868),
+        ("Carapace Catalyst", 0.01488),
+        ("Adaptive Catalyst", 0.03103),
+        ("Necrotic Catalyst", 0.04326),
+        ("Reaver Catalyst", 0.3376),
+        ("Xoph's Catalyst", 0.1026),
+        ("Tul's Catalyst", 0.06162),
+        ("Esh's Catalyst", 0.07107),
+        ("Chayula's Catalyst", 0.04253),
+    ] {
+        prices
+            .prices_chaos
+            .insert(poe2_craft_solver::normalize_price_key(name), div_px * 16.5);
+    }
+
+    let eval_item = |raw: &str| {
+        let parsed = parse_poe2_item(raw, &pdb).expect("parse amulet");
+        let pred = model.predict_item_local(
+            &overrides,
+            &parsed.slot_key,
+            &parsed.base_type,
+            raw,
+            &parsed,
+            epd,
+        );
+        let est = Poe2PriceEstimate {
+            price_ex: pred.price_ex,
+            price_div: pred.price_div,
+            confidence: pred.confidence,
+            mod_factors: pred.mod_factors.clone(),
+            ..Default::default()
+        };
+        let pricing = V3PriceVerdict {
+            fair_div: pred.price_div,
+            fast_div: pred.price_div * 0.9,
+            as_is_ml_div: pred.price_div,
+            ml_estimate: Some(est),
+            ..Default::default()
+        };
+        let (cands, _) = moves::generate_candidate_moves_with_model(
+            &parsed, raw, &pdb, &prices, &pricing, &model, &overrides,
+        );
+        let collected = collect_unique_outcome_texts(&cands, MAX_ADVISOR_UNIQUE_OUTCOMES);
+        let refs: Vec<&str> = collected.unique_texts.iter().map(String::as_str).collect();
+        let batch_prices =
+            price_outcome_texts_with_loaded_model(&refs, &model, &overrides, epd, &pdb);
+        let (ranked, _) = score_candidates_with_batch_prices_checked(
+            &cands,
+            &pricing,
+            0.05,
+            &collected,
+            &batch_prices,
+        );
+        (parsed, pricing, cands, ranked)
+    };
+
+    // --- 2. Brimstone Locket (line 1070: Q35% Caster, +39 Spirit, +97 Life, Frac Unleash, +3->+4 Spell) ---
+    let brimstone_q35 = "\
+Item Class: Amulets
+Rarity: Rare
+Brimstone Locket
+Jade Amulet
+--------
+Quality (Caster Modifiers): +35% (augmented)
+--------
+Requires: Level 60
+--------
+Item Level: 82
+--------
+{ Implicit Modifier — Attribute }
++14(10-15) to Dexterity
+--------
+Grants Skill: Level 20 Unleash
+--------
+{ Fractured Crafted Prefix Modifier \"Breachlord's\" (Tier: 1) }
++20% to Maximum Quality — Unscalable Value
+{ Prefix Modifier \"Robust\" (Tier: 4) — Life }
++97(80-99) to maximum Life
+{ Prefix Modifier \"Viscountess'\" (Tier: 3) }
++39(38-42) to Spirit
+{ Fractured Suffix Modifier \"of Blood\" (Tier: 1) }
+Grants Skill: Unleash — Unscalable Value
+{ Suffix Modifier \"of the Sorcerer\" (Tier: 1) — Caster, Gem — 35% Increased }
++3 to Level of all Spell Skills
+{ Suffix Modifier \"of the Penguin\" (Tier: 7) — Elemental, Cold, Resistance }
++15(11-15)% to Cold Resistance
+--------
+Fractured Item";
+
+    let (p_brim, _, brim_cands, brim_ranked) = eval_item(brimstone_q35);
+    // Switching Q35% Caster -> Q40% Life MUST unscale +4 Spell back down to +3 Spell!
+    let brim_flesh = set_catalyst_quality_with_db(
+        brimstone_q35,
+        &p_brim,
+        40,
+        "Life Modifiers",
+        Some(&pdb),
+    );
+    assert!(
+        brim_flesh.contains("+3 to Level of all Spell Skills")
+            && !brim_flesh.contains("+4 to Level of all Spell Skills"),
+        "switching Caster -> Life must wipe +4 Spell back to +3:\n{brim_flesh}"
+    );
+    assert!(
+        brim_flesh.contains("+135 to maximum Life"),
+        "Q40% Life must scale +97 -> +135 Life:\n{brim_flesh}"
+    );
+    assert!(
+        !brim_cands.iter().any(|c| c.move_id == "finish_catalyse"),
+        "Brimstone Locket Q35% Caster must NEVER emit Flesh Catalyst finish: {:?}",
+        brim_cands.iter().map(|c| (&c.move_id, &c.action_label)).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        brim_ranked[0].move_id, "stop",
+        "Brimstone Locket Q35% Caster must rank #1 STOP & Sell As-Is, got: {:?}",
+        brim_ranked.iter().take(3).map(|m| (&m.move_id, &m.action_label, m.net_div)).collect::<Vec<_>>()
+    );
+
+    // --- 3. Honour Torc (line 1071: Q35% Caster, +39 Spirit, 46% EV, Frac Unleash, +3->+4 Spell) ---
+    let honour_q35 = "\
+Item Class: Amulets
+Rarity: Rare
+Honour Torc
+Lapis Amulet
+--------
+Quality (Caster Modifiers): +35% (augmented)
+--------
+Requires: Level 61
+--------
+Item Level: 82
+--------
+{ Implicit Modifier — Attribute }
++10(10-15) to Intelligence
+--------
+Grants Skill: Level 18 Unleash
+--------
+{ Fractured Crafted Prefix Modifier \"Breachlord's\" (Tier: 1) }
++20% to Maximum Quality — Unscalable Value
+{ Prefix Modifier \"Viscountess'\" (Tier: 3) }
++39(38-42) to Spirit
+{ Prefix Modifier \"Mirage's\" (Tier: 1) — Evasion }
+46(45-50)% increased Evasion Rating
+{ Fractured Suffix Modifier \"of Blood\" (Tier: 1) }
+Grants Skill: Unleash — Unscalable Value
+{ Suffix Modifier \"of the Sorcerer\" (Tier: 1) — Caster, Gem — 35% Increased }
++3 to Level of all Spell Skills
+{ Suffix Modifier \"of Havoc\" (Tier: 5) — Critical }
+15(15-19)% increased Critical Hit Chance
+--------
+Fractured Item";
+
+    let (_, _, hon_cands, hon_ranked) = eval_item(honour_q35);
+    assert!(
+        !hon_cands.iter().any(|c| c.move_id == "finish_catalyse"),
+        "Honour Torc Q35% Caster must NEVER emit Carapace Catalyst finish: {:?}",
+        hon_cands.iter().map(|c| (&c.move_id, &c.action_label)).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        hon_ranked[0].move_id, "stop",
+        "Honour Torc Q35% Caster must rank #1 STOP & Sell As-Is, got: {:?}",
+        hon_ranked.iter().take(3).map(|m| (&m.move_id, &m.action_label, m.net_div)).collect::<Vec<_>>()
+    );
+
+    // --- 4. Damnation Noose (line 1069: Q34% Caster, +38 Spirit, +71 Mana, +3->+4 Spell) ---
+    let damnation_q34 = "\
+Item Class: Amulets
+Rarity: Rare
+Damnation Noose
+Jade Amulet
+--------
+Quality (Caster Modifiers): +34% (augmented)
+--------
+Requires: Level 60
+--------
+Item Level: 81
+--------
+{ Implicit Modifier — Attribute }
++10(10-15) to Dexterity
+--------
+{ Fractured Crafted Prefix Modifier \"Breachlord's\" (Tier: 1) }
++20% to Maximum Quality — Unscalable Value
+{ Prefix Modifier \"Viscountess'\" (Tier: 3) }
++38(38-42) to Spirit
+{ Prefix Modifier \"Aqua\" (Tier: 8) — Mana }
++71(65-79) to maximum Mana
+{ Suffix Modifier \"of the Kiln\" (Tier: 5) — Elemental, Fire, Resistance }
++21(21-25)% to Fire Resistance
+{ Suffix Modifier \"of the Leopard\" (Tier: 3) — Attribute }
++27(25-27) to Dexterity
+{ Suffix Modifier \"of the Sorcerer\" (Tier: 1) — Caster, Gem — 34% Increased }
++3 to Level of all Spell Skills
+--------
+Fractured Item";
+
+    assert_eq!(
+        detect_existing_catalyst_kind(damnation_q34).as_deref(),
+        Some("Caster Modifiers")
+    );
+    assert_eq!(
+        catalyst_name_for_quality_kind("Caster Modifiers"),
+        Some("Sibilant Catalyst")
+    );
+    assert_eq!(
+        catalyst_name_for_quality_kind("Mana Modifiers"),
+        Some("Neural Catalyst")
+    );
+    let (p_damn, _, damn_cands, damn_ranked) = eval_item(damnation_q34);
+    // Q34% vs Q40% Sibilant yields 100% identical predictions (0.0000d delta)!
+    let damn_q40 = build_catalyzed_parsed_item(
+        damnation_q34,
+        &p_damn,
+        40,
+        "Caster Modifiers",
+        poe2_craft_solver::CAT_TAG_CASTER,
+        &pdb,
+    );
+    let v_q34 = model.predict_item_local_scalar(&overrides, "Amulet", "Jade Amulet", "", &p_damn, epd);
+    let v_q40 = model.predict_item_local_scalar(&overrides, "Amulet", "Jade Amulet", "", &damn_q40, epd);
+    assert!(
+        (v_q34 - v_q40).abs() < 1e-6,
+        "Q34% vs Q40% Caster on Damnation Noose must have 0.0d delta (got {v_q34:.4}d vs {v_q40:.4}d)"
+    );
+    assert!(
+        !damn_cands.iter().any(|c| c.move_id == "finish_catalyse"),
+        "Damnation Noose Q34% Caster must NEVER emit Neural switch or wasted Q34->Q40 Sibilant finish: {:?}",
+        damn_cands.iter().map(|c| (&c.move_id, &c.action_label)).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        damn_ranked[0].move_id, "stop",
+        "Damnation Noose Q34% Caster must rank #1 STOP & Sell As-Is, got: {:?}",
+        damn_ranked.iter().take(3).map(|m| (&m.move_id, &m.action_label, m.net_div)).collect::<Vec<_>>()
+    );
+
+    // --- 5. Behemoth Pendant (line 1055: Q0% pre-Breach, +38 Spirit, 36% Armour, +3 Spell) ---
+    let behemoth_q0 = "\
+Item Class: Amulets
+Rarity: Rare
+Behemoth Pendant
+Crimson Amulet
+--------
+Requires: Level 60
+--------
+Item Level: 81
+--------
+{ Implicit Modifier — Life }
+2.2(2-4) Life Regeneration per second
+--------
+{ Prefix Modifier \"Thickened\" (Tier: 3) — Armour }
+36(33-38)% increased Armour
+{ Prefix Modifier \"Cerulean\" (Tier: 9) — Mana }
++59(55-64) to maximum Mana
+{ Prefix Modifier \"Viscountess'\" (Tier: 3) }
++38(38-42) to Spirit
+{ Suffix Modifier \"of the Gorilla\" (Tier: 4) — Attribute }
++23(21-24) to Strength
+{ Suffix Modifier \"of the Savant\" (Tier: 2) — Attribute }
++28(28-30) to Intelligence
+{ Suffix Modifier \"of the Sorcerer\" (Tier: 1) — Caster, Gem }
++3 to Level of all Spell Skills";
+
+    let (_, _, beh_cands, beh_ranked) = eval_item(behemoth_q0);
+    let beh_breach = beh_cands
+        .iter()
+        .find(|c| c.move_id == "essence_breach")
+        .expect("Behemoth Pendant emits essence_breach");
+    assert!(
+        beh_breach.plan_steps.iter().any(|s| s.contains("Sibilant Catalyst") && s.contains("Q34%")),
+        "Behemoth Pendant Breach must choose Q34% Sibilant Catalyst (NOT Carapace!): {:?}",
+        beh_breach.plan_steps
+    );
+    assert!(
+        beh_breach.outcomes.iter().all(|o| {
+            o.synthesized_text
+                .as_deref()
+                .is_some_and(|t| t.contains("+4 to Level of all Spell Skills"))
+        }),
+        "Behemoth Pendant Breach outcomes must scale +3 -> +4 Spell Skills"
+    );
+    assert!(
+        beh_ranked[0].badge == "BREACH",
+        "Behemoth Pendant #1 move must be BREACH (NOT Q20 Carapace finish!), got: {:?}",
+        beh_ranked.iter().take(3).map(|m| (&m.move_id, &m.action_label, m.net_div)).collect::<Vec<_>>()
+    );
+
+    // --- 6. Hypnotic Clasp (line 1054 pre-Breach & line 1073 post-Breach Q0%) ---
+    let hypnotic_pre = "\
+Item Class: Amulets
+Rarity: Rare
+Hypnotic Clasp
+Lapis Amulet
+--------
+Requires: Level 61
+--------
+Item Level: 81
+--------
+{ Implicit Modifier — Attribute }
++13(10-15) to Intelligence
+--------
+{ Prefix Modifier \"Professor's\" (Tier: 3) — Damage, Caster }
+32(29-34)% increased Spell Damage
+{ Prefix Modifier \"Mirage's\" (Tier: 1) — Evasion }
+49(45-50)% increased Evasion Rating
+{ Desecrated Prefix Modifier \"Viscountess'\" (Tier: 3) }
++41(38-42) to Spirit
+{ Suffix Modifier \"of the Sorcerer\" (Tier: 1) — Caster, Gem }
++3 to Level of all Spell Skills
+{ Suffix Modifier \"of the Universe\" (Tier: 3) — Attribute }
++20(19-20) to all Attributes
+{ Suffix Modifier \"of the Cloud\" (Tier: 8) — Elemental, Lightning, Resistance }
++6(6-10)% to Lightning Resistance";
+
+    let (_, _, hyp_pre_cands, _) = eval_item(hypnotic_pre);
+    let hyp_breach = hyp_pre_cands
+        .iter()
+        .find(|c| c.move_id == "essence_breach")
+        .expect("Hypnotic Clasp pre-Breach emits essence_breach");
+    assert!(
+        hyp_breach.plan_steps.iter().any(|s| s.contains("Sibilant Catalyst")),
+        "Hypnotic Clasp pre-Breach must choose Sibilant Catalyst (NOT Adaptive!): {:?}",
+        hyp_breach.plan_steps
+    );
+
+    let hypnotic_post = "\
+Item Class: Amulets
+Rarity: Rare
+Hypnotic Clasp
+Lapis Amulet
+--------
+Requires: Level 60
+--------
+Item Level: 81
+--------
+{ Implicit Modifier — Attribute }
++13(10-15) to Intelligence
+--------
+{ Fractured Crafted Prefix Modifier \"Breachlord's\" (Tier: 1) }
++20% to Maximum Quality — Unscalable Value
+{ Prefix Modifier \"Professor's\" (Tier: 3) — Damage, Caster }
+32(29-34)% increased Spell Damage
+{ Desecrated Prefix Modifier \"Strong-Willed\" (Tier: 6) — Energy Shield }
+15(15-20)% increased maximum Energy Shield
+{ Fractured Suffix Modifier \"of Blood\" (Tier: 1) }
+Warcries inflict Blind — Unscalable Value
+{ Suffix Modifier \"of the Sorcerer\" (Tier: 1) — Caster, Gem }
++3 to Level of all Spell Skills
+{ Suffix Modifier \"of the Universe\" (Tier: 3) — Attribute }
++20(19-20) to all Attributes
+--------
+Fractured Item";
+
+    let (_, _, hyp_post_cands, hyp_post_ranked) = eval_item(hypnotic_post);
+    let hyp_fin = hyp_post_cands
+        .iter()
+        .find(|c| c.move_id == "finish_catalyse")
+        .expect("Hypnotic Clasp post-Breach Q0% emits finish_catalyse");
+    assert!(
+        hyp_fin.action_label.contains("Sibilant Catalyst"),
+        "Hypnotic Clasp post-Breach Finish must choose Sibilant Catalyst (NOT Adaptive!): {}",
+        hyp_fin.action_label
+    );
+    assert_eq!(
+        hyp_post_ranked[0].move_id, "finish_catalyse",
+        "Hypnotic Clasp post-Breach Q0% must rank Sibilant Catalyst Finish #1, got: {:?}",
+        hyp_post_ranked.iter().take(3).map(|m| (&m.move_id, &m.action_label, m.net_div)).collect::<Vec<_>>()
+    );
+
+    // --- 7. Pre-Breach Bloodvial of Rithva -> Essence of the Breach -> Reveal (lines 1059 & 1066) ---
+    let honour_pre = "\
+Item Class: Amulets
+Rarity: Rare
+Honour Torc
+Lapis Amulet
+--------
+Requires: Level 64
+--------
+Item Level: 82
+--------
+{ Implicit Modifier — Attribute }
++10(10-15) to Intelligence
+--------
+{ Prefix Modifier \"Viscountess'\" (Tier: 3) }
++39(38-42) to Spirit
+{ Prefix Modifier \"Incandescent\" (Tier: 1) — Energy Shield }
++89(80-89) to maximum Energy Shield
+{ Prefix Modifier \"Mirage's\" (Tier: 1) — Evasion }
+46(45-50)% increased Evasion Rating
+{ Suffix Modifier \"of the Sorcerer\" (Tier: 1) — Caster, Gem }
++3 to Level of all Spell Skills
+{ Suffix Modifier \"of Havoc\" (Tier: 5) — Critical }
+15(15-19)% increased Critical Hit Chance
+{ Suffix Modifier \"of the Lost\" (Tier: 6) — Chaos, Resistance }
++6(4-7)% to Chaos Resistance";
+
+    let (_, _, hon_pre_cands, _) = eval_item(honour_pre);
+    let bv_breach = hon_pre_cands
+        .iter()
+        .find(|c| c.move_id == "bloodvial_pre_breach")
+        .expect("unfractured P=3/3 Honour Torc with weak Suffix must emit bloodvial_pre_breach");
+    assert!(
+        bv_breach.action_label.contains("Bloodvial of Rithva")
+            && bv_breach.action_label.contains("0 Omen, 3/3 P"),
+        "expected 0-Omen Bloodvial of Rithva -> Breach -> Reveal, got: {}",
+        bv_breach.action_label
+    );
+    assert!(
+        (bv_breach.cost_div - (0.0602 + 0.132)).abs() < 1e-3,
+        "0-Omen pre-Breach Bloodvial cost must equal Bloodvial + Breach (~0.1922d), got {}",
+        bv_breach.cost_div
+    );
+    assert!(
+        bv_breach.outcomes.iter().any(|o| {
+            o.synthesized_text.as_deref().is_some_and(|t| {
+                t.contains("+20% to Maximum Quality")
+                    && t.contains("Grants Skill: Unleash")
+                    && t.contains("+4 to Level of all Spell Skills")
+            })
+        }),
+        "bloodvial_pre_breach must synthesize dual-fractured Breach + Unleash + Q34 Sibilant +4 Spell outcome"
+    );
+
+    // --- 8. Cross-catalyst plain Ctrl+C switching must NEVER double-scale overlapping-tag mods ---
+    let fire_attack_ring = "\
+Item Class: Rings
+Rarity: Rare
+Blaze Loop
+Ruby Ring
+--------
+Quality (Fire Modifiers): +20% (augmented)
+--------
+Item Level: 81
+--------
+Adds 12 to 24 Fire damage to Attacks
++35 to maximum Life";
+    let p_far = parse_poe2_item(fire_attack_ring, &pdb).expect("parse fire attack ring");
+    let switched_atk = set_catalyst_quality_with_db(
+        fire_attack_ring,
+        &p_far,
+        40,
+        "Attack Modifiers",
+        Some(&pdb),
+    );
+    assert!(
+        switched_atk.contains("Adds 14 to 28 Fire damage to Attacks"),
+        "switching Q20 Fire -> Q40 Attack must unscale 12-24 -> 10-20 first then scale to 14-28 (not double-scale to 16-33!):\n{switched_atk}"
+    );
+}
+
+#[test]
+fn k60_k61_k62_wave2_focus_forgemark_unveil_and_vendor_rules() {
+    use crate::Poe2PriceEstimate;
+    use crate::craft_advisor::eval::{
+        rerank_advisor_moves, score_candidates_with_batch_prices_checked,
+    };
+    use crate::local_model::{LocalFactorModel, ModelOverridesFile, SlotTrainingExample};
+
+    let focus_pdb = Poe2Db::load_from_str(
+        r#"{
+            "Focus": {
+                "prefix": [
+                    { "family": "LocalIncreasedEnergyShieldPercent", "tags": ["defences", "energy_shield"], "tiers": [{ "ilvl": 72, "weight": 1000, "str": "(92-100)% increased Energy Shield" }] },
+                    { "family": "LocalIncreasedEnergyShield", "tags": ["defences", "energy_shield"], "tiers": [{ "ilvl": 74, "weight": 1000, "str": "+(74-80) to maximum Energy Shield" }] },
+                    { "family": "IncreasedMana", "tags": ["mana"], "tiers": [{ "ilvl": 50, "weight": 1000, "str": "+(105-124) to maximum Mana" }] },
+                    { "family": "SpellSkills", "tags": ["caster", "gem"], "tiers": [{ "ilvl": 65, "weight": 200, "str": "+1 to Level of all Spell Skills" }] }
+                ],
+                "suffix": [
+                    { "family": "FireResistance", "tags": ["elemental", "fire", "resistance"], "tiers": [{ "ilvl": 70, "weight": 1000, "str": "+(41-45)% to Fire Resistance" }] },
+                    { "family": "LightningResistance", "tags": ["elemental", "lightning", "resistance"], "tiers": [{ "ilvl": 50, "weight": 1000, "str": "+(31-35)% to Lightning Resistance" }] },
+                    { "family": "CastSpeed", "tags": ["caster", "speed"], "tiers": [{ "ilvl": 44, "weight": 1000, "str": "(19-21)% increased Cast Speed" }] },
+                    { "family": "ReducedAttributeRequirements", "tags": ["attribute"], "tiers": [
+                        { "ilvl": 60, "weight": 1000, "str": "35% reduced Attribute Requirements" },
+                        { "ilvl": 36, "weight": 1000, "str": "30% reduced Attribute Requirements" }
+                    ]},
+                    { "family": "EnergyShieldRecharge", "tags": ["defences", "energy_shield"], "tiers": [{ "ilvl": 55, "weight": 1000, "str": "(24-27)% increased Energy Shield Recharge Rate" }] }
+                ],
+                "bloodmark": [
+                    { "gen": "suffix", "ilvl": 65, "weight": 1, "weight_known": false, "tags": ["conquerors_ezomyte_mod"], "family": "CooldownRecovery", "str": "(20—30)% increased Cooldown Recovery Rate" },
+                    { "gen": "suffix", "ilvl": 65, "weight": 1, "weight_known": false, "tags": ["conquerors_ezomyte_mod"], "family": "EnemyCriticalMultiplier", "str": "Hits against you have (75—100)% reduced Critical Damage Bonus" },
+                    { "gen": "suffix", "ilvl": 65, "weight": 1, "weight_known": false, "tags": ["conquerors_ezomyte_mod"], "family": "AdditionalTotems", "str": "+1 to maximum number of Summoned Totems" }
+                ]
+            }
+        }"#,
+    )
+    .expect("load focus test db");
+
+    // Train Focus LocalFactorModel where `20% increased Cast Speed` has modest positive lift
+    // (`> 1.005`) while `reduced Attribute Requirements` (T1 35% & T2 30%) is observed dead filler (`1.000`),
+    // reproducing the exact live Wave 2 near-tie (`<= 2%` EV separation) on Tempest Call & Entropy Refuge.
+    let epd = 120.0_f64;
+    let now_s = 1_798_600_000u64;
+    let mut examples: Vec<SlotTrainingExample> = Vec::new();
+    for i in 0..24usize {
+        let es = 320.0 + (i % 12) as f64 * 10.0;
+        let has_cast = i % 2 == 0;
+        let has_attr_req = i % 3 == 0;
+        let mut feats = vec![
+            ("Energy Shield: #".into(), es),
+            ("+#% to Fire Resistance".into(), 38.0),
+            ("+# to maximum Mana".into(), 90.0),
+            ("__affix_count__".into(), 6.0),
+            ("__ilvl__".into(), 82.0),
+        ];
+        if has_cast {
+            feats.push(("#% increased Cast Speed".into(), 20.0 + (i % 4) as f64));
+        }
+        if has_attr_req {
+            feats.push(("#% reduced Attribute Requirements".into(), if i % 6 == 0 { 35.0 } else { 30.0 }));
+        }
+        // Small positive Cast Speed lift (~1.015x) vs 1.000x dead Attribute Requirements
+        let price_ex = 10.0 * if has_cast { 1.018 } else { 1.0 };
+        examples.push(SlotTrainingExample {
+            base_type: "Leyline Focus".into(),
+            price_ex,
+            features: feats,
+            sample_weight: 1.0,
+            timestamp_s: now_s,
+        });
+    }
+    let overrides = ModelOverridesFile::default();
+    let mut model = LocalFactorModel::new("Test");
+    model.fit_slot_from_examples(&overrides, "Focus", &examples, now_s);
+    let prices = SolverPrices::test_fixture();
+
+    // --- k60a: Tempest Call (line 1086: T1 35% reduced Attribute Requirements vs T3 20% Cast Speed) ---
+    let tempest_call = "\
+Item Class: Foci
+Rarity: Rare
+Tempest Call
+Leyline Focus
+--------
+Quality: +20% (augmented)
+Energy Shield: 383 (augmented)
+--------
+Requires: Level 70, 61 (augmented) Int
+--------
+Sockets: S
+--------
+Item Level: 83
+--------
+18% increased Armour, Evasion and Energy Shield (rune)
+--------
+{ Prefix Modifier \"Unassailable\" (Tier: 1) — Energy Shield }
+96(92-100)% increased Energy Shield
+{ Prefix Modifier \"Chalybeous\" (Tier: 3) — Mana }
++117(105-124) to maximum Mana
+{ Prefix Modifier \"Scintillating\" (Tier: 2) — Energy Shield }
++78(74-80) to maximum Energy Shield
+{ Suffix Modifier \"of Tzteosh\" (Tier: 1) — Elemental, Fire, Resistance }
++41(41-45)% to Fire Resistance
+{ Suffix Modifier \"of the Proficient\" (Tier: 1) }
+35% reduced Attribute Requirements
+{ Suffix Modifier \"of Sortilege\" (Tier: 3) — Caster, Speed }
+20(19-21)% increased Cast Speed";
+
+    let p_tc = parse_poe2_item(tempest_call, &focus_pdb).expect("parse Tempest Call");
+    let pred_tc = model.predict_item_local(&overrides, "Focus", "Leyline Focus", tempest_call, &p_tc, epd);
+    let pricing_tc = V3PriceVerdict {
+        fair_div: pred_tc.price_div,
+        fast_div: pred_tc.price_div * 0.9,
+        as_is_ml_div: pred_tc.price_div,
+        ml_estimate: Some(Poe2PriceEstimate {
+            price_ex: pred_tc.price_ex,
+            price_div: pred_tc.price_div,
+            confidence: pred_tc.confidence,
+            mod_factors: pred_tc.mod_factors.clone(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let (tc_cands, _) = moves::generate_candidate_moves_with_model(
+        &p_tc, tempest_call, &focus_pdb, &prices, &pricing_tc, &model, &overrides,
+    );
+    let tc_blood = tc_cands
+        .iter()
+        .find(|c| c.move_id == "bloodvial_1x")
+        .expect("Tempest Call emits Bloodvial of Eldra");
+    assert!(
+        tc_blood.action_label.contains("reduced Attribute Requirements")
+            && !tc_blood.action_label.contains("Cast Speed"),
+        "k60: Tempest Call Bloodvial must target T1 reduced Attribute Requirements, NEVER T3 Cast Speed: {}",
+        tc_blood.action_label
+    );
+    if let Some(tc_combo) = tc_cands.iter().find(|c| c.move_id == "forgemark_plus_bloodvial") {
+        assert!(
+            tc_combo.target_mod.contains("reduced Attribute Requirements")
+                && !tc_combo.target_mod.contains("Cast Speed"),
+            "k60: Tempest Call Hide+Bloodvial must target reduced Attribute Requirements, NEVER Cast Speed: {}",
+            tc_combo.target_mod
+        );
+    }
+
+    // --- k60b: Entropy Refuge (line 1089: T2 30% reduced Attribute Requirements vs T3 20% Cast Speed) ---
+    let entropy_refuge = "\
+Item Class: Foci
+Rarity: Rare
+Entropy Refuge
+Tasalian Focus
+--------
+Energy Shield: 323 (augmented)
+--------
+Requires: Level 80, 77 (augmented) Int
+--------
+Sockets: S
+--------
+Item Level: 81
+--------
+18% increased Armour, Evasion and Energy Shield (rune)
+--------
+{ Prefix Modifier \"Scintillating\" (Tier: 2) — Energy Shield }
++78(74-80) to maximum Energy Shield
+{ Prefix Modifier \"Opalescent\" (Tier: 5) — Mana }
++82(80-89) to maximum Mana
+{ Prefix Modifier \"Dauntless\" (Tier: 3) — Energy Shield }
+73(68-79)% increased Energy Shield
+{ Suffix Modifier \"of Sortilege\" (Tier: 3) — Caster, Speed }
+20(19-21)% increased Cast Speed
+{ Suffix Modifier \"of the Volcano\" (Tier: 3) — Elemental, Fire, Resistance }
++33(31-35)% to Fire Resistance
+{ Suffix Modifier \"of the Skilled\" (Tier: 2) }
+30% reduced Attribute Requirements";
+
+    let p_er = parse_poe2_item(entropy_refuge, &focus_pdb).expect("parse Entropy Refuge");
+    let pred_er = model.predict_item_local(&overrides, "Focus", "Tasalian Focus", entropy_refuge, &p_er, epd);
+    let pricing_er = V3PriceVerdict {
+        fair_div: pred_er.price_div,
+        fast_div: pred_er.price_div * 0.9,
+        as_is_ml_div: pred_er.price_div,
+        ml_estimate: Some(Poe2PriceEstimate {
+            price_ex: pred_er.price_ex,
+            price_div: pred_er.price_div,
+            confidence: pred_er.confidence,
+            mod_factors: pred_er.mod_factors.clone(),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+    let (er_cands, _) = moves::generate_candidate_moves_with_model(
+        &p_er, entropy_refuge, &focus_pdb, &prices, &pricing_er, &model, &overrides,
+    );
+    let er_blood = er_cands
+        .iter()
+        .find(|c| c.move_id == "bloodvial_1x")
+        .expect("Entropy Refuge emits Bloodvial of Eldra");
+    assert!(
+        er_blood.action_label.contains("reduced Attribute Requirements")
+            && !er_blood.action_label.contains("Cast Speed"),
+        "k60: Entropy Refuge Bloodvial must target T2 reduced Attribute Requirements, NEVER T3 Cast Speed: {}",
+        er_blood.action_label
+    );
+
+    // --- k61: Maelström Emblem (line 1092: 1 unrevealed Greater Forgemark, Bloodvial EV=0.75d > Reveal EV=0.36d) ---
+    let maelstrom_unrev = "\
+Item Class: Foci
+Rarity: Rare
+Maelström Emblem
+Sacred Focus
+--------
+Energy Shield: 259 (augmented)
+--------
+Requires: Level 75, 103 (augmented) Int
+--------
+Item Level: 81
+--------
+{ Prefix Modifier \"\" (Tier: 1) }
+Greater Forgemark — Unscalable Value
+{ Prefix Modifier \"Incandescent\" (Tier: 1) — Energy Shield }
++82(81-90) to maximum Energy Shield
+{ Prefix Modifier \"Fearless\" (Tier: 4) — Energy Shield }
+59(56-67)% increased Energy Shield
+{ Suffix Modifier \"of Legerdemain\" (Tier: 2) — Caster, Speed }
+22(22-24)% increased Cast Speed
+{ Suffix Modifier \"of Suffusion\" (Tier: 1) — Energy Shield }
+24(24-27)% increased Energy Shield Recharge Rate
+{ Suffix Modifier \"of the Maelstrom\" (Tier: 3) — Elemental, Lightning, Resistance }
++32(31-35)% to Lightning Resistance";
+
+    let p_m92 = parse_poe2_item(maelstrom_unrev, &focus_pdb).expect("parse Maelström line 1092");
+    assert_eq!(p_m92.slot_key, "Focus");
+    let pricing_m92 = V3PriceVerdict {
+        fair_div: 0.2751,
+        fast_div: 0.24,
+        as_is_ml_div: 0.2751,
+        ..Default::default()
+    };
+    let cands_m92 = vec![
+        moves::CandidateMove {
+            move_id: "stop".into(),
+            short_name: "Sell As-Is".into(),
+            action_label: "STOP & Sell As-Is".into(),
+            badge: "STOP".into(),
+            target_slot: String::new(),
+            target_mod: String::new(),
+            cost_div: 0.0,
+            is_zero_risk: true,
+            outcomes: vec![moves::CandidateOutcome {
+                label: "Sell item as-is".into(),
+                prob: 1.0,
+                is_hit: true,
+                synthesized_text: None,
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            }],
+            plan_steps: vec!["List item directly".into()],
+            top_mod_odds: Vec::new(),
+        },
+        moves::CandidateMove {
+            move_id: "unveil_required".into(),
+            short_name: "Reveal Forgemark".into(),
+            action_label: "Reveal Forgemark at Reforging Bench (Prefix, min ilvl 35)".into(),
+            badge: "UNVEIL".into(),
+            target_slot: "P1".into(),
+            target_mod: "Unrevealed Forgemark Prefix".into(),
+            cost_div: 0.0,
+            is_zero_risk: true,
+            outcomes: vec![moves::CandidateOutcome {
+                label: "Reveal outcome".into(),
+                prob: 1.0,
+                is_hit: true,
+                synthesized_text: Some("rev_p1".into()),
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            }],
+            plan_steps: vec!["Reveal Forgemark".into()],
+            top_mod_odds: Vec::new(),
+        },
+        moves::CandidateMove {
+            move_id: "bloodvial_1x".into(),
+            short_name: "1x Bloodvial of Eldra".into(),
+            action_label: "Bloodvial of Eldra on S2 (24% increased Energy Shield Recharge Rate)".into(),
+            badge: "BLOOD".into(),
+            target_slot: "S2".into(),
+            target_mod: "24% increased Energy Shield Recharge Rate".into(),
+            cost_div: 0.5954,
+            is_zero_risk: false,
+            outcomes: vec![
+                moves::CandidateOutcome {
+                    label: "Hit".into(),
+                    prob: 0.6667,
+                    is_hit: true,
+                    synthesized_text: Some("bv_hit".into()),
+                    extra_cost_div: 0.0,
+                    fixed_value_div: None,
+                    algebra: None,
+                },
+                moves::CandidateOutcome {
+                    label: "Miss".into(),
+                    prob: 0.3333,
+                    is_hit: false,
+                    synthesized_text: Some("bv_miss".into()),
+                    extra_cost_div: 0.0,
+                    fixed_value_div: None,
+                    algebra: None,
+                },
+            ],
+            plan_steps: vec!["Apply Bloodvial of Eldra".into()],
+            top_mod_odds: Vec::new(),
+        },
+    ];
+    let col_m92 = collect_unique_outcome_texts(&cands_m92, 16);
+    // rev_p1 = 0.3595d (net +0.0844d); bv_hit = 1.90d, bv_miss = 0.2266d -> gross=1.3422d, ev=0.7468d, net=+0.4717d!
+    let bp_m92 = vec![Some(0.3595), Some(1.90), Some(0.2266)];
+    // Even with Mike's live `min_craft_net_div = 1.0`, Bloodvial (+0.75d EV) MUST beat Reveal (+0.36d EV) at #1!
+    let (ranked_m92, _) = score_candidates_with_batch_prices_checked(
+        &cands_m92, &pricing_m92, 1.0, &col_m92, &bp_m92,
+    );
+    assert_eq!(
+        ranked_m92[0].move_id, "bloodvial_1x",
+        "k61: higher-EV pre-Reveal Bloodvial (0.75d) must beat lower-EV Reveal (0.36d) even under min_craft_net_div=1.0: {:?}",
+        ranked_m92.iter().map(|m| (&m.move_id, m.ev_div, m.net_div)).collect::<Vec<_>>()
+    );
+    let reranked_m92 = rerank_advisor_moves(&ranked_m92, 0.2751, 1.0);
+    assert_eq!(
+        reranked_m92[0].move_id, "bloodvial_1x",
+        "k61: rerank_advisor_moves must keep higher-EV Bloodvial #1 above Reveal"
+    );
+
+    // --- k62: Maelström Emblem (line 1091: sell=0.0683d < 0.08d, Bloodvial EV=0.1497d net=+0.0814d) ---
+    let maelstrom_clean = "\
+Item Class: Foci
+Rarity: Rare
+Maelström Emblem
+Sacred Focus
+--------
+Energy Shield: 323 (augmented)
+--------
+Requires: Level 75, 103 (augmented) Int
+--------
+Item Level: 81
+--------
+{ Prefix Modifier \"Angel's\" (Tier: 1) — Mana, Energy Shield }
+39(39-42)% increased Energy Shield
++35(33-39) to maximum Mana
+{ Prefix Modifier \"Incandescent\" (Tier: 1) — Energy Shield }
++82(81-90) to maximum Energy Shield
+{ Prefix Modifier \"Fearless\" (Tier: 4) — Energy Shield }
+59(56-67)% increased Energy Shield
+{ Suffix Modifier \"of Legerdemain\" (Tier: 2) — Caster, Speed }
+22(22-24)% increased Cast Speed
+{ Suffix Modifier \"of Suffusion\" (Tier: 1) — Energy Shield }
+24(24-27)% increased Energy Shield Recharge Rate
+{ Suffix Modifier \"of the Maelstrom\" (Tier: 3) — Elemental, Lightning, Resistance }
++32(31-35)% to Lightning Resistance";
+
+    let p_m91 = parse_poe2_item(maelstrom_clean, &focus_pdb).expect("parse Maelström line 1091");
+    assert_eq!(p_m91.slot_key, "Focus");
+    let pricing_m91 = V3PriceVerdict {
+        fair_div: 0.0683,
+        fast_div: 0.06,
+        as_is_ml_div: 0.0683,
+        ..Default::default()
+    };
+    let cands_m91 = vec![
+        cands_m92[0].clone(), // stop
+        cands_m92[2].clone(), // bloodvial_1x (cost 0.5954)
+    ];
+    let col_m91 = collect_unique_outcome_texts(&cands_m91, 16);
+    // gross = 0.6667*1.084 + 0.3333*0.0683 = 0.7455 -> ev = 0.1501d, net = +0.0818d!
+    let bp_m91 = vec![Some(1.084), Some(0.0683)];
+
+    // (a) With min_craft_net_div = 0.05: Bloodvial (+0.0818d net) is #1 and VENDOR never triggers!
+    let (r91_low, _) = score_candidates_with_batch_prices_checked(
+        &cands_m91, &pricing_m91, 0.05, &col_m91, &bp_m91,
+    );
+    assert_eq!(r91_low[0].move_id, "bloodvial_1x", "k62: +EV Bloodvial must be #1: {:?}", r91_low);
+    assert!(
+        !r91_low.iter().any(|m| m.badge == "VENDOR"),
+        "k62: Vendor for Gold must NEVER fire when a +EV craft exists"
+    );
+
+    // (b) Even under elevated min_craft_net_div = 1.0: STOP must NEVER falsely promote to
+    //     `Vendor for Gold (<0.08d, no +EV craft)` when a genuinely +EV craft exists!
+    let (r91_high, _) = score_candidates_with_batch_prices_checked(
+        &cands_m91, &pricing_m91, 1.0, &col_m91, &bp_m91,
+    );
+    assert_ne!(
+        r91_high[0].badge, "VENDOR",
+        "k62: Vendor for Gold must NEVER falsely trigger when +EV Bloodvial (+0.08d) exists under min_craft_net_div=1.0: {:?}",
+        r91_high.iter().map(|m| (&m.badge, &m.action_label, m.net_div)).collect::<Vec<_>>()
+    );
+    let reranked_m91 = rerank_advisor_moves(&r91_low, 0.0683, 1.0);
+    assert_ne!(
+        reranked_m91[0].badge, "VENDOR",
+        "k62: rerank_advisor_moves must NEVER falsely trigger VENDOR when a +EV craft exists"
+    );
+}

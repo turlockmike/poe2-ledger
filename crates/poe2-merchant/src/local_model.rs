@@ -14,8 +14,8 @@
 use crate::ange::{AngeSale, load_ange_sales_cache};
 use crate::gbdt::{
     GBDT_AFFIX_COUNT_FEAT, GBDT_BASE_PRIOR_FEAT, GBDT_BASE_TIER_FEAT, GBDT_ILVL_FEAT,
-    GBDT_MIN_SAMPLES, GBDT_RARITY_RARE_FEAT, GbdtConfig, SlotGbdtModel,
-    is_gbdt_header_or_rarity_feature, is_gbdt_structural_feature,
+    GBDT_MAX_SKILL_LEVEL_FEAT, GBDT_MIN_SAMPLES, GBDT_RARITY_RARE_FEAT, GbdtConfig, SlotGbdtModel,
+    is_gbdt_header_or_rarity_feature, is_gbdt_structural_feature, is_skill_level_feature,
 };
 use crate::history::CraftHistoryRecord;
 use crate::live_comps::{IngestedLiveCompRecord, PriceReliability, strip_poe2_markup};
@@ -1952,6 +1952,7 @@ impl LocalFactorModel {
             let need_affix_set = explicit_affix_count_opt.is_none();
             let mut seen_affixes: HashSet<String> = HashSet::new();
 
+            let mut max_skill_level = 0.0_f64;
             for info in &feat_infos {
                 if info.is_redundant_hdr {
                     mapped_idxs.push(None);
@@ -1962,6 +1963,9 @@ impl LocalFactorModel {
                     && info.roll > 0.5
                 {
                     is_non_rare = true;
+                }
+                if is_skill_level_feature(info.mod_key) && info.roll > max_skill_level {
+                    max_skill_level = info.roll;
                 }
                 if need_affix_set && !is_gbdt_header_or_rarity_feature(info.mod_key) {
                     seen_affixes.insert(info.mod_key.to_ascii_lowercase());
@@ -1985,6 +1989,7 @@ impl LocalFactorModel {
                 .or_else(|| base_items_db().base_tier_ratio_by_name(base_type))
                 .unwrap_or(0.0);
             let mut affix_count_idx: Option<usize> = None;
+            let mut max_skill_idx: Option<usize> = None;
             for (fi, fname) in gbdt.feature_names.iter().enumerate() {
                 if fname == GBDT_BASE_PRIOR_FEAT {
                     feat_vec[fi] = base_prior_raw;
@@ -2002,6 +2007,9 @@ impl LocalFactorModel {
                     feat_vec[fi] = base_tier;
                 } else if fname == GBDT_ILVL_FEAT {
                     feat_vec[fi] = explicit_ilvl_opt.unwrap_or(0.0);
+                } else if fname == GBDT_MAX_SKILL_LEVEL_FEAT {
+                    feat_vec[fi] = max_skill_level;
+                    max_skill_idx = Some(fi);
                 } else if fname == GBDT_RARITY_RARE_FEAT {
                     feat_vec[fi] = if is_non_rare { 0.0 } else { 1.0 };
                 }
@@ -2013,19 +2021,44 @@ impl LocalFactorModel {
                 .predict_log_ex_from_vec(&feat_vec)
                 .clamp(min_log, max_log);
 
+            let remaining_max_skill = |skip_info_idx: usize| -> f64 {
+                let mut best = 0.0_f64;
+                for (j, other) in feat_infos.iter().enumerate() {
+                    if j != skip_info_idx
+                        && !other.is_redundant_hdr
+                        && is_skill_level_feature(other.mod_key)
+                        && other.roll > best
+                    {
+                        best = other.roll;
+                    }
+                }
+                best
+            };
+
             // Compose explicit `model_overrides.json` multipliers cleanly on top of GBDT.
             let mut ov_delta_log = base_override_mult.ln();
-            for (info, &mapped_opt) in feat_infos.iter().zip(mapped_idxs.iter()) {
+            for (info_idx, (info, &mapped_opt)) in
+                feat_infos.iter().zip(mapped_idxs.iter()).enumerate()
+            {
                 if !info.is_override {
                     continue;
                 }
                 if let Some(fi) = mapped_opt {
                     let saved = feat_vec[fi];
                     feat_vec[fi] = 0.0;
+                    let saved_msl = max_skill_idx.map(|i| feat_vec[i]).unwrap_or(0.0);
+                    let touched_msl =
+                        max_skill_idx.is_some() && is_skill_level_feature(info.mod_key);
+                    if touched_msl && let Some(msl_i) = max_skill_idx {
+                        feat_vec[msl_i] = remaining_max_skill(info_idx);
+                    }
                     let without_log = gbdt
                         .predict_log_ex_from_vec(&feat_vec)
                         .clamp(min_log, max_log);
                     feat_vec[fi] = saved;
+                    if touched_msl && let Some(msl_i) = max_skill_idx {
+                        feat_vec[msl_i] = saved_msl;
+                    }
                     let gbdt_loo = (raw_gbdt_log - without_log).clamp(MIN_LOG_MULT, MAX_LOG_MULT);
                     ov_delta_log += info.override_mult.ln() - gbdt_loo;
                 } else {
@@ -2061,7 +2094,9 @@ impl LocalFactorModel {
                         seen_count += 1;
                     }
                 } else {
-                    for (info, &mapped_opt) in feat_infos.iter().zip(mapped_idxs.iter()) {
+                    for (info_idx, (info, &mapped_opt)) in
+                        feat_infos.iter().zip(mapped_idxs.iter()).enumerate()
+                    {
                         if info.is_override {
                             continue;
                         }
@@ -2094,12 +2129,21 @@ impl LocalFactorModel {
                                 next_ac
                             };
                         }
+                        let saved_msl = max_skill_idx.map(|i| feat_vec[i]).unwrap_or(0.0);
+                        let touched_msl =
+                            max_skill_idx.is_some() && is_skill_level_feature(canon_fn);
+                        if touched_msl && let Some(msl_i) = max_skill_idx {
+                            feat_vec[msl_i] = remaining_max_skill(info_idx);
+                        }
                         let without_log = gbdt
                             .predict_log_ex_from_vec(&feat_vec)
                             .clamp(min_log, max_log);
                         feat_vec[fi] = saved;
                         if dec_affix && let Some(ac_i) = affix_count_idx {
                             feat_vec[ac_i] = saved_ac;
+                        }
+                        if touched_msl && let Some(msl_i) = max_skill_idx {
+                            feat_vec[msl_i] = saved_msl;
                         }
                         let loo_log =
                             (raw_gbdt_log - without_log).clamp(MIN_LOG_MULT, MAX_LOG_MULT);
@@ -3500,6 +3544,11 @@ fn project_monotone(vals: &mut [f64], weights: &[f64]) {
     }
 }
 
+#[inline]
+fn is_jewellery_catalyst_slot(slot_key: &str) -> bool {
+    slot_key.eq_ignore_ascii_case("Ring") || slot_key.eq_ignore_ascii_case("Amulet")
+}
+
 pub(crate) fn is_redundant_local_header_mod(
     slot_key: &str,
     mod_key: &str,
@@ -3509,6 +3558,22 @@ pub(crate) fn is_redundant_local_header_mod(
     has_dps: bool,
 ) -> bool {
     let low = mod_key.to_ascii_lowercase();
+    // On Rings & Amulets, Catalyst `Quality (<Kind>): +<N>%` has ZERO standalone stat of its own:
+    // 100% of its PoE2 mechanical effect is already reflected in the scaled modifier rolls
+    // (`+3 -> +4` Spell/Minion/Melee Skills, `35% -> 49%/56%` Minion Crit, `+97 -> +135` Life).
+    // On Amulets (which have no `Breach Ring` base-type ceiling distinction), `+#% to Maximum
+    // Quality` is likewise 98%+ collinear with `+4` Skills and grants zero standalone combat stats
+    // beyond the scaled rolls it unlocks. Excluding these confounded metadata keys from training &
+    // inference ensures `+3 -> +4` Skill lift is learned on the real skill-level features instead
+    // of rewarding junk catalysts (`Carapace`/`Adaptive`/`Flesh`/`Neural`) that wipe `+4` -> `+3`.
+    if is_jewellery_catalyst_slot(slot_key)
+        && (low == "quality: +#%" || (low.starts_with("quality (") && low.ends_with("): +#%")))
+    {
+        return true;
+    }
+    if slot_key.eq_ignore_ascii_case("Amulet") && low == "+#% to maximum quality" {
+        return true;
+    }
     if has_dps && is_attack_weapon_slot(slot_key) {
         if low == "#% increased physical damage" {
             return true;

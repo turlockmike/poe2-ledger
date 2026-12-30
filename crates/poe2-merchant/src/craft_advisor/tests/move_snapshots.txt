@@ -802,31 +802,32 @@
     odds 0.267900 +57 to maximum Mana worth 15.0075
     odds 0.214300 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.071400 Minions deal 23% increased Damage worth 15.0075
-  forgemark_1x | HIDE | 1x Auric Gold | Auric Gold on P2 (+24 to Accuracy Rating) | P2 | +24 to Accuracy Rating | 1.5556d | risky
-    hit  0.138889 Reveal +44 to maximum Energy Shield | -[+24 to Accuracy Rating] +[+44 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
-    miss 0.861111 Miss +57 to maximum Mana | removes x0.8000 | -[+24 to Accuracy Rating] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
-    step Apply Auric Gold targeting P2 (+24 to Accuracy Rating) — 0% risk to kept mods
+  forgemark_1x | HIDE | 1x Auric Gold | Auric Gold on S2 (Minions have +20% to Critical Damage Bonus) | S2 | Minions have +20% to Critical Damage Bonus | 1.5556d | risky
+    hit  0.526316 Reveal 10% increased Light Radius | -[Minions have +20% to Critical Damage Bonus] +[10% increased Light Radius (fractured)] +[--------] +[Fractured Item]
+    hit  0.263158 Mid +43% to Cold Resistance | -[Minions have +20% to Critical Damage Bonus] +[+43% to Cold Resistance (fractured)] +[--------] +[Fractured Item]
+    miss 0.210526 Miss +15% to all Elemental Resistances | removes x1.0000 | -[Minions have +20% to Critical Damage Bonus] +[+15% to all Elemental Resistances (fractured)] +[--------] +[Fractured Item]
+    step Apply Auric Gold targeting S2 (Minions have +20% to Critical Damage Bonus) — 0% risk to kept mods
     step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
-    step Estimated odds from the poe2db pool (4 mods; assumes one mod per Forgemark): +44 to maximum Energy Shield (13.9%) · +57 to maximum Mana (41.7%) · Adds 22 to 34 Fire damage to Attacks (33.3%) · Minions deal 23% increased Damage (11.1%)
-    odds 0.138900 +44 to maximum Energy Shield worth 112.5000
-    odds 0.416700 +57 to maximum Mana worth 18.7594
-    odds 0.333300 Adds 22 to 34 Fire damage to Attacks worth 18.7594
-    odds 0.111100 Minions deal 23% increased Damage worth 18.7594
-  forgemark_2x | HIDE | 2x Auric Gold | 2x Stacked Auric Gold on P2 + S2 before Single Reveal | P2+S2 | +24 to Accuracy Rating + Minions have +20% to Critical Damage Bonus | 3.1112d | risky
-    hit  0.073099 Both hit (+44 to maximum Energy Shield + 10% increased Light Radius) | -[+24 to Accuracy Rating] -[Minions have +20% to Critical Damage Bonus] +[+44 to maximum Energy Shield (fractured)] +[10% increased Light Radius (fractured)] +[--------] +[Fractured Item]
-    hit  0.036550 1 of 2 hit (+44 to maximum Energy Shield + +43% to Cold Resistance) | -[+24 to Accuracy Rating] -[Minions have +20% to Critical Damage Bonus] +[+44 to maximum Energy Shield (fractured)] +[+43% to Cold Resistance (fractured)] +[--------] +[Fractured Item]
-    hit  0.029240 1 of 2 hit (+44 to maximum Energy Shield + miss S2) | -[+24 to Accuracy Rating] -[Minions have +20% to Critical Damage Bonus] +[+44 to maximum Energy Shield (fractured)] +[+15% to all Elemental Resistances (fractured)] +[--------] +[Fractured Item]
-    hit  0.453216 1 of 2 hit (miss P2 + 10% increased Light Radius) | -[+24 to Accuracy Rating] -[Minions have +20% to Critical Damage Bonus] +[+57 to maximum Mana (fractured)] +[10% increased Light Radius (fractured)] +[--------] +[Fractured Item]
-    hit  0.226608 Mid (miss P2 + +43% to Cold Resistance) | -[+24 to Accuracy Rating] -[Minions have +20% to Critical Damage Bonus] +[+57 to maximum Mana (fractured)] +[+43% to Cold Resistance (fractured)] +[--------] +[Fractured Item]
-    miss 0.181287 Miss both reveals | -[+24 to Accuracy Rating] -[Minions have +20% to Critical Damage Bonus] +[+57 to maximum Mana (fractured)] +[+15% to all Elemental Resistances (fractured)] +[--------] +[Fractured Item]
-    step Apply 1st Auric Gold onto P2 (DO NOT reveal yet!)
-    step Apply 2nd Auric Gold onto S2 before clicking Reveal
+    step Estimated odds from the poe2db pool (4 mods; assumes one mod per Forgemark): 10% increased Light Radius (52.6%) · +43% to Cold Resistance (26.3%) · +15% to all Elemental Resistances (11.8%) · +24% to Chaos Resistance (9.2%)
+    odds 0.526300 10% increased Light Radius worth 15.0075
+    odds 0.263200 +43% to Cold Resistance worth 15.0075
+    odds 0.118400 +15% to all Elemental Resistances worth 15.0075
+    odds 0.092100 +24% to Chaos Resistance worth 15.0075
+  forgemark_2x | HIDE | 2x Auric Gold | 2x Stacked Auric Gold on S2 + P2 before Single Reveal | S2+P2 | Minions have +20% to Critical Damage Bonus + +24 to Accuracy Rating | 3.1112d | risky
+    hit  0.073099 Both hit (10% increased Light Radius + +44 to maximum Energy Shield) | -[+24 to Accuracy Rating] -[Minions have +20% to Critical Damage Bonus] +[10% increased Light Radius (fractured)] +[+44 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    hit  0.453216 1 of 2 hit (10% increased Light Radius + miss P2) | -[+24 to Accuracy Rating] -[Minions have +20% to Critical Damage Bonus] +[10% increased Light Radius (fractured)] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
+    hit  0.036550 1 of 2 hit (+43% to Cold Resistance + +44 to maximum Energy Shield) | -[+24 to Accuracy Rating] -[Minions have +20% to Critical Damage Bonus] +[+43% to Cold Resistance (fractured)] +[+44 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    hit  0.226608 Mid (+43% to Cold Resistance + miss P2) | -[+24 to Accuracy Rating] -[Minions have +20% to Critical Damage Bonus] +[+43% to Cold Resistance (fractured)] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
+    hit  0.029240 1 of 2 hit (miss S2 + +44 to maximum Energy Shield) | -[+24 to Accuracy Rating] -[Minions have +20% to Critical Damage Bonus] +[+15% to all Elemental Resistances (fractured)] +[+44 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    miss 0.181287 Miss both reveals | -[+24 to Accuracy Rating] -[Minions have +20% to Critical Damage Bonus] +[+15% to all Elemental Resistances (fractured)] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
+    step Apply 1st Auric Gold onto S2 (DO NOT reveal yet!)
+    step Apply 2nd Auric Gold onto P2 before clicking Reveal
     step Click Reveal once to unveil & fracture both simultaneously
     step Estimated odds: assumes one mod per Forgemark, and counts the two reveals as independent
-    odds 0.138900 +44 to maximum Energy Shield worth 112.5000
-    odds 0.416700 +57 to maximum Mana worth 18.7594
-    odds 0.333300 Adds 22 to 34 Fire damage to Attacks worth 18.7594
-    odds 0.111100 Minions deal 23% increased Damage worth 18.7594
+    odds 0.526300 10% increased Light Radius worth 15.0075
+    odds 0.263200 +43% to Cold Resistance worth 15.0075
+    odds 0.118400 +15% to all Elemental Resistances worth 15.0075
+    odds 0.092100 +24% to Chaos Resistance worth 15.0075
   forgemark_2x_p | HIDE | 2x Auric Gold (P) | 2x Stacked Auric Gold on P2 + P1 before Single Reveal | P2+P1 | +24 to Accuracy Rating + +72 to maximum Life | 3.1112d | risky
     hit  0.013355 Both hit (+44 to maximum Energy Shield + +84 to maximum Life) | -[+72 to maximum Life] -[+24 to Accuracy Rating] +[+44 to maximum Energy Shield (fractured)] +[+84 to maximum Life (fractured)] +[--------] +[Fractured Item]
     hit  0.042735 1 of 2 hit (+44 to maximum Energy Shield + +64 to maximum Life) | -[+72 to maximum Life] -[+24 to Accuracy Rating] +[+44 to maximum Energy Shield (fractured)] +[+64 to maximum Life (fractured)] +[--------] +[Fractured Item]
@@ -851,16 +852,17 @@
     step Apply 2nd Auric Gold onto P1 (+72 to maximum Life) — DO NOT reveal yet!
     step Apply Fracturing Orb BEFORE Reveal (1/5 uniform across 5 mods; 2/5 hits a keeper, 2/5 hits a Forgemark veil)
     step If Fracturing Orb hits a keeper, click Reveal at Reforging Bench to lock all 3 mods as Fractured simultaneously!
-  forgemark_perfect_1x | HIDE | 1x Eternal Gold | Eternal Gold on P2 (+24 to Accuracy Rating) | P2 | +24 to Accuracy Rating | 5.3333d | risky
-    hit  0.138889 Reveal +44 to maximum Energy Shield | -[+24 to Accuracy Rating] +[+44 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
-    miss 0.861111 Miss +57 to maximum Mana | removes x0.8000 | -[+24 to Accuracy Rating] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
-    step Apply Eternal Gold targeting P2 (+24 to Accuracy Rating) — 0% risk to kept mods
+  forgemark_perfect_1x | HIDE | 1x Eternal Gold | Eternal Gold on S2 (Minions have +20% to Critical Damage Bonus) | S2 | Minions have +20% to Critical Damage Bonus | 5.3333d | risky
+    hit  0.526316 Reveal 10% increased Light Radius | -[Minions have +20% to Critical Damage Bonus] +[10% increased Light Radius (fractured)] +[--------] +[Fractured Item]
+    hit  0.263158 Mid +43% to Cold Resistance | -[Minions have +20% to Critical Damage Bonus] +[+43% to Cold Resistance (fractured)] +[--------] +[Fractured Item]
+    miss 0.210526 Miss +15% to all Elemental Resistances | removes x1.0000 | -[Minions have +20% to Critical Damage Bonus] +[+15% to all Elemental Resistances (fractured)] +[--------] +[Fractured Item]
+    step Apply Eternal Gold targeting S2 (Minions have +20% to Critical Damage Bonus) — 0% risk to kept mods
     step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
-    step Estimated odds from the poe2db pool (4 mods; assumes one mod per Forgemark): +44 to maximum Energy Shield (13.9%) · +57 to maximum Mana (41.7%) · Adds 22 to 34 Fire damage to Attacks (33.3%) · Minions deal 23% increased Damage (11.1%)
-    odds 0.138900 +44 to maximum Energy Shield worth 112.5000
-    odds 0.416700 +57 to maximum Mana worth 18.7594
-    odds 0.333300 Adds 22 to 34 Fire damage to Attacks worth 18.7594
-    odds 0.111100 Minions deal 23% increased Damage worth 18.7594
+    step Estimated odds from the poe2db pool (4 mods; assumes one mod per Forgemark): 10% increased Light Radius (52.6%) · +43% to Cold Resistance (26.3%) · +15% to all Elemental Resistances (11.8%) · +24% to Chaos Resistance (9.2%)
+    odds 0.526300 10% increased Light Radius worth 15.0075
+    odds 0.263200 +43% to Cold Resistance worth 15.0075
+    odds 0.118400 +15% to all Elemental Resistances worth 15.0075
+    odds 0.092100 +24% to Chaos Resistance worth 15.0075
   annul_dextral | ANNUL | Dextral Annul | Omen of Dextral Annulment + Orb of Annulment (Suffix) | RAND_S | Removes 1 of 3 unfractured Suffixes | 4.9689d | risky
     miss 0.333333 Annul removes Minions have 35% increased Critical Hit... (keeps Minions have +20% to Critical Damage Bonus + +36% to Lightning Resistance) | like outcome 1, x1.0000 / x1.6000 | -[Minions have 35% increased Critical Hit Chance]
     hit  0.333333 Annul removes Minions have +20% to Critical Damage Bonus (keeps Minions have 35% increased Critical Hit... + +36% to Lightning Resistance) | -[Minions have +20% to Critical Damage Bonus]
@@ -3997,25 +3999,25 @@
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Exact poe2db pool (1 mods): +38% to Fire Resistance (100.0%)
     odds 1.000000 +38% to Fire Resistance worth 15.0075
-  forgemark_1x | HIDE | 1x Auric Gold | Auric Gold on P2 (+66 to maximum Life) | P2 | +66 to maximum Life | 1.5556d | risky
-    hit  0.363636 Reveal +85 to maximum Life | -[+66 to maximum Life] +[+85 to maximum Life (fractured)] +[--------] +[Fractured Item]
-    miss 0.636364 Miss +70 to Accuracy Rating | removes x0.8000 | -[+66 to maximum Life] +[+70 to Accuracy Rating (fractured)] +[--------] +[Fractured Item]
-    step Apply Auric Gold targeting P2 (+66 to maximum Life) — 0% risk to kept mods
+  forgemark_1x | HIDE | 1x Auric Gold | Auric Gold on S1 (+3 to Level of all Minion Skills) | S1 | +3 to Level of all Minion Skills | 1.5556d | risky
+    hit  0.869565 Reveal +38% to Fire Resistance | -[+3 to Level of all Minion Skills] +[+38% to Fire Resistance (fractured)] +[--------] +[Fractured Item]
+    miss 0.130435 Miss +3 to Level of all Minion Skills | removes x1.0000 | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (fractured)] +[--------] +[Fractured Item]
+    step Apply Auric Gold targeting S1 (+3 to Level of all Minion Skills) — 0% risk to kept mods
     step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
-    step Estimated odds from the poe2db pool (2 mods; assumes one mod per Forgemark): +85 to maximum Life (36.4%) · +70 to Accuracy Rating (63.6%)
-    odds 0.363600 +85 to maximum Life worth 56.2500
-    odds 0.636400 +70 to Accuracy Rating worth 18.7594
-  forgemark_2x | HIDE | 2x Auric Gold | 2x Stacked Auric Gold on P2 + S1 before Single Reveal | P2+S1 | +66 to maximum Life + +3 to Level of all Minion Skills | 3.1112d | risky
-    hit  0.316206 Both hit (+85 to maximum Life + +38% to Fire Resistance) | -[+66 to maximum Life] -[+3 to Level of all Minion Skills] +[+85 to maximum Life (fractured)] +[+38% to Fire Resistance (fractured)] +[--------] +[Fractured Item]
-    hit  0.047431 1 of 2 hit (+85 to maximum Life + miss S1) | -[+66 to maximum Life] -[+3 to Level of all Minion Skills] +[+85 to maximum Life (fractured)] +[+3 to Level of all Minion Skills (fractured)] +[--------] +[Fractured Item]
-    hit  0.553360 1 of 2 hit (miss P2 + +38% to Fire Resistance) | -[+66 to maximum Life] -[+3 to Level of all Minion Skills] +[+70 to Accuracy Rating (fractured)] +[+38% to Fire Resistance (fractured)] +[--------] +[Fractured Item]
-    miss 0.083004 Miss both reveals | -[+66 to maximum Life] -[+3 to Level of all Minion Skills] +[+70 to Accuracy Rating (fractured)] +[+3 to Level of all Minion Skills (fractured)] +[--------] +[Fractured Item]
-    step Apply 1st Auric Gold onto P2 (DO NOT reveal yet!)
-    step Apply 2nd Auric Gold onto S1 before clicking Reveal
+    step Estimated odds from the poe2db pool (2 mods; assumes one mod per Forgemark): +38% to Fire Resistance (87.0%) · +3 to Level of all Minion Skills (13.0%)
+    odds 0.869600 +38% to Fire Resistance worth 15.0075
+    odds 0.130400 +3 to Level of all Minion Skills worth 15.0075
+  forgemark_2x | HIDE | 2x Auric Gold | 2x Stacked Auric Gold on S1 + P2 before Single Reveal | S1+P2 | +3 to Level of all Minion Skills + +66 to maximum Life | 3.1112d | risky
+    hit  0.316206 Both hit (+38% to Fire Resistance + +85 to maximum Life) | -[+66 to maximum Life] -[+3 to Level of all Minion Skills] +[+38% to Fire Resistance (fractured)] +[+85 to maximum Life (fractured)] +[--------] +[Fractured Item]
+    hit  0.553360 1 of 2 hit (+38% to Fire Resistance + miss P2) | -[+66 to maximum Life] -[+3 to Level of all Minion Skills] +[+38% to Fire Resistance (fractured)] +[+70 to Accuracy Rating (fractured)] +[--------] +[Fractured Item]
+    hit  0.047431 1 of 2 hit (miss S1 + +85 to maximum Life) | -[+66 to maximum Life] -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (fractured)] +[+85 to maximum Life (fractured)] +[--------] +[Fractured Item]
+    miss 0.083004 Miss both reveals | -[+66 to maximum Life] -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (fractured)] +[+70 to Accuracy Rating (fractured)] +[--------] +[Fractured Item]
+    step Apply 1st Auric Gold onto S1 (DO NOT reveal yet!)
+    step Apply 2nd Auric Gold onto P2 before clicking Reveal
     step Click Reveal once to unveil & fracture both simultaneously
     step Estimated odds: assumes one mod per Forgemark, and counts the two reveals as independent
-    odds 0.363600 +85 to maximum Life worth 56.2500
-    odds 0.636400 +70 to Accuracy Rating worth 18.7594
+    odds 0.869600 +38% to Fire Resistance worth 15.0075
+    odds 0.130400 +3 to Level of all Minion Skills worth 15.0075
   forgemark_2x_p | HIDE | 2x Auric Gold (P) | 2x Stacked Auric Gold on P2 + P1 before Single Reveal | P2+P1 | +66 to maximum Life + +48 to Spirit | 3.1112d | risky
     hit  0.299465 Both hit (+85 to maximum Life + +70 to Accuracy Rating) | -[+48 to Spirit] -[+66 to maximum Life] +[+85 to maximum Life (fractured)] +[+70 to Accuracy Rating (fractured)] +[--------] +[Fractured Item]
     hit  0.064171 1 of 2 hit (+85 to maximum Life + miss P1) | -[+48 to Spirit] -[+66 to maximum Life] +[+85 to maximum Life (fractured)] +[+45 to Spirit (fractured)] +[--------] +[Fractured Item]
@@ -4047,14 +4049,14 @@
     step Apply 2nd Auric Gold onto S3 (+21% to Chaos Resistance) — DO NOT reveal yet!
     step Apply Fracturing Orb BEFORE Reveal (1/6 uniform across 6 mods; 4/6 hits a keeper, 2/6 hits a Forgemark veil)
     step If Fracturing Orb hits a keeper, click Reveal at Reforging Bench to lock all 3 mods as Fractured simultaneously!
-  forgemark_perfect_1x | HIDE | 1x Eternal Gold | Eternal Gold on P2 (+66 to maximum Life) | P2 | +66 to maximum Life | 5.3333d | risky
-    hit  0.363636 Reveal +85 to maximum Life | -[+66 to maximum Life] +[+85 to maximum Life (fractured)] +[--------] +[Fractured Item]
-    miss 0.636364 Miss +70 to Accuracy Rating | removes x0.8000 | -[+66 to maximum Life] +[+70 to Accuracy Rating (fractured)] +[--------] +[Fractured Item]
-    step Apply Eternal Gold targeting P2 (+66 to maximum Life) — 0% risk to kept mods
+  forgemark_perfect_1x | HIDE | 1x Eternal Gold | Eternal Gold on S1 (+3 to Level of all Minion Skills) | S1 | +3 to Level of all Minion Skills | 5.3333d | risky
+    hit  0.869565 Reveal +38% to Fire Resistance | -[+3 to Level of all Minion Skills] +[+38% to Fire Resistance (fractured)] +[--------] +[Fractured Item]
+    miss 0.130435 Miss +3 to Level of all Minion Skills | removes x1.0000 | -[+3 to Level of all Minion Skills] +[+3 to Level of all Minion Skills (fractured)] +[--------] +[Fractured Item]
+    step Apply Eternal Gold targeting S1 (+3 to Level of all Minion Skills) — 0% risk to kept mods
     step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
-    step Estimated odds from the poe2db pool (2 mods; assumes one mod per Forgemark): +85 to maximum Life (36.4%) · +70 to Accuracy Rating (63.6%)
-    odds 0.363600 +85 to maximum Life worth 56.2500
-    odds 0.636400 +70 to Accuracy Rating worth 18.7594
+    step Estimated odds from the poe2db pool (2 mods; assumes one mod per Forgemark): +38% to Fire Resistance (87.0%) · +3 to Level of all Minion Skills (13.0%)
+    odds 0.869600 +38% to Fire Resistance worth 15.0075
+    odds 0.130400 +3 to Level of all Minion Skills worth 15.0075
   annul_sinistral | ANNUL | Sinistral Annul | Omen of Sinistral Annulment + Orb of Annulment (Prefix) | RAND_P | Removes 1 of 3 unfractured Prefixes | 3.9867d | risky
     hit  0.333333 Annul removes +48 to Spirit (keeps +66 to maximum Life + +38 to maximum Mana) | like outcome 1, x0.8000 / x1.1000 | -[+48 to Spirit]
     hit  0.333333 Annul removes +66 to maximum Life (keeps +48 to Spirit + +38 to maximum Mana) | -[+66 to maximum Life]
@@ -4680,31 +4682,30 @@
     odds 0.824200 +57 to maximum Mana worth 15.0075
     odds 0.131900 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.044000 Minions deal 23% increased Damage worth 15.0075
-  forgemark_1x | HIDE | 1x Auric Gold | Auric Gold on P2 (+42 to maximum Energy Shield) | P2 | +42 to maximum Energy Shield | 1.5556d | risky
-    hit  0.138889 Reveal +44 to maximum Energy Shield | -[+42 to maximum Energy Shield] +[+44 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
-    miss 0.861111 Miss +57 to maximum Mana | removes x0.8000 | -[+42 to maximum Energy Shield] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
-    step Apply Auric Gold targeting P2 (+42 to maximum Energy Shield) — 0% risk to kept mods
+  forgemark_1x | HIDE | 1x Auric Gold | Auric Gold on S2 (Minions have +19% to Critical Damage Bonus) | S2 | Minions have +19% to Critical Damage Bonus | 1.5556d | risky
+    hit  0.714286 Reveal 10% increased Light Radius | -[Minions have +19% to Critical Damage Bonus] +[10% increased Light Radius (fractured)] +[--------] +[Fractured Item]
+    hit  0.160714 Mid +15% to all Elemental Resistances | -[Minions have +19% to Critical Damage Bonus] +[+15% to all Elemental Resistances (fractured)] +[--------] +[Fractured Item]
+    miss 0.125000 Miss +24% to Chaos Resistance | removes x1.0000 | -[Minions have +19% to Critical Damage Bonus] +[+24% to Chaos Resistance (fractured)] +[--------] +[Fractured Item]
+    step Apply Auric Gold targeting S2 (Minions have +19% to Critical Damage Bonus) — 0% risk to kept mods
     step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
-    step Estimated odds from the poe2db pool (4 mods; assumes one mod per Forgemark): +44 to maximum Energy Shield (13.9%) · +57 to maximum Mana (41.7%) · Adds 22 to 34 Fire damage to Attacks (33.3%) · Minions deal 23% increased Damage (11.1%)
-    odds 0.138900 +44 to maximum Energy Shield worth 112.5000
-    odds 0.416700 +57 to maximum Mana worth 18.7594
-    odds 0.333300 Adds 22 to 34 Fire damage to Attacks worth 18.7594
-    odds 0.111100 Minions deal 23% increased Damage worth 18.7594
-  forgemark_2x | HIDE | 2x Auric Gold | 2x Stacked Auric Gold on P2 + S2 before Single Reveal | P2+S2 | +42 to maximum Energy Shield + Minions have +19% to Critical Damage Bonus | 3.1112d | risky
-    hit  0.099206 Both hit (+44 to maximum Energy Shield + 10% increased Light Radius) | -[+42 to maximum Energy Shield] -[Minions have +19% to Critical Damage Bonus] +[+44 to maximum Energy Shield (fractured)] +[10% increased Light Radius (fractured)] +[--------] +[Fractured Item]
-    hit  0.022321 1 of 2 hit (+44 to maximum Energy Shield + +15% to all Elemental Resistances) | -[+42 to maximum Energy Shield] -[Minions have +19% to Critical Damage Bonus] +[+44 to maximum Energy Shield (fractured)] +[+15% to all Elemental Resistances (fractured)] +[--------] +[Fractured Item]
-    hit  0.017361 1 of 2 hit (+44 to maximum Energy Shield + miss S2) | -[+42 to maximum Energy Shield] -[Minions have +19% to Critical Damage Bonus] +[+44 to maximum Energy Shield (fractured)] +[+24% to Chaos Resistance (fractured)] +[--------] +[Fractured Item]
-    hit  0.615079 1 of 2 hit (miss P2 + 10% increased Light Radius) | -[+42 to maximum Energy Shield] -[Minions have +19% to Critical Damage Bonus] +[+57 to maximum Mana (fractured)] +[10% increased Light Radius (fractured)] +[--------] +[Fractured Item]
-    hit  0.138393 Mid (miss P2 + +15% to all Elemental Resistances) | -[+42 to maximum Energy Shield] -[Minions have +19% to Critical Damage Bonus] +[+57 to maximum Mana (fractured)] +[+15% to all Elemental Resistances (fractured)] +[--------] +[Fractured Item]
-    miss 0.107639 Miss both reveals | -[+42 to maximum Energy Shield] -[Minions have +19% to Critical Damage Bonus] +[+57 to maximum Mana (fractured)] +[+24% to Chaos Resistance (fractured)] +[--------] +[Fractured Item]
-    step Apply 1st Auric Gold onto P2 (DO NOT reveal yet!)
-    step Apply 2nd Auric Gold onto S2 before clicking Reveal
+    step Estimated odds from the poe2db pool (3 mods; assumes one mod per Forgemark): 10% increased Light Radius (71.4%) · +15% to all Elemental Resistances (16.1%) · +24% to Chaos Resistance (12.5%)
+    odds 0.714300 10% increased Light Radius worth 15.0075
+    odds 0.160700 +15% to all Elemental Resistances worth 15.0075
+    odds 0.125000 +24% to Chaos Resistance worth 15.0075
+  forgemark_2x | HIDE | 2x Auric Gold | 2x Stacked Auric Gold on S2 + P2 before Single Reveal | S2+P2 | Minions have +19% to Critical Damage Bonus + +42 to maximum Energy Shield | 3.1112d | risky
+    hit  0.099206 Both hit (10% increased Light Radius + +44 to maximum Energy Shield) | -[+42 to maximum Energy Shield] -[Minions have +19% to Critical Damage Bonus] +[10% increased Light Radius (fractured)] +[+44 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    hit  0.615079 1 of 2 hit (10% increased Light Radius + miss P2) | -[+42 to maximum Energy Shield] -[Minions have +19% to Critical Damage Bonus] +[10% increased Light Radius (fractured)] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
+    hit  0.022321 1 of 2 hit (+15% to all Elemental Resistances + +44 to maximum Energy Shield) | -[+42 to maximum Energy Shield] -[Minions have +19% to Critical Damage Bonus] +[+15% to all Elemental Resistances (fractured)] +[+44 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    hit  0.138393 Mid (+15% to all Elemental Resistances + miss P2) | -[+42 to maximum Energy Shield] -[Minions have +19% to Critical Damage Bonus] +[+15% to all Elemental Resistances (fractured)] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
+    hit  0.017361 1 of 2 hit (miss S2 + +44 to maximum Energy Shield) | -[+42 to maximum Energy Shield] -[Minions have +19% to Critical Damage Bonus] +[+24% to Chaos Resistance (fractured)] +[+44 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    miss 0.107639 Miss both reveals | -[+42 to maximum Energy Shield] -[Minions have +19% to Critical Damage Bonus] +[+24% to Chaos Resistance (fractured)] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
+    step Apply 1st Auric Gold onto S2 (DO NOT reveal yet!)
+    step Apply 2nd Auric Gold onto P2 before clicking Reveal
     step Click Reveal once to unveil & fracture both simultaneously
     step Estimated odds: assumes one mod per Forgemark, and counts the two reveals as independent
-    odds 0.138900 +44 to maximum Energy Shield worth 112.5000
-    odds 0.416700 +57 to maximum Mana worth 18.7594
-    odds 0.333300 Adds 22 to 34 Fire damage to Attacks worth 18.7594
-    odds 0.111100 Minions deal 23% increased Damage worth 18.7594
+    odds 0.714300 10% increased Light Radius worth 15.0075
+    odds 0.160700 +15% to all Elemental Resistances worth 15.0075
+    odds 0.125000 +24% to Chaos Resistance worth 15.0075
   forgemark_2x_p | HIDE | 2x Auric Gold (P) | 2x Stacked Auric Gold on P2 + P1 before Single Reveal | P2+P1 | +42 to maximum Energy Shield + +76 to maximum Life | 3.1112d | risky
     hit  0.047281 Both hit (+44 to maximum Energy Shield + +64 to maximum Life) | -[+76 to maximum Life] -[+42 to maximum Energy Shield] +[+44 to maximum Energy Shield (fractured)] +[+64 to maximum Life (fractured)] +[--------] +[Fractured Item]
     hit  0.091608 1 of 2 hit (+44 to maximum Energy Shield + miss P1) | -[+76 to maximum Life] -[+42 to maximum Energy Shield] +[+44 to maximum Energy Shield (fractured)] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
@@ -4727,16 +4728,16 @@
     step Apply 2nd Auric Gold onto P1 (+76 to maximum Life) — DO NOT reveal yet!
     step Apply Fracturing Orb BEFORE Reveal (1/5 uniform across 5 mods; 2/5 hits a keeper, 2/5 hits a Forgemark veil)
     step If Fracturing Orb hits a keeper, click Reveal at Reforging Bench to lock all 3 mods as Fractured simultaneously!
-  forgemark_perfect_1x | HIDE | 1x Eternal Gold | Eternal Gold on P2 (+42 to maximum Energy Shield) | P2 | +42 to maximum Energy Shield | 5.3333d | risky
-    hit  0.138889 Reveal +44 to maximum Energy Shield | -[+42 to maximum Energy Shield] +[+44 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
-    miss 0.861111 Miss +57 to maximum Mana | removes x0.8000 | -[+42 to maximum Energy Shield] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
-    step Apply Eternal Gold targeting P2 (+42 to maximum Energy Shield) — 0% risk to kept mods
+  forgemark_perfect_1x | HIDE | 1x Eternal Gold | Eternal Gold on S2 (Minions have +19% to Critical Damage Bonus) | S2 | Minions have +19% to Critical Damage Bonus | 5.3333d | risky
+    hit  0.714286 Reveal 10% increased Light Radius | -[Minions have +19% to Critical Damage Bonus] +[10% increased Light Radius (fractured)] +[--------] +[Fractured Item]
+    hit  0.160714 Mid +15% to all Elemental Resistances | -[Minions have +19% to Critical Damage Bonus] +[+15% to all Elemental Resistances (fractured)] +[--------] +[Fractured Item]
+    miss 0.125000 Miss +24% to Chaos Resistance | removes x1.0000 | -[Minions have +19% to Critical Damage Bonus] +[+24% to Chaos Resistance (fractured)] +[--------] +[Fractured Item]
+    step Apply Eternal Gold targeting S2 (Minions have +19% to Critical Damage Bonus) — 0% risk to kept mods
     step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
-    step Estimated odds from the poe2db pool (4 mods; assumes one mod per Forgemark): +44 to maximum Energy Shield (13.9%) · +57 to maximum Mana (41.7%) · Adds 22 to 34 Fire damage to Attacks (33.3%) · Minions deal 23% increased Damage (11.1%)
-    odds 0.138900 +44 to maximum Energy Shield worth 112.5000
-    odds 0.416700 +57 to maximum Mana worth 18.7594
-    odds 0.333300 Adds 22 to 34 Fire damage to Attacks worth 18.7594
-    odds 0.111100 Minions deal 23% increased Damage worth 18.7594
+    step Estimated odds from the poe2db pool (3 mods; assumes one mod per Forgemark): 10% increased Light Radius (71.4%) · +15% to all Elemental Resistances (16.1%) · +24% to Chaos Resistance (12.5%)
+    odds 0.714300 10% increased Light Radius worth 15.0075
+    odds 0.160700 +15% to all Elemental Resistances worth 15.0075
+    odds 0.125000 +24% to Chaos Resistance worth 15.0075
   whittle_greater_chaos | WHITTLE | Whittle + Gr. Chaos | Omen of Whittling + Greater Chaos on S2 (ilvl 40: Minions have +19% to Critical Damage Bonus) | S2 | Minions have +19% to Critical Damage Bonus | 2.8289d | risky
     hit  0.338983 Whittle hit 10% increased Light Radius | -[Minions have +19% to Critical Damage Bonus] +[10% increased Light Radius]
     hit  0.254237 Mid +57 to maximum Mana | -[Minions have +19% to Critical Damage Bonus] +[+57 to maximum Mana]
@@ -5632,31 +5633,32 @@
     odds 0.131900 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.118400 +15% to all Elemental Resistances worth 15.0075
     odds 0.092100 +24% to Chaos Resistance worth 15.0075
-  forgemark_1x | HIDE | 1x Auric Gold | Auric Gold on P2 (+45 to maximum Energy Shield) | P2 | +45 to maximum Energy Shield | 1.5556d | risky
-    hit  0.138889 Reveal +44 to maximum Energy Shield | -[+45 to maximum Energy Shield] +[+44 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
-    miss 0.861111 Miss +57 to maximum Mana | removes x0.8000 | -[+45 to maximum Energy Shield] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
-    step Apply Auric Gold targeting P2 (+45 to maximum Energy Shield) — 0% risk to kept mods
+  forgemark_1x | HIDE | 1x Auric Gold | Auric Gold on S2 (+30 to Intelligence) | S2 | +30 to Intelligence | 1.5556d | risky
+    hit  0.526316 Reveal 10% increased Light Radius | -[+30 to Intelligence] +[10% increased Light Radius (fractured)] +[--------] +[Fractured Item]
+    hit  0.263158 Mid +43% to Cold Resistance | -[+30 to Intelligence] +[+43% to Cold Resistance (fractured)] +[--------] +[Fractured Item]
+    miss 0.210526 Miss +15% to all Elemental Resistances | removes x1.0000 | -[+30 to Intelligence] +[+15% to all Elemental Resistances (fractured)] +[--------] +[Fractured Item]
+    step Apply Auric Gold targeting S2 (+30 to Intelligence) — 0% risk to kept mods
     step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
-    step Estimated odds from the poe2db pool (4 mods; assumes one mod per Forgemark): +44 to maximum Energy Shield (13.9%) · +57 to maximum Mana (41.7%) · Adds 22 to 34 Fire damage to Attacks (33.3%) · Minions deal 23% increased Damage (11.1%)
-    odds 0.138900 +44 to maximum Energy Shield worth 112.5000
-    odds 0.416700 +57 to maximum Mana worth 18.7594
-    odds 0.333300 Adds 22 to 34 Fire damage to Attacks worth 18.7594
-    odds 0.111100 Minions deal 23% increased Damage worth 18.7594
-  forgemark_2x | HIDE | 2x Auric Gold | 2x Stacked Auric Gold on P2 + S2 before Single Reveal | P2+S2 | +45 to maximum Energy Shield + +30 to Intelligence | 3.1112d | risky
-    hit  0.073099 Both hit (+44 to maximum Energy Shield + 10% increased Light Radius) | -[+45 to maximum Energy Shield] -[+30 to Intelligence] +[+44 to maximum Energy Shield (fractured)] +[10% increased Light Radius (fractured)] +[--------] +[Fractured Item]
-    hit  0.036550 1 of 2 hit (+44 to maximum Energy Shield + +43% to Cold Resistance) | -[+45 to maximum Energy Shield] -[+30 to Intelligence] +[+44 to maximum Energy Shield (fractured)] +[+43% to Cold Resistance (fractured)] +[--------] +[Fractured Item]
-    hit  0.029240 1 of 2 hit (+44 to maximum Energy Shield + miss S2) | -[+45 to maximum Energy Shield] -[+30 to Intelligence] +[+44 to maximum Energy Shield (fractured)] +[+15% to all Elemental Resistances (fractured)] +[--------] +[Fractured Item]
-    hit  0.453216 1 of 2 hit (miss P2 + 10% increased Light Radius) | -[+45 to maximum Energy Shield] -[+30 to Intelligence] +[+57 to maximum Mana (fractured)] +[10% increased Light Radius (fractured)] +[--------] +[Fractured Item]
-    hit  0.226608 Mid (miss P2 + +43% to Cold Resistance) | -[+45 to maximum Energy Shield] -[+30 to Intelligence] +[+57 to maximum Mana (fractured)] +[+43% to Cold Resistance (fractured)] +[--------] +[Fractured Item]
-    miss 0.181287 Miss both reveals | -[+45 to maximum Energy Shield] -[+30 to Intelligence] +[+57 to maximum Mana (fractured)] +[+15% to all Elemental Resistances (fractured)] +[--------] +[Fractured Item]
-    step Apply 1st Auric Gold onto P2 (DO NOT reveal yet!)
-    step Apply 2nd Auric Gold onto S2 before clicking Reveal
+    step Estimated odds from the poe2db pool (4 mods; assumes one mod per Forgemark): 10% increased Light Radius (52.6%) · +43% to Cold Resistance (26.3%) · +15% to all Elemental Resistances (11.8%) · +24% to Chaos Resistance (9.2%)
+    odds 0.526300 10% increased Light Radius worth 15.0075
+    odds 0.263200 +43% to Cold Resistance worth 15.0075
+    odds 0.118400 +15% to all Elemental Resistances worth 15.0075
+    odds 0.092100 +24% to Chaos Resistance worth 15.0075
+  forgemark_2x | HIDE | 2x Auric Gold | 2x Stacked Auric Gold on S2 + P2 before Single Reveal | S2+P2 | +30 to Intelligence + +45 to maximum Energy Shield | 3.1112d | risky
+    hit  0.073099 Both hit (10% increased Light Radius + +44 to maximum Energy Shield) | -[+45 to maximum Energy Shield] -[+30 to Intelligence] +[10% increased Light Radius (fractured)] +[+44 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    hit  0.453216 1 of 2 hit (10% increased Light Radius + miss P2) | -[+45 to maximum Energy Shield] -[+30 to Intelligence] +[10% increased Light Radius (fractured)] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
+    hit  0.036550 1 of 2 hit (+43% to Cold Resistance + +44 to maximum Energy Shield) | -[+45 to maximum Energy Shield] -[+30 to Intelligence] +[+43% to Cold Resistance (fractured)] +[+44 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    hit  0.226608 Mid (+43% to Cold Resistance + miss P2) | -[+45 to maximum Energy Shield] -[+30 to Intelligence] +[+43% to Cold Resistance (fractured)] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
+    hit  0.029240 1 of 2 hit (miss S2 + +44 to maximum Energy Shield) | -[+45 to maximum Energy Shield] -[+30 to Intelligence] +[+15% to all Elemental Resistances (fractured)] +[+44 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
+    miss 0.181287 Miss both reveals | -[+45 to maximum Energy Shield] -[+30 to Intelligence] +[+15% to all Elemental Resistances (fractured)] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
+    step Apply 1st Auric Gold onto S2 (DO NOT reveal yet!)
+    step Apply 2nd Auric Gold onto P2 before clicking Reveal
     step Click Reveal once to unveil & fracture both simultaneously
     step Estimated odds: assumes one mod per Forgemark, and counts the two reveals as independent
-    odds 0.138900 +44 to maximum Energy Shield worth 112.5000
-    odds 0.416700 +57 to maximum Mana worth 18.7594
-    odds 0.333300 Adds 22 to 34 Fire damage to Attacks worth 18.7594
-    odds 0.111100 Minions deal 23% increased Damage worth 18.7594
+    odds 0.526300 10% increased Light Radius worth 15.0075
+    odds 0.263200 +43% to Cold Resistance worth 15.0075
+    odds 0.118400 +15% to all Elemental Resistances worth 15.0075
+    odds 0.092100 +24% to Chaos Resistance worth 15.0075
   forgemark_2x_p | HIDE | 2x Auric Gold (P) | 2x Stacked Auric Gold on P2 + P1 before Single Reveal | P2+P1 | +45 to maximum Energy Shield + +78 to maximum Life | 3.1112d | risky
     hit  0.047281 Both hit (+44 to maximum Energy Shield + +64 to maximum Life) | -[+78 to maximum Life] -[+45 to maximum Energy Shield] +[+44 to maximum Energy Shield (fractured)] +[+64 to maximum Life (fractured)] +[--------] +[Fractured Item]
     hit  0.091608 1 of 2 hit (+44 to maximum Energy Shield + miss P1) | -[+78 to maximum Life] -[+45 to maximum Energy Shield] +[+44 to maximum Energy Shield (fractured)] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
@@ -5678,16 +5680,17 @@
     step Apply 2nd Auric Gold onto P1 (+78 to maximum Life) — DO NOT reveal yet!
     step Apply Fracturing Orb BEFORE Reveal (1/4 uniform across 4 mods; 1/4 hits a keeper, 2/4 hits a Forgemark veil)
     step If Fracturing Orb hits a keeper, click Reveal at Reforging Bench to lock all 3 mods as Fractured simultaneously!
-  forgemark_perfect_1x | HIDE | 1x Eternal Gold | Eternal Gold on P2 (+45 to maximum Energy Shield) | P2 | +45 to maximum Energy Shield | 5.3333d | risky
-    hit  0.138889 Reveal +44 to maximum Energy Shield | -[+45 to maximum Energy Shield] +[+44 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]
-    miss 0.861111 Miss +57 to maximum Mana | removes x0.8000 | -[+45 to maximum Energy Shield] +[+57 to maximum Mana (fractured)] +[--------] +[Fractured Item]
-    step Apply Eternal Gold targeting P2 (+45 to maximum Energy Shield) — 0% risk to kept mods
+  forgemark_perfect_1x | HIDE | 1x Eternal Gold | Eternal Gold on S2 (+30 to Intelligence) | S2 | +30 to Intelligence | 5.3333d | risky
+    hit  0.526316 Reveal 10% increased Light Radius | -[+30 to Intelligence] +[10% increased Light Radius (fractured)] +[--------] +[Fractured Item]
+    hit  0.263158 Mid +43% to Cold Resistance | -[+30 to Intelligence] +[+43% to Cold Resistance (fractured)] +[--------] +[Fractured Item]
+    miss 0.210526 Miss +15% to all Elemental Resistances | removes x1.0000 | -[+30 to Intelligence] +[+15% to all Elemental Resistances (fractured)] +[--------] +[Fractured Item]
+    step Apply Eternal Gold targeting S2 (+30 to Intelligence) — 0% risk to kept mods
     step Click Reveal at Reforging Bench (locks revealed mod as Fractured)
-    step Estimated odds from the poe2db pool (4 mods; assumes one mod per Forgemark): +44 to maximum Energy Shield (13.9%) · +57 to maximum Mana (41.7%) · Adds 22 to 34 Fire damage to Attacks (33.3%) · Minions deal 23% increased Damage (11.1%)
-    odds 0.138900 +44 to maximum Energy Shield worth 112.5000
-    odds 0.416700 +57 to maximum Mana worth 18.7594
-    odds 0.333300 Adds 22 to 34 Fire damage to Attacks worth 18.7594
-    odds 0.111100 Minions deal 23% increased Damage worth 18.7594
+    step Estimated odds from the poe2db pool (4 mods; assumes one mod per Forgemark): 10% increased Light Radius (52.6%) · +43% to Cold Resistance (26.3%) · +15% to all Elemental Resistances (11.8%) · +24% to Chaos Resistance (9.2%)
+    odds 0.526300 10% increased Light Radius worth 15.0075
+    odds 0.263200 +43% to Cold Resistance worth 15.0075
+    odds 0.118400 +15% to all Elemental Resistances worth 15.0075
+    odds 0.092100 +24% to Chaos Resistance worth 15.0075
   fracturing_orb | FRACTURE | Fracturing Orb | Fracturing Orb (1/4 locks a modifier permanently — 3/4 keeper odds) | 1/4 MOD | 3/4 keepers across 4 fracturable mods | 3.7778d | risky
     hit  0.250000 Fracture P1: +78 to maximum Life | -[+78 to maximum Life] +[+78 to maximum Life (fractured)] +[--------] +[Fractured Item]
     hit  0.250000 Fracture P2: +45 to maximum Energy Shield | -[+45 to maximum Energy Shield] +[+45 to maximum Energy Shield (fractured)] +[--------] +[Fractured Item]

@@ -11,7 +11,8 @@ use crate::craft_advisor::pool_eval::{
     ExactPoolEval, evaluate_bloodmark_pool_move, evaluate_well_with_echoes_move,
 };
 use crate::craft_advisor::synth::{
-    catalyst_name_for_quality_kind, detect_existing_catalyst_kind, set_catalyst_quality_with_db,
+    build_catalyzed_parsed_item, catalyst_name_for_quality_kind, catalyst_tag_for_quality_kind,
+    detect_existing_catalyst_kind, set_catalyst_quality_with_db,
 };
 use crate::poe2price::{
     project_perfect_iron_defences_for_poe2price, project_unfinished_defences_for_poe2price,
@@ -566,6 +567,31 @@ pub(super) fn catalyse(ctx: &MoveContext, warnings: &mut Vec<String>) -> Option<
     };
     if missing_q == 0 {
         return None;
+    }
+    // Pure integer-floor saturation safety net: if topping up the SAME catalyst produces 100%
+    // identical scaled explicit & implicit stats on every modifier, skip wasting catalysts.
+    if same_kind && parsed.quality > 0 {
+        let tag_bit = catalyst_tag_for_quality_kind(kind);
+        let before = build_catalyzed_parsed_item(
+            ctx.item_text,
+            parsed,
+            parsed.quality,
+            kind,
+            tag_bit,
+            ctx.pdb,
+        );
+        let after =
+            build_catalyzed_parsed_item(ctx.item_text, parsed, target_q, kind, tag_bit, ctx.pdb);
+        let mods_same = before.mods.len() == after.mods.len()
+            && before
+                .mods
+                .iter()
+                .zip(after.mods.iter())
+                .all(|(a, b)| a.text == b.text);
+        let imps_same = before.implicits == after.implicits;
+        if mods_same && imps_same {
+            return None;
+        }
     }
     let cat_count = expected_catalysts_for_quality(missing_q, parsed.ilvl);
     let finished = set_catalyst_quality_with_db(ctx.item_text, parsed, target_q, kind, Some(ctx.pdb));

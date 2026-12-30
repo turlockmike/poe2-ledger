@@ -515,8 +515,8 @@ pub(super) fn detect_jewellery_catalyst_plan(
 
         // Compute exact PoE2 integer-floor minimal quality & data-driven matching statistics.
         let mut max_req_q = 0u8;
+        let mut low_int_req_q = 0u8;
         let mut any_explicit_gain = false;
-        let mut any_low_int_jump = false;
         let mut match_count = 0usize;
         let mut cold_score = 0.0_f64;
 
@@ -526,6 +526,7 @@ pub(super) fn detect_jewellery_catalyst_plan(
             }
             let m = &parsed.mods[mod_idx];
             let base_line = if m.quality_inc_pct == 0
+                && m.quality_dec_pct == 0
                 && parsed.quality > 0
                 && existing_tag != 0
                 && (mask & existing_tag) != 0
@@ -538,7 +539,7 @@ pub(super) fn detect_jewellery_catalyst_plan(
                 any_explicit_gain = true;
                 max_req_q = max_req_q.max(q_req);
                 if low_int {
-                    any_low_int_jump = true;
+                    low_int_req_q = low_int_req_q.max(q_req);
                 }
                 match_count += 1;
                 let factor = ctx.mod_factor(mod_idx).clamp(0.5, 25.0);
@@ -565,7 +566,7 @@ pub(super) fn detect_jewellery_catalyst_plan(
                 imp_gain_count += 1;
                 max_req_q = max_req_q.max(q_req);
                 if low_int {
-                    any_low_int_jump = true;
+                    low_int_req_q = low_int_req_q.max(q_req);
                 }
                 cold_score += 0.50;
             }
@@ -575,82 +576,101 @@ pub(super) fn detect_jewellery_catalyst_plan(
             continue;
         }
         let total_matches = match_count + imp_gain_count;
-        let target_q = if any_low_int_jump && max_req_q.saturating_add(4) <= max_q {
-            max_req_q
-        } else {
-            max_q
-        };
-
-        let missing_q = if same_kind {
-            target_q.saturating_sub(parsed.quality)
-        } else {
-            target_q
-        };
-        let cat_count = expected_catalysts_for_quality(missing_q, parsed.ilvl);
-        let cat_cost_div = f64::from(cat_count) * unit_div;
-
-        let primary_score = if has_trained_model {
-            if same_kind && parsed.quality >= target_q && !will_have_max_q20 {
-                0.0
+        // Pure integer-floor breakpoint selection:
+        // - When a low-integer breakpoint (`+3 -> +4` at Q34%) saturates below `max_q` and saves
+        //   at least 1 expected catalyst (`expected_catalysts(low_int_req_q) < expected_catalysts(max_q)`),
+        //   evaluate `low_int_req_q` (and also `max_q` if another matching mod still scales above
+        //   `low_int_req_q`) so exact net EV decides between Q34% and Q40%.
+        // - Otherwise target `max_q` (while `finish::catalyse`'s zero-stat-change guard prevents
+        //   topping up an already-catalyzed item when no scaled integer roll improves).
+        let mut q_candidates: [u8; 2] = [max_q, 0];
+        let mut q_cand_len = 1usize;
+        if low_int_req_q > 0
+            && expected_catalysts_for_quality(low_int_req_q, parsed.ilvl)
+                < expected_catalysts_for_quality(max_q, parsed.ilvl)
+        {
+            if max_req_q <= low_int_req_q {
+                q_candidates[0] = low_int_req_q;
             } else {
-                let cat_parsed = build_catalyzed_parsed_item(
-                    ctx.item_text,
-                    parsed,
-                    target_q,
-                    kind,
-                    tag_bit,
-                    ctx.pdb,
-                );
-                let cat_text_owned = if needs_text_for_synergy {
-                    Some(set_catalyst_quality_with_db(
+                q_candidates[0] = low_int_req_q;
+                q_candidates[1] = max_q;
+                q_cand_len = 2;
+            }
+        }
+        let adding_breach = will_have_max_q20 && !has_max_quality_mod(parsed);
+
+        for &target_q in &q_candidates[..q_cand_len] {
+            let missing_q = if same_kind {
+                target_q.saturating_sub(parsed.quality)
+            } else {
+                target_q
+            };
+            let cat_count = expected_catalysts_for_quality(missing_q, parsed.ilvl);
+            let cat_cost_div = f64::from(cat_count) * unit_div;
+
+            let primary_score = if has_trained_model {
+                if same_kind && parsed.quality >= target_q && !adding_breach {
+                    0.0
+                } else {
+                    let cat_parsed = build_catalyzed_parsed_item(
                         ctx.item_text,
                         parsed,
                         target_q,
                         kind,
-                        Some(ctx.pdb),
-                    ))
-                } else {
-                    None
-                };
-                let cat_text_ref = cat_text_owned.as_deref().unwrap_or("");
-                let cat_pred = ctx.model.predict_item_local_scalar(
-                    ctx.overrides,
-                    &parsed.slot_key,
-                    &parsed.base_type,
-                    cat_text_ref,
-                    &cat_parsed,
-                    epd,
-                );
-                (cat_pred - base_pred) - cat_cost_div
-            }
-        } else {
-            cold_score - 0.001 * cat_cost_div
-        };
+                        tag_bit,
+                        ctx.pdb,
+                    );
+                    let cat_text_owned = if needs_text_for_synergy {
+                        Some(set_catalyst_quality_with_db(
+                            ctx.item_text,
+                            parsed,
+                            target_q,
+                            kind,
+                            Some(ctx.pdb),
+                        ))
+                    } else {
+                        None
+                    };
+                    let cat_text_ref = cat_text_owned.as_deref().unwrap_or("");
+                    let cat_pred = ctx.model.predict_item_local_scalar(
+                        ctx.overrides,
+                        &parsed.slot_key,
+                        &parsed.base_type,
+                        cat_text_ref,
+                        &cat_parsed,
+                        epd,
+                    );
+                    (cat_pred - base_pred) - cat_cost_div
+                }
+            } else {
+                cold_score - 0.001 * cat_cost_div
+            };
 
-        let replace = match best {
-            None => true,
-            Some((b_prim, b_cold, b_cnt, b_cost, b_name, _, _)) => {
-                primary_score > b_prim + 1e-6
-                    || ((primary_score - b_prim).abs() <= 1e-6
-                        && (cold_score > b_cold + 1e-6
-                            || ((cold_score - b_cold).abs() <= 1e-6
-                                && (total_matches > b_cnt
-                                    || (total_matches == b_cnt
-                                        && (cat_cost_div < b_cost - 1e-6
-                                            || ((cat_cost_div - b_cost).abs() <= 1e-6
-                                                && cat_name < b_name)))))))
+            let replace = match best {
+                None => true,
+                Some((b_prim, b_cold, b_cnt, b_cost, b_name, _, _)) => {
+                    primary_score > b_prim + 1e-6
+                        || ((primary_score - b_prim).abs() <= 1e-6
+                            && (cold_score > b_cold + 1e-6
+                                || ((cold_score - b_cold).abs() <= 1e-6
+                                    && (total_matches > b_cnt
+                                        || (total_matches == b_cnt
+                                            && (cat_cost_div < b_cost - 1e-6
+                                                || ((cat_cost_div - b_cost).abs() <= 1e-6
+                                                    && cat_name < b_name)))))))
+                }
+            };
+            if replace {
+                best = Some((
+                    primary_score,
+                    cold_score,
+                    total_matches,
+                    cat_cost_div,
+                    cat_name,
+                    kind,
+                    target_q,
+                ));
             }
-        };
-        if replace {
-            best = Some((
-                primary_score,
-                cold_score,
-                total_matches,
-                cat_cost_div,
-                cat_name,
-                kind,
-                target_q,
-            ));
         }
     }
 

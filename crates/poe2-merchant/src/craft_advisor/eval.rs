@@ -1954,13 +1954,28 @@ pub fn score_candidates_with_policy_and_cycles(
         });
     }
 
-    // 4. Rank: pinned placeholder UNVEIL (Forgemark / unpriced) > passing crafts & real-EV UNVEIL
-    //    (free UNVEIL ALWAYS beats STOP & Sell As-Is!) > STOP (or VENDOR) > rejected.
+    // 4. Rank: passing crafts & real-EV UNVEIL compete strictly on EV/net (free UNVEIL always
+    //    beats STOP & Sell As-Is; when an item already holds an unrevealed mark, any legal
+    //    pre-Reveal/pre-Unveil move that beats free UNVEIL by at least the base risk hurdle
+    //    `max(0.05, 0.10 * downside)` ALSO enters `passing` so `min_craft_net_div` never forces a
+    //    lower-EV `Reveal` above a higher-EV `Bloodvial`/`Forgemark`/`Breach` pre-Reveal stack!).
+    //    Placeholder unpriced UNVEIL is pinned above STOP only if no priced pre-Reveal move beats it.
     let mut pinned_unveil_opt: Option<AdvisorMove> = None;
     let mut passing: Vec<AdvisorMove> = Vec::new();
     let mut stop_opt: Option<AdvisorMove> = None;
     let mut rejected: Vec<AdvisorMove> = Vec::new();
     let mut has_any_unveil = false;
+
+    let best_free_unveil_ev: Option<f64> = scored
+        .iter()
+        .filter(|sm| {
+            let mv_is_unveil = sm.mv.move_id == "unveil_required"
+                || sm.mv.move_id == "unveil_echoes"
+                || sm.mv.badge.eq_ignore_ascii_case("UNVEIL");
+            mv_is_unveil && !sm.is_placeholder_unveil && !sm.is_unveil && sm.mv.cost_div <= 1e-9
+        })
+        .map(|sm| sm.mv.ev_div)
+        .reduce(f64::max);
 
     for sm in scored {
         let mv_is_unveil = sm.mv.move_id == "unveil_required"
@@ -1969,11 +1984,21 @@ pub fn score_candidates_with_policy_and_cycles(
         if mv_is_unveil {
             has_any_unveil = true;
         }
+        let beats_free_unveil = best_free_unveil_ev.is_some_and(|uv_ev| {
+            let marginal_hurdle = 0.05_f64.max(0.10 * sm.mv.expected_downside_div);
+            !sm.is_stop
+                && !(mv_is_unveil && sm.mv.cost_div <= 1e-9)
+                && sm.mv.net_div > 0.0
+                && sm.mv.ev_div >= uv_ev + marginal_hurdle - 1e-9
+        });
         if sm.is_placeholder_unveil || sm.is_unveil {
             pinned_unveil_opt = Some(sm.mv);
         } else if sm.is_stop {
             stop_opt = Some(sm.mv);
-        } else if (mv_is_unveil && sm.mv.cost_div <= 1e-9) || (sm.passes_guard && sm.mv.net_div > 0.0) {
+        } else if (mv_is_unveil && sm.mv.cost_div <= 1e-9)
+            || (sm.passes_guard && sm.mv.net_div > 0.0)
+            || beats_free_unveil
+        {
             passing.push(sm.mv);
         } else {
             rejected.push(sm.mv);
@@ -1994,9 +2019,16 @@ pub fn score_candidates_with_policy_and_cycles(
         ..Default::default()
     });
 
-    // Promote STOP -> Vendor for Gold when < 0.08d, no positive craft, NOT waiting on unveil,
-    // and allowed by pure game-rule vendor policy (never on uncorrupted Exceptional +1 socket bases).
-    if allow_vendor && !has_any_unveil && passing.is_empty() && root_unified < 0.08 {
+    // Promote STOP -> Vendor for Gold ONLY when `< 0.08d`, NOT waiting on unveil, allowed by pure
+    // game-rule vendor policy, AND genuinely NO craft move beats STOP by the risk-adjusted `+EV`
+    // floor (`0.05.max(0.10 * downside)` and `ev_div > root_unified`). Never falsely label an item
+    // `Vendor for Gold (<0.08d, no +EV craft)` when a `+EV` craft exists below `min_craft_net_div`!
+    let has_positive_ev_craft = !passing.is_empty()
+        || rejected.iter().any(|m| {
+            let risk_floor = 0.05_f64.max(0.10 * m.expected_downside_div);
+            m.net_div >= risk_floor - 1e-9 && m.ev_div > root_unified + 1e-6
+        });
+    if allow_vendor && !has_any_unveil && !has_positive_ev_craft && root_unified < 0.08 {
         stop_mv.move_id = "vendor".to_string();
         stop_mv.short_name = "Vendor for Gold".to_string();
         stop_mv.action_label = "Vendor for Gold (<0.08d, no +EV craft)".to_string();
@@ -2010,10 +2042,10 @@ pub fn score_candidates_with_policy_and_cycles(
     }
 
     let mut ordered = Vec::with_capacity(passing.len() + rejected.len() + 2);
+    ordered.extend(passing);
     if let Some(uv) = pinned_unveil_opt {
         ordered.push(uv);
     }
-    ordered.extend(passing);
     ordered.push(stop_mv);
     ordered.extend(rejected);
     (ordered, dropped_unpriced)
@@ -2073,6 +2105,19 @@ pub fn rerank_advisor_moves_with_policy(
     let mut rejected: Vec<AdvisorMove> = Vec::new();
     let mut has_unveil = false;
 
+    let best_free_unveil_ev: Option<f64> = moves
+        .iter()
+        .filter(|mv| {
+            let is_unveil = mv.move_id == "unveil_required"
+                || mv.move_id == "unveil_echoes"
+                || mv.badge.eq_ignore_ascii_case("UNVEIL");
+            let is_free = mv.cost_div <= 1e-9;
+            let is_placeholder = is_free && mv.outcomes.iter().all(|o| o.synthesized_text.is_none());
+            is_unveil && is_free && !is_placeholder
+        })
+        .map(|mv| mv.ev_div)
+        .reduce(f64::max);
+
     for mv in moves {
         let is_unveil = mv.move_id == "unveil_required"
             || mv.move_id == "unveil_echoes"
@@ -2089,7 +2134,7 @@ pub fn rerank_advisor_moves_with_policy(
             if is_placeholder {
                 pinned_unveil_opt = Some(mv.clone());
             } else if is_free {
-                // Free real-EV UNVEIL always beats STOP & Sell As-Is, while competing by net_div
+                // Free real-EV UNVEIL always beats STOP & Sell As-Is, while competing by ev_div
                 // with paid Echoes UNVEIL and legal pre-unveil crafts.
                 passing.push(mv.clone());
             } else {
@@ -2098,7 +2143,11 @@ pub fn rerank_advisor_moves_with_policy(
                 } else {
                     base_hurdle.max(0.10 * mv.expected_downside_div)
                 };
-                if mv.net_div >= required_net - 1e-9 && mv.net_div > 0.0 {
+                let beats_free_unveil = best_free_unveil_ev.is_some_and(|uv_ev| {
+                    let marginal_hurdle = 0.05_f64.max(0.10 * mv.expected_downside_div);
+                    mv.net_div > 0.0 && mv.ev_div >= uv_ev + marginal_hurdle - 1e-9
+                });
+                if (mv.net_div >= required_net - 1e-9 && mv.net_div > 0.0) || beats_free_unveil {
                     passing.push(mv.clone());
                 } else {
                     rejected.push(mv.clone());
@@ -2112,7 +2161,11 @@ pub fn rerank_advisor_moves_with_policy(
             } else {
                 base_hurdle.max(0.10 * mv.expected_downside_div)
             };
-            if mv.net_div >= required_net - 1e-9 && mv.net_div > 0.0 {
+            let beats_free_unveil = best_free_unveil_ev.is_some_and(|uv_ev| {
+                let marginal_hurdle = 0.05_f64.max(0.10 * mv.expected_downside_div);
+                mv.net_div > 0.0 && mv.ev_div >= uv_ev + marginal_hurdle - 1e-9
+            });
+            if (mv.net_div >= required_net - 1e-9 && mv.net_div > 0.0) || beats_free_unveil {
                 passing.push(mv.clone());
             } else {
                 rejected.push(mv.clone());
@@ -2123,16 +2176,20 @@ pub fn rerank_advisor_moves_with_policy(
     passing.sort_by(cmp_ranked_moves);
     rejected.sort_by(cmp_ranked_moves);
 
-    let has_passing = !passing.is_empty();
+    let has_positive_ev_craft = !passing.is_empty()
+        || rejected.iter().any(|m| {
+            let risk_floor = 0.05_f64.max(0.10 * m.expected_downside_div);
+            m.net_div >= risk_floor - 1e-9 && m.ev_div > root_unified + 1e-6
+        });
     let mut ordered = Vec::with_capacity(moves.len());
+    ordered.extend(passing);
     if let Some(uv) = pinned_unveil_opt {
         ordered.push(uv);
     }
-    ordered.extend(passing);
     if let Some(mut stop_mv) = stop_opt {
         let is_check = stop_mv.badge.eq_ignore_ascii_case("CHECK");
         if !is_check {
-            if allow_vendor && !has_unveil && !has_passing && root_unified < 0.08 {
+            if allow_vendor && !has_unveil && !has_positive_ev_craft && root_unified < 0.08 {
                 stop_mv.move_id = "vendor".to_string();
                 stop_mv.short_name = "Vendor for Gold".to_string();
                 stop_mv.action_label = "Vendor for Gold (<0.08d, no +EV craft)".to_string();

@@ -1787,23 +1787,24 @@ fn scale_weapon_phys_header(
 }
 
 /// Atomically remove TWO distinct explicit modifiers (`remove_idx_a`, `remove_idx_b`) from
-/// `parsed.mods` and append up to two replacement modifiers in ONE pass.
-///
-/// Avoids re-parsing and text-matching between steps, which previously failed on 2-line hybrid
-/// `Ctrl+Alt+C` modifiers whose inline `(lo-hi)` roll ranges were stripped in pass 1 (synthesizing
-/// illegal 7-mod / 4-prefix items).
+/// `parsed.mods` and append up to two replacement modifiers in ONE pass, specifying exact
+/// `(crafted, fractured)` flags per replacement (e.g. `Bloodvial (unrevealed Suffix) -> Essence of
+/// the Breach (Fractured Crafted Prefix) -> Reveal Bloodmark (Fractured Suffix)`).
 #[allow(clippy::too_many_arguments)]
-pub fn remove_two_mods_and_add(
+pub fn remove_two_mods_and_add_with_flags(
     base_text: &str,
     parsed: &ParsedItem,
     remove_idx_a: usize,
     add_mod_a: Option<&str>,
+    crafted_a: bool,
+    fractured_a: bool,
     remove_idx_b: usize,
     add_mod_b: Option<&str>,
-    mark_fractured: bool,
+    crafted_b: bool,
+    fractured_b: bool,
 ) -> String {
     let mut entries: Vec<SynthModEntry> = Vec::with_capacity(parsed.mods.len() + 2);
-    let mut any_fractured = mark_fractured || parsed.fractured_item;
+    let mut any_fractured = fractured_a || fractured_b || parsed.fractured_item;
     let mut defence_changed = false;
     let mut weapon_changed = false;
 
@@ -1833,7 +1834,10 @@ pub fn remove_two_mods_and_add(
         }
     }
 
-    for (removed_idx, added_opt) in [(remove_idx_a, add_mod_a), (remove_idx_b, add_mod_b)] {
+    for (removed_idx, added_opt, is_crafted, is_fractured) in [
+        (remove_idx_a, add_mod_a, crafted_a, fractured_a),
+        (remove_idx_b, add_mod_b, crafted_b, fractured_b),
+    ] {
         if let Some(added) = added_opt
             && !added.trim().is_empty()
         {
@@ -1849,8 +1853,8 @@ pub fn remove_two_mods_and_add(
                 side_opt,
                 added,
                 0,
-                false,
-                mark_fractured,
+                is_crafted,
+                is_fractured,
                 false,
             ) {
                 entries.push(entry);
@@ -1860,10 +1864,6 @@ pub fn remove_two_mods_and_add(
 
     let explicit_lines = render_explicit_entries(&entries, &parsed.slot_key);
     let mut rebuilt = rebuild_item_with_explicit_lines(base_text, &explicit_lines, any_fractured);
-    // When modifying a Magic item (Augment / Annul+Augment), normalize the stale affixed Magic
-    // title (e.g. `Unassailable Vaal Gloves`) to canonical `base_type` (`Vaal Gloves`) so
-    // `parse_poe2_item::merge_plain_hybrid_mods` never mistakes a 2-mod Magic item for a 1-mod
-    // prefix-only item and force-merges its two unrelated mods into a single line!
     if parsed.rarity.eq_ignore_ascii_case("Magic") && !parsed.base_type.trim().is_empty() {
         rebuilt = set_item_rarity_and_base(&rebuilt, "Magic", &parsed.base_type);
     }
@@ -1874,6 +1874,36 @@ pub fn remove_two_mods_and_add(
         rebuilt = refresh_weapon_combat_headers(&rebuilt, parsed);
     }
     rebuilt
+}
+
+/// Atomically remove TWO distinct explicit modifiers (`remove_idx_a`, `remove_idx_b`) from
+/// `parsed.mods` and append up to two replacement modifiers in ONE pass.
+///
+/// Avoids re-parsing and text-matching between steps, which previously failed on 2-line hybrid
+/// `Ctrl+Alt+C` modifiers whose inline `(lo-hi)` roll ranges were stripped in pass 1 (synthesizing
+/// illegal 7-mod / 4-prefix items).
+#[allow(clippy::too_many_arguments)]
+pub fn remove_two_mods_and_add(
+    base_text: &str,
+    parsed: &ParsedItem,
+    remove_idx_a: usize,
+    add_mod_a: Option<&str>,
+    remove_idx_b: usize,
+    add_mod_b: Option<&str>,
+    mark_fractured: bool,
+) -> String {
+    remove_two_mods_and_add_with_flags(
+        base_text,
+        parsed,
+        remove_idx_a,
+        add_mod_a,
+        false,
+        mark_fractured,
+        remove_idx_b,
+        add_mod_b,
+        false,
+        mark_fractured,
+    )
 }
 
 /// Divide every numeric value in `line` by `1 + quality_pct / 100` to recover the unscaled
@@ -2239,24 +2269,27 @@ pub fn set_catalyst_quality_with_db(
         if m.fractured {
             any_fractured = true;
         }
+        let already_scaled_in_text = m.quality_inc_pct == 0
+            && m.quality_dec_pct == 0
+            && parsed.quality > 0
+            && existing_kind
+                .as_deref()
+                .is_some_and(|old_kind| mod_matches(m, old_kind, existing_tag));
         let (raw, q_inc) = if mod_matches(m, kind_label, target_tag) && target_q > 0 {
-            let scaled_text = if m.quality_inc_pct > 0 || !existing_same_cat || parsed.quality == 0 {
-                // `m.text` holds unscaled base roll values -> apply target_q directly
-                scale_mod_numbers_floor(&m.text, mult_target)
-            } else {
-                // Plain Ctrl+C already scaled by `parsed.quality` -> recover exact base roll
-                // before applying `target_q` so double-flooring (e.g. Q39% 34 -> Q40% 35) never drops 1.
+            let scaled_text = if already_scaled_in_text {
+                // Plain Ctrl+C already scaled by `parsed.quality` (same or overlapping catalyst)
+                // -> recover exact base roll before applying `target_q` so double-scaling or
+                // double-flooring never occurs.
                 let unscaled = unscale_mod_numbers(&m.text, parsed.quality);
                 scale_mod_numbers_floor(&unscaled, mult_target)
+            } else {
+                // `m.text` holds unscaled base roll values -> apply target_q directly
+                scale_mod_numbers_floor(&m.text, mult_target)
             };
             (scaled_text, 0)
         } else if switching_cat {
             // Switching catalyst kind wipes previous quality scaling back to Q0% first.
-            let base_text = if m.quality_inc_pct == 0
-                && parsed.quality > 0
-                && let Some(ref old_kind) = existing_kind
-                && mod_matches(m, old_kind, existing_tag)
-            {
+            let base_text = if already_scaled_in_text {
                 unscale_mod_numbers(&m.text, parsed.quality)
             } else {
                 m.text.clone()
@@ -2323,27 +2356,65 @@ pub fn build_catalyzed_parsed_item(
         }
         mod_matches_catalyst_kind(&m.text, kind)
     };
+    let imp_matches = |imp_text: &str, kind: &str, bit: u16| -> bool {
+        let low = imp_text.to_ascii_lowercase();
+        if low.contains("to maximum quality")
+            || low.contains("maximum quality is")
+            || low.contains("effect of socketed")
+            || low.starts_with("allocates ")
+            || low.starts_with("grants skill:")
+        {
+            return false;
+        }
+        if bit != 0
+            && let Some(mask) =
+                pdb.lookup_mod_catalyst_mask_opt(&parsed.slot_key, "", "", imp_text, false)
+        {
+            return (mask & bit) != 0;
+        }
+        mod_matches_catalyst_kind(imp_text, kind)
+    };
 
     let mut out = parsed.clone();
     out.quality = target_q;
     for m in &mut out.mods {
+        let already_scaled_in_text = m.quality_inc_pct == 0
+            && m.quality_dec_pct == 0
+            && parsed.quality > 0
+            && existing_kind
+                .as_deref()
+                .is_some_and(|old_kind| mod_matches(m, old_kind, existing_tag));
         if mod_matches(m, catalyst_kind, tag_bit) && target_q > 0 {
-            m.text = if m.quality_inc_pct > 0 || !existing_same_cat || parsed.quality == 0 {
-                scale_mod_numbers_floor(&m.text, mult_target)
-            } else {
+            m.text = if already_scaled_in_text {
                 let unscaled = unscale_mod_numbers(&m.text, parsed.quality);
                 scale_mod_numbers_floor(&unscaled, mult_target)
+            } else {
+                scale_mod_numbers_floor(&m.text, mult_target)
             };
             m.quality_inc_pct = 0;
+            m.quality_dec_pct = 0;
         } else if switching_cat {
-            if m.quality_inc_pct == 0
-                && parsed.quality > 0
-                && let Some(ref old_kind) = existing_kind
-                && mod_matches(m, old_kind, existing_tag)
-            {
+            if already_scaled_in_text {
                 m.text = unscale_mod_numbers(&m.text, parsed.quality);
             }
             m.quality_inc_pct = 0;
+            m.quality_dec_pct = 0;
+        }
+    }
+    for imp in &mut out.implicits {
+        let imp_already_scaled = parsed.quality > 0
+            && existing_kind
+                .as_deref()
+                .is_some_and(|old_kind| imp_matches(imp, old_kind, existing_tag));
+        if imp_matches(imp, catalyst_kind, tag_bit) && target_q > 0 {
+            *imp = if imp_already_scaled {
+                let unscaled = unscale_mod_numbers(imp, parsed.quality);
+                scale_mod_numbers_floor(&unscaled, mult_target)
+            } else {
+                scale_mod_numbers_floor(imp, mult_target)
+            };
+        } else if switching_cat && imp_already_scaled {
+            *imp = unscale_mod_numbers(imp, parsed.quality);
         }
     }
     out

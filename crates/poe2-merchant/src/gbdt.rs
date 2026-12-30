@@ -30,11 +30,28 @@ pub const GBDT_BASE_TIER_FEAT: &str = "__base_tier__";
 /// `live_surface`, `live_comps`, Ange sales, and clipboard `ParsedItem`).
 pub const GBDT_ILVL_FEAT: &str = "__ilvl__";
 
+/// Synthetic structural feature key for the highest scaled `+# to Level of all <X> Skills`
+/// modifier on the item (e.g. `+3` vs `+4` Spell/Minion/Melee/Projectile/Trap Skills on Amulets,
+/// Wands, Staves, Foci, Sceptres, Helmets, Weapons). Derived purely from observed modifier rolls
+/// so depth-3 trees capture shared `+3 -> +4` × `Spirit` breakpoints directly from real skill
+/// levels rather than relying on confounded `Quality: +#%` proxies.
+pub const GBDT_MAX_SKILL_LEVEL_FEAT: &str = "__max_skill_level__";
+
+/// True iff `key` is a normalized `+# to Level of all <X> Skills` modifier feature.
+#[inline]
+pub fn is_skill_level_feature(key: &str) -> bool {
+    let low = key.trim().to_ascii_lowercase();
+    low.starts_with("+# to level of all ") && low.contains("skill")
+}
+
 /// True iff `key` is a GBDT-only synthetic structural feature that must be excluded from
 /// additive `ModFactorCurve` training, `unseen_mods`, and per-mod counterfactual LOO.
 #[inline]
 pub fn is_gbdt_structural_feature(key: &str) -> bool {
-    key == GBDT_AFFIX_COUNT_FEAT || key == GBDT_BASE_TIER_FEAT || key == GBDT_ILVL_FEAT
+    key == GBDT_AFFIX_COUNT_FEAT
+        || key == GBDT_BASE_TIER_FEAT
+        || key == GBDT_ILVL_FEAT
+        || key == GBDT_MAX_SKILL_LEVEL_FEAT
 }
 
 /// Derived indicator feature (`1.0` when neither `Item Rarity: Normal` nor `Item Rarity: Magic`
@@ -226,6 +243,7 @@ pub fn is_gbdt_monotone_increasing_feature(key: &str) -> bool {
         || key == "Weapon DPS: #"
         || key == "Rune Sockets: #"
         || key == "Quality: +#%"
+        || key == GBDT_MAX_SKILL_LEVEL_FEAT
 }
 
 fn round_4dp(v: f64) -> f64 {
@@ -466,6 +484,7 @@ impl SlotGbdtModel {
         let mut has_non_rare = false;
         let mut has_base_tier = false;
         let mut has_ilvl = false;
+        let mut skill_level_support = 0usize;
 
         // Pre-filter redundant local header mods consistently with `fit_slot_from_examples` & inference.
         struct CleanedRow {
@@ -476,6 +495,7 @@ impl SlotGbdtModel {
             has_explicit_affix_count: bool,
             base_tier: Option<f64>,
             ilvl: Option<f64>,
+            max_skill_level: f64,
             feats: Vec<(String, f64)>,
         }
         let mut cleaned_rows: Vec<CleanedRow> = Vec::with_capacity(n);
@@ -490,6 +510,7 @@ impl SlotGbdtModel {
             let mut explicit_affix_count: Option<f64> = None;
             let mut explicit_base_tier: Option<f64> = None;
             let mut explicit_ilvl: Option<f64> = None;
+            let mut max_skill_level = 0.0_f64;
 
             for (mk, roll) in &ex.features {
                 let mk_t = mk.trim();
@@ -510,6 +531,12 @@ impl SlotGbdtModel {
                     }
                     continue;
                 }
+                if mk_t == GBDT_MAX_SKILL_LEVEL_FEAT {
+                    if *roll > max_skill_level {
+                        max_skill_level = *roll;
+                    }
+                    continue;
+                }
                 if is_redundant_local_header_mod(
                     slot_key,
                     mk_t,
@@ -519,6 +546,9 @@ impl SlotGbdtModel {
                     has_dps_hdr,
                 ) {
                     continue;
+                }
+                if is_skill_level_feature(mk_t) && *roll > max_skill_level {
+                    max_skill_level = *roll;
                 }
                 let low = mk_t.to_ascii_lowercase();
                 if (low == "item rarity: normal" || low == "item rarity: magic") && *roll > 0.5 {
@@ -553,6 +583,9 @@ impl SlotGbdtModel {
             if explicit_ilvl.is_some() {
                 has_ilvl = true;
             }
+            if max_skill_level > 0.0 {
+                skill_level_support += 1;
+            }
             let y = ex.price_ex.ln();
             let w = ex.sample_weight.clamp(0.1, 3.0);
             cleaned_rows.push(CleanedRow {
@@ -563,6 +596,7 @@ impl SlotGbdtModel {
                 has_explicit_affix_count,
                 base_tier,
                 ilvl: explicit_ilvl,
+                max_skill_level,
                 feats: row_feats,
             });
         }
@@ -570,7 +604,7 @@ impl SlotGbdtModel {
         let mut mod_list: Vec<(String, usize)> = mod_counts.into_values().collect();
         mod_list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
-        let mut feature_names: Vec<String> = Vec::with_capacity(header_feats.len() + top_mod_features + 5);
+        let mut feature_names: Vec<String> = Vec::with_capacity(header_feats.len() + top_mod_features + 6);
         feature_names.push(GBDT_BASE_PRIOR_FEAT.to_string());
         if cfg.include_affix_count {
             feature_names.push(GBDT_AFFIX_COUNT_FEAT.to_string());
@@ -580,6 +614,9 @@ impl SlotGbdtModel {
         }
         if has_ilvl {
             feature_names.push(GBDT_ILVL_FEAT.to_string());
+        }
+        if skill_level_support >= min_feature_support {
+            feature_names.push(GBDT_MAX_SKILL_LEVEL_FEAT.to_string());
         }
         for canon in header_feats.into_values() {
             if !feature_names.iter().any(|f| f.eq_ignore_ascii_case(&canon)) {
@@ -629,6 +666,9 @@ impl SlotGbdtModel {
         let ilvl_idx = feat_idx_by_low
             .get(&GBDT_ILVL_FEAT.to_ascii_lowercase())
             .copied();
+        let max_skill_level_idx = feat_idx_by_low
+            .get(&GBDT_MAX_SKILL_LEVEL_FEAT.to_ascii_lowercase())
+            .copied();
 
         // 2. Build column-major feature matrix `cols[f][i]`, targets `ys`, and sample weights `ws`.
         let mut cols: Vec<Vec<f64>> = vec![vec![0.0_f64; n]; n_feats];
@@ -653,6 +693,9 @@ impl SlotGbdtModel {
             }
             if let Some(iv_idx) = ilvl_idx {
                 cols[iv_idx][row_i] = row.ilvl.unwrap_or(0.0);
+            }
+            if let Some(msl_idx) = max_skill_level_idx {
+                cols[msl_idx][row_i] = row.max_skill_level;
             }
             for (mk, roll) in &row.feats {
                 if let Some(&fi) = feat_idx_by_low.get(&mk.to_ascii_lowercase()) {

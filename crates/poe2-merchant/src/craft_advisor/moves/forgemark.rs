@@ -3,8 +3,8 @@
 
 use super::prices::{require_price_div, round_4dp};
 use super::rules::{
-    is_unrevealed_mod, slot_base_forgemark_name, slot_forgemark_name, slot_num_label,
-    slot_perfect_forgemark_name,
+    detect_jewellery_catalyst_plan, has_max_quality_mod, is_unrevealed_mod,
+    slot_base_forgemark_name, slot_forgemark_name, slot_num_label, slot_perfect_forgemark_name,
 };
 use super::{
     CandidateMove, CandidateOutcome, MoveContext, MoveGenMode, OutcomeAlgebra, format_top_odds_line,
@@ -13,10 +13,14 @@ use super::{
 use crate::craft_advisor::eval::price_outcome_texts_with_loaded_model;
 use crate::craft_advisor::pool_eval::{ExactPoolEval, evaluate_bloodmark_pool_move};
 use crate::craft_advisor::synth::{
+    BREACH_MAX_QUALITY_MOD_TEXT, catalyst_name_for_quality_kind, detect_existing_catalyst_kind,
     fracture_mod_and_reveal_two_forgemarks, remove_mod_and_add_with_side, remove_two_mods_and_add,
+    remove_two_mods_and_add_with_flags, set_catalyst_quality_with_db,
 };
-use poe2_craft_solver::estimates::FORGEMARK_REVEAL;
-use poe2_craft_solver::state::{CAT_ARMOUR, CAT_JEWEL, CAT_JEWELLERY, CAT_WEAPON, SLOT_BELT};
+use poe2_craft_solver::estimates::{FORGEMARK_REVEAL, expected_catalysts_for_quality};
+use poe2_craft_solver::state::{
+    CAT_ARMOUR, CAT_JEWEL, CAT_JEWELLERY, CAT_WEAPON, SLOT_AMULET, SLOT_BELT, SLOT_RING,
+};
 
 /// A mod to mark, and what its reveal can bring.
 struct Mark {
@@ -193,16 +197,40 @@ fn score_mark_ev_div(ctx: &MoveContext, mark: &Mark) -> f64 {
     mark.reveal.local_ev_div
 }
 
+/// Direct learned additive curve multiplier for `parsed.mods[idx]` (product across hybrid parts,
+/// neutral `1.0` when unseen). Used as a secondary tie-breaker when Stage A / GBDT LOO factors
+/// are flat at `1.000` on a low-value item while the slot's additive curve still distinguishes a
+/// real positive-lift mod (e.g. `20% Cast Speed`) from dead filler (`reduced Attribute Requirements`).
+fn learned_curve_mult_for_idx(ctx: &MoveContext, idx: usize) -> f64 {
+    let Some(m) = ctx.parsed.mods.get(idx) else {
+        return 1.0;
+    };
+    let mut prod = 1.0_f64;
+    for part in m.text.split(" + ") {
+        let (mk, roll) = crate::local_model::normalize_mod_key_and_roll(part);
+        if mk.is_empty() {
+            continue;
+        }
+        if let Some(mult) =
+            ctx.model
+                .lookup_learned_mod_mult(ctx.overrides, &ctx.parsed.slot_key, &mk, roll)
+        {
+            prod *= mult;
+        }
+    }
+    prod.clamp(0.5, 25.0)
+}
+
 /// Compare two candidate [`Mark`]s targeting different removable modifiers: prefer strictly higher
 /// counterfactual post-reveal EV (`> 2%` relative separation), breaking near-ties by overwriting
-/// the weaker tier first (higher `tier` number, e.g. `T4` before `T2`), then lower `ilvl`, then
-/// lower Stage A `factor`.
+/// the lowest-value modifier FIRST (lower learned `factor`, then lower additive curve multiplier,
+/// then higher exact post-reveal EV) BEFORE falling back to raw tier number (`T4 > T2`) and `ilvl`.
 fn pick_best_mark(ctx: &MoveContext, mode: MoveGenMode, cands: Vec<Mark>) -> Option<Mark> {
     if cands.len() <= 1 {
         return cands.into_iter().next();
     }
     let mods = &ctx.parsed.mods;
-    let mut scored: Vec<(Mark, f64)> = cands
+    let mut scored: Vec<(Mark, f64, f64)> = cands
         .into_iter()
         .map(|m| {
             let ev = if mode == MoveGenMode::Full {
@@ -210,26 +238,43 @@ fn pick_best_mark(ctx: &MoveContext, mode: MoveGenMode, cands: Vec<Mark>) -> Opt
             } else {
                 m.reveal.local_ev_div
             };
-            (m, ev)
+            let curve_mult = learned_curve_mult_for_idx(ctx, m.idx);
+            (m, ev, curve_mult)
         })
         .collect();
-    scored.sort_by(|(ma, eva), (mb, evb)| {
+    scored.sort_by(|(ma, eva, ca), (mb, evb, cb)| {
         let scale = eva.max(*evb).max(1e-6);
         let rel_diff = (*eva - *evb).abs() / scale;
         if rel_diff > 0.02 {
-            evb.total_cmp(eva)
-        } else {
-            // Near-tie in EV: prefer replacing the weaker tier (higher tier number, e.g. T4 > T2),
-            // then lower ilvl, then lower factor, then higher exact EV.
-            mods[mb.idx]
-                .tier
-                .cmp(&mods[ma.idx].tier)
-                .then_with(|| mods[ma.idx].ilvl.cmp(&mods[mb.idx].ilvl))
-                .then_with(|| ma.factor.total_cmp(&mb.factor))
-                .then_with(|| evb.total_cmp(eva))
+            return evb.total_cmp(eva);
         }
+        // Near-tie in EV (`<= 2%`): prefer replacing the mod with strictly lower positive learned
+        // value (`factor.max(1.0)` then additive curve lift `curve_mult.max(1.0)`) BEFORE falling
+        // back to raw tier number (`T7 > T2`). Clamping sub-1.0 residuals to `1.0` ensures noisy
+        // sub-1.0 factors (e.g. `T2 Res 0.82` vs `T7 Light Radius 0.88`) still break by tier,
+        // while a T1/T2 dead filler (`1.00x`) is always overwritten ahead of a T3 positive-lift mod
+        // (e.g. `20% Cast Speed`, `1.009x`).
+        let lift_a = ma.factor.max(1.0);
+        let lift_b = mb.factor.max(1.0);
+        if (lift_a - lift_b).abs() > 1e-4 {
+            return lift_a.total_cmp(&lift_b);
+        }
+        let clift_a = ca.max(1.0);
+        let clift_b = cb.max(1.0);
+        if (clift_a - clift_b).abs() > 1e-4 {
+            return clift_a.total_cmp(&clift_b);
+        }
+        if (*eva - *evb).abs() > 1e-6 {
+            return evb.total_cmp(eva);
+        }
+        mods[mb.idx]
+            .tier
+            .cmp(&mods[ma.idx].tier)
+            .then_with(|| mods[ma.idx].ilvl.cmp(&mods[mb.idx].ilvl))
+            .then_with(|| ma.factor.total_cmp(&mb.factor))
+            .then_with(|| evb.total_cmp(eva))
     });
-    scored.into_iter().next().map(|(m, _)| m)
+    scored.into_iter().next().map(|(m, _, _)| m)
 }
 
 /// Evaluate ALL eligible removable targets for Bloodvial `bv_tag` (`weak` targets first, falling
@@ -522,28 +567,49 @@ pub(super) fn one_or_two_with_mode(
             blood_moves.push(mv);
         }
     }
-    if let Some((bv_name, bv_div, bv_mark, _)) = best_blood_for_combo
-        && let Some(unit_div) = unit_div
-        && let Some(other_target) = weak.iter().copied().find(|&(i, _)| i != bv_mark.idx)
-    {
-        let other_mark_opt = match cached_first {
-            Some(ref fm) if fm.idx == other_target.0 => Some(fm),
-            _ => None,
-        };
-        let owned_other = if other_mark_opt.is_none() {
-            Mark::new(ctx, other_target)
-        } else {
-            None
-        };
-        if let Some(other_mark) = other_mark_opt.or(owned_other.as_ref())
-            && let Some(combo) =
-                mixed_two_marks(ctx, currency, unit_div, other_mark, bv_name, bv_div, &bv_mark)
+    if let Some((bv_name, bv_div, bv_mark, _)) = best_blood_for_combo {
+        if let Some(unit_div) = unit_div
+            && let Some(other_target) = weak.iter().copied().find(|&(i, _)| i != bv_mark.idx)
         {
-            if mode == MoveGenMode::Continuation {
-                moves.insert(0, combo);
+            let other_mark_opt = match cached_first {
+                Some(ref fm) if fm.idx == other_target.0 => Some(fm),
+                _ => None,
+            };
+            let owned_other = if other_mark_opt.is_none() {
+                Mark::new(ctx, other_target)
             } else {
-                moves.push(combo);
+                None
+            };
+            if let Some(other_mark) = other_mark_opt.or(owned_other.as_ref())
+                && let Some(combo) =
+                    mixed_two_marks(ctx, currency, unit_div, other_mark, bv_name, bv_div, &bv_mark)
+            {
+                if mode == MoveGenMode::Continuation {
+                    moves.insert(0, combo);
+                } else {
+                    moves.push(combo);
+                }
             }
+        }
+        // Pure PoE2 1.0.1 Pre-Breach Bloodvial Tech (exact 3-step sibling of `Hide Fracture Tech`):
+        // An unrevealed Bloodmark on a weak Suffix is NOT fractured yet, so `Essence of the Breach`
+        // (same-side Prefix removal) remains 100% legal with 0% erase risk to the pending Suffix
+        // Bloodmark (0 Omen when 3/3 Prefixes full; `Sinistral Crystallisation` when Prefix open),
+        // followed by Reveal -> locks BOTH `{ Fractured, Crafted } +20% Max Quality` AND the
+        // revealed `{ Fractured }` Bloodmark on the same Ring/Amulet!
+        if mode == MoveGenMode::Full
+            && !ctx.has_veiled
+            && !ctx.is_crafted_full
+            && !has_max_quality_mod(parsed)
+            && matches!(ctx.slot_id, SLOT_RING | SLOT_AMULET)
+            && !ctx.prefixes.unfractured.is_empty()
+            && parsed
+                .mods
+                .get(bv_mark.idx)
+                .is_some_and(|m| m.side.eq_ignore_ascii_case("suffix"))
+            && let Some(mv) = bloodvial_pre_breach(ctx, bv_name, bv_div, &bv_mark)
+        {
+            moves.push(mv);
         }
     }
     moves.extend(blood_moves);
@@ -560,7 +626,7 @@ fn weak_mods(ctx: &MoveContext) -> (Vec<(usize, f64)>, bool) {
         merged_es && mods[i].side == "prefix" && mods[i].text.to_ascii_lowercase().contains("increased energy shield")
     };
     let has_protected_es = (0..mods.len()).any(may_be_two_mods);
-    let mut ranked: Vec<(usize, f64, bool)> = (0..mods.len())
+    let mut ranked: Vec<(usize, f64, f64, bool)> = (0..mods.len())
         .filter(|&i| {
             !mods[i].fractured
                 && !mods[i].crafted
@@ -569,16 +635,30 @@ fn weak_mods(ctx: &MoveContext) -> (Vec<(usize, f64)>, bool) {
         })
         .map(|i| {
             let (f, seen) = ctx.mod_factor_with_seen(i);
-            (i, f, seen)
+            let curve_mult = learned_curve_mult_for_idx(ctx, i);
+            (i, f, curve_mult, seen)
         })
         .collect();
-    // Bucket noisy factors in 0.15-wide bands so tiny model jitter never ranks a strong T2/T3 mod
-    // weaker than a T6/T7 junk mod.
-    ranked.sort_by(|&(a, fa, _), &(b, fb, _)| {
-        let ba = (fa / 0.15).floor() as i32;
-        let bb = (fb / 0.15).floor() as i32;
-        ba.cmp(&bb)
-            .then_with(|| mods[b].tier.cmp(&mods[a].tier))
+    // Rank replaceable mods by lowest positive learned lift FIRST (`factor.max(1.0)`, then
+    // learned additive curve multiplier `curve_mult.max(1.0)`), falling back to weaker raw tier
+    // (`T7 > T2`) and lower `ilvl` when positive lifts tie (`<= 1e-4`). Clamping sub-1.0 residuals
+    // to `1.0` preserves tier ordering across noisy sub-1.0 factors (`T2 Res 0.82` vs `T7 Light
+    // Radius 0.88`) while guaranteeing T1/T2 dead filler (`1.00x`) ranks weaker than a T3
+    // positive-lift mod (`> 1.00x`).
+    ranked.sort_by(|&(a, fa, ca, _), &(b, fb, cb, _)| {
+        let lift_a = fa.max(1.0);
+        let lift_b = fb.max(1.0);
+        if (lift_a - lift_b).abs() > 1e-4 {
+            return lift_a.total_cmp(&lift_b);
+        }
+        let clift_a = ca.max(1.0);
+        let clift_b = cb.max(1.0);
+        if (clift_a - clift_b).abs() > 1e-4 {
+            return clift_a.total_cmp(&clift_b);
+        }
+        mods[b]
+            .tier
+            .cmp(&mods[a].tier)
             .then_with(|| fa.total_cmp(&fb))
             .then_with(|| mods[a].ilvl.cmp(&mods[b].ilvl))
     });
@@ -587,9 +667,9 @@ fn weak_mods(ctx: &MoveContext) -> (Vec<(usize, f64)>, bool) {
     // market data has observed a Tier 1 mod (`seen`), apply the same `<= 1.25` weak-mod ceiling so
     // real observed T1 filler (e.g. `35% reduced Attribute Requirements` or `T1 Light Radius`) is
     // evaluated honestly against the replacement pool.
-    ranked.retain(|&(i, f, seen)| MoveContext::is_weak_mod_factor(mods[i].tier, f, seen));
+    ranked.retain(|&(i, f, _, seen)| MoveContext::is_weak_mod_factor(mods[i].tier, f, seen));
     let has_keeper = replaceable > ranked.len() || has_protected_es || mods.iter().any(|m| m.crafted);
-    (ranked.into_iter().map(|(i, f, _)| (i, f)).collect(), has_keeper)
+    (ranked.into_iter().map(|(i, f, _, _)| (i, f)).collect(), has_keeper)
 }
 
 fn one_mark(currency: &str, unit_div: f64, mark: Mark) -> CandidateMove {
@@ -777,6 +857,159 @@ fn two_marks_pre_fracture(
             "If Fracturing Orb hits a keeper, click Reveal at Reforging Bench to lock all 3 mods as Fractured simultaneously!".to_string(),
         ],
         top_mod_odds: Vec::new(),
+    })
+}
+
+/// Pure PoE2 1.0.1 Pre-Breach Bloodvial sequence on unfractured Rings & Amulets:
+/// `Bloodvial (weak Suffix, unrevealed) -> Essence of the Breach (Prefix, 0% Suffix risk) -> Reveal -> Catalyst`.
+fn bloodvial_pre_breach(
+    ctx: &MoveContext,
+    bv_name: &str,
+    bv_div: f64,
+    bv_mark: &Mark,
+) -> Option<CandidateMove> {
+    let parsed = ctx.parsed;
+    let prefixes = &ctx.prefixes;
+    if prefixes.unfractured.is_empty() {
+        return None;
+    }
+    let (catalyst, kind, target_q, target_label) = detect_jewellery_catalyst_plan(ctx, true)?;
+    let breach_div = ctx.prices.price_div("Essence of the Breach")?;
+    let catalyst_div = ctx.prices.price_div(catalyst)?;
+    let needs_omen = prefixes.open_slots() > 0;
+    let omen_div = if needs_omen {
+        ctx.prices.price_div("Omen of Sinistral Crystallisation")?
+    } else {
+        0.0
+    };
+
+    let existing_kind = detect_existing_catalyst_kind(ctx.item_text);
+    let existing_cat = existing_kind
+        .as_deref()
+        .and_then(catalyst_name_for_quality_kind);
+    let same_kind = existing_cat == Some(catalyst)
+        || existing_kind
+            .as_deref()
+            .is_some_and(|k| k.eq_ignore_ascii_case(kind));
+    let missing_q = if same_kind {
+        target_q.saturating_sub(parsed.quality)
+    } else {
+        target_q
+    };
+    let cat_count = expected_catalysts_for_quality(missing_q, parsed.ilvl);
+    let extra_cat_cost = round_4dp(f64::from(cat_count) * catalyst_div);
+
+    let (p_top, p_mid, p_miss) = bv_mark.bucket_probs();
+    let mut bv_cells: Vec<(f64, &str, bool)> = Vec::with_capacity(3);
+    if p_top > 1e-4
+        && let Some(top_m) = bv_mark.top_mod()
+    {
+        bv_cells.push((p_top, top_m, true));
+    }
+    if p_mid > 1e-4 {
+        bv_cells.push((p_mid, bv_mark.mid_mod(), true));
+    }
+    if p_miss > 1e-4 {
+        bv_cells.push((p_miss, bv_mark.missed_mod(), false));
+    }
+    let bv_sum: f64 = bv_cells.iter().map(|c| c.0).sum();
+    if bv_sum <= 1e-9 {
+        return None;
+    }
+
+    let k_p = prefixes.unfractured.len() as f64;
+    let mut outcomes: Vec<CandidateOutcome> =
+        Vec::with_capacity(prefixes.unfractured.len() * bv_cells.len());
+    for &removed_p in &prefixes.unfractured {
+        let p_snip = short_mod_snippet(&parsed.mods[removed_p].text);
+        let p_factor = ctx.mod_factor(removed_p);
+        for &(raw_pb, new_bm, bm_hit) in &bv_cells {
+            let prob = (1.0 / k_p) * (raw_pb / bv_sum);
+            let added = remove_two_mods_and_add_with_flags(
+                ctx.item_text,
+                parsed,
+                removed_p,
+                Some(BREACH_MAX_QUALITY_MOD_TEXT),
+                true,
+                true,
+                bv_mark.idx,
+                Some(new_bm).filter(|s| !s.is_empty()),
+                false,
+                true,
+            );
+            let catalyzed = match poe2_craft_solver::parse_poe2_item(&added, ctx.pdb) {
+                Ok(item) => {
+                    set_catalyst_quality_with_db(&added, &item, target_q, kind, Some(ctx.pdb))
+                }
+                Err(_) => added,
+            };
+            let bm_label = if new_bm.is_empty() {
+                "miss Bloodmark".to_string()
+            } else {
+                short_mod_snippet(new_bm)
+            };
+            outcomes.push(CandidateOutcome {
+                label: format!("Breach deletes {p_snip} + Reveal {bm_label} -> Q{target_q}"),
+                prob,
+                is_hit: p_factor <= 1.25 && bm_hit,
+                synthesized_text: Some(catalyzed),
+                extra_cost_div: extra_cat_cost,
+                fixed_value_div: None,
+                algebra: None,
+            });
+        }
+    }
+    if outcomes.is_empty() {
+        return None;
+    }
+
+    let breach_step = if needs_omen {
+        "Activate Omen of Sinistral Crystallisation + Essence of the Breach (removes Prefix -> 0% risk to unrevealed Suffix Bloodmark)".to_string()
+    } else {
+        "Apply Essence of the Breach directly (3/3 Prefixes full -> 0 Omen needed, 0% risk to unrevealed Suffix Bloodmark)".to_string()
+    };
+    let mut plan_steps = vec![
+        format!(
+            "Apply {bv_name} onto {} ({}) — DO NOT reveal yet! (unrevealed mark stays unfractured so Breach remains legal)",
+            bv_mark.slot, bv_mark.snippet
+        ),
+        breach_step,
+        "Click Reveal at Reforging Bench to unveil & fracture Bloodmark alongside Fractured +20% Max Quality".to_string(),
+        format!("Apply ~{cat_count}x {catalyst} to reach Q{target_q}% ({target_label})"),
+    ];
+    plan_steps.extend(format_top_odds_line(&bv_mark.reveal));
+
+    let short_name = if needs_omen {
+        format!("{bv_name} + Sinistral Breach")
+    } else {
+        format!("{bv_name} + Breach (Pre-Reveal)")
+    };
+    let action_label = if needs_omen {
+        format!(
+            "{bv_name} on {} ({}) -> Sinistral Cryst + Essence of the Breach -> Reveal",
+            bv_mark.slot, bv_mark.snippet
+        )
+    } else {
+        format!(
+            "{bv_name} on {} ({}) -> Essence of the Breach (0 Omen, 3/3 P) -> Reveal",
+            bv_mark.slot, bv_mark.snippet
+        )
+    };
+    Some(CandidateMove {
+        move_id: "bloodvial_pre_breach".to_string(),
+        short_name,
+        action_label,
+        badge: "BREACH".to_string(),
+        target_slot: format!("{}+RAND_P", bv_mark.slot),
+        target_mod: format!(
+            "{} -> Bloodmark + +20% Max Quality",
+            bv_mark.snippet
+        ),
+        cost_div: round_4dp(bv_div + breach_div + omen_div),
+        is_zero_risk: false,
+        outcomes,
+        plan_steps,
+        top_mod_odds: bv_mark.reveal.top_mod_odds.clone(),
     })
 }
 
