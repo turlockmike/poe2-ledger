@@ -7,13 +7,14 @@ use poe2_core::market::NinjaClient;
 use poe2_core::state::league_state_dir;
 use poe2_craft_solver::Poe2Db;
 use poe2_merchant::{
-    CvVariantScoreboard, DEFAULT_BASE_TYPE_KEY, GbdtConfig, LOCAL_MODEL_COMP_BRACKET_LAMBDA,
-    LOCAL_MODEL_COMP_BRACKET_WEIGHT, LOCAL_MODEL_GBDT_ALPHA_MAX, LocalFactorModel,
-    LocalModelCvReport, ModelOverridesFile, ModelVariantMetrics, SynergyOverride,
-    evaluate_local_model_cv_with_comp_config, load_local_factor_model, load_model_overrides,
-    load_model_overrides_strict, local_factor_model_path, model_observations_path,
-    model_overrides_path, read_model_observations, save_model_overrides_atomic,
-    seed_local_model_from_caches,
+    CompBracketConfig, CompRecencyMode, CvVariantScoreboard, DEFAULT_BASE_TYPE_KEY, GbdtConfig,
+    HighValueScoreboard, LOCAL_MODEL_COMP_BRACKET_DENSITY_CLAMP, LOCAL_MODEL_COMP_BRACKET_LAMBDA,
+    LOCAL_MODEL_COMP_BRACKET_TANH_SCALE, LOCAL_MODEL_COMP_BRACKET_WEIGHT,
+    LOCAL_MODEL_GBDT_ALPHA_MAX, LocalFactorModel, LocalModelCvReport, ModelOverridesFile,
+    ModelVariantMetrics, SynergyOverride, evaluate_local_model_cv_with_full_config,
+    load_local_factor_model, load_model_overrides, load_model_overrides_strict,
+    local_factor_model_path, model_observations_path, model_overrides_path,
+    read_model_observations, save_model_overrides_atomic, seed_local_model_from_caches,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
@@ -111,9 +112,18 @@ pub enum ModelSubcommand {
         /// Optional Comp-Bracketing blend weight override (`0.0..=1.0`) for zero-leakage CV sweeps.
         #[arg(long = "comp-weight")]
         comp_weight: Option<f64>,
-        /// Optional Comp-Bracketing dominance slope `lambda` override (`0.0..=1.25`) for CV sweeps.
+        /// Optional Comp-Bracketing dominance slope `lambda` override (`0.0..=1.5`) for CV sweeps.
         #[arg(long = "comp-lambda")]
         comp_lambda: Option<f64>,
+        /// Optional Comp-Bracketing recency mode (`adaptive`, `legacy`, or fixed half-life days e.g. `4.0`).
+        #[arg(long = "comp-hl")]
+        comp_hl: Option<String>,
+        /// Optional Comp-Bracketing smooth `tanh` dominance scale (`0.0` = legacy hard clamp).
+        #[arg(long = "comp-tanh")]
+        comp_tanh: Option<f64>,
+        /// Optional Comp-Bracketing density-gated asymmetric bracket clamp (`true` / `false`).
+        #[arg(long = "comp-density-clamp")]
+        comp_density_clamp: Option<bool>,
         /// Emit structured JSON to stdout.
         #[arg(long)]
         json: bool,
@@ -285,6 +295,9 @@ pub fn run_model(
             no_overrides,
             comp_weight,
             comp_lambda,
+            comp_hl,
+            comp_tanh,
+            comp_density_clamp,
             json,
             ..
         } => run_eval(
@@ -295,6 +308,9 @@ pub fn run_model(
             *no_overrides,
             *comp_weight,
             *comp_lambda,
+            comp_hl.as_deref(),
+            *comp_tanh,
+            *comp_density_clamp,
             *json,
         ),
     }
@@ -805,8 +821,8 @@ fn run_inspect(league_dir: &Path, league: &str, slot_query: &str, json: bool) ->
 fn format_variant_row(out: &mut String, label: &str, m: &ModelVariantMetrics) {
     let _ = writeln!(
         out,
-        "  {:<16} {:>7} {:>9.4} {:>9.2}% {:>9.2}% {:>+9.4}",
-        label, m.samples, m.mae_log, m.mdape_pct, m.within_50_pct, m.bias_log
+        "  {:<16} {:>7} {:>9.4} {:>9.4} {:>9.2}% {:>9.2}% {:>+9.4}",
+        label, m.samples, m.mae_log, m.vw_mae_log, m.mdape_pct, m.within_50_pct, m.bias_log
     );
 }
 
@@ -814,10 +830,10 @@ fn format_scoreboard_table(out: &mut String, title: &str, sb: &CvVariantScoreboa
     let _ = writeln!(out, "\n{title}");
     let _ = writeln!(
         out,
-        "  {:<16} {:>7} {:>9} {:>10} {:>10} {:>9}",
-        "Variant", "N", "MAE_log", "MdAPE%", "Within50%", "Bias_log"
+        "  {:<16} {:>7} {:>9} {:>9} {:>10} {:>10} {:>9}",
+        "Variant", "N", "MAE_log", "VW_MAE", "MdAPE%", "Within50%", "Bias_log"
     );
-    let _ = writeln!(out, "  {}", "-".repeat(66));
+    let _ = writeln!(out, "  {}", "-".repeat(76));
     format_variant_row(out, "slot_median", &sb.slot_median);
     format_variant_row(out, "additive_only", &sb.additive_only);
     format_variant_row(out, "gbdt_only", &sb.gbdt_only);
@@ -825,6 +841,15 @@ fn format_scoreboard_table(out: &mut String, title: &str, sb: &CvVariantScoreboa
         format_variant_row(out, "comp_bracket", &sb.comp_bracket);
     }
     format_variant_row(out, "hybrid", &sb.hybrid);
+}
+
+fn format_headline_5d_row(out: &mut String, label: &str, hv: &HighValueScoreboard) {
+    let misses = format!("{}/{}", hv.big_misses_count, hv.samples);
+    let _ = writeln!(
+        out,
+        "  {:<38} {:>5} {:>9.2}% {:>10.2}% {:>10} {:>+9.4}",
+        label, hv.samples, hv.mdape_pct, hv.within_35_pct, misses, hv.bias_log
+    );
 }
 
 fn format_eval_report(report: &LocalModelCvReport, used_overrides: bool) -> String {
@@ -841,8 +866,52 @@ fn format_eval_report(report: &LocalModelCvReport, used_overrides: bool) -> Stri
     );
     let _ = writeln!(
         out,
-        "  Sources: {} live_surface + {} live_comps | ex/div={:.1} | elapsed={}ms",
-        report.live_surface_rows, report.live_comps_rows, report.ex_per_div, report.elapsed_ms
+        "  Sources: {} live_surface + {} live_comps | ex/div={:.1} | rate_snaps={} | elapsed={}ms",
+        report.live_surface_rows,
+        report.live_comps_rows,
+        report.ex_per_div,
+        report.rate_snapshots_loaded,
+        report.elapsed_ms
+    );
+    let _ = writeln!(
+        out,
+        "  Decontamination (Hard Invariant #3): purged {} own-account/stash rows + {} Ange-overlap rows",
+        report.purged_own_account_rows, report.purged_ange_overlap_rows
+    );
+    let _ = writeln!(
+        out,
+        "  Primary Value-Weighted Clearing Score (VW-Clearing-MAE = 0.60*WF_Ange + 0.40*Fresh<=24h): {:.4}",
+        report.vw_clearing_mae
+    );
+
+    let _ = writeln!(
+        out,
+        "\nHeadline >=5d Real-Sale Scoreboard (Hybrid, Decontaminated & Observation-Time Rate-Normalized):"
+    );
+    let _ = writeln!(
+        out,
+        "  {:<38} {:>5} {:>10} {:>11} {:>10} {:>9}",
+        "Real-Sale Slice (>= 5.0d)", "N", "MdAPE%", "Within+-35%", "Big>2.5x", "Bias_log"
+    );
+    let _ = writeln!(out, "  {}", "-".repeat(88));
+    format_headline_5d_row(
+        &mut out,
+        "Standard Decontaminated Held-Out Ange",
+        &report.ange_5d_headline,
+    );
+    format_headline_5d_row(
+        &mut out,
+        "Strict Time-Causal Walk-Forward Ange",
+        &report.ange_wf_5d_headline,
+    );
+
+    format_scoreboard_table(
+        &mut out,
+        &format!(
+            "(WF) Strict Time-Causal Walk-Forward Held-Out Ange (observed_ts <= sale_ts | eval={}, skipped={}):",
+            report.ange_wf_evaluated, report.ange_wf_skipped_insufficient_history
+        ),
+        &report.ange_wf_overall,
     );
 
     format_scoreboard_table(
@@ -1033,6 +1102,26 @@ fn format_eval_report(report: &LocalModelCvReport, used_overrides: bool) -> Stri
     out
 }
 
+fn parse_comp_recency_mode(raw: Option<&str>) -> Result<CompRecencyMode> {
+    let Some(s) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(CompBracketConfig::default().recency);
+    };
+    if s.eq_ignore_ascii_case("adaptive") || s.eq_ignore_ascii_case("m4b") {
+        return Ok(CompRecencyMode::AdaptiveDrift);
+    }
+    if s.eq_ignore_ascii_case("legacy") {
+        return Ok(CompRecencyMode::LegacySampleWeight);
+    }
+    let days: f64 = s
+        .trim_end_matches(['d', 'D'])
+        .parse()
+        .map_err(|_| anyhow::anyhow!("Invalid --comp-hl \"{s}\": expected adaptive, legacy, or positive days (e.g. 4.0)"))?;
+    if !days.is_finite() || days <= 0.0 {
+        bail!("--comp-hl days must be finite and > 0, got {days}");
+    }
+    Ok(CompRecencyMode::FixedDays(days))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn run_eval(
     league_dir: &Path,
@@ -1042,6 +1131,9 @@ fn run_eval(
     no_overrides: bool,
     comp_weight: Option<f64>,
     comp_lambda: Option<f64>,
+    comp_hl: Option<&str>,
+    comp_tanh: Option<f64>,
+    comp_density_clamp: Option<bool>,
     json: bool,
 ) -> Result<String> {
     let epd = cached_ex_per_div(state_dir, league);
@@ -1051,17 +1143,21 @@ fn run_eval(
     } else {
         load_model_overrides(league_dir)
     };
-    let w_comp = comp_weight.unwrap_or(LOCAL_MODEL_COMP_BRACKET_WEIGHT);
-    let lambda = comp_lambda.unwrap_or(LOCAL_MODEL_COMP_BRACKET_LAMBDA);
-    let report = evaluate_local_model_cv_with_comp_config(
+    let comp_cfg = CompBracketConfig {
+        w_comp: comp_weight.unwrap_or(LOCAL_MODEL_COMP_BRACKET_WEIGHT),
+        lambda: comp_lambda.unwrap_or(LOCAL_MODEL_COMP_BRACKET_LAMBDA),
+        recency: parse_comp_recency_mode(comp_hl)?,
+        tanh_scale: comp_tanh.unwrap_or(LOCAL_MODEL_COMP_BRACKET_TANH_SCALE),
+        density_clamp: comp_density_clamp.unwrap_or(LOCAL_MODEL_COMP_BRACKET_DENSITY_CLAMP),
+    };
+    let report = evaluate_local_model_cv_with_full_config(
         league_dir,
         epd,
         &pdb,
         &overrides,
         GbdtConfig::default(),
         LOCAL_MODEL_GBDT_ALPHA_MAX,
-        w_comp,
-        lambda,
+        comp_cfg,
     )?;
     if json {
         return Ok(serde_json::to_string_pretty(&report)?);
@@ -1322,14 +1418,22 @@ mod tests {
         )
         .unwrap();
 
-        let text = run_eval(&lg_dir, league, &tmp.0, &tmp.0, false, None, None, false).unwrap();
+        let text = run_eval(
+            &lg_dir, league, &tmp.0, &tmp.0, false, None, None, None, None, None, false,
+        )
+        .unwrap();
         assert!(text.contains("Chronological 70/30 Time-Split Overall"));
         assert!(text.contains("100% Held-Out Ange Confirmed Sales"));
         assert!(text.contains("(C) Fresh Clearing Comps (<=24h unsold age"));
         assert!(text.contains("Clearing Accuracy Summary"));
+        assert!(text.contains("Headline >=5d Real-Sale Scoreboard"));
+        assert!(text.contains("VW-Clearing-MAE"));
         assert!(text.contains("Gloves (INT)"));
 
-        let json_out = run_eval(&lg_dir, league, &tmp.0, &tmp.0, true, None, None, true).unwrap();
+        let json_out = run_eval(
+            &lg_dir, league, &tmp.0, &tmp.0, true, None, None, None, None, None, true,
+        )
+        .unwrap();
         let parsed: LocalModelCvReport = serde_json::from_str(&json_out).unwrap();
         assert_eq!(parsed.time_split_slots.len(), 1);
         assert_eq!(parsed.time_split_slots[0].train_samples, 35);

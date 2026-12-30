@@ -20,8 +20,9 @@ use crate::gbdt::{
 use crate::history::CraftHistoryRecord;
 use crate::live_comps::{IngestedLiveCompRecord, PriceReliability, strip_poe2_markup};
 use crate::paths::{
-    ange_sales_path, craft_history_path, league_slug, live_comps_ingested_path,
-    local_factor_model_path, model_observations_path, model_overrides_path,
+    CRAFT_STASH_SHEET_FILENAME, RATE_HISTORY_FILENAME, REPRICE_SHEET_FILENAME, ange_sales_path,
+    craft_history_path, league_slug, live_comps_ingested_path, local_factor_model_path,
+    model_observations_path, model_overrides_path,
 };
 use crate::poe2price::{
     POE2PRICE_SCHEMA_VERSION, Poe2PriceEstimate, Poe2PriceModFactor,
@@ -48,14 +49,268 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 pub const LOCAL_MODEL_GBDT_ALPHA_MAX: f64 = 0.85;
 
 /// Default Comp-Bracketing blend weight inside Hybrid inference (`(1 - w_comp) * (GBDT+Add) +
-/// w_comp * CompBracket`), calibrated strictly on zero-leakage out-of-sample CV.
-pub const LOCAL_MODEL_COMP_BRACKET_WEIGHT: f64 = 0.30;
+/// w_comp * CompBracket`), calibrated strictly on decontaminated time-causal CV.
+pub const LOCAL_MODEL_COMP_BRACKET_WEIGHT: f64 = 0.40;
 
-/// Default dominance-gap slope `lambda` in `ln P_clear(c) + lambda * clamp(f(x) - f(c), -2.5, 2.5)`.
+/// Default dominance-gap slope `lambda` in `ln P_clear(c) + lambda * s * tanh((f(x) - f(c)) / s)`.
 pub const LOCAL_MODEL_COMP_BRACKET_LAMBDA: f64 = 1.00;
+
+/// Default smooth dominance saturation scale `s` (`M5b`: `s * tanh(delta / s)`).
+pub const LOCAL_MODEL_COMP_BRACKET_TANH_SCALE: f64 = 1.50;
+
+/// Default density-gated (`n_eligible >= 30`) asymmetric floor/ceiling bracket clamping (`E3a`).
+pub const LOCAL_MODEL_COMP_BRACKET_DENSITY_CLAMP: bool = true;
 
 /// Number of nearest training-fold market comps retained for offline Comp-Bracketing (`K = 10..12`).
 pub const LOCAL_MODEL_COMP_BRACKET_K: usize = 12;
+
+/// Recency weighting policy for offline Comp-Bracketing neighbors (`k83`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub enum CompRecencyMode {
+    /// Fixed exponential half-life in days (`0.5^(age_days / hl_days)`).
+    FixedDays(f64),
+    /// Adaptive drift-triggered half-life `hl_eff = (7.0 * exp(-2.0 * slot_drift_abs)).clamp(1.5, 7.0)` (`M4b`).
+    AdaptiveDrift,
+    /// Legacy training `sample_weight` weighting only.
+    LegacySampleWeight,
+}
+
+/// Hyperparameter configuration for upgraded offline Comp-Bracketing (`k83`).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CompBracketConfig {
+    pub w_comp: f64,
+    pub lambda: f64,
+    pub recency: CompRecencyMode,
+    /// Smooth `s * tanh(delta / s)` dominance saturation scale (`<= 0.0` uses legacy hard clamp `[-2.5, 2.5]`).
+    pub tanh_scale: f64,
+    /// Density-gated (`n_eligible >= 30`) asymmetric floor/ceiling bracket clamping (`E3a`).
+    pub density_clamp: bool,
+}
+
+impl Default for CompBracketConfig {
+    fn default() -> Self {
+        Self {
+            w_comp: LOCAL_MODEL_COMP_BRACKET_WEIGHT,
+            lambda: LOCAL_MODEL_COMP_BRACKET_LAMBDA,
+            recency: CompRecencyMode::AdaptiveDrift,
+            tanh_scale: LOCAL_MODEL_COMP_BRACKET_TANH_SCALE,
+            density_clamp: LOCAL_MODEL_COMP_BRACKET_DENSITY_CLAMP,
+        }
+    }
+}
+
+/// One historical `(epoch_s, chaos_per_div, ex_per_div)` currency exchange snapshot (`M3`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HistoricalRateSnapshot {
+    pub epoch_s: u64,
+    pub cpd: f64,
+    pub epd: f64,
+}
+
+/// Observation-time currency exchange rate table loaded from `<league_dir>/rate_history.json`
+/// (plus `<league_dir>/archive/market_history/currency_rates_history.jsonl` if present),
+/// preventing Chaos/Exalt currency drift from distorting historical Trade2 comps and Ange sales.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HistoricalRateTable {
+    snapshots: Vec<HistoricalRateSnapshot>,
+    fallback_cpd: f64,
+    fallback_epd: f64,
+}
+
+impl HistoricalRateTable {
+    /// Construct a rate table directly from in-memory snapshots (useful for deterministic tests).
+    pub fn from_snapshots(
+        mut snapshots: Vec<HistoricalRateSnapshot>,
+        fallback_cpd: f64,
+        fallback_epd: f64,
+    ) -> Self {
+        let fb_cpd = if fallback_cpd.is_finite() && fallback_cpd > 0.0 {
+            fallback_cpd
+        } else {
+            25.0
+        };
+        let fb_epd = effective_epd(fallback_epd);
+        snapshots.retain(|s| {
+            s.epoch_s > 0
+                && s.cpd.is_finite()
+                && s.cpd > 0.0
+                && s.epd.is_finite()
+                && s.epd > 0.0
+        });
+        snapshots.sort_by_key(|s| s.epoch_s);
+        let mut deduped: Vec<HistoricalRateSnapshot> = Vec::with_capacity(snapshots.len());
+        for snap in snapshots {
+            if let Some(last) = deduped.last_mut()
+                && last.epoch_s == snap.epoch_s
+            {
+                *last = snap;
+            } else {
+                deduped.push(snap);
+            }
+        }
+        Self {
+            snapshots: deduped,
+            fallback_cpd: fb_cpd,
+            fallback_epd: fb_epd,
+        }
+    }
+
+    /// Load historical exchange-rate snapshots from `<league_dir>/rate_history.json` and
+    /// `<league_dir>/archive/market_history/currency_rates_history.jsonl` (gracefully falling
+    /// back to `(fallback_cpd, fallback_epd)` if neither file exists).
+    pub fn load(league_dir: &Path, fallback_cpd: f64, fallback_epd: f64) -> Self {
+        #[derive(Deserialize)]
+        struct RateHistoryFile {
+            #[serde(default)]
+            snapshots: Vec<RateHistoryRow>,
+        }
+        #[derive(Deserialize)]
+        struct RateHistoryRow {
+            #[serde(default)]
+            epoch_s: u64,
+            #[serde(default)]
+            cpd: f64,
+            #[serde(default)]
+            epd: f64,
+            #[serde(default)]
+            chaos_per_div: f64,
+            #[serde(default)]
+            ex_per_div: f64,
+        }
+        #[derive(Deserialize)]
+        struct ArchiveRateLine {
+            #[serde(default)]
+            epoch_s: u64,
+            #[serde(default)]
+            timestamp_utc: String,
+            #[serde(default)]
+            chaos_per_div: f64,
+            #[serde(default)]
+            ex_per_div: f64,
+            #[serde(default)]
+            cpd: f64,
+            #[serde(default)]
+            epd: f64,
+        }
+
+        let mut snaps: Vec<HistoricalRateSnapshot> = Vec::new();
+        let rate_path = league_dir.join(RATE_HISTORY_FILENAME);
+        if let Ok(raw) = fs::read_to_string(&rate_path)
+            && let Ok(parsed) = serde_json::from_str::<RateHistoryFile>(&raw)
+        {
+            for row in parsed.snapshots {
+                let cpd = if row.cpd.is_finite() && row.cpd > 0.0 {
+                    row.cpd
+                } else {
+                    row.chaos_per_div
+                };
+                let epd = if row.epd.is_finite() && row.epd > 0.0 {
+                    row.epd
+                } else {
+                    row.ex_per_div
+                };
+                if row.epoch_s > 0 && cpd.is_finite() && cpd > 0.0 && epd.is_finite() && epd > 0.0
+                {
+                    snaps.push(HistoricalRateSnapshot {
+                        epoch_s: row.epoch_s,
+                        cpd,
+                        epd,
+                    });
+                }
+            }
+        }
+
+        let archive_path = league_dir
+            .join("archive")
+            .join("market_history")
+            .join("currency_rates_history.jsonl");
+        if let Ok(raw) = fs::read_to_string(&archive_path) {
+            for line in raw.lines().filter(|l| !l.trim().is_empty()) {
+                if let Ok(row) = serde_json::from_str::<ArchiveRateLine>(line) {
+                    let epoch_s = if row.epoch_s > 0 {
+                        row.epoch_s
+                    } else {
+                        parse_utc_to_epoch(&row.timestamp_utc, 0)
+                    };
+                    let cpd = if row.chaos_per_div.is_finite() && row.chaos_per_div > 0.0 {
+                        row.chaos_per_div
+                    } else {
+                        row.cpd
+                    };
+                    let epd = if row.ex_per_div.is_finite() && row.ex_per_div > 0.0 {
+                        row.ex_per_div
+                    } else {
+                        row.epd
+                    };
+                    if epoch_s > 0 && cpd.is_finite() && cpd > 0.0 && epd.is_finite() && epd > 0.0 {
+                        snaps.push(HistoricalRateSnapshot { epoch_s, cpd, epd });
+                    }
+                }
+            }
+        }
+
+        Self::from_snapshots(snaps, fallback_cpd, fallback_epd)
+    }
+
+    /// Number of loaded chronological rate snapshots.
+    pub fn len(&self) -> usize {
+        self.snapshots.len()
+    }
+
+    /// True when no historical snapshots were loaded (always uses fallback rates).
+    pub fn is_empty(&self) -> bool {
+        self.snapshots.is_empty()
+    }
+
+    /// Look up the nearest observation-time `(chaos_per_div, ex_per_div)` for `ts_epoch_s`.
+    pub fn lookup(&self, ts_epoch_s: u64) -> (f64, f64) {
+        if self.snapshots.is_empty() || ts_epoch_s == 0 {
+            return (self.fallback_cpd, self.fallback_epd);
+        }
+        let idx = self.snapshots.partition_point(|s| s.epoch_s <= ts_epoch_s);
+        let chosen = if idx == 0 {
+            &self.snapshots[0]
+        } else if idx >= self.snapshots.len() {
+            &self.snapshots[self.snapshots.len() - 1]
+        } else {
+            let prev = &self.snapshots[idx - 1];
+            let next = &self.snapshots[idx];
+            if ts_epoch_s.saturating_sub(prev.epoch_s) <= next.epoch_s.saturating_sub(ts_epoch_s) {
+                prev
+            } else {
+                next
+            }
+        };
+        (chosen.cpd, chosen.epd)
+    }
+
+    /// Convert `(amount, currency)` at `ts_epoch_s` into Divine Orbs using observation-time rates.
+    pub fn convert_to_div(&self, amount: f64, currency: &str, ts_epoch_s: u64) -> Option<f64> {
+        if !amount.is_finite() || amount <= 0.0 {
+            return None;
+        }
+        let (obs_cpd, obs_epd) = self.lookup(ts_epoch_s);
+        match currency.trim().to_ascii_lowercase().as_str() {
+            "divine" | "div" | "d" => Some(amount),
+            "chaos" | "c" => Some(amount / obs_cpd),
+            "exalted" | "ex" | "exa" => Some(amount / obs_epd),
+            _ => None,
+        }
+    }
+
+    /// Convert `(amount, currency)` at `ts_epoch_s` into normalized Exalted Orbs expressed in
+    /// `target_epd` (preserving Divine as the time-invariant numeraire across exchange-rate shifts).
+    pub fn convert_to_ex(
+        &self,
+        amount: f64,
+        currency: &str,
+        ts_epoch_s: u64,
+        target_epd: f64,
+    ) -> Option<f64> {
+        self.convert_to_div(amount, currency, ts_epoch_s)
+            .map(|d| d * effective_epd(target_epd))
+    }
+}
 
 /// Current schema version for `local_factor_model.json` and `model_overrides.json`.
 pub const LOCAL_MODEL_SCHEMA_VERSION: u32 = 1;
@@ -452,7 +707,7 @@ fn with_ascii_lower<R>(s: &str, f: impl FnOnce(&str) -> R) -> R {
 }
 
 /// Compact training-fold market comparable prototype stored inside [`SlotFactorModel`]
-/// for instant (`< 0.5ms`) offline Comp-Bracketing & Item-vs-Comp dominance adjustment (`k81`).
+/// for instant (`< 0.5ms`) offline Comp-Bracketing & Item-vs-Comp dominance adjustment (`k81`/`k83`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct CompPrototype {
     pub base_type_id: u16,
@@ -465,6 +720,9 @@ pub struct CompPrototype {
     /// Time-decayed training sample weight (`ex.sample_weight`, matching GBDT recency weighting).
     #[serde(default = "default_proto_weight")]
     pub sample_weight: f32,
+    /// Listing observation timestamp (`listing.indexed`, fallback `ingested_at_utc`) in UTC epoch seconds.
+    #[serde(default)]
+    pub observed_epoch_s: u64,
     /// Sparse `(comp_feature_vocab_idx, learned_log_mult)` pairs (`|lm| >= 0.05`), sorted by `u16` index.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub val_feats: Vec<(u16, f32)>,
@@ -571,6 +829,10 @@ pub struct SlotFactorModel {
     /// Compact training-fold market comp prototypes (strictly 0% test/Ange leakage).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub comp_prototypes: Vec<CompPrototype>,
+    /// Causally measured training-fold regime drift (`|mean_resid(<=48h) - mean_resid(>48h)|`)
+    /// powering adaptive drift-triggered comp recency half-life (`M4b`).
+    #[serde(default)]
+    pub slot_drift_abs: f32,
     #[serde(skip)]
     mod_lower_idx: LazySlotIndex,
     #[serde(skip)]
@@ -673,14 +935,10 @@ impl SlotFactorModel {
         }
     }
 
-    /// Fast `< 0.5ms` offline Comp-Bracketing & Item-vs-Comp dominance prediction (`k81`).
+    /// Fast `< 0.5ms` offline Comp-Bracketing & Item-vs-Comp dominance prediction (`k81`/`k83`).
     ///
-    /// Finds the top-`K` (`K = 12`) nearest training-fold market comps in value-weighted marginal
-    /// `log_mult` space (giving `1.6x` weight to Defence / Weapon DPS / Spirit + exact learned
-    /// marginal weights on all modifiers + small base-type mismatch term), classifies each
-    /// neighbor into `Floor` (`Δ > +0.18`), `Near` (`|Δ| <= 0.18`), or `Ceiling` (`Δ < -0.18`)
-    /// using signed dominance gap `Δ(x, c) = f_hat(x) - f_hat(c)`, and returns the distance-weighted
-    /// dominance-adjusted local-residual log-Exalted price `(ln_p_comp, CompBracketSummary)`.
+    /// Delegates to [`Self::predict_comp_bracket_with_config`] with default `CompBracketConfig`
+    /// (overriding `lambda` with the caller-supplied value) and no observation-time cap.
     pub fn predict_comp_bracket(
         &self,
         base_type: &str,
@@ -689,9 +947,56 @@ impl SlotFactorModel {
         ex_per_div: f64,
         lambda: f64,
     ) -> Option<(f64, CompBracketSummary)> {
+        let cfg = CompBracketConfig {
+            lambda,
+            ..CompBracketConfig::default()
+        };
+        self.predict_comp_bracket_with_config(base_type, q_model_ln_ex, q_feats_lm, ex_per_div, cfg, None)
+    }
+
+    /// Upgraded future-generalizing Comp-Bracketing (`k83`):
+    /// - **`C1c` Top-3 Driver + `0.10x` Soft Tail Distance:** `1.6x` linear (`2.56` sq) on
+    ///   Defence/DPS/Spirit, `1.0x` on query's top-3 highest-`|lm|` non-defence drivers, `0.10x`
+    ///   soft tail on all remaining features (tail of `x` and extra features on `c`), plus `+0.08`
+    ///   base-type mismatch and `0.30` training-fold `f_hat` scale proximity.
+    /// - **Recency weighting (`M4b` / fixed half-life):** `0.5^(age_days / hl_eff)` where
+    ///   `hl_eff = (7.0 * exp(-2.0 * slot_drift_abs)).clamp(1.5, 7.0)` in `AdaptiveDrift` mode.
+    /// - **Smooth bounded dominance (`M5b`):** `s * tanh(delta / s)` instead of hard clamp.
+    /// - **Density-gated asymmetric bracket clamping (`E3a`):** when `n_eligible >= 30`, softly
+    ///   caps pure-ceiling predictions at median ceiling comp and floors pure-floor predictions at
+    ///   median floor comp.
+    /// - **Strict time-causal filter:** when `max_observed_ts = Some(cap)`, strictly excludes any
+    ///   prototype with `observed_epoch_s > cap`.
+    pub fn predict_comp_bracket_with_config(
+        &self,
+        base_type: &str,
+        q_model_ln_ex: f64,
+        q_feats_lm: &[(&str, f64)],
+        ex_per_div: f64,
+        cfg: CompBracketConfig,
+        max_observed_ts: Option<u64>,
+    ) -> Option<(f64, CompBracketSummary)> {
         if self.comp_prototypes.len() < 4 || !q_model_ln_ex.is_finite() {
             return None;
         }
+        let mut n_eligible = 0usize;
+        let mut max_proto_ts = 0u64;
+        for proto in &self.comp_prototypes {
+            if let Some(cap) = max_observed_ts
+                && proto.observed_epoch_s > cap
+            {
+                continue;
+            }
+            n_eligible += 1;
+            if proto.observed_epoch_s > max_proto_ts {
+                max_proto_ts = proto.observed_epoch_s;
+            }
+        }
+        if n_eligible < 4 {
+            return None;
+        }
+        let ref_ts = max_observed_ts.unwrap_or(max_proto_ts);
+
         let cached = self.comp_idx.0.get_or_init(|| self.build_comp_lookup_index());
         let owned_fallback;
         let idx = if cached.vocab_len == self.comp_feature_vocab.len()
@@ -703,8 +1008,9 @@ impl SlotFactorModel {
             &owned_fallback
         };
 
+        // Accumulate query features (deduplicated) and rank top-3 non-defence drivers by `|lm|`.
         let mut q_val_feats: Vec<(u16, f32)> = Vec::with_capacity(q_feats_lm.len());
-        let mut unmatched_sq: f32 = 0.0;
+        let mut unmatched_feats: Vec<(bool, &str, f32)> = Vec::new();
         for &(mk, lm) in q_feats_lm {
             if !lm.is_finite() || lm.abs() < 0.05 {
                 continue;
@@ -718,33 +1024,78 @@ impl SlotFactorModel {
                     q_val_feats.push((fid, lm_f));
                 }
             } else {
-                let w = if is_primary_defence_or_dps_feat(mk) {
-                    2.56_f32
-                } else {
-                    1.0_f32
-                };
-                let lm_f = lm as f32;
-                unmatched_sq += w * lm_f * lm_f;
+                unmatched_feats.push((is_primary_defence_or_dps_feat(mk), mk, lm as f32));
             }
         }
         q_val_feats.sort_unstable_by_key(|&(id, _)| id);
 
+        // Select top-3 highest-`|lm|` non-defence query drivers deterministically across both
+        // matched (`Some(fid)`) and unmatched (`None`) query features.
+        let mut driver_candidates: Vec<(f32, Option<u16>, usize)> =
+            Vec::with_capacity(q_val_feats.len() + unmatched_feats.len());
+        for &(fid, lm_f) in &q_val_feats {
+            if !idx.is_primary_def.get(fid as usize).copied().unwrap_or(false) {
+                driver_candidates.push((lm_f.abs(), Some(fid), 0));
+            }
+        }
+        for (ui, &(is_def, _, lm_f)) in unmatched_feats.iter().enumerate() {
+            if !is_def {
+                driver_candidates.push((lm_f.abs(), None, ui));
+            }
+        }
+        driver_candidates.sort_by(|a, b| {
+            b.0.total_cmp(&a.0)
+                .then_with(|| a.1.cmp(&b.1))
+                .then_with(|| a.2.cmp(&b.2))
+        });
+        let mut top3_ids: [u16; 3] = [u16::MAX; 3];
+        let mut top3_len = 0usize;
+        let mut top3_unmatched: [usize; 3] = [usize::MAX; 3];
+        let mut top3_unmatched_len = 0usize;
+        for &(_, fid_opt, ui) in driver_candidates.iter().take(3) {
+            if let Some(fid) = fid_opt {
+                if top3_len < 3 {
+                    top3_ids[top3_len] = fid;
+                    top3_len += 1;
+                }
+            } else if top3_unmatched_len < 3 {
+                top3_unmatched[top3_unmatched_len] = ui;
+                top3_unmatched_len += 1;
+            }
+        }
+        let top3_slice = &top3_ids[..top3_len];
+        let top3_u_slice = &top3_unmatched[..top3_unmatched_len];
+
+        let mut unmatched_sq: f32 = 0.0;
+        for (ui, &(is_def, _, lm_f)) in unmatched_feats.iter().enumerate() {
+            let w = if is_def {
+                2.56_f32
+            } else if top3_u_slice.contains(&ui) {
+                1.0_f32
+            } else {
+                0.10_f32
+            };
+            unmatched_sq += w * lm_f * lm_f;
+        }
+
         let q_base_id = with_ascii_lower(base_type.trim(), |low| idx.base_by_lower.get(low).copied());
-        let n_protos = self.comp_prototypes.len();
-        let k_max = (n_protos / 4).clamp(4, LOCAL_MODEL_COMP_BRACKET_K).min(n_protos);
+        let k_max = (n_eligible / 4)
+            .clamp(4, LOCAL_MODEL_COMP_BRACKET_K)
+            .min(n_eligible);
         let q_model_f32 = q_model_ln_ex as f32;
-        // Keep fixed-size ascending buffer of top-K nearest `(dist, proto_idx)`.
         let mut top_k: Vec<(f32, usize)> = Vec::with_capacity(k_max + 1);
         let mut worst_dist = f32::INFINITY;
 
         for (p_idx, proto) in self.comp_prototypes.iter().enumerate() {
+            if let Some(cap) = max_observed_ts
+                && proto.observed_epoch_s > cap
+            {
+                continue;
+            }
             let mut sq = unmatched_sq;
             if q_base_id != Some(proto.base_type_id) {
-                sq += 0.16_f32;
+                sq += 0.08_f32;
             }
-            // Value-tier proximity using ONLY training-fold model predictions `f_hat(x)` vs
-            // `f_hat(c)` (never `ln_clear_ex`, zero leakage!) so chase items bracket against
-            // same-tier comparables rather than 1ex floor trash.
             let scale_diff = q_model_f32 - proto.model_ln_ex;
             sq += 0.30_f32 * scale_diff * scale_diff;
 
@@ -768,8 +1119,10 @@ impl SlotFactorModel {
                 };
                 let w = if idx.is_primary_def.get(fid as usize).copied().unwrap_or(false) {
                     2.56_f32
-                } else {
+                } else if top3_slice.contains(&fid) {
                     1.0_f32
+                } else {
+                    0.10_f32
                 };
                 sq += w * diff * diff;
             }
@@ -778,8 +1131,10 @@ impl SlotFactorModel {
                 qi += 1;
                 let w = if idx.is_primary_def.get(qid as usize).copied().unwrap_or(false) {
                     2.56_f32
-                } else {
+                } else if top3_slice.contains(&qid) {
                     1.0_f32
+                } else {
+                    0.10_f32
                 };
                 sq += w * qlm * qlm;
             }
@@ -789,7 +1144,7 @@ impl SlotFactorModel {
                 let w = if idx.is_primary_def.get(pid as usize).copied().unwrap_or(false) {
                     2.56_f32
                 } else {
-                    1.0_f32
+                    0.10_f32
                 };
                 sq += w * plm * plm;
             }
@@ -812,10 +1167,19 @@ impl SlotFactorModel {
         }
 
         let epd = effective_epd(ex_per_div);
-        let eff_lambda = lambda.clamp(0.0, 1.25);
+        let eff_lambda = cfg.lambda.clamp(0.0, 1.50);
         let med_dist = f64::from(top_k[top_k.len() / 2].0).max(0.35);
+        let hl_eff = match cfg.recency {
+            CompRecencyMode::FixedDays(hl) => hl.max(0.5),
+            CompRecencyMode::AdaptiveDrift => {
+                (7.0 * (-2.0 * f64::from(self.slot_drift_abs).max(0.0)).exp()).clamp(1.5, 7.0)
+            }
+            CompRecencyMode::LegacySampleWeight => 0.0,
+        };
 
         let mut weighted_adj: Vec<(f64, f64)> = Vec::with_capacity(top_k.len());
+        let mut floor_lns: Vec<f64> = Vec::new();
+        let mut ceiling_lns: Vec<f64> = Vec::new();
         let mut w_sum = 0.0_f64;
         let mut dist_sum = 0.0_f64;
         let mut n_floor = 0usize;
@@ -836,7 +1200,19 @@ impl SlotFactorModel {
         for &(dist_f, p_idx) in &top_k {
             let proto = &self.comp_prototypes[p_idx];
             let d = f64::from(dist_f);
-            let recency_w = f64::from(proto.sample_weight).clamp(0.1, 3.0);
+            let recency_w = match cfg.recency {
+                CompRecencyMode::LegacySampleWeight => f64::from(proto.sample_weight).clamp(0.1, 3.0),
+                CompRecencyMode::FixedDays(_) | CompRecencyMode::AdaptiveDrift => {
+                    if proto.observed_epoch_s > 0 && ref_ts > proto.observed_epoch_s {
+                        let age_days = (ref_ts - proto.observed_epoch_s) as f64 / 86_400.0;
+                        0.5_f64.powf(age_days / hl_eff).clamp(0.05, 1.0)
+                    } else if proto.observed_epoch_s == 0 {
+                        f64::from(proto.sample_weight).clamp(0.1, 3.0)
+                    } else {
+                        1.0
+                    }
+                }
+            };
             let w = (recency_w * (-(d / med_dist)).exp()).max(1e-4);
             let proto_model = f64::from(proto.model_ln_ex);
             let proto_clear = f64::from(proto.ln_clear_ex);
@@ -844,7 +1220,12 @@ impl SlotFactorModel {
             // Huber-bound idiosyncratic listing residual (matching GBDT_HUBER_DELTA) so single
             // 1ex dump-tab or troll listings cannot hijack the local dominance bracket.
             let resid = (proto_clear - proto_model).clamp(-1.8, 1.8);
-            let adj_ln = proto_model + resid + eff_lambda * delta.clamp(-2.5, 2.5);
+            let dom_shift = if cfg.tanh_scale.is_finite() && cfg.tanh_scale > 0.0 {
+                cfg.tanh_scale * (delta / cfg.tanh_scale).tanh()
+            } else {
+                delta.clamp(-2.5, 2.5)
+            };
+            let adj_ln = proto_model + resid + eff_lambda * dom_shift;
             weighted_adj.push((adj_ln, w));
             w_sum += w;
             dist_sum += d;
@@ -852,9 +1233,11 @@ impl SlotFactorModel {
             let comp_div = round_4dp(proto_clear.exp() / epd);
             if delta > 0.18 {
                 n_floor += 1;
+                floor_lns.push(proto_clear);
                 update_min_max(&mut floor_min, &mut floor_max, comp_div);
             } else if delta < -0.18 {
                 n_ceiling += 1;
+                ceiling_lns.push(proto_clear);
                 update_min_max(&mut ceiling_min, &mut ceiling_max, comp_div);
             } else {
                 n_near += 1;
@@ -865,16 +1248,30 @@ impl SlotFactorModel {
         if w_sum <= 1e-12 || weighted_adj.is_empty() {
             return None;
         }
-        // Distance- and recency-weighted dominance-adjusted local-residual price (Huber-bounded
-        // per-comp residuals keep the weighted mean unbiased and immune to dump-tab outliers).
         let weighted_mean_ln: f64 = weighted_adj
             .iter()
             .map(|&(val, w)| val * w)
             .sum::<f64>()
             / w_sum;
+        let mut bounded_ln = weighted_mean_ln;
+        if cfg.density_clamp && n_eligible >= GBDT_MIN_SAMPLES {
+            if n_floor == 0 && n_near == 0 && !ceiling_lns.is_empty() {
+                ceiling_lns.sort_by(f64::total_cmp);
+                let ceil_bound = median_sorted(&ceiling_lns);
+                if bounded_ln > ceil_bound {
+                    bounded_ln = ceil_bound;
+                }
+            } else if n_ceiling == 0 && n_near == 0 && !floor_lns.is_empty() {
+                floor_lns.sort_by(f64::total_cmp);
+                let floor_bound = median_sorted(&floor_lns);
+                if bounded_ln < floor_bound {
+                    bounded_ln = floor_bound;
+                }
+            }
+        }
         let min_log = MIN_BASE_EX.ln();
         let max_log = 2_000_000.0_f64.ln();
-        let ln_p_comp = weighted_mean_ln.clamp(min_log, max_log);
+        let ln_p_comp = bounded_ln.clamp(min_log, max_log);
         let bracket_div = round_4dp(ln_p_comp.exp() / epd);
         let mean_dist = round_4dp(dist_sum / (top_k.len() as f64));
 
@@ -1743,22 +2140,23 @@ enum PredictBlendMode {
     GbdtOnly,
     CompBracketOnly {
         alpha_max: f64,
-        lambda: f64,
+        comp_cfg: CompBracketConfig,
+        max_observed_ts: Option<u64>,
     },
     HybridBaseOnly(f64),
     Hybrid {
         alpha_max: f64,
-        w_comp: f64,
-        lambda: f64,
+        comp_cfg: CompBracketConfig,
+        max_observed_ts: Option<u64>,
     },
 }
 
 impl PredictBlendMode {
-    const fn default_hybrid() -> Self {
+    fn default_hybrid() -> Self {
         Self::Hybrid {
             alpha_max: LOCAL_MODEL_GBDT_ALPHA_MAX,
-            w_comp: LOCAL_MODEL_COMP_BRACKET_WEIGHT,
-            lambda: LOCAL_MODEL_COMP_BRACKET_LAMBDA,
+            comp_cfg: CompBracketConfig::default(),
+            max_observed_ts: None,
         }
     }
 }
@@ -2641,22 +3039,27 @@ impl LocalFactorModel {
             }
         }
 
-        // Offline Comp-Bracketing & Item-vs-Comp dominance (`k81`): compute local-residual
+        // Offline Comp-Bracketing & Item-vs-Comp dominance (`k81`/`k83`): compute local-residual
         // bracket against training-fold real market comps and optionally blend into `Hybrid`.
         let mut comp_bracket: Option<CompBracketSummary> = None;
         let final_log_ex = match blend_mode {
-            PredictBlendMode::CompBracketOnly { lambda, .. } if !is_peer_fallback => {
+            PredictBlendMode::CompBracketOnly {
+                comp_cfg,
+                max_observed_ts,
+                ..
+            } if !is_peer_fallback => {
                 let q_feats_lm: Vec<(&str, f64)> = feat_infos
                     .iter()
                     .filter(|info| !info.is_redundant_hdr && info.add_log.abs() >= 0.05)
                     .map(|info| (info.mod_key, info.add_log))
                     .collect();
-                if let Some((ln_p_comp, summary)) = slot.predict_comp_bracket(
+                if let Some((ln_p_comp, summary)) = slot.predict_comp_bracket_with_config(
                     base_type,
                     blended_log_ex,
                     &q_feats_lm,
                     ex_per_div,
-                    lambda,
+                    comp_cfg,
+                    max_observed_ts,
                 ) {
                     comp_bracket = Some(summary);
                     ln_p_comp
@@ -2664,12 +3067,16 @@ impl LocalFactorModel {
                     blended_log_ex
                 }
             }
-            PredictBlendMode::Hybrid { w_comp, lambda, .. } if !is_peer_fallback => {
+            PredictBlendMode::Hybrid {
+                comp_cfg,
+                max_observed_ts,
+                ..
+            } if !is_peer_fallback => {
                 // Only blend Comp-Bracketing into Hybrid when the slot has >= GBDT_MIN_SAMPLES (30)
                 // real market prototypes so sparse (<30) slots never pull distant mismatched bases;
                 // still emit `comp_bracket` summary whenever >= 4 prototypes exist for explainability.
                 let eff_w = if slot.comp_prototypes.len() >= GBDT_MIN_SAMPLES {
-                    w_comp.clamp(0.0, 1.0)
+                    comp_cfg.w_comp.clamp(0.0, 1.0)
                 } else {
                     0.0
                 };
@@ -2679,12 +3086,13 @@ impl LocalFactorModel {
                         .filter(|info| !info.is_redundant_hdr && info.add_log.abs() >= 0.05)
                         .map(|info| (info.mod_key, info.add_log))
                         .collect();
-                    if let Some((ln_p_comp, summary)) = slot.predict_comp_bracket(
+                    if let Some((ln_p_comp, summary)) = slot.predict_comp_bracket_with_config(
                         base_type,
                         blended_log_ex,
                         &q_feats_lm,
                         ex_per_div,
-                        lambda,
+                        comp_cfg,
+                        max_observed_ts,
                     ) {
                         if !skip_mod_factors {
                             comp_bracket = Some(summary);
@@ -3477,6 +3885,7 @@ impl LocalFactorModel {
             slot.comp_base_types.clear();
             slot.comp_feature_vocab.clear();
             slot.comp_prototypes.clear();
+            slot.slot_drift_abs = 0.0;
             slot.comp_idx = LazyCompIndex::default();
         }
         // Record empirical training-fold log-Exalted price quantiles for data-driven upper-tail
@@ -3649,13 +4058,45 @@ impl LocalFactorModel {
                 model_ln_ex,
                 total_score,
                 sample_weight: ex.sample_weight.clamp(0.1, 3.0) as f32,
+                observed_epoch_s: ex.timestamp_s,
                 val_feats,
             });
         }
+        // Causally measure training-fold regime drift (`<=48h` vs `>48h` mean residual) for
+        // adaptive drift-triggered comp recency half-life (`M4b`).
+        let mut recent_resid_sum = 0.0_f64;
+        let mut recent_resid_n = 0usize;
+        let mut older_resid_sum = 0.0_f64;
+        let mut older_resid_n = 0usize;
+        if max_ts > 0 {
+            for proto in &comp_prototypes {
+                if proto.observed_epoch_s == 0 {
+                    continue;
+                }
+                let resid = (f64::from(proto.ln_clear_ex) - f64::from(proto.model_ln_ex))
+                    .clamp(-2.5, 2.5);
+                if max_ts.saturating_sub(proto.observed_epoch_s) <= 48 * 3600 {
+                    recent_resid_sum += resid;
+                    recent_resid_n += 1;
+                } else {
+                    older_resid_sum += resid;
+                    older_resid_n += 1;
+                }
+            }
+        }
+        let slot_drift_abs = if recent_resid_n >= 5 && older_resid_n >= 5 {
+            ((recent_resid_sum / (recent_resid_n as f64))
+                - (older_resid_sum / (older_resid_n as f64)))
+            .abs()
+            .clamp(0.0, 2.0) as f32
+        } else {
+            0.0_f32
+        };
         if let Some(slot) = self.slots.get_mut(slot_trim) {
             slot.comp_base_types = comp_base_types;
             slot.comp_feature_vocab = comp_feature_vocab;
             slot.comp_prototypes = comp_prototypes;
+            slot.slot_drift_abs = slot_drift_abs;
             slot.comp_idx = LazyCompIndex::default();
         }
 
@@ -3759,7 +4200,7 @@ fn quarantine_corrupt_file(path: &Path, reason: &str) {
     );
 }
 
-const LOCAL_MODEL_BIN_MAGIC: &[u8; 8] = b"P2LFM002";
+const LOCAL_MODEL_BIN_MAGIC: &[u8; 8] = b"P2LFM003";
 
 fn system_time_parts(t: Option<SystemTime>) -> (u64, u32) {
     t.and_then(|st| st.duration_since(UNIX_EPOCH).ok())
@@ -3853,6 +4294,7 @@ fn encode_local_model_bin(
         for fk in &slot.comp_feature_vocab {
             push_str(&mut out, fk);
         }
+        out.extend_from_slice(&slot.slot_drift_abs.to_le_bytes());
         out.extend_from_slice(&(slot.comp_prototypes.len() as u32).to_le_bytes());
         for proto in &slot.comp_prototypes {
             out.extend_from_slice(&proto.base_type_id.to_le_bytes());
@@ -3860,6 +4302,7 @@ fn encode_local_model_bin(
             out.extend_from_slice(&proto.model_ln_ex.to_le_bytes());
             out.extend_from_slice(&proto.total_score.to_le_bytes());
             out.extend_from_slice(&proto.sample_weight.to_le_bytes());
+            out.extend_from_slice(&proto.observed_epoch_s.to_le_bytes());
             out.extend_from_slice(&(proto.val_feats.len() as u16).to_le_bytes());
             for &(fid, lm) in &proto.val_feats {
                 out.extend_from_slice(&fid.to_le_bytes());
@@ -4058,6 +4501,7 @@ fn decode_local_model_bin(
         for _ in 0..n_comp_vocab {
             comp_feature_vocab.push(take_str(&mut cur)?);
         }
+        let slot_drift_abs = take_f32(&mut cur)?;
         let n_comp_protos = take_u32(&mut cur)? as usize;
         if n_comp_protos > 50_000 {
             return None;
@@ -4069,6 +4513,7 @@ fn decode_local_model_bin(
             let model_ln_ex = take_f32(&mut cur)?;
             let total_score = take_f32(&mut cur)?;
             let sample_weight = take_f32(&mut cur)?;
+            let observed_epoch_s = take_u64(&mut cur)?;
             let n_vf = take_u16(&mut cur)? as usize;
             if n_vf > 128 {
                 return None;
@@ -4085,6 +4530,7 @@ fn decode_local_model_bin(
                 model_ln_ex,
                 total_score,
                 sample_weight,
+                observed_epoch_s,
                 val_feats,
             });
         }
@@ -4104,6 +4550,7 @@ fn decode_local_model_bin(
                 comp_base_types,
                 comp_feature_vocab,
                 comp_prototypes,
+                slot_drift_abs,
                 mod_lower_idx: LazySlotIndex::default(),
                 comp_idx: LazyCompIndex::default(),
             },
@@ -4463,6 +4910,7 @@ fn parse_utc_to_epoch(ts: &str, fallback: u64) -> u64 {
         .unwrap_or(fallback)
 }
 
+#[cfg(test)]
 fn currency_to_ex_with_cpd(
     amount: f64,
     currency: &str,
@@ -6594,12 +7042,32 @@ pub struct ModelVariantMetrics {
     pub samples: usize,
     /// Mean absolute log error: `mean(|ln(pred_ex) - ln(actual_ex)|)`.
     pub mae_log: f64,
+    /// Value-weighted mean absolute log error using `w = ln(1 + actual_div)`.
+    #[serde(default)]
+    pub vw_mae_log: f64,
     /// Median absolute percentage error: `median(|pred_ex - actual_ex| / actual_ex) * 100`.
     pub mdape_pct: f64,
     /// Percentage of predictions within 50% relative error (`|pred_ex - actual_ex| / actual_ex <= 0.50`).
     pub within_50_pct: f64,
     /// Mean signed log error (`mean(ln(pred_ex) - ln(actual_ex))`; positive = overpredicts).
     pub bias_log: f64,
+}
+
+/// Mike's plain-English `>= 5d` real-sale headline scoreboard (`k83`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct HighValueScoreboard {
+    pub samples: usize,
+    pub min_div: f64,
+    /// Typical % Error: `median(|pred - actual| / actual) * 100`.
+    pub mdape_pct: f64,
+    /// Hit Rate: percentage of sales within `±35%` (`|pred - actual| / actual <= 0.35`).
+    pub within_35_pct: f64,
+    /// Big Misses: count of sales more than `2.5x` off (`|ln(pred / actual)| > ln(2.5)`).
+    pub big_misses_count: usize,
+    /// Mean signed log error (`mean(ln(pred) - ln(actual))`).
+    pub bias_log: f64,
+    /// Mean absolute log error (`mean(|ln(pred) - ln(actual)|)`).
+    pub mae_log: f64,
 }
 
 /// Head-to-head out-of-sample metrics comparing all 5 pricing variants on an identical held-out split.
@@ -6648,6 +7116,16 @@ pub struct LocalModelCvReport {
     pub elapsed_ms: u64,
     pub live_surface_rows: usize,
     pub live_comps_rows: usize,
+    /// Rows purged in `load_market_sources` from the user's own Trade2 shop/stash (`Hard Invariant #3`).
+    #[serde(default)]
+    pub purged_own_account_rows: usize,
+    /// Additional market rows purged from Held-Out Ange training/comp pools via Ange ID,
+    /// exact `(item_name, base_type)`, or `>= 75%` mod-key+roll Jaccard fingerprint match.
+    #[serde(default)]
+    pub purged_ange_overlap_rows: usize,
+    /// Number of historical `(epoch_s, cpd, epd)` exchange-rate snapshots loaded (`M3`).
+    #[serde(default)]
+    pub rate_snapshots_loaded: usize,
     pub time_split_slots: Vec<SlotCvMetrics>,
     pub time_split_overall: CvVariantScoreboard,
     pub ange_evaluated: usize,
@@ -6655,6 +7133,24 @@ pub struct LocalModelCvReport {
     pub ange_overall: CvVariantScoreboard,
     pub ange_by_slot: Vec<SlotCvMetrics>,
     pub ange_worst_residuals: Vec<AngeCvResidual>,
+    /// Strict Time-Causal Walk-Forward Held-Out Ange (`observed_epoch_s <= sale_epoch_s` for
+    /// BOTH training folds and comp prototypes, 0% future leakage!).
+    #[serde(default)]
+    pub ange_wf_evaluated: usize,
+    #[serde(default)]
+    pub ange_wf_skipped_insufficient_history: usize,
+    #[serde(default)]
+    pub ange_wf_overall: CvVariantScoreboard,
+    /// Mike's plain-English `>= 5d` headline scoreboard on Standard Decontaminated Held-Out Ange (Hybrid).
+    #[serde(default)]
+    pub ange_5d_headline: HighValueScoreboard,
+    /// Mike's plain-English `>= 5d` headline scoreboard on Strict Time-Causal Walk-Forward Ange (Hybrid).
+    #[serde(default)]
+    pub ange_wf_5d_headline: HighValueScoreboard,
+    /// Primary value-weighted clearing score:
+    /// `0.60 * VW_MAE_log(Walk-Forward Held-Out Ange, w=ln(1+P)) + 0.40 * VW_MAE_log(Fresh <=24h Comps, w=ln(1+P))`.
+    #[serde(default)]
+    pub vw_clearing_mae: f64,
     /// `(C)` Fresh clearing comps (`<= 24h` known unsold age) from the newest 30% test split.
     #[serde(default)]
     pub fresh_time_split_slots: Vec<SlotCvMetrics>,
@@ -6671,7 +7167,11 @@ pub struct LocalModelCvReport {
 /// and receiving zero staleness deflation (`1.0x`) in [`stale_ask_clearing_factor`].
 pub const FRESH_CLEARING_MAX_AGE_HOURS: f64 = 24.0;
 
+/// Minimum realized Divine sale value for Mike's plain-English `5d+` real-sale headline scoreboard.
+pub const HIGH_VALUE_HEADLINE_MIN_DIV: f64 = 5.0;
+
 struct AngeEvalExample {
+    sale_id: String,
     time_utc: String,
     item_name: String,
     slot_key: String,
@@ -6687,6 +7187,9 @@ struct MarketListingMeta {
     unsold_age_hours: f64,
     has_known_unsold_age: bool,
     query_group: String,
+    listing_id: String,
+    item_id: String,
+    item_name: String,
 }
 
 #[derive(Clone, Debug)]
@@ -6768,10 +7271,153 @@ struct LoadedMarketSources {
     ange_sales: Vec<AngeEvalExample>,
     live_surface_rows: usize,
     live_comps_rows: usize,
+    purged_own_account_rows: usize,
+    rate_snapshots_loaded: usize,
     sparse_hist_items: Vec<SparseHistEntry>,
     grouped_ingested: BTreeMap<String, Vec<(f64, u64, IngestedLiveCompRecord)>>,
 }
 
+/// Dynamically detect the local user's own PoE account name(s) and own listed Trade2 item IDs
+/// purely from per-league local cache/sheet files (`reprice_sheet.json`, `craft_stash_sheet.json`,
+/// `merchant_item_cache.json`, `craft_stash_item_cache.json`, and optional seller fields in
+/// `ange_sales.json`). Zero hardcoded account names or personal strings!
+fn detect_own_accounts_and_ids(league_dir: &Path) -> (HashSet<String>, HashSet<String>) {
+    let mut own_accounts: HashSet<String> = HashSet::new();
+    let mut own_item_ids: HashSet<String> = HashSet::new();
+
+    for sheet_name in [REPRICE_SHEET_FILENAME, CRAFT_STASH_SHEET_FILENAME] {
+        let p = league_dir.join(sheet_name);
+        let Ok(raw) = fs::read_to_string(&p) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        if let Some(acc) = val.get("account").and_then(serde_json::Value::as_str) {
+            let trimmed = acc.trim().to_ascii_lowercase();
+            if !trimmed.is_empty() {
+                own_accounts.insert(trimmed);
+            }
+        }
+        if let Some(items) = val.get("items").and_then(serde_json::Value::as_array) {
+            for item in items {
+                if let Some(id) = item.get("id").and_then(serde_json::Value::as_str) {
+                    let trimmed = id.trim().to_ascii_lowercase();
+                    if !trimmed.is_empty() {
+                        own_item_ids.insert(trimmed);
+                    }
+                }
+            }
+        }
+    }
+
+    for cache_name in ["merchant_item_cache.json", "craft_stash_item_cache.json"] {
+        let p = league_dir.join(cache_name);
+        let Ok(raw) = fs::read_to_string(&p) else {
+            continue;
+        };
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        if let Some(acc) = val.get("account").and_then(serde_json::Value::as_str) {
+            let trimmed = acc.trim().to_ascii_lowercase();
+            if !trimmed.is_empty() {
+                own_accounts.insert(trimmed);
+            }
+        }
+        if let Some(entries) = val.get("entries").and_then(serde_json::Value::as_object) {
+            for (k, entry) in entries {
+                let k_low = k.trim().to_ascii_lowercase();
+                if !k_low.is_empty() {
+                    own_item_ids.insert(k_low);
+                }
+                if let Some(id) = entry.get("id").and_then(serde_json::Value::as_str) {
+                    let trimmed = id.trim().to_ascii_lowercase();
+                    if !trimmed.is_empty() {
+                        own_item_ids.insert(trimmed);
+                    }
+                }
+            }
+        }
+    }
+
+    let sales_p = ange_sales_path(league_dir);
+    if let Ok(raw) = fs::read_to_string(&sales_p)
+        && let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw)
+    {
+        for field in ["account", "seller"] {
+            if let Some(acc) = val.get(field).and_then(serde_json::Value::as_str) {
+                let trimmed = acc.trim().to_ascii_lowercase();
+                if !trimmed.is_empty() {
+                    own_accounts.insert(trimmed);
+                }
+            }
+        }
+        if let Some(sales) = val.get("sales").and_then(serde_json::Value::as_array) {
+            for s in sales {
+                for field in ["seller", "account"] {
+                    if let Some(acc) = s.get(field).and_then(serde_json::Value::as_str) {
+                        let trimmed = acc.trim().to_ascii_lowercase();
+                        if !trimmed.is_empty() {
+                            own_accounts.insert(trimmed);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    (own_accounts, own_item_ids)
+}
+
+/// Build a canonical `(normalized_mod_key_lower, quantized_roll_x10)` fingerprint for exact
+/// self-listing overlap detection (`>= 75%` Jaccard guard in Held-Out Ange evaluation).
+fn mod_roll_fingerprint(features: &[(String, f64)]) -> HashSet<(String, i64)> {
+    let mut explicit_fp: HashSet<(String, i64)> = HashSet::new();
+    let mut all_fp: HashSet<(String, i64)> = HashSet::new();
+    for (mk, roll) in features {
+        if mk.trim().is_empty() || is_gbdt_structural_feature(mk) || !roll.is_finite() {
+            continue;
+        }
+        let mk_low = mk.trim().to_ascii_lowercase();
+        let q = (quantize_roll(*roll) * 10.0).round() as i64;
+        all_fp.insert((mk_low.clone(), q));
+        if !is_gbdt_header_or_rarity_feature(mk) {
+            explicit_fp.insert((mk_low, q));
+        }
+    }
+    if explicit_fp.len() >= 2 {
+        explicit_fp
+    } else {
+        all_fp
+    }
+}
+
+fn mod_fingerprint_jaccard(a: &HashSet<(String, i64)>, b: &HashSet<(String, i64)>) -> f64 {
+    if a.len() < 2 || b.len() < 2 {
+        return 0.0;
+    }
+    let inter = a.iter().filter(|k| b.contains(*k)).count();
+    if inter == 0 {
+        return 0.0;
+    }
+    let union = a.len() + b.len() - inter;
+    if union == 0 {
+        0.0
+    } else {
+        (inter as f64) / (union as f64)
+    }
+}
+
+fn is_own_shop_query_marker(query_hash: &str) -> bool {
+    let low = query_hash.trim().to_ascii_lowercase();
+    low.starts_with("own_shop")
+        || low.starts_with("self_listing")
+        || low.starts_with("craft_stash")
+        || low.starts_with("merchant_tab")
+}
+
+#[cfg(test)]
 fn extract_ange_sale_example(
     sale: &AngeSale,
     epd: f64,
@@ -6779,9 +7425,35 @@ fn extract_ange_sale_example(
     now_s: u64,
     include_magic: bool,
 ) -> Option<AngeEvalExample> {
-    if !sale.price_div.is_finite()
-        || sale.price_div <= 0.02
-        || sale.price_div > 1_000.0
+    let fallback = HistoricalRateTable::from_snapshots(Vec::new(), 25.0, epd);
+    extract_ange_sale_example_with_rates(sale, epd, &fallback, pdb, now_s, include_magic)
+}
+
+fn extract_ange_sale_example_with_rates(
+    sale: &AngeSale,
+    epd: f64,
+    rate_table: &HistoricalRateTable,
+    pdb: &Poe2Db,
+    now_s: u64,
+    include_magic: bool,
+) -> Option<AngeEvalExample> {
+    let ts = parse_utc_to_epoch(&sale.time_utc, now_s);
+    // Normalize Chaos/Exalted Ange sales at exact sale-time `(cpd, epd)` (`M3`) so historical
+    // currency drift does not inflate older Chaos sales; fall back to `sale.price_div` when
+    // `price_amount` / `price_currency` is omitted (e.g. minimal unit-test fixtures).
+    let effective_price_div = if sale.price_amount.is_finite()
+        && sale.price_amount > 0.0
+        && !sale.price_currency.trim().is_empty()
+    {
+        rate_table
+            .convert_to_div(sale.price_amount, &sale.price_currency, ts)
+            .unwrap_or(sale.price_div)
+    } else {
+        sale.price_div
+    };
+    if !effective_price_div.is_finite()
+        || effective_price_div <= 0.02
+        || effective_price_div > 1_000.0
         || sale.mods.is_empty()
         || sale.corrupted
         || sale.rarity.eq_ignore_ascii_case("Unique")
@@ -6960,8 +7632,8 @@ fn extract_ange_sale_example(
     if sale.ilvl > 0 {
         features.push((GBDT_ILVL_FEAT.to_string(), f64::from(sale.ilvl)));
     }
-    let ts = parse_utc_to_epoch(&sale.time_utc, now_s);
     Some(AngeEvalExample {
+        sale_id: sale.id.trim().to_string(),
         time_utc: sale.time_utc.clone(),
         item_name: sale.item_name.trim().to_string(),
         slot_key,
@@ -6970,10 +7642,10 @@ fn extract_ange_sale_example(
         } else {
             sale.rarity.trim().to_string()
         },
-        price_div: sale.price_div,
+        price_div: effective_price_div,
         example: SlotTrainingExample {
             base_type: base_type.to_string(),
-            price_ex: sale.price_div * epd,
+            price_ex: effective_price_div * epd,
             features,
             sample_weight: 2.5,
             timestamp_s: ts,
@@ -6992,6 +7664,8 @@ fn load_market_sources(
     let target_slug = league_filter.map(league_slug);
     let mut detected_league = league_filter.unwrap_or("").trim().to_string();
     let mut non_ange_by_slot: BTreeMap<String, Vec<MarketExampleWithMeta>> = BTreeMap::new();
+    let (own_accounts, own_item_ids) = detect_own_accounts_and_ids(league_dir);
+    let mut purged_own_account_rows = 0usize;
 
     // 1. Pre-scan craft_history.jsonl
     let mut history_records: Vec<CraftHistoryRecord> = Vec::new();
@@ -7007,36 +7681,47 @@ fn load_market_sources(
         }
     }
 
-    // 2. Collect confirmed Rare & Magic sales from `ange_sales.json` (kept strictly separate
-    //    from `non_ange_by_slot` so held-out Ange CV has zero train/test leakage!). Loaded
-    //    before `live_comps_ingested.jsonl` so live `chaos_per_div` is available for pricing.
+    // 2. Peek `ange_sales.json` for fallback `chaos_per_div` and load `HistoricalRateTable`
+    //    (`rate_history.json` + `archive/market_history/currency_rates_history.jsonl`) so BOTH
+    //    Ange sales and Trade2 comps normalize Chaos/Exalt prices at observation time (`M3`).
     let mut ange_sales: Vec<AngeEvalExample> = Vec::new();
     let mut live_chaos_per_div = 25.0_f64;
     let sales_path = ange_sales_path(league_dir);
-    if let Some(snap) = load_ange_sales_cache(&sales_path) {
+    let ange_snap = load_ange_sales_cache(&sales_path);
+    if let Some(ref snap) = ange_snap {
+        let league_ok = snap.league.trim().is_empty()
+            || target_slug
+                .as_deref()
+                .is_none_or(|slug| league_slug(&snap.league) == slug);
+        if league_ok && snap.chaos_per_div.is_finite() && snap.chaos_per_div > 0.0 {
+            live_chaos_per_div = snap.chaos_per_div;
+        }
+    }
+    let rate_table = HistoricalRateTable::load(league_dir, live_chaos_per_div, epd);
+    let rate_snapshots_loaded = rate_table.len();
+
+    if let Some(snap) = ange_snap {
         let league_ok = snap.league.trim().is_empty()
             || target_slug
                 .as_deref()
                 .is_none_or(|slug| league_slug(&snap.league) == slug);
         if league_ok {
-            if snap.chaos_per_div.is_finite() && snap.chaos_per_div > 0.0 {
-                live_chaos_per_div = snap.chaos_per_div;
-            }
             if detected_league.is_empty() && !snap.league.trim().is_empty() {
                 detected_league = snap.league.trim().to_string();
             }
             for sale in &snap.sales {
-                if let Some(ae) = extract_ange_sale_example(sale, epd, pdb, now_s, true) {
+                if let Some(ae) =
+                    extract_ange_sale_example_with_rates(sale, epd, &rate_table, pdb, now_s, true)
+                {
                     ange_sales.push(ae);
                 }
             }
         }
     }
 
-    // 3. Collect individual listings + grouped medians from `live_comps_ingested.jsonl` FIRST
-    //    and record accepted Trade2 listing `id`s so overlapping `live_surface_*.json` summaries
-    //    never double-count the same listing or leak duplicate IDs across chronological 70/30
-    //    train/test folds (Hard Invariant #3).
+    // 3. Collect individual listings + grouped medians from `live_comps_ingested.jsonl` FIRST,
+    //    purging any self-listings from the user's own account/stash (`Hard Invariant #3`) and
+    //    converting Chaos/Exalted asking prices at exact observation time (`M3`).
     let mut seen_listing_ids: HashSet<String> = HashSet::new();
     let mut live_comps_rows = 0usize;
     let mut grouped_ingested: BTreeMap<String, Vec<(f64, u64, IngestedLiveCompRecord)>> =
@@ -7053,17 +7738,31 @@ fn load_market_sources(
             {
                 continue;
             }
-            let Some(price_ex) = currency_to_ex_with_cpd(
-                rec.price_amount,
-                &rec.price_currency,
-                epd,
-                live_chaos_per_div,
-            ) else {
-                continue;
-            };
-            if price_ex > 1_000.0 * epd {
+            let seller_acc = rec
+                .listing
+                .get("account")
+                .and_then(|a| a.get("name"))
+                .and_then(serde_json::Value::as_str)
+                .map(|s| s.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            let lid_trim = rec.id.trim();
+            let lid_low = lid_trim.to_ascii_lowercase();
+            let item_id_trim = rec
+                .item
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let item_id_low = item_id_trim.to_ascii_lowercase();
+            if (!seller_acc.is_empty() && own_accounts.contains(&seller_acc))
+                || (!lid_low.is_empty() && own_item_ids.contains(&lid_low))
+                || (!item_id_low.is_empty() && own_item_ids.contains(&item_id_low))
+                || is_own_shop_query_marker(&rec.query_hash)
+            {
+                purged_own_account_rows += 1;
                 continue;
             }
+
             let ingested_ts = parse_utc_to_epoch(&rec.ingested_at_utc, now_s);
             let indexed_opt = rec
                 .listing
@@ -7072,6 +7771,15 @@ fn load_market_sources(
                 .map(|s| parse_utc_to_epoch(s, 0))
                 .filter(|&t| t > 0);
             let ts = indexed_opt.unwrap_or(ingested_ts);
+
+            let Some(price_ex) =
+                rate_table.convert_to_ex(rec.price_amount, &rec.price_currency, ts, epd)
+            else {
+                continue;
+            };
+            if price_ex > 1_000.0 * epd {
+                continue;
+            }
             let unsold_age_hours = indexed_opt
                 .map_or(0.0, |idx_ts| (ingested_ts.saturating_sub(idx_ts) as f64) / 3600.0);
             let query_group = if rec.query_hash.trim().is_empty() {
@@ -7079,8 +7787,13 @@ fn load_market_sources(
             } else {
                 format!("lc:{}", rec.query_hash.trim())
             };
-            let lid = rec.id.trim();
-            let dup_id = !lid.is_empty() && seen_listing_ids.contains(lid);
+            let item_name = rec
+                .item
+                .get("name")
+                .and_then(serde_json::Value::as_str)
+                .map(|s| strip_poe2_markup(s).trim().to_string())
+                .unwrap_or_default();
+            let dup_id = !lid_trim.is_empty() && seen_listing_ids.contains(lid_trim);
             if !dup_id
                 && let Some((synth_text, parsed)) =
                     parsed_item_from_trade2_json(&rec.item, &rec.slot_key)
@@ -7089,8 +7802,8 @@ fn load_market_sources(
             {
                 let features = extract_model_features(&synth_text, &parsed);
                 if !features.is_empty() {
-                    if !lid.is_empty() {
-                        seen_listing_ids.insert(lid.to_string());
+                    if !lid_trim.is_empty() {
+                        seen_listing_ids.insert(lid_trim.to_string());
                     }
                     non_ange_by_slot
                         .entry(parsed.slot_key.clone())
@@ -7107,6 +7820,9 @@ fn load_market_sources(
                                 unsold_age_hours,
                                 has_known_unsold_age: indexed_opt.is_some(),
                                 query_group,
+                                listing_id: lid_trim.to_string(),
+                                item_id: item_id_trim.to_string(),
+                                item_name,
                             },
                         });
                     live_comps_rows += 1;
@@ -7120,8 +7836,8 @@ fn load_market_sources(
     }
 
     // 4. Collect real Trade2 market listings from all `live_surface_*.json` files in `league_dir`,
-    //    skipping any listing `id` already ingested at full fidelity from `live_comps_ingested.jsonl`
-    //    (or an earlier surface file).
+    //    skipping own-account/own-item rows and any listing `id` already ingested at full fidelity
+    //    from `live_comps_ingested.jsonl`, and applying observation-time rate normalization (`M3`).
     let mut live_surface_rows = 0usize;
     if let Ok(entries) = fs::read_dir(league_dir) {
         let mut surface_paths: Vec<PathBuf> = entries
@@ -7179,6 +7895,18 @@ fn load_market_sources(
                     .and_then(serde_json::Value::as_str)
                     .map(str::trim)
                     .unwrap_or("");
+                let lid_low = lid.to_ascii_lowercase();
+                let row_acc = row
+                    .get("account")
+                    .and_then(serde_json::Value::as_str)
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .unwrap_or_default();
+                if (!lid_low.is_empty() && own_item_ids.contains(&lid_low))
+                    || (!row_acc.is_empty() && own_accounts.contains(&row_acc))
+                {
+                    purged_own_account_rows += 1;
+                    continue;
+                }
                 if !lid.is_empty() && seen_listing_ids.contains(lid) {
                     continue;
                 }
@@ -7188,26 +7916,6 @@ fn load_market_sources(
                     .unwrap_or(false)
                 {
                     continue;
-                }
-                let price_div = row
-                    .get("price_div")
-                    .and_then(serde_json::Value::as_f64)
-                    .unwrap_or(0.0);
-                if !price_div.is_finite() || price_div <= 0.0 || price_div > 1_000.0 {
-                    continue;
-                }
-                let base_type = row
-                    .get("base_type")
-                    .and_then(serde_json::Value::as_str)
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                let features = extract_features_from_live_surface_row(row, &slot_key);
-                if features.is_empty() {
-                    continue;
-                }
-                if !lid.is_empty() {
-                    seen_listing_ids.insert(lid.to_string());
                 }
                 let indexed_opt = row
                     .get("indexed_utc_secs")
@@ -7220,6 +7928,55 @@ fn load_market_sources(
                             .filter(|&t| t > 0)
                     });
                 let ts = indexed_opt.unwrap_or(file_ts);
+
+                let raw_amt = row
+                    .get("price_amount")
+                    .and_then(serde_json::Value::as_f64)
+                    .unwrap_or(0.0);
+                let raw_cur = row
+                    .get("price_currency")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                let price_ex = if raw_amt.is_finite() && raw_amt > 0.0 && !raw_cur.trim().is_empty()
+                {
+                    match rate_table.convert_to_ex(raw_amt, raw_cur, ts, epd) {
+                        Some(ex_v) => ex_v,
+                        None => {
+                            let pd = row
+                                .get("price_div")
+                                .and_then(serde_json::Value::as_f64)
+                                .unwrap_or(0.0);
+                            pd * epd
+                        }
+                    }
+                } else {
+                    let pd = row
+                        .get("price_div")
+                        .and_then(serde_json::Value::as_f64)
+                        .unwrap_or(0.0);
+                    pd * epd
+                };
+                if !price_ex.is_finite() || price_ex <= 0.0 || price_ex > 1_000.0 * epd {
+                    continue;
+                }
+                let base_type = row
+                    .get("base_type")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let item_name = row
+                    .get("name")
+                    .and_then(serde_json::Value::as_str)
+                    .map(|s| strip_poe2_markup(s).trim().to_string())
+                    .unwrap_or_default();
+                let features = extract_features_from_live_surface_row(row, &slot_key);
+                if features.is_empty() {
+                    continue;
+                }
+                if !lid.is_empty() {
+                    seen_listing_ids.insert(lid.to_string());
+                }
                 let unsold_age_hours = indexed_opt
                     .map_or(0.0, |idx_ts| (file_ts.saturating_sub(idx_ts) as f64) / 3600.0);
                 let source_q = row
@@ -7238,7 +7995,7 @@ fn load_market_sources(
                     .push(MarketExampleWithMeta {
                         example: SlotTrainingExample {
                             base_type,
-                            price_ex: price_div * epd,
+                            price_ex,
                             features,
                             sample_weight: 1.0,
                             timestamp_s: ts,
@@ -7247,6 +8004,9 @@ fn load_market_sources(
                             unsold_age_hours,
                             has_known_unsold_age: indexed_opt.is_some(),
                             query_group,
+                            listing_id: lid.to_string(),
+                            item_id: lid.to_string(),
+                            item_name,
                         },
                     });
                 live_surface_rows += 1;
@@ -7321,6 +8081,8 @@ fn load_market_sources(
         ange_sales,
         live_surface_rows,
         live_comps_rows,
+        purged_own_account_rows,
+        rate_snapshots_loaded,
         sparse_hist_items,
         grouped_ingested,
     }
@@ -7332,21 +8094,28 @@ struct VariantAccumulator {
     signed_log_errs: Vec<f64>,
     apes: Vec<f64>,
     within_50_hits: usize,
+    vw_abs_err_sum: f64,
+    vw_weight_sum: f64,
 }
 
 impl VariantAccumulator {
-    fn push(&mut self, pred_ex: f64, actual_ex: f64) {
+    fn push(&mut self, pred_ex: f64, actual_ex: f64, epd: f64) {
         if !pred_ex.is_finite() || pred_ex <= 0.0 || !actual_ex.is_finite() || actual_ex <= 0.0 {
             return;
         }
         let log_err = pred_ex.ln() - actual_ex.ln();
+        let abs_log = log_err.abs();
         let ape = (pred_ex - actual_ex).abs() / actual_ex;
-        self.abs_log_errs.push(log_err.abs());
+        let actual_div = (actual_ex / effective_epd(epd)).max(0.0);
+        let vw = (1.0 + actual_div).ln().max(1e-6);
+        self.abs_log_errs.push(abs_log);
         self.signed_log_errs.push(log_err);
         self.apes.push(ape);
         if ape <= 0.50 + 1e-12 {
             self.within_50_hits += 1;
         }
+        self.vw_abs_err_sum += vw * abs_log;
+        self.vw_weight_sum += vw;
     }
 
     fn finish(&self) -> ModelVariantMetrics {
@@ -7356,6 +8125,11 @@ impl VariantAccumulator {
         }
         let nf = n as f64;
         let mae_log = self.abs_log_errs.iter().sum::<f64>() / nf;
+        let vw_mae_log = if self.vw_weight_sum > 1e-12 {
+            self.vw_abs_err_sum / self.vw_weight_sum
+        } else {
+            mae_log
+        };
         let bias_log = self.signed_log_errs.iter().sum::<f64>() / nf;
         let mut sorted_apes = self.apes.clone();
         sorted_apes.sort_by(f64::total_cmp);
@@ -7364,9 +8138,71 @@ impl VariantAccumulator {
         ModelVariantMetrics {
             samples: n,
             mae_log: round_4dp(mae_log),
+            vw_mae_log: round_4dp(vw_mae_log),
             mdape_pct: (mdape_pct * 100.0).round() * 0.01,
             within_50_pct: (within_50_pct * 100.0).round() * 0.01,
             bias_log: round_4dp(bias_log),
+        }
+    }
+}
+
+#[derive(Default)]
+struct HighValueAccumulator {
+    abs_log_errs: Vec<f64>,
+    signed_log_errs: Vec<f64>,
+    apes: Vec<f64>,
+    within_35_hits: usize,
+    big_misses: usize,
+}
+
+impl HighValueAccumulator {
+    fn push(&mut self, pred_ex: f64, actual_ex: f64, actual_div: f64, min_div: f64) {
+        if !pred_ex.is_finite()
+            || pred_ex <= 0.0
+            || !actual_ex.is_finite()
+            || actual_ex <= 0.0
+            || !actual_div.is_finite()
+            || actual_div + 1e-9 < min_div
+        {
+            return;
+        }
+        let log_err = pred_ex.ln() - actual_ex.ln();
+        let abs_log = log_err.abs();
+        let ape = (pred_ex - actual_ex).abs() / actual_ex;
+        self.abs_log_errs.push(abs_log);
+        self.signed_log_errs.push(log_err);
+        self.apes.push(ape);
+        if ape <= 0.35 + 1e-12 {
+            self.within_35_hits += 1;
+        }
+        if abs_log > 2.5_f64.ln() + 1e-12 {
+            self.big_misses += 1;
+        }
+    }
+
+    fn finish(&self, min_div: f64) -> HighValueScoreboard {
+        let n = self.abs_log_errs.len();
+        if n == 0 {
+            return HighValueScoreboard {
+                min_div,
+                ..Default::default()
+            };
+        }
+        let nf = n as f64;
+        let mae_log = self.abs_log_errs.iter().sum::<f64>() / nf;
+        let bias_log = self.signed_log_errs.iter().sum::<f64>() / nf;
+        let mut sorted_apes = self.apes.clone();
+        sorted_apes.sort_by(f64::total_cmp);
+        let mdape_pct = median_sorted(&sorted_apes) * 100.0;
+        let within_35_pct = ((self.within_35_hits as f64) / nf) * 100.0;
+        HighValueScoreboard {
+            samples: n,
+            min_div,
+            mdape_pct: (mdape_pct * 100.0).round() * 0.01,
+            within_35_pct: (within_35_pct * 100.0).round() * 0.01,
+            big_misses_count: self.big_misses,
+            bias_log: round_4dp(bias_log),
+            mae_log: round_4dp(mae_log),
         }
     }
 }
@@ -7381,6 +8217,7 @@ struct ScoreboardAccumulator {
 }
 
 impl ScoreboardAccumulator {
+    #[allow(clippy::too_many_arguments)]
     fn push(
         &mut self,
         actual_ex: f64,
@@ -7389,12 +8226,13 @@ impl ScoreboardAccumulator {
         gbdt_ex: f64,
         comp_ex: f64,
         hyb_ex: f64,
+        epd: f64,
     ) {
-        self.slot_median.push(med_ex, actual_ex);
-        self.additive_only.push(add_ex, actual_ex);
-        self.gbdt_only.push(gbdt_ex, actual_ex);
-        self.comp_bracket.push(comp_ex, actual_ex);
-        self.hybrid.push(hyb_ex, actual_ex);
+        self.slot_median.push(med_ex, actual_ex, epd);
+        self.additive_only.push(add_ex, actual_ex, epd);
+        self.gbdt_only.push(gbdt_ex, actual_ex, epd);
+        self.comp_bracket.push(comp_ex, actual_ex, epd);
+        self.hybrid.push(hyb_ex, actual_ex, epd);
     }
 
     fn finish(&self) -> CvVariantScoreboard {
@@ -7497,6 +8335,35 @@ pub fn evaluate_local_model_cv_with_comp_config(
     hybrid_alpha_max: f64,
     comp_weight: f64,
     comp_lambda: f64,
+) -> Result<LocalModelCvReport> {
+    let comp_cfg = CompBracketConfig {
+        w_comp: comp_weight,
+        lambda: comp_lambda,
+        ..CompBracketConfig::default()
+    };
+    evaluate_local_model_cv_with_full_config(
+        league_dir,
+        ex_per_div,
+        pdb,
+        overrides,
+        gbdt_cfg,
+        hybrid_alpha_max,
+        comp_cfg,
+    )
+}
+
+/// Like [`evaluate_local_model_cv_with_comp_config`], with a complete [`CompBracketConfig`]
+/// (recency mode, smooth `tanh` dominance scale, and density-gated bracket clamping) for
+/// controlled A/B sweeps on decontaminated, observation-time-rate-corrected, time-causal CV.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_local_model_cv_with_full_config(
+    league_dir: &Path,
+    ex_per_div: f64,
+    pdb: &Poe2Db,
+    overrides: &ModelOverridesFile,
+    gbdt_cfg: GbdtConfig,
+    hybrid_alpha_max: f64,
+    comp_cfg: CompBracketConfig,
 ) -> Result<LocalModelCvReport> {
     let t0 = Instant::now();
     let epd = effective_epd(ex_per_div);
@@ -7611,6 +8478,11 @@ pub fn evaluate_local_model_cv_with_comp_config(
 
         for em in &s.test {
             let ex = &em.example;
+            let test_cap = if ex.timestamp_s > 0 {
+                Some(ex.timestamp_s)
+            } else {
+                None
+            };
             let add_pred = time_split_model.predict_from_features_with_mode(
                 overrides,
                 &s.slot_key,
@@ -7638,7 +8510,8 @@ pub fn evaluate_local_model_cv_with_comp_config(
                 epd,
                 PredictBlendMode::CompBracketOnly {
                     alpha_max: hybrid_alpha_max,
-                    lambda: comp_lambda,
+                    comp_cfg,
+                    max_observed_ts: test_cap,
                 },
             );
             let hyb_pred = time_split_model.predict_from_features_with_mode(
@@ -7650,8 +8523,8 @@ pub fn evaluate_local_model_cv_with_comp_config(
                 epd,
                 PredictBlendMode::Hybrid {
                     alpha_max: hybrid_alpha_max,
-                    w_comp: comp_weight,
-                    lambda: comp_lambda,
+                    comp_cfg,
+                    max_observed_ts: test_cap,
                 },
             );
             slot_acc.push(
@@ -7661,6 +8534,7 @@ pub fn evaluate_local_model_cv_with_comp_config(
                 gbdt_pred.price_ex,
                 comp_pred.price_ex,
                 hyb_pred.price_ex,
+                epd,
             );
             time_split_overall_acc.push(
                 ex.price_ex,
@@ -7669,6 +8543,7 @@ pub fn evaluate_local_model_cv_with_comp_config(
                 gbdt_pred.price_ex,
                 comp_pred.price_ex,
                 hyb_pred.price_ex,
+                epd,
             );
 
             let is_fresh_clearing = em.meta.has_known_unsold_age
@@ -7683,6 +8558,7 @@ pub fn evaluate_local_model_cv_with_comp_config(
                     gbdt_pred.price_ex,
                     comp_pred.price_ex,
                     hyb_pred.price_ex,
+                    epd,
                 );
                 fresh_time_split_overall_acc.push(
                     ex.price_ex,
@@ -7691,6 +8567,7 @@ pub fn evaluate_local_model_cv_with_comp_config(
                     gbdt_pred.price_ex,
                     comp_pred.price_ex,
                     hyb_pred.price_ex,
+                    epd,
                 );
                 clearing_combined_acc.push(
                     ex.price_ex,
@@ -7699,6 +8576,7 @@ pub fn evaluate_local_model_cv_with_comp_config(
                     gbdt_pred.price_ex,
                     comp_pred.price_ex,
                     hyb_pred.price_ex,
+                    epd,
                 );
                 fresh_slot_n += 1;
             } else {
@@ -7725,15 +8603,78 @@ pub fn evaluate_local_model_cv_with_comp_config(
     }
 
     // -----------------------------------------------------------------------
-    // (B) Held-out Ange confirmed sales (ZERO Ange sales in train!)
+    // Decontaminate the market training/comp pool against Held-Out Ange sales
+    // (Hard Invariant #3): strictly exclude ANY listing matching:
+    //  1) any Held-Out Ange sale's `id` (`listing_id` or `item_id`), OR
+    //  2) any Held-Out Ange sale's exact non-empty Rare `(item_name, base_type)`, OR
+    //  3) `>= 75%` exact mod-key+roll Jaccard overlap with a Held-Out Ange sale in the same slot.
+    // -----------------------------------------------------------------------
+    let mut ange_ids: HashSet<String> = HashSet::new();
+    let mut ange_name_base: HashSet<(String, String)> = HashSet::new();
+    let mut ange_fps_by_slot: HashMap<String, Vec<HashSet<(String, i64)>>> = HashMap::new();
+    for ae in &sources.ange_sales {
+        let sid = ae.sale_id.trim().to_ascii_lowercase();
+        if !sid.is_empty() {
+            ange_ids.insert(sid);
+        }
+        let nm = ae.item_name.trim().to_ascii_lowercase();
+        let bt = ae.example.base_type.trim().to_ascii_lowercase();
+        if !nm.is_empty() && !bt.is_empty() && !ae.rarity.eq_ignore_ascii_case("Magic") {
+            ange_name_base.insert((nm, bt));
+        }
+        let fp = mod_roll_fingerprint(&ae.example.features);
+        if fp.len() >= 2 {
+            ange_fps_by_slot.entry(ae.slot_key.clone()).or_default().push(fp);
+        }
+    }
+
+    let mut purged_ange_overlap_rows = 0usize;
+    let mut decontam_by_slot: BTreeMap<String, Vec<MarketExampleWithMeta>> = BTreeMap::new();
+    for (slot_key, raw_examples) in &sources.non_ange_by_slot {
+        let slot_ange_fps = ange_fps_by_slot.get(slot_key);
+        let mut kept: Vec<MarketExampleWithMeta> = Vec::with_capacity(raw_examples.len());
+        for em in raw_examples {
+            let lid_low = em.meta.listing_id.trim().to_ascii_lowercase();
+            let iid_low = em.meta.item_id.trim().to_ascii_lowercase();
+            let id_hit = (!lid_low.is_empty() && ange_ids.contains(&lid_low))
+                || (!iid_low.is_empty() && ange_ids.contains(&iid_low));
+            let nm_low = em.meta.item_name.trim().to_ascii_lowercase();
+            let bt_low = em.example.base_type.trim().to_ascii_lowercase();
+            let nb_hit = !nm_low.is_empty()
+                && !bt_low.is_empty()
+                && ange_name_base.contains(&(nm_low, bt_low));
+            let fp_hit = if id_hit || nb_hit {
+                false
+            } else if let Some(fps) = slot_ange_fps {
+                let l_fp = mod_roll_fingerprint(&em.example.features);
+                l_fp.len() >= 2
+                    && fps
+                        .iter()
+                        .any(|a_fp| mod_fingerprint_jaccard(&l_fp, a_fp) >= 0.75 - 1e-12)
+            } else {
+                false
+            };
+            if id_hit || nb_hit || fp_hit {
+                purged_ange_overlap_rows += 1;
+                continue;
+            }
+            kept.push(em.clone());
+        }
+        if !kept.is_empty() {
+            kept.sort_by(|a, b| cmp_chronological_example(&a.example, &b.example));
+            decontam_by_slot.insert(slot_key.clone(), kept);
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // (B) Standard Decontaminated Held-Out Ange Confirmed Sales (ZERO Ange in train!)
     // -----------------------------------------------------------------------
     let mut ange_train_model = LocalFactorModel::new(&sources.detected_league);
     let mut train_count_by_slot: BTreeMap<String, usize> = BTreeMap::new();
     let mut train_median_by_slot: BTreeMap<String, f64> = BTreeMap::new();
 
     let full_beta_stale = estimate_within_query_staleness_slope(
-        sources
-            .non_ange_by_slot
+        decontam_by_slot
             .values()
             .flat_map(|v| v.iter())
             .map(|em| {
@@ -7746,7 +8687,7 @@ pub fn evaluate_local_model_cv_with_comp_config(
     );
 
     ange_train_model.ask_staleness_slope = full_beta_stale;
-    for (slot_key, raw_examples) in &sources.non_ange_by_slot {
+    for (slot_key, raw_examples) in &decontam_by_slot {
         let examples: Vec<SlotTrainingExample> = raw_examples
             .iter()
             .map(|em| {
@@ -7772,6 +8713,7 @@ pub fn evaluate_local_model_cv_with_comp_config(
     }
 
     let mut ange_overall_acc = ScoreboardAccumulator::default();
+    let mut ange_5d_acc = HighValueAccumulator::default();
     let mut ange_slot_accs: BTreeMap<String, (usize, bool, ScoreboardAccumulator)> =
         BTreeMap::new();
     let mut ange_residuals: Vec<AngeCvResidual> = Vec::new();
@@ -7819,7 +8761,8 @@ pub fn evaluate_local_model_cv_with_comp_config(
             epd,
             PredictBlendMode::CompBracketOnly {
                 alpha_max: hybrid_alpha_max,
-                lambda: comp_lambda,
+                comp_cfg,
+                max_observed_ts: None,
             },
         );
         let hyb_pred = ange_train_model.predict_from_features_with_mode(
@@ -7831,8 +8774,8 @@ pub fn evaluate_local_model_cv_with_comp_config(
             epd,
             PredictBlendMode::Hybrid {
                 alpha_max: hybrid_alpha_max,
-                w_comp: comp_weight,
-                lambda: comp_lambda,
+                comp_cfg,
+                max_observed_ts: None,
             },
         );
         if hyb_pred.price_ex <= 0.0 || !hyb_pred.price_ex.is_finite() {
@@ -7848,6 +8791,13 @@ pub fn evaluate_local_model_cv_with_comp_config(
             gbdt_pred.price_ex,
             comp_pred.price_ex,
             hyb_pred.price_ex,
+            epd,
+        );
+        ange_5d_acc.push(
+            hyb_pred.price_ex,
+            actual_ex,
+            ae.price_div,
+            HIGH_VALUE_HEADLINE_MIN_DIV,
         );
         clearing_combined_acc.push(
             actual_ex,
@@ -7856,6 +8806,7 @@ pub fn evaluate_local_model_cv_with_comp_config(
             gbdt_pred.price_ex,
             comp_pred.price_ex,
             hyb_pred.price_ex,
+            epd,
         );
         let train_n = train_count_by_slot.get(eff_slot).copied().unwrap_or(0);
         let has_gbdt = eff_slot == ae.slot_key
@@ -7875,6 +8826,7 @@ pub fn evaluate_local_model_cv_with_comp_config(
                 gbdt_pred.price_ex,
                 comp_pred.price_ex,
                 hyb_pred.price_ex,
+                epd,
             );
 
         let hyb_abs_log_err = (hyb_pred.price_ex.ln() - actual_ex.ln()).abs();
@@ -7894,6 +8846,163 @@ pub fn evaluate_local_model_cv_with_comp_config(
             hybrid_ape_pct: (hyb_ape_pct * 10.0).round() * 0.1,
         });
         ange_evaluated += 1;
+    }
+
+    // -----------------------------------------------------------------------
+    // (B-WF) Strict Time-Causal Walk-Forward Held-Out Ange:
+    // Every sale at timestamp `t` is predicted by a slot model trained AND bracketed STRICTLY
+    // on decontaminated market comps with `observed_epoch_s <= t` (0% future leakage!).
+    // -----------------------------------------------------------------------
+    let mut wf_ange_order: Vec<usize> = (0..sources.ange_sales.len()).collect();
+    wf_ange_order.sort_by(|&a, &b| {
+        let sa = &sources.ange_sales[a];
+        let sb = &sources.ange_sales[b];
+        sa.example
+            .timestamp_s
+            .cmp(&sb.example.timestamp_s)
+            .then_with(|| sa.slot_key.cmp(&sb.slot_key))
+            .then_with(|| sa.item_name.cmp(&sb.item_name))
+    });
+
+    let mut wf_slot_cache: HashMap<String, (usize, LocalFactorModel, f64)> = HashMap::new();
+    let mut ange_wf_overall_acc = ScoreboardAccumulator::default();
+    let mut ange_wf_5d_acc = HighValueAccumulator::default();
+    let mut ange_wf_evaluated = 0usize;
+    let mut ange_wf_skipped_insufficient_history = 0usize;
+
+    for idx in wf_ange_order {
+        let ae = &sources.ange_sales[idx];
+        let sale_ts = ae.example.timestamp_s;
+        if sale_ts == 0 {
+            ange_wf_skipped_insufficient_history += 1;
+            continue;
+        }
+        let Some(slot_rows) = decontam_by_slot.get(&ae.slot_key) else {
+            ange_wf_skipped_insufficient_history += 1;
+            continue;
+        };
+        let prefix_len = slot_rows.partition_point(|em| em.example.timestamp_s <= sale_ts);
+        if prefix_len < 6 {
+            ange_wf_skipped_insufficient_history += 1;
+            continue;
+        }
+
+        let need_fit = wf_slot_cache
+            .get(&ae.slot_key)
+            .is_none_or(|(cached_len, _, _)| *cached_len != prefix_len);
+        if need_fit {
+            let wf_beta_stale = estimate_within_query_staleness_slope(
+                decontam_by_slot.values().flat_map(|rows| {
+                    let k = rows.partition_point(|em| em.example.timestamp_s <= sale_ts);
+                    rows[..k].iter().map(|em| {
+                        (
+                            em.example.price_ex,
+                            em.meta.unsold_age_hours,
+                            em.meta.query_group.as_str(),
+                        )
+                    })
+                }),
+            );
+            let train: Vec<SlotTrainingExample> = slot_rows[..prefix_len]
+                .iter()
+                .map(|em| {
+                    let mut ex = em.example.clone();
+                    let f = stale_ask_clearing_factor(em.meta.unsold_age_hours, wf_beta_stale);
+                    ex.price_ex = (ex.price_ex * f).max(0.1);
+                    ex
+                })
+                .collect();
+            let med = median_price_ex(&train);
+            let mut wf_model = LocalFactorModel::new(&sources.detected_league);
+            wf_model.ask_staleness_slope = wf_beta_stale;
+            let fitted = if med > 0.0 {
+                wf_model.fit_slot_from_examples_with_gbdt_config(
+                    &neutral_overrides,
+                    &ae.slot_key,
+                    &train,
+                    sale_ts,
+                    gbdt_cfg,
+                )
+            } else {
+                0
+            };
+            if fitted > 0 {
+                wf_slot_cache.insert(ae.slot_key.clone(), (prefix_len, wf_model, med));
+            } else {
+                ange_wf_skipped_insufficient_history += 1;
+                continue;
+            }
+        }
+
+        let Some((_, wf_model, wf_med_ex)) = wf_slot_cache.get(&ae.slot_key) else {
+            ange_wf_skipped_insufficient_history += 1;
+            continue;
+        };
+        let add_pred = wf_model.predict_from_features_with_mode(
+            overrides,
+            &ae.slot_key,
+            &ae.example.base_type,
+            "",
+            &ae.example.features,
+            epd,
+            PredictBlendMode::AdditiveOnly,
+        );
+        let gbdt_pred = wf_model.predict_from_features_with_mode(
+            overrides,
+            &ae.slot_key,
+            &ae.example.base_type,
+            "",
+            &ae.example.features,
+            epd,
+            PredictBlendMode::GbdtOnly,
+        );
+        let comp_pred = wf_model.predict_from_features_with_mode(
+            overrides,
+            &ae.slot_key,
+            &ae.example.base_type,
+            "",
+            &ae.example.features,
+            epd,
+            PredictBlendMode::CompBracketOnly {
+                alpha_max: hybrid_alpha_max,
+                comp_cfg,
+                max_observed_ts: Some(sale_ts),
+            },
+        );
+        let hyb_pred = wf_model.predict_from_features_with_mode(
+            overrides,
+            &ae.slot_key,
+            &ae.example.base_type,
+            "",
+            &ae.example.features,
+            epd,
+            PredictBlendMode::Hybrid {
+                alpha_max: hybrid_alpha_max,
+                comp_cfg,
+                max_observed_ts: Some(sale_ts),
+            },
+        );
+        if hyb_pred.price_ex <= 0.0 || !hyb_pred.price_ex.is_finite() {
+            ange_wf_skipped_insufficient_history += 1;
+            continue;
+        }
+        let actual_ex = ae.example.price_ex;
+        ange_wf_overall_acc.push(
+            actual_ex,
+            *wf_med_ex,
+            add_pred.price_ex,
+            gbdt_pred.price_ex,
+            comp_pred.price_ex,
+            hyb_pred.price_ex,
+            epd,
+        );
+        ange_wf_5d_acc.push(
+            hyb_pred.price_ex,
+            actual_ex,
+            ae.price_div,
+            HIGH_VALUE_HEADLINE_MIN_DIV,
+        );
+        ange_wf_evaluated += 1;
     }
 
     let ange_by_slot: Vec<SlotCvMetrics> = ange_slot_accs
@@ -7919,23 +9028,55 @@ pub fn evaluate_local_model_cv_with_comp_config(
     });
     ange_residuals.truncate(25);
 
+    let time_split_overall = time_split_overall_acc.finish();
+    let ange_overall = ange_overall_acc.finish();
+    let ange_wf_overall = ange_wf_overall_acc.finish();
+    let fresh_time_split_overall = fresh_time_split_overall_acc.finish();
+    let clearing_combined_overall = clearing_combined_acc.finish();
+    let ange_5d_headline = ange_5d_acc.finish(HIGH_VALUE_HEADLINE_MIN_DIV);
+    let ange_wf_5d_headline = ange_wf_5d_acc.finish(HIGH_VALUE_HEADLINE_MIN_DIV);
+
+    let vw_clearing_mae = if ange_wf_overall.hybrid.samples > 0
+        && fresh_time_split_overall.hybrid.samples > 0
+    {
+        round_4dp(
+            0.60 * ange_wf_overall.hybrid.vw_mae_log
+                + 0.40 * fresh_time_split_overall.hybrid.vw_mae_log,
+        )
+    } else if ange_wf_overall.hybrid.samples > 0 {
+        ange_wf_overall.hybrid.vw_mae_log
+    } else if fresh_time_split_overall.hybrid.samples > 0 {
+        fresh_time_split_overall.hybrid.vw_mae_log
+    } else {
+        ange_overall.hybrid.vw_mae_log
+    };
+
     Ok(LocalModelCvReport {
         league: sources.detected_league,
         ex_per_div: round_4dp(epd),
         elapsed_ms: t0.elapsed().as_millis() as u64,
         live_surface_rows: sources.live_surface_rows,
         live_comps_rows: sources.live_comps_rows,
+        purged_own_account_rows: sources.purged_own_account_rows,
+        purged_ange_overlap_rows,
+        rate_snapshots_loaded: sources.rate_snapshots_loaded,
         time_split_slots,
-        time_split_overall: time_split_overall_acc.finish(),
+        time_split_overall,
         ange_evaluated,
         ange_skipped_unmodeled,
-        ange_overall: ange_overall_acc.finish(),
+        ange_overall,
         ange_by_slot,
         ange_worst_residuals: ange_residuals,
+        ange_wf_evaluated,
+        ange_wf_skipped_insufficient_history,
+        ange_wf_overall,
+        ange_5d_headline,
+        ange_wf_5d_headline,
+        vw_clearing_mae,
         fresh_time_split_slots,
-        fresh_time_split_overall: fresh_time_split_overall_acc.finish(),
+        fresh_time_split_overall,
         fresh_test_skipped_stale_or_unknown,
-        clearing_combined_overall: clearing_combined_acc.finish(),
+        clearing_combined_overall,
     })
 }
 
@@ -8086,6 +9227,7 @@ pub fn seed_local_model_from_caches(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::paths::{ANGE_SALES_FILENAME, LIVE_COMPS_INGESTED_FILENAME};
     use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::Instant;
 
@@ -12727,12 +13869,507 @@ Adds 38 to 65 Physical Damage";
             floor_max
         );
 
-        // 3. Bit-exact binary sidecar roundtrip (`P2LFM002`)
+        // 3. Bit-exact binary sidecar roundtrip (`P2LFM003`)
         let mtime = Some(UNIX_EPOCH + std::time::Duration::from_secs(1_750_100_000));
         let encoded = encode_local_model_bin(&model, mtime, 42_000);
         assert_eq!(&encoded[..8], LOCAL_MODEL_BIN_MAGIC);
+        assert_eq!(&encoded[..8], b"P2LFM003");
         let decoded =
-            decode_local_model_bin(&encoded, mtime, 42_000).expect("decode P2LFM002 binary");
-        assert_eq!(decoded, model, "P2LFM002 binary roundtrip must be bit-exact");
+            decode_local_model_bin(&encoded, mtime, 42_000).expect("decode P2LFM003 binary");
+        assert_eq!(decoded, model, "P2LFM003 binary roundtrip must be bit-exact");
+    }
+
+    #[test]
+    fn k80_self_listing_own_account_and_ange_fingerprint_decontamination() {
+        let dir = TestDir::new("k80-decontam");
+        let epd = 300.0_f64;
+        let pdb = Poe2Db::empty();
+        let ov = ModelOverridesFile::default();
+        let t0 = 1_750_100_000u64;
+
+        // Dynamically declare synthetic own account via `reprice_sheet.json` (zero hardcoding!).
+        fs::write(
+            dir.0.join(REPRICE_SHEET_FILENAME),
+            serde_json::to_vec(&serde_json::json!({
+                "schema_version": 1,
+                "account": "SyntheticOwner#9999",
+                "items": [{ "id": "own-sheet-item-1" }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        // Write `live_comps_ingested.jsonl` with:
+        //  - 1 own-account listing (`SyntheticOwner#9999`, should be purged in `load_market_sources`)
+        //  - 1 other-account listing with exact Ange sale ID (`ange-sale-id-1`, purged in Ange CV)
+        //  - 1 other-account listing with exact Rare `(name, base)` match (`Gale Hold`, purged in Ange CV)
+        //  - 1 other-account listing with >=75% mod-key+roll Jaccard fingerprint match (purged in Ange CV)
+        //  - 12 clean third-party Focus listings (kept!)
+        let make_ingested = |id: &str, acc: &str, name: &str, price_div: f64, mods: &[&str], ts_str: &str| {
+            serde_json::json!({
+                "schema_version": 1,
+                "ingested_at_utc": ts_str,
+                "league": "TestLeague",
+                "slot_key": "Focus",
+                "query_hash": "q_focus_test",
+                "id": id,
+                "price_amount": price_div,
+                "price_currency": "divine",
+                "item": {
+                    "id": id,
+                    "baseType": "Sacred Focus",
+                    "name": name,
+                    "frameType": 2,
+                    "ilvl": 82,
+                    "properties": [{"name": "Energy Shield", "values": [["310", 1]]}],
+                    "explicitMods": mods,
+                },
+                "listing": {
+                    "account": { "name": acc },
+                    "indexed": ts_str,
+                }
+            })
+        };
+        let mut lines: Vec<String> = vec![
+            make_ingested(
+                "own-acc-listing",
+                "SyntheticOwner#9999",
+                "Own Unsold Trap",
+                80.0,
+                &[
+                    "+80 to maximum Energy Shield",
+                    "90% increased Energy Shield",
+                    "+25% to Chaos Resistance",
+                ],
+                "2025-06-15T10:00:00Z",
+            )
+            .to_string(),
+            make_ingested(
+                "ange-sale-id-1",
+                "ThirdParty#1001",
+                "Renamed Before Sale",
+                60.0,
+                &["+70 to maximum Energy Shield", "+30% to Fire Resistance"],
+                "2025-06-15T10:05:00Z",
+            )
+            .to_string(),
+            make_ingested(
+                "other-id-name-match",
+                "ThirdParty#1002",
+                "Gale Hold",
+                75.0,
+                &["+50 to maximum Energy Shield", "+22% to Cold Resistance"],
+                "2025-06-15T10:10:00Z",
+            )
+            .to_string(),
+            // Exact mod-key+roll fingerprint match (4/4 = 100% >= 75%) under different name & ID:
+            make_ingested(
+                "other-id-fp-match",
+                "ThirdParty#1003",
+                "Totally Different Name",
+                90.0,
+                &[
+                    "+85 to maximum Energy Shield",
+                    "95% increased Energy Shield",
+                    "+25% to Chaos Resistance",
+                    "+35% to Cold Resistance",
+                ],
+                "2025-06-15T10:15:00Z",
+            )
+            .to_string(),
+        ];
+        for i in 0..12u64 {
+            let es = 220 + (i as i32) * 15;
+            lines.push(
+                make_ingested(
+                    &format!("clean-focus-{i}"),
+                    &format!("CleanSeller#{i}"),
+                    &format!("Clean Focus {i}"),
+                    1.0 + (i as f64) * 0.5,
+                    &[
+                        &format!("+{} to maximum Energy Shield", 40 + i * 5),
+                        &format!("+{}% to Lightning Resistance", 20 + i * 2),
+                    ],
+                    &format!("2025-06-15T11:{:02}:00Z", i * 3),
+                )
+                .to_string(),
+            );
+            let _ = es;
+        }
+        fs::write(dir.0.join(LIVE_COMPS_INGESTED_FILENAME), lines.join("\n")).unwrap();
+
+        // Write `ange_sales.json` with the 1 Held-Out Ange sale `Gale Hold` (`id = ange-sale-id-1`).
+        fs::write(
+            dir.0.join(ANGE_SALES_FILENAME),
+            serde_json::to_vec(&serde_json::json!({
+                "schema_version": 1,
+                "fetched_at_utc": "2025-06-16T00:00:00Z",
+                "fetched_at_epoch_s": t0,
+                "league": "TestLeague",
+                "chaos_per_div": 20.0,
+                "ex_per_div": epd,
+                "sales": [{
+                    "id": "ange-sale-id-1",
+                    "time_utc": "2025-06-15T18:00:00Z",
+                    "item_name": "Gale Hold",
+                    "base_type": "Sacred Focus",
+                    "slot_label": "Focus",
+                    "ilvl": 82,
+                    "rarity": "Rare",
+                    "energy_shield": 310,
+                    "price_amount": 8.0,
+                    "price_currency": "divine",
+                    "price_label": "8d",
+                    "price_div": 8.0,
+                    "mods": [
+                        "+85 to maximum Energy Shield",
+                        "95% increased Energy Shield",
+                        "+25% to Chaos Resistance",
+                        "+35% to Cold Resistance"
+                    ]
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let report = evaluate_local_model_cv(&dir.0, epd, &pdb, &ov).unwrap();
+        assert_eq!(
+            report.purged_own_account_rows, 1,
+            "own-account listing must be purged in load_market_sources"
+        );
+        assert_eq!(
+            report.purged_ange_overlap_rows, 3,
+            "ID match + (name,base) match + >=75% mod-fingerprint match must all be purged from Ange train/comp pool"
+        );
+        assert_eq!(report.live_comps_rows, 15);
+        assert_eq!(report.ange_evaluated, 1);
+        assert_eq!(
+            report.ange_by_slot[0].train_samples, 12,
+            "only the 12 clean third-party listings should remain in Held-Out Ange training"
+        );
+    }
+
+    #[test]
+    fn m3_historical_rate_table_observation_time_chaos_and_exalt_conversion() {
+        let dir = TestDir::new("m3-rates");
+        let t_old = 1_750_000_000u64; // Dec 25: 25 c/div, 350 ex/div
+        let t_new = 1_750_300_000u64; // Dec 30: 13.5 c/div, 350 ex/div
+        fs::write(
+            dir.0.join(RATE_HISTORY_FILENAME),
+            serde_json::to_vec(&serde_json::json!({
+                "snapshots": [
+                    { "epoch_s": t_old, "cpd": 25.0, "epd": 350.0 },
+                    { "epoch_s": t_new, "cpd": 13.5, "epd": 350.0 }
+                ]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let table = HistoricalRateTable::load(&dir.0, 13.5, 350.0);
+        assert_eq!(table.len(), 2);
+        // Nearest snapshot lookup:
+        assert_eq!(table.lookup(t_old - 10_000), (25.0, 350.0));
+        assert_eq!(table.lookup(t_old + 5_000), (25.0, 350.0));
+        assert_eq!(table.lookup(t_new - 5_000), (13.5, 350.0));
+        assert_eq!(table.lookup(t_new + 10_000), (13.5, 350.0));
+
+        // 25 Chaos at t_old (cpd=25) == 1.00 div == 350 ex (NOT 25/13.5 = 1.85 div!).
+        let old_div = table.convert_to_div(25.0, "chaos", t_old + 100).unwrap();
+        assert!((old_div - 1.0).abs() < 1e-6, "got {old_div}");
+        let old_ex = table.convert_to_ex(25.0, "chaos", t_old + 100, 350.0).unwrap();
+        assert!((old_ex - 350.0).abs() < 1e-6, "got {old_ex}");
+
+        // 27 Chaos at t_new (cpd=13.5) == 2.00 div == 700 ex.
+        let new_div = table.convert_to_div(27.0, "chaos", t_new + 100).unwrap();
+        assert!((new_div - 2.0).abs() < 1e-6, "got {new_div}");
+
+        // Missing rate_history.json falls back cleanly without erroring.
+        let empty_dir = TestDir::new("m3-rates-empty");
+        let fallback = HistoricalRateTable::load(&empty_dir.0, 20.0, 320.0);
+        assert!(fallback.is_empty());
+        assert_eq!(fallback.lookup(t_old), (20.0, 320.0));
+        assert!((fallback.convert_to_div(40.0, "chaos", t_old).unwrap() - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn k83_c1c_top3_driver_distance_tanh_dominance_adaptive_recency_and_p2lfm003_roundtrip() {
+        // 1. Verify C1c Top-3 driver distance + 0.10x soft tail + adaptive M4b recency + M5b tanh
+        //    + E3a density-gated clamp on a controlled SlotFactorModel with >=30 prototypes.
+        let base_ts = 1_750_500_000u64;
+        let mut slot = SlotFactorModel {
+            comp_base_types: vec!["Sacred Focus".into()],
+            comp_feature_vocab: vec![
+                "Energy Shield: #".into(),                        // 0: primary defence (2.56x)
+                "+# to Level of all Minion Skills".into(),        // 1: top driver #1 (1.0x)
+                "+#% to Chaos Resistance".into(),                 // 2: top driver #2 (1.0x)
+                "#% increased Cast Speed".into(),                 // 3: top driver #3 (1.0x)
+                "+# to Accuracy Rating".into(),                   // 4: soft tail (0.10x)
+                "+# to Light Radius".into(),                      // 5: soft tail (0.10x)
+                "Regenerate # Life per second".into(),            // 6: soft tail (0.10x)
+            ],
+            slot_drift_abs: 0.65, // high drift -> hl_eff = 7 * exp(-1.3) = 1.91d
+            ..Default::default()
+        };
+
+        // Add 6 old comps (12 days old, cheaper @ 100ex) and 6 fresh comps (1h old, repriced @ 500ex)
+        // with identical core features so both regimes sit inside `top_k` (k_max <= 12) and
+        // adaptive M4b recency must weight the fresh regime heavily over the stale regime.
+        // Also add 20 distant decoy comps so total `n_eligible >= 30` (density-gated clamp active).
+        for i in 0..6u64 {
+            slot.comp_prototypes.push(CompPrototype {
+                base_type_id: 0,
+                ln_clear_ex: 100.0_f64.ln() as f32,
+                model_ln_ex: 220.0_f64.ln() as f32,
+                total_score: 3.0,
+                sample_weight: 1.0,
+                observed_epoch_s: base_ts - 12 * 86_400 + i * 60,
+                val_feats: vec![(0, 1.2), (1, 1.5), (2, 0.8), (3, 0.6)],
+            });
+            slot.comp_prototypes.push(CompPrototype {
+                base_type_id: 0,
+                ln_clear_ex: 500.0_f64.ln() as f32,
+                model_ln_ex: 220.0_f64.ln() as f32,
+                total_score: 3.0,
+                sample_weight: 1.0,
+                observed_epoch_s: base_ts - 3600 + i * 60,
+                val_feats: vec![(0, 1.2), (1, 1.5), (2, 0.8), (3, 0.6), (4, 0.2), (5, 0.2), (6, 0.2)],
+            });
+        }
+        for i in 0..20u64 {
+            slot.comp_prototypes.push(CompPrototype {
+                base_type_id: 0,
+                ln_clear_ex: 20.0_f64.ln() as f32,
+                model_ln_ex: 20.0_f64.ln() as f32,
+                total_score: 0.2,
+                sample_weight: 1.0,
+                observed_epoch_s: base_ts - 2 * 86_400 + i * 60,
+                val_feats: vec![(4, 0.2)],
+            });
+        }
+        let q_feats = vec![
+            ("Energy Shield: #", 1.2),
+            ("+# to Level of all Minion Skills", 1.5),
+            ("+#% to Chaos Resistance", 0.8),
+            ("#% increased Cast Speed", 0.6),
+        ];
+        let cfg_adapt = CompBracketConfig {
+            w_comp: 0.50,
+            lambda: 1.00,
+            recency: CompRecencyMode::AdaptiveDrift,
+            tanh_scale: 1.50,
+            density_clamp: true,
+        };
+        let cfg_legacy = CompBracketConfig {
+            recency: CompRecencyMode::LegacySampleWeight,
+            tanh_scale: 0.0,
+            density_clamp: false,
+            ..cfg_adapt
+        };
+        let (ln_adapt, _) = slot
+            .predict_comp_bracket_with_config(
+                "Sacred Focus",
+                220.0_f64.ln(),
+                &q_feats,
+                250.0,
+                cfg_adapt,
+                Some(base_ts),
+            )
+            .expect("adaptive bracket");
+        let (ln_legacy, _) = slot
+            .predict_comp_bracket_with_config(
+                "Sacred Focus",
+                220.0_f64.ln(),
+                &q_feats,
+                250.0,
+                cfg_legacy,
+                Some(base_ts),
+            )
+            .expect("legacy bracket");
+        assert!(
+            ln_adapt > ln_legacy + 0.15,
+            "adaptive M4b recency must track the fresh 500ex regime faster than legacy flat weight: adapt={ln_adapt:.3} vs legacy={ln_legacy:.3}"
+        );
+
+        // 2. Smooth M5b tanh dominance must stay strictly bounded below linear extrapolation at huge delta (+3.0).
+        let cfg_tanh = CompBracketConfig {
+            recency: CompRecencyMode::FixedDays(4.0),
+            tanh_scale: 1.50,
+            density_clamp: false,
+            ..cfg_adapt
+        };
+        let cfg_hard = CompBracketConfig {
+            tanh_scale: 0.0,
+            ..cfg_tanh
+        };
+        let (ln_tanh, _) = slot
+            .predict_comp_bracket_with_config(
+                "Sacred Focus",
+                220.0_f64.ln() + 3.0,
+                &q_feats,
+                250.0,
+                cfg_tanh,
+                Some(base_ts),
+            )
+            .expect("tanh bracket");
+        let (ln_hard, _) = slot
+            .predict_comp_bracket_with_config(
+                "Sacred Focus",
+                220.0_f64.ln() + 3.0,
+                &q_feats,
+                250.0,
+                cfg_hard,
+                Some(base_ts),
+            )
+            .expect("hard clamp bracket");
+        assert!(
+            ln_tanh < ln_hard - 0.50,
+            "smooth tanh(delta/1.5) must saturate smoothly below hard +-2.5 clamp: tanh={ln_tanh:.3} vs hard={ln_hard:.3}"
+        );
+
+        // 3. Bit-exact P2LFM003 binary roundtrip preserves `slot_drift_abs` and `observed_epoch_s`.
+        let mut model = LocalFactorModel::new("TestLeague");
+        model.slots.insert("Focus".into(), slot);
+        let mtime = Some(UNIX_EPOCH + std::time::Duration::from_secs(base_ts));
+        let encoded = encode_local_model_bin(&model, mtime, 99_999);
+        assert_eq!(&encoded[..8], b"P2LFM003");
+        let decoded = decode_local_model_bin(&encoded, mtime, 99_999).expect("decode P2LFM003");
+        assert_eq!(decoded, model);
+        assert!((decoded.slots["Focus"].slot_drift_abs - 0.65).abs() < 1e-6);
+        assert_eq!(
+            decoded.slots["Focus"].comp_prototypes[0].observed_epoch_s,
+            base_ts - 12 * 86_400
+        );
+    }
+
+    #[test]
+    fn k83_headline_5d_scoreboard_and_strict_time_causal_walk_forward_filter() {
+        let dir_a = TestDir::new("k83-wf-a");
+        let dir_b = TestDir::new("k83-wf-b");
+        let epd = 250.0_f64;
+        let pdb = Poe2Db::empty();
+        let ov = ModelOverridesFile::default();
+        // Sale occurs at 2025-06-15T12:00:00Z (`1749988800`).
+        let sale_ts = parse_utc_to_epoch("2025-06-15T12:00:00Z", 0);
+
+        let write_wf_fixture = |dir: &Path, future_price_div: f64| {
+            let mut listings = Vec::new();
+            // 16 PAST listings (`<= sale_ts - 3600`), priced cleanly around 5..12d
+            for i in 0..16u64 {
+                listings.push(serde_json::json!({
+                    "id": format!("past-{i}"),
+                    "base_type": "Sacred Focus",
+                    "ilvl": 82,
+                    "proj_es": 220 + (i as i32) * 10,
+                    "listed_es": 220 + (i as i32) * 10,
+                    "ele_res": 32,
+                    "price_div": 4.0 + (i as f64) * 0.6,
+                    "indexed_utc_secs": sale_ts - (18 - i) * 3600,
+                    "source_query": "q_past",
+                    "corrupted": false
+                }));
+            }
+            // 16 FUTURE listings (`>= sale_ts + 3600`) whose price mutates wildly between dir_a and dir_b!
+            for i in 0..16u64 {
+                listings.push(serde_json::json!({
+                    "id": format!("future-{i}"),
+                    "base_type": "Sacred Focus",
+                    "ilvl": 82,
+                    "proj_es": 220 + (i as i32) * 10,
+                    "listed_es": 220 + (i as i32) * 10,
+                    "ele_res": 32,
+                    "price_div": future_price_div,
+                    "indexed_utc_secs": sale_ts + (i + 1) * 3600,
+                    "source_query": "q_future",
+                    "corrupted": false
+                }));
+            }
+            fs::write(
+                dir.join("live_surface_focus.json"),
+                serde_json::to_vec(&serde_json::json!({
+                    "schema_version": 1,
+                    "league": "TestLeague",
+                    "slot_key": "Focus",
+                    "fetched_at_epoch_s": sale_ts + 20 * 3600,
+                    "listings": listings
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            fs::write(
+                dir.join(ANGE_SALES_FILENAME),
+                serde_json::to_vec(&serde_json::json!({
+                    "schema_version": 1,
+                    "fetched_at_utc": "2025-06-16T12:00:00Z",
+                    "fetched_at_epoch_s": sale_ts + 24 * 3600,
+                    "league": "TestLeague",
+                    "chaos_per_div": 20.0,
+                    "ex_per_div": epd,
+                    "sales": [
+                        {
+                            "id": "wf-sale-5d",
+                            "time_utc": "2025-06-15T12:00:00Z",
+                            "item_name": "Causal Focus",
+                            "base_type": "Sacred Focus",
+                            "slot_label": "Focus",
+                            "ilvl": 82,
+                            "rarity": "Rare",
+                            "energy_shield": 300,
+                            "price_amount": 8.0,
+                            "price_currency": "divine",
+                            "price_label": "8d",
+                            "price_div": 8.0,
+                            "mods": ["+80 to maximum Energy Shield", "90% increased Energy Shield", "+32% to Cold Resistance"]
+                        },
+                        {
+                            "id": "wf-sale-1d",
+                            "time_utc": "2025-06-15T12:05:00Z",
+                            "item_name": "Cheap Focus",
+                            "base_type": "Sacred Focus",
+                            "slot_label": "Focus",
+                            "ilvl": 82,
+                            "rarity": "Rare",
+                            "energy_shield": 230,
+                            "price_amount": 1.0,
+                            "price_currency": "divine",
+                            "price_label": "1d",
+                            "price_div": 1.0,
+                            "mods": ["+50 to maximum Energy Shield", "+20% to Fire Resistance"]
+                        }
+                    ]
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+        };
+
+        write_wf_fixture(&dir_a.0, 2.0);
+        write_wf_fixture(&dir_b.0, 250.0);
+
+        let rep_a = evaluate_local_model_cv(&dir_a.0, epd, &pdb, &ov).unwrap();
+        let rep_b = evaluate_local_model_cv(&dir_b.0, epd, &pdb, &ov).unwrap();
+
+        // Walk-Forward evaluated both sales, while >=5d headline includes ONLY the 8d sale (N=1)!
+        assert_eq!(rep_a.ange_wf_evaluated, 2);
+        assert_eq!(rep_a.ange_wf_5d_headline.samples, 1);
+        assert_eq!(rep_a.ange_5d_headline.samples, 1);
+
+        // STRICT TIME-CAUSALITY PROOF: mutating future listings from 2d -> 250d must produce
+        // BIT-EXACT identical Walk-Forward metrics!
+        assert_eq!(
+            rep_a.ange_wf_overall, rep_b.ange_wf_overall,
+            "future listings (> sale_ts) must NEVER leak into Strict Walk-Forward predictions"
+        );
+        assert_eq!(
+            rep_a.ange_wf_5d_headline, rep_b.ange_wf_5d_headline,
+            "future listings (> sale_ts) must NEVER affect Walk-Forward >=5d headline scoreboard"
+        );
+        // Meanwhile Standard (non-causal) Ange evaluation DOES see the future listings (confirming the test actually perturbs future data!)
+        assert_ne!(
+            rep_a.ange_overall.hybrid.bias_log,
+            rep_b.ange_overall.hybrid.bias_log,
+            "sanity check: Standard Held-Out Ange sees future listings while Walk-Forward strictly excludes them"
+        );
     }
 }
