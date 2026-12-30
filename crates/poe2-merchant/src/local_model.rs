@@ -49,8 +49,8 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 pub const LOCAL_MODEL_GBDT_ALPHA_MAX: f64 = 0.85;
 
 /// Default Comp-Bracketing blend weight inside Hybrid inference (`(1 - w_comp) * (GBDT+Add) +
-/// w_comp * CompBracket`), calibrated strictly on decontaminated time-causal CV.
-pub const LOCAL_MODEL_COMP_BRACKET_WEIGHT: f64 = 0.40;
+/// w_comp * CompBracket`), calibrated strictly on decontaminated time-causal CV (`k84`).
+pub const LOCAL_MODEL_COMP_BRACKET_WEIGHT: f64 = 0.35;
 
 /// Default dominance-gap slope `lambda` in `ln P_clear(c) + lambda * s * tanh((f(x) - f(c)) / s)`.
 pub const LOCAL_MODEL_COMP_BRACKET_LAMBDA: f64 = 1.00;
@@ -2685,14 +2685,20 @@ impl LocalFactorModel {
                 continue;
             }
 
-            if let Some((canon_key, curve)) = slot.get_mod_curve(mod_key)
+            let is_confounded_catalyst_meta = is_catalyst_quality_slot(slot_key)
+                && (mod_key.eq_ignore_ascii_case("+#% to Maximum Quality")
+                    || mod_key.starts_with("Quality"));
+            if !is_confounded_catalyst_meta
+                && let Some((canon_key, curve)) = slot.get_mod_curve(mod_key)
                 && curve.total_samples >= 2
                 && let Some((raw_log_m, freshness)) = curve.eval(*roll)
             {
                 // Empirical-Bayes hierarchical pooling: when a non-header affix has sparse
                 // local observations (`total_samples < 10`), shrink smoothly toward the cross-slot
                 // median curve across all learned slots so under-sampled chase mods (e.g. T1 Chaos
-                // Res on Boots with n=4) don't collapse to 1.00x.
+                // Res on Boots with n=4) don't collapse to 1.00x, while ultra-sparse (<4) knots
+                // with no cross-slot prior always shrink toward 0.0 (even on sparse non-GBDT slots)
+                // so a 2-sample outlier mod can never explode to 5x-7x.
                 let log_m = if !is_header && curve.total_samples < 10 {
                     if let Some(prior_log) =
                         self.cross_slot_median_log_mult(effective_slot_key, canon_key, *roll)
@@ -2700,9 +2706,12 @@ impl LocalFactorModel {
                         let n = curve.total_samples as f64;
                         let w = n / (n + 6.0);
                         (w * raw_log_m + (1.0 - w) * prior_log).clamp(MIN_LOG_MULT, MAX_LOG_MULT)
-                    } else if slot.gbdt.is_some() {
+                    } else if slot.gbdt.is_some()
+                        || (!slot.comp_prototypes.is_empty() && curve.total_samples < 4)
+                    {
                         let n = curve.total_samples as f64;
-                        let w = n / (n + 6.0);
+                        let k = if slot.gbdt.is_some() { 6.0 } else { 4.0 };
+                        let w = n / (n + k);
                         (w * raw_log_m).clamp(MIN_LOG_MULT, MAX_LOG_MULT)
                     } else {
                         raw_log_m
@@ -3113,37 +3122,28 @@ impl LocalFactorModel {
         };
 
         let raw_price_ex = (final_log_ex.exp() * synergy_mult).clamp(0.1, 2_000_000.0);
-        // Data-driven upper-tail liquidity compression (strictly monotone): above the slot's
-        // empirical training 85th percentile (`train_log_p85`), Trade2 asking prices carry thin
-        // survivor-biased ask inflation relative to realized clearing prices.
-        let mut liquidity_factor = 1.0_f64;
-        let mut liquidity_note: Option<String> = None;
-        let cal_price_ex = if !is_peer_fallback
+        // Surface an informational upper-tail market thinness note above the slot's empirical
+        // training 85th percentile (`train_log_p85`) WITHOUT applying an artificial price haircut:
+        // decontaminated time-causal CV (`k84`) proved that compressing above `train_log_p85`
+        // systematically under-priced `>= 5d` realized sales and worsened both `VW-Clearing-MAE`
+        // and Walk-Forward `>= 5d` MdAPE.
+        let liquidity_factor = 1.0_f64;
+        let liquidity_note = if !skip_mod_factors
+            && !is_peer_fallback
             && slot.train_log_p85 > 0.0
             && slot.train_log_p95 > slot.train_log_p85 + 0.10
+            && raw_price_ex.ln() > slot.train_log_p85
         {
-            let raw_log = raw_price_ex.ln();
-            if raw_log > slot.train_log_p85 {
-                let excess = raw_log - slot.train_log_p85;
-                let discount_log = (-0.20 * excess).max(-0.75);
-                liquidity_factor = round_4dp(discount_log.exp().clamp(0.47, 1.0));
-                if !skip_mod_factors && liquidity_factor < 0.995 {
-                    let tail_label = if raw_log >= slot.train_log_p95 {
-                        "above slot p95"
-                    } else {
-                        "above slot p85"
-                    };
-                    liquidity_note = Some(format!(
-                        "Thin upper-tail liquidity x{liquidity_factor:.2} ({tail_label})"
-                    ));
-                }
-                (raw_price_ex * liquidity_factor).clamp(0.1, 2_000_000.0)
+            let tail_label = if raw_price_ex.ln() >= slot.train_log_p95 {
+                "above slot p95"
             } else {
-                raw_price_ex
-            }
+                "above slot p85"
+            };
+            Some(format!("Thin upper-tail market ({tail_label})"))
         } else {
-            raw_price_ex
+            None
         };
+        let cal_price_ex = raw_price_ex;
         let epd = effective_epd(ex_per_div);
         let price_div = round_4dp(cal_price_ex / epd);
 
@@ -3705,12 +3705,11 @@ impl LocalFactorModel {
             ex_buckets.push(bks);
         }
 
-        // Keep buckets observed >= 2 times OR backed by real completed sales (weight >= 2.0).
+        // Keep only buckets observed >= 2 distinct times so a single 6-mod outlier item can never
+        // create an unidentifiable 1-sample modifier knot.
         let mut log_w: BTreeMap<BucketKey, f64> = BTreeMap::new();
-        for (bk, &(tot_w, cnt, _, _)) in &bucket_support {
-            if (cnt >= 2 || tot_w >= 2.0)
-                && lookup_mod_override(overrides, slot_trim, &bk.0).is_none()
-            {
+        for (bk, &(_, cnt, _, _)) in &bucket_support {
+            if cnt >= 2 && lookup_mod_override(overrides, slot_trim, &bk.0).is_none() {
                 log_w.insert(bk.clone(), 0.0);
             }
         }
@@ -3793,9 +3792,25 @@ impl LocalFactorModel {
                 }
             }
 
-            // L2 shrinkage on mod log-weights toward 0.0 (neutral 1.0x)
-            for w in log_w.values_mut() {
-                *w *= 0.992;
+            // Support-aware Ridge L2 shrinkage on mod log-weights toward 0.0 (neutral 1.0x):
+            // quadratic sample-count penalty (`0.04 / cnt^2`) prevents sparse 2-3 sample outlier
+            // knots from exploding to 5x-7x while leaving well-supported (`cnt >= 5`) mods intact.
+            for (bk, w) in log_w.iter_mut() {
+                let cnt = bucket_support.get(bk).map_or(2, |s| s.1);
+                let is_hdr = bk.0.starts_with("Quality")
+                    || bk.0.starts_with("Rune Sockets:")
+                    || bk.0.starts_with("Energy Shield:")
+                    || bk.0.starts_with("Armour:")
+                    || bk.0.starts_with("Evasion Rating:")
+                    || bk.0.starts_with("Weapon DPS:")
+                    || bk.0.starts_with("Item Rarity:");
+                let decay = if is_hdr {
+                    0.992
+                } else {
+                    let c = cnt.max(2) as f64;
+                    (0.992 - 0.04 / (c * c)).clamp(0.95, 0.992)
+                };
+                *w *= decay;
             }
 
             // Empirical-Bayes shrinkage on per-base intercepts toward __default__ so small-sample
@@ -3935,6 +3950,9 @@ impl LocalFactorModel {
             let curve = slot.mods.entry(bk.0.clone()).or_default();
             let obs_w = tot_w.clamp(1.0, 18.0);
             curve.observe(q_roll, lw.clamp(MIN_LOG_MULT, MAX_LOG_MULT), obs_w, ts);
+            if let Some(k) = curve.knots.iter_mut().find(|k| (k.roll - q_roll).abs() < 1e-6) {
+                k.samples = cnt;
+            }
             if curve.total_samples < cnt {
                 curve.total_samples = cnt;
             }
@@ -4027,8 +4045,21 @@ impl LocalFactorModel {
                     }
                     if let Some((canon_key, curve)) = sm.get_mod_curve(mk)
                         && curve.total_samples >= 2
-                        && let Some((lm, _)) = curve.eval(*roll)
+                        && let Some((raw_lm, _)) = curve.eval(*roll)
                     {
+                        let is_hdr_k = canon_key.starts_with("Quality")
+                            || canon_key.starts_with("Rune Sockets:")
+                            || canon_key.starts_with("Energy Shield:")
+                            || canon_key.starts_with("Armour:")
+                            || canon_key.starts_with("Evasion Rating:")
+                            || canon_key.starts_with("Weapon DPS:")
+                            || canon_key.starts_with("Item Rarity:");
+                        let lm = if !is_hdr_k && curve.total_samples < 4 {
+                            let n = curve.total_samples as f64;
+                            raw_lm * (n / (n + 6.0))
+                        } else {
+                            raw_lm
+                        };
                         let lm_f = lm as f32;
                         total_score += lm_f;
                         if lm_f.abs() >= 0.05 {
@@ -5180,16 +5211,19 @@ pub(crate) fn is_redundant_local_header_mod(
     let low = mod_key.to_ascii_lowercase();
     let is_quality_hdr =
         low == "quality: +#%" || (low.starts_with("quality (") && low.ends_with("): +#%"));
-    // On Rings, Amulets, and Jewels (Refined Catalysts), Catalyst `Quality (<Kind>): +<N>%` has
-    // ZERO standalone stat of its own: 100% of its PoE2 mechanical effect is already baked into
-    // the scaled modifier rolls (`+3 -> +4` Skills, `35% -> 49%/56%` Minion Crit, scaled Jewel
-    // rolls). On Amulets (no `Breach Ring` base ceiling distinction), `+#% to Maximum Quality` is
-    // likewise collinear with `+4` Skills. Excluding these confounded metadata keys from training
-    // and inference ensures lift is learned on the real scaled modifier values.
+    // On Rings, Amulets, and Jewels (Refined Catalysts), Catalyst `Quality (<Kind>): +<N>%` and
+    // Jewellery `+#% to Maximum Quality` (whether `Breach Ring` implicit or `Essence of the Breach`
+    // explicit/crafted) carry ZERO standalone combat stat: 100% of their PoE2 mechanical effect is
+    // already reflected in the catalyst-scaled modifier rolls (`+3 -> +4` Skills, `Q40%/Q60%`
+    // scaled Life/Res/Minion/Attack rolls) plus `BaseType: Breach Ring` in base intercepts/comps.
+    // Excluding these confounded metadata keys from training and inference prevents Breach Ring /
+    // endgame treatment-selection bias from hallucinating multi-divine lift on unscaled items.
     if is_quality_hdr && is_catalyst_quality_slot(slot_key) {
         return true;
     }
-    if slot_key.eq_ignore_ascii_case("Amulet") && low == "+#% to maximum quality" {
+    if (slot_key.eq_ignore_ascii_case("Amulet") || slot_key.eq_ignore_ascii_case("Ring"))
+        && low == "+#% to maximum quality"
+    {
         return true;
     }
     if has_dps && is_attack_weapon_slot(slot_key) {
@@ -8427,15 +8461,14 @@ pub fn evaluate_local_model_cv_with_full_config(
             }),
     );
 
+    // Record empirical staleness slope as market telemetry without double-deflating training prices
+    // (`fit_slot_from_examples` 7-day recency decay + `AdaptiveDrift` Comp-Bracketing already
+    // downweight stale listings; extra price deflation degraded both VW-Clearing-MAE and WF >=5d).
     time_split_model.ask_staleness_slope = split_beta_stale;
     for (slot_key, train_meta, test) in raw_splits {
         let train: Vec<SlotTrainingExample> = train_meta
             .into_iter()
-            .map(|mut em| {
-                let f = stale_ask_clearing_factor(em.meta.unsold_age_hours, split_beta_stale);
-                em.example.price_ex = (em.example.price_ex * f).max(0.1);
-                em.example
-            })
+            .map(|em| em.example)
             .collect();
         let train_median_ex = median_price_ex(&train);
         if train_median_ex <= 0.0 {
@@ -8690,12 +8723,7 @@ pub fn evaluate_local_model_cv_with_full_config(
     for (slot_key, raw_examples) in &decontam_by_slot {
         let examples: Vec<SlotTrainingExample> = raw_examples
             .iter()
-            .map(|em| {
-                let mut ex = em.example.clone();
-                let f = stale_ask_clearing_factor(em.meta.unsold_age_hours, full_beta_stale);
-                ex.price_ex = (ex.price_ex * f).max(0.1);
-                ex
-            })
+            .map(|em| em.example.clone())
             .collect();
         let med = median_price_ex(&examples);
         if med > 0.0
@@ -8905,12 +8933,7 @@ pub fn evaluate_local_model_cv_with_full_config(
             );
             let train: Vec<SlotTrainingExample> = slot_rows[..prefix_len]
                 .iter()
-                .map(|em| {
-                    let mut ex = em.example.clone();
-                    let f = stale_ask_clearing_factor(em.meta.unsold_age_hours, wf_beta_stale);
-                    ex.price_ex = (ex.price_ex * f).max(0.1);
-                    ex
-                })
+                .map(|em| em.example.clone())
                 .collect();
             let med = median_price_ex(&train);
             let mut wf_model = LocalFactorModel::new(&sources.detected_league);
@@ -9121,14 +9144,7 @@ pub fn seed_local_model_from_caches(
         .non_ange_by_slot
         .into_iter()
         .map(|(sk, vec_em)| {
-            let exs = vec_em
-                .into_iter()
-                .map(|mut em| {
-                    let f = stale_ask_clearing_factor(em.meta.unsold_age_hours, full_beta_stale);
-                    em.example.price_ex = (em.example.price_ex * f).max(0.1);
-                    em.example
-                })
-                .collect();
+            let exs = vec_em.into_iter().map(|em| em.example).collect();
             (sk, exs)
         })
         .collect();
@@ -13198,14 +13214,15 @@ Adds 38 to 65 Physical Damage";
             250.0,
         );
         assert!(
-            pred_hi1.liquidity_factor < 1.0 && pred_hi2.liquidity_factor <= pred_hi1.liquidity_factor,
-            "upper-tail predictions must surface <1.0 liquidity factor: hi1={} hi2={}",
+            (pred_hi1.liquidity_factor - 1.0).abs() < 1e-6
+                && (pred_hi2.liquidity_factor - 1.0).abs() < 1e-6,
+            "k84: upper-tail predictions must not double-penalize fair price: hi1={} hi2={}",
             pred_hi1.liquidity_factor,
             pred_hi2.liquidity_factor
         );
         assert!(
             pred_hi2.price_ex > pred_hi1.price_ex,
-            "upper-tail liquidity compression must remain strictly monotone: {} > {}",
+            "upper-tail predictions must remain strictly monotone: {} > {}",
             pred_hi2.price_ex,
             pred_hi1.price_ex
         );
@@ -13213,8 +13230,8 @@ Adds 38 to 65 Physical Damage";
             pred_hi2
                 .liquidity_note
                 .as_deref()
-                .is_some_and(|n| n.contains("upper-tail liquidity")),
-            "expected explainable upper-tail liquidity_note, got {:?}",
+                .is_some_and(|n| n.contains("upper-tail")),
+            "expected informational upper-tail liquidity_note, got {:?}",
             pred_hi2.liquidity_note
         );
 
@@ -14370,6 +14387,159 @@ Adds 38 to 65 Physical Damage";
             rep_a.ange_overall.hybrid.bias_log,
             rep_b.ange_overall.hybrid.bias_log,
             "sanity check: Standard Held-Out Ange sees future listings while Walk-Forward strictly excludes them"
+        );
+    }
+
+    #[test]
+    fn k84_ring_max_quality_and_sparse_knot_shrinkage_prevent_hallucinated_lift() {
+        let now_s = 1_800_000_000u64;
+        let ov = ModelOverridesFile::default();
+
+        // 1. Bug 2A: Ring `+#% to Maximum Quality` is redundant catalyst-ceiling metadata.
+        //    Training with expensive Breach Rings carrying `+20% to Maximum Quality` implicit
+        //    must NOT inject a phantom multiplier onto a non-Breach Pearl Ring that stamps
+        //    `+20% to Maximum Quality` without scaling its other rolls.
+        assert!(
+            is_redundant_local_header_mod("Ring", "+#% to Maximum Quality", false, false, false, false),
+            "Ring +#% to Maximum Quality must be treated as redundant catalyst-ceiling metadata"
+        );
+        let mut ring_exs = Vec::new();
+        for i in 0..20 {
+            ring_exs.push(SlotTrainingExample {
+                base_type: "Pearl Ring".into(),
+                price_ex: 100.0 + (i as f64) * 4.0,
+                features: vec![
+                    ("+# to maximum Life".into(), 90.0),
+                    ("+#% to Fire Resistance".into(), 38.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+            ring_exs.push(SlotTrainingExample {
+                base_type: "Breach Ring".into(),
+                price_ex: 3_000.0 + (i as f64) * 80.0,
+                features: vec![
+                    ("+#% to Maximum Quality".into(), 20.0),
+                    ("+# to maximum Life".into(), 125.0),
+                    ("+#% to Fire Resistance".into(), 45.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+        let mut ring_m = LocalFactorModel::new("TestLeague");
+        assert!(ring_m.fit_slot_from_examples(&ov, "Ring", &ring_exs, now_s) > 0);
+        assert!(
+            !ring_m.slots["Ring"].mods.contains_key("+#% to Maximum Quality"),
+            "Ring model must not fit a confounded +#% to Maximum Quality curve"
+        );
+        let pearl_plain = ring_m.predict_from_features(
+            &ov,
+            "Ring",
+            "Pearl Ring",
+            "",
+            &[
+                ("+# to maximum Life".into(), 90.0),
+                ("+#% to Fire Resistance".into(), 38.0),
+            ],
+            300.0,
+        );
+        let pearl_breach_unscaled = ring_m.predict_from_features(
+            &ov,
+            "Ring",
+            "Pearl Ring",
+            "",
+            &[
+                ("+#% to Maximum Quality".into(), 20.0),
+                ("+# to maximum Life".into(), 90.0),
+                ("+#% to Fire Resistance".into(), 38.0),
+            ],
+            300.0,
+        );
+        assert!(
+            (pearl_breach_unscaled.price_ex - pearl_plain.price_ex).abs() < 1e-6,
+            "unscaled +20% Max Quality on Pearl Ring must NOT hallucinate Breach Ring selection lift: plain={} breach={}",
+            pearl_plain.price_ex,
+            pearl_breach_unscaled.price_ex
+        );
+
+        // 2. Bug 2B: A 1-sample outlier mod (even with weight >= 2.0) must NOT create a knot,
+        //    and a 2-sample outlier mod on a sparse slot must be strongly shrunk (never ~7x).
+        let mut staff_exs = Vec::new();
+        for i in 0..18 {
+            staff_exs.push(SlotTrainingExample {
+                base_type: "Reaping Staff".into(),
+                price_ex: 120.0 + (i as f64) * 5.0,
+                features: vec![
+                    ("+# to Level of all Spell Skills".into(), 4.0),
+                    ("#% increased Cast Speed".into(), 35.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+        // Single high-weight outlier with a 1-sample mod
+        staff_exs.push(SlotTrainingExample {
+            base_type: "Gelid Staff".into(),
+            price_ex: 15_000.0,
+            features: vec![
+                ("+# to Level of all Spell Skills".into(), 5.0),
+                ("#% increased Cast Speed".into(), 42.0),
+                ("#% increased Light Radius".into(), 15.0),
+            ],
+            sample_weight: 2.5,
+            timestamp_s: now_s,
+        });
+        // Two expensive outliers sharing a 2-sample filler mod (`#% increased Freeze Buildup`)
+        for _ in 0..2 {
+            staff_exs.push(SlotTrainingExample {
+                base_type: "Gelid Staff".into(),
+                price_ex: 12_000.0,
+                features: vec![
+                    ("+# to Level of all Spell Skills".into(), 5.0),
+                    ("#% increased Cast Speed".into(), 42.0),
+                    ("#% increased Freeze Buildup".into(), 75.0),
+                ],
+                sample_weight: 1.25,
+                timestamp_s: now_s,
+            });
+        }
+        let mut staff_m = LocalFactorModel::new("TestLeague");
+        assert!(staff_m.fit_slot_from_examples(&ov, "Staff", &staff_exs, now_s) > 0);
+        let staff_slot = &staff_m.slots["Staff"];
+        assert!(
+            !staff_slot.mods.contains_key("#% increased Light Radius"),
+            "1-sample outlier mod (even with weight=2.5) must never create a knot"
+        );
+        let base_staff = staff_m.predict_from_features(
+            &ov,
+            "Staff",
+            "Reaping Staff",
+            "",
+            &[
+                ("+# to Level of all Spell Skills".into(), 4.0),
+                ("#% increased Cast Speed".into(), 35.0),
+            ],
+            300.0,
+        );
+        let with_freeze = staff_m.predict_from_features(
+            &ov,
+            "Staff",
+            "Reaping Staff",
+            "",
+            &[
+                ("+# to Level of all Spell Skills".into(), 4.0),
+                ("#% increased Cast Speed".into(), 35.0),
+                ("#% increased Freeze Buildup".into(), 75.0),
+            ],
+            300.0,
+        );
+        let ratio = with_freeze.price_ex / base_staff.price_ex.max(1e-6);
+        assert!(
+            ratio < 2.0,
+            "2-sample sparse outlier mod must be strongly shrunk (never ~7x explosion), got {ratio:.2}x (base={}, freeze={})",
+            base_staff.price_ex,
+            with_freeze.price_ex
         );
     }
 }

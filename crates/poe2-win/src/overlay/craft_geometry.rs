@@ -189,13 +189,16 @@ pub struct HudPedestalLayout {
     pub total_height: f32,
 }
 
-/// Compute the left-column hero pedestal geometry for 0, 1, or 2 stacked Omens paired with
-/// a primary currency/bone/essence icon, plus a badge of `badge_lines` lines underneath:
+/// Compute the left-column hero pedestal geometry for 0, 1, 2, or 3 stacked Omens/Catalysts
+/// paired with a primary currency/bone/essence icon, plus a badge of `badge_lines` lines:
 /// - `0` Omens: single `64px` socket (`50px` icon) centered (plus optional `NO OMEN NEEDED` pill).
 /// - `1` Omen: side-by-side dual pedestal — `54px` Omen socket (`42px` icon, `>= 34px`) + `+`
 ///   + `60px` primary socket (`48px` icon), plus optional `+ OMEN` pill underneath.
 /// - `2` Omens: side-by-side triple pedestal — two `46px` Omen sockets (`36px` icons, `>= 30px`)
 ///   + two `+` connectors + `50px` primary socket (`38px` icon), strictly inside `left_w`.
+/// - `3` Omens/Catalysts: compact 4-socket pedestal — three `40px` sockets (`32px` icons,
+///   `>= 30px`) + three `10px` `+` connectors + `44px` primary socket (`34px` icon), total `194px`
+///   centered cleanly inside `left_w = 224px` with zero overlap.
 pub fn compute_hud_pedestal_layout_with_badge_lines(
     col_left: f32,
     col_w: f32,
@@ -204,7 +207,7 @@ pub fn compute_hud_pedestal_layout_with_badge_lines(
     badge_lines: usize,
     s: f32,
 ) -> HudPedestalLayout {
-    let clamped_omens = omen_count.min(2);
+    let clamped_omens = omen_count.min(3);
     let mk_icon = |sock: HudRect, isz: f32| -> HudRect {
         let px = (sock.width() - isz) * 0.5;
         let py = (sock.height() - isz) * 0.5;
@@ -268,7 +271,7 @@ pub fn compute_hud_pedestal_layout_with_badge_lines(
             };
             (ps, mk_icon(ps, picon_sz), psock_sz)
         }
-        _ => {
+        2 => {
             let osock_sz = 46.0 * s;
             let oicon_sz = 36.0 * s;
             let plus_w = 13.0 * s;
@@ -280,6 +283,43 @@ pub fn compute_hud_pedestal_layout_with_badge_lines(
 
             let mut x = start_x;
             for _ in 0..2 {
+                let os = HudRect {
+                    left: x,
+                    top: oy,
+                    right: x + osock_sz,
+                    bottom: oy + osock_sz,
+                };
+                omen_sockets.push(os);
+                omen_icons.push(mk_icon(os, oicon_sz));
+                x += osock_sz;
+                plus_rects.push(HudRect {
+                    left: x,
+                    top: top_y,
+                    right: x + plus_w,
+                    bottom: top_y + psock_sz,
+                });
+                x += plus_w;
+            }
+            let ps = HudRect {
+                left: x,
+                top: top_y,
+                right: x + psock_sz,
+                bottom: top_y + psock_sz,
+            };
+            (ps, mk_icon(ps, picon_sz), psock_sz)
+        }
+        _ => {
+            let osock_sz = 40.0 * s;
+            let oicon_sz = 32.0 * s;
+            let plus_w = 10.0 * s;
+            let psock_sz = 44.0 * s;
+            let picon_sz = 34.0 * s;
+            let total_w = osock_sz * 3.0 + plus_w * 3.0 + psock_sz;
+            let start_x = col_left + ((col_w - total_w) * 0.5).max(8.0 * s);
+            let oy = top_y + (psock_sz - osock_sz) * 0.5;
+
+            let mut x = start_x;
+            for _ in 0..3 {
                 let os = HudRect {
                     left: x,
                     top: oy,

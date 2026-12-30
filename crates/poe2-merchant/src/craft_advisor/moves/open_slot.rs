@@ -1041,9 +1041,9 @@ pub(super) fn catalysed_greater_exaltation(
                     let orb_tag = if is_perfect { " + Perf. Exalt" } else { "" };
                     let short_name = match side_short {
                         Some(ss) => {
-                            format!("{ss} + {cat_short} Cat. + Gr. Exaltation{orb_tag}")
+                            format!("{ss} + {cat_short} Cat. + Catalysing + Gr. Exaltation{orb_tag}")
                         }
-                        None => format!("{cat_short} Cat. + Gr. Exaltation{orb_tag}"),
+                        None => format!("{cat_short} Cat. + Catalysing + Gr. Exaltation{orb_tag}"),
                     };
                     let target_mod = match restored_prev {
                         Some(prev_cat) => {
@@ -1259,8 +1259,12 @@ pub(super) fn catalysed_exalt(ctx: &MoveContext, warnings: &mut Vec<String>) -> 
                         ),
                     };
                     let short_name = match side_omen {
-                        Some(_) => format!("{side_short} + {cat_short} Cat. {short_orb}"),
-                        None => format!("{cat_short} Cat. {short_orb} ({})", side.letter),
+                        Some(_) => {
+                            format!("{side_short} + {cat_short} Cat. + Catalysing + {short_orb}")
+                        }
+                        None => {
+                            format!("{cat_short} Cat. + Catalysing + {short_orb} ({})", side.letter)
+                        }
                     };
                     let target_mod = match restored_prev {
                         Some(prev_cat) => {

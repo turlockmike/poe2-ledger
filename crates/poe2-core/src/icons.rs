@@ -291,6 +291,13 @@ pub fn resolve_move_icon_stack(
     if low.contains("sinistral exaltation") || low.contains("sinistral exalt") {
         push_omen("Omen of Sinistral Exaltation");
     }
+    if low.contains("catalysing")
+        || low.contains("catalyzing")
+        || kind_low == "catalyse_p"
+        || kind_low == "catalyse_s"
+    {
+        push_omen("Omen of Catalysing Exaltation");
+    }
     if low.contains("greater exaltation")
         || low.contains("gr. exaltation")
         || kind_low == "exalt_p2"
@@ -301,13 +308,6 @@ pub fn resolve_move_icon_stack(
         || low.contains("2x perfect exalt")
     {
         push_omen("Omen of Greater Exaltation");
-    }
-    if low.contains("catalysing")
-        || low.contains("catalyzing")
-        || kind_low == "catalyse_p"
-        || kind_low == "catalyse_s"
-    {
-        push_omen("Omen of Catalysing Exaltation");
     }
     if low.contains("homogenising") || low.contains("homogenizing") {
         push_omen("Omen of Homogenising Exaltation");
@@ -559,6 +559,29 @@ pub fn resolve_move_icon_stack(
             Some(trimmed.to_string())
         }
     };
+
+    // 3. When Omen of Catalysing Exaltation is active alongside an Exalted Orb (not a pure
+    //    `finish_catalyse` move), include the required `<Name> Catalyst` in the pedestal stack.
+    //    Insert at index 0 when `< 3` omens are active (chronological craft order: Catalyst ->
+    //    Catalysing -> Greater Exaltation -> Exalt); append when 3 required omens are already
+    //    present so a 3-slot pedestal never drops a required Omen.
+    let has_catalysing_omen = omens
+        .iter()
+        .any(|o| o == "Omen of Catalysing Exaltation");
+    let curr_is_catalyst = currency
+        .as_deref()
+        .is_some_and(|c| c.to_ascii_lowercase().ends_with(" catalyst"));
+    if has_catalysing_omen
+        && !curr_is_catalyst
+        && let Some(cat_name) = extract_catalyst_name(&combined)
+        && !omens.iter().any(|existing| existing == &cat_name)
+    {
+        if omens.len() < 3 {
+            omens.insert(0, cat_name);
+        } else {
+            omens.push(cat_name);
+        }
+    }
 
     (omens, currency)
 }
@@ -895,18 +918,36 @@ mod tests {
 
         let (o_ge3, c_ge3) = resolve_move_icon_stack(
             "Q20% Xoph's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exaltation + Perfect Exalted Orb (S2+S3)",
-            "Dextral + Xoph's Cat. + Gr. Exaltation + Perf. Exalt",
+            "Dextral + Xoph's Cat. + Catalysing + Gr. Exaltation + Perf. Exalt",
             "EXALT",
         );
         assert_eq!(
             o_ge3,
             vec![
                 "Omen of Dextral Exaltation",
-                "Omen of Greater Exaltation",
                 "Omen of Catalysing Exaltation",
+                "Omen of Greater Exaltation",
+                "Xoph's Catalyst",
             ]
         );
         assert_eq!(c_ge3.as_deref(), Some("Perfect Exalted Orb"));
+
+        // 1P+1S stacked Catalysing + Greater Exaltation (Corpse Coil): Flesh Catalyst +
+        // Catalysing Exaltation + Greater Exaltation all fit in the 3-slot pedestal + Perf. Exalt
+        let (o_cc, c_cc) = resolve_move_icon_stack(
+            "Q20% Flesh Catalyst + Catalysing Exaltation + Greater Exaltation + Perfect Exalted Orb (P3+S3)",
+            "Flesh Cat. + Catalysing + Gr. Exaltation + Perf. Exalt",
+            "catalysed_greater_exaltation_ps",
+        );
+        assert_eq!(
+            o_cc,
+            vec![
+                "Flesh Catalyst",
+                "Omen of Catalysing Exaltation",
+                "Omen of Greater Exaltation",
+            ]
+        );
+        assert_eq!(c_cc.as_deref(), Some("Perfect Exalted Orb"));
 
         // Perfect Iron Rune vs Greater Iron Rune finishing icon resolution
         let (o_pi, c_pi) = resolve_move_icon_stack(

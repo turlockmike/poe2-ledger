@@ -3910,8 +3910,8 @@ Adds 22 to 34 Fire damage to Attacks
         .find(|m| m.move_id == "catalysed_exalt_open_p")
         .expect("must emit catalysed_exalt_open_p");
     assert!(
-        cat_p.short_name == "Flesh Cat. Gr. Exalt (P)"
-            || cat_p.short_name == "Flesh Cat. Perf. Exalt (P)",
+        cat_p.short_name == "Flesh Cat. + Catalysing + Gr. Exalt (P)"
+            || cat_p.short_name == "Flesh Cat. + Catalysing + Perf. Exalt (P)",
         "unexpected short_name: {}",
         cat_p.short_name
     );
@@ -4204,9 +4204,20 @@ Item Level: 82
         .find(|m| m.move_id == "catalysed_greater_exaltation_ps")
         .expect("expected stacked Catalysing + Greater Exaltation on 1P+1S ring");
     assert!(
-        cge_ps.short_name.contains("Cat.") && cge_ps.short_name.contains("Gr. Exaltation"),
-        "stacked short_name must name catalyst + Gr. Exaltation, got: {}",
+        cge_ps.short_name.contains("Cat.")
+            && cge_ps.short_name.contains("Catalysing")
+            && cge_ps.short_name.contains("Gr. Exaltation"),
+        "stacked short_name must name catalyst + Catalysing + Gr. Exaltation, got: {}",
         cge_ps.short_name
+    );
+    let ce_p = moves_1p1s
+        .iter()
+        .find(|m| m.move_id == "catalysed_exalt_open_p")
+        .expect("expected catalysed_exalt_open_p on 1P+1S ring");
+    assert!(
+        ce_p.short_name.contains("Cat.") && ce_p.short_name.contains("Catalysing"),
+        "catalysed_exalt short_name must explicitly include Catalysing, got: {}",
+        ce_p.short_name
     );
     assert!(
         cge_ps.target_mod.contains("x2 mods"),

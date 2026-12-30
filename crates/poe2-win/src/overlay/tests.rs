@@ -260,6 +260,35 @@ fn hud_pedestal_layout_enlarges_omens_without_overlap_or_clipping() {
     assert!(!rects_overlap(lay2.omen_sockets[1], lay2.plus_rects[1]));
     assert!(!rects_overlap(lay2.plus_rects[1], lay2.primary_socket));
 
+    // 2b. Three stacked Omens/Catalysts + Primary (e.g. Flesh Catalyst + Catalysing +
+    //     Greater Exaltation + Perfect Exalted Orb on Corpse Coil)
+    for s in [0.75f32, 1.0, 1.5, 2.0] {
+        let lay3 = compute_hud_pedestal_layout(col_left, left_w * s, top_y, 3, true, s);
+        assert_eq!(lay3.omen_sockets.len(), 3);
+        assert_eq!(lay3.omen_icons.len(), 3);
+        assert_eq!(lay3.plus_rects.len(), 3);
+        for (i, &ic) in lay3.omen_icons.iter().enumerate() {
+            assert!(
+                ic.width() >= 30.0 * s - 1e-3 && ic.height() >= 30.0 * s - 1e-3,
+                "3-icon stacked socket #{i} must be >= 30px*s (got {}x{})",
+                ic.width(),
+                ic.height()
+            );
+        }
+        assert!(lay3.omen_sockets[0].left >= col_left + 8.0 * s - 1e-3);
+        assert!(lay3.primary_socket.right <= col_left + left_w * s - 8.0 * s + 1e-3);
+        for i in 0..3 {
+            assert!(!rects_overlap(lay3.omen_sockets[i], lay3.plus_rects[i]));
+            if i + 1 < 3 {
+                assert!(!rects_overlap(lay3.plus_rects[i], lay3.omen_sockets[i + 1]));
+                assert!(!rects_overlap(lay3.omen_sockets[i], lay3.omen_sockets[i + 1]));
+            } else {
+                assert!(!rects_overlap(lay3.plus_rects[i], lay3.primary_socket));
+            }
+            assert!(!rects_overlap(lay3.omen_sockets[i], lay3.primary_socket));
+        }
+    }
+
     // 3. Omen short-name badge formatting
     assert_eq!(
         format_hud_omen_short_badge(&["Omen of Sinistral Necromancy"]).as_deref(),
@@ -284,7 +313,7 @@ fn hud_pedestal_layout_enlarges_omens_without_overlap_or_clipping() {
         "slot_key": "Ring",
         "p_filled": 2, "p_max": 3, "s_filled": 3, "s_max": 3,
         "comp_confidence": "HIGH", "local_k_comps": 10,
-        "move_name": "Flesh Catalysing Exalt",
+        "move_name": "Flesh Cat. + Catalysing + Gr. Exalt (P)",
         "move_subline": "Apply 20× Flesh Catalyst -> Omen + Exalt",
         "net_str": "+2d", "net_is_div": true, "net_positive": true,
         "ev_str": "2.1d", "ev_is_div": true, "cost_str": "16c", "cost_is_div": false,
@@ -297,6 +326,26 @@ fn hud_pedestal_layout_enlarges_omens_without_overlap_or_clipping() {
             .as_deref(),
         Some("+ CATALYSING · 20× FLESH")
     );
+    // 3-icon Corpse Coil stack: Flesh Catalyst + Catalysing + Greater Exaltation
+    let mut corpse_coil_card = base_cat.clone();
+    corpse_coil_card.move_name = "Flesh Cat. + Catalysing + Gr. Exaltation + Perf. Exalt".into();
+    corpse_coil_card.move_subline = None;
+    let cc_badge = format_hud_omen_short_badge_for_card(
+        &corpse_coil_card,
+        &[
+            "Flesh Catalyst",
+            "Omen of Catalysing Exaltation",
+            "Omen of Greater Exaltation",
+        ],
+    );
+    assert_eq!(
+        cc_badge.as_deref(),
+        Some("+ CATALYSING · 20× FLESH + GREATER EXALT")
+    );
+    let (cc_l1, cc_l2) = split_hud_omen_badge_lines(cc_badge.as_deref().unwrap(), 26);
+    assert_eq!(cc_l1, "+ CATALYSING · 20× FLESH");
+    assert_eq!(cc_l2.as_deref(), Some("+ GREATER EXALT"));
+
     let mut cat_card_stacked = base_cat;
     cat_card_stacked.move_name = "Neural Catalysing Exalt".into();
     cat_card_stacked.move_subline = None;

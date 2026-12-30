@@ -124,12 +124,12 @@ impl<'a> CraftCard<'a> {
             .collect();
         let has_mod_map = !prefixes.is_empty() || !suffixes.is_empty();
 
-        // At most two omens are shown
+        // Up to three omens/catalysts are shown (e.g. Catalyst + Catalysing + Greater Exaltation)
         let omen_names: Vec<&str> = if !ch.omen_icon_names.is_empty() {
             ch.omen_icon_names
                 .iter()
                 .map(String::as_str)
-                .take(2)
+                .take(3)
                 .collect()
         } else if let Some(ref o) = ch.omen_icon_name {
             vec![o.as_str()]
@@ -648,8 +648,10 @@ impl<'a> CraftCard<'a> {
         let pedestal = &self.pedestal;
         let sock_bdr = resolve_hud_craft_socket_border(ch);
 
-        // Draw enlarged Omen socket(s) with vivid amethyst-gold frame
-        let omen_rad = if pedestal.omen_sockets.len() >= 2 {
+        // Draw enlarged Omen/Catalyst socket(s) with vivid amethyst-gold frame
+        let omen_rad = if pedestal.omen_sockets.len() >= 3 {
+            5.0 * s
+        } else if pedestal.omen_sockets.len() == 2 {
             6.0 * s
         } else {
             7.0 * s

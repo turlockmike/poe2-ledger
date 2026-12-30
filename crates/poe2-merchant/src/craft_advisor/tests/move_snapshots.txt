@@ -507,7 +507,7 @@
     odds 0.333300 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.138900 +44 to maximum Energy Shield worth 15.0075
     odds 0.111100 Minions deal 23% increased Damage worth 15.0075
-  catalysed_exalt_open_p | EXALT | Neural Cat. Gr. Exalt (P) | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exalted Orb (P3) | P3 | Q20% Neural Catalyst (consumes Q) | 0.2889d | zero risk
+  catalysed_exalt_open_p | EXALT | Neural Cat. + Catalysing + Gr. Exalt (P) | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exalted Orb (P3) | P3 | Q20% Neural Catalyst (consumes Q) | 0.2889d | zero risk
     hit  0.781250 Cat Exalt +57 to maximum Mana | +[+57 to maximum Mana]
     hit  0.125000 Mid Adds 22 to 34 Fire damage to Attacks | +[Adds 22 to 34 Fire damage to Attacks]
     miss 0.093750 Miss +44 to maximum Energy Shield | removes x1.0000 | +[+44 to maximum Energy Shield]
@@ -819,7 +819,7 @@
     odds 0.416700 +57 to maximum Mana worth 15.0075
     odds 0.333300 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.111100 Minions deal 23% increased Damage worth 15.0075
-  catalysed_exalt_open_p | EXALT | Carapace Cat. Gr. Exalt (P) | Q20% Carapace Catalyst + Catalysing Exaltation + Greater Exalted Orb (P3) | P3 | Q20% Carapace Catalyst (consumes Q) | 0.2889d | zero risk
+  catalysed_exalt_open_p | EXALT | Carapace Cat. + Catalysing + Gr. Exalt (P) | Q20% Carapace Catalyst + Catalysing Exaltation + Greater Exalted Orb (P3) | P3 | Q20% Carapace Catalyst (consumes Q) | 0.2889d | zero risk
     hit  0.446429 Cat Exalt +44 to maximum Energy Shield | +[+44 to maximum Energy Shield]
     miss 0.553571 Miss +57 to maximum Mana | removes x1.0000 | +[+57 to maximum Mana]
     step Apply ~10x Carapace Catalyst to Q20% (consumed on slam)
@@ -1071,7 +1071,7 @@
     odds 0.333300 Adds 22 to 34 Fire damage to Attacks worth 1.0005
     odds 0.138900 +44 to maximum Energy Shield worth 1.0005
     odds 0.111100 Minions deal 23% increased Damage worth 1.0005
-  catalysed_exalt_open_p | EXALT | Neural Cat. Gr. Exalt (P) | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exalted Orb (P3) | P3 | Q20% Neural Catalyst (consumes Q) | 0.2889d | zero risk
+  catalysed_exalt_open_p | EXALT | Neural Cat. + Catalysing + Gr. Exalt (P) | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exalted Orb (P3) | P3 | Q20% Neural Catalyst (consumes Q) | 0.2889d | zero risk
     hit  0.781250 Cat Exalt +57 to maximum Mana | +[+57 to maximum Mana]
     hit  0.125000 Mid Adds 22 to 34 Fire damage to Attacks | +[Adds 22 to 34 Fire damage to Attacks]
     miss 0.093750 Miss +44 to maximum Energy Shield | removes x1.0000 | +[+44 to maximum Energy Shield]
@@ -4568,7 +4568,7 @@
     odds 0.483900 +57 to maximum Mana worth 15.0075
     odds 0.387100 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.129000 Minions deal 23% increased Damage worth 15.0075
-  catalysed_exalt_open_p | EXALT | Neural Cat. Gr. Exalt (P) | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exalted Orb (P3) | P3 | Q20% Neural Catalyst (consumes Q) | 0.2889d | zero risk
+  catalysed_exalt_open_p | EXALT | Neural Cat. + Catalysing + Gr. Exalt (P) | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exalted Orb (P3) | P3 | Q20% Neural Catalyst (consumes Q) | 0.2889d | zero risk
     hit  0.824176 Cat Exalt +57 to maximum Mana | +[+57 to maximum Mana]
     hit  0.131868 Mid Adds 22 to 34 Fire damage to Attacks | +[Adds 22 to 34 Fire damage to Attacks]
     miss 0.043956 Miss Minions deal 23% increased Damage | removes x1.0000 | +[Minions deal 23% increased Damage]
@@ -4852,7 +4852,7 @@
     odds 0.483900 +57 to maximum Mana worth 15.0075
     odds 0.387100 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.129000 Minions deal 23% increased Damage worth 15.0075
-  catalysed_exalt_open_p | EXALT | Neural Cat. Gr. Exalt (P) | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exalted Orb (P3) | P3 | Q20% Neural Catalyst (consumes Q) | 0.2889d | zero risk
+  catalysed_exalt_open_p | EXALT | Neural Cat. + Catalysing + Gr. Exalt (P) | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exalted Orb (P3) | P3 | Q20% Neural Catalyst (consumes Q) | 0.2889d | zero risk
     hit  0.824176 Cat Exalt +57 to maximum Mana | +[+57 to maximum Mana]
     hit  0.131868 Mid Adds 22 to 34 Fire damage to Attacks | +[Adds 22 to 34 Fire damage to Attacks]
     miss 0.043956 Miss Minions deal 23% increased Damage | removes x1.0000 | +[Minions deal 23% increased Damage]
@@ -5143,7 +5143,7 @@
     odds 0.483900 +57 to maximum Mana worth 1.0005
     odds 0.387100 Adds 22 to 34 Fire damage to Attacks worth 1.0005
     odds 0.129000 Minions deal 23% increased Damage worth 1.0005
-  catalysed_exalt_open_p | EXALT | Neural Cat. Gr. Exalt (P) | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exalted Orb (P3) | P3 | Q20% Neural Catalyst (consumes Q) | 0.2889d | zero risk
+  catalysed_exalt_open_p | EXALT | Neural Cat. + Catalysing + Gr. Exalt (P) | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exalted Orb (P3) | P3 | Q20% Neural Catalyst (consumes Q) | 0.2889d | zero risk
     hit  0.824176 Cat Exalt +57 to maximum Mana | +[+57 to maximum Mana]
     hit  0.131868 Mid Adds 22 to 34 Fire damage to Attacks | +[Adds 22 to 34 Fire damage to Attacks]
     miss 0.043956 Miss Minions deal 23% increased Damage | removes x1.0000 | +[Minions deal 23% increased Damage]
@@ -5465,7 +5465,7 @@
     odds 0.263200 +43% to Cold Resistance worth 15.0075
     odds 0.129000 Minions deal 23% increased Damage worth 15.0075
     odds 0.118400 +15% to all Elemental Resistances worth 15.0075
-  catalysed_exalt_open_p | EXALT | Sinistral + Neural Cat. Gr. Exalt | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P3) | P3 | Q20% Neural Catalyst (consumes Q) | 0.3289d | zero risk
+  catalysed_exalt_open_p | EXALT | Sinistral + Neural Cat. + Catalysing + Gr. Exalt | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P3) | P3 | Q20% Neural Catalyst (consumes Q) | 0.3289d | zero risk
     hit  0.824176 Cat Exalt +57 to maximum Mana | +[+57 to maximum Mana]
     hit  0.131868 Mid Adds 22 to 34 Fire damage to Attacks | +[Adds 22 to 34 Fire damage to Attacks]
     miss 0.043956 Miss Minions deal 23% increased Damage | removes x1.0000 | +[Minions deal 23% increased Damage]
@@ -5475,7 +5475,7 @@
     odds 0.824200 +57 to maximum Mana worth 15.0075
     odds 0.131900 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.044000 Minions deal 23% increased Damage worth 15.0075
-  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S3) | S3 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
+  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S3) | S3 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
     hit  0.384615 Cat Exalt 10% increased Light Radius | +[10% increased Light Radius]
     hit  0.336538 Mid +24% to Chaos Resistance | +[+24% to Chaos Resistance]
     miss 0.278846 Miss +43% to Cold Resistance | removes x1.0000 | +[+43% to Cold Resistance]
@@ -5486,7 +5486,7 @@
     odds 0.336500 +24% to Chaos Resistance worth 15.0075
     odds 0.192300 +43% to Cold Resistance worth 15.0075
     odds 0.086500 +15% to all Elemental Resistances worth 15.0075
-  catalysed_greater_exaltation_ps | EXALT | Neural Cat. + Gr. Exaltation | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P3+S3) | P3+S3 | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
+  catalysed_greater_exaltation_ps | EXALT | Neural Cat. + Catalysing + Gr. Exaltation | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P3+S3) | P3+S3 | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
     hit  0.433777 Both hit (+57 to maximum Mana + 10% increased Light Radius) | +[+57 to maximum Mana] +[10% increased Light Radius]
     hit  0.390399 1 of 2 hit (+57 to maximum Mana + +43% to Cold Resistance) | +[+57 to maximum Mana] +[+43% to Cold Resistance]
     hit  0.092539 1 of 2 hit (Adds 22 to 34 Fire damage to Attacks + 10% increased Light Radius) | +[Adds 22 to 34 Fire damage to Attacks] +[10% increased Light Radius]
@@ -5777,7 +5777,7 @@
     odds 0.263200 +43% to Cold Resistance worth 15.0075
     odds 0.129000 Minions deal 23% increased Damage worth 15.0075
     odds 0.118400 +15% to all Elemental Resistances worth 15.0075
-  catalysed_exalt_open_p | EXALT | Sinistral + Neural Cat. Gr. Exalt | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P3) | P3 | Q20% Neural Catalyst (consumes Q) | 0.3289d | zero risk
+  catalysed_exalt_open_p | EXALT | Sinistral + Neural Cat. + Catalysing + Gr. Exalt | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P3) | P3 | Q20% Neural Catalyst (consumes Q) | 0.3289d | zero risk
     hit  0.824176 Cat Exalt +57 to maximum Mana | +[+57 to maximum Mana]
     hit  0.131868 Mid Adds 22 to 34 Fire damage to Attacks | +[Adds 22 to 34 Fire damage to Attacks]
     miss 0.043956 Miss Minions deal 23% increased Damage | removes x1.0000 | +[Minions deal 23% increased Damage]
@@ -5787,7 +5787,7 @@
     odds 0.824200 +57 to maximum Mana worth 15.0075
     odds 0.131900 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.044000 Minions deal 23% increased Damage worth 15.0075
-  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S3) | S3 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
+  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S3) | S3 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
     hit  0.384615 Cat Exalt 10% increased Light Radius | +[10% increased Light Radius]
     hit  0.336538 Mid +24% to Chaos Resistance | +[+24% to Chaos Resistance]
     miss 0.278846 Miss +43% to Cold Resistance | removes x1.0000 | +[+43% to Cold Resistance]
@@ -5798,7 +5798,7 @@
     odds 0.336500 +24% to Chaos Resistance worth 15.0075
     odds 0.192300 +43% to Cold Resistance worth 15.0075
     odds 0.086500 +15% to all Elemental Resistances worth 15.0075
-  catalysed_greater_exaltation_ps | EXALT | Neural Cat. + Gr. Exaltation | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P3+S3) | P3+S3 | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
+  catalysed_greater_exaltation_ps | EXALT | Neural Cat. + Catalysing + Gr. Exaltation | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P3+S3) | P3+S3 | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
     hit  0.433777 Both hit (+57 to maximum Mana + 10% increased Light Radius) | +[+57 to maximum Mana] +[10% increased Light Radius]
     hit  0.390399 1 of 2 hit (+57 to maximum Mana + +43% to Cold Resistance) | +[+57 to maximum Mana] +[+43% to Cold Resistance]
     hit  0.092539 1 of 2 hit (Adds 22 to 34 Fire damage to Attacks + 10% increased Light Radius) | +[Adds 22 to 34 Fire damage to Attacks] +[10% increased Light Radius]
@@ -6099,7 +6099,7 @@
     odds 0.263200 +43% to Cold Resistance worth 1.0005
     odds 0.129000 Minions deal 23% increased Damage worth 1.0005
     odds 0.118400 +15% to all Elemental Resistances worth 1.0005
-  catalysed_exalt_open_p | EXALT | Sinistral + Neural Cat. Gr. Exalt | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P3) | P3 | Q20% Neural Catalyst (consumes Q) | 0.3289d | zero risk
+  catalysed_exalt_open_p | EXALT | Sinistral + Neural Cat. + Catalysing + Gr. Exalt | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P3) | P3 | Q20% Neural Catalyst (consumes Q) | 0.3289d | zero risk
     hit  0.824176 Cat Exalt +57 to maximum Mana | +[+57 to maximum Mana]
     hit  0.131868 Mid Adds 22 to 34 Fire damage to Attacks | +[Adds 22 to 34 Fire damage to Attacks]
     miss 0.043956 Miss Minions deal 23% increased Damage | removes x1.0000 | +[Minions deal 23% increased Damage]
@@ -6109,7 +6109,7 @@
     odds 0.824200 +57 to maximum Mana worth 1.0005
     odds 0.131900 Adds 22 to 34 Fire damage to Attacks worth 1.0005
     odds 0.044000 Minions deal 23% increased Damage worth 1.0005
-  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S3) | S3 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
+  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S3) | S3 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
     hit  0.384615 Cat Exalt 10% increased Light Radius | +[10% increased Light Radius]
     hit  0.336538 Mid +24% to Chaos Resistance | +[+24% to Chaos Resistance]
     miss 0.278846 Miss +43% to Cold Resistance | removes x1.0000 | +[+43% to Cold Resistance]
@@ -6120,7 +6120,7 @@
     odds 0.336500 +24% to Chaos Resistance worth 1.0005
     odds 0.192300 +43% to Cold Resistance worth 1.0005
     odds 0.086500 +15% to all Elemental Resistances worth 1.0005
-  catalysed_greater_exaltation_ps | EXALT | Neural Cat. + Gr. Exaltation | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P3+S3) | P3+S3 | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
+  catalysed_greater_exaltation_ps | EXALT | Neural Cat. + Catalysing + Gr. Exaltation | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P3+S3) | P3+S3 | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
     hit  0.433777 Both hit (+57 to maximum Mana + 10% increased Light Radius) | +[+57 to maximum Mana] +[10% increased Light Radius]
     hit  0.390399 1 of 2 hit (+57 to maximum Mana + +43% to Cold Resistance) | +[+57 to maximum Mana] +[+43% to Cold Resistance]
     hit  0.092539 1 of 2 hit (Adds 22 to 34 Fire damage to Attacks + 10% increased Light Radius) | +[Adds 22 to 34 Fire damage to Attacks] +[10% increased Light Radius]
@@ -6693,7 +6693,7 @@
     odds 0.661400 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.319300 +44 to maximum Energy Shield worth 15.0075
     odds 0.259300 Minions deal 23% increased Damage worth 15.0075
-  catalysed_exalt_open_p | EXALT | Sinistral + Reaver Cat. Gr. Exalt | Q20% Reaver Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P2) | P2 | Q20% Reaver Catalyst (consumes Q) | 0.3289d | zero risk
+  catalysed_exalt_open_p | EXALT | Sinistral + Reaver Cat. + Catalysing + Gr. Exalt | Q20% Reaver Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P2) | P2 | Q20% Reaver Catalyst (consumes Q) | 0.3289d | zero risk
     hit  0.705882 Cat Exalt Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[Adds 22 to 34 Fire damage to Attacks]
     hit  0.070588 Mid +84 to maximum Life | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+84 to maximum Life]
     miss 0.223529 Miss +64 to maximum Life | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+64 to maximum Life]
@@ -6704,7 +6704,7 @@
     odds 0.188200 +84 to maximum Life worth 15.0075
     odds 0.058800 +44 to maximum Energy Shield worth 15.0075
     odds 0.047100 Minions deal 23% increased Damage worth 15.0075
-  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S3) | S3 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
+  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S3) | S3 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
     hit  0.476190 Cat Exalt 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[10% increased Light Radius]
     hit  0.416667 Mid +24% to Chaos Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+24% to Chaos Resistance]
     miss 0.107143 Miss +15% to all Elemental Resistances | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+15% to all Elemental Resistances]
@@ -6714,7 +6714,7 @@
     odds 0.476200 10% increased Light Radius worth 15.0075
     odds 0.416700 +24% to Chaos Resistance worth 15.0075
     odds 0.107100 +15% to all Elemental Resistances worth 15.0075
-  catalysed_greater_exaltation_mixed | EXALT | Carapace Cat. + Gr. Exaltation | Q20% Carapace Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (2P/1S) | 2P/1S | Q20% Carapace Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
+  catalysed_greater_exaltation_mixed | EXALT | Carapace Cat. + Catalysing + Gr. Exaltation | Q20% Carapace Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (2P/1S) | 2P/1S | Q20% Carapace Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
     hit  0.191342 Both hit (+44 to maximum Energy Shield + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+44 to maximum Energy Shield] +[10% increased Light Radius]
     hit  0.372286 1 of 2 hit (+44 to maximum Energy Shield + +64 to maximum Life) | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+44 to maximum Energy Shield] +[+64 to maximum Life]
     hit  0.244917 1 of 2 hit (+64 to maximum Life + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+64 to maximum Life] +[10% increased Light Radius]
@@ -6729,7 +6729,7 @@
     odds 0.312700 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.109500 Minions deal 23% increased Damage worth 15.0075
     odds 0.098200 +15% to all Elemental Resistances worth 15.0075
-  catalysed_greater_exaltation_sin_2p | EXALT | Sinistral + Carapace Cat. + Gr. Exaltation | Q20% Carapace Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P2+P3) | P2+P3 | Q20% Carapace Catalyst x2 mods (consumes Q once) | 0.3676d | zero risk
+  catalysed_greater_exaltation_sin_2p | EXALT | Sinistral + Carapace Cat. + Catalysing + Gr. Exaltation | Q20% Carapace Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P2+P3) | P2+P3 | Q20% Carapace Catalyst x2 mods (consumes Q once) | 0.3676d | zero risk
     hit  0.281433 Cat 2x Exalt (+44 to maximum Energy Shield + Adds 22 to 34 Fire damage to Attacks) | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+44 to maximum Energy Shield] +[Adds 22 to 34 Fire damage to Attacks]
     hit  0.478384 1 of 2 hit (+44 to maximum Energy Shield + +64 to maximum Life) | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+44 to maximum Energy Shield] +[+64 to maximum Life]
     hit  0.191613 Mid (Adds 22 to 34 Fire damage to Attacks + +64 to maximum Life) | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[Adds 22 to 34 Fire damage to Attacks] +[+64 to maximum Life]
@@ -6986,7 +6986,7 @@
     odds 0.760000 +84 to maximum Life worth 45.0000
     odds 0.661400 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.259300 Minions deal 23% increased Damage worth 15.0075
-  catalysed_exalt_open_p | EXALT | Sinistral + Carapace Cat. Gr. Exalt | Q20% Carapace Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P2) | P2 | Q20% Carapace Catalyst (consumes Q) | 0.3289d | zero risk
+  catalysed_exalt_open_p | EXALT | Sinistral + Carapace Cat. + Catalysing + Gr. Exalt | Q20% Carapace Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P2) | P2 | Q20% Carapace Catalyst (consumes Q) | 0.3289d | zero risk
     hit  0.438596 Cat Exalt +44 to maximum Energy Shield | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+44 to maximum Energy Shield]
     hit  0.280702 Mid +64 to maximum Life | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+64 to maximum Life]
     miss 0.280702 Miss Adds 22 to 34 Fire damage to Attacks | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[Adds 22 to 34 Fire damage to Attacks]
@@ -6997,7 +6997,7 @@
     odds 0.280700 +84 to maximum Life worth 45.0000
     odds 0.210500 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.070200 Minions deal 23% increased Damage worth 15.0075
-  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S3) | S3 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
+  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S3) | S3 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
     hit  0.476190 Cat Exalt 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[10% increased Light Radius]
     hit  0.416667 Mid +24% to Chaos Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+24% to Chaos Resistance]
     miss 0.107143 Miss +15% to all Elemental Resistances | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+15% to all Elemental Resistances]
@@ -7007,7 +7007,7 @@
     odds 0.476200 10% increased Light Radius worth 15.0075
     odds 0.416700 +24% to Chaos Resistance worth 15.0075
     odds 0.107100 +15% to all Elemental Resistances worth 15.0075
-  catalysed_greater_exaltation_mixed | EXALT | Carapace Cat. + Gr. Exaltation | Q20% Carapace Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (2P/1S) | 2P/1S | Q20% Carapace Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
+  catalysed_greater_exaltation_mixed | EXALT | Carapace Cat. + Catalysing + Gr. Exaltation | Q20% Carapace Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (2P/1S) | 2P/1S | Q20% Carapace Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
     hit  0.191342 Both hit (+44 to maximum Energy Shield + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+44 to maximum Energy Shield] +[10% increased Light Radius]
     hit  0.372286 1 of 2 hit (+44 to maximum Energy Shield + +64 to maximum Life) | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+44 to maximum Energy Shield] +[+64 to maximum Life]
     hit  0.244917 1 of 2 hit (+64 to maximum Life + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+64 to maximum Life] +[10% increased Light Radius]
@@ -7022,7 +7022,7 @@
     odds 0.312700 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.109500 Minions deal 23% increased Damage worth 15.0075
     odds 0.098200 +15% to all Elemental Resistances worth 15.0075
-  catalysed_greater_exaltation_sin_2p | EXALT | Sinistral + Carapace Cat. + Gr. Exaltation | Q20% Carapace Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P2+P3) | P2+P3 | Q20% Carapace Catalyst x2 mods (consumes Q once) | 0.3676d | zero risk
+  catalysed_greater_exaltation_sin_2p | EXALT | Sinistral + Carapace Cat. + Catalysing + Gr. Exaltation | Q20% Carapace Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P2+P3) | P2+P3 | Q20% Carapace Catalyst x2 mods (consumes Q once) | 0.3676d | zero risk
     hit  0.390458 Cat 2x Exalt (+44 to maximum Energy Shield + +64 to maximum Life) | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+44 to maximum Energy Shield] +[+64 to maximum Life]
     hit  0.369359 1 of 2 hit (+44 to maximum Energy Shield + Adds 22 to 34 Fire damage to Attacks) | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+44 to maximum Energy Shield] +[Adds 22 to 34 Fire damage to Attacks]
     hit  0.205581 Mid (+64 to maximum Life + Adds 22 to 34 Fire damage to Attacks) | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+64 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks]
@@ -7310,7 +7310,7 @@
     odds 0.661400 Adds 22 to 34 Fire damage to Attacks worth 1.0005
     odds 0.319300 +44 to maximum Energy Shield worth 1.0005
     odds 0.259300 Minions deal 23% increased Damage worth 1.0005
-  catalysed_exalt_open_p | EXALT | Sinistral + Carapace Cat. Gr. Exalt | Q20% Carapace Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P2) | P2 | Q20% Carapace Catalyst (consumes Q) | 0.3289d | zero risk
+  catalysed_exalt_open_p | EXALT | Sinistral + Carapace Cat. + Catalysing + Gr. Exalt | Q20% Carapace Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P2) | P2 | Q20% Carapace Catalyst (consumes Q) | 0.3289d | zero risk
     hit  0.438596 Cat Exalt +44 to maximum Energy Shield | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+44 to maximum Energy Shield]
     hit  0.210526 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[Adds 22 to 34 Fire damage to Attacks]
     miss 0.350877 Miss +64 to maximum Life | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+64 to maximum Life]
@@ -7321,7 +7321,7 @@
     odds 0.280700 +84 to maximum Life worth 1.0005
     odds 0.210500 Adds 22 to 34 Fire damage to Attacks worth 1.0005
     odds 0.070200 Minions deal 23% increased Damage worth 1.0005
-  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S3) | S3 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
+  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S3) | S3 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
     hit  0.476190 Cat Exalt 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[10% increased Light Radius]
     hit  0.416667 Mid +24% to Chaos Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+24% to Chaos Resistance]
     miss 0.107143 Miss +15% to all Elemental Resistances | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+15% to all Elemental Resistances]
@@ -7331,7 +7331,7 @@
     odds 0.476200 10% increased Light Radius worth 1.0005
     odds 0.416700 +24% to Chaos Resistance worth 1.0005
     odds 0.107100 +15% to all Elemental Resistances worth 1.0005
-  catalysed_greater_exaltation_mixed | EXALT | Flesh Cat. + Gr. Exaltation | Q20% Flesh Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (2P/1S) | 2P/1S | Q20% Flesh Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
+  catalysed_greater_exaltation_mixed | EXALT | Flesh Cat. + Catalysing + Gr. Exaltation | Q20% Flesh Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (2P/1S) | 2P/1S | Q20% Flesh Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
     hit  0.118951 Both hit (+84 to maximum Life + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+84 to maximum Life] +[10% increased Light Radius]
     hit  0.207852 1 of 2 hit (+84 to maximum Life + Adds 22 to 34 Fire damage to Attacks) | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+84 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks]
     hit  0.281518 1 of 2 hit (+64 to maximum Life + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+64 to maximum Life] +[10% increased Light Radius]
@@ -7346,7 +7346,7 @@
     odds 0.136200 +44 to maximum Energy Shield worth 1.0005
     odds 0.109100 Minions deal 23% increased Damage worth 1.0005
     odds 0.090100 +15% to all Elemental Resistances worth 1.0005
-  catalysed_greater_exaltation_sin_2p | EXALT | Sinistral + Carapace Cat. + Gr. Exaltation | Q20% Carapace Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P2+P3) | P2+P3 | Q20% Carapace Catalyst x2 mods (consumes Q once) | 0.3676d | zero risk
+  catalysed_greater_exaltation_sin_2p | EXALT | Sinistral + Carapace Cat. + Catalysing + Gr. Exaltation | Q20% Carapace Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P2+P3) | P2+P3 | Q20% Carapace Catalyst x2 mods (consumes Q once) | 0.3676d | zero risk
     hit  0.281433 Cat 2x Exalt (+44 to maximum Energy Shield + Adds 22 to 34 Fire damage to Attacks) | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+44 to maximum Energy Shield] +[Adds 22 to 34 Fire damage to Attacks]
     hit  0.478384 1 of 2 hit (+44 to maximum Energy Shield + +64 to maximum Life) | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+44 to maximum Energy Shield] +[+64 to maximum Life]
     hit  0.191613 Mid (Adds 22 to 34 Fire damage to Attacks + +64 to maximum Life) | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[Adds 22 to 34 Fire damage to Attacks] +[+64 to maximum Life]
@@ -7598,7 +7598,7 @@
     odds 0.470700 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.214700 +44 to maximum Energy Shield worth 15.0075
     odds 0.173600 Minions deal 23% increased Damage worth 15.0075
-  catalysed_exalt_open_p | EXALT | Neural Cat. Gr. Exalt (P) | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exalted Orb (P1) | P1 | Q20% Neural Catalyst (consumes Q) | 0.2889d | zero risk
+  catalysed_exalt_open_p | EXALT | Neural Cat. + Catalysing + Gr. Exalt (P) | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exalted Orb (P1) | P1 | Q20% Neural Catalyst (consumes Q) | 0.2889d | zero risk
     hit  0.669643 Cat Exalt +57 to maximum Mana | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[+57 to maximum Mana]
     hit  0.107143 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[Adds 22 to 34 Fire damage to Attacks]
     miss 0.223214 Miss +84 to maximum Life | removes x1.0000 | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[+84 to maximum Life]
@@ -7610,7 +7610,7 @@
     odds 0.107100 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.044600 +44 to maximum Energy Shield worth 15.0075
     odds 0.035700 Minions deal 23% increased Damage worth 15.0075
-  catalysed_greater_exaltation_2p | EXALT | Reaver Cat. + Gr. Exaltation | Q20% Reaver Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P1+P2) | P1+P2 | Q20% Reaver Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
+  catalysed_greater_exaltation_2p | EXALT | Reaver Cat. + Catalysing + Gr. Exaltation | Q20% Reaver Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P1+P2) | P1+P2 | Q20% Reaver Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
     hit  0.330882 Cat 2x Exalt (Adds 22 to 34 Fire damage to Attacks + +57 to maximum Mana) | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[Adds 22 to 34 Fire damage to Attacks] +[+57 to maximum Mana]
     hit  0.545865 1 of 2 hit (Adds 22 to 34 Fire damage to Attacks + +84 to maximum Life) | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[Adds 22 to 34 Fire damage to Attacks] +[+84 to maximum Life]
     hit  0.086834 Mid (+57 to maximum Mana + +84 to maximum Life) | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[+57 to maximum Mana] +[+84 to maximum Life]
@@ -7851,7 +7851,7 @@
     odds 0.557900 +57 to maximum Mana worth 15.0075
     odds 0.470700 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.173600 Minions deal 23% increased Damage worth 15.0075
-  catalysed_exalt_open_p | EXALT | Carapace Cat. Gr. Exalt (P) | Q20% Carapace Catalyst + Catalysing Exaltation + Greater Exalted Orb (P1) | P1 | Q20% Carapace Catalyst (consumes Q) | 0.2889d | zero risk
+  catalysed_exalt_open_p | EXALT | Carapace Cat. + Catalysing + Gr. Exalt (P) | Q20% Carapace Catalyst + Catalysing Exaltation + Greater Exalted Orb (P1) | P1 | Q20% Carapace Catalyst (consumes Q) | 0.2889d | zero risk
     hit  0.347222 Cat Exalt +44 to maximum Energy Shield | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[+44 to maximum Energy Shield]
     hit  0.222222 Mid +64 to maximum Life | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[+64 to maximum Life]
     miss 0.430556 Miss +57 to maximum Mana | removes x1.0000 | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[+57 to maximum Mana]
@@ -7863,7 +7863,7 @@
     odds 0.208300 +57 to maximum Mana worth 15.0075
     odds 0.166700 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.055600 Minions deal 23% increased Damage worth 15.0075
-  catalysed_greater_exaltation_2p | EXALT | Carapace Cat. + Gr. Exaltation | Q20% Carapace Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P1+P2) | P1+P2 | Q20% Carapace Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
+  catalysed_greater_exaltation_2p | EXALT | Carapace Cat. + Catalysing + Gr. Exaltation | Q20% Carapace Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P1+P2) | P1+P2 | Q20% Carapace Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
     hit  0.217410 Cat 2x Exalt (+44 to maximum Energy Shield + +64 to maximum Life) | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[+44 to maximum Energy Shield] +[+64 to maximum Life]
     hit  0.410262 1 of 2 hit (+44 to maximum Energy Shield + +57 to maximum Mana) | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[+44 to maximum Energy Shield] +[+57 to maximum Mana]
     hit  0.239012 Mid (+64 to maximum Life + +57 to maximum Mana) | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[+64 to maximum Life] +[+57 to maximum Mana]
@@ -8111,7 +8111,7 @@
     odds 0.470700 Adds 22 to 34 Fire damage to Attacks worth 1.0005
     odds 0.214700 +44 to maximum Energy Shield worth 1.0005
     odds 0.173600 Minions deal 23% increased Damage worth 1.0005
-  catalysed_exalt_open_p | EXALT | Neural Cat. Gr. Exalt (P) | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exalted Orb (P1) | P1 | Q20% Neural Catalyst (consumes Q) | 0.2889d | zero risk
+  catalysed_exalt_open_p | EXALT | Neural Cat. + Catalysing + Gr. Exalt (P) | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exalted Orb (P1) | P1 | Q20% Neural Catalyst (consumes Q) | 0.2889d | zero risk
     hit  0.669643 Cat Exalt +57 to maximum Mana | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[+57 to maximum Mana]
     hit  0.107143 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[Adds 22 to 34 Fire damage to Attacks]
     miss 0.223214 Miss +84 to maximum Life | removes x1.0000 | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[+84 to maximum Life]
@@ -8123,7 +8123,7 @@
     odds 0.107100 Adds 22 to 34 Fire damage to Attacks worth 1.0005
     odds 0.044600 +44 to maximum Energy Shield worth 1.0005
     odds 0.035700 Minions deal 23% increased Damage worth 1.0005
-  catalysed_greater_exaltation_2p | EXALT | Flesh Cat. + Gr. Exaltation | Q20% Flesh Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P1+P2) | P1+P2 | Q20% Flesh Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
+  catalysed_greater_exaltation_2p | EXALT | Flesh Cat. + Catalysing + Gr. Exaltation | Q20% Flesh Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P1+P2) | P1+P2 | Q20% Flesh Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
     hit  0.262215 Cat 2x Exalt (+84 to maximum Life + +57 to maximum Mana) | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[+84 to maximum Life] +[+57 to maximum Mana]
     hit  0.085541 1 of 2 hit (+84 to maximum Life + +44 to maximum Energy Shield) | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[+84 to maximum Life] +[+44 to maximum Energy Shield]
     hit  0.506582 Mid (+57 to maximum Mana + +64 to maximum Life) | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[+57 to maximum Mana] +[+64 to maximum Life]
@@ -8448,7 +8448,7 @@
     odds 0.617600 +43% to Cold Resistance worth 15.0075
     odds 0.304300 +15% to all Elemental Resistances worth 15.0075
     odds 0.239700 +24% to Chaos Resistance worth 15.0075
-  catalysed_exalt_open_p | EXALT | Sinistral + Neural Cat. Gr. Exalt | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P2) | P2 | Q20% Neural Catalyst (consumes Q) | 0.3289d | zero risk
+  catalysed_exalt_open_p | EXALT | Sinistral + Neural Cat. + Catalysing + Gr. Exalt | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P2) | P2 | Q20% Neural Catalyst (consumes Q) | 0.3289d | zero risk
     hit  0.781250 Cat Exalt +57 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+57 to maximum Mana]
     hit  0.125000 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[Adds 22 to 34 Fire damage to Attacks]
     miss 0.093750 Miss +44 to maximum Energy Shield | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+44 to maximum Energy Shield]
@@ -8459,7 +8459,7 @@
     odds 0.125000 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.052100 +44 to maximum Energy Shield worth 15.0075
     odds 0.041700 Minions deal 23% increased Damage worth 15.0075
-  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S2) | S2 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
+  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S2) | S2 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
     hit  0.384615 Cat Exalt 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[10% increased Light Radius]
     hit  0.336538 Mid +24% to Chaos Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+24% to Chaos Resistance]
     miss 0.278846 Miss +43% to Cold Resistance | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+43% to Cold Resistance]
@@ -8470,7 +8470,7 @@
     odds 0.336500 +24% to Chaos Resistance worth 15.0075
     odds 0.192300 +43% to Cold Resistance worth 15.0075
     odds 0.086500 +15% to all Elemental Resistances worth 15.0075
-  catalysed_greater_exaltation_mixed | EXALT | Neural Cat. + Gr. Exaltation | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (2P/2S) | 2P/2S | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
+  catalysed_greater_exaltation_mixed | EXALT | Neural Cat. + Catalysing + Gr. Exaltation | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (2P/2S) | 2P/2S | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
     hit  0.245637 Both hit (+57 to maximum Mana + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+57 to maximum Mana] +[10% increased Light Radius]
     hit  0.556529 1 of 2 hit (+57 to maximum Mana + Adds 22 to 34 Fire damage to Attacks) | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+57 to maximum Mana] +[Adds 22 to 34 Fire damage to Attacks]
     hit  0.116307 1 of 2 hit (Adds 22 to 34 Fire damage to Attacks + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[Adds 22 to 34 Fire damage to Attacks] +[10% increased Light Radius]
@@ -8485,7 +8485,7 @@
     odds 0.192200 +43% to Cold Resistance worth 15.0075
     odds 0.116800 +44 to maximum Energy Shield worth 15.0075
     odds 0.093600 Minions deal 23% increased Damage worth 15.0075
-  catalysed_greater_exaltation_sin_2p | EXALT | Sinistral + Neural Cat. + Gr. Exaltation | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P2+P3) | P2+P3 | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3676d | zero risk
+  catalysed_greater_exaltation_sin_2p | EXALT | Sinistral + Neural Cat. + Catalysing + Gr. Exaltation | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P2+P3) | P2+P3 | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3676d | zero risk
     hit  0.558036 Cat 2x Exalt (+57 to maximum Mana + Adds 22 to 34 Fire damage to Attacks) | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+57 to maximum Mana] +[Adds 22 to 34 Fire damage to Attacks]
     hit  0.411715 1 of 2 hit (+57 to maximum Mana + +44 to maximum Energy Shield) | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+57 to maximum Mana] +[+44 to maximum Energy Shield]
     hit  0.025696 Mid (Adds 22 to 34 Fire damage to Attacks + +44 to maximum Energy Shield) | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[Adds 22 to 34 Fire damage to Attacks] +[+44 to maximum Energy Shield]
@@ -8497,7 +8497,7 @@
     odds 0.583700 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.247800 +44 to maximum Energy Shield worth 15.0075
     odds 0.198700 Minions deal 23% increased Damage worth 15.0075
-  catalysed_greater_exaltation_dex_2s | EXALT | Dextral + Chayula's Cat. + Gr. Exaltation | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (S2+S3) | S2+S3 | Q20% Chayula's Catalyst x2 mods (consumes Q once) | 0.4031d | zero risk
+  catalysed_greater_exaltation_dex_2s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exaltation | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (S2+S3) | S2+S3 | Q20% Chayula's Catalyst x2 mods (consumes Q once) | 0.4031d | zero risk
     hit  0.405431 Cat 2x Exalt (10% increased Light Radius + +24% to Chaos Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[10% increased Light Radius] +[+24% to Chaos Resistance]
     hit  0.302291 1 of 2 hit (10% increased Light Radius + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[10% increased Light Radius] +[+43% to Cold Resistance]
     hit  0.253454 Mid (+24% to Chaos Resistance + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+24% to Chaos Resistance] +[+43% to Cold Resistance]
@@ -8768,7 +8768,7 @@
     odds 0.617600 +43% to Cold Resistance worth 15.0075
     odds 0.304300 +15% to all Elemental Resistances worth 15.0075
     odds 0.239700 +24% to Chaos Resistance worth 15.0075
-  catalysed_exalt_open_p | EXALT | Sinistral + Carapace Cat. Gr. Exalt | Q20% Carapace Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P2) | P2 | Q20% Carapace Catalyst (consumes Q) | 0.3289d | zero risk
+  catalysed_exalt_open_p | EXALT | Sinistral + Carapace Cat. + Catalysing + Gr. Exalt | Q20% Carapace Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P2) | P2 | Q20% Carapace Catalyst (consumes Q) | 0.3289d | zero risk
     hit  0.446429 Cat Exalt +44 to maximum Energy Shield | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+44 to maximum Energy Shield]
     miss 0.553571 Miss +57 to maximum Mana | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+57 to maximum Mana]
     step Apply ~10x Carapace Catalyst to Q20% (consumed on slam)
@@ -8778,7 +8778,7 @@
     odds 0.267900 +57 to maximum Mana worth 15.0075
     odds 0.214300 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.071400 Minions deal 23% increased Damage worth 15.0075
-  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S2) | S2 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
+  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S2) | S2 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
     hit  0.384615 Cat Exalt 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[10% increased Light Radius]
     hit  0.336538 Mid +24% to Chaos Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+24% to Chaos Resistance]
     miss 0.278846 Miss +43% to Cold Resistance | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+43% to Cold Resistance]
@@ -8789,7 +8789,7 @@
     odds 0.336500 +24% to Chaos Resistance worth 15.0075
     odds 0.192300 +43% to Cold Resistance worth 15.0075
     odds 0.086500 +15% to all Elemental Resistances worth 15.0075
-  catalysed_greater_exaltation_mixed | EXALT | Carapace Cat. + Gr. Exaltation | Q20% Carapace Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (2P/2S) | 2P/2S | Q20% Carapace Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
+  catalysed_greater_exaltation_mixed | EXALT | Carapace Cat. + Catalysing + Gr. Exaltation | Q20% Carapace Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (2P/2S) | 2P/2S | Q20% Carapace Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
     hit  0.136522 Both hit (+44 to maximum Energy Shield + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+44 to maximum Energy Shield] +[10% increased Light Radius]
     hit  0.350888 1 of 2 hit (+44 to maximum Energy Shield + +57 to maximum Mana) | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+44 to maximum Energy Shield] +[+57 to maximum Mana]
     hit  0.270924 1 of 2 hit (+57 to maximum Mana + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+57 to maximum Mana] +[10% increased Light Radius]
@@ -8804,7 +8804,7 @@
     odds 0.268000 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.227800 +43% to Cold Resistance worth 15.0075
     odds 0.105700 +15% to all Elemental Resistances worth 15.0075
-  catalysed_greater_exaltation_sin_2p | EXALT | Sinistral + Carapace Cat. + Gr. Exaltation | Q20% Carapace Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P2+P3) | P2+P3 | Q20% Carapace Catalyst x2 mods (consumes Q once) | 0.3676d | zero risk
+  catalysed_greater_exaltation_sin_2p | EXALT | Sinistral + Carapace Cat. + Catalysing + Gr. Exaltation | Q20% Carapace Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P2+P3) | P2+P3 | Q20% Carapace Catalyst x2 mods (consumes Q once) | 0.3676d | zero risk
     hit  0.765850 1 of 2 hit (+44 to maximum Energy Shield + +57 to maximum Mana) | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+44 to maximum Energy Shield] +[+57 to maximum Mana]
     miss 0.234150 Miss both (+57 to maximum Mana + Adds 22 to 34 Fire damage to Attacks) | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+57 to maximum Mana] +[Adds 22 to 34 Fire damage to Attacks]
     step Apply ~10x Carapace Catalyst to Q20% (consumed on slam)
@@ -8814,7 +8814,7 @@
     odds 0.577500 +57 to maximum Mana worth 15.0075
     odds 0.482000 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.174600 Minions deal 23% increased Damage worth 15.0075
-  catalysed_greater_exaltation_dex_2s | EXALT | Dextral + Chayula's Cat. + Gr. Exaltation | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (S2+S3) | S2+S3 | Q20% Chayula's Catalyst x2 mods (consumes Q once) | 0.4031d | zero risk
+  catalysed_greater_exaltation_dex_2s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exaltation | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (S2+S3) | S2+S3 | Q20% Chayula's Catalyst x2 mods (consumes Q once) | 0.4031d | zero risk
     hit  0.405431 Cat 2x Exalt (10% increased Light Radius + +24% to Chaos Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[10% increased Light Radius] +[+24% to Chaos Resistance]
     hit  0.302291 1 of 2 hit (10% increased Light Radius + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[10% increased Light Radius] +[+43% to Cold Resistance]
     hit  0.253454 Mid (+24% to Chaos Resistance + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+24% to Chaos Resistance] +[+43% to Cold Resistance]
@@ -9091,7 +9091,7 @@
     odds 0.617600 +43% to Cold Resistance worth 1.0005
     odds 0.304300 +15% to all Elemental Resistances worth 1.0005
     odds 0.239700 +24% to Chaos Resistance worth 1.0005
-  catalysed_exalt_open_p | EXALT | Sinistral + Neural Cat. Gr. Exalt | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P2) | P2 | Q20% Neural Catalyst (consumes Q) | 0.3289d | zero risk
+  catalysed_exalt_open_p | EXALT | Sinistral + Neural Cat. + Catalysing + Gr. Exalt | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P2) | P2 | Q20% Neural Catalyst (consumes Q) | 0.3289d | zero risk
     hit  0.781250 Cat Exalt +57 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+57 to maximum Mana]
     hit  0.125000 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[Adds 22 to 34 Fire damage to Attacks]
     miss 0.093750 Miss +44 to maximum Energy Shield | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+44 to maximum Energy Shield]
@@ -9102,7 +9102,7 @@
     odds 0.125000 Adds 22 to 34 Fire damage to Attacks worth 1.0005
     odds 0.052100 +44 to maximum Energy Shield worth 1.0005
     odds 0.041700 Minions deal 23% increased Damage worth 1.0005
-  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S2) | S2 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
+  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S2) | S2 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
     hit  0.384615 Cat Exalt 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[10% increased Light Radius]
     hit  0.336538 Mid +24% to Chaos Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+24% to Chaos Resistance]
     miss 0.278846 Miss +43% to Cold Resistance | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+43% to Cold Resistance]
@@ -9113,7 +9113,7 @@
     odds 0.336500 +24% to Chaos Resistance worth 1.0005
     odds 0.192300 +43% to Cold Resistance worth 1.0005
     odds 0.086500 +15% to all Elemental Resistances worth 1.0005
-  catalysed_greater_exaltation_mixed | EXALT | Neural Cat. + Gr. Exaltation | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (2P/2S) | 2P/2S | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
+  catalysed_greater_exaltation_mixed | EXALT | Neural Cat. + Catalysing + Gr. Exaltation | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (2P/2S) | 2P/2S | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
     hit  0.245637 Both hit (+57 to maximum Mana + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+57 to maximum Mana] +[10% increased Light Radius]
     hit  0.556529 1 of 2 hit (+57 to maximum Mana + Adds 22 to 34 Fire damage to Attacks) | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+57 to maximum Mana] +[Adds 22 to 34 Fire damage to Attacks]
     hit  0.116307 1 of 2 hit (Adds 22 to 34 Fire damage to Attacks + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[Adds 22 to 34 Fire damage to Attacks] +[10% increased Light Radius]
@@ -9128,7 +9128,7 @@
     odds 0.192200 +43% to Cold Resistance worth 1.0005
     odds 0.116800 +44 to maximum Energy Shield worth 1.0005
     odds 0.093600 Minions deal 23% increased Damage worth 1.0005
-  catalysed_greater_exaltation_sin_2p | EXALT | Sinistral + Neural Cat. + Gr. Exaltation | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P2+P3) | P2+P3 | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3676d | zero risk
+  catalysed_greater_exaltation_sin_2p | EXALT | Sinistral + Neural Cat. + Catalysing + Gr. Exaltation | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P2+P3) | P2+P3 | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3676d | zero risk
     hit  0.558036 Cat 2x Exalt (+57 to maximum Mana + Adds 22 to 34 Fire damage to Attacks) | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+57 to maximum Mana] +[Adds 22 to 34 Fire damage to Attacks]
     hit  0.411715 1 of 2 hit (+57 to maximum Mana + +44 to maximum Energy Shield) | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+57 to maximum Mana] +[+44 to maximum Energy Shield]
     hit  0.025696 Mid (Adds 22 to 34 Fire damage to Attacks + +44 to maximum Energy Shield) | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[Adds 22 to 34 Fire damage to Attacks] +[+44 to maximum Energy Shield]
@@ -9140,7 +9140,7 @@
     odds 0.583700 Adds 22 to 34 Fire damage to Attacks worth 1.0005
     odds 0.247800 +44 to maximum Energy Shield worth 1.0005
     odds 0.198700 Minions deal 23% increased Damage worth 1.0005
-  catalysed_greater_exaltation_dex_2s | EXALT | Dextral + Chayula's Cat. + Gr. Exaltation | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (S2+S3) | S2+S3 | Q20% Chayula's Catalyst x2 mods (consumes Q once) | 0.4031d | zero risk
+  catalysed_greater_exaltation_dex_2s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exaltation | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (S2+S3) | S2+S3 | Q20% Chayula's Catalyst x2 mods (consumes Q once) | 0.4031d | zero risk
     hit  0.405431 Cat 2x Exalt (10% increased Light Radius + +24% to Chaos Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[10% increased Light Radius] +[+24% to Chaos Resistance]
     hit  0.302291 1 of 2 hit (10% increased Light Radius + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[10% increased Light Radius] +[+43% to Cold Resistance]
     hit  0.253454 Mid (+24% to Chaos Resistance + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+24% to Chaos Resistance] +[+43% to Cold Resistance]
@@ -9330,7 +9330,7 @@
     odds 0.617600 +43% to Cold Resistance worth 15.0075
     odds 0.304300 +15% to all Elemental Resistances worth 15.0075
     odds 0.239700 +24% to Chaos Resistance worth 15.0075
-  catalysed_exalt_open_p | EXALT | Sinistral + Neural Cat. Gr. Exalt | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P2) | P2 | Q20% Neural Catalyst (consumes Q) | 0.3289d | zero risk
+  catalysed_exalt_open_p | EXALT | Sinistral + Neural Cat. + Catalysing + Gr. Exalt | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P2) | P2 | Q20% Neural Catalyst (consumes Q) | 0.3289d | zero risk
     hit  0.781250 Cat Exalt +57 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[+57 to maximum Mana]
     hit  0.125000 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[Adds 22 to 34 Fire damage to Attacks]
     miss 0.093750 Miss +44 to maximum Energy Shield | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[+44 to maximum Energy Shield]
@@ -9341,7 +9341,7 @@
     odds 0.125000 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.052100 +44 to maximum Energy Shield worth 15.0075
     odds 0.041700 Minions deal 23% increased Damage worth 15.0075
-  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S2) | S2 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
+  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S2) | S2 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
     hit  0.384615 Cat Exalt 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[10% increased Light Radius]
     hit  0.336538 Mid +24% to Chaos Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[+24% to Chaos Resistance]
     miss 0.278846 Miss +43% to Cold Resistance | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[+43% to Cold Resistance]
@@ -9352,7 +9352,7 @@
     odds 0.336500 +24% to Chaos Resistance worth 15.0075
     odds 0.192300 +43% to Cold Resistance worth 15.0075
     odds 0.086500 +15% to all Elemental Resistances worth 15.0075
-  catalysed_greater_exaltation_mixed | EXALT | Neural Cat. + Gr. Exaltation | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (2P/2S) | 2P/2S | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
+  catalysed_greater_exaltation_mixed | EXALT | Neural Cat. + Catalysing + Gr. Exaltation | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (2P/2S) | 2P/2S | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
     hit  0.245637 Both hit (+57 to maximum Mana + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[+57 to maximum Mana] +[10% increased Light Radius]
     hit  0.556529 1 of 2 hit (+57 to maximum Mana + Adds 22 to 34 Fire damage to Attacks) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[+57 to maximum Mana] +[Adds 22 to 34 Fire damage to Attacks]
     hit  0.116307 1 of 2 hit (Adds 22 to 34 Fire damage to Attacks + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[Adds 22 to 34 Fire damage to Attacks] +[10% increased Light Radius]
@@ -9367,7 +9367,7 @@
     odds 0.192200 +43% to Cold Resistance worth 15.0075
     odds 0.116800 +44 to maximum Energy Shield worth 15.0075
     odds 0.093600 Minions deal 23% increased Damage worth 15.0075
-  catalysed_greater_exaltation_sin_2p | EXALT | Sinistral + Neural Cat. + Gr. Exaltation | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P2+P3) | P2+P3 | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3676d | zero risk
+  catalysed_greater_exaltation_sin_2p | EXALT | Sinistral + Neural Cat. + Catalysing + Gr. Exaltation | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P2+P3) | P2+P3 | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3676d | zero risk
     hit  0.558036 Cat 2x Exalt (+57 to maximum Mana + Adds 22 to 34 Fire damage to Attacks) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[+57 to maximum Mana] +[Adds 22 to 34 Fire damage to Attacks]
     hit  0.411715 1 of 2 hit (+57 to maximum Mana + +44 to maximum Energy Shield) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[+57 to maximum Mana] +[+44 to maximum Energy Shield]
     hit  0.025696 Mid (Adds 22 to 34 Fire damage to Attacks + +44 to maximum Energy Shield) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[Adds 22 to 34 Fire damage to Attacks] +[+44 to maximum Energy Shield]
@@ -9379,7 +9379,7 @@
     odds 0.583700 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.247800 +44 to maximum Energy Shield worth 15.0075
     odds 0.198700 Minions deal 23% increased Damage worth 15.0075
-  catalysed_greater_exaltation_dex_2s | EXALT | Dextral + Chayula's Cat. + Gr. Exaltation | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (S2+S3) | S2+S3 | Q20% Chayula's Catalyst x2 mods (consumes Q once) | 0.4031d | zero risk
+  catalysed_greater_exaltation_dex_2s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exaltation | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (S2+S3) | S2+S3 | Q20% Chayula's Catalyst x2 mods (consumes Q once) | 0.4031d | zero risk
     hit  0.405431 Cat 2x Exalt (10% increased Light Radius + +24% to Chaos Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[10% increased Light Radius] +[+24% to Chaos Resistance]
     hit  0.302291 1 of 2 hit (10% increased Light Radius + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[10% increased Light Radius] +[+43% to Cold Resistance]
     hit  0.253454 Mid (+24% to Chaos Resistance + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[+24% to Chaos Resistance] +[+43% to Cold Resistance]
@@ -9584,7 +9584,7 @@
     odds 0.617600 +43% to Cold Resistance worth 15.0075
     odds 0.304300 +15% to all Elemental Resistances worth 15.0075
     odds 0.239700 +24% to Chaos Resistance worth 15.0075
-  catalysed_exalt_open_p | EXALT | Sinistral + Carapace Cat. Gr. Exalt | Q20% Carapace Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P2) | P2 | Q20% Carapace Catalyst (consumes Q) | 0.3289d | zero risk
+  catalysed_exalt_open_p | EXALT | Sinistral + Carapace Cat. + Catalysing + Gr. Exalt | Q20% Carapace Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P2) | P2 | Q20% Carapace Catalyst (consumes Q) | 0.3289d | zero risk
     hit  0.446429 Cat Exalt +44 to maximum Energy Shield | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[+44 to maximum Energy Shield]
     miss 0.553571 Miss +57 to maximum Mana | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[+57 to maximum Mana]
     step Apply ~10x Carapace Catalyst to Q20% (consumed on slam)
@@ -9594,7 +9594,7 @@
     odds 0.267900 +57 to maximum Mana worth 15.0075
     odds 0.214300 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.071400 Minions deal 23% increased Damage worth 15.0075
-  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S2) | S2 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
+  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S2) | S2 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
     hit  0.384615 Cat Exalt 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[10% increased Light Radius]
     hit  0.336538 Mid +24% to Chaos Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[+24% to Chaos Resistance]
     miss 0.278846 Miss +43% to Cold Resistance | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[+43% to Cold Resistance]
@@ -9605,7 +9605,7 @@
     odds 0.336500 +24% to Chaos Resistance worth 15.0075
     odds 0.192300 +43% to Cold Resistance worth 15.0075
     odds 0.086500 +15% to all Elemental Resistances worth 15.0075
-  catalysed_greater_exaltation_mixed | EXALT | Carapace Cat. + Gr. Exaltation | Q20% Carapace Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (2P/2S) | 2P/2S | Q20% Carapace Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
+  catalysed_greater_exaltation_mixed | EXALT | Carapace Cat. + Catalysing + Gr. Exaltation | Q20% Carapace Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (2P/2S) | 2P/2S | Q20% Carapace Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
     hit  0.136522 Both hit (+44 to maximum Energy Shield + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[+44 to maximum Energy Shield] +[10% increased Light Radius]
     hit  0.350888 1 of 2 hit (+44 to maximum Energy Shield + +57 to maximum Mana) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[+44 to maximum Energy Shield] +[+57 to maximum Mana]
     hit  0.270924 1 of 2 hit (+57 to maximum Mana + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[+57 to maximum Mana] +[10% increased Light Radius]
@@ -9620,7 +9620,7 @@
     odds 0.268000 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.227800 +43% to Cold Resistance worth 15.0075
     odds 0.105700 +15% to all Elemental Resistances worth 15.0075
-  catalysed_greater_exaltation_sin_2p | EXALT | Sinistral + Carapace Cat. + Gr. Exaltation | Q20% Carapace Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P2+P3) | P2+P3 | Q20% Carapace Catalyst x2 mods (consumes Q once) | 0.3676d | zero risk
+  catalysed_greater_exaltation_sin_2p | EXALT | Sinistral + Carapace Cat. + Catalysing + Gr. Exaltation | Q20% Carapace Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P2+P3) | P2+P3 | Q20% Carapace Catalyst x2 mods (consumes Q once) | 0.3676d | zero risk
     hit  0.765850 1 of 2 hit (+44 to maximum Energy Shield + +57 to maximum Mana) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[+44 to maximum Energy Shield] +[+57 to maximum Mana]
     miss 0.234150 Miss both (+57 to maximum Mana + Adds 22 to 34 Fire damage to Attacks) | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[+57 to maximum Mana] +[Adds 22 to 34 Fire damage to Attacks]
     step Apply ~10x Carapace Catalyst to Q20% (consumed on slam)
@@ -9630,7 +9630,7 @@
     odds 0.577500 +57 to maximum Mana worth 15.0075
     odds 0.482000 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.174600 Minions deal 23% increased Damage worth 15.0075
-  catalysed_greater_exaltation_dex_2s | EXALT | Dextral + Chayula's Cat. + Gr. Exaltation | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (S2+S3) | S2+S3 | Q20% Chayula's Catalyst x2 mods (consumes Q once) | 0.4031d | zero risk
+  catalysed_greater_exaltation_dex_2s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exaltation | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (S2+S3) | S2+S3 | Q20% Chayula's Catalyst x2 mods (consumes Q once) | 0.4031d | zero risk
     hit  0.405431 Cat 2x Exalt (10% increased Light Radius + +24% to Chaos Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[10% increased Light Radius] +[+24% to Chaos Resistance]
     hit  0.302291 1 of 2 hit (10% increased Light Radius + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[10% increased Light Radius] +[+43% to Cold Resistance]
     hit  0.253454 Mid (+24% to Chaos Resistance + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[+24% to Chaos Resistance] +[+43% to Cold Resistance]
@@ -9826,7 +9826,7 @@
     odds 0.617600 +43% to Cold Resistance worth 1.0005
     odds 0.304300 +15% to all Elemental Resistances worth 1.0005
     odds 0.239700 +24% to Chaos Resistance worth 1.0005
-  catalysed_exalt_open_p | EXALT | Sinistral + Neural Cat. Gr. Exalt | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P2) | P2 | Q20% Neural Catalyst (consumes Q) | 0.3289d | zero risk
+  catalysed_exalt_open_p | EXALT | Sinistral + Neural Cat. + Catalysing + Gr. Exalt | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P2) | P2 | Q20% Neural Catalyst (consumes Q) | 0.3289d | zero risk
     hit  0.781250 Cat Exalt +57 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[+57 to maximum Mana]
     hit  0.125000 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[Adds 22 to 34 Fire damage to Attacks]
     miss 0.093750 Miss +44 to maximum Energy Shield | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[+44 to maximum Energy Shield]
@@ -9837,7 +9837,7 @@
     odds 0.125000 Adds 22 to 34 Fire damage to Attacks worth 1.0005
     odds 0.052100 +44 to maximum Energy Shield worth 1.0005
     odds 0.041700 Minions deal 23% increased Damage worth 1.0005
-  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S2) | S2 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
+  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S2) | S2 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
     hit  0.384615 Cat Exalt 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[10% increased Light Radius]
     hit  0.336538 Mid +24% to Chaos Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[+24% to Chaos Resistance]
     miss 0.278846 Miss +43% to Cold Resistance | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[+43% to Cold Resistance]
@@ -9848,7 +9848,7 @@
     odds 0.336500 +24% to Chaos Resistance worth 1.0005
     odds 0.192300 +43% to Cold Resistance worth 1.0005
     odds 0.086500 +15% to all Elemental Resistances worth 1.0005
-  catalysed_greater_exaltation_mixed | EXALT | Neural Cat. + Gr. Exaltation | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (2P/2S) | 2P/2S | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
+  catalysed_greater_exaltation_mixed | EXALT | Neural Cat. + Catalysing + Gr. Exaltation | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (2P/2S) | 2P/2S | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
     hit  0.245637 Both hit (+57 to maximum Mana + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[+57 to maximum Mana] +[10% increased Light Radius]
     hit  0.556529 1 of 2 hit (+57 to maximum Mana + Adds 22 to 34 Fire damage to Attacks) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[+57 to maximum Mana] +[Adds 22 to 34 Fire damage to Attacks]
     hit  0.116307 1 of 2 hit (Adds 22 to 34 Fire damage to Attacks + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[Adds 22 to 34 Fire damage to Attacks] +[10% increased Light Radius]
@@ -9863,7 +9863,7 @@
     odds 0.192200 +43% to Cold Resistance worth 1.0005
     odds 0.116800 +44 to maximum Energy Shield worth 1.0005
     odds 0.093600 Minions deal 23% increased Damage worth 1.0005
-  catalysed_greater_exaltation_sin_2p | EXALT | Sinistral + Neural Cat. + Gr. Exaltation | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P2+P3) | P2+P3 | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3676d | zero risk
+  catalysed_greater_exaltation_sin_2p | EXALT | Sinistral + Neural Cat. + Catalysing + Gr. Exaltation | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P2+P3) | P2+P3 | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3676d | zero risk
     hit  0.558036 Cat 2x Exalt (+57 to maximum Mana + Adds 22 to 34 Fire damage to Attacks) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[+57 to maximum Mana] +[Adds 22 to 34 Fire damage to Attacks]
     hit  0.411715 1 of 2 hit (+57 to maximum Mana + +44 to maximum Energy Shield) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[+57 to maximum Mana] +[+44 to maximum Energy Shield]
     hit  0.025696 Mid (Adds 22 to 34 Fire damage to Attacks + +44 to maximum Energy Shield) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[Adds 22 to 34 Fire damage to Attacks] +[+44 to maximum Energy Shield]
@@ -9875,7 +9875,7 @@
     odds 0.583700 Adds 22 to 34 Fire damage to Attacks worth 1.0005
     odds 0.247800 +44 to maximum Energy Shield worth 1.0005
     odds 0.198700 Minions deal 23% increased Damage worth 1.0005
-  catalysed_greater_exaltation_dex_2s | EXALT | Dextral + Chayula's Cat. + Gr. Exaltation | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (S2+S3) | S2+S3 | Q20% Chayula's Catalyst x2 mods (consumes Q once) | 0.4031d | zero risk
+  catalysed_greater_exaltation_dex_2s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exaltation | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (S2+S3) | S2+S3 | Q20% Chayula's Catalyst x2 mods (consumes Q once) | 0.4031d | zero risk
     hit  0.405431 Cat 2x Exalt (10% increased Light Radius + +24% to Chaos Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[10% increased Light Radius] +[+24% to Chaos Resistance]
     hit  0.302291 1 of 2 hit (10% increased Light Radius + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[10% increased Light Radius] +[+43% to Cold Resistance]
     hit  0.253454 Mid (+24% to Chaos Resistance + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Desecrated Suffix Modifier "Snapshot" (Tier: 1) }] -[4(3-6)% increased Skill Speed] +[+82 to maximum Life] +[4% increased Skill Speed (desecrated)] +[+24% to Chaos Resistance] +[+43% to Cold Resistance]
@@ -10076,7 +10076,7 @@
     step Exact poe2db pool (2 mods): +45 to Spirit (100.0%) · +70 to Accuracy Rating (100.0%)
     odds 1.000000 +45 to Spirit worth 15.0075
     odds 1.000000 +70 to Accuracy Rating worth 15.0075
-  catalysed_exalt_open_p | EXALT | Sinistral + Reaver Cat. Gr. Exalt | Q20% Reaver Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P2) | P2 | Q20% Reaver Catalyst (consumes Q) | 0.3289d | zero risk
+  catalysed_exalt_open_p | EXALT | Sinistral + Reaver Cat. + Catalysing + Gr. Exalt | Q20% Reaver Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P2) | P2 | Q20% Reaver Catalyst (consumes Q) | 0.3289d | zero risk
     hit  0.958904 Cat Exalt +70 to Accuracy Rating | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+70 to Accuracy Rating]
     miss 0.041096 Miss +45 to Spirit | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+45 to Spirit]
     step Apply ~10x Reaver Catalyst to Q20% (consumed on slam)
@@ -10084,13 +10084,13 @@
     step Estimated odds from the poe2db pool (2 mods; assumes Catalysing Exaltation weight boost): +70 to Accuracy Rating (95.9%) · +45 to Spirit (4.1%)
     odds 0.958900 +70 to Accuracy Rating worth 15.0075
     odds 0.041100 +45 to Spirit worth 15.0075
-  catalysed_exalt_open_s | EXALT | Dextral + Necrotic Cat. Gr. Exalt | Q20% Necrotic Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S2) | S2 | Q20% Necrotic Catalyst (consumes Q) | 0.5956d | zero risk
+  catalysed_exalt_open_s | EXALT | Dextral + Necrotic Cat. + Catalysing + Gr. Exalt | Q20% Necrotic Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S2) | S2 | Q20% Necrotic Catalyst (consumes Q) | 0.5956d | zero risk
     hit  1.000000 Cat Exalt +3 to Level of all Minion Skills | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+3 to Level of all Minion Skills]
     step Apply ~10x Necrotic Catalyst to Q20% (consumed on slam)
     step Activate Omen of Dextral Exaltation + Omen of Catalysing Exaltation + Greater Exalted Orb into open S2
     step Estimated odds from the poe2db pool (1 mods; assumes Catalysing Exaltation weight boost): +3 to Level of all Minion Skills (100.0%)
     odds 1.000000 +3 to Level of all Minion Skills worth 15.0075
-  catalysed_greater_exaltation_mixed | EXALT | Reaver Cat. + Gr. Exaltation | Q20% Reaver Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (2P/2S) | 2P/2S | Q20% Reaver Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
+  catalysed_greater_exaltation_mixed | EXALT | Reaver Cat. + Catalysing + Gr. Exaltation | Q20% Reaver Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (2P/2S) | 2P/2S | Q20% Reaver Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
     hit  0.213614 Both hit (+70 to Accuracy Rating + +3 to Level of all Minion Skills) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+70 to Accuracy Rating] +[+3 to Level of all Minion Skills]
     hit  0.777231 1 of 2 hit (+70 to Accuracy Rating + +45 to Spirit) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+70 to Accuracy Rating] +[+45 to Spirit]
     hit  0.009155 1 of 2 hit (+45 to Spirit + +3 to Level of all Minion Skills) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+45 to Spirit] +[+3 to Level of all Minion Skills]
@@ -10100,7 +10100,7 @@
     odds 0.990800 +70 to Accuracy Rating worth 15.0075
     odds 0.786400 +45 to Spirit worth 15.0075
     odds 0.222800 +3 to Level of all Minion Skills worth 15.0075
-  catalysed_greater_exaltation_sin_2p | EXALT | Sinistral + Reaver Cat. + Gr. Exaltation | Q20% Reaver Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P2+P3) | P2+P3 | Q20% Reaver Catalyst x2 mods (consumes Q once) | 0.3676d | zero risk
+  catalysed_greater_exaltation_sin_2p | EXALT | Sinistral + Reaver Cat. + Catalysing + Gr. Exaltation | Q20% Reaver Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P2+P3) | P2+P3 | Q20% Reaver Catalyst x2 mods (consumes Q once) | 0.3676d | zero risk
     hit  1.000000 1 of 2 hit (+70 to Accuracy Rating + +45 to Spirit) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+70 to Accuracy Rating] +[+45 to Spirit]
     step Apply ~10x Reaver Catalyst to Q20% (consumed on slam)
     step Activate Omen of Sinistral Exaltation + Omen of Catalysing Exaltation + Omen of Greater Exaltation + Greater Exalted Orb (boosts BOTH mods in P2+P3)
@@ -10311,7 +10311,7 @@
     step Exact poe2db pool (2 mods): +45 to Spirit (100.0%) · +70 to Accuracy Rating (100.0%)
     odds 1.000000 +45 to Spirit worth 15.0075
     odds 1.000000 +70 to Accuracy Rating worth 15.0075
-  catalysed_exalt_open_p | EXALT | Sinistral + Reaver Cat. Gr. Exalt | Q20% Reaver Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P2) | P2 | Q20% Reaver Catalyst (consumes Q) | 0.3289d | zero risk
+  catalysed_exalt_open_p | EXALT | Sinistral + Reaver Cat. + Catalysing + Gr. Exalt | Q20% Reaver Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P2) | P2 | Q20% Reaver Catalyst (consumes Q) | 0.3289d | zero risk
     hit  0.958904 Cat Exalt +70 to Accuracy Rating | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+70 to Accuracy Rating]
     miss 0.041096 Miss +45 to Spirit | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+45 to Spirit]
     step Apply ~10x Reaver Catalyst to Q20% (consumed on slam)
@@ -10319,13 +10319,13 @@
     step Estimated odds from the poe2db pool (2 mods; assumes Catalysing Exaltation weight boost): +70 to Accuracy Rating (95.9%) · +45 to Spirit (4.1%)
     odds 0.958900 +70 to Accuracy Rating worth 15.0075
     odds 0.041100 +45 to Spirit worth 15.0075
-  catalysed_exalt_open_s | EXALT | Dextral + Necrotic Cat. Gr. Exalt | Q20% Necrotic Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S2) | S2 | Q20% Necrotic Catalyst (consumes Q) | 0.5956d | zero risk
+  catalysed_exalt_open_s | EXALT | Dextral + Necrotic Cat. + Catalysing + Gr. Exalt | Q20% Necrotic Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S2) | S2 | Q20% Necrotic Catalyst (consumes Q) | 0.5956d | zero risk
     hit  1.000000 Cat Exalt +3 to Level of all Minion Skills | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+3 to Level of all Minion Skills]
     step Apply ~10x Necrotic Catalyst to Q20% (consumed on slam)
     step Activate Omen of Dextral Exaltation + Omen of Catalysing Exaltation + Greater Exalted Orb into open S2
     step Estimated odds from the poe2db pool (1 mods; assumes Catalysing Exaltation weight boost): +3 to Level of all Minion Skills (100.0%)
     odds 1.000000 +3 to Level of all Minion Skills worth 15.0075
-  catalysed_greater_exaltation_mixed | EXALT | Reaver Cat. + Gr. Exaltation | Q20% Reaver Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (2P/2S) | 2P/2S | Q20% Reaver Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
+  catalysed_greater_exaltation_mixed | EXALT | Reaver Cat. + Catalysing + Gr. Exaltation | Q20% Reaver Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (2P/2S) | 2P/2S | Q20% Reaver Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
     hit  0.213614 Both hit (+70 to Accuracy Rating + +3 to Level of all Minion Skills) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+70 to Accuracy Rating] +[+3 to Level of all Minion Skills]
     hit  0.777231 1 of 2 hit (+70 to Accuracy Rating + +45 to Spirit) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+70 to Accuracy Rating] +[+45 to Spirit]
     hit  0.009155 1 of 2 hit (+45 to Spirit + +3 to Level of all Minion Skills) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+45 to Spirit] +[+3 to Level of all Minion Skills]
@@ -10335,7 +10335,7 @@
     odds 0.990800 +70 to Accuracy Rating worth 15.0075
     odds 0.786400 +45 to Spirit worth 15.0075
     odds 0.222800 +3 to Level of all Minion Skills worth 15.0075
-  catalysed_greater_exaltation_sin_2p | EXALT | Sinistral + Reaver Cat. + Gr. Exaltation | Q20% Reaver Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P2+P3) | P2+P3 | Q20% Reaver Catalyst x2 mods (consumes Q once) | 0.3676d | zero risk
+  catalysed_greater_exaltation_sin_2p | EXALT | Sinistral + Reaver Cat. + Catalysing + Gr. Exaltation | Q20% Reaver Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P2+P3) | P2+P3 | Q20% Reaver Catalyst x2 mods (consumes Q once) | 0.3676d | zero risk
     hit  1.000000 1 of 2 hit (+70 to Accuracy Rating + +45 to Spirit) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+70 to Accuracy Rating] +[+45 to Spirit]
     step Apply ~10x Reaver Catalyst to Q20% (consumed on slam)
     step Activate Omen of Sinistral Exaltation + Omen of Catalysing Exaltation + Omen of Greater Exaltation + Greater Exalted Orb (boosts BOTH mods in P2+P3)
@@ -10528,7 +10528,7 @@
     step Exact poe2db pool (2 mods): +45 to Spirit (100.0%) · +70 to Accuracy Rating (100.0%)
     odds 1.000000 +45 to Spirit worth 1.0005
     odds 1.000000 +70 to Accuracy Rating worth 1.0005
-  catalysed_exalt_open_p | EXALT | Sinistral + Reaver Cat. Gr. Exalt | Q20% Reaver Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P2) | P2 | Q20% Reaver Catalyst (consumes Q) | 0.3289d | zero risk
+  catalysed_exalt_open_p | EXALT | Sinistral + Reaver Cat. + Catalysing + Gr. Exalt | Q20% Reaver Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P2) | P2 | Q20% Reaver Catalyst (consumes Q) | 0.3289d | zero risk
     hit  0.958904 Cat Exalt +70 to Accuracy Rating | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+70 to Accuracy Rating]
     miss 0.041096 Miss +45 to Spirit | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+45 to Spirit]
     step Apply ~10x Reaver Catalyst to Q20% (consumed on slam)
@@ -10536,13 +10536,13 @@
     step Estimated odds from the poe2db pool (2 mods; assumes Catalysing Exaltation weight boost): +70 to Accuracy Rating (95.9%) · +45 to Spirit (4.1%)
     odds 0.958900 +70 to Accuracy Rating worth 1.0005
     odds 0.041100 +45 to Spirit worth 1.0005
-  catalysed_exalt_open_s | EXALT | Dextral + Necrotic Cat. Gr. Exalt | Q20% Necrotic Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S2) | S2 | Q20% Necrotic Catalyst (consumes Q) | 0.5956d | zero risk
+  catalysed_exalt_open_s | EXALT | Dextral + Necrotic Cat. + Catalysing + Gr. Exalt | Q20% Necrotic Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S2) | S2 | Q20% Necrotic Catalyst (consumes Q) | 0.5956d | zero risk
     hit  1.000000 Cat Exalt +3 to Level of all Minion Skills | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+3 to Level of all Minion Skills]
     step Apply ~10x Necrotic Catalyst to Q20% (consumed on slam)
     step Activate Omen of Dextral Exaltation + Omen of Catalysing Exaltation + Greater Exalted Orb into open S2
     step Estimated odds from the poe2db pool (1 mods; assumes Catalysing Exaltation weight boost): +3 to Level of all Minion Skills (100.0%)
     odds 1.000000 +3 to Level of all Minion Skills worth 1.0005
-  catalysed_greater_exaltation_mixed | EXALT | Reaver Cat. + Gr. Exaltation | Q20% Reaver Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (2P/2S) | 2P/2S | Q20% Reaver Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
+  catalysed_greater_exaltation_mixed | EXALT | Reaver Cat. + Catalysing + Gr. Exaltation | Q20% Reaver Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (2P/2S) | 2P/2S | Q20% Reaver Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
     hit  0.213614 Both hit (+70 to Accuracy Rating + +3 to Level of all Minion Skills) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+70 to Accuracy Rating] +[+3 to Level of all Minion Skills]
     hit  0.777231 1 of 2 hit (+70 to Accuracy Rating + +45 to Spirit) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+70 to Accuracy Rating] +[+45 to Spirit]
     hit  0.009155 1 of 2 hit (+45 to Spirit + +3 to Level of all Minion Skills) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+45 to Spirit] +[+3 to Level of all Minion Skills]
@@ -10552,7 +10552,7 @@
     odds 0.990800 +70 to Accuracy Rating worth 1.0005
     odds 0.786400 +45 to Spirit worth 1.0005
     odds 0.222800 +3 to Level of all Minion Skills worth 1.0005
-  catalysed_greater_exaltation_sin_2p | EXALT | Sinistral + Reaver Cat. + Gr. Exaltation | Q20% Reaver Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P2+P3) | P2+P3 | Q20% Reaver Catalyst x2 mods (consumes Q once) | 0.3676d | zero risk
+  catalysed_greater_exaltation_sin_2p | EXALT | Sinistral + Reaver Cat. + Catalysing + Gr. Exaltation | Q20% Reaver Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P2+P3) | P2+P3 | Q20% Reaver Catalyst x2 mods (consumes Q once) | 0.3676d | zero risk
     hit  1.000000 1 of 2 hit (+70 to Accuracy Rating + +45 to Spirit) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+70 to Accuracy Rating] +[+45 to Spirit]
     step Apply ~10x Reaver Catalyst to Q20% (consumed on slam)
     step Activate Omen of Sinistral Exaltation + Omen of Catalysing Exaltation + Omen of Greater Exaltation + Greater Exalted Orb (boosts BOTH mods in P2+P3)
@@ -11991,7 +11991,7 @@
     odds 0.617600 +43% to Cold Resistance worth 15.0075
     odds 0.304300 +15% to all Elemental Resistances worth 15.0075
     odds 0.239700 +24% to Chaos Resistance worth 15.0075
-  catalysed_exalt_open_p | EXALT | Sinistral + Neural Cat. Gr. Exalt | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P3) | P3 | Q20% Neural Catalyst (consumes Q) | 0.3289d | zero risk
+  catalysed_exalt_open_p | EXALT | Sinistral + Neural Cat. + Catalysing + Gr. Exalt | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P3) | P3 | Q20% Neural Catalyst (consumes Q) | 0.3289d | zero risk
     hit  0.781250 Cat Exalt +57 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana]
     hit  0.125000 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks]
     miss 0.093750 Miss +44 to maximum Energy Shield | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+44 to maximum Energy Shield]
@@ -12002,7 +12002,7 @@
     odds 0.125000 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.052100 +44 to maximum Energy Shield worth 15.0075
     odds 0.041700 Minions deal 23% increased Damage worth 15.0075
-  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S1) | S1 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
+  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S1) | S1 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
     hit  0.384615 Cat Exalt 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius]
     hit  0.336538 Mid +24% to Chaos Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+24% to Chaos Resistance]
     miss 0.278846 Miss +43% to Cold Resistance | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+43% to Cold Resistance]
@@ -12013,7 +12013,7 @@
     odds 0.336500 +24% to Chaos Resistance worth 15.0075
     odds 0.192300 +43% to Cold Resistance worth 15.0075
     odds 0.086500 +15% to all Elemental Resistances worth 15.0075
-  catalysed_greater_exaltation_mixed | EXALT | Neural Cat. + Gr. Exaltation | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (1P/3S) | 1P/3S | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
+  catalysed_greater_exaltation_mixed | EXALT | Neural Cat. + Catalysing + Gr. Exaltation | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (1P/3S) | 1P/3S | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
     hit  0.387874 Both hit (+57 to maximum Mana + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana] +[10% increased Light Radius]
     hit  0.349086 1 of 2 hit (+57 to maximum Mana + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana] +[+43% to Cold Resistance]
     hit  0.156134 1 of 2 hit (Adds 22 to 34 Fire damage to Attacks + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks] +[10% increased Light Radius]
@@ -12028,7 +12028,7 @@
     odds 0.129000 +15% to all Elemental Resistances worth 15.0075
     odds 0.117900 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.100500 +24% to Chaos Resistance worth 15.0075
-  catalysed_greater_exaltation_dex_2s | EXALT | Dextral + Chayula's Cat. + Gr. Exaltation | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (S1+S2) | S1+S2 | Q20% Chayula's Catalyst x2 mods (consumes Q once) | 0.4031d | zero risk
+  catalysed_greater_exaltation_dex_2s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exaltation | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (S1+S2) | S1+S2 | Q20% Chayula's Catalyst x2 mods (consumes Q once) | 0.4031d | zero risk
     hit  0.405431 Cat 2x Exalt (10% increased Light Radius + +24% to Chaos Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius] +[+24% to Chaos Resistance]
     hit  0.302291 1 of 2 hit (10% increased Light Radius + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius] +[+43% to Cold Resistance]
     hit  0.253454 Mid (+24% to Chaos Resistance + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+24% to Chaos Resistance] +[+43% to Cold Resistance]
@@ -12156,7 +12156,7 @@
     odds 0.617600 +43% to Cold Resistance worth 15.0075
     odds 0.304300 +15% to all Elemental Resistances worth 15.0075
     odds 0.239700 +24% to Chaos Resistance worth 15.0075
-  catalysed_exalt_open_p | EXALT | Sinistral + Carapace Cat. Gr. Exalt | Q20% Carapace Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P3) | P3 | Q20% Carapace Catalyst (consumes Q) | 0.3289d | zero risk
+  catalysed_exalt_open_p | EXALT | Sinistral + Carapace Cat. + Catalysing + Gr. Exalt | Q20% Carapace Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P3) | P3 | Q20% Carapace Catalyst (consumes Q) | 0.3289d | zero risk
     hit  0.446429 Cat Exalt +44 to maximum Energy Shield | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+44 to maximum Energy Shield]
     miss 0.553571 Miss +57 to maximum Mana | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana]
     step Apply ~10x Carapace Catalyst to Q20% (consumed on slam)
@@ -12166,7 +12166,7 @@
     odds 0.267900 +57 to maximum Mana worth 15.0075
     odds 0.214300 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.071400 Minions deal 23% increased Damage worth 15.0075
-  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S1) | S1 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
+  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S1) | S1 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
     hit  0.384615 Cat Exalt 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius]
     hit  0.336538 Mid +24% to Chaos Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+24% to Chaos Resistance]
     miss 0.278846 Miss +43% to Cold Resistance | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+43% to Cold Resistance]
@@ -12177,7 +12177,7 @@
     odds 0.336500 +24% to Chaos Resistance worth 15.0075
     odds 0.192300 +43% to Cold Resistance worth 15.0075
     odds 0.086500 +15% to all Elemental Resistances worth 15.0075
-  catalysed_greater_exaltation_mixed | EXALT | Carapace Cat. + Gr. Exaltation | Q20% Carapace Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (1P/3S) | 1P/3S | Q20% Carapace Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
+  catalysed_greater_exaltation_mixed | EXALT | Carapace Cat. + Catalysing + Gr. Exaltation | Q20% Carapace Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (1P/3S) | 1P/3S | Q20% Carapace Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
     hit  0.206478 Both hit (+44 to maximum Energy Shield + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+44 to maximum Energy Shield] +[10% increased Light Radius]
     hit  0.185830 1 of 2 hit (+44 to maximum Energy Shield + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+44 to maximum Energy Shield] +[+43% to Cold Resistance]
     hit  0.357669 1 of 2 hit (+57 to maximum Mana + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana] +[10% increased Light Radius]
@@ -12192,7 +12192,7 @@
     odds 0.235400 +57 to maximum Mana worth 15.0075
     odds 0.188300 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.141000 +15% to all Elemental Resistances worth 15.0075
-  catalysed_greater_exaltation_dex_2s | EXALT | Dextral + Chayula's Cat. + Gr. Exaltation | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (S1+S2) | S1+S2 | Q20% Chayula's Catalyst x2 mods (consumes Q once) | 0.4031d | zero risk
+  catalysed_greater_exaltation_dex_2s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exaltation | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (S1+S2) | S1+S2 | Q20% Chayula's Catalyst x2 mods (consumes Q once) | 0.4031d | zero risk
     hit  0.405431 Cat 2x Exalt (10% increased Light Radius + +24% to Chaos Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius] +[+24% to Chaos Resistance]
     hit  0.302291 1 of 2 hit (10% increased Light Radius + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius] +[+43% to Cold Resistance]
     hit  0.253454 Mid (+24% to Chaos Resistance + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+24% to Chaos Resistance] +[+43% to Cold Resistance]
@@ -12324,7 +12324,7 @@
     odds 0.617600 +43% to Cold Resistance worth 1.0005
     odds 0.304300 +15% to all Elemental Resistances worth 1.0005
     odds 0.239700 +24% to Chaos Resistance worth 1.0005
-  catalysed_exalt_open_p | EXALT | Sinistral + Neural Cat. Gr. Exalt | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P3) | P3 | Q20% Neural Catalyst (consumes Q) | 0.3289d | zero risk
+  catalysed_exalt_open_p | EXALT | Sinistral + Neural Cat. + Catalysing + Gr. Exalt | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P3) | P3 | Q20% Neural Catalyst (consumes Q) | 0.3289d | zero risk
     hit  0.781250 Cat Exalt +57 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana]
     hit  0.125000 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks]
     miss 0.093750 Miss +44 to maximum Energy Shield | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+44 to maximum Energy Shield]
@@ -12335,7 +12335,7 @@
     odds 0.125000 Adds 22 to 34 Fire damage to Attacks worth 1.0005
     odds 0.052100 +44 to maximum Energy Shield worth 1.0005
     odds 0.041700 Minions deal 23% increased Damage worth 1.0005
-  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S1) | S1 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
+  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S1) | S1 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
     hit  0.384615 Cat Exalt 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius]
     hit  0.336538 Mid +24% to Chaos Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+24% to Chaos Resistance]
     miss 0.278846 Miss +43% to Cold Resistance | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+43% to Cold Resistance]
@@ -12346,7 +12346,7 @@
     odds 0.336500 +24% to Chaos Resistance worth 1.0005
     odds 0.192300 +43% to Cold Resistance worth 1.0005
     odds 0.086500 +15% to all Elemental Resistances worth 1.0005
-  catalysed_greater_exaltation_mixed | EXALT | Neural Cat. + Gr. Exaltation | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (1P/3S) | 1P/3S | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
+  catalysed_greater_exaltation_mixed | EXALT | Neural Cat. + Catalysing + Gr. Exaltation | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (1P/3S) | 1P/3S | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
     hit  0.387874 Both hit (+57 to maximum Mana + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana] +[10% increased Light Radius]
     hit  0.349086 1 of 2 hit (+57 to maximum Mana + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana] +[+43% to Cold Resistance]
     hit  0.156134 1 of 2 hit (Adds 22 to 34 Fire damage to Attacks + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks] +[10% increased Light Radius]
@@ -12361,7 +12361,7 @@
     odds 0.129000 +15% to all Elemental Resistances worth 1.0005
     odds 0.117900 Adds 22 to 34 Fire damage to Attacks worth 1.0005
     odds 0.100500 +24% to Chaos Resistance worth 1.0005
-  catalysed_greater_exaltation_dex_2s | EXALT | Dextral + Chayula's Cat. + Gr. Exaltation | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (S1+S2) | S1+S2 | Q20% Chayula's Catalyst x2 mods (consumes Q once) | 0.4031d | zero risk
+  catalysed_greater_exaltation_dex_2s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exaltation | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (S1+S2) | S1+S2 | Q20% Chayula's Catalyst x2 mods (consumes Q once) | 0.4031d | zero risk
     hit  0.405431 Cat 2x Exalt (10% increased Light Radius + +24% to Chaos Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius] +[+24% to Chaos Resistance]
     hit  0.302291 1 of 2 hit (10% increased Light Radius + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius] +[+43% to Cold Resistance]
     hit  0.253454 Mid (+24% to Chaos Resistance + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+24% to Chaos Resistance] +[+43% to Cold Resistance]
@@ -12643,7 +12643,7 @@
     odds 0.617600 +43% to Cold Resistance worth 15.0075
     odds 0.304300 +15% to all Elemental Resistances worth 15.0075
     odds 0.239700 +24% to Chaos Resistance worth 15.0075
-  catalysed_exalt_open_p | EXALT | Sinistral + Neural Cat. Gr. Exalt | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P3) | P3 | Q20% Neural Catalyst (consumes Q) | 0.3289d | zero risk
+  catalysed_exalt_open_p | EXALT | Sinistral + Neural Cat. + Catalysing + Gr. Exalt | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P3) | P3 | Q20% Neural Catalyst (consumes Q) | 0.3289d | zero risk
     hit  0.781250 Cat Exalt +57 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana]
     hit  0.125000 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks]
     miss 0.093750 Miss +44 to maximum Energy Shield | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+44 to maximum Energy Shield]
@@ -12654,7 +12654,7 @@
     odds 0.125000 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.052100 +44 to maximum Energy Shield worth 15.0075
     odds 0.041700 Minions deal 23% increased Damage worth 15.0075
-  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S1) | S1 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
+  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S1) | S1 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
     hit  0.384615 Cat Exalt 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius]
     hit  0.336538 Mid +24% to Chaos Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+24% to Chaos Resistance]
     miss 0.278846 Miss +43% to Cold Resistance | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+43% to Cold Resistance]
@@ -12665,7 +12665,7 @@
     odds 0.336500 +24% to Chaos Resistance worth 15.0075
     odds 0.192300 +43% to Cold Resistance worth 15.0075
     odds 0.086500 +15% to all Elemental Resistances worth 15.0075
-  catalysed_greater_exaltation_mixed | EXALT | Neural Cat. + Gr. Exaltation | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (1P/3S) | 1P/3S | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
+  catalysed_greater_exaltation_mixed | EXALT | Neural Cat. + Catalysing + Gr. Exaltation | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (1P/3S) | 1P/3S | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
     hit  0.387874 Both hit (+57 to maximum Mana + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana] +[10% increased Light Radius]
     hit  0.349086 1 of 2 hit (+57 to maximum Mana + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana] +[+43% to Cold Resistance]
     hit  0.156134 1 of 2 hit (Adds 22 to 34 Fire damage to Attacks + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks] +[10% increased Light Radius]
@@ -12680,7 +12680,7 @@
     odds 0.129000 +15% to all Elemental Resistances worth 15.0075
     odds 0.117900 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.100500 +24% to Chaos Resistance worth 15.0075
-  catalysed_greater_exaltation_dex_2s | EXALT | Dextral + Chayula's Cat. + Gr. Exaltation | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (S1+S2) | S1+S2 | Q20% Chayula's Catalyst x2 mods (consumes Q once) | 0.4031d | zero risk
+  catalysed_greater_exaltation_dex_2s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exaltation | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (S1+S2) | S1+S2 | Q20% Chayula's Catalyst x2 mods (consumes Q once) | 0.4031d | zero risk
     hit  0.405431 Cat 2x Exalt (10% increased Light Radius + +24% to Chaos Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius] +[+24% to Chaos Resistance]
     hit  0.302291 1 of 2 hit (10% increased Light Radius + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius] +[+43% to Cold Resistance]
     hit  0.253454 Mid (+24% to Chaos Resistance + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+24% to Chaos Resistance] +[+43% to Cold Resistance]
@@ -12800,7 +12800,7 @@
     odds 0.617600 +43% to Cold Resistance worth 15.0075
     odds 0.304300 +15% to all Elemental Resistances worth 15.0075
     odds 0.239700 +24% to Chaos Resistance worth 15.0075
-  catalysed_exalt_open_p | EXALT | Sinistral + Carapace Cat. Gr. Exalt | Q20% Carapace Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P3) | P3 | Q20% Carapace Catalyst (consumes Q) | 0.3289d | zero risk
+  catalysed_exalt_open_p | EXALT | Sinistral + Carapace Cat. + Catalysing + Gr. Exalt | Q20% Carapace Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P3) | P3 | Q20% Carapace Catalyst (consumes Q) | 0.3289d | zero risk
     hit  0.446429 Cat Exalt +44 to maximum Energy Shield | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+44 to maximum Energy Shield]
     miss 0.553571 Miss +57 to maximum Mana | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana]
     step Apply ~10x Carapace Catalyst to Q20% (consumed on slam)
@@ -12810,7 +12810,7 @@
     odds 0.267900 +57 to maximum Mana worth 15.0075
     odds 0.214300 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.071400 Minions deal 23% increased Damage worth 15.0075
-  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S1) | S1 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
+  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S1) | S1 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
     hit  0.384615 Cat Exalt 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius]
     hit  0.336538 Mid +24% to Chaos Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+24% to Chaos Resistance]
     miss 0.278846 Miss +43% to Cold Resistance | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+43% to Cold Resistance]
@@ -12821,7 +12821,7 @@
     odds 0.336500 +24% to Chaos Resistance worth 15.0075
     odds 0.192300 +43% to Cold Resistance worth 15.0075
     odds 0.086500 +15% to all Elemental Resistances worth 15.0075
-  catalysed_greater_exaltation_mixed | EXALT | Carapace Cat. + Gr. Exaltation | Q20% Carapace Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (1P/3S) | 1P/3S | Q20% Carapace Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
+  catalysed_greater_exaltation_mixed | EXALT | Carapace Cat. + Catalysing + Gr. Exaltation | Q20% Carapace Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (1P/3S) | 1P/3S | Q20% Carapace Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
     hit  0.206478 Both hit (+44 to maximum Energy Shield + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+44 to maximum Energy Shield] +[10% increased Light Radius]
     hit  0.185830 1 of 2 hit (+44 to maximum Energy Shield + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+44 to maximum Energy Shield] +[+43% to Cold Resistance]
     hit  0.357669 1 of 2 hit (+57 to maximum Mana + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana] +[10% increased Light Radius]
@@ -12836,7 +12836,7 @@
     odds 0.235400 +57 to maximum Mana worth 15.0075
     odds 0.188300 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.141000 +15% to all Elemental Resistances worth 15.0075
-  catalysed_greater_exaltation_dex_2s | EXALT | Dextral + Chayula's Cat. + Gr. Exaltation | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (S1+S2) | S1+S2 | Q20% Chayula's Catalyst x2 mods (consumes Q once) | 0.4031d | zero risk
+  catalysed_greater_exaltation_dex_2s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exaltation | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (S1+S2) | S1+S2 | Q20% Chayula's Catalyst x2 mods (consumes Q once) | 0.4031d | zero risk
     hit  0.405431 Cat 2x Exalt (10% increased Light Radius + +24% to Chaos Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius] +[+24% to Chaos Resistance]
     hit  0.302291 1 of 2 hit (10% increased Light Radius + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius] +[+43% to Cold Resistance]
     hit  0.253454 Mid (+24% to Chaos Resistance + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+24% to Chaos Resistance] +[+43% to Cold Resistance]
@@ -12959,7 +12959,7 @@
     odds 0.617600 +43% to Cold Resistance worth 1.0005
     odds 0.304300 +15% to all Elemental Resistances worth 1.0005
     odds 0.239700 +24% to Chaos Resistance worth 1.0005
-  catalysed_exalt_open_p | EXALT | Sinistral + Neural Cat. Gr. Exalt | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P3) | P3 | Q20% Neural Catalyst (consumes Q) | 0.3289d | zero risk
+  catalysed_exalt_open_p | EXALT | Sinistral + Neural Cat. + Catalysing + Gr. Exalt | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P3) | P3 | Q20% Neural Catalyst (consumes Q) | 0.3289d | zero risk
     hit  0.781250 Cat Exalt +57 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana]
     hit  0.125000 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks]
     miss 0.093750 Miss +44 to maximum Energy Shield | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+44 to maximum Energy Shield]
@@ -12970,7 +12970,7 @@
     odds 0.125000 Adds 22 to 34 Fire damage to Attacks worth 1.0005
     odds 0.052100 +44 to maximum Energy Shield worth 1.0005
     odds 0.041700 Minions deal 23% increased Damage worth 1.0005
-  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S1) | S1 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
+  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S1) | S1 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
     hit  0.384615 Cat Exalt 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius]
     hit  0.336538 Mid +24% to Chaos Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+24% to Chaos Resistance]
     miss 0.278846 Miss +43% to Cold Resistance | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+43% to Cold Resistance]
@@ -12981,7 +12981,7 @@
     odds 0.336500 +24% to Chaos Resistance worth 1.0005
     odds 0.192300 +43% to Cold Resistance worth 1.0005
     odds 0.086500 +15% to all Elemental Resistances worth 1.0005
-  catalysed_greater_exaltation_mixed | EXALT | Neural Cat. + Gr. Exaltation | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (1P/3S) | 1P/3S | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
+  catalysed_greater_exaltation_mixed | EXALT | Neural Cat. + Catalysing + Gr. Exaltation | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (1P/3S) | 1P/3S | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
     hit  0.387874 Both hit (+57 to maximum Mana + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana] +[10% increased Light Radius]
     hit  0.349086 1 of 2 hit (+57 to maximum Mana + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+57 to maximum Mana] +[+43% to Cold Resistance]
     hit  0.156134 1 of 2 hit (Adds 22 to 34 Fire damage to Attacks + 10% increased Light Radius) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks] +[10% increased Light Radius]
@@ -12996,7 +12996,7 @@
     odds 0.129000 +15% to all Elemental Resistances worth 1.0005
     odds 0.117900 Adds 22 to 34 Fire damage to Attacks worth 1.0005
     odds 0.100500 +24% to Chaos Resistance worth 1.0005
-  catalysed_greater_exaltation_dex_2s | EXALT | Dextral + Chayula's Cat. + Gr. Exaltation | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (S1+S2) | S1+S2 | Q20% Chayula's Catalyst x2 mods (consumes Q once) | 0.4031d | zero risk
+  catalysed_greater_exaltation_dex_2s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exaltation | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (S1+S2) | S1+S2 | Q20% Chayula's Catalyst x2 mods (consumes Q once) | 0.4031d | zero risk
     hit  0.405431 Cat 2x Exalt (10% increased Light Radius + +24% to Chaos Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius] +[+24% to Chaos Resistance]
     hit  0.302291 1 of 2 hit (10% increased Light Radius + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[10% increased Light Radius] +[+43% to Cold Resistance]
     hit  0.253454 Mid (+24% to Chaos Resistance + +43% to Cold Resistance) | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[+82 to maximum Life] +[+24% to Chaos Resistance] +[+43% to Cold Resistance]
@@ -13896,7 +13896,7 @@
     odds 0.874800 +43% to Cold Resistance worth 15.0075
     odds 0.622800 +15% to all Elemental Resistances worth 15.0075
     odds 0.502300 +24% to Chaos Resistance worth 15.0075
-  catalysed_exalt_open_p | EXALT | Sinistral + Neural Cat. Gr. Exalt | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P2) | P2 | Q20% Neural Catalyst (consumes Q) | 0.3289d | zero risk
+  catalysed_exalt_open_p | EXALT | Sinistral + Neural Cat. + Catalysing + Gr. Exalt | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P2) | P2 | Q20% Neural Catalyst (consumes Q) | 0.3289d | zero risk
     hit  0.781250 Cat Exalt +57 to maximum Mana | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+57 to maximum Mana]
     hit  0.125000 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[Adds 22 to 34 Fire damage to Attacks]
     miss 0.093750 Miss +44 to maximum Energy Shield | removes x1.0000 | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+44 to maximum Energy Shield]
@@ -13907,7 +13907,7 @@
     odds 0.125000 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.052100 +44 to maximum Energy Shield worth 15.0075
     odds 0.041700 Minions deal 23% increased Damage worth 15.0075
-  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S2) | S2 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
+  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S2) | S2 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
     hit  0.546875 Cat Exalt +24% to Chaos Resistance | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+24% to Chaos Resistance]
     hit  0.312500 Mid +43% to Cold Resistance | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+43% to Cold Resistance]
     miss 0.140625 Miss +15% to all Elemental Resistances | removes x1.0000 | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+15% to all Elemental Resistances]
@@ -13917,7 +13917,7 @@
     odds 0.546900 +24% to Chaos Resistance worth 15.0075
     odds 0.312500 +43% to Cold Resistance worth 15.0075
     odds 0.140600 +15% to all Elemental Resistances worth 15.0075
-  catalysed_greater_exaltation_mixed | EXALT | Neural Cat. + Gr. Exaltation | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (2P/2S) | 2P/2S | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
+  catalysed_greater_exaltation_mixed | EXALT | Neural Cat. + Catalysing + Gr. Exaltation | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (2P/2S) | 2P/2S | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
     hit  0.184713 Both hit (+57 to maximum Mana + +43% to Cold Resistance) | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+57 to maximum Mana] +[+43% to Cold Resistance]
     hit  0.689540 1 of 2 hit (+57 to maximum Mana + Adds 22 to 34 Fire damage to Attacks) | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+57 to maximum Mana] +[Adds 22 to 34 Fire damage to Attacks]
     hit  0.065500 1 of 2 hit (Adds 22 to 34 Fire damage to Attacks + +43% to Cold Resistance) | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[Adds 22 to 34 Fire damage to Attacks] +[+43% to Cold Resistance]
@@ -13932,7 +13932,7 @@
     odds 0.160600 +44 to maximum Energy Shield worth 15.0075
     odds 0.128800 Minions deal 23% increased Damage worth 15.0075
     odds 0.116200 +15% to all Elemental Resistances worth 15.0075
-  catalysed_greater_exaltation_sin_2p | EXALT | Sinistral + Neural Cat. + Gr. Exaltation | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P2+P3) | P2+P3 | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3676d | zero risk
+  catalysed_greater_exaltation_sin_2p | EXALT | Sinistral + Neural Cat. + Catalysing + Gr. Exaltation | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P2+P3) | P2+P3 | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3676d | zero risk
     hit  0.558036 Cat 2x Exalt (+57 to maximum Mana + Adds 22 to 34 Fire damage to Attacks) | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+57 to maximum Mana] +[Adds 22 to 34 Fire damage to Attacks]
     hit  0.411715 1 of 2 hit (+57 to maximum Mana + +44 to maximum Energy Shield) | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+57 to maximum Mana] +[+44 to maximum Energy Shield]
     hit  0.025696 Mid (Adds 22 to 34 Fire damage to Attacks + +44 to maximum Energy Shield) | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[Adds 22 to 34 Fire damage to Attacks] +[+44 to maximum Energy Shield]
@@ -13944,7 +13944,7 @@
     odds 0.583700 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.247800 +44 to maximum Energy Shield worth 15.0075
     odds 0.198700 Minions deal 23% increased Damage worth 15.0075
-  catalysed_greater_exaltation_dex_2s | EXALT | Dextral + Chayula's Cat. + Gr. Exaltation | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (S2+S3) | S2+S3 | Q20% Chayula's Catalyst x2 mods (consumes Q once) | 0.4031d | zero risk
+  catalysed_greater_exaltation_dex_2s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exaltation | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (S2+S3) | S2+S3 | Q20% Chayula's Catalyst x2 mods (consumes Q once) | 0.4031d | zero risk
     hit  0.625735 Cat 2x Exalt (+24% to Chaos Resistance + +43% to Cold Resistance) | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+24% to Chaos Resistance] +[+43% to Cold Resistance]
     hit  0.259208 1 of 2 hit (+24% to Chaos Resistance + +15% to all Elemental Resistances) | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+24% to Chaos Resistance] +[+15% to all Elemental Resistances]
     hit  0.115057 Mid (+43% to Cold Resistance + +15% to all Elemental Resistances) | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+43% to Cold Resistance] +[+15% to all Elemental Resistances]
@@ -14253,7 +14253,7 @@
     odds 0.874800 +43% to Cold Resistance worth 15.0075
     odds 0.622800 +15% to all Elemental Resistances worth 15.0075
     odds 0.502300 +24% to Chaos Resistance worth 15.0075
-  catalysed_exalt_open_p | EXALT | Sinistral + Carapace Cat. Gr. Exalt | Q20% Carapace Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P2) | P2 | Q20% Carapace Catalyst (consumes Q) | 0.3289d | zero risk
+  catalysed_exalt_open_p | EXALT | Sinistral + Carapace Cat. + Catalysing + Gr. Exalt | Q20% Carapace Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P2) | P2 | Q20% Carapace Catalyst (consumes Q) | 0.3289d | zero risk
     hit  0.446429 Cat Exalt +44 to maximum Energy Shield | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+44 to maximum Energy Shield]
     miss 0.553571 Miss +57 to maximum Mana | removes x1.0000 | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+57 to maximum Mana]
     step Apply ~10x Carapace Catalyst to Q20% (consumed on slam)
@@ -14263,7 +14263,7 @@
     odds 0.267900 +57 to maximum Mana worth 15.0075
     odds 0.214300 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.071400 Minions deal 23% increased Damage worth 15.0075
-  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S2) | S2 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
+  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S2) | S2 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
     hit  0.546875 Cat Exalt +24% to Chaos Resistance | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+24% to Chaos Resistance]
     hit  0.312500 Mid +43% to Cold Resistance | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+43% to Cold Resistance]
     miss 0.140625 Miss +15% to all Elemental Resistances | removes x1.0000 | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+15% to all Elemental Resistances]
@@ -14273,7 +14273,7 @@
     odds 0.546900 +24% to Chaos Resistance worth 15.0075
     odds 0.312500 +43% to Cold Resistance worth 15.0075
     odds 0.140600 +15% to all Elemental Resistances worth 15.0075
-  catalysed_greater_exaltation_mixed | EXALT | Carapace Cat. + Gr. Exaltation | Q20% Carapace Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (2P/2S) | 2P/2S | Q20% Carapace Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
+  catalysed_greater_exaltation_mixed | EXALT | Carapace Cat. + Catalysing + Gr. Exaltation | Q20% Carapace Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (2P/2S) | 2P/2S | Q20% Carapace Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
     hit  0.111063 Both hit (+44 to maximum Energy Shield + +43% to Cold Resistance) | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+44 to maximum Energy Shield] +[+43% to Cold Resistance]
     hit  0.482006 1 of 2 hit (+44 to maximum Energy Shield + +57 to maximum Mana) | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+44 to maximum Energy Shield] +[+57 to maximum Mana]
     hit  0.171692 1 of 2 hit (+57 to maximum Mana + +43% to Cold Resistance) | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+57 to maximum Mana] +[+43% to Cold Resistance]
@@ -14288,7 +14288,7 @@
     odds 0.282800 +43% to Cold Resistance worth 15.0075
     odds 0.136100 +15% to all Elemental Resistances worth 15.0075
     odds 0.121600 Minions deal 23% increased Damage worth 15.0075
-  catalysed_greater_exaltation_sin_2p | EXALT | Sinistral + Carapace Cat. + Gr. Exaltation | Q20% Carapace Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P2+P3) | P2+P3 | Q20% Carapace Catalyst x2 mods (consumes Q once) | 0.3676d | zero risk
+  catalysed_greater_exaltation_sin_2p | EXALT | Sinistral + Carapace Cat. + Catalysing + Gr. Exaltation | Q20% Carapace Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P2+P3) | P2+P3 | Q20% Carapace Catalyst x2 mods (consumes Q once) | 0.3676d | zero risk
     hit  0.765850 1 of 2 hit (+44 to maximum Energy Shield + +57 to maximum Mana) | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+44 to maximum Energy Shield] +[+57 to maximum Mana]
     miss 0.234150 Miss both (+57 to maximum Mana + Adds 22 to 34 Fire damage to Attacks) | removes x1.0000 | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+57 to maximum Mana] +[Adds 22 to 34 Fire damage to Attacks]
     step Apply ~10x Carapace Catalyst to Q20% (consumed on slam)
@@ -14298,7 +14298,7 @@
     odds 0.577500 +57 to maximum Mana worth 15.0075
     odds 0.482000 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.174600 Minions deal 23% increased Damage worth 15.0075
-  catalysed_greater_exaltation_dex_2s | EXALT | Dextral + Chayula's Cat. + Gr. Exaltation | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (S2+S3) | S2+S3 | Q20% Chayula's Catalyst x2 mods (consumes Q once) | 0.4031d | zero risk
+  catalysed_greater_exaltation_dex_2s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exaltation | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (S2+S3) | S2+S3 | Q20% Chayula's Catalyst x2 mods (consumes Q once) | 0.4031d | zero risk
     hit  0.625735 Cat 2x Exalt (+24% to Chaos Resistance + +43% to Cold Resistance) | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+24% to Chaos Resistance] +[+43% to Cold Resistance]
     hit  0.259208 1 of 2 hit (+24% to Chaos Resistance + +15% to all Elemental Resistances) | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+24% to Chaos Resistance] +[+15% to all Elemental Resistances]
     hit  0.115057 Mid (+43% to Cold Resistance + +15% to all Elemental Resistances) | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+43% to Cold Resistance] +[+15% to all Elemental Resistances]
@@ -14608,7 +14608,7 @@
     odds 0.874800 +43% to Cold Resistance worth 1.0005
     odds 0.622800 +15% to all Elemental Resistances worth 1.0005
     odds 0.502300 +24% to Chaos Resistance worth 1.0005
-  catalysed_exalt_open_p | EXALT | Sinistral + Neural Cat. Gr. Exalt | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P2) | P2 | Q20% Neural Catalyst (consumes Q) | 0.3289d | zero risk
+  catalysed_exalt_open_p | EXALT | Sinistral + Neural Cat. + Catalysing + Gr. Exalt | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exalted Orb (P2) | P2 | Q20% Neural Catalyst (consumes Q) | 0.3289d | zero risk
     hit  0.781250 Cat Exalt +57 to maximum Mana | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+57 to maximum Mana]
     hit  0.125000 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[Adds 22 to 34 Fire damage to Attacks]
     miss 0.093750 Miss +44 to maximum Energy Shield | removes x1.0000 | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+44 to maximum Energy Shield]
@@ -14619,7 +14619,7 @@
     odds 0.125000 Adds 22 to 34 Fire damage to Attacks worth 1.0005
     odds 0.052100 +44 to maximum Energy Shield worth 1.0005
     odds 0.041700 Minions deal 23% increased Damage worth 1.0005
-  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S2) | S2 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
+  catalysed_exalt_open_s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exalt | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exalted Orb (S2) | S2 | Q20% Chayula's Catalyst (consumes Q) | 0.3645d | zero risk
     hit  0.546875 Cat Exalt +24% to Chaos Resistance | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+24% to Chaos Resistance]
     hit  0.312500 Mid +43% to Cold Resistance | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+43% to Cold Resistance]
     miss 0.140625 Miss +15% to all Elemental Resistances | removes x1.0000 | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+15% to all Elemental Resistances]
@@ -14629,7 +14629,7 @@
     odds 0.546900 +24% to Chaos Resistance worth 1.0005
     odds 0.312500 +43% to Cold Resistance worth 1.0005
     odds 0.140600 +15% to all Elemental Resistances worth 1.0005
-  catalysed_greater_exaltation_mixed | EXALT | Neural Cat. + Gr. Exaltation | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (2P/2S) | 2P/2S | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
+  catalysed_greater_exaltation_mixed | EXALT | Neural Cat. + Catalysing + Gr. Exaltation | Q20% Neural Catalyst + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (2P/2S) | 2P/2S | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3276d | zero risk
     hit  0.184713 Both hit (+57 to maximum Mana + +43% to Cold Resistance) | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+57 to maximum Mana] +[+43% to Cold Resistance]
     hit  0.689540 1 of 2 hit (+57 to maximum Mana + Adds 22 to 34 Fire damage to Attacks) | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+57 to maximum Mana] +[Adds 22 to 34 Fire damage to Attacks]
     hit  0.065500 1 of 2 hit (Adds 22 to 34 Fire damage to Attacks + +43% to Cold Resistance) | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[Adds 22 to 34 Fire damage to Attacks] +[+43% to Cold Resistance]
@@ -14644,7 +14644,7 @@
     odds 0.160600 +44 to maximum Energy Shield worth 1.0005
     odds 0.128800 Minions deal 23% increased Damage worth 1.0005
     odds 0.116200 +15% to all Elemental Resistances worth 1.0005
-  catalysed_greater_exaltation_sin_2p | EXALT | Sinistral + Neural Cat. + Gr. Exaltation | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P2+P3) | P2+P3 | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3676d | zero risk
+  catalysed_greater_exaltation_sin_2p | EXALT | Sinistral + Neural Cat. + Catalysing + Gr. Exaltation | Q20% Neural Catalyst + Omen of Sinistral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (P2+P3) | P2+P3 | Q20% Neural Catalyst x2 mods (consumes Q once) | 0.3676d | zero risk
     hit  0.558036 Cat 2x Exalt (+57 to maximum Mana + Adds 22 to 34 Fire damage to Attacks) | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+57 to maximum Mana] +[Adds 22 to 34 Fire damage to Attacks]
     hit  0.411715 1 of 2 hit (+57 to maximum Mana + +44 to maximum Energy Shield) | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+57 to maximum Mana] +[+44 to maximum Energy Shield]
     hit  0.025696 Mid (Adds 22 to 34 Fire damage to Attacks + +44 to maximum Energy Shield) | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[Adds 22 to 34 Fire damage to Attacks] +[+44 to maximum Energy Shield]
@@ -14656,7 +14656,7 @@
     odds 0.583700 Adds 22 to 34 Fire damage to Attacks worth 1.0005
     odds 0.247800 +44 to maximum Energy Shield worth 1.0005
     odds 0.198700 Minions deal 23% increased Damage worth 1.0005
-  catalysed_greater_exaltation_dex_2s | EXALT | Dextral + Chayula's Cat. + Gr. Exaltation | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (S2+S3) | S2+S3 | Q20% Chayula's Catalyst x2 mods (consumes Q once) | 0.4031d | zero risk
+  catalysed_greater_exaltation_dex_2s | EXALT | Dextral + Chayula's Cat. + Catalysing + Gr. Exaltation | Q20% Chayula's Catalyst + Omen of Dextral Exaltation + Catalysing Exaltation + Greater Exaltation + Greater Exalted Orb (S2+S3) | S2+S3 | Q20% Chayula's Catalyst x2 mods (consumes Q once) | 0.4031d | zero risk
     hit  0.625735 Cat 2x Exalt (+24% to Chaos Resistance + +43% to Cold Resistance) | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+24% to Chaos Resistance] +[+43% to Cold Resistance]
     hit  0.259208 1 of 2 hit (+24% to Chaos Resistance + +15% to all Elemental Resistances) | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+24% to Chaos Resistance] +[+15% to all Elemental Resistances]
     hit  0.115057 Mid (+43% to Cold Resistance + +15% to all Elemental Resistances) | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+43% to Cold Resistance] +[+15% to all Elemental Resistances]

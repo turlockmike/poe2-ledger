@@ -39,7 +39,7 @@ pub fn resolve_hud_craft_subline(
         ch.omen_icon_names
             .iter()
             .map(String::as_str)
-            .take(2)
+            .take(3)
             .collect()
     } else if let Some(ref o) = ch.omen_icon_name {
         vec![o.as_str()]
@@ -52,10 +52,15 @@ pub fn resolve_hud_craft_subline(
     }
     // Catalysing Exalt without a Sinistral/Dextral side omen when one side is already full:
     // pedestal badge already displays `+ CATALYSING · 20× <CAT>`, so surface `"NO SIDE OMEN NEEDED"`!
+    let non_catalyst_omens: Vec<&str> = omen_names
+        .iter()
+        .copied()
+        .filter(|n| !n.trim().to_ascii_lowercase().ends_with(" catalyst"))
+        .collect();
     if !ch.is_stop
         && ch.lock_reason.is_none()
-        && omen_names.len() == 1
-        && omen_names[0]
+        && non_catalyst_omens.len() == 1
+        && non_catalyst_omens[0]
             .trim()
             .eq_ignore_ascii_case("omen of catalysing exaltation")
         && ((ch.p_filled >= ch.p_max && ch.s_filled < ch.s_max)
@@ -369,12 +374,16 @@ pub fn should_show_hud_hit_miss(ch: &HudCraftCard) -> bool {
     true
 }
 
-/// Format a crisp, unmistakable Omen short-name badge for 1 or 2 omens
+/// Format a crisp, unmistakable Omen short-name badge for 1, 2, or 3 omens
 /// (e.g. `["Omen of Sinistral Necromancy"]` -> `Some("+ SINISTRAL NECRO")`).
 pub fn format_hud_omen_short_badge(omen_names: &[&str]) -> Option<String> {
     if omen_names.is_empty() {
         return None;
     }
+    let has_catalysing = omen_names.iter().any(|n| {
+        n.trim()
+            .eq_ignore_ascii_case("omen of catalysing exaltation")
+    });
     let shorten = |raw: &str| -> String {
         let low = raw.trim().to_ascii_lowercase();
         match low.as_str() {
@@ -405,7 +414,8 @@ pub fn format_hud_omen_short_badge(omen_names: &[&str]) -> Option<String> {
     };
     let parts: Vec<String> = omen_names
         .iter()
-        .take(2)
+        .take(3)
+        .filter(|n| !(has_catalysing && n.trim().to_ascii_lowercase().ends_with(" catalyst")))
         .map(|n| shorten(n))
         .filter(|s| !s.is_empty())
         .collect();
@@ -419,7 +429,8 @@ pub fn format_hud_omen_short_badge(omen_names: &[&str]) -> Option<String> {
 }
 
 /// Card-aware Omen short badge: enriches `Omen of Catalysing Exaltation` with the exact
-/// Catalyst short name from `ch.move_subline` or `ch.move_name` (e.g. `+ CATALYSING · 20× FLESH`).
+/// Catalyst short name from `omen_names`, `ch.move_subline`, or `ch.move_name`
+/// (e.g. `+ CATALYSING · 20× FLESH`).
 pub fn format_hud_omen_short_badge_for_card(
     ch: &HudCraftCard,
     omen_names: &[&str],
@@ -432,7 +443,14 @@ pub fn format_hud_omen_short_badge_for_card(
     if !has_catalysing {
         return Some(base);
     }
-    let cat_short = extract_hud_catalyst_short_name(ch)?;
+    let cat_from_icons = omen_names.iter().find_map(|n| {
+        let t = n.trim();
+        t.strip_suffix(" Catalyst")
+            .or_else(|| t.strip_suffix(" catalyst"))
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    });
+    let cat_short = cat_from_icons.or_else(|| extract_hud_catalyst_short_name(ch))?;
     Some(base.replace(
         "CATALYSING",
         &format!("CATALYSING · 20× {}", cat_short.to_ascii_uppercase()),
@@ -457,10 +475,23 @@ fn extract_hud_catalyst_short_name(ch: &HudCraftCard) -> Option<String> {
     }
     let mv = ch.move_name.trim();
     let low = mv.to_ascii_lowercase();
-    if let Some(pos) = low.find(" catalysing") {
+    if let Some(pos) = low.find(" cat.") {
         let prefix = mv[..pos].trim();
-        if !prefix.is_empty() {
-            return Some(prefix.to_string());
+        let last_seg = prefix.rsplit('+').next().unwrap_or(prefix).trim();
+        if !last_seg.is_empty() {
+            return Some(last_seg.to_string());
+        }
+    }
+    if let Some(pos) = low.find(" catalysing") {
+        let prefix = mv[..pos].trim().trim_end_matches('+').trim();
+        let last_seg = prefix.rsplit('+').next().unwrap_or(prefix).trim();
+        let short = last_seg
+            .strip_suffix(" Cat.")
+            .or_else(|| last_seg.strip_suffix(" cat."))
+            .unwrap_or(last_seg)
+            .trim();
+        if !short.is_empty() {
+            return Some(short.to_string());
         }
     }
     if let Some((_, after)) = mv.split_once('(')
