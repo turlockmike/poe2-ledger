@@ -996,20 +996,20 @@ pub fn extract_model_features(item_text: &str, parsed: &ParsedItem) -> Vec<(Stri
 }
 
 fn extract_model_features_from_norm(norm_text: &str, parsed: &ParsedItem) -> Vec<(String, f64)> {
-    let mut out: Vec<(String, f64)> = Vec::with_capacity(parsed.mods.len() + 8);
-    let mut seen_idx: HashMap<String, usize> = HashMap::new();
+    let mut out: Vec<(String, f64)> = Vec::with_capacity(parsed.mods.len() + 10);
 
+    // `out` typically holds `<= 16` items, so a zero-allocation `eq_ignore_ascii_case` linear scan
+    // is substantially faster than allocating a `HashMap<String, usize>` + 14 lowercased `String`s
+    // on every synthesized outcome prediction.
     let mut push_feat = |key: String, roll: f64| {
         if key.is_empty() || !roll.is_finite() {
             return;
         }
-        let low_key = key.to_ascii_lowercase();
-        if let Some(&idx) = seen_idx.get(&low_key) {
+        if let Some(existing) = out.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(&key)) {
             // If the exact same normalized feature appears twice (e.g. hybrid, implicit+explicit,
             // or an ALL-CAPS OCR unveil option matching an existing mod), accumulate rolls cleanly.
-            out[idx].1 += roll;
+            existing.1 += roll;
         } else {
-            seen_idx.insert(low_key, out.len());
             out.push((key, roll));
         }
     };
@@ -1162,10 +1162,12 @@ fn extract_model_features_from_norm(norm_text: &str, parsed: &ParsedItem) -> Vec
     // clipboard Wands/Staves match `live_surface_wand.json` 1-to-1.
     if max_specific_spell_level > 0.0 {
         let unified_key = "+# to Level of all Spell Skills";
-        let unified_low = unified_key.to_ascii_lowercase();
-        if let Some(&idx) = seen_idx.get(&unified_low) {
-            if max_specific_spell_level > out[idx].1 {
-                out[idx].1 = max_specific_spell_level;
+        if let Some(existing) = out
+            .iter_mut()
+            .find(|(k, _)| k.eq_ignore_ascii_case(unified_key))
+        {
+            if max_specific_spell_level > existing.1 {
+                existing.1 = max_specific_spell_level;
             }
         } else {
             out.push((unified_key.to_string(), max_specific_spell_level));
@@ -1946,7 +1948,18 @@ impl LocalFactorModel {
                 }
             };
             let base_prior_raw = base_stat.value.clamp(MIN_BASE_EX, MAX_BASE_EX);
-            let mut feat_vec = vec![0.0_f64; gbdt.feature_names.len()];
+            let n_gbdt_feats = gbdt.feature_names.len();
+            let mut feat_stack = [0.0_f64; 128];
+            let mut feat_heap: Vec<f64> = if n_gbdt_feats > feat_stack.len() {
+                vec![0.0_f64; n_gbdt_feats]
+            } else {
+                Vec::new()
+            };
+            let feat_vec: &mut [f64] = if n_gbdt_feats <= feat_stack.len() {
+                &mut feat_stack[..n_gbdt_feats]
+            } else {
+                &mut feat_heap
+            };
             let mut mapped_idxs: Vec<Option<usize>> = Vec::with_capacity(feat_infos.len());
             let mut is_non_rare = false;
             let need_affix_set = explicit_affix_count_opt.is_none();
@@ -1970,15 +1983,7 @@ impl LocalFactorModel {
                 if need_affix_set && !is_gbdt_header_or_rarity_feature(info.mod_key) {
                     seen_affixes.insert(info.mod_key.to_ascii_lowercase());
                 }
-                let matched_idx = gbdt
-                    .feature_names
-                    .binary_search_by(|fnm| fnm.as_str().cmp(info.mod_key))
-                    .ok()
-                    .or_else(|| {
-                        gbdt.feature_names
-                            .iter()
-                            .position(|fnm| fnm.eq_ignore_ascii_case(info.mod_key))
-                    });
+                let matched_idx = gbdt.feature_index(info.mod_key);
                 if let Some(fi) = matched_idx {
                     feat_vec[fi] = info.roll;
                 }
@@ -2018,7 +2023,7 @@ impl LocalFactorModel {
             let min_log = MIN_BASE_EX.ln();
             let max_log = 2_000_000.0_f64.ln();
             let raw_gbdt_log = gbdt
-                .predict_log_ex_from_vec(&feat_vec)
+                .predict_log_ex_from_vec(feat_vec)
                 .clamp(min_log, max_log);
 
             let remaining_max_skill = |skip_info_idx: usize| -> f64 {
@@ -2053,7 +2058,7 @@ impl LocalFactorModel {
                         feat_vec[msl_i] = remaining_max_skill(info_idx);
                     }
                     let without_log = gbdt
-                        .predict_log_ex_from_vec(&feat_vec)
+                        .predict_log_ex_from_vec(feat_vec)
                         .clamp(min_log, max_log);
                     feat_vec[fi] = saved;
                     if touched_msl && let Some(msl_i) = max_skill_idx {
@@ -2136,7 +2141,7 @@ impl LocalFactorModel {
                             feat_vec[msl_i] = remaining_max_skill(info_idx);
                         }
                         let without_log = gbdt
-                            .predict_log_ex_from_vec(&feat_vec)
+                            .predict_log_ex_from_vec(feat_vec)
                             .clamp(min_log, max_log);
                         feat_vec[fi] = saved;
                         if dec_affix && let Some(ac_i) = affix_count_idx {

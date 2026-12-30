@@ -12,6 +12,7 @@ use crate::estimates::{
     EXTRA_DESECRATED_ONLY_CHANCE, Estimate, HIDDEN_ORDINARY_WEIGHTS, HIDDEN_WEIGHTS, LORD_FILL, WELL_SPLIT,
 };
 use crate::poe2db::PooledTier;
+use std::collections::HashMap;
 
 /// Mods the Well of Souls offers.
 pub const WELL_CHOICES: usize = 3;
@@ -48,10 +49,30 @@ impl From<&PooledTier> for DrawMod {
 const ORDINARY: usize = 0;
 const DESECRATED_ONLY: usize = 1;
 
+/// Borrowed view of one mod that can be drawn (avoids cloning `groups` strings in hot pools).
+#[derive(Clone, Copy, Debug)]
+pub struct DrawModRef<'a> {
+    pub groups: &'a str,
+    pub weight: f64,
+    pub weight_known: bool,
+    pub desecrated_only: bool,
+}
+
+impl DrawMod {
+    #[inline]
+    pub fn as_ref(&self) -> DrawModRef<'_> {
+        DrawModRef {
+            groups: &self.groups,
+            weight: self.weight,
+            weight_known: self.weight_known,
+            desecrated_only: self.desecrated_only,
+        }
+    }
+}
+
 /// Mods of one kind in the same groups. A draw takes the whole row out.
 struct Row {
     kind: usize,
-    groups: String,
     weight: f64,
     /// This row and every other row that shares a group with it.
     conflicts: Vec<usize>,
@@ -74,6 +95,8 @@ pub struct Draw {
     rows: Vec<Row>,
     /// Row indices grouped by kind (`ORDINARY = 0`, `DESECRATED_ONLY = 1`).
     kind_rows: [Vec<usize>; 2],
+    /// Subset of `kind_rows[k]` whose `self_only_conflict == false` (typically 0..6 hybrid rows).
+    multi_conflict_rows: [Vec<usize>; 2],
     /// True when any row conflicts with a row of the opposite kind.
     any_cross_kind_conflict: bool,
     /// Maximum number of same-kind rows (including itself) any row of kind `k` can eliminate.
@@ -92,10 +115,24 @@ pub struct Draw {
 impl Draw {
     /// `draws` mods from one pool, by weight.
     pub fn by_weight(mods: &[DrawMod], draws: usize) -> Self {
-        let mut this = Self::new(mods, |_| ORDINARY);
+        Self::by_weight_refs(mods.iter().map(DrawMod::as_ref), draws)
+    }
+
+    /// Zero-clone `draws` mods from one pool, by weight.
+    pub fn by_weight_refs<'a, I>(mods: I, draws: usize) -> Self
+    where
+        I: IntoIterator<Item = DrawModRef<'a>>,
+    {
+        let mut any_hidden = false;
+        let mut this = Self::new_from_refs(mods, |m| {
+            if !m.weight_known {
+                any_hidden = true;
+            }
+            ORDINARY
+        });
         this.plans = vec![(1.0, vec![ORDINARY; draws])];
         this.ordinary_choices = draws;
-        if mods.iter().any(|m| !m.weight_known) {
+        if any_hidden {
             this.estimates.push(&HIDDEN_ORDINARY_WEIGHTS);
         }
         this
@@ -103,13 +140,35 @@ impl Draw {
 
     /// What the Well of Souls offers. With `lord`, the Desecrated-only `mods` are those of one Lord.
     pub fn well(mods: &[DrawMod], lord: bool, choices: usize) -> Self {
-        let mut this = Self::new(mods, |m| if m.desecrated_only { DESECRATED_ONLY } else { ORDINARY });
-        let hidden = |kind| mods.iter().any(|m| m.desecrated_only == (kind == DESECRATED_ONLY) && !m.weight_known);
-        let offered = this.rows.iter().filter(|r| r.kind == DESECRATED_ONLY).count();
+        Self::well_refs(mods.iter().map(DrawMod::as_ref), lord, choices)
+    }
+
+    /// Zero-clone Well of Souls offer odds.
+    pub fn well_refs<'a, I>(mods: I, lord: bool, choices: usize) -> Self
+    where
+        I: IntoIterator<Item = DrawModRef<'a>>,
+    {
+        let mut hidden_ord = false;
+        let mut hidden_desec = false;
+        let mut drawable_desec = 0usize;
+        let mut this = Self::new_from_refs(mods, |m| {
+            if !m.weight_known {
+                if m.desecrated_only {
+                    hidden_desec = true;
+                } else {
+                    hidden_ord = true;
+                }
+            }
+            if m.desecrated_only && m.weight > 0.0 {
+                drawable_desec += 1;
+            }
+            if m.desecrated_only { DESECRATED_ONLY } else { ORDINARY }
+        });
+        let offered = this.kind_rows[DESECRATED_ONLY].len();
         if offered == 0 || choices == 0 {
             this.plans = vec![(1.0, vec![ORDINARY; choices])];
             this.ordinary_choices = choices;
-            if hidden(ORDINARY) {
+            if hidden_ord {
                 this.estimates.push(&HIDDEN_ORDINARY_WEIGHTS);
             }
             return this;
@@ -127,63 +186,116 @@ impl Draw {
             }
             this.ordinary_choices = extra;
             this.estimates.push(&WELL_SPLIT);
-            if hidden(DESECRATED_ONLY) {
+            if hidden_desec {
                 this.estimates.push(&HIDDEN_WEIGHTS);
             }
-            if hidden(ORDINARY) {
+            if hidden_ord {
                 this.estimates.push(&HIDDEN_ORDINARY_WEIGHTS);
             }
             return this;
         }
         this.plans = vec![(1.0, vec![DESECRATED_ONLY; choices])];
-        let drawable = mods.iter().filter(|m| m.desecrated_only && m.weight > 0.0).count();
         let shown = this.fewest_desecrated_only(&mut vec![0; this.rows.len()], choices);
         this.ordinary_choices = choices - shown;
-        this.shows_all_desecrated_only = shown == drawable;
+        this.shows_all_desecrated_only = shown == drawable_desec;
         if this.ordinary_choices > 0 {
             this.estimates.push(&LORD_FILL);
         }
-        if hidden(DESECRATED_ONLY) && !this.shows_all_desecrated_only {
+        if hidden_desec && !this.shows_all_desecrated_only {
             this.estimates.push(&HIDDEN_WEIGHTS);
         }
-        if hidden(ORDINARY) && this.ordinary_choices > 0 {
+        if hidden_ord && this.ordinary_choices > 0 {
             this.estimates.push(&HIDDEN_ORDINARY_WEIGHTS);
         }
         this
     }
 
-    fn new(mods: &[DrawMod], kind_of: impl Fn(&DrawMod) -> usize) -> Self {
-        let mut rows: Vec<Row> = Vec::new();
-        let mods = mods
-            .iter()
-            .map(|m| {
-                if !m.weight.is_finite() || m.weight <= 0.0 {
-                    return None;
-                }
-                let kind = kind_of(m);
-                let same = |r: &Row| r.kind == kind && !m.groups.is_empty() && r.groups.eq_ignore_ascii_case(&m.groups);
-                let row = rows.iter().position(same).unwrap_or_else(|| {
+    fn new_from_refs<'a, I>(mods_iter: I, mut kind_of: impl FnMut(&DrawModRef<'a>) -> usize) -> Self
+    where
+        I: IntoIterator<Item = DrawModRef<'a>>,
+    {
+        let mut rows: Vec<Row> = Vec::with_capacity(48);
+        let mut row_groups_low: Vec<String> = Vec::with_capacity(48);
+        // Fast exact-case lookup (`&'a str`, zero heap allocation for the 99.9% case where tiers
+        // of the same family share identical casing), backed by a lowercase map for case-insensitive
+        // equivalence.
+        let mut row_by_exact: HashMap<(usize, &'a str), usize> = HashMap::with_capacity(48);
+        let mut row_by_low: HashMap<(usize, String), usize> = HashMap::with_capacity(48);
+        let mut mods: Vec<Option<(usize, f64)>> = Vec::new();
+
+        for m in mods_iter {
+            let kind = kind_of(&m);
+            if !m.weight.is_finite() || m.weight <= 0.0 {
+                mods.push(None);
+                continue;
+            }
+            let row = if m.groups.is_empty() {
+                let idx = rows.len();
+                rows.push(Row {
+                    kind,
+                    weight: 0.0,
+                    conflicts: Vec::new(),
+                    self_only_conflict: true,
+                    conflicts_other_kind: false,
+                });
+                row_groups_low.push(String::new());
+                idx
+            } else if let Some(&existing) = row_by_exact.get(&(kind, m.groups)) {
+                existing
+            } else {
+                let low = m.groups.to_ascii_lowercase();
+                if let Some(&existing) = row_by_low.get(&(kind, low.clone())) {
+                    row_by_exact.insert((kind, m.groups), existing);
+                    existing
+                } else {
+                    let idx = rows.len();
                     rows.push(Row {
                         kind,
-                        groups: m.groups.clone(),
                         weight: 0.0,
                         conflicts: Vec::new(),
                         self_only_conflict: true,
                         conflicts_other_kind: false,
                     });
-                    rows.len() - 1
-                });
-                rows[row].weight += m.weight;
-                Some((row, m.weight))
-            })
-            .collect();
+                    row_groups_low.push(low.clone());
+                    row_by_exact.insert((kind, m.groups), idx);
+                    row_by_low.insert((kind, low), idx);
+                    idx
+                }
+            };
+            rows[row].weight += m.weight;
+            mods.push(Some((row, m.weight)));
+        }
+
+        // Build exact group -> row inverted index in O(R) instead of O(R^2) nested `shares_group`.
+        let mut group_to_rows: HashMap<&str, Vec<usize>> = HashMap::with_capacity(rows.len() * 2);
+        for (i, g_low) in row_groups_low.iter().enumerate() {
+            for tok in g_low.split('|').filter(|t| !t.is_empty()) {
+                group_to_rows.entry(tok).or_default().push(i);
+            }
+        }
+
         let mut any_cross_kind_conflict = false;
         let mut max_same_kind_conflicts = [0usize; 2];
         let mut all_self_only = [true; 2];
+        let mut kind_rows = [Vec::new(), Vec::new()];
+        let mut multi_conflict_rows = [Vec::new(), Vec::new()];
+
         for i in 0..rows.len() {
-            let conflicts: Vec<usize> = (0..rows.len())
-                .filter(|&j| i == j || shares_group(&rows[i].groups, &rows[j].groups))
-                .collect();
+            let mut conflicts: Vec<usize> = Vec::with_capacity(2);
+            conflicts.push(i);
+            for tok in row_groups_low[i].split('|').filter(|t| !t.is_empty()) {
+                if let Some(peers) = group_to_rows.get(tok) {
+                    for &j in peers {
+                        if j != i {
+                            conflicts.push(j);
+                        }
+                    }
+                }
+            }
+            if conflicts.len() > 1 {
+                conflicts.sort_unstable();
+                conflicts.dedup();
+            }
             let self_only = conflicts.len() == 1;
             let k_i = rows[i].kind;
             let mut same_k = 0usize;
@@ -203,18 +315,17 @@ impl Draw {
             }
             if !self_only {
                 all_self_only[k_i] = false;
+                multi_conflict_rows[k_i].push(i);
             }
+            kind_rows[k_i].push(i);
             rows[i].conflicts = conflicts;
             rows[i].self_only_conflict = self_only;
             rows[i].conflicts_other_kind = other_k;
         }
-        let mut kind_rows = [Vec::new(), Vec::new()];
-        for (i, row) in rows.iter().enumerate() {
-            kind_rows[row.kind].push(i);
-        }
         Self {
             rows,
             kind_rows,
+            multi_conflict_rows,
             any_cross_kind_conflict,
             max_same_kind_conflicts,
             all_self_only,
@@ -341,15 +452,19 @@ impl Draw {
                 plan_counts.push((*chance, c0, c1));
             }
 
-            // Precompute O(1) incremental accumulators `(A, B)` for `d == 2` when all rows of
-            // kind `k` are self-only conflicting: `P_2(k) = (M_k * A_k - B_k) / W_k`.
+            // Precompute O(1) incremental accumulators `(A, B)` for ALL `self_only_conflict` rows
+            // of kind `k` (even when `k` also has a few hybrid multi-conflict rows!):
+            // `sum_{i self-only} m_i*(M_k - m_i)/(W_k - w_i) = M_k * A_k - B_k`.
             let mut inv_rem_w: Vec<f64> = vec![0.0; self.rows.len()];
             let mut acc_a = [0.0_f64; 2];
             let mut acc_b = [0.0_f64; 2];
             for k in 0..2 {
-                if self.all_self_only[k] && max_d[k] >= 2 {
+                if max_d[k] >= 2 {
                     let w_k = left.weight[k];
                     for &i in &self.kind_rows[k] {
+                        if !self.rows[i].self_only_conflict {
+                            continue;
+                        }
                         let rem = w_k - self.rows[i].weight;
                         let inv = if rem > 0.0 { 1.0 / rem } else { 0.0 };
                         inv_rem_w[i] = inv;
@@ -380,7 +495,7 @@ impl Draw {
                     let next = (prev - weight).max(0.0);
                     miss[row] = next;
                     left.miss[rk] = (left.miss[rk] - (prev - next)).max(0.0);
-                    if self.all_self_only[rk] && max_d[rk] >= 2 {
+                    if self.rows[row].self_only_conflict && max_d[rk] >= 2 {
                         let inv = inv_rem_w[row];
                         acc_a[rk] += (next - prev) * inv;
                         acc_b[rk] += (next * next - prev * prev) * inv;
@@ -452,46 +567,64 @@ impl Draw {
             return (m_k / w_k).clamp(0.0, 1.0);
         }
         if d == 2 {
-            if self.all_self_only[k] {
-                return ((m_k * acc_a - acc_b) / w_k).clamp(0.0, 1.0);
+            let mut sum = m_k * acc_a - acc_b;
+            if !self.all_self_only[k] {
+                // Only loop over the ~2-6 non-self-only hybrid rows (`gone` is guaranteed all 0s
+                // and `can_factor` guarantees `rem_r_k > 0` for every row of kind `k`).
+                for &i in &self.multi_conflict_rows[k] {
+                    let m_i = miss[i];
+                    if m_i <= 0.0 {
+                        continue;
+                    }
+                    let mut rem_w = w_k;
+                    let mut rem_m = m_k;
+                    for &j in &self.rows[i].conflicts {
+                        rem_w -= self.rows[j].weight;
+                        rem_m -= miss[j];
+                    }
+                    if rem_w > 0.0 && rem_m > 0.0 {
+                        sum += m_i * (rem_m / rem_w).clamp(0.0, 1.0);
+                    }
+                }
             }
-            return self.miss_pair_same_kind(k, miss, gone, left);
+            return (sum / w_k).clamp(0.0, 1.0);
         }
         // d == 3
         if self.all_self_only[k] {
             let inv_w = 1.0 / w_k;
             let krows = &self.kind_rows[k];
+            let n = krows.len();
             let mut total = 0.0;
-            for &i in krows {
+            for a in 0..n {
+                let i = krows[a];
                 let m_i = miss[i];
                 if m_i <= 0.0 {
                     continue;
                 }
-                let w_1 = w_k - self.rows[i].weight;
-                let m_1 = m_k - m_i;
-                if m_1 <= 0.0 || w_1 <= 0.0 {
+                let w_1i = w_k - self.rows[i].weight;
+                let m_1i = m_k - m_i;
+                if m_1i <= 0.0 || w_1i <= 0.0 {
                     continue;
                 }
-                let inv_w1 = 1.0 / w_1;
-                let mut inner = 0.0;
-                for &j in krows {
-                    if j == i {
-                        continue;
-                    }
+                let inv_w1i = 1.0 / w_1i;
+                for &j in &krows[(a + 1)..n] {
                     let m_j = miss[j];
                     if m_j <= 0.0 {
                         continue;
                     }
-                    let m_2 = m_1 - m_j;
+                    let m_2 = m_1i - m_j;
                     if m_2 <= 0.0 {
                         continue;
                     }
-                    let w_2 = w_1 - self.rows[j].weight;
-                    inner += m_j * inv_w1 * (m_2 / w_2).clamp(0.0, 1.0);
+                    let w_1j = w_k - self.rows[j].weight;
+                    if w_1j <= 0.0 {
+                        continue;
+                    }
+                    let w_2 = w_1i - self.rows[j].weight;
+                    total += m_i * m_j * (inv_w1i + 1.0 / w_1j) * (m_2 / w_2).clamp(0.0, 1.0);
                 }
-                total += m_i * inv_w * inner;
             }
-            return total.clamp(0.0, 1.0);
+            return (total * inv_w).clamp(0.0, 1.0);
         }
         let kinds = [k, k, k];
         self.miss_rest(&kinds, miss, gone, left)
@@ -878,6 +1011,62 @@ mod tests {
             let cur_c = draw_cross.hit_prob(|idx| idx <= i);
             close(p, cur_c - prev_c);
             prev_c = cur_c;
+        }
+    }
+
+    #[test]
+    fn k53_factored_mixed_self_only_and_hybrid_rows_plus_refs_match_exact_hit_prob() {
+        // Exercises `can_factor == true` with `!all_self_only[ORDINARY]` (self-only O(1)
+        // accumulators + small multi-conflict hybrid subset) AND zero-clone `well_refs` /
+        // `by_weight_refs` equivalence across case-mixed duplicate group names.
+        let mods = [
+            m("D0", 1.0, true),
+            m("D1", 1.0, true),
+            m("D2", 1.0, true),
+            m("D3", 1.0, true),
+            m("O_Hyb|O_A", 200.0, false),
+            m("O_A", 400.0, false),
+            m("o_a", 150.0, false),
+            m("O_B|O_C", 300.0, false),
+            m("O_C", 500.0, false),
+            m("O_Solo1", 700.0, false),
+            m("O_Solo2", 900.0, false),
+            m("O_Solo3", 1100.0, false),
+            m("O_Solo4", 1300.0, false),
+        ];
+        let draw_well = Draw::well(&mods, false, WELL_CHOICES);
+        assert!(!draw_well.any_cross_kind_conflict);
+        assert!(!draw_well.all_self_only[ORDINARY]);
+        assert!(draw_well.all_self_only[DESECRATED_ONLY]);
+        let got_well = draw_well.best_of();
+        close(got_well.iter().sum(), 1.0);
+        let mut prev = 0.0;
+        for (i, &p) in got_well.iter().enumerate() {
+            let cur = draw_well.hit_prob(|idx| idx <= i);
+            close(p, cur - prev);
+            prev = cur;
+        }
+        // `well_refs` must be bit-identical to `well`.
+        let got_refs = Draw::well_refs(mods.iter().map(DrawMod::as_ref), false, WELL_CHOICES).best_of();
+        assert_eq!(got_well, got_refs);
+
+        // Symmetric `d == 3` all-self-only fast path must match `hit_prob` identically.
+        let solo_mods = [
+            m("S0", 100.0, false),
+            m("S1", 250.0, false),
+            m("S2", 400.0, false),
+            m("S3", 600.0, false),
+            m("S4", 800.0, false),
+            m("S5", 1000.0, false),
+        ];
+        let draw3 = Draw::by_weight_refs(solo_mods.iter().map(DrawMod::as_ref), 3);
+        let got3 = draw3.best_of();
+        close(got3.iter().sum(), 1.0);
+        let mut prev3 = 0.0;
+        for (i, &p) in got3.iter().enumerate() {
+            let cur3 = draw3.hit_prob(|idx| idx <= i);
+            close(p, cur3 - prev3);
+            prev3 = cur3;
         }
     }
 }

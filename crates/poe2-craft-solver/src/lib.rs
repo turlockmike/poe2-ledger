@@ -20,7 +20,7 @@ pub use base_items::{
     extract_canonical_base, extract_canonical_base_for_class, init_base_items_from_file,
     is_top_tier_base, is_top_tier_base_name, item_class_for_meta, lookup_base, strip_base_prefixes,
 };
-pub use draw::{Draw, DrawMod, WELL_CHOICES, shares_group, with_rerolls};
+pub use draw::{Draw, DrawMod, DrawModRef, WELL_CHOICES, shares_group, with_rerolls};
 pub use estimates::Estimate;
 pub use parser::{
     ParsedItem, ParsedMod, RankedMove, VisualModSlot, VisualSlots, build_item_warnings,

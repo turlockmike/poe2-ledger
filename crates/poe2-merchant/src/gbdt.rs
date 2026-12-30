@@ -13,6 +13,7 @@
 use crate::local_model::{SlotTrainingExample, is_redundant_local_header_mod};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::OnceLock;
 
 /// Synthetic feature key for the learned base-type prior price in Exalted Orbs.
 pub const GBDT_BASE_PRIOR_FEAT: &str = "__base_prior_ex__";
@@ -82,8 +83,11 @@ pub const GBDT_EXTRAP_MARGIN_LOG: f64 = 0.25;
 pub const GBDT_HUBER_DELTA: f64 = 2.0;
 /// Default maximum distinct quantile split thresholds per feature.
 pub const GBDT_MAX_THRESHOLDS: usize = 12;
-/// Hard upper bound for stack-allocated bin histogram arrays.
-const GBDT_HIST_MAX_THRESHOLDS: usize = 32;
+/// Hard upper bound for stack-allocated bin histogram arrays (`254` = maximum thresholds whose
+/// `0..=254` bin indices fit in `u8`). When a monotone header (`Energy Shield`, `Armour`,
+/// `Evasion`, `Weapon DPS`) has `<= 255` distinct observed values, training evaluates EVERY exact
+/// midpoint (`0` quantile approximation error, `0` extra inference cost).
+const GBDT_HIST_MAX_THRESHOLDS: usize = 254;
 /// Default maximum non-header observed mod keys selected by frequency per slot.
 pub const GBDT_TOP_MOD_FEATURES: usize = 48;
 
@@ -191,6 +195,23 @@ impl GbdtTree {
     }
 }
 
+/// Lazy `O(1)` ASCII-lowercase feature-name lookup table attached to [`SlotGbdtModel`] without
+/// changing JSON serialization, equality, or clone semantics.
+#[derive(Default, Debug)]
+struct LazyFeatIndex(OnceLock<(usize, HashMap<String, usize>)>);
+
+impl Clone for LazyFeatIndex {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for LazyFeatIndex {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
 /// Per-slot interaction-aware GBDT regressor predicting `ln(price_ex)`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SlotGbdtModel {
@@ -216,6 +237,46 @@ pub struct SlotGbdtModel {
     /// Optional upper cap applied to `__affix_count__` during training and inference (`0.0` = none).
     #[serde(default)]
     pub affix_count_cap: f64,
+    #[serde(skip)]
+    feat_lower_idx: LazyFeatIndex,
+}
+
+impl SlotGbdtModel {
+    /// Exact-case `O(log F)` feature lookup with an `O(1)` lazy ASCII-lowercase index fallback
+    /// (eliminating `O(F)` linear scans on unseen modifiers during hot advisor outcome batches).
+    #[inline]
+    pub fn feature_index(&self, key: &str) -> Option<usize> {
+        if let Ok(idx) = self.feature_names.binary_search_by(|fnm| fnm.as_str().cmp(key)) {
+            return Some(idx);
+        }
+        if self.feature_names.is_empty() {
+            return None;
+        }
+        let (cached_len, map) = self.feat_lower_idx.0.get_or_init(|| {
+            let mut m = HashMap::with_capacity(self.feature_names.len());
+            for (i, fnm) in self.feature_names.iter().enumerate() {
+                m.entry(fnm.to_ascii_lowercase()).or_insert(i);
+            }
+            (self.feature_names.len(), m)
+        });
+        if *cached_len == self.feature_names.len() {
+            // Stack-lowercase short ASCII keys (99.9% of PoE2 mod keys are < 128 bytes).
+            let bytes = key.as_bytes();
+            if bytes.len() <= 128 && key.is_ascii() {
+                let mut buf = [0u8; 128];
+                for (dst, &b) in buf.iter_mut().zip(bytes.iter()) {
+                    *dst = b.to_ascii_lowercase();
+                }
+                if let Ok(low) = std::str::from_utf8(&buf[..bytes.len()]) {
+                    return map.get(low).copied();
+                }
+            }
+            return map.get(&key.to_ascii_lowercase()).copied();
+        }
+        self.feature_names
+            .iter()
+            .position(|fnm| fnm.eq_ignore_ascii_case(key))
+    }
 }
 
 pub fn is_gbdt_header_or_rarity_feature(key: &str) -> bool {
@@ -232,9 +293,9 @@ pub fn is_gbdt_header_or_rarity_feature(key: &str) -> bool {
 
 /// Strictly monotone non-decreasing PoE2 item header quantities: holding all other affixes fixed,
 /// higher local Defence (`Energy Shield`, `Armour`, `Evasion Rating`), higher `Weapon DPS`, more
-/// `Rune Sockets`, or higher `Quality` can never make an item worth less. Enforcing exact
-/// monotone split bounds eliminates spurious training-set valleys (e.g. an attack glove losing
-/// half its value when Energy Shield rises from 51 to 135).
+/// `Rune Sockets`, higher `Quality`, or higher `+Level of Skills` can never make an item worth
+/// less. Enforcing exact monotone split bounds eliminates spurious training-set valleys (e.g. an
+/// attack glove losing half its value when Energy Shield rises from 51 to 135).
 #[inline]
 pub fn is_gbdt_monotone_increasing_feature(key: &str) -> bool {
     key == "Energy Shield: #"
@@ -306,7 +367,7 @@ fn build_monotone_header_thresholds(
     }
     vals.sort_by(f64::total_cmp);
     vals.dedup_by(|a, b| (*a - *b).abs() <= 1e-12);
-    if vals.len() <= base_th + 1 {
+    if vals.len() <= GBDT_HIST_MAX_THRESHOLDS + 1 {
         return vals.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect();
     }
 
@@ -375,7 +436,7 @@ fn build_monotone_header_thresholds(
     };
 
     let mut merged: Vec<f64> = Vec::with_capacity(GBDT_HIST_MAX_THRESHOLDS);
-    let cart_budget = 16usize.min(GBDT_HIST_MAX_THRESHOLDS);
+    let cart_budget = 24usize.min(GBDT_HIST_MAX_THRESHOLDS);
     let mut intervals: Vec<(usize, usize, f64, usize, f64)> = Vec::new();
     if let Some((g, split_pos, mid)) = find_best_1d_split(0, pts.len()) {
         intervals.push((0, pts.len(), g, split_pos, mid));
@@ -399,8 +460,33 @@ fn build_monotone_header_thresholds(
         }
     }
 
-    // 2. Fill remaining slots (`<= GBDT_HIST_MAX_THRESHOLDS`) with uniform distinct-value quantiles
-    //    so flat regions retain smooth resolution alongside the exact 1D breakpoints.
+    // 2. Add sample-density quantiles over sorted `pts` so dense high-value market clusters
+    //    (e.g. `285..325 ES` 2S Gloves or `445..500 ES` Foci) automatically receive fine ~1-2
+    //    unit split resolution inside depth-3 subtrees, without hardcoding any thresholds.
+    let sample_q_budget = ((GBDT_HIST_MAX_THRESHOLDS - merged.len()) * 3 / 4).max(base_th);
+    let p_len = pts.len();
+    if p_len >= 2 && sample_q_budget > 0 {
+        for q in 1..=sample_q_budget {
+            if merged.len() >= GBDT_HIST_MAX_THRESHOLDS {
+                break;
+            }
+            let idx = ((q * p_len) / (sample_q_budget + 1)).clamp(1, p_len - 1);
+            // Walk outward to the nearest distinct-value boundary around `idx`.
+            let mut hi = idx;
+            while hi < p_len && pts[hi].0 <= pts[idx - 1].0 + 1e-12 {
+                hi += 1;
+            }
+            if hi < p_len {
+                let mid = 0.5 * (pts[hi - 1].0 + pts[hi].0);
+                if merged.iter().all(|&t| (t - mid).abs() > 1e-9) {
+                    merged.push(mid);
+                }
+            }
+        }
+    }
+
+    // 3. Fill remaining slots (`<= GBDT_HIST_MAX_THRESHOLDS`) with uniform distinct-value quantiles
+    //    so sparse tail regions retain smooth resolution alongside the dense & CART breakpoints.
     let q_cap = GBDT_HIST_MAX_THRESHOLDS.saturating_sub(merged.len()).max(base_th);
     for mid in build_quantile_thresholds(col, q_cap) {
         if merged.len() >= GBDT_HIST_MAX_THRESHOLDS {
@@ -835,6 +921,7 @@ impl SlotGbdtModel {
             max_train_log_ex,
             rare_ref_affix_count,
             affix_count_cap: cfg.affix_count_cap.max(0.0),
+            feat_lower_idx: LazyFeatIndex::default(),
         })
     }
 
@@ -1729,5 +1816,45 @@ Item Level: 82";
             (p5 / p4 - 1.0).abs() < 1e-9 && (p6 / p4 - 1.0).abs() < 1e-9,
             "changing only __affix_count__ on a Rare must produce 1.000x (got 4-mod={p4:.2}d, 5-mod={p5:.2}d, 6-mod={p6:.2}d)"
         );
+    }
+
+    #[test]
+    fn k53_high_res_monotone_header_thresholds_resolve_subtree_cliff_and_feature_index_matches() {
+        // 120 distinct ES values (`50..350`) with a sharp 2x cliff at `299.5` inside the `2S`
+        // subtree (while `1S` spans the whole range flat at 0.5d). Coarse 32-bin quantiles would
+        // skip `299.5`; exact 254-bin monotone thresholds must resolve `299 -> 301` cleanly.
+        let mut examples = Vec::new();
+        for es in (50..=350).step_by(3) {
+            examples.push(make_example(es as f64, 0.0, 1.0, 0.5));
+        }
+        for es in 288..=299 {
+            examples.push(make_example(es as f64, 60.0, 2.0, 25.0));
+        }
+        for es in 300..=315 {
+            examples.push(make_example(es as f64, 60.0, 2.0, 65.0));
+        }
+        let model = SlotGbdtModel::fit(&examples, |_| 250.0, "Gloves (INT)").expect("fit gbdt");
+
+        let mut at_299: HashMap<&str, f64> = HashMap::new();
+        at_299.insert("Energy Shield: #", 299.0);
+        at_299.insert("Rune Sockets: #", 2.0);
+        at_299.insert("#% increased effect of Socketed Augment Items", 60.0);
+
+        let mut at_301 = at_299.clone();
+        at_301.insert("Energy Shield: #", 301.0);
+
+        let p299 = model.predict_log_ex(&at_299, 250.0).exp() / 250.0;
+        let p301 = model.predict_log_ex(&at_301, 250.0).exp() / 250.0;
+        assert!(
+            p301 > p299 * 1.4,
+            "high-res monotone GBDT must resolve sharp 299.5 ES subtree cliff (299={p299:.2}d, 301={p301:.2}d)"
+        );
+
+        // Verify `SlotGbdtModel::feature_index` matches exact, case-insensitive, and miss lookups.
+        for (idx, fname) in model.feature_names.iter().enumerate() {
+            assert_eq!(model.feature_index(fname), Some(idx));
+            assert_eq!(model.feature_index(&fname.to_ascii_uppercase()), Some(idx));
+        }
+        assert_eq!(model.feature_index("nonexistent mod feature key"), None);
     }
 }

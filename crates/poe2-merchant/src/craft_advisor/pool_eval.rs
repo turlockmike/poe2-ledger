@@ -19,13 +19,13 @@ use poe2_craft_solver::estimates::{
 };
 use poe2_craft_solver::poe2db::PooledTier;
 use poe2_craft_solver::{
-    Draw, DrawMod, Estimate, ParsedItem, Poe2Db, WELL_CHOICES, projected_defences, shares_group,
-    state_from_parsed,
+    Draw, DrawMod, DrawModRef, Estimate, ParsedItem, Poe2Db, WELL_CHOICES, projected_defences,
+    shares_group, state_from_parsed,
 };
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::rc::Rc;
+use std::sync::{Arc, RwLock};
 
 /// Pure pre-parsed metadata for one static `poe2db` tier text string, memoized per-thread to
 /// eliminate 100k+ redundant `render_poe2db_midroll_text` + `normalize_mod_key_and_roll` string
@@ -55,7 +55,7 @@ struct CachedPoolEntry {
     weight_known: bool,
     desecrated_only: bool,
     catalyst_mask: u16,
-    tp: Rc<CachedTierParse>,
+    tp: Arc<CachedTierParse>,
     learned_mult: f64,
     any_learned: bool,
 }
@@ -82,35 +82,71 @@ struct ScopedPoolKey {
     lord: Option<String>,
 }
 
+type SharedScopedPoolMap = Arc<RwLock<HashMap<ScopedPoolKey, Arc<CachedRawPool>>>>;
+
+#[derive(Clone)]
+pub(crate) struct ScopedPoolCacheHandle(SharedScopedPoolMap);
+
 struct ScopedPoolCacheState {
     depth: usize,
-    pools: HashMap<ScopedPoolKey, Rc<CachedRawPool>>,
+    shared: Option<SharedScopedPoolMap>,
 }
 
 thread_local! {
-    static TIER_PARSE_CACHE: RefCell<HashMap<String, Rc<CachedTierParse>>> =
+    static TIER_PARSE_CACHE: RefCell<HashMap<String, Arc<CachedTierParse>>> =
         RefCell::new(HashMap::with_capacity(512));
-    static SCOPED_POOL_CACHE: RefCell<ScopedPoolCacheState> = RefCell::new(ScopedPoolCacheState {
-        depth: 0,
-        pools: HashMap::with_capacity(32),
-    });
+    static SCOPED_POOL_CACHE: RefCell<ScopedPoolCacheState> = const {
+        RefCell::new(ScopedPoolCacheState {
+            depth: 0,
+            shared: None,
+        })
+    };
 }
 
 /// RAII guard enabling per-call caching of unfiltered `(slot_key, side, min_ilvl, ilvl, desecrated)`
 /// pools and static `LocalFactorModel` multipliers across root moves and Depth-2 continuation
-/// expansions. Clears immediately on `Drop` (even on panic) so stale model/db data can never leak
-/// across calls or tests.
-pub(crate) struct ScopedPoolCacheGuard;
+/// expansions (including scoped worker threads via [`attach_scoped_pool_cache`]). Clears
+/// immediately on `Drop` (even on panic) so stale model/db data can never leak across calls.
+pub(crate) struct ScopedPoolCacheGuard {
+    prev_shared: Option<SharedScopedPoolMap>,
+    attached: bool,
+}
 
 pub(crate) fn enter_scoped_pool_cache() -> ScopedPoolCacheGuard {
     SCOPED_POOL_CACHE.with(|cell| {
         let mut st = cell.borrow_mut();
         if st.depth == 0 {
-            st.pools.clear();
+            st.shared = Some(Arc::new(RwLock::new(HashMap::with_capacity(32))));
         }
         st.depth += 1;
     });
-    ScopedPoolCacheGuard
+    ScopedPoolCacheGuard {
+        prev_shared: None,
+        attached: false,
+    }
+}
+
+pub(crate) fn current_scoped_pool_cache() -> Option<ScopedPoolCacheHandle> {
+    SCOPED_POOL_CACHE.with(|cell| {
+        let st = cell.borrow();
+        if st.depth > 0 {
+            st.shared.as_ref().map(|m| ScopedPoolCacheHandle(Arc::clone(m)))
+        } else {
+            None
+        }
+    })
+}
+
+pub(crate) fn attach_scoped_pool_cache(shared: ScopedPoolCacheHandle) -> ScopedPoolCacheGuard {
+    let prev_shared = SCOPED_POOL_CACHE.with(|cell| {
+        let mut st = cell.borrow_mut();
+        st.depth += 1;
+        st.shared.replace(shared.0)
+    });
+    ScopedPoolCacheGuard {
+        prev_shared,
+        attached: true,
+    }
 }
 
 impl Drop for ScopedPoolCacheGuard {
@@ -118,8 +154,10 @@ impl Drop for ScopedPoolCacheGuard {
         SCOPED_POOL_CACHE.with(|cell| {
             let mut st = cell.borrow_mut();
             st.depth = st.depth.saturating_sub(1);
-            if st.depth == 0 {
-                st.pools.clear();
+            if self.attached {
+                st.shared = self.prev_shared.take();
+            } else if st.depth == 0 {
+                st.shared = None;
             }
         });
     }
@@ -131,10 +169,10 @@ fn median_u32(known: impl Iterator<Item = u32>) -> Option<u32> {
     vals.get(vals.len() / 2).copied()
 }
 
-fn parse_tier_text_cached(raw_text: &str) -> Rc<CachedTierParse> {
+fn parse_tier_text_cached(raw_text: &str) -> Arc<CachedTierParse> {
     TIER_PARSE_CACHE.with(|cell| {
         if let Some(hit) = cell.borrow().get(raw_text) {
-            return Rc::clone(hit);
+            return Arc::clone(hit);
         }
         let midroll_text = render_poe2db_midroll_text(raw_text);
         let mut parts: Vec<(String, f64)> = Vec::new();
@@ -203,7 +241,7 @@ fn parse_tier_text_cached(raw_text: &str) -> Rc<CachedTierParse> {
             0.0
         };
 
-        let parsed = Rc::new(CachedTierParse {
+        let parsed = Arc::new(CachedTierParse {
             midroll_text,
             parts,
             is_local_def,
@@ -221,7 +259,7 @@ fn parse_tier_text_cached(raw_text: &str) -> Rc<CachedTierParse> {
         if map.len() >= MAX_TIER_PARSE_CACHE {
             map.clear();
         }
-        map.insert(raw_text.to_string(), Rc::clone(&parsed));
+        map.insert(raw_text.to_string(), Arc::clone(&parsed));
         parsed
     })
 }
@@ -674,8 +712,8 @@ pub fn build_scored_pool(
     let is_suffix = side.eq_ignore_ascii_case("suffix");
     let side_static: &'static str = if is_suffix { "suffix" } else { "prefix" };
 
-    let use_scoped_cache = SCOPED_POOL_CACHE.with(|cell| cell.borrow().depth > 0);
-    if use_scoped_cache {
+    if let Some(shared_cache) = current_scoped_pool_cache() {
+        let shared_cache = shared_cache.0;
         let (desec_kind, lord_opt) = match desecrated {
             Desecrated::None => (0u8, None),
             Desecrated::AnyLord => (1u8, None),
@@ -689,78 +727,85 @@ pub fn build_scored_pool(
             desec_kind,
             lord: lord_opt,
         };
-        let raw_pool = SCOPED_POOL_CACHE.with(|cell| {
-            if let Some(hit) = cell.borrow().pools.get(&key) {
-                return Rc::clone(hit);
-            }
-            let empty = HashSet::new();
-            let (mut tiers, _) = pdb.build_mod_pool(&parsed.slot_key, side_static, min_ilvl, ilvl, &empty);
-            let lord = match desecrated {
-                Desecrated::Lord(l) => Some(l),
-                Desecrated::None | Desecrated::AnyLord => None,
-            };
-            if !matches!(desecrated, Desecrated::None) {
-                tiers.extend(pdb.desecrated_only_pool(&parsed.slot_key, side_static, lord, ilvl, &empty));
-            }
-            let mut has_unknown_ord = false;
-            let mut has_unknown_desec = false;
-            let mut families: Vec<CachedPoolFamily> = Vec::with_capacity(48);
-            let mut total_entries = 0usize;
-            for t in tiers {
-                if !t.weight_known {
-                    if t.desecrated_only {
-                        has_unknown_desec = true;
-                    } else {
-                        has_unknown_ord = true;
-                    }
-                }
-                let tp = parse_tier_text_cached(&t.text);
-                if tp.midroll_text.is_empty() {
-                    continue;
-                }
-                let mut learned_mult = 1.0_f64;
-                let mut any_learned = false;
-                for (mod_key, roll) in &tp.parts {
-                    if let Some(m) =
-                        model.lookup_learned_mod_mult(overrides, &parsed.slot_key, mod_key, *roll)
-                    {
-                        learned_mult *= m;
-                        any_learned = true;
-                    }
-                }
-                let entry = CachedPoolEntry {
-                    family: t.family.clone(),
-                    tier: t.tier,
-                    ilvl: t.ilvl,
-                    weight: t.weight,
-                    weight_known: t.weight_known,
-                    desecrated_only: t.desecrated_only,
-                    catalyst_mask: t.catalyst_mask,
-                    tp,
-                    learned_mult,
-                    any_learned,
+        let raw_pool = {
+            let hit = shared_cache
+                .read()
+                .ok()
+                .and_then(|guard| guard.get(&key).map(Arc::clone));
+            if let Some(rc) = hit {
+                rc
+            } else {
+                let empty = HashSet::new();
+                let (mut tiers, _) = pdb.build_mod_pool(&parsed.slot_key, side_static, min_ilvl, ilvl, &empty);
+                let lord = match desecrated {
+                    Desecrated::Lord(l) => Some(l),
+                    Desecrated::None | Desecrated::AnyLord => None,
                 };
-                total_entries += 1;
-                if let Some(last) = families.last_mut()
-                    && last.family == t.family
-                {
-                    last.entries.push(entry);
-                } else {
-                    families.push(CachedPoolFamily {
-                        family: t.family,
-                        entries: vec![entry],
-                    });
+                if !matches!(desecrated, Desecrated::None) {
+                    tiers.extend(pdb.desecrated_only_pool(&parsed.slot_key, side_static, lord, ilvl, &empty));
                 }
+                let mut has_unknown_ord = false;
+                let mut has_unknown_desec = false;
+                let mut families: Vec<CachedPoolFamily> = Vec::with_capacity(48);
+                let mut total_entries = 0usize;
+                for t in tiers {
+                    if !t.weight_known {
+                        if t.desecrated_only {
+                            has_unknown_desec = true;
+                        } else {
+                            has_unknown_ord = true;
+                        }
+                    }
+                    let tp = parse_tier_text_cached(&t.text);
+                    if tp.midroll_text.is_empty() {
+                        continue;
+                    }
+                    let mut learned_mult = 1.0_f64;
+                    let mut any_learned = false;
+                    for (mod_key, roll) in &tp.parts {
+                        if let Some(m) =
+                            model.lookup_learned_mod_mult(overrides, &parsed.slot_key, mod_key, *roll)
+                        {
+                            learned_mult *= m;
+                            any_learned = true;
+                        }
+                    }
+                    let entry = CachedPoolEntry {
+                        family: t.family.clone(),
+                        tier: t.tier,
+                        ilvl: t.ilvl,
+                        weight: t.weight,
+                        weight_known: t.weight_known,
+                        desecrated_only: t.desecrated_only,
+                        catalyst_mask: t.catalyst_mask,
+                        tp,
+                        learned_mult,
+                        any_learned,
+                    };
+                    total_entries += 1;
+                    if let Some(last) = families.last_mut()
+                        && last.family == t.family
+                    {
+                        last.entries.push(entry);
+                    } else {
+                        families.push(CachedPoolFamily {
+                            family: t.family,
+                            entries: vec![entry],
+                        });
+                    }
+                }
+                let rc = Arc::new(CachedRawPool {
+                    families,
+                    total_entries,
+                    has_unknown_ord,
+                    has_unknown_desec,
+                });
+                if let Ok(mut guard) = shared_cache.write() {
+                    guard.entry(key).or_insert_with(|| Arc::clone(&rc));
+                }
+                rc
             }
-            let rc = Rc::new(CachedRawPool {
-                families,
-                total_entries,
-                has_unknown_ord,
-                has_unknown_desec,
-            });
-            cell.borrow_mut().pools.insert(key, Rc::clone(&rc));
-            rc
-        });
+        };
 
         let baseline = PoolModBaseline::build(parsed, model, overrides);
         let fam_blocked: Vec<bool> = raw_pool
@@ -889,7 +934,7 @@ pub type PickOdds = (Vec<(ScoredPoolMod, f64)>, Draw);
 /// The best of `draws` mods drawn by weight. Best mods first; mods that are never taken are left out.
 pub fn best_drawn(mut pool: Vec<ScoredPoolMod>, draws: usize) -> PickOdds {
     pool.sort_by(compare_scored_mods_desc);
-    with_odds(pool, |mods| Draw::by_weight(mods, draws))
+    with_odds(pool, |mods| Draw::by_weight_refs(mods, draws))
 }
 
 /// The best mod the Well of Souls offers. With `lord`, the Desecrated-only mods in `pool` are one Lord's,
@@ -905,11 +950,22 @@ pub fn best_offered(mut pool: Vec<ScoredPoolMod>, lord: bool) -> PickOdds {
             false => 2,
         });
     }
-    with_odds(pool, |mods| Draw::well(mods, lord, WELL_CHOICES))
+    with_odds(pool, |mods| Draw::well_refs(mods, lord, WELL_CHOICES))
 }
 
-fn with_odds(pool: Vec<ScoredPoolMod>, draw: impl Fn(&[DrawMod]) -> Draw) -> PickOdds {
-    let draw = draw(&pool.iter().map(DrawMod::from).collect::<Vec<_>>());
+fn with_odds(
+    pool: Vec<ScoredPoolMod>,
+    draw: impl Fn(std::iter::Map<std::slice::Iter<'_, ScoredPoolMod>, fn(&ScoredPoolMod) -> DrawModRef<'_>>) -> Draw,
+) -> PickOdds {
+    fn to_ref(m: &ScoredPoolMod) -> DrawModRef<'_> {
+        DrawModRef {
+            groups: &m.family,
+            weight: m.weight,
+            weight_known: m.weight_known,
+            desecrated_only: m.is_desecrated,
+        }
+    }
+    let draw = draw(pool.iter().map(to_ref as fn(&ScoredPoolMod) -> DrawModRef<'_>));
     let odds = draw.best_of();
     (pool.into_iter().zip(odds).filter(|(_, p)| *p > 1e-9).collect(), draw)
 }
@@ -921,6 +977,101 @@ fn compare_scored_mods_desc(a: &ScoredPoolMod, b: &ScoredPoolMod) -> std::cmp::O
         .then_with(|| b.weight.total_cmp(&a.weight))
         .then_with(|| a.family.cmp(&b.family))
         .then_with(|| a.text.cmp(&b.text))
+}
+
+/// Zero-clone representative entry over an index slice into `dist`, matching
+/// [`representative_bucket_entry`] bit-for-bit.
+fn representative_bucket_entry_idx<'a>(
+    dist: &'a [(ScoredPoolMod, f64)],
+    idxs: &[usize],
+) -> Option<&'a ScoredPoolMod> {
+    if idxs.is_empty() {
+        return None;
+    }
+    let total_p: f64 = idxs.iter().map(|&i| dist[i].1).sum();
+    if total_p <= 1e-12 {
+        return idxs.first().map(|&i| &dist[i].0);
+    }
+    let mean_v: f64 = idxs.iter().map(|&i| dist[i].0.est_value_div * dist[i].1).sum::<f64>() / total_p;
+    idxs.iter()
+        .map(|&i| &dist[i].0)
+        .min_by(|a, b| {
+            let da = (a.est_value_div - mean_v).abs();
+            let db = (b.est_value_div - mean_v).abs();
+            let eps = 1e-9 * mean_v.abs().max(1.0);
+            let dist_ord = if (da - db).abs() <= eps {
+                std::cmp::Ordering::Equal
+            } else {
+                da.total_cmp(&db)
+            };
+            dist_ord
+                .then_with(|| b.weight.total_cmp(&a.weight))
+                .then_with(|| b.tier.cmp(&a.tier))
+                .then_with(|| a.family.cmp(&b.family))
+                .then_with(|| a.text.cmp(&b.text))
+        })
+}
+
+/// Zero-clone representative entry over an index slice filtered by a predicate (e.g. excluding a
+/// conflicting family), matching `filter().cloned().collect()` + `representative_bucket_entry`.
+fn representative_bucket_entry_filtered<'a>(
+    dist: &'a [(ScoredPoolMod, f64)],
+    idxs: Option<&[usize]>,
+    mut keep: impl FnMut(&ScoredPoolMod) -> bool,
+) -> Option<&'a ScoredPoolMod> {
+    let mut total_p = 0.0_f64;
+    let mut sum_vp = 0.0_f64;
+    let mut first: Option<&'a ScoredPoolMod> = None;
+    let mut matched: Vec<&'a ScoredPoolMod> = Vec::new();
+    match idxs {
+        Some(slice) => {
+            for &i in slice {
+                let (m, p) = &dist[i];
+                if keep(m) {
+                    if first.is_none() {
+                        first = Some(m);
+                    }
+                    total_p += *p;
+                    sum_vp += m.est_value_div * *p;
+                    matched.push(m);
+                }
+            }
+        }
+        None => {
+            for (m, p) in dist {
+                if keep(m) {
+                    if first.is_none() {
+                        first = Some(m);
+                    }
+                    total_p += *p;
+                    sum_vp += m.est_value_div * *p;
+                    matched.push(m);
+                }
+            }
+        }
+    }
+    if matched.is_empty() {
+        return None;
+    }
+    if total_p <= 1e-12 {
+        return first;
+    }
+    let mean_v = sum_vp / total_p;
+    matched.into_iter().min_by(|a, b| {
+        let da = (a.est_value_div - mean_v).abs();
+        let db = (b.est_value_div - mean_v).abs();
+        let eps = 1e-9 * mean_v.abs().max(1.0);
+        let dist_ord = if (da - db).abs() <= eps {
+            std::cmp::Ordering::Equal
+        } else {
+            da.total_cmp(&db)
+        };
+        dist_ord
+            .then_with(|| b.weight.total_cmp(&a.weight))
+            .then_with(|| b.tier.cmp(&a.tier))
+            .then_with(|| a.family.cmp(&b.family))
+            .then_with(|| a.text.cmp(&b.text))
+    })
 }
 
 /// Pick the most representative mod inside a probability slice: closest `est_value_div` to the
@@ -1538,26 +1689,15 @@ pub fn evaluate_replacement_move(
     )
 }
 
-type ScoredModSlice = Vec<(ScoredPoolMod, f64)>;
-
-/// Partition exact draw odds (best-first) into value-consistent `(Top, Mid, Miss)` buckets without
-/// artificially capping `Top + Mid` hit probability (so `Omen of Abyssal Echoes` `2x3` lifts both
-/// `hit_prob` and expected value over `1x3` via exact order-statistic dominance).
-///
-/// When `single_dist_for_quantiles` is supplied (for `2x3` Echoes), bucket membership in cold-start
-/// (`unlearned_flat`) pools and value-split thresholds are derived from the underlying `1x3` draw
-/// so `1x3` and `2x3` partition the exact same modifier sets while using each move's exact odds.
-fn partition_pool_buckets(
+/// Zero-clone index partition of exact draw odds (best-first) into value-consistent
+/// `(Top, Mid, Miss)` index lists into `dist` without cloning `ScoredPoolMod` strings.
+fn partition_pool_buckets_idx(
     dist: &[(ScoredPoolMod, f64)],
     ref_div: f64,
     base_div: f64,
     single_dist_for_quantiles: Option<&[(ScoredPoolMod, f64)]>,
-) -> (ScoredModSlice, ScoredModSlice, ScoredModSlice) {
+) -> (Vec<usize>, Vec<usize>, Vec<usize>) {
     let hit_thresh = ref_div * 1.15;
-    // On open-slot / neutral-replacement moves (`base_div >= ref_div`), unlearned/neutral mods
-    // score `~1.0005 * ref_div` and must land in `Miss` rather than inflating `Mid` hit rate;
-    // when replacing a valuable mod (`base_div < ref_div`), break-even replacements (`>= 0.98x`)
-    // stay in `Mid` while neutral whiffs (`~base_div`) fall into `Miss`.
     let mid_thresh = if base_div >= ref_div * 0.999 {
         ref_div * 1.02
     } else {
@@ -1569,17 +1709,14 @@ fn partition_pool_buckets(
     let min_v = ref_dist.last().map(|(e, _)| e.est_value_div).unwrap_or(0.0);
     let unlearned_flat = max_v > 0.0 && ((max_v - min_v) / max_v) < 0.02;
 
-    let mut top_slice: Vec<(ScoredPoolMod, f64)> = Vec::new();
-    let mut mid_slice: Vec<(ScoredPoolMod, f64)> = Vec::new();
-    let mut miss_slice: Vec<(ScoredPoolMod, f64)> = Vec::new();
+    let mut top_idxs: Vec<usize> = Vec::new();
+    let mut mid_idxs: Vec<usize> = Vec::new();
+    let mut miss_idxs: Vec<usize> = Vec::new();
 
     if unlearned_flat {
-        // Cold-start slot (no learned curves yet): define bucket membership from the single-draw
-        // cumulative probability quantiles (`<15%` Top, `15%..45%` Mid, `>=45%` Miss) and sum each
-        // bucket using `dist`'s exact probabilities (so `2x3` Echoes lifts `p_top` and `p_mid`).
         if let Some(single) = single_dist_for_quantiles {
             let mut single_acc = 0.0_f64;
-            let mut bucket_of: HashMap<(String, u8, Option<usize>), u8> =
+            let mut bucket_of: HashMap<(&str, u8, Option<usize>), u8> =
                 HashMap::with_capacity(single.len());
             for (m, p) in single {
                 let b = if single_acc < 0.15 {
@@ -1590,52 +1727,48 @@ fn partition_pool_buckets(
                     2
                 };
                 bucket_of
-                    .entry((m.text.clone(), m.tier, m.replaces))
+                    .entry((m.text.as_str(), m.tier, m.replaces))
                     .or_insert(b);
                 single_acc += *p;
             }
-            for item in dist {
+            for (idx, item) in dist.iter().enumerate() {
                 let b = bucket_of
-                    .get(&(item.0.text.clone(), item.0.tier, item.0.replaces))
+                    .get(&(item.0.text.as_str(), item.0.tier, item.0.replaces))
                     .copied()
                     .unwrap_or(2);
                 match b {
-                    0 => top_slice.push(item.clone()),
-                    1 => mid_slice.push(item.clone()),
-                    _ => miss_slice.push(item.clone()),
+                    0 => top_idxs.push(idx),
+                    1 => mid_idxs.push(idx),
+                    _ => miss_idxs.push(idx),
                 }
             }
         } else {
             let mut acc = 0.0_f64;
-            for item in dist {
+            for (idx, item) in dist.iter().enumerate() {
                 if acc < 0.15 {
-                    top_slice.push(item.clone());
+                    top_idxs.push(idx);
                 } else if acc < 0.45 {
-                    mid_slice.push(item.clone());
+                    mid_idxs.push(idx);
                 } else {
-                    miss_slice.push(item.clone());
+                    miss_idxs.push(idx);
                 }
                 acc += item.1;
             }
         }
-        if mid_slice.is_empty() && miss_slice.len() >= 2 {
-            mid_slice.push(miss_slice.remove(0));
+        if mid_idxs.is_empty() && miss_idxs.len() >= 2 {
+            mid_idxs.push(miss_idxs.remove(0));
         }
     } else {
-        for item in dist {
+        for (idx, item) in dist.iter().enumerate() {
             let v = item.0.est_value_div;
             if v >= hit_thresh {
-                top_slice.push(item.clone());
+                top_idxs.push(idx);
             } else if v >= mid_thresh {
-                mid_slice.push(item.clone());
+                mid_idxs.push(idx);
             } else {
-                miss_slice.push(item.clone());
+                miss_idxs.push(idx);
             }
         }
-        // Split `top_slice` at its pure-value geometric midpoint whenever `mid_slice` is empty and
-        // `top_slice` spans `>20%`, OR whenever `top_slice` swallows a large heterogeneous mass
-        // (`>45%` of `ref_dist` spanning `>60%` value spread) so true jackpots and solid hits are
-        // priced separately without averaging heterogeneous outcomes into a single bucket!
         let ref_top_mass: f64 = ref_dist
             .iter()
             .filter(|(e, _)| e.est_value_div >= hit_thresh)
@@ -1649,27 +1782,27 @@ fn partition_pool_buckets(
                 top_min = top_min.min(e.est_value_div);
             }
         }
-        let wide_top = (mid_slice.is_empty() && top_max > top_min * 1.20)
+        let wide_top = (mid_idxs.is_empty() && top_max > top_min * 1.20)
             || (ref_top_mass > 0.45 && top_max > top_min * 1.60);
-        if wide_top && top_slice.len() >= 2 {
+        if wide_top && top_idxs.len() >= 2 {
             let split_v = (top_max * top_min).sqrt();
-            let mut new_top = Vec::with_capacity(top_slice.len());
+            let mut new_top = Vec::with_capacity(top_idxs.len());
             let mut demoted_mid = Vec::new();
-            for item in top_slice {
-                if item.0.est_value_div >= split_v {
-                    new_top.push(item);
+            for idx in top_idxs {
+                if dist[idx].0.est_value_div >= split_v {
+                    new_top.push(idx);
                 } else {
-                    demoted_mid.push(item);
+                    demoted_mid.push(idx);
                 }
             }
             if !new_top.is_empty() && !demoted_mid.is_empty() {
-                top_slice = new_top;
-                demoted_mid.extend(mid_slice);
-                mid_slice = demoted_mid;
+                top_idxs = new_top;
+                demoted_mid.extend(mid_idxs);
+                mid_idxs = demoted_mid;
             } else {
-                top_slice = if !new_top.is_empty() { new_top } else { demoted_mid };
+                top_idxs = if !new_top.is_empty() { new_top } else { demoted_mid };
             }
-        } else if top_slice.is_empty() && mid_slice.len() >= 2 {
+        } else if top_idxs.is_empty() && mid_idxs.len() >= 2 {
             let mut mid_max = 0.0_f64;
             let mut mid_min = f64::INFINITY;
             for (e, _) in ref_dist {
@@ -1680,85 +1813,80 @@ fn partition_pool_buckets(
             }
             if mid_max > mid_min * 1.02 {
                 let split_v = (mid_max * mid_min).sqrt();
-                let mut new_mid = Vec::with_capacity(mid_slice.len());
-                for item in mid_slice {
-                    if item.0.est_value_div >= split_v {
-                        top_slice.push(item);
+                let mut new_mid = Vec::with_capacity(mid_idxs.len());
+                for idx in mid_idxs {
+                    if dist[idx].0.est_value_div >= split_v {
+                        top_idxs.push(idx);
                     } else {
-                        new_mid.push(item);
+                        new_mid.push(idx);
                     }
                 }
-                mid_slice = new_mid;
+                mid_idxs = new_mid;
             } else {
-                let split_at = (mid_slice.len() / 3).max(1);
-                top_slice = mid_slice.drain(..split_at).collect();
+                let split_at = (mid_idxs.len() / 3).max(1);
+                top_idxs = mid_idxs.drain(..split_at).collect();
             }
         }
 
-        // When `miss_slice` is empty while `mid_slice` or `top_slice` still spans distinct value
-        // tiers (`>= 2` items with `> 25%` value spread, e.g. a 3-mod Bloodmark pool where all 3
-        // mods exceed `hit_thresh`, or a Forgemark pool whose `Mid` mixes a solid hit with a low
-        // roll), split the heterogeneous bucket at its geometric midpoint so all 3 buckets are
-        // utilized cleanly without collapsing distinct outcomes into an exact tie.
-        if miss_slice.is_empty() && mid_slice.len() >= 2 {
-            let mid_max = mid_slice
+        if miss_idxs.is_empty() && mid_idxs.len() >= 2 {
+            let mid_max = mid_idxs
                 .iter()
-                .map(|(e, _)| e.est_value_div)
+                .map(|&i| dist[i].0.est_value_div)
                 .fold(0.0_f64, f64::max);
-            let mid_min = mid_slice
+            let mid_min = mid_idxs
                 .iter()
-                .map(|(e, _)| e.est_value_div)
+                .map(|&i| dist[i].0.est_value_div)
                 .fold(f64::INFINITY, f64::min);
             if mid_max > mid_min * 1.25 {
                 let split_v = (mid_max * mid_min).sqrt();
-                let mut new_mid = Vec::with_capacity(mid_slice.len());
+                let mut new_mid = Vec::with_capacity(mid_idxs.len());
                 let mut demoted_miss = Vec::new();
-                for item in mid_slice {
-                    if item.0.est_value_div >= split_v {
-                        new_mid.push(item);
+                for idx in mid_idxs {
+                    if dist[idx].0.est_value_div >= split_v {
+                        new_mid.push(idx);
                     } else {
-                        demoted_miss.push(item);
+                        demoted_miss.push(idx);
                     }
                 }
                 if !new_mid.is_empty() && !demoted_miss.is_empty() {
-                    mid_slice = new_mid;
-                    miss_slice = demoted_miss;
+                    mid_idxs = new_mid;
+                    miss_idxs = demoted_miss;
                 } else {
-                    mid_slice = if !new_mid.is_empty() { new_mid } else { demoted_miss };
+                    mid_idxs = if !new_mid.is_empty() { new_mid } else { demoted_miss };
                 }
             }
-        } else if miss_slice.is_empty() && mid_slice.len() == 1 && top_slice.len() >= 2 {
-            let top_hi = top_slice
+        } else if miss_idxs.is_empty() && mid_idxs.len() == 1 && top_idxs.len() >= 2 {
+            let top_hi = top_idxs
                 .iter()
-                .map(|(e, _)| e.est_value_div)
+                .map(|&i| dist[i].0.est_value_div)
                 .fold(0.0_f64, f64::max);
-            let top_lo = top_slice
+            let top_lo = top_idxs
                 .iter()
-                .map(|(e, _)| e.est_value_div)
+                .map(|&i| dist[i].0.est_value_div)
                 .fold(f64::INFINITY, f64::min);
             if top_hi > top_lo * 1.25 {
                 let split_v = (top_hi * top_lo).sqrt();
-                let mut new_top = Vec::with_capacity(top_slice.len());
+                let mut new_top = Vec::with_capacity(top_idxs.len());
                 let mut demoted_mid = Vec::new();
-                for item in top_slice {
-                    if item.0.est_value_div >= split_v {
-                        new_top.push(item);
+                for idx in top_idxs {
+                    if dist[idx].0.est_value_div >= split_v {
+                        new_top.push(idx);
                     } else {
-                        demoted_mid.push(item);
+                        demoted_mid.push(idx);
                     }
                 }
                 if !new_top.is_empty() && !demoted_mid.is_empty() {
-                    miss_slice = mid_slice;
-                    mid_slice = demoted_mid;
-                    top_slice = new_top;
+                    miss_idxs = mid_idxs;
+                    mid_idxs = demoted_mid;
+                    top_idxs = new_top;
                 } else {
-                    top_slice = if !new_top.is_empty() { new_top } else { demoted_mid };
+                    top_idxs = if !new_top.is_empty() { new_top } else { demoted_mid };
                 }
             }
         }
     }
 
-    (top_slice, mid_slice, miss_slice)
+    (top_idxs, mid_idxs, miss_idxs)
 }
 
 /// Side-targeting mode for `Omen of Greater Exaltation` (adds 2 modifiers with one Exalted Orb).
@@ -1782,29 +1910,23 @@ fn pool_family_key(m: &ScoredPoolMod) -> String {
     }
 }
 
-/// Pick two representative modifiers `(mod_a, mod_b)` from `(slice_a, slice_b)` whose families are
-/// strictly distinct (falling back across `fallback` if `slice_b` only shares `mod_a`'s family).
-fn distinct_bucket_pair(
-    slice_a: &[(ScoredPoolMod, f64)],
-    slice_b: &[(ScoredPoolMod, f64)],
-    fallback: &[(ScoredPoolMod, f64)],
+/// Pick two representative modifiers `(mod_a, mod_b)` from `(dist_a[idxs_a], dist_b[idxs_b])`
+/// whose families are strictly distinct (falling back across `dist_b` if `idxs_b` only shares
+/// `mod_a`'s family) with zero `ScoredPoolMod` clones.
+fn distinct_bucket_pair_idx(
+    dist_a: &[(ScoredPoolMod, f64)],
+    idxs_a: &[usize],
+    dist_b: &[(ScoredPoolMod, f64)],
+    idxs_b: &[usize],
 ) -> Option<(String, String)> {
-    let rep_a = representative_bucket_entry(slice_a)?;
+    let rep_a = representative_bucket_entry_idx(dist_a, idxs_a)?;
     let key_a = pool_family_key(rep_a);
-    let filt_b: Vec<(ScoredPoolMod, f64)> = slice_b
-        .iter()
-        .filter(|(m, _)| pool_family_key(m) != key_a)
-        .cloned()
-        .collect();
-    if let Some(rep_b) = representative_bucket_entry(&filt_b) {
+    if let Some(rep_b) =
+        representative_bucket_entry_filtered(dist_b, Some(idxs_b), |m| pool_family_key(m) != key_a)
+    {
         return Some((rep_a.text.clone(), rep_b.text.clone()));
     }
-    let filt_fb: Vec<(ScoredPoolMod, f64)> = fallback
-        .iter()
-        .filter(|(m, _)| pool_family_key(m) != key_a)
-        .cloned()
-        .collect();
-    let rep_b = representative_bucket_entry(&filt_fb)?;
+    let rep_b = representative_bucket_entry_filtered(dist_b, None, |m| pool_family_key(m) != key_a)?;
     Some((rep_a.text.clone(), rep_b.text.clone()))
 }
 
@@ -1833,7 +1955,7 @@ fn eval_same_side_two_mod(
     if dist.is_empty() {
         return None;
     }
-    let (top_slice, mid_slice, miss_slice) = partition_pool_buckets(&dist, base_div, base_div, None);
+    let (top_idxs, mid_idxs, miss_idxs) = partition_pool_buckets_idx(&dist, base_div, base_div, None);
 
     struct FamAgg {
         key: String,
@@ -1847,8 +1969,9 @@ fn eval_same_side_two_mod(
 
     let mut fam_map: HashMap<String, usize> = HashMap::new();
     let mut fams: Vec<FamAgg> = Vec::new();
-    let mut add_slice = |slice: &[(ScoredPoolMod, f64)], bucket: usize| {
-        for (m, _) in slice {
+    let mut add_slice = |idxs: &[usize], bucket: usize| {
+        for &di in idxs {
+            let m = &dist[di].0;
             let w = m.weight.max(0.0);
             if w <= 0.0 {
                 continue;
@@ -1881,9 +2004,9 @@ fn eval_same_side_two_mod(
             }
         }
     };
-    add_slice(&top_slice, 0);
-    add_slice(&mid_slice, 1);
-    add_slice(&miss_slice, 2);
+    add_slice(&top_idxs, 0);
+    add_slice(&mid_idxs, 1);
+    add_slice(&miss_idxs, 2);
 
     if fams.len() < 2 {
         return None;
@@ -1950,17 +2073,17 @@ fn eval_same_side_two_mod(
     let p_mid_only = p_mid_both + p_mid_miss;
     let p_miss_both = pb[2][2];
 
-    let rep_both_top = distinct_bucket_pair(&top_slice, &top_slice, &dist);
-    let rep_top_mid = distinct_bucket_pair(&top_slice, &mid_slice, &dist);
-    let rep_top_miss = distinct_bucket_pair(&top_slice, &miss_slice, &dist);
+    let rep_both_top = distinct_bucket_pair_idx(&dist, &top_idxs, &dist, &top_idxs);
+    let rep_top_mid = distinct_bucket_pair_idx(&dist, &top_idxs, &dist, &mid_idxs);
+    let rep_top_miss = distinct_bucket_pair_idx(&dist, &top_idxs, &dist, &miss_idxs);
     let rep_mid_only = if p_mid_both >= p_mid_miss {
-        distinct_bucket_pair(&mid_slice, &mid_slice, &dist)
-            .or_else(|| distinct_bucket_pair(&mid_slice, &miss_slice, &dist))
+        distinct_bucket_pair_idx(&dist, &mid_idxs, &dist, &mid_idxs)
+            .or_else(|| distinct_bucket_pair_idx(&dist, &mid_idxs, &dist, &miss_idxs))
     } else {
-        distinct_bucket_pair(&mid_slice, &miss_slice, &dist)
-            .or_else(|| distinct_bucket_pair(&mid_slice, &mid_slice, &dist))
+        distinct_bucket_pair_idx(&dist, &mid_idxs, &dist, &miss_idxs)
+            .or_else(|| distinct_bucket_pair_idx(&dist, &mid_idxs, &dist, &mid_idxs))
     };
-    let rep_miss_both = distinct_bucket_pair(&miss_slice, &miss_slice, &dist);
+    let rep_miss_both = distinct_bucket_pair_idx(&dist, &miss_idxs, &dist, &miss_idxs);
 
     Some(SameSideTwoModEval {
         pool_size,
@@ -1983,9 +2106,9 @@ struct SingleSideSummary {
     p_top: f64,
     p_mid: f64,
     p_miss: f64,
-    top_slice: Vec<(ScoredPoolMod, f64)>,
-    mid_slice: Vec<(ScoredPoolMod, f64)>,
-    miss_slice: Vec<(ScoredPoolMod, f64)>,
+    top_idxs: Vec<usize>,
+    mid_idxs: Vec<usize>,
+    miss_idxs: Vec<usize>,
     dist: Vec<(ScoredPoolMod, f64)>,
     family_odds: Vec<(String, ModOddsEntry)>,
     estimates: Vec<&'static Estimate>,
@@ -2011,10 +2134,10 @@ fn summarize_single_side_for_pair(
         .iter()
         .map(|(m, p)| (m.est_value_div / base_div).clamp(0.15, 40.0) * p)
         .sum();
-    let (top_slice, mid_slice, miss_slice) = partition_pool_buckets(&dist, base_div, base_div, None);
-    let p_top: f64 = top_slice.iter().map(|(_, p)| *p).sum();
-    let p_mid: f64 = mid_slice.iter().map(|(_, p)| *p).sum();
-    let p_miss: f64 = miss_slice.iter().map(|(_, p)| *p).sum();
+    let (top_idxs, mid_idxs, miss_idxs) = partition_pool_buckets_idx(&dist, base_div, base_div, None);
+    let p_top: f64 = top_idxs.iter().map(|&i| dist[i].1).sum();
+    let p_mid: f64 = mid_idxs.iter().map(|&i| dist[i].1).sum();
+    let p_miss: f64 = miss_idxs.iter().map(|&i| dist[i].1).sum();
     let mut by_fam: HashMap<String, ModOddsEntry> = HashMap::new();
     for (m, p) in &dist {
         let key = pool_family_key(m);
@@ -2041,9 +2164,9 @@ fn summarize_single_side_for_pair(
         p_top,
         p_mid,
         p_miss,
-        top_slice,
-        mid_slice,
-        miss_slice,
+        top_idxs,
+        mid_idxs,
+        miss_idxs,
         dist,
         family_odds: by_fam.into_iter().collect(),
         estimates: draw.estimates().to_vec(),
@@ -2274,7 +2397,7 @@ struct AlchemySideSummary {
 
 fn extend_with_distinct_third(
     pair: Option<(String, String)>,
-    preferred: &[(ScoredPoolMod, f64)],
+    preferred_idxs: &[usize],
     fallback: &[(ScoredPoolMod, f64)],
 ) -> Vec<String> {
     let Some((a, b)) = pair else {
@@ -2290,18 +2413,14 @@ fn extend_with_distinct_third(
     };
     let fa = find_fam(&a);
     let fb = find_fam(&b);
-    let pick_from = |slice: &[(ScoredPoolMod, f64)]| -> Option<String> {
-        let filt: Vec<(ScoredPoolMod, f64)> = slice
-            .iter()
-            .filter(|(m, _)| {
-                let k = pool_family_key(m);
-                k != fa && k != fb
-            })
-            .cloned()
-            .collect();
-        representative_bucket_entry(&filt).map(|m| m.text.clone())
+    let keep = |m: &ScoredPoolMod| {
+        let k = pool_family_key(m);
+        k != fa && k != fb
     };
-    if let Some(c) = pick_from(preferred).or_else(|| pick_from(fallback)) {
+    if let Some(c) = representative_bucket_entry_filtered(fallback, Some(preferred_idxs), keep)
+        .or_else(|| representative_bucket_entry_filtered(fallback, None, keep))
+        .map(|m| m.text.clone())
+    {
         out.push(c);
     }
     out
@@ -2328,8 +2447,8 @@ fn summarize_alchemy_side(
     }
     let sp = summarize_single_side_for_pair(pool.clone(), base_div)?;
     if add_count == 1 {
-        let pick_one = |s: &[(ScoredPoolMod, f64)]| -> Vec<String> {
-            representative_bucket_entry(s)
+        let pick_one = |idxs: &[usize]| -> Vec<String> {
+            representative_bucket_entry_idx(&sp.dist, idxs)
                 .or_else(|| representative_bucket_entry(&sp.dist))
                 .map(|m| vec![m.text.clone()])
                 .unwrap_or_default()
@@ -2340,9 +2459,9 @@ fn summarize_alchemy_side(
             p_top: sp.p_top,
             p_mid: sp.p_mid,
             p_miss: sp.p_miss,
-            rep_top: pick_one(&sp.top_slice),
-            rep_mid: pick_one(&sp.mid_slice),
-            rep_miss: pick_one(&sp.miss_slice),
+            rep_top: pick_one(&sp.top_idxs),
+            rep_mid: pick_one(&sp.mid_idxs),
+            rep_miss: pick_one(&sp.miss_idxs),
             family_odds: sp.family_odds,
             estimates: sp.estimates,
         });
@@ -2350,8 +2469,8 @@ fn summarize_alchemy_side(
 
     let Some(e2) = eval_same_side_two_mod(pool, base_div) else {
         // Fallback when pool has only 1 distinct family
-        let pick_one = |s: &[(ScoredPoolMod, f64)]| -> Vec<String> {
-            representative_bucket_entry(s)
+        let pick_one = |idxs: &[usize]| -> Vec<String> {
+            representative_bucket_entry_idx(&sp.dist, idxs)
                 .or_else(|| representative_bucket_entry(&sp.dist))
                 .map(|m| vec![m.text.clone()])
                 .unwrap_or_default()
@@ -2362,9 +2481,9 @@ fn summarize_alchemy_side(
             p_top: sp.p_top,
             p_mid: sp.p_mid,
             p_miss: sp.p_miss,
-            rep_top: pick_one(&sp.top_slice),
-            rep_mid: pick_one(&sp.mid_slice),
-            rep_miss: pick_one(&sp.miss_slice),
+            rep_top: pick_one(&sp.top_idxs),
+            rep_mid: pick_one(&sp.mid_idxs),
+            rep_miss: pick_one(&sp.miss_idxs),
             family_odds: sp.family_odds,
             estimates: sp.estimates,
         });
@@ -2414,9 +2533,9 @@ fn summarize_alchemy_side(
         p_top: p3_top,
         p_mid: p3_mid,
         p_miss: p3_miss,
-        rep_top: extend_with_distinct_third(best_top_pair, &sp.mid_slice, &sp.dist),
-        rep_mid: extend_with_distinct_third(mid_pair, &sp.miss_slice, &sp.dist),
-        rep_miss: extend_with_distinct_third(miss_pair, &sp.miss_slice, &sp.dist),
+        rep_top: extend_with_distinct_third(best_top_pair, &sp.mid_idxs, &sp.dist),
+        rep_mid: extend_with_distinct_third(mid_pair, &sp.miss_idxs, &sp.dist),
+        rep_miss: extend_with_distinct_third(miss_pair, &sp.miss_idxs, &sp.dist),
         family_odds: e2.family_odds,
         estimates: e2.estimates,
     })
@@ -2819,19 +2938,19 @@ pub fn evaluate_greater_exaltation_move(
             let p_mid_only = p_mid_both + p_mid_p + p_mid_s;
             let p_miss_both = (sp.p_miss * ss.p_miss).max(0.0);
 
-            let pair_both_top = distinct_bucket_pair(&sp.top_slice, &ss.top_slice, &ss.dist);
-            let s_non_top = if ss.p_mid >= ss.p_miss { &ss.mid_slice } else { &ss.miss_slice };
-            let pair_top_p = distinct_bucket_pair(&sp.top_slice, s_non_top, &ss.dist);
-            let p_non_top = if sp.p_mid >= sp.p_miss { &sp.mid_slice } else { &sp.miss_slice };
-            let pair_top_s = distinct_bucket_pair(p_non_top, &ss.top_slice, &ss.dist);
+            let pair_both_top = distinct_bucket_pair_idx(&sp.dist, &sp.top_idxs, &ss.dist, &ss.top_idxs);
+            let s_non_top = if ss.p_mid >= ss.p_miss { &ss.mid_idxs } else { &ss.miss_idxs };
+            let pair_top_p = distinct_bucket_pair_idx(&sp.dist, &sp.top_idxs, &ss.dist, s_non_top);
+            let p_non_top = if sp.p_mid >= sp.p_miss { &sp.mid_idxs } else { &sp.miss_idxs };
+            let pair_top_s = distinct_bucket_pair_idx(&sp.dist, p_non_top, &ss.dist, &ss.top_idxs);
             let pair_mid = if p_mid_both >= p_mid_p && p_mid_both >= p_mid_s {
-                distinct_bucket_pair(&sp.mid_slice, &ss.mid_slice, &ss.dist)
+                distinct_bucket_pair_idx(&sp.dist, &sp.mid_idxs, &ss.dist, &ss.mid_idxs)
             } else if p_mid_p >= p_mid_s {
-                distinct_bucket_pair(&sp.mid_slice, &ss.miss_slice, &ss.dist)
+                distinct_bucket_pair_idx(&sp.dist, &sp.mid_idxs, &ss.dist, &ss.miss_idxs)
             } else {
-                distinct_bucket_pair(&sp.miss_slice, &ss.mid_slice, &ss.dist)
+                distinct_bucket_pair_idx(&sp.dist, &sp.miss_idxs, &ss.dist, &ss.mid_idxs)
             };
-            let pair_miss = distinct_bucket_pair(&sp.miss_slice, &ss.miss_slice, &ss.dist);
+            let pair_miss = distinct_bucket_pair_idx(&sp.dist, &sp.miss_idxs, &ss.dist, &ss.miss_idxs);
 
             let mut outcomes: Vec<CandidateOutcome> = Vec::with_capacity(5);
             if p_both_top > 1e-4
@@ -2973,19 +3092,19 @@ pub fn evaluate_greater_exaltation_move(
             let q11_mid = q11_mid_both + q11_mid_p + q11_mid_s;
             let q11_miss = (sp.p_miss * ss.p_miss).max(0.0);
 
-            let pair_11_both = distinct_bucket_pair(&sp.top_slice, &ss.top_slice, &ss.dist);
-            let s_non_top = if ss.p_mid >= ss.p_miss { &ss.mid_slice } else { &ss.miss_slice };
-            let pair_11_top_p = distinct_bucket_pair(&sp.top_slice, s_non_top, &ss.dist);
-            let p_non_top = if sp.p_mid >= sp.p_miss { &sp.mid_slice } else { &sp.miss_slice };
-            let pair_11_top_s = distinct_bucket_pair(p_non_top, &ss.top_slice, &ss.dist);
+            let pair_11_both = distinct_bucket_pair_idx(&sp.dist, &sp.top_idxs, &ss.dist, &ss.top_idxs);
+            let s_non_top = if ss.p_mid >= ss.p_miss { &ss.mid_idxs } else { &ss.miss_idxs };
+            let pair_11_top_p = distinct_bucket_pair_idx(&sp.dist, &sp.top_idxs, &ss.dist, s_non_top);
+            let p_non_top = if sp.p_mid >= sp.p_miss { &sp.mid_idxs } else { &sp.miss_idxs };
+            let pair_11_top_s = distinct_bucket_pair_idx(&sp.dist, p_non_top, &ss.dist, &ss.top_idxs);
             let pair_11_mid = if q11_mid_both >= q11_mid_p && q11_mid_both >= q11_mid_s {
-                distinct_bucket_pair(&sp.mid_slice, &ss.mid_slice, &ss.dist)
+                distinct_bucket_pair_idx(&sp.dist, &sp.mid_idxs, &ss.dist, &ss.mid_idxs)
             } else if q11_mid_p >= q11_mid_s {
-                distinct_bucket_pair(&sp.mid_slice, &ss.miss_slice, &ss.dist)
+                distinct_bucket_pair_idx(&sp.dist, &sp.mid_idxs, &ss.dist, &ss.miss_idxs)
             } else {
-                distinct_bucket_pair(&sp.miss_slice, &ss.mid_slice, &ss.dist)
+                distinct_bucket_pair_idx(&sp.dist, &sp.miss_idxs, &ss.dist, &ss.mid_idxs)
             };
-            let pair_11_miss = distinct_bucket_pair(&sp.miss_slice, &ss.miss_slice, &ss.dist);
+            let pair_11_miss = distinct_bucket_pair_idx(&sp.dist, &sp.miss_idxs, &ss.dist, &ss.miss_idxs);
 
             type SidedPair = (String, String, &'static str, &'static str);
             type SidedPairCand = (f64, Option<(String, String)>, (&'static str, &'static str));
@@ -3198,15 +3317,15 @@ fn summarize_pool_move(
     // Top-6 exact individual mod odds (deduplicated by family for clean display, summing tier probs)
     let top_mod_odds = summarize_top_mod_odds(dist, 6);
 
-    let (top_slice, mid_slice, miss_slice) =
-        partition_pool_buckets(dist, ref_div, base_div, single_dist_for_quantiles);
+    let (top_idxs, mid_idxs, miss_idxs) =
+        partition_pool_buckets_idx(dist, ref_div, base_div, single_dist_for_quantiles);
 
     let mut outcomes: Vec<CandidateOutcome> = Vec::with_capacity(3);
     let mut top_mod_text: Option<String> = None;
     let mut top_prob = 0.0_f64;
-    if !top_slice.is_empty() {
-        let p_top: f64 = top_slice.iter().map(|(_, p)| *p).sum();
-        if let Some(rep) = representative_bucket_entry(&top_slice) {
+    if !top_idxs.is_empty() {
+        let p_top: f64 = top_idxs.iter().map(|&i| dist[i].1).sum();
+        if let Some(rep) = representative_bucket_entry_idx(dist, &top_idxs) {
             top_mod_text = Some(rep.text.clone());
             top_prob = p_top;
             outcomes.push(CandidateOutcome {
@@ -3231,9 +3350,9 @@ fn summarize_pool_move(
     }
     let mut mid_mod_text: Option<String> = None;
     let mut mid_prob = 0.0_f64;
-    if !mid_slice.is_empty() {
-        let p_mid: f64 = mid_slice.iter().map(|(_, p)| *p).sum();
-        if let Some(rep) = representative_bucket_entry(&mid_slice) {
+    if !mid_idxs.is_empty() {
+        let p_mid: f64 = mid_idxs.iter().map(|&i| dist[i].1).sum();
+        if let Some(rep) = representative_bucket_entry_idx(dist, &mid_idxs) {
             mid_mod_text = Some(rep.text.clone());
             mid_prob = p_mid;
             outcomes.push(CandidateOutcome {
@@ -3258,18 +3377,17 @@ fn summarize_pool_move(
     }
     let mut miss_mod_text: Option<String> = None;
     let mut alt_miss_mod_text: Option<String> = None;
-    if !miss_slice.is_empty() {
-        let p_miss: f64 = miss_slice.iter().map(|(_, p)| *p).sum();
-        if let Some(rep) = representative_bucket_entry(&miss_slice) {
+    if !miss_idxs.is_empty() {
+        let p_miss: f64 = miss_idxs.iter().map(|&i| dist[i].1).sum();
+        if let Some(rep) = representative_bucket_entry_idx(dist, &miss_idxs) {
             miss_mod_text = Some(rep.text.clone());
             let rep_key = pool_family_key(rep);
-            let other_miss: Vec<(ScoredPoolMod, f64)> = miss_slice
-                .iter()
-                .filter(|(m, _)| pool_family_key(m) != rep_key)
-                .cloned()
-                .collect();
-            alt_miss_mod_text =
-                representative_bucket_entry(&other_miss).map(|m| m.text.clone());
+            alt_miss_mod_text = representative_bucket_entry_filtered(
+                dist,
+                Some(&miss_idxs),
+                |m| pool_family_key(m) != rep_key,
+            )
+            .map(|m| m.text.clone());
             outcomes.push(CandidateOutcome {
                 label: format!("Miss {}", short_snippet(&rep.text)),
                 prob: p_miss,

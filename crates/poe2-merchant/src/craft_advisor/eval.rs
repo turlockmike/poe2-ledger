@@ -120,14 +120,16 @@ pub struct PolicyContinuations {
 /// end of the explicit block still hashes identically to the original state.
 pub fn canonical_state_hash(item_text: &str) -> String {
     let norm = normalize_ctrl_alt_c_for_poe2price(item_text);
-    let mut sections: Vec<Vec<&str>> = Vec::new();
-    let mut cur: Vec<&str> = Vec::new();
+    let mut sections: Vec<Vec<&str>> = Vec::with_capacity(8);
+    let mut cur: Vec<&str> = Vec::with_capacity(8);
     for raw in norm.lines() {
         let t = raw.trim();
         if t.starts_with("--------") {
             sections.push(cur);
-            cur = Vec::new();
-        } else if !t.is_empty() && !t.to_ascii_lowercase().starts_with("note:") {
+            cur = Vec::with_capacity(8);
+        } else if !t.is_empty()
+            && !(t.len() >= 5 && t.as_bytes()[..5].eq_ignore_ascii_case(b"note:"))
+        {
             cur.push(t);
         }
     }
@@ -139,29 +141,39 @@ pub fn canonical_state_hash(item_text: &str) -> String {
         .iter()
         .position(|sec| sec.iter().any(|l| l.starts_with("Item Level:")));
 
-    let mut out_sections: Vec<String> = Vec::with_capacity(sections.len());
-    for (sec_idx, sec) in sections.into_iter().enumerate() {
+    let mut buf = String::with_capacity(norm.len() + 16);
+    let mut first_section = true;
+    for (sec_idx, mut sec) in sections.into_iter().enumerate() {
         if sec.is_empty() {
             continue;
         }
+        if !first_section {
+            buf.push_str("\n--------\n");
+        }
+        first_section = false;
         let is_post_ilvl = ilvl_idx.is_some_and(|i| sec_idx > i);
         let is_explicit_block = is_post_ilvl
             && !is_canon_rune_section(&sec)
             && !is_canon_implicit_or_enchant_section(&sec)
             && !is_canon_footer_section(&sec);
         if is_explicit_block {
-            let mut sorted = sec;
-            sorted.sort_unstable();
-            out_sections.push(sorted.join("\n"));
+            sec.sort_unstable();
+            for (i, line) in sec.iter().enumerate() {
+                if i > 0 {
+                    buf.push('\n');
+                }
+                buf.push_str(line);
+            }
         } else {
-            let cleaned: Vec<&str> = sec
-                .into_iter()
-                .map(|l| l.strip_suffix(" (augmented)").unwrap_or(l))
-                .collect();
-            out_sections.push(cleaned.join("\n"));
+            for (i, line) in sec.iter().enumerate() {
+                if i > 0 {
+                    buf.push('\n');
+                }
+                buf.push_str(line.strip_suffix(" (augmented)").unwrap_or(line));
+            }
         }
     }
-    hash_item_text(&out_sections.join("\n--------\n"))
+    hash_item_text(&buf)
 }
 
 fn is_canon_rune_section(lines: &[&str]) -> bool {
@@ -526,7 +538,35 @@ pub fn price_outcome_texts_with_loaded_model(
         (best_div.is_finite() && best_div > 0.0).then_some(best_div)
     };
 
-    texts.iter().map(|&txt| score_one(txt)).collect()
+    let n_threads = if texts.len() >= 48 {
+        std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(4)
+            .min(texts.len() / 12)
+            .max(1)
+    } else {
+        1
+    };
+    if n_threads <= 1 {
+        return texts.iter().map(|&txt| score_one(txt)).collect();
+    }
+    let chunk_size = texts.len().div_ceil(n_threads);
+    let mut chunks_iter = texts.chunks(chunk_size);
+    let first_chunk = chunks_iter.next().unwrap_or(&[]);
+    let mut results: Vec<Option<f64>> = Vec::with_capacity(texts.len());
+    std::thread::scope(|scope| {
+        let handles: Vec<_> = chunks_iter
+            .map(|chunk| scope.spawn(move || chunk.iter().map(|&txt| score_one(txt)).collect::<Vec<_>>()))
+            .collect();
+        // Run chunk 0 on the calling thread to eliminate 1 thread spawn and reuse warm caches.
+        results.extend(first_chunk.iter().map(|&txt| score_one(txt)));
+        for h in handles {
+            if let Ok(part) = h.join() {
+                results.extend(part);
+            }
+        }
+    });
+    results
 }
 
 /// Score synthesized Stage C outcome texts purely with our native [`LocalFactorModel`]
@@ -1132,11 +1172,54 @@ where
         })
     };
 
-    for task in &pending {
-        if states.len() >= max_expand {
-            break;
+    let n_expand_threads = if pending.len() >= 8 {
+        std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(4)
+            .min(pending.len() / 2)
+            .max(1)
+    } else {
+        1
+    };
+    if n_expand_threads <= 1 {
+        for task in &pending {
+            if states.len() >= max_expand {
+                break;
+            }
+            if let Some(st) = expand_one(task) {
+                states.push(st);
+            }
         }
-        if let Some(st) = expand_one(task) {
+    } else {
+        let shared_pool_cache = crate::craft_advisor::pool_eval::current_scoped_pool_cache();
+        let chunk_size = pending.len().div_ceil(n_expand_threads);
+        let mut chunks_iter = pending.chunks(chunk_size);
+        let first_chunk = chunks_iter.next().unwrap_or(&[]);
+        let mut expanded_opts: Vec<Option<ExpandedState>> = Vec::with_capacity(pending.len());
+        std::thread::scope(|scope| {
+            let expand_ref = &expand_one;
+            let handles: Vec<_> = chunks_iter
+                .map(|chunk| {
+                    let cache_clone = shared_pool_cache.clone();
+                    scope.spawn(move || {
+                        let _guard = cache_clone
+                            .map(crate::craft_advisor::pool_eval::attach_scoped_pool_cache);
+                        chunk.iter().map(expand_ref).collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            // Run chunk 0 on the calling thread (already holds warm `SCOPED_POOL_CACHE` + `TIER_PARSE_CACHE`).
+            expanded_opts.extend(first_chunk.iter().map(expand_ref));
+            for h in handles {
+                if let Ok(part) = h.join() {
+                    expanded_opts.extend(part);
+                }
+            }
+        });
+        for st in expanded_opts.into_iter().flatten() {
+            if states.len() >= max_expand {
+                break;
+            }
             states.push(st);
         }
     }
