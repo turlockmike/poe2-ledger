@@ -990,6 +990,8 @@ fn eval_ratio_anchoring_and_downside_guard_behave_accurately() {
         allow_live_comps: false,
         no_cache: true,
         min_craft_net_div: 0.25,
+        min_confidence: 0,
+        allow_auto_resolve_queue: false,
         poesessid: None,
         bin_override: None,
     };
@@ -1129,6 +1131,8 @@ fn eval_unavailable_pricer_emits_check_verdict_never_vendor() {
         allow_live_comps: false,
         no_cache: true,
         min_craft_net_div: 0.25,
+        min_confidence: 0,
+        allow_auto_resolve_queue: false,
         poesessid: None,
         bin_override: None,
     };
@@ -1718,6 +1722,8 @@ fn advise_item_v3_with_preview_fires_stage_a_before_final_and_populates_parsed_m
         allow_live_comps: false,
         no_cache: false,
         min_craft_net_div: 0.25,
+        min_confidence: 0,
+        allow_auto_resolve_queue: false,
         poesessid: None,
         bin_override: None,
     };
@@ -2084,6 +2090,8 @@ Desecrated Suffix
         allow_live_comps: false,
         no_cache: true,
         min_craft_net_div: 0.25,
+        min_confidence: 0,
+        allow_auto_resolve_queue: false,
         poesessid: None,
         bin_override: None,
     };
@@ -3033,6 +3041,8 @@ Desecrated Prefix
         allow_live_comps: false,
         no_cache: true,
         min_craft_net_div: 0.25,
+        min_confidence: 0,
+        allow_auto_resolve_queue: false,
         poesessid: None,
         bin_override: None,
     };
@@ -5177,6 +5187,8 @@ Item Level: 81
             allow_live_comps: false,
             no_cache: true,
             min_craft_net_div: 0.25,
+            min_confidence: 0,
+            allow_auto_resolve_queue: false,
             poesessid: None,
             bin_override: None,
         };
@@ -5241,6 +5253,8 @@ Item Level: 81
         allow_live_comps: false,
         no_cache: true,
         min_craft_net_div: 0.25,
+        min_confidence: 0,
+        allow_auto_resolve_queue: false,
         poesessid: None,
         bin_override: None,
     };
@@ -5401,6 +5415,8 @@ Item Level: 81
         allow_live_comps: false,
         no_cache: true,
         min_craft_net_div: 0.25,
+        min_confidence: 0,
+        allow_auto_resolve_queue: false,
         poesessid: None,
         bin_override: None,
     };
@@ -6061,6 +6077,8 @@ fn depth2_behemoth_grasp_dextral_necro_horror_recovery_flips_negative_depth1_to_
         allow_live_comps: false,
         no_cache: true,
         min_craft_net_div: 0.25,
+        min_confidence: 0,
+        allow_auto_resolve_queue: false,
         poesessid: None,
         bin_override: None,
     };
@@ -6179,6 +6197,8 @@ fn depth2_loath_fingers_3p1s_fractured_setup_discovers_horror_continuation() {
         allow_live_comps: false,
         no_cache: true,
         min_craft_net_div: 0.25,
+        min_confidence: 0,
+        allow_auto_resolve_queue: false,
         poesessid: None,
         bin_override: None,
     };
@@ -6267,6 +6287,8 @@ fn depth2_self_loop_terminates_cleanly_at_v0_and_stays_under_25ms_budget() {
         allow_live_comps: false,
         no_cache: true,
         min_craft_net_div: 0.25,
+        min_confidence: 0,
+        allow_auto_resolve_queue: false,
         poesessid: None,
         bin_override: None,
     };
@@ -6356,6 +6378,8 @@ fn depth2_continuation_never_steals_preexisting_finish_credit() {
         allow_live_comps: false,
         no_cache: true,
         min_craft_net_div: 0.10,
+        min_confidence: 0,
+        allow_auto_resolve_queue: false,
         poesessid: None,
         bin_override: None,
     };
@@ -6520,6 +6544,8 @@ fn policy_iter_behemoth_grasp_strictly_beats_finite_depth2_and_emits_loop_step()
         allow_live_comps: false,
         no_cache: true,
         min_craft_net_div: 0.25,
+        min_confidence: 0,
+        allow_auto_resolve_queue: false,
         poesessid: None,
         bin_override: None,
     };
@@ -6841,6 +6867,8 @@ Item Level: 82
             allow_live_comps: false,
             no_cache: true,
             min_craft_net_div: 0.25,
+            min_confidence: 0,
+            allow_auto_resolve_queue: false,
             poesessid: None,
             bin_override: None,
         };
@@ -6860,6 +6888,8 @@ Item Level: 82
             allow_live_comps: false,
             no_cache: true,
             min_craft_net_div: 0.25,
+            min_confidence: 0,
+            allow_auto_resolve_queue: false,
             poesessid: None,
             bin_override: None,
         };
@@ -7160,6 +7190,8 @@ Item Level: 82
         allow_live_comps: false,
         no_cache: true,
         min_craft_net_div: 0.25,
+        min_confidence: 0,
+        allow_auto_resolve_queue: false,
         poesessid: None,
         bin_override: None,
     };
@@ -7279,6 +7311,8 @@ Item Level: 82
         allow_live_comps: false,
         no_cache: true,
         min_craft_net_div: 0.25,
+        min_confidence: 0,
+        allow_auto_resolve_queue: false,
         poesessid: None,
         bin_override: None,
     };
@@ -7784,6 +7818,8 @@ Item Level: 81
         allow_live_comps: false,
         no_cache: true,
         min_craft_net_div: 0.05,
+        min_confidence: 0,
+        allow_auto_resolve_queue: false,
         poesessid: None,
         bin_override: None,
     };
@@ -7836,6 +7872,8 @@ Item Level: 81
         allow_live_comps: false,
         no_cache: true,
         min_craft_net_div: 0.05,
+        min_confidence: 0,
+        allow_auto_resolve_queue: false,
         poesessid: None,
         bin_override: None,
     };
@@ -8667,6 +8705,8 @@ Item Level: 82
         allow_live_comps: false,
         no_cache: true,
         min_craft_net_div: 0.25,
+        min_confidence: 0,
+        allow_auto_resolve_queue: false,
         poesessid: None,
         bin_override: None,
     };
@@ -9290,6 +9330,8 @@ fn gbdt_and_exact_mdp_eliminate_2s_vaal_gloves_reward_hacking_across_all_4_state
             allow_live_comps: false,
             no_cache: true,
             min_craft_net_div: 0.10,
+            min_confidence: 0,
+            allow_auto_resolve_queue: false,
             poesessid: None,
             bin_override: None,
         };
@@ -9471,6 +9513,8 @@ Item Level: 82
         allow_live_comps: false,
         no_cache: true,
         min_craft_net_div: 0.10,
+        min_confidence: 0,
+        allow_auto_resolve_queue: false,
         poesessid: None,
         bin_override: None,
     };
@@ -9723,6 +9767,8 @@ fn k01_fractured_1mod_bases_receive_exact_bellman_mdp_policy_and_2frac_skips_cle
             allow_live_comps: false,
             no_cache: true,
             min_craft_net_div: 0.10,
+            min_confidence: 0,
+            allow_auto_resolve_queue: false,
             poesessid: None,
             bin_override: None,
         };
@@ -10589,6 +10635,8 @@ Item Level: 79
         allow_live_comps: false,
         no_cache: true,
         min_craft_net_div: 0.10,
+        min_confidence: 0,
+        allow_auto_resolve_queue: false,
         poesessid: None,
         bin_override: None,
     };
@@ -10798,6 +10846,8 @@ fn k13_2s_vaal_gloves_mdp_grounded_positive_ev_and_honest_risk_hurdle() {
             allow_live_comps: false,
             no_cache: true,
             min_craft_net_div: 0.10,
+            min_confidence: 0,
+            allow_auto_resolve_queue: false,
             poesessid: None,
             bin_override: None,
         };
@@ -11211,6 +11261,8 @@ Bloodmarked by Rithva";
         allow_live_comps: false,
         no_cache: true,
         min_craft_net_div: 0.10,
+        min_confidence: 0,
+        allow_auto_resolve_queue: false,
         poesessid: None,
         bin_override: None,
     };
@@ -14292,6 +14344,8 @@ fn k49_rift_chant_beast_gorget_and_expensive_base_3to1_reforge_opportunity_cost(
             allow_live_comps: false,
             no_cache: true,
             min_craft_net_div: 0.10,
+            min_confidence: 0,
+            allow_auto_resolve_queue: false,
             poesessid: None,
             bin_override: None,
         };
@@ -16604,4 +16658,296 @@ Fractured Item";
         v_sa > v_sb * 1.35,
         "k62: Transcendent Alloy on +1 Spell Focus MUST preserve real Caster lift (before={v_sb:.2}d, after={v_sa:.2}d)"
     );
+}
+
+#[test]
+fn k65_calibrated_confidence_separates_supported_sparse_unseen_stale_and_live_comps() {
+    use crate::local_model::SlotTrainingExample;
+
+    let now_s = 1_800_000_000u64;
+    let overrides = ModelOverridesFile::default();
+    let mut model = LocalFactorModel::new("Conquerors of Wraeclast");
+
+    // 1. Well-supported GBDT Ring slot (120 examples)
+    let mut ring_exs = Vec::new();
+    for i in 0..120usize {
+        let life = 55.0 + (i % 40) as f64;
+        let fire = 20.0 + (i % 25) as f64;
+        let chaos = if i % 2 == 0 { 15.0 + (i % 10) as f64 } else { 0.0 };
+        let mut feats = vec![
+            ("+# to maximum Life".to_string(), life),
+            ("+#% to Fire Resistance".to_string(), fire),
+        ];
+        if chaos > 0.0 {
+            feats.push(("+#% to Chaos Resistance".to_string(), chaos));
+        }
+        let price_ex = 20.0 * (1.0 + life / 80.0) * (1.0 + fire / 40.0) * (1.0 + chaos / 15.0);
+        ring_exs.push(SlotTrainingExample {
+            base_type: "Amethyst Ring".to_string(),
+            price_ex,
+            features: feats,
+            sample_weight: 1.0,
+            timestamp_s: now_s,
+        });
+    }
+    assert!(model.fit_slot_from_examples(&overrides, "Ring", &ring_exs, now_s) > 0);
+
+    // 2. Sparse additive-only noisy slot (10 examples, no GBDT)
+    let mut sparse_exs = Vec::new();
+    for i in 0..10usize {
+        let mult = if i % 2 == 0 { 0.25 } else { 5.0 };
+        sparse_exs.push(SlotTrainingExample {
+            base_type: "Steeltoe Boots".to_string(),
+            price_ex: 100.0 * mult,
+            features: vec![
+                ("Armour: #".to_string(), 120.0),
+                ("Evasion Rating: #".to_string(), 120.0),
+                ("#% increased Movement Speed".to_string(), 25.0 + (i % 3) as f64 * 5.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: now_s,
+        });
+    }
+    assert!(model.fit_slot_from_examples(&overrides, "Boots (STR/DEX)", &sparse_exs, now_s) > 0);
+
+    let pdb = test_poe2db();
+    let known_ring = "\
+Item Class: Rings
+Rarity: Rare
+Known Band
+Amethyst Ring
+--------
+Item Level: 82
+--------
++82 to maximum Life
++38% to Fire Resistance
++22% to Chaos Resistance";
+    let p_known = parse_poe2_item(known_ring, &pdb).unwrap();
+    let pred_known = model.predict_item_local(&overrides, "Ring", "Amethyst Ring", known_ring, &p_known, 300.0);
+    assert!(
+        pred_known.confidence >= 55 && pred_known.confidence <= 95,
+        "k65: well-supported GBDT Ring with known mods must score 55..=95%, got {}",
+        pred_known.confidence
+    );
+
+    // Unseen mods penalize confidence below 45%
+    let unseen_ring = "\
+Item Class: Rings
+Rarity: Rare
+Unseen Band
+Amethyst Ring
+--------
+Item Level: 82
+--------
+14% reduced Slowing Potency of Debuffs on You
+12% increased Light Radius
+18% reduced Ignite Duration on you
+Gain 3 Life per Enemy Killed";
+    let p_unseen = parse_poe2_item(unseen_ring, &pdb).unwrap();
+    let pred_unseen = model.predict_item_local(&overrides, "Ring", "Amethyst Ring", unseen_ring, &p_unseen, 300.0);
+    assert!(
+        pred_unseen.confidence < 45,
+        "k65: Ring with mostly unseen mods must score < 45%, got {}",
+        pred_unseen.confidence
+    );
+    assert!(!pred_unseen.unseen_mods.is_empty());
+
+    // Sparse additive-only noisy slot scores < 45%
+    let sparse_boots = "\
+Item Class: Boots
+Rarity: Rare
+Sparse Treads
+Steeltoe Boots
+--------
+Armour: 120
+Evasion Rating: 120
+--------
+Item Level: 80
+--------
+30% increased Movement Speed";
+    let p_sparse = parse_poe2_item(sparse_boots, &pdb).unwrap();
+    let pred_sparse =
+        model.predict_item_local(&overrides, "Boots (STR/DEX)", "Steeltoe Boots", sparse_boots, &p_sparse, 300.0);
+    assert!(
+        pred_sparse.confidence < 45,
+        "k65: sparse Boots (STR/DEX) slot must score < 45%, got {}",
+        pred_sparse.confidence
+    );
+
+    // Freshness penalty: stale > 24h model strictly lowers confidence
+    let mut stale_model = model.clone();
+    stale_model.updated_at_utc = "2020-01-01T00:00:00Z".to_string();
+    assert!(stale_model.is_stale());
+    let pred_stale = stale_model.predict_item_local(&overrides, "Ring", "Amethyst Ring", known_ring, &p_known, 300.0);
+    assert!(
+        pred_stale.confidence < pred_known.confidence,
+        "k65: stale >24h model ({}) must strictly penalize confidence vs fresh ({})",
+        pred_stale.confidence,
+        pred_known.confidence
+    );
+
+    // Live Trade2 comps raise calibrated_confidence into 75..=95%
+    let live_verdict = V3PriceVerdict {
+        fair_div: 6.0,
+        fast_div: 5.2,
+        as_is_ml_div: 5.0,
+        ml_estimate: Some(pred_unseen.to_poe2price_estimate("Test", "h", "Unseen Band", 300.0)),
+        live_comps: Some(LiveCompsResult {
+            comp_count: 8,
+            floor_div: Some(5.0),
+            q25_div: Some(5.5),
+            median_div: Some(6.5),
+            reliability: PriceReliability::High,
+            ..Default::default()
+        }),
+        source: V3PriceSource::LiveCompsAndMl,
+        reliability: PriceReliability::High,
+        ..Default::default()
+    };
+    let live_conf = live_verdict.calibrated_confidence();
+    assert!(
+        (75..=95).contains(&live_conf),
+        "k65: High live Trade2 comps must raise confidence to 75..=95%, got {live_conf}"
+    );
+}
+
+#[test]
+fn k65_confidence_gate_blocks_blind_crafts_queues_dedup_resolution_and_passes_confident_items() {
+    use crate::paths::low_confidence_queue_path;
+    use std::fs;
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "poe2-k65-gate-{}-{}",
+        std::process::id(),
+        901
+    ));
+    let _ = fs::remove_dir_all(&tmp_dir);
+    fs::create_dir_all(&tmp_dir).unwrap();
+
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture();
+    let ring_text = "\
+Item Class: Rings
+Rarity: Rare
+LowConf Band
+Gold Ring
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Athlete's\" (Tier: 1) }
++85(80-89) to maximum Life
+{ Suffix Modifier \"of the Polar\" (Tier: 1) }
++42(41-45)% to Cold Resistance";
+
+    // 1. Low confidence (28% < DEFAULT_MIN_CONFIDENCE=50) -> explicit LOW_CONF error-out,
+    //    speculative craft moves cleared, and deduplicated resolution queued!
+    let low_pricing = V3PriceVerdict {
+        fair_div: 2.0,
+        fast_div: 1.6,
+        as_is_ml_div: 2.0,
+        ml_estimate: Some(crate::poe2price::Poe2PriceEstimate {
+            price_div: 2.0,
+            price_ex: 600.0,
+            confidence: 28,
+            unseen_mods: vec!["+#% to Cold Resistance".to_string()],
+            ..Default::default()
+        }),
+        source: V3PriceSource::LocalModel,
+        reliability: PriceReliability::Low,
+        ..Default::default()
+    };
+    let req_gated = CraftAdvisorRequest {
+        item_text: ring_text,
+        league: "Test",
+        league_dir: &tmp_dir,
+        pdb: &pdb,
+        prices: &prices,
+        allow_live_comps: false,
+        no_cache: true,
+        min_craft_net_div: 0.0,
+        min_confidence: DEFAULT_MIN_CONFIDENCE,
+        allow_auto_resolve_queue: true,
+        poesessid: None,
+        bin_override: None,
+    };
+    let rep1 = advise_item_v3_with_evaluator(&req_gated, low_pricing.clone(), |texts| {
+        vec![Some(8.0); texts.len()]
+    })
+    .expect("gated report");
+    assert_eq!(rep1.confidence_score, 28);
+    assert!(rep1.confidence_gated, "must gate confidence 28% < 50%");
+    assert_eq!(rep1.verdict.badge, "LOW_CONF");
+    assert_eq!(rep1.verdict.move_id, "low_confidence");
+    assert_eq!(
+        rep1.alternatives.len(),
+        1,
+        "must clear speculative craft moves when gated: {:?}",
+        rep1.alternatives
+    );
+    assert!(
+        rep1.confidence_error
+            .as_deref()
+            .is_some_and(|e| e.contains("28%") && e.contains("50%") && e.contains("unseen")),
+        "expected diagnostic error naming confidence & unseen mod, got {:?}",
+        rep1.confidence_error
+    );
+    assert!(rep1.auto_resolve_queued, "must queue auto-resolution request");
+
+    // Repeat solve on same item must deduplicate the queue file (still exactly 1 line!)
+    let rep2 = advise_item_v3_with_evaluator(&req_gated, low_pricing.clone(), |texts| {
+        vec![Some(8.0); texts.len()]
+    })
+    .expect("second gated report");
+    assert!(rep2.auto_resolve_queued);
+    let q_path = low_confidence_queue_path(&tmp_dir);
+    let q_lines: Vec<String> = fs::read_to_string(&q_path)
+        .expect("queue file written")
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .map(str::to_string)
+        .collect();
+    assert_eq!(q_lines.len(), 1, "queue must deduplicate by item_hash: {q_lines:?}");
+    let queued: LowConfidenceResolutionRequest =
+        serde_json::from_str(&q_lines[0]).expect("valid resolution JSON");
+    assert_eq!(queued.slot_key, "Ring");
+    assert_eq!(queued.base_type, "Gold Ring");
+    assert_eq!(queued.confidence_score, 28);
+
+    // 2. High confidence (74% >= 50%) passes through cleanly with real craft recommendations!
+    let high_pricing = V3PriceVerdict {
+        fair_div: 2.0,
+        fast_div: 1.6,
+        as_is_ml_div: 2.0,
+        ml_estimate: Some(crate::poe2price::Poe2PriceEstimate {
+            price_div: 2.0,
+            price_ex: 600.0,
+            confidence: 74,
+            ..Default::default()
+        }),
+        source: V3PriceSource::LocalModel,
+        reliability: PriceReliability::Moderate,
+        ..Default::default()
+    };
+    let rep_high = advise_item_v3_with_evaluator(&req_gated, high_pricing, |texts| {
+        vec![Some(8.0); texts.len()]
+    })
+    .expect("high-confidence report");
+    assert_eq!(rep_high.confidence_score, 74);
+    assert!(!rep_high.confidence_gated, "74% >= 50% must pass through");
+    assert!(rep_high.confidence_error.is_none());
+    assert!(!rep_high.auto_resolve_queued);
+    assert_ne!(rep_high.verdict.badge, "LOW_CONF");
+    assert!(rep_high.alternatives.len() > 1, "real craft alternatives preserved");
+
+    // 3. Disabling gate via `min_confidence: 0` allows ungated inspection even at 28%
+    let mut req_ungated = req_gated;
+    req_ungated.min_confidence = 0;
+    let rep_ungated = advise_item_v3_with_evaluator(&req_ungated, low_pricing, |texts| {
+        vec![Some(8.0); texts.len()]
+    })
+    .expect("ungated report");
+    assert!(!rep_ungated.confidence_gated);
+    assert_ne!(rep_ungated.verdict.badge, "LOW_CONF");
+
+    let _ = fs::remove_dir_all(&tmp_dir);
 }

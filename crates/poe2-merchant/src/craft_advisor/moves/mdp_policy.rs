@@ -1740,7 +1740,16 @@ pub(super) fn optimal_mdp_move(ctx: &MoveContext) -> Option<CandidateMove> {
                 } else {
                     let p_hit = row.p_progress.clamp(0.05, 0.95);
                     let p_miss = 1.0 - p_hit;
-                    let miss_val = round_4dp(arch.base_cost_div.min(ctx.root_div * 0.50).max(0.0));
+                    // PoE2 1.0 3-to-1 Reforging Bench salvage floor for a bricked Rare item
+                    // (`recycle_3_to_1_salvage_value`, 1/3 of base floor capped at current value;
+                    // zero arbitrary 0.50 heuristics).
+                    let salvage_floor = poe2_craft_sim::recycle_3_to_1_salvage_value(
+                        arch.base_cost_div.min(ctx.root_div).max(0.0),
+                        true,
+                        parsed.corrupted,
+                        0.0,
+                    );
+                    let miss_val = round_4dp(salvage_floor.min(ctx.root_div).max(0.0));
                     let hit_val =
                         round_4dp(((mdp_gross_ev - p_miss * miss_val) / p_hit).max(miss_val));
                     vec![

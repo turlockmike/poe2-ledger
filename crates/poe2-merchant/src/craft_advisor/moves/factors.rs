@@ -3,7 +3,9 @@
 use super::MoveContext;
 use crate::local_model::normalize_mod_key_and_roll;
 use crate::poe2price::Poe2PriceModFactor;
-use poe2_craft_solver::{ParsedItem, projected_defences};
+use poe2_craft_solver::{
+    ParsedItem, base_items_db, projected_defences, state_from_parsed,
+};
 
 /// Normalize a PoE2 modifier text into a number-agnostic lowercase template for matching against
 /// Stage A `poe2price -m` `mod_factors`.
@@ -174,19 +176,90 @@ fn header_stat_positive(item: &ParsedItem, stat: HeaderDefence) -> bool {
     }
 }
 
-fn reduce_header_stat(item: &mut ParsedItem, stat: HeaderDefence) {
-    match stat {
-        HeaderDefence::EnergyShield => {
-            item.energy_shield = (f64::from(item.energy_shield) * 0.50).round() as i32;
-        }
-        HeaderDefence::Armour => {
-            item.armour = (f64::from(item.armour) * 0.50).round() as i32;
-        }
-        HeaderDefence::Evasion => {
-            item.evasion = (f64::from(item.evasion) * 0.50).round() as i32;
-        }
-        HeaderDefence::WeaponDps => {
-            item.total_dps = (item.total_dps * 0.50).round();
+/// Compute the counterfactual header stats after removing local defence / weapon-DPS modifier
+/// `mod_idx` using exact PoE2 1.0 projection math (`projected_defences` + `base_items_1_0.json`
+/// base values, zero arbitrary `0.50` heuristics).
+fn apply_counterfactual_local_removal(
+    full_item: &ParsedItem,
+    reduced: &mut ParsedItem,
+    raised: &[HeaderDefence],
+    mod_idx: usize,
+    is_atk_weapon: bool,
+) {
+    let mut with_uncorrupted = full_item.clone();
+    with_uncorrupted.corrupted = false;
+    let (with_state, mut with_meta) = state_from_parsed(&with_uncorrupted);
+    with_meta.actual_es = 0.0;
+    with_meta.actual_ev = 0.0;
+    with_meta.actual_ar = 0.0;
+    let (with_a, with_b, with_c) = projected_defences(&with_state, &with_meta, false);
+
+    let mut without_parsed = with_uncorrupted;
+    if mod_idx < without_parsed.mods.len() {
+        without_parsed.mods.remove(mod_idx);
+    }
+    let (without_state, mut without_meta) = state_from_parsed(&without_parsed);
+    without_meta.actual_es = 0.0;
+    without_meta.actual_ev = 0.0;
+    without_meta.actual_ar = 0.0;
+    let (wo_a, wo_b, wo_c) = projected_defences(&without_state, &without_meta, false);
+
+    let base_spec = base_items_db().lookup(&full_item.base_type);
+
+    for &stat in raised {
+        match stat {
+            HeaderDefence::EnergyShield if !is_atk_weapon => {
+                if with_a > 0 && wo_a > 0 && wo_a < with_a {
+                    let ratio = f64::from(wo_a) / f64::from(with_a);
+                    reduced.energy_shield = (f64::from(full_item.energy_shield) * ratio)
+                        .round()
+                        .max(1.0) as i32;
+                } else if let Some(spec) = base_spec
+                    && spec.es > 0.0
+                {
+                    let base_q20 = (spec.es * 1.20).round() as i32;
+                    reduced.energy_shield = base_q20.min(full_item.energy_shield).max(1);
+                }
+            }
+            HeaderDefence::Evasion if !is_atk_weapon => {
+                if with_b > 0 && wo_b > 0 && wo_b < with_b {
+                    let ratio = f64::from(wo_b) / f64::from(with_b);
+                    reduced.evasion = (f64::from(full_item.evasion) * ratio)
+                        .round()
+                        .max(1.0) as i32;
+                } else if let Some(spec) = base_spec
+                    && spec.ev > 0.0
+                {
+                    let base_q20 = (spec.ev * 1.20).round() as i32;
+                    reduced.evasion = base_q20.min(full_item.evasion).max(1);
+                }
+            }
+            HeaderDefence::Armour if !is_atk_weapon => {
+                if with_c > 0 && wo_c > 0 && wo_c < with_c {
+                    let ratio = f64::from(wo_c) / f64::from(with_c);
+                    reduced.armour = (f64::from(full_item.armour) * ratio)
+                        .round()
+                        .max(1.0) as i32;
+                } else if let Some(spec) = base_spec
+                    && spec.ar > 0.0
+                {
+                    let base_q20 = (spec.ar * 1.20).round() as i32;
+                    reduced.armour = base_q20.min(full_item.armour).max(1);
+                }
+            }
+            HeaderDefence::WeaponDps if is_atk_weapon => {
+                if with_a > 0 && wo_a > 0 && wo_a < with_a {
+                    let ratio = f64::from(wo_a) / f64::from(with_a);
+                    reduced.total_dps = (full_item.total_dps * ratio).round().max(1.0);
+                } else if let Some(spec) = base_spec {
+                    let base_dps = spec.base_phys_dps();
+                    if base_dps > 0.0 {
+                        reduced.total_dps =
+                            (base_dps * 1.20).round().min(full_item.total_dps).max(1.0);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 }
@@ -272,7 +345,7 @@ impl MoveContext<'_> {
                     continue;
                 }
                 let learned = if is_horror_augment_key(&mk) {
-                    let def_f = self.local_defence_factor(&mk);
+                    let def_f = self.local_defence_factor(idx, &mk);
                     let curve_f = self.model.lookup_learned_mod_mult(
                         self.overrides,
                         &self.parsed.slot_key,
@@ -286,7 +359,7 @@ impl MoveContext<'_> {
                         (None, None) => None,
                     }
                 } else {
-                    self.local_defence_factor(&mk).or_else(|| {
+                    self.local_defence_factor(idx, &mk).or_else(|| {
                         self.model.lookup_learned_mod_mult(
                             self.overrides,
                             &self.parsed.slot_key,
@@ -330,7 +403,7 @@ impl MoveContext<'_> {
     /// header stat, so a local defence, `Essence of Horror` augment-effect, or local weapon damage
     /// mod has no curve of its own. Its worth is the price with the full total against the price
     /// without that mod's header contribution.
-    fn local_defence_factor(&self, mod_key: &str) -> Option<f64> {
+    fn local_defence_factor(&self, mod_idx: usize, mod_key: &str) -> Option<f64> {
         let is_horror = is_horror_augment_key(mod_key);
         let raised: Vec<HeaderDefence> = if is_horror {
             Vec::new()
@@ -434,9 +507,7 @@ impl MoveContext<'_> {
             item.armour = proj_c.max(item.armour);
         }
         let mut reduced = item.clone();
-        for stat in raised {
-            reduce_header_stat(&mut reduced, stat);
-        }
+        apply_counterfactual_local_removal(&item, &mut reduced, &raised, mod_idx, is_atk_weapon);
         let full = *self.full_def_price_ex.get_or_init(|| {
             self.model
                 .predict_item_local_fast(self.overrides, &item.slot_key, &item.base_type, "", &item, 300.0)
@@ -594,5 +665,70 @@ Item Level: 81
         assert_eq!(header_defences("#% faster start of Energy Shield Recharge"), []);
         assert_eq!(header_defences("Minions have #% increased Armour"), []);
         assert_eq!(header_defences("+# to maximum Life"), []);
+    }
+
+    #[test]
+    fn counterfactual_local_defence_removal_scales_with_actual_mod_magnitude_not_flat_half() {
+        // Removing a huge T1 +70 flat ES mod on Sirenscale Gloves must drop ES strictly further
+        // (and yield a strictly higher factor) than removing a weak +12 flat ES mod, proving we
+        // use exact `projected_defences` + `base_items_1_0.json` math rather than a flat `* 0.50`.
+        let small_es_gloves = "\
+Item Class: Gloves
+Rarity: Rare
+Small Hold
+Sirenscale Gloves
+--------
+Quality: +20% (augmented)
+Energy Shield: 190 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Glimmering\" (Tier: 7) }
++12(10-14) to maximum Energy Shield
+{ Prefix Modifier \"Unassailable\" (Tier: 1) }
+95(92-100)% increased Energy Shield
+";
+        let big_es_gloves = "\
+Item Class: Gloves
+Rarity: Rare
+Big Hold
+Sirenscale Gloves
+--------
+Quality: +20% (augmented)
+Energy Shield: 280 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Resplendent\" (Tier: 1) }
++70(61-75) to maximum Energy Shield
+{ Prefix Modifier \"Unassailable\" (Tier: 1) }
+95(92-100)% increased Energy Shield
+";
+        let (pdb, prices, pricing) =
+            (Poe2Db::empty(), SolverPrices::test_fixture(), V3PriceVerdict::default());
+        let p_small = parse_poe2_item(small_es_gloves, &pdb).expect("parse small");
+        let p_big = parse_poe2_item(big_es_gloves, &pdb).expect("parse big");
+        let none = ModelOverridesFile::default();
+        let mut model = LocalFactorModel::new("Test");
+        let by_total: Vec<_> = (0..28)
+            .map(|i| f64::from(i) * 12.0 + 100.0)
+            .map(|es| listing("Energy Shield: #", es, 300.0 * (es / 100.0).powi(3)))
+            .collect();
+        assert!(model.fit_slot_from_examples(&none, &p_small.slot_key, &by_total, 1_800_000_000) > 0);
+
+        let f_small =
+            MoveContext::new(&p_small, small_es_gloves, &pdb, &prices, &pricing, &model, &none)
+                .mod_factor(0);
+        let f_big =
+            MoveContext::new(&p_big, big_es_gloves, &pdb, &prices, &pricing, &model, &none)
+                .mod_factor(0);
+        assert!(
+            f_big > f_small * 1.4,
+            "T1 +70 flat ES factor ({f_big:.2}x) must strictly exceed weak +12 flat ES ({f_small:.2}x)"
+        );
     }
 }

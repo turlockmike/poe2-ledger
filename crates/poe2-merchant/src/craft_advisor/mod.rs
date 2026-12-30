@@ -25,15 +25,80 @@ mod golden_tests;
 #[cfg(test)]
 mod tests;
 
-use crate::local_model::{load_local_factor_model_cached_arc, load_model_overrides_cached_arc};
+use crate::history::hash_item_text;
+use crate::local_model::{
+    DEFAULT_BASE_TYPE_KEY, LocalFactorModel, load_local_factor_model_cached_arc,
+    load_model_overrides_cached_arc,
+};
+use crate::paths::low_confidence_queue_path;
 use crate::v3_pricer::{
     V3PriceRequest, V3PriceSource, V3PriceVerdict, finish_stage_b_live_comps, stage_a_price_item_v3,
 };
 use anyhow::{Result, anyhow};
+use chrono::Utc;
 use poe2_craft_solver::{ParsedItem, Poe2Db, SolverPrices, parse_poe2_item};
 use serde::{Deserialize, Serialize};
+use std::fs::{self, OpenOptions};
+use std::io::Write as _;
 use std::path::Path;
 use std::time::Instant;
+
+/// Default minimum calibrated confidence score (`0..=100`) required before emitting craft
+/// recommendations. Estimates below this threshold fail explicitly (`LOW_CONF`) and trigger
+/// automated market-data resolution (Hard Invariant #2). Set `min_confidence = 0` to disable.
+pub const DEFAULT_MIN_CONFIDENCE: u8 = 50;
+
+/// Structured low-confidence resolution request appended to
+/// `<league_dir>/low_confidence_resolution_queue.jsonl` so background/Kaizen workers
+/// automatically fetch missing Trade2 comps and retrain sparse/unseen slots.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LowConfidenceResolutionRequest {
+    pub slot_key: String,
+    pub base_type: String,
+    pub item_hash: String,
+    pub confidence_score: u8,
+    pub reason: String,
+    pub raw_text: String,
+    pub queued_at_utc: String,
+}
+
+/// Append a deduplicated [`LowConfidenceResolutionRequest`] to
+/// `<league_dir>/low_confidence_resolution_queue.jsonl`.
+///
+/// Deduplicates by `item_hash` across existing queued entries so repeated solves of the same
+/// low-confidence item never spam the queue. Returns `Ok(true)` when queued (newly written or
+/// already pending in the queue).
+pub fn enqueue_low_confidence_resolution(
+    league_dir: &Path,
+    entry: &LowConfidenceResolutionRequest,
+) -> Result<bool> {
+    if league_dir.as_os_str().is_empty() || entry.item_hash.trim().is_empty() {
+        return Ok(false);
+    }
+    let path = low_confidence_queue_path(league_dir);
+    if let Ok(existing) = fs::read_to_string(&path) {
+        for line in existing.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            if let Ok(rec) = serde_json::from_str::<LowConfidenceResolutionRequest>(trimmed)
+                && rec.item_hash == entry.item_hash
+            {
+                return Ok(true);
+            }
+        }
+    }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    let line = serde_json::to_string(entry)?;
+    let mut f = OpenOptions::new().create(true).append(true).open(&path)?;
+    writeln!(f, "{line}")?;
+    Ok(true)
+}
 
 pub use eval::{
     BellmanContext, BranchContinuation, CollectedOutcomes, DEFAULT_BELLMAN_DEPTH,
@@ -81,6 +146,12 @@ pub struct CraftAdvisorRequest<'a> {
     pub allow_live_comps: bool,
     pub no_cache: bool,
     pub min_craft_net_div: f64,
+    /// Minimum calibrated confidence score (`0..=100`) required before recommending craft moves
+    /// (default: [`DEFAULT_MIN_CONFIDENCE`] = `50`; `0` disables confidence gating).
+    pub min_confidence: u8,
+    /// Allow appending deduplicated low-confidence auto-resolution requests to
+    /// `<league_dir>/low_confidence_resolution_queue.jsonl` (disabled when CLI passes `--no-log`).
+    pub allow_auto_resolve_queue: bool,
     pub poesessid: Option<&'a str>,
     pub bin_override: Option<&'a Path>,
 }
@@ -145,6 +216,21 @@ pub struct CraftAdvisorReport {
     /// Bellman lookahead depth actually executed (`2` for Depth-2 continuation, `1` for Depth-1).
     #[serde(default)]
     pub depth: u8,
+    /// Empirically calibrated confidence score (`0..=100`) combining slot sample depth, residual
+    /// accuracy, feature coverage, live comp support, and data freshness.
+    #[serde(default)]
+    pub confidence_score: u8,
+    /// True when `min_confidence > 0` and `confidence_score < min_confidence`, causing the advisor
+    /// to refuse speculative craft clicks explicitly instead of guessing blindly.
+    #[serde(default)]
+    pub confidence_gated: bool,
+    /// Explicit diagnostic reason naming why confidence fell below threshold when gated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub confidence_error: Option<String>,
+    /// True when a deduplicated auto-resolution request was queued to
+    /// `<league_dir>/low_confidence_resolution_queue.jsonl`.
+    #[serde(default)]
+    pub auto_resolve_queued: bool,
 }
 
 impl CraftAdvisorReport {
@@ -192,6 +278,7 @@ where
     );
     price_req.allow_live_comps = req.allow_live_comps;
     price_req.no_cache = req.no_cache;
+    price_req.min_confidence = req.min_confidence;
     price_req.poesessid = req.poesessid.map(str::to_string);
     price_req.poe2price_bin = req.bin_override.map(Path::to_path_buf);
     price_req.parsed = Some(parsed.clone());
@@ -229,6 +316,10 @@ where
         Vec::new(),
         t0.elapsed().as_millis() as u64,
         1,
+        0,
+        false,
+        req.league_dir,
+        None,
     );
     on_preview(preview_report);
 
@@ -343,6 +434,10 @@ where
         warnings,
         t0.elapsed().as_millis() as u64,
         actual_depth,
+        req.min_confidence,
+        req.allow_auto_resolve_queue,
+        req.league_dir,
+        Some(&local_model),
     ))
 }
 
@@ -467,17 +562,101 @@ where
         warnings,
         t0.elapsed().as_millis() as u64,
         effective_depth,
+        req.min_confidence,
+        req.allow_auto_resolve_queue,
+        req.league_dir,
+        Some(&local_model),
     ))
 }
 
+fn build_low_confidence_reason(
+    parsed: &ParsedItem,
+    pricing: &V3PriceVerdict,
+    confidence_score: u8,
+    min_confidence: u8,
+    model: Option<&LocalFactorModel>,
+) -> String {
+    let mut causes: Vec<String> = Vec::new();
+    if pricing.source == V3PriceSource::Unavailable {
+        causes.push(format!("no market price data for slot '{}'", parsed.slot_key));
+    }
+    if let Some(m) = model {
+        if let Some(age_h) = m.model_age_hours()
+            && age_h > 24.0
+        {
+            causes.push(format!("stale local model ({age_h:.0}h old > 24h)"));
+        }
+        if let Some(slot) = m.slots.get(&parsed.slot_key) {
+            let gbdt_n = slot
+                .gbdt
+                .as_ref()
+                .filter(|g| g.train_samples >= crate::gbdt::GBDT_MIN_SAMPLES && !g.trees.is_empty())
+                .map_or(0, |g| g.train_samples);
+            let slot_n = slot
+                .base_ex_by_type
+                .get(DEFAULT_BASE_TYPE_KEY)
+                .map_or(0, |s| s.samples as usize)
+                .max(gbdt_n);
+            if gbdt_n == 0 {
+                causes.push(format!(
+                    "sparse slot '{}' ({slot_n} samples, no GBDT)",
+                    parsed.slot_key
+                ));
+            } else if slot.rolling_abs_log_err > 0.90 {
+                causes.push(format!(
+                    "high slot variance on '{}' (MAE_log {:.2})",
+                    parsed.slot_key, slot.rolling_abs_log_err
+                ));
+            }
+        } else if pricing.source != V3PriceSource::Unavailable {
+            causes.push(format!(
+                "unmodeled slot '{}' (peer fallback)",
+                parsed.slot_key
+            ));
+        }
+    }
+    if let Some(ref ml) = pricing.ml_estimate
+        && !ml.unseen_mods.is_empty()
+    {
+        let preview: Vec<&str> = ml.unseen_mods.iter().take(3).map(String::as_str).collect();
+        let suffix = if ml.unseen_mods.len() > 3 { ", …" } else { "" };
+        causes.push(format!(
+            "{} unseen mod(s): {}{}",
+            ml.unseen_mods.len(),
+            preview.join(", "),
+            suffix
+        ));
+    }
+    if let Some(ref lc) = pricing.live_comps
+        && lc.stale
+    {
+        causes.push("live comps stale (rate-limited)".to_string());
+    }
+    if causes.is_empty() {
+        causes.push(format!(
+            "insufficient market coverage for '{}'",
+            parsed.slot_key
+        ));
+    }
+    format!(
+        "Confidence {confidence_score}% < {min_confidence}% threshold ({})",
+        causes.join("; ")
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn assemble_report(
     item_text: &str,
     parsed: &ParsedItem,
     pricing: V3PriceVerdict,
-    alternatives: Vec<AdvisorMove>,
+    mut alternatives: Vec<AdvisorMove>,
     mut warnings: Vec<String>,
     elapsed_ms: u64,
     depth: u8,
+    min_confidence: u8,
+    allow_auto_resolve_queue: bool,
+    league_dir: &Path,
+    local_model: Option<&LocalFactorModel>,
 ) -> CraftAdvisorReport {
     let (max_prefixes, max_suffixes) = parsed.max_prefix_suffix_caps();
     let prefixes = parsed.mods.iter().filter(|m| m.side == "prefix").count() as u8;
@@ -494,7 +673,9 @@ fn assemble_report(
         warnings.push(note.clone());
     }
 
-    let verdict = alternatives.first().cloned().unwrap_or_else(|| AdvisorMove {
+    let confidence_score = pricing.calibrated_confidence();
+
+    let mut verdict = alternatives.first().cloned().unwrap_or_else(|| AdvisorMove {
         move_id: "stop".to_string(),
         short_name: "Sell As-Is".to_string(),
         action_label: "STOP & Sell As-Is".to_string(),
@@ -507,6 +688,88 @@ fn assemble_report(
 
     let is_preview =
         verdict.move_id == "preview" || verdict.badge.eq_ignore_ascii_case("PREVIEW");
+    let is_locked = parsed.corrupted || parsed.rarity.eq_ignore_ascii_case("Unique");
+    // A pending unrevealed veil requires unveiling at the Well of Souls / Forgemark by game rules
+    // before any other currency can be applied (0-cost mandatory state reveal, not a speculative craft).
+    let is_mandatory_free_unveil =
+        verdict.move_id == "unveil_required" && verdict.badge.eq_ignore_ascii_case("UNVEIL");
+    // Unpriced Normal bases already emit an explicit `CHECK` refusal with zero speculative moves.
+    let is_unpriced_normal_check = pricing.source == V3PriceSource::Unavailable
+        && parsed.rarity.eq_ignore_ascii_case("Normal")
+        && verdict.badge.eq_ignore_ascii_case("CHECK");
+
+    let mut confidence_gated = false;
+    let mut confidence_error: Option<String> = None;
+    let mut auto_resolve_queued = false;
+
+    if !is_preview
+        && !is_locked
+        && !is_mandatory_free_unveil
+        && min_confidence > 0
+        && confidence_score < min_confidence
+    {
+        confidence_gated = true;
+        let reason =
+            build_low_confidence_reason(parsed, &pricing, confidence_score, min_confidence, local_model);
+        if allow_auto_resolve_queue && !league_dir.as_os_str().is_empty() {
+            let entry = LowConfidenceResolutionRequest {
+                slot_key: parsed.slot_key.clone(),
+                base_type: parsed.base_type.clone(),
+                item_hash: hash_item_text(item_text),
+                confidence_score,
+                reason: reason.clone(),
+                raw_text: item_text.to_string(),
+                queued_at_utc: Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string(),
+            };
+            auto_resolve_queued = enqueue_low_confidence_resolution(league_dir, &entry).unwrap_or(false);
+        }
+        if !is_unpriced_normal_check {
+            let action_label = format!(
+                "LOW CONFIDENCE (<{min_confidence}%) — {}",
+                if auto_resolve_queued {
+                    "Auto-Resolving Market Data"
+                } else {
+                    "Fetch Live Comps / Retrain Slot"
+                }
+            );
+            let plan_steps = if auto_resolve_queued {
+                vec![
+                    format!("Refused blind craft click: {reason}"),
+                    "Queued deduplicated market-data resolution request in low_confidence_resolution_queue.jsonl".to_string(),
+                    "Press [F9] Live Comps or re-run without --no-live to resolve immediately".to_string(),
+                ]
+            } else {
+                vec![
+                    format!("Refused blind craft click: {reason}"),
+                    "Press [F9] Live Comps or run without --no-live (or pass --min-confidence 0 to inspect ungated moves)".to_string(),
+                ]
+            };
+            verdict = AdvisorMove {
+                move_id: "low_confidence".to_string(),
+                short_name: format!("LOW CONF ({confidence_score}%)"),
+                action_label,
+                badge: "LOW_CONF".to_string(),
+                target_slot: parsed.slot_key.clone(),
+                target_mod: String::new(),
+                cost_div: 0.0,
+                ev_div: pricing.fair_div,
+                net_div: 0.0,
+                hit_prob: 0.0,
+                expected_downside_div: 0.0,
+                transparent_summary: reason.clone(),
+                outcomes: Vec::new(),
+                plan_steps,
+                top_mod_odds: Vec::new(),
+            };
+            // Clear all speculative craft alternatives so callers never hand the user a blind click.
+            alternatives = vec![verdict.clone()];
+        }
+        if !warnings.iter().any(|w| w == &reason) {
+            warnings.push(reason.clone());
+        }
+        confidence_error = Some(reason);
+    }
+
     if !is_preview
         && crate::v3_pricer::is_exceptional_uncorrupted(parsed)
         && parsed.ilvl >= 80
@@ -550,5 +813,9 @@ fn assemble_report(
         warnings,
         elapsed_ms,
         depth,
+        confidence_score,
+        confidence_gated,
+        confidence_error,
+        auto_resolve_queued,
     }
 }

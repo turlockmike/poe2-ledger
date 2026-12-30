@@ -1021,10 +1021,29 @@ mod tests {
                 assert!(args.no_cache);
                 assert!(args.no_log);
                 assert!((args.min_net - 1.5).abs() < 1e-9);
+                assert_eq!(args.min_confidence, poe2_merchant::DEFAULT_MIN_CONFIDENCE);
                 assert!(args.json);
             }
             other => panic!("unexpected command: {other:?}"),
         }
+
+        // Custom --min-confidence (e.g. 75 and 0 to disable) + bounds validation (>100 rejected)
+        let custom = Cli::try_parse_from(["pcb", "advise", "--stdin", "--min-confidence", "75"])
+            .expect("parse custom --min-confidence");
+        match custom.cmd.expect("subcommand") {
+            Cmd::Advise(args) => assert_eq!(args.min_confidence, 75),
+            other => panic!("unexpected command: {other:?}"),
+        }
+        let disabled = Cli::try_parse_from(["pcb", "advise", "--stdin", "--min-confidence", "0"])
+            .expect("parse --min-confidence 0");
+        match disabled.cmd.expect("subcommand") {
+            Cmd::Advise(args) => assert_eq!(args.min_confidence, 0),
+            other => panic!("unexpected command: {other:?}"),
+        }
+        assert!(
+            Cli::try_parse_from(["pcb", "advise", "--stdin", "--min-confidence", "101"]).is_err(),
+            "--min-confidence > 100 must be rejected"
+        );
     }
 
     #[test]

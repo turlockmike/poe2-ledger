@@ -14,8 +14,8 @@ use poe2_core::state::league_state_dir;
 use poe2_craft_solver::{buyout_note_to_div, format_buyout_compact, parse_buyout_note};
 use poe2_merchant::{
     CRAFT_HISTORY_SCHEMA_VERSION, CraftAdvisorReport, CraftAdvisorRequest, CraftHistoryAlt,
-    CraftHistoryRecord, V3PriceSource, advise_item_v3, append_history_record, craft_history_path,
-    hash_item_text, non_craftable_reason,
+    CraftHistoryRecord, DEFAULT_MIN_CONFIDENCE, V3PriceSource, advise_item_v3,
+    append_history_record, craft_history_path, hash_item_text, non_craftable_reason,
 };
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -50,6 +50,15 @@ pub struct AdviseArgs {
     /// Minimum net crafting profit in Divines; crafts below this promote `Sell As-Is` to #1 (default: 0.0).
     #[arg(long = "min-net", value_name = "DIV", default_value_t = 0.0)]
     pub min_net: f64,
+    /// Minimum calibrated confidence score (0..=100) required before returning craft advice;
+    /// items below this fail explicitly (`LOW_CONF`) and trigger auto-resolution (0 disables gating).
+    #[arg(
+        long = "min-confidence",
+        value_name = "0..100",
+        default_value_t = DEFAULT_MIN_CONFIDENCE,
+        value_parser = clap::value_parser!(u8).range(..=100)
+    )]
+    pub min_confidence: u8,
     /// Emit structured `CraftAdvisorReport` JSON to stdout.
     #[arg(long)]
     pub json: bool,
@@ -117,6 +126,8 @@ pub fn run_advise_item_text(
         allow_live_comps: !args.no_live,
         no_cache: args.no_cache,
         min_craft_net_div: args.min_net.max(0.0),
+        min_confidence: args.min_confidence,
+        allow_auto_resolve_queue: !args.no_log,
         poesessid: session.as_deref(),
         bin_override: None,
     };
@@ -306,6 +317,22 @@ pub fn format_advise_report_terminal(
 
     // Unified Price section
     out.push_str(&format_price_block(&report.pricing, cpd));
+    if report.confidence_gated {
+        let queue_note = if report.auto_resolve_queued {
+            " | Auto-resolve queued"
+        } else {
+            ""
+        };
+        let _ = writeln!(
+            out,
+            "  CONFIDENCE GATE: {}% (BLOCKED{queue_note}) — {}",
+            report.confidence_score,
+            report
+                .confidence_error
+                .as_deref()
+                .unwrap_or("below minimum confidence threshold"),
+        );
+    }
     let _ = writeln!(out);
 
     // Verdict section (#1 move + transparent_summary + concrete outcomes)
@@ -509,6 +536,10 @@ mod tests {
             warnings: vec!["Check explicit %ES <= 100% before Hide.".into()],
             elapsed_ms: 140,
             depth: 2,
+            confidence_score: 89,
+            confidence_gated: false,
+            confidence_error: None,
+            auto_resolve_queued: false,
         };
 
         let out = format_advise_report_terminal(&report, "Conquerors of Wraeclast", 25.0);

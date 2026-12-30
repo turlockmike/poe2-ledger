@@ -828,6 +828,8 @@ fn run_craft_lab_worker(
                     allow_live_comps: !auto_triggered,
                     no_cache: false,
                     min_craft_net_div,
+                    min_confidence: poe2_merchant::DEFAULT_MIN_CONFIDENCE,
+                    allow_auto_resolve_queue: true,
                     poesessid: poesessid.as_deref(),
                     bin_override: None,
                 };
@@ -940,6 +942,8 @@ fn run_craft_lab_worker(
                     allow_live_comps: true,
                     no_cache,
                     min_craft_net_div,
+                    min_confidence: poe2_merchant::DEFAULT_MIN_CONFIDENCE,
+                    allow_auto_resolve_queue: true,
                     poesessid: poesessid.as_deref(),
                     bin_override: None,
                 };
@@ -1011,6 +1015,8 @@ fn run_craft_lab_worker(
                     allow_live_comps: true,
                     no_cache,
                     min_craft_net_div,
+                    min_confidence: poe2_merchant::DEFAULT_MIN_CONFIDENCE,
+                    allow_auto_resolve_queue: true,
                     poesessid: poesessid.as_deref(),
                     bin_override: None,
                 };

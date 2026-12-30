@@ -96,6 +96,10 @@ pub const MODEL_OVERRIDES_FILENAME: &str = "model_overrides.json";
 /// Canonical filename for append-only local model vs. teacher observation telemetry (`model_observations.jsonl`).
 pub const MODEL_OBSERVATIONS_FILENAME: &str = "model_observations.jsonl";
 
+/// Canonical filename for per-league deduplicated low-confidence auto-resolution requests
+/// (`low_confidence_resolution_queue.jsonl`).
+pub const LOW_CONFIDENCE_QUEUE_FILENAME: &str = "low_confidence_resolution_queue.jsonl";
+
 /// Directory under the application data root that holds one directory per league.
 pub const LEAGUES_DIR_NAME: &str = "leagues";
 
@@ -248,6 +252,11 @@ pub fn model_overrides_path(league_dir: &Path) -> PathBuf {
 /// Path to `model_observations.jsonl` inside a resolved per-league directory.
 pub fn model_observations_path(league_dir: &Path) -> PathBuf {
     league_dir.join(MODEL_OBSERVATIONS_FILENAME)
+}
+
+/// Path to `low_confidence_resolution_queue.jsonl` inside a resolved per-league directory.
+pub fn low_confidence_queue_path(league_dir: &Path) -> PathBuf {
+    league_dir.join(LOW_CONFIDENCE_QUEUE_FILENAME)
 }
 
 /// Resolve `morning_craft_playbook.json` by checking `<root>/leagues/<slug>/` first,

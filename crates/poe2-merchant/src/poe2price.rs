@@ -49,6 +49,8 @@ pub struct Poe2PriceEstimate {
     pub confidence: u32,
     #[serde(default)]
     pub mod_factors: Vec<Poe2PriceModFactor>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unseen_mods: Vec<String>,
     #[serde(default)]
     pub fetched_at_utc: String,
     #[serde(default)]

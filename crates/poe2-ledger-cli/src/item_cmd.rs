@@ -347,12 +347,13 @@ pub fn format_price_block(verdict: &V3PriceVerdict, cpd: f64) -> String {
     };
     let _ = writeln!(
         out,
-        "UNIFIED PRICE: Fair {}{} | Fast {} | Source: {} | Reliability: {} [{:.0}ms]",
+        "UNIFIED PRICE: Fair {}{} | Fast {} | Source: {} | Reliability: {} | Conf {}% [{:.0}ms]",
         fmt_val(verdict.fair_div, cpd),
         fair_list,
         fmt_val(verdict.fast_div, cpd),
         price_source_label(verdict.source),
         verdict.reliability.as_str(),
+        verdict.calibrated_confidence(),
         verdict.elapsed_ms,
     );
 

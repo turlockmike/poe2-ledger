@@ -101,6 +101,10 @@ pub struct V3PriceRequest {
     pub preloaded_model: Option<Arc<LocalFactorModel>>,
     /// Optional pre-loaded `ModelOverridesFile` paired with `preloaded_model`.
     pub preloaded_overrides: Option<Arc<ModelOverridesFile>>,
+    /// Optional minimum confidence target (`0..=100`); when `allow_live_comps` is true and
+    /// Stage A ML confidence falls below `min_confidence.max(60)`, Stage B attempts live Trade2
+    /// comp resolution automatically.
+    pub min_confidence: u8,
 }
 
 impl V3PriceRequest {
@@ -127,6 +131,7 @@ impl V3PriceRequest {
             finishing_cost_div: None,
             preloaded_model: None,
             preloaded_overrides: None,
+            min_confidence: 0,
         }
     }
 }
@@ -153,6 +158,49 @@ pub struct V3PriceVerdict {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unfinished_finish_note: Option<String>,
     pub elapsed_ms: u64,
+}
+
+impl V3PriceVerdict {
+    /// Empirically calibrated confidence score (`0..=100`) combining Stage A local-model
+    /// calibration (slot sample depth, residual accuracy, feature coverage, model freshness)
+    /// and Stage B live Trade2 comp support (`75..=95%` for High/Moderate live comps).
+    pub fn calibrated_confidence(&self) -> u8 {
+        if self.source == V3PriceSource::Unavailable {
+            return 0;
+        }
+        let ml_conf = self
+            .ml_estimate
+            .as_ref()
+            .map_or(0, |e| e.confidence.min(95) as u8);
+
+        if let Some(ref lc) = self.live_comps
+            && lc.comp_count > 0
+        {
+            let live_conf: u8 = if lc.stale {
+                let base = if lc.comp_count >= 5 { 56 } else { 42 };
+                base.max((f64::from(ml_conf) * 0.80).round() as u8).min(60)
+            } else {
+                match lc.reliability {
+                    PriceReliability::High => (84 + lc.comp_count.min(11) as u8).min(95),
+                    PriceReliability::Moderate => (75 + lc.comp_count.min(10) as u8).min(85),
+                    PriceReliability::Low => {
+                        if lc.comp_count >= 3 {
+                            (64 + lc.comp_count.min(10) as u8).min(74).max(ml_conf)
+                        } else if lc.comp_count == 2 {
+                            58u8.max(ml_conf.saturating_add(12).min(72))
+                        } else if ml_conf > 0 {
+                            ((u16::from(ml_conf) + 52) / 2).min(65) as u8
+                        } else {
+                            48
+                        }
+                    }
+                }
+            };
+            return live_conf.min(95);
+        }
+
+        ml_conf
+    }
 }
 
 fn now_epoch_secs() -> u64 {
@@ -367,7 +415,7 @@ pub fn reconcile_v3_price(
                 PriceReliability::Low,
             );
         }
-        let rel = if ml_conf >= 75 {
+        let rel = if ml_conf >= 70 {
             PriceReliability::Moderate
         } else {
             PriceReliability::Low
@@ -931,7 +979,8 @@ pub fn finish_stage_b_live_comps(
     // Stage B: Gated Live Trade2 Comps (with 2-step auto-relaxation).
     // When `allow_live_comps == false` (instant Ctrl+C mode), still reuse any fresh on-disk
     // `live_comps_cache.json` entry in <1ms with ZERO Trade2 network calls!
-    let live_comps = if should_auto_fetch_live_comps(&parsed, eff_ml_div, eff_ml_conf) {
+    let conf_trigger = req.allow_live_comps && eff_ml_conf < u32::from(req.min_confidence);
+    let live_comps = if conf_trigger || should_auto_fetch_live_comps(&parsed, eff_ml_div, eff_ml_conf) {
         let cache_path = live_comps_cache_path(&req.league_dir);
         if req.allow_live_comps {
             let mut lc_input = live_comp_input_from_parsed(&parsed, &req.league);

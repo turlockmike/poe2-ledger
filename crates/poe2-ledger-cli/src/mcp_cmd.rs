@@ -674,6 +674,10 @@ fn dispatch_tool(name: &str, args: &Value, ctx: &McpContext) -> Value {
             let no_live = args.get("no_live").and_then(|v| v.as_bool()).unwrap_or(false);
             let no_cache = args.get("no_cache").and_then(|v| v.as_bool()).unwrap_or(false);
             let min_net = args.get("min_net").and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let min_confidence = args
+                .get("min_confidence")
+                .and_then(|v| v.as_u64())
+                .map_or(poe2_merchant::DEFAULT_MIN_CONFIDENCE, |v| v.min(100) as u8);
             let advise_args = AdviseArgs {
                 file: None,
                 trade2_json: None,
@@ -684,6 +688,7 @@ fn dispatch_tool(name: &str, args: &Value, ctx: &McpContext) -> Value {
                 no_cache,
                 no_log: true,
                 min_net,
+                min_confidence,
                 json: true,
             };
             match run_advise_item_text(&item_text, &advise_args, &league, &ctx.state_dir, &ctx.data_dir) {

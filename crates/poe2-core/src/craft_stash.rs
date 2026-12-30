@@ -1365,6 +1365,8 @@ pub(crate) fn evaluate_trade_stash_entries_v3_at(
                 allow_live_comps: false,
                 no_cache: false,
                 min_craft_net_div,
+                min_confidence: poe2_merchant::DEFAULT_MIN_CONFIDENCE,
+                allow_auto_resolve_queue: false,
                 poesessid,
                 bin_override: None,
             };
@@ -1415,6 +1417,8 @@ pub(crate) fn evaluate_trade_stash_entries_v3_at(
                         allow_live_comps: true,
                         no_cache: false,
                         min_craft_net_div,
+                        min_confidence: poe2_merchant::DEFAULT_MIN_CONFIDENCE,
+                        allow_auto_resolve_queue: true,
                         poesessid,
                         bin_override: None,
                     };
@@ -2325,6 +2329,10 @@ mod tests {
             warnings: Vec::new(),
             elapsed_ms: 10,
             depth: 2,
+            confidence_score: 75,
+            confidence_gated: false,
+            confidence_error: None,
+            auto_resolve_queued: false,
         }
     }
 

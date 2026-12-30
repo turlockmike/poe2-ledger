@@ -664,6 +664,7 @@ impl LocalModelPrediction {
             high_div: round_4dp(self.high_div),
             confidence: self.confidence,
             mod_factors: self.mod_factors.clone(),
+            unseen_mods: self.unseen_mods.clone(),
             fetched_at_utc: now_utc_string(),
             fetched_at_epoch_s: now_epoch_secs(),
             from_cache: true,
@@ -1362,6 +1363,22 @@ impl LocalFactorModel {
         self.slots.values().map(|s| s.mods.len()).sum()
     }
 
+    /// Age of `self.updated_at_utc` in hours, or `None` if unset/unparseable.
+    pub fn model_age_hours(&self) -> Option<f64> {
+        let s = self.updated_at_utc.trim();
+        if s.is_empty() {
+            return None;
+        }
+        let parsed = DateTime::parse_from_rfc3339(s).ok()?;
+        let age_secs = (Utc::now().timestamp() - parsed.timestamp()).max(0) as f64;
+        Some(age_secs / 3600.0)
+    }
+
+    /// True when the model's `updated_at_utc` timestamp is older than 24 hours.
+    pub fn is_stale(&self) -> bool {
+        self.model_age_hours().is_some_and(|h| h > 24.0)
+    }
+
     /// Cross-slot empirical-Bayes geometric median log-multiplier for a non-header affix `mod_key`
     /// evaluated at `roll`, damped slightly (`0.70x` in log-space) so slot-specific curves win.
     fn cross_slot_median_log_mult(&self, exclude_slot: &str, mod_key: &str, roll: f64) -> Option<f64> {
@@ -1754,6 +1771,7 @@ impl LocalFactorModel {
         struct FeatAddInfo<'a> {
             mod_key: &'a str,
             roll: f64,
+            feat_weight: f64,
             add_log: f64,
             is_override: bool,
             override_mult: f64,
@@ -1829,6 +1847,7 @@ impl LocalFactorModel {
                 feat_infos.push(FeatAddInfo {
                     mod_key,
                     roll: *roll,
+                    feat_weight,
                     add_log: ov_log,
                     is_override: true,
                     override_mult: ov_mult,
@@ -1884,6 +1903,7 @@ impl LocalFactorModel {
                 feat_infos.push(FeatAddInfo {
                     mod_key,
                     roll: *roll,
+                    feat_weight,
                     add_log: log_m,
                     is_override: false,
                     override_mult: 1.0,
@@ -1900,6 +1920,7 @@ impl LocalFactorModel {
                 feat_infos.push(FeatAddInfo {
                     mod_key,
                     roll: *roll,
+                    feat_weight,
                     add_log: 0.0,
                     is_override: false,
                     override_mult: 1.0,
@@ -2110,7 +2131,7 @@ impl LocalFactorModel {
                         {
                             continue;
                         }
-                        seen_weight_num += 1.0;
+                        seen_weight_num += info.feat_weight;
                         sample_sum += (gbdt.train_samples.min(20)) as f64;
                         freshness_sum += 1.0;
                         seen_count += 1;
@@ -2184,7 +2205,7 @@ impl LocalFactorModel {
                                 text: render_mod_with_roll(canon_fn, info.roll),
                             });
                             unseen_mods.retain(|u| !u.eq_ignore_ascii_case(info.mod_key));
-                            seen_weight_num += 1.0;
+                            seen_weight_num += info.feat_weight;
                             sample_sum += (gbdt.train_samples.min(20)) as f64;
                             freshness_sum += 1.0;
                             seen_count += 1;
@@ -2217,21 +2238,69 @@ impl LocalFactorModel {
             0.0
         };
         let depth = (avg_mod_samples / 5.0).clamp(0.0, 1.0);
-        let accuracy = if slot.eval_count < 3 {
-            0.75
-        } else {
-            (1.0 - slot.rolling_abs_log_err.clamp(0.0, 0.85)).clamp(0.25, 1.0)
-        };
         let avg_freshness = if seen_count > 0 {
             (freshness_sum / (seen_count as f64)).clamp(0.75, 1.0)
         } else {
             0.75
         };
+        let model_freshness = match self.model_age_hours() {
+            Some(h) if h > 24.0 => (1.0 - ((h - 24.0) / 144.0) * 0.40).clamp(0.55, 1.0),
+            _ => 1.0,
+        };
 
-        let mut conf =
-            (100.0 * coverage * (0.45 + 0.55 * depth) * accuracy * avg_freshness).round() as u32;
+        let gbdt_samples = slot
+            .gbdt
+            .as_ref()
+            .filter(|g| g.train_samples >= GBDT_MIN_SAMPLES && !g.trees.is_empty())
+            .map_or(0, |g| g.train_samples);
+        let has_gbdt = gbdt_samples >= GBDT_MIN_SAMPLES;
+        let default_slot_samples = slot
+            .base_ex_by_type
+            .get(DEFAULT_BASE_TYPE_KEY)
+            .map_or(0, |s| s.samples as usize)
+            .max(base_samples as usize)
+            .max(gbdt_samples);
+
+        // Smooth exponential accuracy calibration from slot residual log-error (replaces the old
+        // linear `(1.0 - err).clamp(0.25, 1.0)` floor that flattened every GBDT slot to 25%).
+        let accuracy = if slot.eval_count < 3 {
+            0.75
+        } else {
+            (-0.45 * slot.rolling_abs_log_err.clamp(0.0, 2.0))
+                .exp()
+                .clamp(0.35, 1.0)
+        };
+
+        // Data-driven slot sample depth & GBDT presence:
+        // - GBDT-backed slots scale smoothly with ln(train_samples) from 0.78 (n=30) to 1.00 (n>=1500).
+        // - Small online-consistent slots (`eval_count >= 3`, tight `err <= 0.25`) earn full support (0.96).
+        // - Sparse additive-only market slots (`Trap`, `Boots (STR/DEX)`, `Gloves (DEX)`) stay honestly
+        //   low (`0.42..0.64`) so they fail below the default 50% confidence gate.
+        let slot_support = if has_gbdt {
+            let log_scale = (((gbdt_samples as f64) / (GBDT_MIN_SAMPLES as f64)).ln()
+                / (1500.0_f64 / (GBDT_MIN_SAMPLES as f64)).ln())
+                .clamp(0.0, 1.0);
+            0.78 + 0.22 * log_scale
+        } else if slot.eval_count >= 3 && slot.rolling_abs_log_err <= 0.25 {
+            0.96
+        } else {
+            0.42 + 0.22
+                * ((default_slot_samples as f64) / (GBDT_MIN_SAMPLES as f64)).clamp(0.0, 1.0)
+        };
+
+        let base_support = if has_gbdt && base_samples < 3 { 0.88 } else { 1.0 };
+
+        let mut conf = (100.0
+            * coverage
+            * (0.45 + 0.55 * depth)
+            * accuracy
+            * slot_support
+            * base_support
+            * avg_freshness
+            * model_freshness)
+            .round() as u32;
         conf = conf.min(95);
-        if base_samples < 3 {
+        if default_slot_samples < 3 {
             conf = conf.min(40);
         }
         if is_peer_fallback {
@@ -2312,7 +2381,10 @@ impl LocalFactorModel {
             &prior_features,
             250.0,
         );
-        if prior_pred.price_ex > 0.0 && prior_pred.confidence >= 35 {
+        if prior_pred.price_ex > 0.0
+            && (prior_pred.confidence >= 35
+                || (prior_pred.unseen_mods.is_empty() && !prior_features.is_empty()))
+        {
             let abs_log_err = (est.price_ex / prior_pred.price_ex).ln().abs();
             if let Some(slot) = self.slots.get_mut(slot_trim) {
                 slot.record_eval_error(abs_log_err);
@@ -2932,44 +3004,44 @@ impl LocalFactorModel {
             );
         }
 
-        // 5. Measure calibrated residual error across all valid examples using actual fitted curves.
+        let has_gbdt = slot.gbdt.is_some();
+
+        // 5. Measure calibrated residual error across all valid examples using the ACTUAL fitted
+        //    Hybrid (GBDT + additive) model rather than raw additive curves alone, with a gentle
+        //    finite-sample degrees-of-freedom adjustment so small GBDT slots stay honestly calibrated.
         let mut abs_err_sum = 0.0_f64;
         let mut err_n = 0usize;
         for ex in &valid {
-            let base_ex = slot
-                .base_ex_by_type
-                .get(ex.base_type.trim())
-                .or_else(|| slot.base_ex_by_type.get(DEFAULT_BASE_TYPE_KEY))
-                .map_or(slot_p10, |s| s.value);
-            let mut log_pred = base_ex.ln();
-            for (mk, roll) in &ex.features {
-                if let Some(ov_mult) = lookup_mod_override(overrides, slot_trim, mk) {
-                    log_pred += ov_mult.ln();
-                } else if let Some((_, curve)) = slot.get_mod_curve(mk)
-                    && curve.total_samples >= 2
-                    && let Some((lm, _)) = curve.eval(*roll)
-                {
-                    log_pred += lm;
-                }
-            }
-            let syn_m = evaluate_synergy_overrides(
+            let pred = self.predict_from_features_inner(
                 overrides,
                 slot_trim,
                 ex.base_type.trim(),
                 "",
                 &ex.features,
+                300.0,
+                PredictBlendMode::Hybrid(LOCAL_MODEL_GBDT_ALPHA_MAX),
+                true,
             );
-            log_pred += syn_m.ln();
-            abs_err_sum += (ex.price_ex.ln() - log_pred).abs().min(2.0);
-            err_n += 1;
+            if pred.price_ex.is_finite() && pred.price_ex > 0.0 {
+                abs_err_sum += (ex.price_ex.ln() - pred.price_ex.ln()).abs().min(2.5);
+                err_n += 1;
+            }
         }
-        if err_n >= 4 {
-            let mean_err = (abs_err_sum / (err_n as f64)).clamp(0.16, 0.85);
+        if err_n >= 4
+            && let Some(slot) = self.slots.get_mut(slot_trim)
+        {
+            let dof_mult = if has_gbdt {
+                1.0 + (24.0 / (err_n as f64 + 24.0)) * 0.45
+            } else {
+                1.0
+            };
+            let mean_err = ((abs_err_sum / (err_n as f64)) * dof_mult).clamp(0.16, 1.50);
             if slot.eval_count < 3 {
                 slot.rolling_abs_log_err = round_4dp(mean_err);
                 slot.eval_count = err_n as u64;
             } else {
-                slot.rolling_abs_log_err = round_4dp(0.35 * slot.rolling_abs_log_err + 0.65 * mean_err);
+                slot.rolling_abs_log_err =
+                    round_4dp(0.35 * slot.rolling_abs_log_err + 0.65 * mean_err);
                 slot.eval_count = slot.eval_count.saturating_add(err_n.min(50) as u64);
             }
         }
