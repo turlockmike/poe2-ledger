@@ -4,6 +4,12 @@ This document defines the canonical success criteria and unbreakable boundaries 
 
 ---
 
+## Implementation Plasticity & Escalation Principle
+
+Everything below the Core Outcomes and Hard Invariants — specific pricing models, search algorithms, data structures, UI layouts, and legacy code paths — is **malleable**. Never treat an existing model, heuristic, or architecture as an unchangeable constraint just because it is already in the repo: if a better approach serves the Outcomes and Invariants more faithfully, replace or redesign it. Likewise, if any Outcome or Hard Invariant appears to conflict with another or feel off in practice, **surface the conflict explicitly** rather than silently working around it.
+
+---
+
 ## Core Outcomes (Strict Priority Order)
 
 ### 1. Exact Game-Reality Simulation Fidelity (Prerequisite #1)
