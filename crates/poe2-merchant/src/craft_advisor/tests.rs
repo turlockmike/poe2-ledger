@@ -1081,7 +1081,7 @@ fn eval_ratio_anchoring_and_downside_guard_behave_accurately() {
     };
     let flat_pricing = make_verdict(10.0, 10.0, None, None, V3PriceSource::MlPrior);
     // Hit = 18.24d, Brick = 4.0d -> gross EV = 11.12d - 1.0d = 10.12d -> net = +0.12d
-    // Expected downside = 0.5 * (10 - 4) = 3.0d -> required_net = 0.30d > 0.12d -> STOP wins!
+    // Expected downside (incl. 1.0d orb spend) = 0.5 * (10 + 1 - 4) = 3.5d -> required_net = 0.35d > 0.12d -> STOP wins!
     let ranked = evaluate_candidates_with_evaluator(
         &[stop_cand, risky_cand],
         &flat_pricing,
@@ -1095,7 +1095,7 @@ fn eval_ratio_anchoring_and_downside_guard_behave_accurately() {
     );
     assert_eq!(ranked[0].move_id, "stop", "downside guard must promote Sell As-Is");
     assert_eq!(ranked[1].move_id, "risky_test");
-    assert!((ranked[1].expected_downside_div - 3.0).abs() < 1e-4);
+    assert!((ranked[1].expected_downside_div - 3.5).abs() < 1e-4);
 }
 
 #[test]
@@ -5983,8 +5983,8 @@ Item Level: 82
         neg_flux.net_div
     );
     assert!(
-        (neg_flux.expected_downside_div - 5.10).abs() < 0.01,
-        "expected downside must stay 5.10d, got {}",
+        (neg_flux.expected_downside_div - 5.21).abs() < 0.01,
+        "expected downside (item drop + 0.11d Void Flux spend) must stay 5.21d, got {}",
         neg_flux.expected_downside_div
     );
     assert!(!neg_flux.transparent_summary.contains("no-arb"));
@@ -18208,5 +18208,117 @@ Minions have 36(29-36)% increased Critical Hit Chance";
         ranked[0].move_id, "desecrate_ulaman_open_s",
         "desecrate_ulaman_open_s -> Void Flux must be #1 on Damnation Grip, got: {:?}",
         ranked.iter().take(5).map(|m| (&m.move_id, m.ev_div)).collect::<Vec<_>>()
+    );
+}
+
+/// Regression test (`k89`): an expensive gamble (`1.79d` `2x Sanguine Iron`) on a cheap `0.16d`
+/// Staff (`Beast Branch`) where >50% of outcomes land at `0.22d-0.38d` (above `0.16d` root,
+/// but far below `break_even = 0.16 + 1.79 = 1.95d`) MUST:
+///   1. Include currency spend (`cost_div`) in `expected_downside_div` (`~0.88d`, NEVER `0.0d`).
+///   2. Classify net-losing branches (`val < break_even`) as misses (`hit_prob ~ 0.475`, NEVER `100% hit`).
+#[test]
+fn k89_paid_craft_downside_and_hit_prob_account_for_currency_spend() {
+    let stop_cand = CandidateMove {
+        move_id: "stop".into(),
+        short_name: "Sell As-Is".into(),
+        action_label: "STOP & Sell As-Is".into(),
+        badge: "STOP".into(),
+        target_slot: String::new(),
+        target_mod: String::new(),
+        cost_div: 0.0,
+        is_zero_risk: true,
+        outcomes: vec![CandidateOutcome {
+            label: "Sell".into(),
+            prob: 1.0,
+            is_hit: true,
+            synthesized_text: None,
+            extra_cost_div: 0.0,
+            fixed_value_div: None,
+            algebra: None,
+        }],
+        plan_steps: vec![],
+        top_mod_odds: vec![],
+    };
+    let gamble = CandidateMove {
+        move_id: "forgemark_2x_p".into(),
+        short_name: "2x Sanguine Iron (P)".into(),
+        action_label: "2x Stacked Sanguine Iron on P1+P2".into(),
+        badge: "HIDE".into(),
+        target_slot: "P1+P2".into(),
+        target_mod: "Mana + Extra Cold".into(),
+        cost_div: 1.79,
+        is_zero_risk: false,
+        outcomes: vec![
+            CandidateOutcome {
+                label: "Both hit".into(),
+                prob: 0.16,
+                is_hit: true,
+                synthesized_text: Some("BOTH_HIT".into()),
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            },
+            CandidateOutcome {
+                label: "1 of 2 hit (+4 Chaos)".into(),
+                prob: 0.315,
+                is_hit: true,
+                synthesized_text: Some("ONE_HIT_GOOD".into()),
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            },
+            CandidateOutcome {
+                label: "1 of 2 hit (weak)".into(),
+                prob: 0.18,
+                is_hit: true,
+                synthesized_text: Some("ONE_HIT_WEAK".into()),
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            },
+            CandidateOutcome {
+                label: "Mid reveal (weak)".into(),
+                prob: 0.345,
+                is_hit: true,
+                synthesized_text: Some("MID_WEAK".into()),
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            },
+        ],
+        plan_steps: vec![],
+        top_mod_odds: vec![],
+    };
+    let pricing = make_verdict(0.16, 0.16, None, None, V3PriceSource::LocalModel);
+    let ranked = evaluate_candidates_with_evaluator(&[stop_cand, gamble], &pricing, 0.05, |texts| {
+        texts
+            .iter()
+            .map(|&t| match t {
+                "BOTH_HIT" => Some(7.89),
+                "ONE_HIT_GOOD" => Some(2.28),
+                "ONE_HIT_WEAK" => Some(0.38),
+                _ => Some(0.22),
+            })
+            .collect()
+    });
+    let fm = ranked
+        .iter()
+        .find(|m| m.move_id == "forgemark_2x_p")
+        .expect("forgemark_2x_p ranked");
+    assert!(
+        (fm.hit_prob - 0.475).abs() < 1e-4,
+        "net-losing 0.22d/0.38d branches on a 1.79d craft must count as misses (hit_prob=0.475), got {}",
+        fm.hit_prob
+    );
+    let expected_loss = 0.18 * (1.95 - 0.38) + 0.345 * (1.95 - 0.22);
+    assert!(
+        (fm.expected_downside_div - expected_loss).abs() < 0.01,
+        "expected_downside_div must include 1.79d currency spend (~{expected_loss:.3}d), got {}",
+        fm.expected_downside_div
+    );
+    assert!(
+        !fm.transparent_summary.contains("100% hit"),
+        "summary must never claim 100% hit when 52.5% of branches lose >1.5d net: {}",
+        fm.transparent_summary
     );
 }

@@ -2161,6 +2161,24 @@ pub fn score_candidates_with_policy_and_cycles(
             }
         }
 
+        // Compute `move_baseline` before outcome accounting so branch loss and hit classification
+        // use the exact same economic break-even (`move_baseline + cost_div`) as `net_div`.
+        // For `finish_q20_iron`, `pricing.fair_div` already reflects the projected post-Q20/
+        // Greater-Iron value minus finishing cost; compare against the unprojected `as_is_ml_div`
+        // baseline so finishing cost is never double-counted. `finish_q20_perfect_iron` compares
+        // against `root_unified` (projected Q20+Greater-Iron net value) so Perfect Iron only
+        // passes when its extra cost genuinely beats Greater Iron.
+        let move_baseline = if cand.move_id == "finish_q20_iron"
+            && pricing.projected_ml_div.is_some()
+            && pricing.as_is_ml_div.is_finite()
+            && pricing.as_is_ml_div > 0.0
+        {
+            (pricing.as_is_ml_div * scale).min(root_unified)
+        } else {
+            root_unified
+        };
+        let break_even = move_baseline + cost_div;
+
         for (out_idx, out) in cand.outcomes.iter().enumerate() {
             let p = if out.prob.is_finite() && out.prob > 0.0 {
                 out.prob / prob_norm
@@ -2172,15 +2190,21 @@ pub fn score_candidates_with_policy_and_cycles(
             let used_cont = cont_opt.is_some();
 
             gross_ev += p * val;
-            let loss = (root_unified - val).max(0.0);
+            // Honest total wealth loss on a branch: includes both item value lost AND currency
+            // spent (`break_even = move_baseline + cost_div`), after optimal continuation `val`.
+            let loss = (break_even - val).max(0.0);
             expected_downside += p * loss;
 
+            // A paid craft outcome that ends below `break_even` (net wealth loss after spending
+            // `cost_div`) is NEVER a hit — preventing expensive gambles like 2x Sanguine Iron on
+            // cheap bases from falsely claiming "100% hit" when >50% of outcomes lose >1.5d net.
             let branch_is_hit = if is_stop || is_placeholder_unveil {
                 true
             } else {
-                (out.is_hit && val >= root_unified * 0.90)
-                    || (used_cont && val >= root_unified * 1.05)
-                    || (val > root_unified + cost_div + 1e-6 && val >= root_unified * 1.05)
+                let covers_spend = val >= break_even - 1e-6;
+                ((out.is_hit && val >= root_unified * 0.90) && covers_spend)
+                    || (used_cont && val >= root_unified * 1.05 && covers_spend)
+                    || (val > break_even + 1e-6 && val >= root_unified * 1.05)
             };
             if branch_is_hit {
                 hit_prob += p;
@@ -2284,20 +2308,6 @@ pub fn score_candidates_with_policy_and_cycles(
             plan_steps.push(cyc.description.clone());
         }
 
-        // For `finish_q20_iron`, `pricing.fair_div` already reflects the projected post-Q20/
-        // Greater-Iron value minus finishing cost; compare against the unprojected `as_is_ml_div`
-        // baseline so finishing cost is never double-counted. `finish_q20_perfect_iron` compares
-        // against `root_unified` (projected Q20+Greater-Iron net value) so Perfect Iron only
-        // passes when its extra cost genuinely beats Greater Iron.
-        let move_baseline = if cand.move_id == "finish_q20_iron"
-            && pricing.projected_ml_div.is_some()
-            && pricing.as_is_ml_div.is_finite()
-            && pricing.as_is_ml_div > 0.0
-        {
-            (pricing.as_is_ml_div * scale).min(root_unified)
-        } else {
-            root_unified
-        };
         let ev_div = if is_stop || is_placeholder_unveil {
             round_4dp(root_unified)
         } else {

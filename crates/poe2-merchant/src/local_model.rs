@@ -58,7 +58,9 @@ pub const LOCAL_MODEL_COMP_BRACKET_WEIGHT: f64 = 0.50;
 pub const LOCAL_MODEL_COMP_BRACKET_LAMBDA: f64 = 1.00;
 
 /// Default smooth dominance saturation scale `s` (`M5b`: `s * tanh(delta / s)`).
-pub const LOCAL_MODEL_COMP_BRACKET_TANH_SCALE: f64 = 1.50;
+/// `2.50` (`exp(2.5) ~= 12.2x`) prevents premature upper-tail compression on `>=5d` items once
+/// GBDT uses Friedman adaptive Huber while staying smoothly bounded against extrapolation.
+pub const LOCAL_MODEL_COMP_BRACKET_TANH_SCALE: f64 = 2.50;
 
 /// Default density-gated (`n_eligible >= 30`) asymmetric floor/ceiling bracket clamping (`E3a`).
 pub const LOCAL_MODEL_COMP_BRACKET_DENSITY_CLAMP: bool = true;
@@ -3854,8 +3856,12 @@ impl LocalFactorModel {
         const EPOCHS: usize = 96;
         let min_log_base = 2.0_f64.ln();
         let max_log_base = 25_000.0_f64.ln();
+        let mut epoch_abs_errs: Vec<f64> = Vec::with_capacity(valid.len());
+        let q95_add_idx = ((valid.len().saturating_sub(1)) * 95) / 100;
+        let mut add_huber_delta = 5.0_f64;
         for epoch in 0..EPOCHS {
             let lr = 0.12 / (1.0 + 0.04 * (epoch as f64));
+            epoch_abs_errs.clear();
             for (ex, bks) in valid.iter().zip(&ex_buckets) {
                 let bt_key = if log_base_map.contains_key(ex.base_type.trim()) {
                     ex.base_type.trim()
@@ -3885,8 +3891,10 @@ impl LocalFactorModel {
                 );
                 log_pred += syn_m.ln();
 
-                // Huber-clamped log residual (robust to outlier troll listings)
-                let err = (ex.price_ex.ln() - log_pred).clamp(-2.5, 2.5);
+                // Adaptive Huber-clamped log residual (Friedman q95, floored at 2.5, capped at 6.0)
+                let raw_err = ex.price_ex.ln() - log_pred;
+                epoch_abs_errs.push(raw_err.abs());
+                let err = raw_err.clamp(-add_huber_delta, add_huber_delta);
                 let w_ex = ex.sample_weight.min(3.0);
                 let denom = (active.len() as f64) + 2.0;
 
@@ -3908,6 +3916,10 @@ impl LocalFactorModel {
                         *w = (*w + step).clamp(MIN_LOG_MULT, MAX_LOG_MULT);
                     }
                 }
+            }
+            if !epoch_abs_errs.is_empty() {
+                epoch_abs_errs.sort_by(f64::total_cmp);
+                add_huber_delta = epoch_abs_errs[q95_add_idx].clamp(2.5, 6.0);
             }
 
             // Support-aware Ridge L2 shrinkage on mod log-weights toward 0.0 (neutral 1.0x):
@@ -14887,5 +14899,63 @@ Adds 38 to 65 Physical Damage";
         assert!(!ids.contains(&"lc-dust-transmute"));
         assert!(!ids.contains(&"lc-dust-regal"));
         assert!(!ids.contains(&"lc-dust-half-ex"));
+    }
+
+    #[test]
+    fn comp_bracket_tanh_scale_2_5_and_adaptive_additive_huber_preserve_chase_tail() {
+        assert!((LOCAL_MODEL_COMP_BRACKET_TANH_SCALE - 2.50).abs() < 1e-12);
+        assert!((CompBracketConfig::default().tanh_scale - 2.50).abs() < 1e-12);
+
+        let mut examples: Vec<SlotTrainingExample> = Vec::new();
+        for i in 0..40 {
+            examples.push(SlotTrainingExample {
+                base_type: "Gold Amulet".to_string(),
+                price_ex: 3.0 + (i % 3) as f64,
+                features: vec![
+                    ("+# to maximum Life".to_string(), 45.0),
+                    ("+#% to Cold Resistance".to_string(), 18.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: 1_750_000_000 + i as u64,
+            });
+        }
+        for i in 0..15 {
+            examples.push(SlotTrainingExample {
+                base_type: "Gold Amulet".to_string(),
+                price_ex: 15_000.0, // 60 div at 250 ex/div
+                features: vec![
+                    ("+# to maximum Life".to_string(), 120.0),
+                    ("+# to Spirit".to_string(), 48.0),
+                    ("+# to Level of all Minion Skills".to_string(), 4.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: 1_750_001_000 + i as u64,
+            });
+        }
+
+        let ov = ModelOverridesFile::default();
+        let mut model = LocalFactorModel::new("Conquerors of Wraeclast");
+        let knots = model.fit_slot_from_examples(&ov, "Amulet", &examples, 1_750_002_000);
+        assert!(knots > 0);
+
+        let chase_feats = vec![
+            ("+# to maximum Life".to_string(), 120.0),
+            ("+# to Spirit".to_string(), 48.0),
+            ("+# to Level of all Minion Skills".to_string(), 4.0),
+        ];
+        let pred = model.predict_from_features_with_mode(
+            &ov,
+            "Amulet",
+            "Gold Amulet",
+            "",
+            &chase_feats,
+            250.0,
+            PredictBlendMode::default_hybrid(),
+        );
+        let pred_div = pred.price_ex / 250.0;
+        assert!(
+            pred_div > 40.0 && pred_div < 85.0,
+            "Hybrid pricer with adaptive Huber + tanh_scale=2.50 must accurately price 60d chase tail, got {pred_div:.2}d"
+        );
     }
 }

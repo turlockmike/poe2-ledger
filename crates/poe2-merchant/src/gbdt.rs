@@ -115,7 +115,10 @@ pub const GBDT_MIN_FEATURE_SUPPORT: usize = 8;
 /// above/below `[min_train_log_ex, max_train_log_ex]` so additive tree sums never extrapolate
 /// orders of magnitude beyond the slot's observed market distribution.
 pub const GBDT_EXTRAP_MARGIN_LOG: f64 = 0.25;
-/// Default Huber residual clipping delta in log-Exalted space.
+/// Default minimum Huber residual clipping delta in log-Exalted space. Per-iteration boosting
+/// adapts `delta_m = quantile_0.95(|r_i|).clamp(huber_delta, 6.0)` (Friedman 2001 Huber-GBDT)
+/// so early trees propagate full gradient across the 1 ex .. 300 div dynamic range while late
+/// trees tighten down to reject outlier asks and dump-tab mispricings.
 pub const GBDT_HUBER_DELTA: f64 = 2.0;
 /// Default maximum distinct quantile split thresholds per feature.
 pub const GBDT_MAX_THRESHOLDS: usize = 12;
@@ -1065,16 +1068,23 @@ impl SlotGbdtModel {
             }
         }
 
-        // 4. Boost shallow trees with Huber-clipped pseudo-residuals & L2 leaf reg.
+        // 4. Boost shallow trees with Friedman (2001) adaptive Huber-clipped pseudo-residuals & L2 leaf reg.
         let base_score = wy_sum / w_sum;
         let mut preds = vec![base_score; n];
         let mut wgrads = vec![0.0_f64; n];
+        let mut abs_resids = vec![0.0_f64; n];
         let mut trees: Vec<GbdtTree> = Vec::with_capacity(n_trees);
         let mut all_indices: Vec<usize> = (0..n).collect();
+        let q95_idx = ((n.saturating_sub(1)) * 95) / 100;
 
         for _ in 0..n_trees {
             for i in 0..n {
-                let resid = (ys[i] - preds[i]).clamp(-huber_delta, huber_delta);
+                abs_resids[i] = (ys[i] - preds[i]).abs();
+            }
+            abs_resids.sort_by(f64::total_cmp);
+            let iter_delta = abs_resids[q95_idx].clamp(huber_delta, 6.0);
+            for i in 0..n {
+                let resid = (ys[i] - preds[i]).clamp(-iter_delta, iter_delta);
                 wgrads[i] = ws[i] * resid;
             }
             let mut nodes: Vec<GbdtNode> = Vec::with_capacity((1usize << (max_depth + 1)) - 1);
@@ -2615,6 +2625,68 @@ Item Level: 82";
             (mt_with_phys - mt_base).exp() > 3.0,
             "Attack Phys must preserve strong >3x lift on non-Minion Rings (got {:.2}x)",
             (mt_with_phys - mt_base).exp()
+        );
+    }
+
+    #[test]
+    fn gbdt_friedman_adaptive_huber_learns_high_dynamic_range_chase_tail_and_resists_outliers() {
+        // Synthetic PoE2 slot spanning 10,000x dynamic range (`2 ex` floor up to `100 div = 25,000 ex`
+        // chase tail, > 7 log-units above `base_score`), plus 2 extreme 500x troll listings on floor
+        // items. Friedman (2001) adaptive q95 Huber must learn the chase tail without gradient
+        // starvation while late-iteration tightening still resists the 2% troll ask outliers.
+        let mut examples: Vec<SlotTrainingExample> = Vec::new();
+        // 80 floor items at ~2 ex (with 2 extreme troll outliers at 1,000 ex = 4 div).
+        for i in 0..80 {
+            let price_ex = if i == 78 || i == 79 { 1_000.0 } else { 2.0 + (i % 3) as f64 * 0.5 };
+            examples.push(SlotTrainingExample {
+                base_type: "Gold Amulet".to_string(),
+                price_ex,
+                features: vec![
+                    ("+# to maximum Life".to_string(), 40.0 + (i % 10) as f64),
+                    ("+#% to Fire Resistance".to_string(), 15.0 + (i % 5) as f64),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: 1_750_000_000 + i as u64,
+            });
+        }
+        // 20 chase items at 100 div (25,000 ex) with Spirit + +4 Minion Skills + Rarity.
+        for i in 0..20 {
+            examples.push(SlotTrainingExample {
+                base_type: "Gold Amulet".to_string(),
+                price_ex: 25_000.0,
+                features: vec![
+                    ("+# to maximum Life".to_string(), 120.0 + (i % 5) as f64),
+                    ("+# to Spirit".to_string(), 48.0),
+                    ("+# to Level of all Minion Skills".to_string(), 4.0),
+                    ("#% increased Rarity of Items found".to_string(), 38.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: 1_750_001_000 + i as u64,
+            });
+        }
+
+        let model_a = SlotGbdtModel::fit(&examples, |_| 2.5, "Amulet").expect("fit Amulet A");
+        let model_b = SlotGbdtModel::fit(&examples, |_| 2.5, "Amulet").expect("fit Amulet B");
+        assert_eq!(model_a, model_b, "Friedman adaptive Huber GBDT must be bit-exact deterministic");
+
+        let mut chase: HashMap<&str, f64> = HashMap::new();
+        chase.insert("+# to maximum Life", 122.0);
+        chase.insert("+# to Spirit", 48.0);
+        chase.insert("+# to Level of all Minion Skills", 4.0);
+        chase.insert("#% increased Rarity of Items found", 38.0);
+        let pred_chase_div = model_a.predict_log_ex(&chase, 2.5).exp() / 250.0;
+        assert!(
+            pred_chase_div > 75.0 && pred_chase_div < 125.0,
+            "100d chase Amulet must not be compressed by fixed-delta gradient starvation, got {pred_chase_div:.2}d"
+        );
+
+        let mut floor: HashMap<&str, f64> = HashMap::new();
+        floor.insert("+# to maximum Life", 42.0);
+        floor.insert("+#% to Fire Resistance", 16.0);
+        let pred_floor_ex = model_a.predict_log_ex(&floor, 2.5).exp();
+        assert!(
+            pred_floor_ex < 8.0,
+            "Floor Amulet must resist 2% extreme 1000-ex troll asks, got {pred_floor_ex:.2} ex"
         );
     }
 }
