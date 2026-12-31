@@ -1,9 +1,14 @@
-//! Void Flux: an Elemental Resistance becomes a Chaos Resistance of the same tier.
+//! Void Flux: an Elemental Resistance (or Desecrated hybrid `<Ele> and Chaos Resistances`) becomes
+//! a pure Chaos Resistance of the same tier.
 //!
-//! Economic law (PoE2 1.0 No-Arbitrage & One-Way Optionality): `Void Flux` is a cheap, one-way
-//! currency that any buyer can apply themselves post-purchase. Speculatively applying it pre-sale
-//! destroys buyer optionality (locking out CI and Elemental-Res buyers), so `eval.rs` enforces the
-//! no-arbitrage upper bound (`E[V(after)] <= V(before) + cost_div`, `net_div <= 0.0`).
+//! Economic law (PoE2 1.0 No-Arbitrage & One-Way Optionality):
+//! - On a regular single-element resistance (`move_id = "void_flux"`), `Void Flux` is a cheap,
+//!   one-way currency that any buyer can apply post-purchase; applying it speculatively pre-sale
+//!   locks out CI and Elemental-Res buyers, so `eval.rs` enforces `net_div <= 0.0`.
+//! - On a Desecrated hybrid `<Ele> and Chaos Resistances` suffix (`move_id = "void_flux_hybrid"`),
+//!   the item already has Chaos Resistance (no CI optionality lost) and upgrading `+(13-17)%`
+//!   hybrid Chaos Res into pure T1 `+25%` Chaos Res unlocks Trade2 `>= 24% Chaos Res` buyer
+//!   filters, so `eval.rs` evaluates its real model EV honestly without an artificial zero clamp.
 
 use super::prices::require_price_div;
 use super::rules::{
@@ -25,6 +30,7 @@ pub(super) fn void_flux(ctx: &MoveContext, warnings: &mut Vec<String>) -> Option
     let &first = resistances.first()?;
     let cost_div = require_price_div(ctx.prices, "Void Flux", warnings)?;
     let has_hybrid = resistances.iter().any(|&i| is_hybrid_ele_chaos_res_suffix(&parsed.mods[i]));
+    let all_hybrid = resistances.iter().all(|&i| is_hybrid_ele_chaos_res_suffix(&parsed.mods[i]));
     let outcomes = resistances
         .iter()
         .map(|&i| {
@@ -40,30 +46,40 @@ pub(super) fn void_flux(ctx: &MoveContext, warnings: &mut Vec<String>) -> Option
         })
         .collect();
     let mut plan_steps = vec![if has_hybrid {
-        "Apply Void Flux (converts Elemental or Desecrated Ele+Chaos Res to same-tier pure Chaos Res)"
+        "Apply Void Flux (converts Desecrated hybrid Ele+Chaos Res into pure same-tier Chaos Res)"
             .to_string()
     } else {
         "Apply Void Flux to convert an explicit Elemental Resistance to same-tier Chaos Resistance"
             .to_string()
     }];
-    plan_steps.push(format!(
-        "Buyer can Void Flux for ~{cost_div:.2}d; one-way (locks out CI/Ele-Res buyers)"
-    ));
+    if has_hybrid {
+        plan_steps.push(
+            "Upgrades hybrid Ele+Chaos Res into pure same-tier Chaos Res (matches Trade2 >= 24% Chaos Res buyer filters)"
+                .to_string(),
+        );
+    } else {
+        plan_steps.push(format!(
+            "Buyer can Void Flux for ~{cost_div:.2}d; one-way (locks out CI/Ele-Res buyers)"
+        ));
+    }
     let action_label = if has_hybrid {
         "Void Flux (Hybrid Ele+Chaos Res -> Same-Tier Chaos Res)".to_string()
     } else {
         "Void Flux (Ele Res -> Same-Tier Chaos Res)".to_string()
     };
     Some(CandidateMove {
-        move_id: "void_flux".to_string(),
+        move_id: if has_hybrid {
+            "void_flux_hybrid".to_string()
+        } else {
+            "void_flux".to_string()
+        },
         short_name: "Void Flux".to_string(),
         action_label,
         badge: "FLUX".to_string(),
         target_slot: slot_num_label(parsed, first),
         target_mod: short_mod_snippet(&parsed.mods[first].text),
         cost_div,
-        // Void Flux is one-way and destroys buyer optionality; eval.rs enforces the no-arbitrage cap.
-        is_zero_risk: false,
+        is_zero_risk: all_hybrid,
         outcomes,
         plan_steps,
         top_mod_odds: Vec::new(),

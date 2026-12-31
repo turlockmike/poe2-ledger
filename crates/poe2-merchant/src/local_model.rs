@@ -5937,6 +5937,12 @@ fn extract_features_from_live_surface_row(
     // receive phantom double-counted Fire/Cold Resistance features.
     // Skip truncated lines ending in `...`/`…` and unrevealed Forgemark/Bloodmark/Desecrated
     // placeholders so broken or placeholder keys never enter the model.
+    // Snapshot keys already populated from structured numeric fields (`rarity`, `chaos_res`,
+    // `max_life`, etc., which are pre-summed by the surface scraper) so `key_stats` does NOT
+    // double-count them, while repeated verbatim `key_stats` lines NOT in structured fields (e.g.
+    // `Iron Ring` implicit `Adds 1 to 4 Physical Damage to Attacks` + explicit `Adds 15 to 27
+    // Physical Damage to Attacks`) accumulate identically to `extract_model_features_from_norm`.
+    let structured_seen: HashSet<String> = seen.iter().map(|k| k.to_ascii_lowercase()).collect();
     let mut skipped_placeholders = 0usize;
     let mut parsed_verbatim_ele_res = false;
     let mut parse_key_stat = |s: &str| {
@@ -5977,8 +5983,11 @@ fn extract_features_from_live_surface_row(
         if slot_key == "Sceptre" && seen.contains("+# to Spirit") && mk == "#% increased Spirit" {
             return;
         }
-        if !mk.is_empty() && roll.is_finite() && roll > 0.0 && seen.insert(mk.clone()) {
+        if !mk.is_empty() && roll.is_finite() && roll > 0.0 {
             let mk_low = mk.to_ascii_lowercase();
+            if structured_seen.contains(&mk_low) {
+                return;
+            }
             if mk_low.starts_with("+#% to ")
                 && (mk_low.ends_with(" resistance") || mk_low.ends_with(" resistances"))
                 && mk_low != "+#% to chaos resistance"
@@ -5990,7 +5999,12 @@ fn extract_features_from_live_surface_row(
             {
                 feats.push(("+# to Level of all Spell Skills".to_string(), roll));
             }
-            feats.push((mk, roll));
+            if let Some(existing) = feats.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(&mk)) {
+                existing.1 += roll;
+            } else {
+                seen.insert(mk.clone());
+                feats.push((mk, roll));
+            }
         }
     };
     if let Some(ks_arr) = row.get("key_stats").and_then(serde_json::Value::as_array) {
@@ -14625,6 +14639,42 @@ Adds 38 to 65 Physical Damage";
             "2-sample sparse outlier mod must be strongly shrunk (never ~7x explosion), got {ratio:.2}x (base={}, freeze={})",
             base_staff.price_ex,
             with_freeze.price_ex
+        );
+    }
+
+    #[test]
+    fn bug4_live_surface_accumulates_duplicate_key_stats_without_double_counting_structured() {
+        let row = serde_json::json!({
+            "base_type": "Iron Ring",
+            "item_rarity": "Rare",
+            "ilvl": 82,
+            "affix_count": 6,
+            "rarity": 31.0,
+            "chaos_res": 36.0,
+            "max_life": 132.0,
+            "key_stats": "i82 · Adds 1 to 4 Physical Damage to Attacks · Adds 15 to 27 Physical Damage to Attacks · 14% increased Rarity of Items found · 17% increased Rarity of Items found · +9% to Chaos Resistance · +27% to Chaos Resistance"
+        });
+        let feats = extract_features_from_live_surface_row(&row, "Ring");
+        let find = |needle: &str| {
+            feats
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(needle))
+                .map_or(0.0, |(_, v)| *v)
+        };
+        assert!(
+            (find("Adds # to # Physical Damage to Attacks") - 23.5).abs() < 1e-6,
+            "Iron Ring implicit (2.5) + explicit (21.0) Phys must accumulate to 23.5, got {:?}",
+            feats
+        );
+        assert!(
+            (find("#% increased Rarity of Items found") - 31.0).abs() < 1e-6,
+            "Structured pre-summed rarity (31.0) must NOT be double-counted by key_stats, got {:?}",
+            feats
+        );
+        assert!(
+            (find("+#% to Chaos Resistance") - 36.0).abs() < 1e-6,
+            "Structured pre-summed chaos_res (36.0) must NOT be double-counted by key_stats, got {:?}",
+            feats
         );
     }
 }

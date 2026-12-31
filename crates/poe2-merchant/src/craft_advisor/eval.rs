@@ -540,16 +540,16 @@ fn round_4dp(v: f64) -> f64 {
 }
 
 /// PoE2 1.0 No-Arbitrage & One-Way Optionality economic law:
-/// `Void Flux` is a cheap, one-way currency that any buyer can apply themselves post-purchase to
-/// an uncorrupted item (`explicit_chaos_res == 0`, `explicit_ele_res >= 1`) with the exact same
-/// deterministic (`n == 1`) or `1/n` (`n >= 2`) outcome distribution for `cost_div`.
-/// Because the conversion is irreversible (cannot turn Chaos Res back into Elemental Res),
-/// applying it speculatively as a seller destroys buyer optionality (locking out CI buyers and
-/// Elemental-Res buyers). By no-arbitrage, expected post-conversion value cannot exceed
-/// `root_unified + cost_div`, so speculative seller `net_div <= 0.0` and `Void Flux` never
-/// falsely outranks `STOP & Sell As-Is` due to learned-model selection bias.
+/// Regular single-element `Void Flux` (`move_id == "void_flux"`) is a cheap, one-way currency that
+/// any buyer can apply themselves post-purchase; applying it speculatively pre-sale destroys
+/// optionality for CI and Elemental-Res buyers, so `eval.rs` enforces `net_div <= 0.0`.
+///
+/// By contrast, `void_flux_hybrid` (upgrading a Desecrated hybrid `<Ele> and Chaos Resistances`
+/// suffix into pure same-tier Chaos Res for Trade2 `>= 24% Chaos Res` buyer visibility) and
+/// reversible elemental swaps (`blazing_flux` / `chilling_flux` / `crackling_flux`) are NOT
+/// capped and are evaluated honestly by real model EV.
 fn is_buyer_accessible_one_way_conversion(cand: &CandidateMove) -> bool {
-    cand.move_id == "void_flux" || cand.badge.eq_ignore_ascii_case("FLUX")
+    cand.move_id == "void_flux"
 }
 
 /// Compute the bounded ratio-anchor calibration factor mapping `poe2price -m` outcome estimates

@@ -18,7 +18,7 @@ use crate::poe2price::{
     finishing_cost_preserving_non_iron_runes_div, project_perfect_iron_defences_for_poe2price,
     project_unfinished_defences_for_poe2price, projected_defences_preserving_non_iron_runes,
 };
-use poe2_craft_solver::estimates::{FORGEMARK_REVEAL, expected_catalysts_for_quality};
+use poe2_craft_solver::estimates::{FORGEMARK_REVEAL, expected_catalysts_for_quality_and_rarity};
 use poe2_craft_solver::state::{
     PERFECT_IRON_RUNE_HORROR_PCT, PERFECT_IRON_RUNE_PCT, is_attack_weapon_slot,
 };
@@ -594,7 +594,7 @@ pub(super) fn catalyse(ctx: &MoveContext, warnings: &mut Vec<String>) -> Option<
             return None;
         }
     }
-    let cat_count = expected_catalysts_for_quality(missing_q, parsed.ilvl);
+    let cat_count = expected_catalysts_for_quality_and_rarity(missing_q, &parsed.rarity);
     let finished = set_catalyst_quality_with_db(ctx.item_text, parsed, target_q, kind, Some(ctx.pdb));
     let cat_short = catalyst.strip_suffix(" Catalyst").unwrap_or(catalyst);
     let switching_kind = !same_kind && parsed.quality > 0;

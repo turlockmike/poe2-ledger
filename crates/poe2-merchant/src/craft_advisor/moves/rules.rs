@@ -6,7 +6,7 @@ use crate::craft_advisor::synth::{
     mod_matches_catalyst_kind, quality_kind_for_catalyst_name, set_catalyst_quality_with_db,
     strip_inline_roll_ranges, unscale_mod_numbers,
 };
-use poe2_craft_solver::estimates::expected_catalysts_for_quality;
+use poe2_craft_solver::estimates::expected_catalysts_for_quality_and_rarity;
 use poe2_craft_solver::solver::CATALYST_SPECS;
 use poe2_craft_solver::state::{
     CAT_ARMOUR, CAT_JEWEL, CAT_JEWELLERY, CAT_QUIVER, CAT_WEAPON, SLOT_AMULET, SLOT_BELT,
@@ -623,8 +623,8 @@ pub(super) fn detect_jewellery_catalyst_plan(
         let mut q_candidates: [u8; 2] = [max_q, 0];
         let mut q_cand_len = 1usize;
         if low_int_req_q > 0
-            && expected_catalysts_for_quality(low_int_req_q, parsed.ilvl)
-                < expected_catalysts_for_quality(max_q, parsed.ilvl)
+            && expected_catalysts_for_quality_and_rarity(low_int_req_q, &parsed.rarity)
+                < expected_catalysts_for_quality_and_rarity(max_q, &parsed.rarity)
         {
             if max_req_q <= low_int_req_q {
                 q_candidates[0] = low_int_req_q;
@@ -642,7 +642,7 @@ pub(super) fn detect_jewellery_catalyst_plan(
             } else {
                 target_q
             };
-            let cat_count = expected_catalysts_for_quality(missing_q, parsed.ilvl);
+            let cat_count = expected_catalysts_for_quality_and_rarity(missing_q, &parsed.rarity);
             let cat_cost_div = f64::from(cat_count) * unit_div;
 
             let primary_score = if has_trained_model {

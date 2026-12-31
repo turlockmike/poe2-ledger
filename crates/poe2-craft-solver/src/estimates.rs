@@ -27,44 +27,42 @@ pub fn catalyst_weight_multiplier(quality: u8) -> f64 {
     1.0 + CATALYST_RATE * base_q + CATALYST_RATE_ABOVE * above_q
 }
 
-/// PoE2 1.0 `ilvl`-decay catalyst quality gain curve (synced identically with
-/// `poe2-craftsim/src/poe2_craftsim/estimates.py` and `model.py`):
-/// `base = round(clamp(30 * e^(-ilvl / 30) - 0.3, 1, 20))`; when `base == 1`, there is a `20%`
-/// chance to gain `+2%` (expected `1.2%` per catalyst at `ilvl >= 85`).
-/// Note: in PoE2 1.0, catalyst quality per orb depends strictly on `ilvl` (no rarity multiplier).
-pub const CATALYST_GAIN_SCALE: f64 = 30.0;
-pub const CATALYST_GAIN_DECAY: f64 = 30.0;
-pub const CATALYST_GAIN_OFFSET: f64 = 0.3;
-pub const CATALYST_GAIN_MAX: f64 = 20.0;
-pub const CATALYST_DOUBLE_GAIN_CHANCE: f64 = 0.2;
+/// Live-verified PoE2 1.0.1 Breach Catalyst quality gain per orb by item rarity:
+/// - Normal: `+5%` (`4x` for `Q20%`)
+/// - Magic: `+2%` (`10x` for `Q20%`)
+/// - Rare: `+1%` base with `~25%` chance for `+1%` extra (`1.25%` expected -> `16x` expected
+///   for `Q20%`, worst-case `20x`).
+pub const CATALYST_NORMAL_GAIN: f64 = 5.0;
+pub const CATALYST_MAGIC_GAIN: f64 = 2.0;
+pub const CATALYST_RARE_BASE_GAIN: u8 = 1;
+pub const CATALYST_RARE_BONUS_CHANCE: f64 = 0.25;
+pub const CATALYST_RARE_EXPECTED_GAIN: f64 = 1.0 + CATALYST_RARE_BONUS_CHANCE;
 
-/// Base integer quality `%` added by one catalyst at `ilvl` (before the `20%` double-gain roll at `1`).
-pub fn catalyst_base_gain(ilvl: u8) -> u8 {
-    let raw = CATALYST_GAIN_SCALE * (-f64::from(ilvl) / CATALYST_GAIN_DECAY).exp()
-        - CATALYST_GAIN_OFFSET;
-    let clamped = raw.clamp(1.0, CATALYST_GAIN_MAX);
-    (clamped + 0.5).floor() as u8
-}
-
-/// Deterministic expected quality `%` gained per catalyst orb at `ilvl`.
-/// Matches `poe2_craftsim.model.catalyst_expected_gain(ilvl)` identically.
-pub fn catalyst_expected_gain(ilvl: u8) -> f64 {
-    let n = catalyst_base_gain(ilvl);
-    if n == 1 {
-        1.0 + CATALYST_DOUBLE_GAIN_CHANCE
+/// Expected quality `%` gained per Breach Catalyst orb for an item of `rarity`.
+pub fn catalyst_expected_gain_for_rarity(rarity: &str) -> f64 {
+    if rarity.eq_ignore_ascii_case("normal") {
+        CATALYST_NORMAL_GAIN
+    } else if rarity.eq_ignore_ascii_case("magic") {
+        CATALYST_MAGIC_GAIN
     } else {
-        f64::from(n)
+        CATALYST_RARE_EXPECTED_GAIN
     }
 }
 
-/// Expected number of catalyst orbs required to add `missing_quality` `%` quality at `ilvl`:
-/// `ceil(missing_quality / catalyst_expected_gain(ilvl))` (synced with `poe2_craftsim.odds._catalyst_fill_cost`).
-pub fn expected_catalysts_for_quality(missing_quality: u8, ilvl: u8) -> u32 {
+/// Expected number of Breach Catalyst orbs required to add `missing_quality` `%` quality on an
+/// item of `rarity`: `ceil(missing_quality / catalyst_expected_gain_for_rarity(rarity))`.
+pub fn expected_catalysts_for_quality_and_rarity(missing_quality: u8, rarity: &str) -> u32 {
     if missing_quality == 0 {
         return 0;
     }
-    let gain = catalyst_expected_gain(ilvl).max(1.0);
+    let gain = catalyst_expected_gain_for_rarity(rarity).max(1.0);
     (f64::from(missing_quality) / gain).ceil() as u32
+}
+
+/// Expected number of Breach Catalyst orbs required to add `missing_quality` `%` quality on a
+/// Rare item (`1.25%` expected per orb -> `16x` expected for `Q20%`, worst-case `20x`).
+pub fn expected_catalysts_for_quality(missing_quality: u8, _ilvl: u8) -> u32 {
+    expected_catalysts_for_quality_and_rarity(missing_quality, "Rare")
 }
 
 /// Something a result assumes because the game data does not say.
@@ -161,9 +159,9 @@ pub static CATALYST_WEIGHT: Estimate = Estimate {
 
 pub static CATALYST_GAIN: Estimate = Estimate {
     name: "catalyst quality per orb",
-    text: "quality per catalyst falls with item level: round(30 * e^(-level / 30) - 0.3), at least 1, and 1 becomes 2 for 20% of uses",
-    confidence: "assumed",
-    source: "Craft of Exile 2 formula; synced with poe2-craftsim/src/poe2_craftsim/estimates.py.",
+    text: "quality per catalyst depends on rarity: Normal +5% (4x/Q20), Magic +2% (10x/Q20), Rare +1% with ~25% bonus +1% (1.25% avg -> ~16x/Q20, worst-case 20x)",
+    confidence: "likely",
+    source: "Live-verified PoE2 1.0.1 Rare/Magic/Normal jewellery catalyst testing.",
 };
 
 /// `estimates` without repeats, as the lines users see.

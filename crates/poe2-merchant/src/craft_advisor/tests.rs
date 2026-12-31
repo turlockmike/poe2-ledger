@@ -6742,45 +6742,31 @@ fn pareto_dominance_pruning_drops_strictly_more_expensive_identical_distribution
 }
 
 #[test]
-fn exact_ilvl_aware_catalyst_gain_and_counts_match_poe2_craftsim() {
+fn rarity_based_catalyst_gain_and_counts_match_poe2_1_0_1() {
     use poe2_craft_solver::estimates::{
-        catalyst_base_gain, catalyst_expected_gain, expected_catalysts_for_quality,
+        catalyst_expected_gain_for_rarity, expected_catalysts_for_quality,
+        expected_catalysts_for_quality_and_rarity,
     };
 
-    // Exact parity with poe2_craftsim.model.catalyst_expected_gain(ilvl) & odds._catalyst_fill_cost:
-    // base = round(clamp(30 * e^(-ilvl / 30) - 0.3, 1, 20)); base==1 -> 1.2 expected (20% double gain)
-    let cases: &[(u8, u8, f64, u32)] = &[
-        (1, 20, 20.0, 1),
-        (20, 15, 15.0, 2),
-        (30, 11, 11.0, 2),
-        (40, 8, 8.0, 3),
-        (60, 4, 4.0, 5),
-        (75, 2, 2.0, 10),
-        (82, 2, 2.0, 10),
-        (84, 2, 2.0, 10),
-        (85, 1, 1.2, 17),
-        (90, 1, 1.2, 17),
-        (100, 1, 1.2, 17),
-    ];
-    for &(ilvl, exp_base, exp_gain, exp_q20_count) in cases {
-        assert_eq!(catalyst_base_gain(ilvl), exp_base, "base gain mismatch at ilvl {ilvl}");
-        assert!(
-            (catalyst_expected_gain(ilvl) - exp_gain).abs() < 1e-12,
-            "expected gain mismatch at ilvl {ilvl}"
-        );
-        assert_eq!(
-            expected_catalysts_for_quality(20, ilvl),
-            exp_q20_count,
-            "Q20 catalyst count mismatch at ilvl {ilvl}"
-        );
-    }
-    assert_eq!(expected_catalysts_for_quality(0, 82), 0);
-    assert_eq!(expected_catalysts_for_quality(34, 82), 17);
-    assert_eq!(expected_catalysts_for_quality(34, 85), 29);
-    assert_eq!(expected_catalysts_for_quality(40, 82), 20);
-    assert_eq!(expected_catalysts_for_quality(40, 85), 34);
+    // PoE2 1.0.1 rarity-based catalyst quality gain:
+    // Normal: +5% (4x/Q20), Magic: +2% (10x/Q20), Rare: +1.25% avg (16x/Q20, worst-case 20x)
+    assert!((catalyst_expected_gain_for_rarity("Normal") - 5.0).abs() < 1e-12);
+    assert!((catalyst_expected_gain_for_rarity("Magic") - 2.0).abs() < 1e-12);
+    assert!((catalyst_expected_gain_for_rarity("Rare") - 1.25).abs() < 1e-12);
 
-    // End-to-end check on finish_catalyse across ilvl 40 vs ilvl 82 vs ilvl 85 rare rings
+    assert_eq!(expected_catalysts_for_quality_and_rarity(0, "Rare"), 0);
+    assert_eq!(expected_catalysts_for_quality_and_rarity(20, "Normal"), 4);
+    assert_eq!(expected_catalysts_for_quality_and_rarity(20, "Magic"), 10);
+    assert_eq!(expected_catalysts_for_quality_and_rarity(20, "Rare"), 16);
+    assert_eq!(expected_catalysts_for_quality_and_rarity(34, "Rare"), 28);
+    assert_eq!(expected_catalysts_for_quality_and_rarity(40, "Rare"), 32);
+    assert_eq!(expected_catalysts_for_quality(20, 79), 16);
+    assert_eq!(expected_catalysts_for_quality(20, 82), 16);
+    assert_eq!(expected_catalysts_for_quality(20, 85), 16);
+    assert_eq!(expected_catalysts_for_quality(34, 82), 28);
+    assert_eq!(expected_catalysts_for_quality(40, 82), 32);
+
+    // End-to-end check on finish_catalyse across ilvl 40, ilvl 79, and ilvl 85 Rare rings (all 16x for Q20%)
     let pdb = test_poe2db();
     let prices = SolverPrices::test_fixture();
     let pricing = make_verdict(15.0, 15.0, None, None, V3PriceSource::LocalModel);
@@ -6796,7 +6782,8 @@ fn exact_ilvl_aware_catalyst_gain_and_counts_match_poe2_craftsim() {
              Minions have 35% increased Critical Hit Chance\nMinions have +20% to Critical Damage Bonus\n+80 to maximum Life"
         )
     };
-    for (ilvl, expected_cats) in [(40u8, 3u32), (82u8, 10u32), (85u8, 17u32)] {
+    for ilvl in [40u8, 79u8, 85u8] {
+        let expected_cats = 16u32;
         let txt = make_ring(ilvl);
         let parsed = parse_poe2_item(&txt, &pdb).expect("parse ring");
         let (moves, _) = generate_candidate_moves(&parsed, &txt, &pdb, &prices, &pricing);
@@ -6807,14 +6794,14 @@ fn exact_ilvl_aware_catalyst_gain_and_counts_match_poe2_craftsim() {
         let exp_cost = ((f64::from(expected_cats) * nec_unit) * 10_000.0).round() * 0.0001;
         assert!(
             (fin.cost_div - exp_cost).abs() < 1e-4,
-            "ilvl {ilvl} Q20 ring must cost {expected_cats}x ({exp_cost:.4}d), got {:.4}d",
+            "Rare ilvl {ilvl} Q20 ring must cost {expected_cats}x ({exp_cost:.4}d), got {:.4}d",
             fin.cost_div
         );
         assert!(
             fin.plan_steps
                 .iter()
                 .any(|s| s.contains(&format!("~{expected_cats}x Necrotic Catalyst"))),
-            "ilvl {ilvl} plan_steps must quote ~{expected_cats}x Necrotic Catalyst: {:?}",
+            "Rare ilvl {ilvl} plan_steps must quote ~{expected_cats}x Necrotic Catalyst: {:?}",
             fin.plan_steps
         );
     }
@@ -17272,4 +17259,329 @@ Fractured Item
             "every unfractured prefix ({prefix_line}) must have a removal branch in full-side desecration"
         );
     }
+}
+
+#[test]
+fn bug1_catalysed_greater_exaltation_emits_perfect_uul_netol_with_16x_rare_catalysts() {
+    let pdb = Poe2Db::load_from_str(
+        r#"{
+          "Ring": {
+            "prefix": [
+              {"family":"IncreasedLife","tags":["resource","life"],"tiers":[
+                {"ilvl":75,"weight":600,"str":"+(120—139) to maximum Life","name":"Virile"}
+              ]},
+              {"family":"PhysicalDamage","tags":["physical_damage","damage","physical","attack"],"tiers":[
+                {"ilvl":75,"weight":800,"str":"Adds (12—19) to (22—32) Physical Damage to Attacks","name":"Flaring"},
+                {"ilvl":54,"weight":1000,"str":"Adds (9—13) to (16—22) Physical Damage to Attacks","name":"Tempered"}
+              ]},
+              {"family":"FireDamage","tags":["elemental_damage","damage","elemental","fire","attack"],"tiers":[
+                {"ilvl":65,"weight":1000,"str":"Adds (25—29) to (37—45) Fire damage to Attacks","name":"Blasting"}
+              ]},
+              {"family":"IncreasedChaosDamage","tags":["chaos_damage","damage","chaos"],"tiers":[
+                {"ilvl":75,"weight":750,"str":"(35—40)% increased Chaos Damage","name":"Wicked"}
+              ]},
+              {"family":"IncreasedMana","tags":["resource","mana"],"tiers":[
+                {"ilvl":50,"weight":1500,"str":"+(165—179) to maximum Mana","name":"Sapphire"}
+              ]}
+            ],
+            "suffix": [
+              {"family":"AllResistances","tags":["elemental","resistance"],"tiers":[
+                {"ilvl":72,"weight":450,"str":"+(15—16)% to all Elemental Resistances","name":"of Variegation"}
+              ]},
+              {"family":"ItemFoundRarityIncreaseSuffix","tags":["drop"],"tiers":[
+                {"ilvl":40,"weight":400,"str":"(15—18)% increased Rarity of Items found","name":"of Archaeology"}
+              ]}
+            ]
+          }
+        }"#,
+    )
+    .expect("parse Ring poe2db fixture");
+    let prices = SolverPrices::test_fixture()
+        .with_price("Omen of Catalysing Exaltation", 3.36)
+        .with_price("Omen of Greater Exaltation", 0.24)
+        .with_price("Greater Exalted Orb", 0.26)
+        .with_price("Perfect Exalted Orb", 43.0)
+        .with_price("Uul-Netol's Catalyst", 0.23)
+        .with_price("Chayula's Catalyst", 0.48)
+        .with_price("Xoph's Catalyst", 1.16)
+        .with_price("Tul's Catalyst", 0.82)
+        .with_price("Esh's Catalyst", 0.89)
+        .with_price("Reaver Catalyst", 5.06);
+
+    let miracle_turn_1p3s = "\
+Item Class: Rings
+Rarity: Rare
+Miracle Turn
+Gold Ring
+--------
+Requires: Level 43
+--------
+Item Level: 79
+--------
+{ Implicit Modifier }
+14(6-15)% increased Rarity of Items found
+--------
+{ Prefix Modifier \"Virile\" (Tier: 1) — Life }
++132(120-139) to maximum Life
+{ Suffix Modifier \"of Variegation\" (Tier: 2) — Elemental, Fire, Cold, Lightning, Resistance }
++14(12-14)% to all Elemental Resistances
+{ Crafted Suffix Modifier \"of Archaeology\" (Tier: 1) }
+17(15-18)% increased Rarity of Items found
+{ Suffix Modifier \"of the Veil\" }
+Desecrated Suffix";
+
+    let parsed = parse_poe2_item(miracle_turn_1p3s, &pdb).expect("parse Miracle Turn");
+    let pricing = make_verdict(12.2, 12.2, None, None, V3PriceSource::LocalModel);
+    let mut ov = ModelOverridesFile::default();
+    ov.mod_mult_overrides
+        .entry("Ring".into())
+        .or_default()
+        .insert("Adds # to # Physical Damage to Attacks".into(), 6.0);
+
+    let (moves, _) = generate_candidate_moves_with_model(
+        &parsed,
+        miracle_turn_1p3s,
+        &pdb,
+        &prices,
+        &pricing,
+        &LocalFactorModel::default(),
+        &ov,
+    );
+
+    let cge_gr = moves
+        .iter()
+        .find(|m| m.move_id == "catalysed_greater_exaltation_2p")
+        .expect("must emit catalysed_greater_exaltation_2p (Greater Exalted Orb)");
+    let cge_perf = moves
+        .iter()
+        .find(|m| m.move_id == "catalysed_perfect_greater_exaltation_2p")
+        .expect("must emit catalysed_perfect_greater_exaltation_2p (Perfect Exalted Orb)");
+
+    assert!(
+        cge_perf.short_name.contains("Uul-Netol's") && cge_perf.short_name.contains("Perf. Exalt"),
+        "Perfect Greater Exaltation must pick Uul-Netol's Catalyst data-driven from poe2db physical tags, got: {}",
+        cge_perf.short_name
+    );
+    assert!(
+        cge_perf.plan_steps.iter().any(|s| s.contains("~16x Uul-Netol's Catalyst")),
+        "Rare Ring Q20% must budget ~16x catalysts (NOT ~10x): {:?}",
+        cge_perf.plan_steps
+    );
+    assert!(
+        cge_gr.plan_steps.iter().any(|s| s.contains("~16x ")),
+        "Greater Exaltation Rare Ring Q20% must budget ~16x catalysts: {:?}",
+        cge_gr.plan_steps
+    );
+    let uul_unit = prices.price_div("Uul-Netol's Catalyst").unwrap();
+    let expected_cost = 16.0 * uul_unit
+        + prices.price_div("Omen of Catalysing Exaltation").unwrap()
+        + prices.price_div("Omen of Greater Exaltation").unwrap()
+        + prices.price_div("Perfect Exalted Orb").unwrap();
+    assert!(
+        (cge_perf.cost_div - expected_cost).abs() < 2e-3,
+        "cost_div ({:.4}d) must include 16x Uul-Netol's Catalyst ({:.4}d)",
+        cge_perf.cost_div,
+        expected_cost
+    );
+
+    // Also verify single-mod catalysed_exalt emits BOTH Greater and Perfect variants
+    assert!(moves.iter().any(|m| m.move_id == "catalysed_exalt_open_p"));
+    assert!(moves.iter().any(|m| m.move_id == "catalysed_perfect_exalt_open_p"));
+}
+
+#[test]
+fn bug2_void_flux_hybrid_ele_chaos_evaluates_real_ev_without_zero_clamp() {
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture()
+        .with_price("Void Flux", 1.78)
+        .with_price("Blazing Flux", 1.25);
+
+    let miracle_turn_hybrid = "\
+Item Class: Rings
+Rarity: Rare
+Miracle Turn
+Gold Ring
+--------
+Item Level: 79
+--------
+{ Implicit Modifier }
+14(6-15)% increased Rarity of Items found
+--------
+{ Prefix Modifier \"Virile\" (Tier: 1) — Life }
++132(120-139) to maximum Life
+{ Prefix Modifier \"Flaring\" (Tier: 1) — Damage, Physical, Attack }
+Adds 15(12-19) to 22(22-32) Physical Damage to Attacks
+{ Prefix Modifier \"Crystalline\" (Tier: 1) — Damage, Elemental, Cold }
+35(35-40)% increased Cold Damage
+{ Suffix Modifier \"of Variegation\" (Tier: 2) — Elemental, Fire, Cold, Lightning, Resistance }
++14(12-14)% to all Elemental Resistances
+{ Desecrated Suffix Modifier \"of Ulaman\" (Tier: 1) — Elemental, Lightning, Chaos, Resistance }
++16(13-17)% to Lightning and Chaos Resistances
+{ Crafted Suffix Modifier \"of Archaeology\" (Tier: 1) }
+17(15-18)% increased Rarity of Items found";
+
+    let parsed = parse_poe2_item(miracle_turn_hybrid, &pdb).expect("parse hybrid Miracle Turn");
+    let pricing = make_verdict(14.66, 14.66, None, None, V3PriceSource::LocalModel);
+    let (cands, _) = generate_candidate_moves(&parsed, miracle_turn_hybrid, &pdb, &prices, &pricing);
+
+    let vf = cands
+        .iter()
+        .find(|c| c.move_id == "void_flux_hybrid")
+        .expect("Desecrated hybrid Ele+Chaos suffix must emit void_flux_hybrid");
+    assert!(
+        vf.outcomes[0]
+            .synthesized_text
+            .as_deref()
+            .unwrap_or("")
+            .contains("+25% to Chaos Resistance"),
+        "void_flux_hybrid must synthesize pure T1 +25% Chaos Res"
+    );
+
+    let subset: Vec<CandidateMove> = cands
+        .into_iter()
+        .filter(|c| c.move_id == "stop" || c.move_id == "void_flux_hybrid" || c.move_id == "blazing_flux")
+        .collect();
+    let ranked = eval::evaluate_candidates_with_evaluator(&subset, &pricing, 0.25, |texts| {
+        texts
+            .iter()
+            .map(|t| {
+                if t.contains("+25% to Chaos Resistance") {
+                    Some(31.62)
+                } else if t.contains("Fire and Chaos Resistances") {
+                    Some(16.50)
+                } else {
+                    Some(14.66)
+                }
+            })
+            .collect()
+    });
+    assert_eq!(
+        ranked[0].move_id, "void_flux_hybrid",
+        "void_flux_hybrid (+16.8d real upgrade) must outrank STOP & Sell As-Is, got: {:?}",
+        ranked.iter().map(|m| (&m.move_id, m.net_div)).collect::<Vec<_>>()
+    );
+    assert!(
+        ranked[0].net_div > 16.0,
+        "void_flux_hybrid must report real un-clamped net EV (~+16.8d), got {}",
+        ranked[0].net_div
+    );
+    let bf = ranked
+        .iter()
+        .find(|m| m.move_id == "blazing_flux")
+        .expect("blazing_flux present");
+    assert!(
+        bf.net_div > 1.5,
+        "reversible blazing_flux must not be artificially no-arb clamped, got {}",
+        bf.net_div
+    );
+}
+
+#[test]
+fn bug3_unrevealed_warning_suppressed_only_when_opposite_side_has_open_slots() {
+    let pdb = test_poe2db();
+    let prices = SolverPrices::test_fixture();
+    let pricing = make_verdict(10.0, 10.0, None, None, V3PriceSource::LocalModel);
+    let warn_needle = "unveil at the Well of Souls / Reforging Bench before crafting";
+
+    // 1. 1P/3S with unrevealed Desecrated Suffix -> opposite side (Prefix) has 2 open slots -> NO warning!
+    let ring_1p3s = "\
+Item Class: Rings
+Rarity: Rare
+Miracle Turn
+Gold Ring
+--------
+Item Level: 79
+--------
+{ Prefix Modifier \"Virile\" (Tier: 1) — Life }
++132(120-139) to maximum Life
+{ Suffix Modifier \"of Variegation\" (Tier: 2) — Elemental, Resistance }
++14(12-14)% to all Elemental Resistances
+{ Crafted Suffix Modifier \"of Archaeology\" (Tier: 1) }
+17(15-18)% increased Rarity of Items found
+{ Suffix Modifier \"of the Veil\" }
+Desecrated Suffix";
+    let p_1p3s = parse_poe2_item(ring_1p3s, &pdb).expect("parse 1P/3S");
+    let (_, w_1p3s) = generate_candidate_moves(&p_1p3s, ring_1p3s, &pdb, &prices, &pricing);
+    assert!(
+        !w_1p3s.iter().any(|w| w.contains(warn_needle)),
+        "1P/3S deferred-reveal Desecrated Suffix must NOT emit unveil-before-crafting warning: {w_1p3s:?}"
+    );
+
+    // 2. 3P/1S with unrevealed Desecrated Prefix -> opposite side (Suffix) has 2 open slots -> NO warning!
+    let ring_3p1s = "\
+Item Class: Rings
+Rarity: Rare
+Deferred Loop
+Gold Ring
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Virile\" (Tier: 1) — Life }
++132(120-139) to maximum Life
+{ Prefix Modifier \"Flaring\" (Tier: 1) — Physical, Attack }
+Adds 15(12-19) to 22(22-32) Physical Damage to Attacks
+{ Prefix Modifier \"Veiled\" }
+Desecrated Prefix
+{ Suffix Modifier \"of Variegation\" (Tier: 2) — Elemental, Resistance }
++14(12-14)% to all Elemental Resistances";
+    let p_3p1s = parse_poe2_item(ring_3p1s, &pdb).expect("parse 3P/1S");
+    let (_, w_3p1s) = generate_candidate_moves(&p_3p1s, ring_3p1s, &pdb, &prices, &pricing);
+    assert!(
+        !w_3p1s.iter().any(|w| w.contains(warn_needle)),
+        "3P/1S deferred-reveal Desecrated Prefix must NOT emit unveil-before-crafting warning: {w_3p1s:?}"
+    );
+
+    // 3. 3P/3S with unrevealed Desecrated Suffix (p_open=0, s_open=0) -> warning MUST fire!
+    let ring_3p3s = "\
+Item Class: Rings
+Rarity: Rare
+Full Loop
+Gold Ring
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Virile\" (Tier: 1) — Life }
++132(120-139) to maximum Life
+{ Prefix Modifier \"Flaring\" (Tier: 1) — Physical, Attack }
+Adds 15(12-19) to 22(22-32) Physical Damage to Attacks
+{ Prefix Modifier \"Crystalline\" (Tier: 1) — Cold }
+35(35-40)% increased Cold Damage
+{ Suffix Modifier \"of Variegation\" (Tier: 2) — Elemental, Resistance }
++14(12-14)% to all Elemental Resistances
+{ Crafted Suffix Modifier \"of Archaeology\" (Tier: 1) }
+17(15-18)% increased Rarity of Items found
+{ Suffix Modifier \"of the Veil\" }
+Desecrated Suffix";
+    let p_3p3s = parse_poe2_item(ring_3p3s, &pdb).expect("parse 3P/3S");
+    let (_, w_3p3s) = generate_candidate_moves(&p_3p3s, ring_3p3s, &pdb, &prices, &pricing);
+    assert!(
+        w_3p3s.iter().any(|w| w.contains(warn_needle)),
+        "3P/3S full item with unrevealed Suffix MUST emit unveil warning: {w_3p3s:?}"
+    );
+
+    // 4. 3P/2S with unrevealed Desecrated Suffix (open slot is on SAME side only, p_open=0) -> warning MUST fire!
+    let ring_3p2s = "\
+Item Class: Rings
+Rarity: Rare
+SameSide Loop
+Gold Ring
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Virile\" (Tier: 1) — Life }
++132(120-139) to maximum Life
+{ Prefix Modifier \"Flaring\" (Tier: 1) — Physical, Attack }
+Adds 15(12-19) to 22(22-32) Physical Damage to Attacks
+{ Prefix Modifier \"Crystalline\" (Tier: 1) — Cold }
+35(35-40)% increased Cold Damage
+{ Suffix Modifier \"of Variegation\" (Tier: 2) — Elemental, Resistance }
++14(12-14)% to all Elemental Resistances
+{ Suffix Modifier \"of the Veil\" }
+Desecrated Suffix";
+    let p_3p2s = parse_poe2_item(ring_3p2s, &pdb).expect("parse 3P/2S");
+    let (_, w_3p2s) = generate_candidate_moves(&p_3p2s, ring_3p2s, &pdb, &prices, &pricing);
+    assert!(
+        w_3p2s.iter().any(|w| w.contains(warn_needle)),
+        "3P/2S item with open slot only on same side as unrevealed Suffix MUST emit unveil warning: {w_3p2s:?}"
+    );
 }

@@ -349,6 +349,48 @@ fn short_mod_snippet(text: &str) -> String {
     }
 }
 
+/// True when the item's unrevealed modifier(s) sit on a single side while the OPPOSITE side has
+/// open affix slot(s) for legal deferred-reveal crafting (e.g. `1P/3S` Ring with `Desecrated Suffix`
+/// intentionally locking 3/3 Suffixes before a `2P` Catalysing + Greater Exaltation slam).
+fn has_legal_opposite_side_deferred_craft(ctx: &MoveContext) -> bool {
+    if !ctx.is_rare {
+        return false;
+    }
+    let mut unrev_p = false;
+    let mut unrev_s = false;
+    for m in &ctx.parsed.mods {
+        if rules::is_unrevealed_mod(m) {
+            if m.side.eq_ignore_ascii_case("prefix") {
+                unrev_p = true;
+            } else if m.side.eq_ignore_ascii_case("suffix") {
+                unrev_s = true;
+            }
+        }
+    }
+    if !unrev_p && !unrev_s {
+        let mut after_ilvl = false;
+        for raw in ctx.item_text.lines() {
+            let t = raw.trim();
+            if t.starts_with("Item Level:") {
+                after_ilvl = true;
+                continue;
+            }
+            if !after_ilvl {
+                continue;
+            }
+            let low = t.to_ascii_lowercase();
+            if low.contains("desecrated prefix") || low.contains("veiled prefix") {
+                unrev_p = true;
+            }
+            if low.contains("desecrated suffix") || low.contains("veiled suffix") {
+                unrev_s = true;
+            }
+        }
+    }
+    (unrev_s && !unrev_p && ctx.prefixes.open_slots() > 0)
+        || (unrev_p && !unrev_s && ctx.suffixes.open_slots() > 0)
+}
+
 /// The top mods of a pool move with their odds, saying which estimates the odds depend on.
 fn format_top_odds_line(ev: &ExactPoolEval) -> Option<String> {
     if ev.top_mod_odds.is_empty() {
@@ -463,12 +505,15 @@ pub fn generate_candidate_moves_with_mode(
 
     if ctx.has_veiled {
         let pending_forgemark = rules::has_pending_forgemark_or_bloodmark(item_text);
+        let can_defer_reveal = has_legal_opposite_side_deferred_craft(&ctx);
         if pending_forgemark {
             // Emit real-EV Forgemark / Bloodmark reveal in BOTH `Full` and `Continuation` modes
             // (including on already-fractured post-Breach states holding a preserved mark!).
             moves.extend(finish::reveal_pending_forgemarks_with_mode(&ctx, mode));
             if is_full {
-                warnings.push("Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.".to_string());
+                if is_fractured || !can_defer_reveal {
+                    warnings.push("Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.".to_string());
+                }
                 moves.extend(finish::quality_and_iron_runes(&ctx));
             }
             // Live-verified PoE2 1.0.1: while unfractured (`!is_fractured`), legal pre-reveal
@@ -498,7 +543,9 @@ pub fn generate_candidate_moves_with_mode(
         // (2x3) unveil EV AND allow legal pre-unveil moves (open-slot Exalt / Greater Exaltation /
         // Catalysing Exaltation and Forgemark on OTHER non-veiled mods).
         moves.extend(finish::unveil_desecrated_with_mode(&ctx, mode));
-        warnings.push("Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.".to_string());
+        if !can_defer_reveal {
+            warnings.push("Item holds an unrevealed modifier — unveil at the Well of Souls / Reforging Bench before crafting.".to_string());
+        }
         if is_full {
             moves.extend(finish::quality_and_iron_runes(&ctx));
         }

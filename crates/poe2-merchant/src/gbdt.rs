@@ -468,6 +468,17 @@ fn round_4dp(v: f64) -> f64 {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MonotoneConstraint {
+    None,
+    /// Strictly monotone non-decreasing across all splits (`b >= 0`): physical header stats.
+    All,
+    /// Strictly monotone non-decreasing across all positive-roll splits (`b >= 1` when `bin 0` is
+    /// `0.0` absent, or `b >= 0` when strictly positive): preserves `0` vs `>0` archetype/brick
+    /// splits while forbidding downward roll inversions (e.g. Iron Ring implicit 2.5 > T1 Phys 24.5).
+    PositiveRolls { has_zero_bin: bool },
+}
+
 fn build_quantile_thresholds(col: &[f64], max_thresholds: usize) -> Vec<f64> {
     let max_th = max_thresholds.clamp(1, GBDT_HIST_MAX_THRESHOLDS);
     let mut vals: Vec<f64> = col.iter().copied().filter(|v| v.is_finite()).collect();
@@ -486,12 +497,23 @@ fn build_quantile_thresholds(col: &[f64], max_thresholds: usize) -> Vec<f64> {
             .collect();
     }
     let mut out: Vec<f64> = Vec::with_capacity(max_th);
-    let m = vals.len();
-    for q in 1..=max_th {
-        let idx = ((q * m) / (max_th + 1)).clamp(1, m - 1);
-        let mid = 0.5 * (vals[idx - 1] + vals[idx]);
-        if out.last().is_none_or(|&prev| (mid - prev).abs() > 1e-12) {
-            out.push(mid);
+    // Preserve the exact `absent (0.0)` vs `present (>0.0)` boundary as `ths[0]` whenever `0.0`
+    // is present so `bin 0` is strictly `0.0` and `bin >= 1` is strictly positive rolls.
+    let (start_idx, rem_th) = if vals[0] == 0.0 && vals[1] > 0.0 && max_th >= 2 {
+        out.push(0.5 * (vals[0] + vals[1]));
+        (1usize, max_th - 1)
+    } else {
+        (0usize, max_th)
+    };
+    let pos_vals = &vals[start_idx..];
+    let m = pos_vals.len();
+    if m >= 2 && rem_th > 0 {
+        for q in 1..=rem_th {
+            let idx = ((q * m) / (rem_th + 1)).clamp(1, m - 1);
+            let mid = 0.5 * (pos_vals[idx - 1] + pos_vals[idx]);
+            if out.last().is_none_or(|&prev| (mid - prev).abs() > 1e-12) {
+                out.push(mid);
+            }
         }
     }
     out
@@ -954,16 +976,30 @@ impl SlotGbdtModel {
         }
 
         // 3. Precompute exact quantile candidate thresholds (`<= max_thresholds` per feature),
-        //    u8 bin matrix, and monotone non-decreasing flags for physical item header quantities.
-        let monotone_inc: Vec<bool> = feature_names
+        //    u8 bin matrix, and monotone constraints (full monotonicity on physical header
+        //    quantities; positive-roll monotonicity on explicit/implicit modifiers).
+        let monotone: Vec<MonotoneConstraint> = feature_names
             .iter()
-            .map(|f| is_gbdt_monotone_increasing_feature(f))
+            .enumerate()
+            .map(|(fi, f)| {
+                if is_gbdt_monotone_increasing_feature(f) {
+                    MonotoneConstraint::All
+                } else if !is_gbdt_header_or_rarity_feature(f)
+                    && f != GBDT_RARITY_RARE_FEAT
+                    && !f.starts_with("Item Rarity:")
+                {
+                    let has_zero_bin = cols[fi].contains(&0.0);
+                    MonotoneConstraint::PositiveRolls { has_zero_bin }
+                } else {
+                    MonotoneConstraint::None
+                }
+            })
             .collect();
         let thresholds_by_feat: Vec<Vec<f64>> = cols
             .iter()
             .enumerate()
             .map(|(fi, c)| {
-                if monotone_inc[fi] {
+                if monotone[fi] == MonotoneConstraint::All {
                     build_monotone_header_thresholds(
                         c,
                         &ys,
@@ -1014,7 +1050,7 @@ impl SlotGbdtModel {
                 min_samples_leaf,
                 f64::NEG_INFINITY,
                 f64::INFINITY,
-                &monotone_inc,
+                &monotone,
                 &bin_cols,
                 &thresholds_by_feat,
                 &wgrads,
@@ -1368,7 +1404,7 @@ fn build_node_recursive(
     min_samples_leaf: usize,
     min_val: f64,
     max_val: f64,
-    monotone_inc: &[bool],
+    monotone: &[MonotoneConstraint],
     bin_cols: &[Vec<u8>],
     thresholds_by_feat: &[Vec<f64>],
     wgrads: &[f64],
@@ -1412,7 +1448,7 @@ fn build_node_recursive(
         if k == 0 {
             continue;
         }
-        let enforce_inc = monotone_inc[fi];
+        let mono = monotone[fi];
         let bins = &bin_cols[fi];
         let mut bin_g = [0.0_f64; GBDT_HIST_MAX_THRESHOLDS + 1];
         let mut bin_h = [0.0_f64; GBDT_HIST_MAX_THRESHOLDS + 1];
@@ -1439,6 +1475,11 @@ fn build_node_recursive(
             let hr = total_h - hl;
             let vl = (gl / (hl + l2_reg)).clamp(min_val, max_val);
             let vr = (gr / (hr + l2_reg)).clamp(min_val, max_val);
+            let enforce_inc = match mono {
+                MonotoneConstraint::None => false,
+                MonotoneConstraint::All => true,
+                MonotoneConstraint::PositiveRolls { has_zero_bin } => !has_zero_bin || b >= 1,
+            };
             if enforce_inc && vl > vr + 1e-12 {
                 continue;
             }
@@ -1482,7 +1523,12 @@ fn build_node_recursive(
         return node_pos;
     }
 
-    let (left_min, left_max, right_min, right_max) = if monotone_inc[split_fi] {
+    let apply_mono_bounds = match monotone[split_fi] {
+        MonotoneConstraint::None => false,
+        MonotoneConstraint::All => true,
+        MonotoneConstraint::PositiveRolls { has_zero_bin } => !has_zero_bin || best_bin >= 1,
+    };
+    let (left_min, left_max, right_min, right_max) = if apply_mono_bounds {
         let mid = 0.5 * (best_vl + best_vr);
         (min_val, max_val.min(mid), min_val.max(mid), max_val)
     } else {
@@ -1498,7 +1544,7 @@ fn build_node_recursive(
         min_samples_leaf,
         left_min,
         left_max,
-        monotone_inc,
+        monotone,
         bin_cols,
         thresholds_by_feat,
         wgrads,
@@ -1513,7 +1559,7 @@ fn build_node_recursive(
         min_samples_leaf,
         right_min,
         right_max,
-        monotone_inc,
+        monotone,
         bin_cols,
         thresholds_by_feat,
         wgrads,
@@ -2179,5 +2225,74 @@ Item Level: 82";
             assert_eq!(model.feature_index(&fname.to_ascii_uppercase()), Some(idx));
         }
         assert_eq!(model.feature_index("nonexistent mod feature key"), None);
+    }
+
+    #[test]
+    fn bug4_positive_roll_monotonicity_prevents_iron_ring_implicit_from_penalizing_t1_flaring_phys() {
+        // Reproduce the Ring market confounding mechanism: expensive Iron Ring Minion rings carry
+        // implicit `Adds 1 to 4 Physical Damage to Attacks` (`roll = 2.5`) at 30d, while mid-tier
+        // Attack rings carry `Adds # to # Physical Damage to Attacks` (`roll = 5.0..24.5`) at
+        // 3d..18d. Positive-roll monotonicity (`b >= 1`) must forbid downward splits at `3.25`
+        // so raising Physical Damage from `2.5 -> 12.0 -> 18.5 -> 24.5` NEVER lowers value!
+        let mut examples = Vec::new();
+        for i in 0..24 {
+            examples.push(SlotTrainingExample {
+                base_type: "Iron Ring".to_string(),
+                price_ex: 30.0 * 250.0,
+                features: vec![
+                    ("Adds # to # Physical Damage to Attacks".to_string(), 2.5),
+                    ("+# to maximum Life".to_string(), 120.0 + (i % 10) as f64),
+                    ("#% increased Rarity of Items found".to_string(), 16.0),
+                    ("+#% to Chaos Resistance".to_string(), 25.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: 1_750_000_000,
+            });
+        }
+        for i in 0..24 {
+            let phys = 5.0 + (i as f64) * 0.85;
+            let price_div = 3.0 + (phys - 5.0) * 0.6;
+            examples.push(SlotTrainingExample {
+                base_type: "Amethyst Ring".to_string(),
+                price_ex: price_div * 250.0,
+                features: vec![
+                    ("Adds # to # Physical Damage to Attacks".to_string(), phys),
+                    ("+# to maximum Life".to_string(), 130.0),
+                    ("#% increased Rarity of Items found".to_string(), 16.0),
+                    ("+#% to Chaos Resistance".to_string(), 30.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: 1_750_000_000,
+            });
+        }
+        for _ in 0..16 {
+            examples.push(SlotTrainingExample {
+                base_type: "Gold Ring".to_string(),
+                price_ex: 8.0 * 250.0,
+                features: vec![
+                    ("+# to maximum Life".to_string(), 130.0),
+                    ("#% increased Rarity of Items found".to_string(), 16.0),
+                    ("+#% to Chaos Resistance".to_string(), 25.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: 1_750_000_000,
+            });
+        }
+
+        let model = SlotGbdtModel::fit(&examples, |_| 250.0, "Ring").expect("fit Ring gbdt");
+        let mut prev_log = f64::NEG_INFINITY;
+        for phys in [2.5, 6.0, 12.0, 18.5, 24.5] {
+            let mut f: HashMap<&str, f64> = HashMap::new();
+            f.insert("Adds # to # Physical Damage to Attacks", phys);
+            f.insert("+# to maximum Life", 132.0);
+            f.insert("#% increased Rarity of Items found", 16.0);
+            f.insert("+#% to Chaos Resistance", 30.0);
+            let pred_log = model.predict_log_ex(&f, 250.0);
+            assert!(
+                pred_log + 1e-9 >= prev_log,
+                "Ring GBDT must be monotone non-decreasing across positive Physical Damage rolls: phys={phys} gave {pred_log:.4} < prev {prev_log:.4}"
+            );
+            prev_log = pred_log;
+        }
     }
 }

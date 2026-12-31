@@ -18,7 +18,7 @@ use crate::craft_advisor::synth::{
     catalyst_name_for_quality_kind, clear_catalyst_quality, detect_existing_catalyst_kind,
     remove_mod_and_add,
 };
-use poe2_craft_solver::estimates::expected_catalysts_for_quality;
+use poe2_craft_solver::estimates::expected_catalysts_for_quality_and_rarity;
 use poe2_craft_solver::solver::CATALYST_SPECS;
 use poe2_craft_solver::state::{CAT_JEWELLERY, CAT_QUIVER, CAT_WEAPON, SLOT_AMULET, SLOT_RING};
 use poe2_craft_solver::{ParsedItem, WELL_CHOICES, parse_poe2_item};
@@ -544,12 +544,13 @@ pub(super) fn greater_exalt_with_mode(
 /// when `prev_q > 0` so both moves evaluate Branch A (leave Q0%) vs Branch B (restore prior Q)
 /// identically with zero duplicated logic.
 struct JewelleryQualityContext {
-    ilvl: u8,
+    rarity: String,
     prev_q: u8,
     target_q: u8,
+    cur_pred: f64,
     existing_cat_name: Option<&'static str>,
     prev_cat_unit_div: Option<(&'static str, f64)>,
-    q0_state: Option<(String, ParsedItem, f64)>,
+    q0_state: Option<(String, ParsedItem, f64, f64)>,
 }
 
 impl JewelleryQualityContext {
@@ -571,8 +572,17 @@ impl JewelleryQualityContext {
             .and_then(catalyst_name_for_quality_kind);
         let prev_cat_unit_div: Option<(&'static str, f64)> = existing_cat_name
             .and_then(|name| ctx.prices.price_div(name).map(|unit| (name, unit)));
+        let epd = ctx.prices.effective_epd();
+        let cur_pred = ctx.model.predict_item_local_scalar(
+            ctx.overrides,
+            &ctx.parsed.slot_key,
+            &ctx.parsed.base_type,
+            ctx.item_text,
+            ctx.parsed,
+            epd,
+        );
 
-        let q0_state: Option<(String, ParsedItem, f64)> = if prev_q > 0 {
+        let q0_state: Option<(String, ParsedItem, f64, f64)> = if prev_q > 0 {
             let q0_text = clear_catalyst_quality(ctx.item_text, ctx.parsed);
             let mut q0_parsed = parse_poe2_item(&q0_text, ctx.pdb).unwrap_or_else(|_| {
                 let mut fallback = ctx.parsed.clone();
@@ -595,7 +605,6 @@ impl JewelleryQualityContext {
                     }
                 }
             }
-            let epd = ctx.prices.effective_epd();
             let q0_pred = ctx.model.predict_item_local_scalar(
                 ctx.overrides,
                 &q0_parsed.slot_key,
@@ -604,28 +613,21 @@ impl JewelleryQualityContext {
                 &q0_parsed,
                 epd,
             );
-            let cur_pred = ctx.model.predict_item_local_scalar(
-                ctx.overrides,
-                &ctx.parsed.slot_key,
-                &ctx.parsed.base_type,
-                ctx.item_text,
-                ctx.parsed,
-                epd,
-            );
             let q0_root_div = if q0_pred > 0.0 && cur_pred > 0.0 {
                 ctx.root_div * (q0_pred / cur_pred).clamp(0.1, 1.0)
             } else {
                 ctx.root_div
             };
-            Some((q0_text, q0_parsed, q0_root_div))
+            Some((q0_text, q0_parsed, q0_root_div, q0_pred))
         } else {
             None
         };
 
         Self {
-            ilvl: ctx.parsed.ilvl,
+            rarity: ctx.parsed.rarity.clone(),
             prev_q,
             target_q,
+            cur_pred,
             existing_cat_name,
             prev_cat_unit_div,
             q0_state,
@@ -638,11 +640,90 @@ impl JewelleryQualityContext {
         } else {
             self.target_q
         };
-        expected_catalysts_for_quality(missing_q, self.ilvl)
+        expected_catalysts_for_quality_and_rarity(missing_q, &self.rarity)
     }
 
     fn restore_prev_catalysts(&self) -> u32 {
-        expected_catalysts_for_quality(self.prev_q, self.ilvl)
+        expected_catalysts_for_quality_and_rarity(self.prev_q, &self.rarity)
+    }
+
+    /// Score a candidate catalyst move's outcomes using the exact full hybrid `LocalFactorModel`
+    /// (GBDT + Additive + CompBracket) when trained on this slot, falling back cleanly to
+    /// `ev.local_ev_div` when cold-start/empty. Purely data-driven, zero hardcoded catalyst lists.
+    fn eval_ev_div(
+        &self,
+        ctx: &MoveContext,
+        base_root_div: f64,
+        base_pred: f64,
+        ev: &ExactPoolEval,
+    ) -> f64 {
+        if !(base_pred.is_finite() && base_pred > 0.0) {
+            return ev.local_ev_div;
+        }
+        let scale = if base_root_div.is_finite() && base_root_div > 0.0 {
+            (base_root_div / base_pred).clamp(0.01, 4.0)
+        } else {
+            1.0
+        };
+        let epd = ctx.prices.effective_epd();
+        let prob_sum: f64 = ev
+            .outcomes
+            .iter()
+            .map(|o| if o.prob.is_finite() && o.prob > 0.0 { o.prob } else { 0.0 })
+            .sum();
+        if prob_sum <= 1e-9 {
+            return ev.local_ev_div;
+        }
+        let mut gross = 0.0_f64;
+        for out in &ev.outcomes {
+            let p = if out.prob.is_finite() && out.prob > 0.0 {
+                out.prob / prob_sum
+            } else {
+                0.0
+            };
+            if p <= 0.0 {
+                continue;
+            }
+            let val = if let Some(fixed) = out.fixed_value_div {
+                fixed.max(0.0)
+            } else if let Some(super::OutcomeAlgebra::RemoveModFactor { removed_factor }) =
+                out.algebra
+            {
+                let f = if removed_factor.is_finite() {
+                    removed_factor.clamp(0.5, 25.0)
+                } else {
+                    1.0
+                };
+                (base_root_div / f).min(base_root_div * 1.15).max(0.0)
+            } else if let Some(ref txt) = out.synthesized_text {
+                match parse_poe2_item(txt, ctx.pdb) {
+                    Ok(p_out) => {
+                        let pred = ctx.model.predict_item_local_scalar(
+                            ctx.overrides,
+                            &p_out.slot_key,
+                            &p_out.base_type,
+                            txt,
+                            &p_out,
+                            epd,
+                        );
+                        if pred.is_finite() && pred > 0.0 {
+                            (pred * scale - out.extra_cost_div).max(0.0)
+                        } else {
+                            return ev.local_ev_div;
+                        }
+                    }
+                    Err(_) => return ev.local_ev_div,
+                }
+            } else {
+                base_root_div.max(0.0)
+            };
+            gross += p * val;
+        }
+        if gross.is_finite() && gross > 0.0 {
+            gross
+        } else {
+            ev.local_ev_div
+        }
     }
 
     fn apply_step_text(&self, cat_name: &str, input_cats: u32) -> String {
@@ -910,22 +991,33 @@ pub(super) fn catalysed_greater_exaltation(
             Some("Omen of Dextral Exaltation") => Some("Dextral"),
             _ => None,
         };
-        let mut best: Option<(f64, CandidateMove)> = None;
-        for &(tag_bit, cat_name) in CATALYST_SPECS {
-            let Some(cat_unit_div) = ctx.prices.price_div(cat_name) else {
+        for (orb_name, min_ilvl, orb_div_opt, id_pfx, is_perfect) in [
+            (
+                "Greater Exalted Orb",
+                35u8,
+                greater_div,
+                "catalysed_greater_exaltation",
+                false,
+            ),
+            (
+                "Perfect Exalted Orb",
+                50u8,
+                perfect_div,
+                "catalysed_perfect_greater_exaltation",
+                true,
+            ),
+        ] {
+            let Some(orb_div) = orb_div_opt else {
                 continue;
             };
-            let input_cats = jq.input_catalysts(cat_name);
-            let cat_cost = f64::from(input_cats) * cat_unit_div;
-            let cat_short = cat_name.strip_suffix(" Catalyst").unwrap_or(cat_name);
-
-            for (orb_name, min_ilvl, orb_div_opt, is_perfect) in [
-                ("Greater Exalted Orb", 35u8, greater_div, false),
-                ("Perfect Exalted Orb", 50u8, perfect_div, true),
-            ] {
-                let Some(orb_div) = orb_div_opt else {
+            let mut best: Option<(f64, CandidateMove)> = None;
+            for &(tag_bit, cat_name) in CATALYST_SPECS {
+                let Some(cat_unit_div) = ctx.prices.price_div(cat_name) else {
                     continue;
                 };
+                let input_cats = jq.input_catalysts(cat_name);
+                let cat_cost = f64::from(input_cats) * cat_unit_div;
+                let cat_short = cat_name.strip_suffix(" Catalyst").unwrap_or(cat_name);
                 let base_cost =
                     round_4dp(cat_cost + cat_omen_div + ge_omen_div + cfg.side_omen_div + orb_div);
 
@@ -935,7 +1027,7 @@ pub(super) fn catalysed_greater_exaltation(
                     f64,
                     bool,
                     Option<&'static str>,
-                ) = if let Some((ref q0_text, ref q0_parsed, q0_root_div)) = jq.q0_state {
+                ) = if let Some((ref q0_text, ref q0_parsed, q0_root_div, q0_pred)) = jq.q0_state {
                     let Some(mut ev_a) = evaluate_greater_exaltation_move(
                         q0_parsed,
                         q0_text,
@@ -953,7 +1045,7 @@ pub(super) fn catalysed_greater_exaltation(
                     for out in &mut ev_a.outcomes {
                         out.algebra = None;
                     }
-                    let net_a = ev_a.local_ev_div - base_cost;
+                    let net_a = jq.eval_ev_div(ctx, q0_root_div, q0_pred, &ev_a) - base_cost;
 
                     let branch_b = jq.prev_cat_unit_div.and_then(|(prev_cat, prev_unit_div)| {
                         let ev_b = evaluate_greater_exaltation_move(
@@ -971,7 +1063,8 @@ pub(super) fn catalysed_greater_exaltation(
                         let restored_cost = round_4dp(
                             base_cost + f64::from(jq.restore_prev_catalysts()) * prev_unit_div,
                         );
-                        let net_b = ev_b.local_ev_div - restored_cost;
+                        let net_b =
+                            jq.eval_ev_div(ctx, ctx.root_div, jq.cur_pred, &ev_b) - restored_cost;
                         Some((ev_b, restored_cost, net_b, prev_cat))
                     });
 
@@ -997,7 +1090,7 @@ pub(super) fn catalysed_greater_exaltation(
                     ) else {
                         continue;
                     };
-                    let net_0 = ev_0.local_ev_div - base_cost;
+                    let net_0 = jq.eval_ev_div(ctx, ctx.root_div, jq.cur_pred, &ev_0) - base_cost;
                     (ev_0, base_cost, net_0, true, None)
                 };
 
@@ -1058,7 +1151,7 @@ pub(super) fn catalysed_greater_exaltation(
                     best = Some((
                         net_div,
                         CandidateMove {
-                            move_id: format!("catalysed_greater_exaltation_{}", cfg.id_suffix),
+                            move_id: format!("{id_pfx}_{}", cfg.id_suffix),
                             short_name,
                             action_label,
                             badge: "EXALT".to_string(),
@@ -1073,9 +1166,9 @@ pub(super) fn catalysed_greater_exaltation(
                     ));
                 }
             }
-        }
-        if let Some((_, mv)) = best {
-            moves.push(mv);
+            if let Some((_, mv)) = best {
+                moves.push(mv);
+            }
         }
     }
     moves
@@ -1127,23 +1220,36 @@ pub(super) fn catalysed_exalt(ctx: &MoveContext, warnings: &mut Vec<String>) -> 
         let slot = side.next_slot();
         let side_short = if side.is_prefix() { "Sinistral" } else { "Dextral" };
 
-        // Find the best (catalyst, exalt tier) pair purely by `poe2db` tags + live market prices.
-        let mut best: Option<(f64, CandidateMove)> = None;
-        for &(tag_bit, cat_name) in CATALYST_SPECS {
-            let Some(cat_unit_div) = ctx.prices.price_div(cat_name) else {
+        // Emit the best catalyst separately for Greater Exalted Orb (min i35) and Perfect Exalted
+        // Orb (min i50), ranked purely by `poe2db` tags + full hybrid model EV + live market prices.
+        for (orb_name, min_ilvl, orb_div_opt, id_pfx, short_orb) in [
+            (
+                "Greater Exalted Orb",
+                35u8,
+                greater_div,
+                "catalysed_exalt_open",
+                "Gr. Exalt",
+            ),
+            (
+                "Perfect Exalted Orb",
+                50u8,
+                perfect_div,
+                "catalysed_perfect_exalt_open",
+                "Perf. Exalt",
+            ),
+        ] {
+            let Some(orb_div) = orb_div_opt else {
                 continue;
             };
-            // Same catalyst kind only charges the missing quality delta; switching kinds resets to 0%.
-            let input_cats = jq.input_catalysts(cat_name);
-            let cat_cost = f64::from(input_cats) * cat_unit_div;
-            let cat_short = cat_name.strip_suffix(" Catalyst").unwrap_or(cat_name);
-            for (orb_name, min_ilvl, orb_div_opt, short_orb) in [
-                ("Greater Exalted Orb", 35u8, greater_div, "Gr. Exalt"),
-                ("Perfect Exalted Orb", 50u8, perfect_div, "Perf. Exalt"),
-            ] {
-                let Some(orb_div) = orb_div_opt else {
+            let mut best: Option<(f64, CandidateMove)> = None;
+            for &(tag_bit, cat_name) in CATALYST_SPECS {
+                let Some(cat_unit_div) = ctx.prices.price_div(cat_name) else {
                     continue;
                 };
+                // Same catalyst kind only charges the missing quality delta; switching kinds resets to 0%.
+                let input_cats = jq.input_catalysts(cat_name);
+                let cat_cost = f64::from(input_cats) * cat_unit_div;
+                let cat_short = cat_name.strip_suffix(" Catalyst").unwrap_or(cat_name);
                 let base_cost = round_4dp(cat_cost + cat_omen_div + side_omen_div + orb_div);
 
                 let (ev, cost_div, net_div, is_zero_risk, restored_prev): (
@@ -1152,7 +1258,7 @@ pub(super) fn catalysed_exalt(ctx: &MoveContext, warnings: &mut Vec<String>) -> 
                     f64,
                     bool,
                     Option<&'static str>,
-                ) = if let Some((ref q0_text, ref q0_parsed, q0_root_div)) = jq.q0_state {
+                ) = if let Some((ref q0_text, ref q0_parsed, q0_root_div, q0_pred)) = jq.q0_state {
                     let Some(mut ev_a) = evaluate_catalysed_exalt_move(
                         q0_parsed,
                         q0_text,
@@ -1173,7 +1279,7 @@ pub(super) fn catalysed_exalt(ctx: &MoveContext, warnings: &mut Vec<String>) -> 
                     for out in &mut ev_a.outcomes {
                         out.algebra = None;
                     }
-                    let net_a = ev_a.local_ev_div - base_cost;
+                    let net_a = jq.eval_ev_div(ctx, q0_root_div, q0_pred, &ev_a) - base_cost;
 
                     let branch_b = jq.prev_cat_unit_div.and_then(|(prev_cat, prev_unit_div)| {
                         let ev_b = evaluate_catalysed_exalt_move(
@@ -1192,7 +1298,8 @@ pub(super) fn catalysed_exalt(ctx: &MoveContext, warnings: &mut Vec<String>) -> 
                         let restored_cost = round_4dp(
                             base_cost + f64::from(jq.restore_prev_catalysts()) * prev_unit_div,
                         );
-                        let net_b = ev_b.local_ev_div - restored_cost;
+                        let net_b =
+                            jq.eval_ev_div(ctx, ctx.root_div, jq.cur_pred, &ev_b) - restored_cost;
                         Some((ev_b, restored_cost, net_b, prev_cat))
                     });
 
@@ -1219,7 +1326,7 @@ pub(super) fn catalysed_exalt(ctx: &MoveContext, warnings: &mut Vec<String>) -> 
                     ) else {
                         continue;
                     };
-                    let net_0 = ev_0.local_ev_div - base_cost;
+                    let net_0 = jq.eval_ev_div(ctx, ctx.root_div, jq.cur_pred, &ev_0) - base_cost;
                     (ev_0, base_cost, net_0, true, None)
                 };
 
@@ -1277,7 +1384,7 @@ pub(super) fn catalysed_exalt(ctx: &MoveContext, warnings: &mut Vec<String>) -> 
                         None => format!("Q{}% {cat_name} (consumes Q)", jq.target_q),
                     };
                     let mv = CandidateMove {
-                        move_id: format!("catalysed_exalt_open_{}", side.letter.to_ascii_lowercase()),
+                        move_id: format!("{id_pfx}_{}", side.letter.to_ascii_lowercase()),
                         short_name,
                         action_label,
                         badge: "EXALT".to_string(),
@@ -1292,9 +1399,9 @@ pub(super) fn catalysed_exalt(ctx: &MoveContext, warnings: &mut Vec<String>) -> 
                     best = Some((net_div, mv));
                 }
             }
-        }
-        if let Some((_, mv)) = best {
-            moves.push(mv);
+            if let Some((_, mv)) = best {
+                moves.push(mv);
+            }
         }
     }
     moves
