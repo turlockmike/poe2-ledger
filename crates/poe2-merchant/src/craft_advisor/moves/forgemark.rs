@@ -961,10 +961,13 @@ fn bloodvial_pre_breach(
         return None;
     }
 
+    let mp = prefixes.max;
     let breach_step = if needs_omen {
         "Activate Omen of Sinistral Crystallisation + Essence of the Breach (removes Prefix -> 0% risk to unrevealed Suffix Bloodmark)".to_string()
     } else {
-        "Apply Essence of the Breach directly (3/3 Prefixes full -> 0 Omen needed, 0% risk to unrevealed Suffix Bloodmark)".to_string()
+        format!(
+            "Apply Essence of the Breach directly ({mp}/{mp} Prefixes full -> 0 Omen needed, 0% risk to unrevealed Suffix Bloodmark)"
+        )
     };
     let mut plan_steps = vec![
         format!(
@@ -989,7 +992,7 @@ fn bloodvial_pre_breach(
         )
     } else {
         format!(
-            "{bv_name} on {} ({}) -> Essence of the Breach (0 Omen, 3/3 P) -> Reveal",
+            "{bv_name} on {} ({}) -> Essence of the Breach (0 Omen, {mp}/{mp} P) -> Reveal",
             bv_mark.slot, bv_mark.snippet
         )
     };

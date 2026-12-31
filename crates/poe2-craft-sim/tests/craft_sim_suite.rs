@@ -1075,6 +1075,8 @@ fn minimal_rare_spec(slot_key: &str, targets: Vec<TargetModSpec>, base_cost_div:
         rollouts: 0,
         seed: 42,
         max_states: None,
+        max_p_override: 0,
+        max_s_override: 0,
     }
 }
 

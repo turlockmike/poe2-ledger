@@ -1151,18 +1151,22 @@ where
             || b.eq_ignore_ascii_case("ANNUL")
             || b.eq_ignore_ascii_case("ABYSS")
             || cand.move_id == "omen_of_light_annul"
+            || cand.move_id == "void_flux_hybrid"
             || cand.move_id == "exalt_open_p"
             || cand.move_id == "exalt_open_s"
         {
             0
-        } else {
+        } else if b.eq_ignore_ascii_case("DESECRATE") && cand.move_id.contains("_open_") {
             2
+        } else {
+            3
         }
     };
 
     // --- Hop 1: collect Depth-1 branch states `s'` from root `candidates` (exact priority parity) ---
     let mut pure_setup_cands: Vec<(usize, f64)> = Vec::new();
     let mut forgemark_setup_cands: Vec<(usize, f64)> = Vec::new();
+    let mut open_desecrate_cands: Vec<(usize, f64)> = Vec::new();
     let mut regular_cands: Vec<(usize, f64)> = Vec::new();
     for (cand_idx, cand) in candidates.iter().enumerate() {
         let is_stop = cand.move_id == "stop" || cand.badge.eq_ignore_ascii_case("STOP");
@@ -1195,17 +1199,24 @@ where
         match classify_setup_tier(cand) {
             0 => pure_setup_cands.push((cand_idx, prob_norm)),
             1 => forgemark_setup_cands.push((cand_idx, prob_norm)),
+            2 => open_desecrate_cands.push((cand_idx, prob_norm)),
             _ => regular_cands.push((cand_idx, prob_norm)),
         }
     }
 
-    let hop1_cap = MAX_DEPTH1_STATES.min(max_expand);
+    // Reserve up to 4 extra Hop-1 states specifically when open-slot Desecrate moves exist alongside
+    // a full Tier 0 + Tier 1 setup budget (`forgemark_2x` + `fracturing_orb` + `annul`), so
+    // `Omen of the Sovereign/Liege/Blackblooded + Collarbone -> Void Flux / Omen of Light` chains
+    // are never starved without crowding out Tier 0/1 setup moves.
+    let desec_reserve = if open_desecrate_cands.is_empty() { 0 } else { 4 };
+    let hop1_cap = (MAX_DEPTH1_STATES + desec_reserve).min(max_expand);
+    let tier01_cap = MAX_DEPTH1_STATES.min(hop1_cap);
     let pending_cap = hop1_cap + 4;
     let mut pending_hop1: Vec<PendingExpand> = Vec::with_capacity(pending_cap);
 
     let mut queue_root_outcome =
-        |cand_idx: usize, prob_norm: f64, out_pos: usize, setup_tier: u8| -> bool {
-            if pending_hop1.len() >= pending_cap {
+        |cand_idx: usize, prob_norm: f64, out_pos: usize, setup_tier: u8, cap_limit: usize| -> bool {
+            if pending_hop1.len() >= cap_limit {
                 return false;
             }
             let cand = &candidates[cand_idx];
@@ -1268,9 +1279,10 @@ where
                 priority_prob: p,
                 is_deterministic_setup: is_det_setup,
             });
-            pending_hop1.len() < pending_cap
+            pending_hop1.len() < cap_limit
         };
 
+    let tier01_queue_limit = if desec_reserve > 0 { tier01_cap } else { pending_cap };
     let max_pure_out_len = pure_setup_cands
         .iter()
         .map(|&(idx, _)| candidates[idx].outcomes.len())
@@ -1278,7 +1290,7 @@ where
         .unwrap_or(0);
     'expand_pure_setup: for out_pos in 0..max_pure_out_len {
         for &(cand_idx, prob_norm) in &pure_setup_cands {
-            if !queue_root_outcome(cand_idx, prob_norm, out_pos, 0) {
+            if !queue_root_outcome(cand_idx, prob_norm, out_pos, 0, tier01_queue_limit) {
                 break 'expand_pure_setup;
             }
         }
@@ -1290,8 +1302,20 @@ where
         .unwrap_or(0);
     'expand_fm_setup: for out_pos in 0..max_fm_out_len {
         for &(cand_idx, prob_norm) in &forgemark_setup_cands {
-            if !queue_root_outcome(cand_idx, prob_norm, out_pos, 1) {
+            if !queue_root_outcome(cand_idx, prob_norm, out_pos, 1, tier01_queue_limit) {
                 break 'expand_fm_setup;
+            }
+        }
+    }
+    let max_desec_out_len = open_desecrate_cands
+        .iter()
+        .map(|&(idx, _)| candidates[idx].outcomes.len())
+        .max()
+        .unwrap_or(0);
+    'expand_desec_setup: for out_pos in 0..max_desec_out_len {
+        for &(cand_idx, prob_norm) in &open_desecrate_cands {
+            if !queue_root_outcome(cand_idx, prob_norm, out_pos, 2, pending_cap) {
+                break 'expand_desec_setup;
             }
         }
     }
@@ -1302,7 +1326,7 @@ where
         .unwrap_or(0);
     'expand_states: for out_pos in 0..max_reg_out_len {
         for &(cand_idx, prob_norm) in &regular_cands {
-            if !queue_root_outcome(cand_idx, prob_norm, out_pos, 2) {
+            if !queue_root_outcome(cand_idx, prob_norm, out_pos, 3, pending_cap) {
                 break 'expand_states;
             }
         }
@@ -1419,7 +1443,19 @@ where
             texts.len() < rem_budget
         };
 
-        for tier in 0u8..=2u8 {
+        // Pass 0: ensure every expanded state gets its first low-branching continuation move
+        // (e.g., 1-outcome Void Flux / Elemental Flux on newly desecrated hybrid resists) priced
+        // before deeper moves of higher tiers consume `rem_budget`.
+        for st in layer_states {
+            if let Some(m2) = st.m2_cands.first()
+                && m2.outcomes.len() <= 2
+                && !collect_move(m2)
+            {
+                break;
+            }
+        }
+
+        for tier in 0u8..=3u8 {
             let max_m2_len = layer_states
                 .iter()
                 .filter(|s| s.setup_tier == tier)

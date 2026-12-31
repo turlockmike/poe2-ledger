@@ -2885,6 +2885,7 @@ impl LocalFactorModel {
             evaluate_synergy_overrides(overrides, slot_key, base_type, match_text, features);
 
         let mut blended_log_ex = additive_log_ex;
+        let mut unsupported_feat_flags: Vec<bool> = Vec::new();
         if !matches!(blend_mode, PredictBlendMode::AdditiveOnly)
             && !is_peer_fallback
             && let Some(ref gbdt) = slot.gbdt
@@ -3034,13 +3035,17 @@ impl LocalFactorModel {
             // the disjoint anchor either.
             let mut unsupported_add_pos_log = 0.0_f64;
             if !gbdt.disjoint_unsupported_pairs.is_empty() {
-                for (info, &mapped_opt) in feat_infos.iter().zip(mapped_idxs.iter()) {
+                unsupported_feat_flags.resize(feat_infos.len(), false);
+                for (info_idx, (info, &mapped_opt)) in
+                    feat_infos.iter().zip(mapped_idxs.iter()).enumerate()
+                {
                     if !info.is_override
                         && info.add_log > 0.0
                         && let Some(fi) = mapped_opt
                         && gbdt.is_feature_disjoint_unsupported(feat_vec, fi)
                     {
                         unsupported_add_pos_log += info.add_log;
+                        unsupported_feat_flags[info_idx] = true;
                     }
                 }
             }
@@ -3162,8 +3167,13 @@ impl LocalFactorModel {
             } if !is_peer_fallback => {
                 let q_feats_lm: Vec<(&str, f64)> = feat_infos
                     .iter()
-                    .filter(|info| !info.is_redundant_hdr && info.add_log.abs() >= 0.05)
-                    .map(|info| (info.mod_key, info.add_log))
+                    .enumerate()
+                    .filter(|&(idx, info)| {
+                        !info.is_redundant_hdr
+                            && info.add_log.abs() >= 0.05
+                            && !unsupported_feat_flags.get(idx).copied().unwrap_or(false)
+                    })
+                    .map(|(_, info)| (info.mod_key, info.add_log))
                     .collect();
                 if let Some((ln_p_comp, summary)) = slot.predict_comp_bracket_with_config(
                     base_type,
@@ -3195,8 +3205,13 @@ impl LocalFactorModel {
                 if eff_w > 0.0 || !skip_mod_factors {
                     let q_feats_lm: Vec<(&str, f64)> = feat_infos
                         .iter()
-                        .filter(|info| !info.is_redundant_hdr && info.add_log.abs() >= 0.05)
-                        .map(|info| (info.mod_key, info.add_log))
+                        .enumerate()
+                        .filter(|&(idx, info)| {
+                            !info.is_redundant_hdr
+                                && info.add_log.abs() >= 0.05
+                                && !unsupported_feat_flags.get(idx).copied().unwrap_or(false)
+                        })
+                        .map(|(_, info)| (info.mod_key, info.add_log))
                         .collect();
                     if let Some((ln_p_comp, summary)) = slot.predict_comp_bracket_with_config(
                         base_type,
@@ -11304,6 +11319,8 @@ Item Level: 82
                 rollouts: 0,
                 seed: 42,
                 max_states: Some(12_000),
+                max_p_override: 0,
+                max_s_override: 0,
             };
             let (sol, _) = poe2_craft_sim::solve_mdp_with_full_policy(&pdb, &spec, &prices)
                 .unwrap_or_else(|e| {
@@ -11459,6 +11476,8 @@ Item Level: 82
             rollouts: 0,
             seed: 42,
             max_states: Some(12_000),
+            max_p_override: 0,
+            max_s_override: 0,
         };
         let (sol, _) = poe2_craft_sim::solve_mdp_with_full_policy(&pdb, &spec, &prices)
             .expect("discovered Ruby Jewel archetype must solve cleanly via MDP");

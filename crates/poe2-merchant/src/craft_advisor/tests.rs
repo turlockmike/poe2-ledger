@@ -17654,3 +17654,559 @@ Desecrated Suffix";
         "3P/2S item with open slot only on same side as unrevealed Suffix MUST emit unveil warning: {w_3p2s:?}"
     );
 }
+
+#[test]
+fn live_bug_lament_amulet_gale_noose_2p3s_never_recommends_exalt_and_isolates_mdp_cache() {
+    use crate::local_model::{
+        LearnedCraftArchetype, LocalFactorModel, ModelOverridesFile, SlotTrainingExample,
+    };
+    use poe2_craft_solver::state_from_parsed;
+
+    let pdb = Poe2Db::load_from_str(
+        r#"{
+      "Amulet": {
+        "prefix": [
+          {"family":"BaseSpirit","tags":["spirit"],"tiers":[
+            {"ilvl":75,"weight":300,"weight_known":true,"str":"+(47—50) to Spirit","name":"Spirit's"},
+            {"ilvl":65,"weight":400,"weight_known":true,"str":"+(43—46) to Spirit","name":"Ghostly"}
+          ]},
+          {"family":"EnergyShield","tags":["defences"],"tiers":[
+            {"ilvl":72,"weight":1000,"weight_known":true,"str":"+(52—61) to maximum Energy Shield","name":"Blazing"}
+          ]},
+          {"family":"IncreasedArmourPercent","tags":["defences"],"tiers":[
+            {"ilvl":60,"weight":1000,"weight_known":true,"str":"(27—32)% increased Armour","name":"Buttressed"}
+          ]},
+          {"family":"IncreasedEvasionPercent","tags":["defences"],"tiers":[
+            {"ilvl":60,"weight":1000,"weight_known":true,"str":"(33—38)% increased Evasion Rating","name":"Phantasm's"}
+          ]},
+          {"family":"IncreasedLife","tags":["life"],"tiers":[
+            {"ilvl":70,"weight":1000,"weight_known":true,"str":"+(100—119) to maximum Life","name":"Rotund"}
+          ]}
+        ],
+        "suffix": [
+          {"family":"IncreaseSocketedGemLevel","tags":["attack","gem"],"tiers":[
+            {"ilvl":75,"weight":150,"weight_known":true,"str":"+3 to Level of all Melee Skills","name":"of the Warlord"}
+          ]},
+          {"family":"FireResistance","tags":["fire","resistance"],"tiers":[
+            {"ilvl":72,"weight":1000,"weight_known":true,"str":"+(36—40)% to Fire Resistance","name":"of Magma"}
+          ]},
+          {"family":"ColdResistance","tags":["cold","resistance"],"tiers":[
+            {"ilvl":50,"weight":1000,"weight_known":true,"str":"+(21—25)% to Cold Resistance","name":"of the Yeti"}
+          ]},
+          {"family":"Dexterity","tags":["attribute"],"tiers":[
+            {"ilvl":60,"weight":1000,"weight_known":true,"str":"+(21—24) to Dexterity","name":"of the Panther"}
+          ]},
+          {"family":"Intelligence","tags":["attribute"],"tiers":[
+            {"ilvl":70,"weight":1000,"weight_known":true,"str":"+(28—30) to Intelligence","name":"of the Savant"}
+          ]},
+          {"family":"AllAttributes","tags":["attribute"],"tiers":[
+            {"ilvl":60,"weight":1000,"weight_known":true,"str":"+(17—18) to all Attributes","name":"of the Galaxy"}
+          ]},
+          {"family":"CastSpeed","tags":["caster","speed"],"tiers":[
+            {"ilvl":75,"weight":600,"weight_known":true,"str":"(21—24)% increased Cast Speed","name":"of Prestidigitation"}
+          ]},
+          {"family":"CriticalStrikeMultiplier","tags":["damage","critical"],"tiers":[
+            {"ilvl":60,"weight":800,"weight_known":true,"str":"(20—24)% increased Critical Damage Bonus","name":"of Rage"}
+          ]}
+        ],
+        "desecrated_prefix": [],
+        "desecrated_suffix": [],
+        "essence": [],
+        "perfect_essence": [
+          {"gen":"prefix","ilvl":72,"name":"Essence of the Breach","family":"LocalMaximumQuality","is_alloy":false,"str":"+20% to Maximum Quality"}
+        ]
+      }
+    }"#,
+    )
+    .expect("parse Amulet test poe2db");
+
+    let mut prices = SolverPrices::test_fixture();
+    prices.insert("Exalted Orb", 0.005);
+    prices.insert("Greater Exalted Orb", 0.0168);
+    prices.insert("Perfect Exalted Orb", 0.25);
+    prices.insert("Omen of Greater Exaltation", 0.0142);
+    prices.insert("Omen of Sinistral Exaltation", 0.05);
+    prices.insert("Omen of Dextral Exaltation", 0.05);
+    prices.insert("Chaos Orb", 0.05);
+    prices.insert("Greater Chaos Orb", 0.20);
+    prices.insert("Orb of Annulment", 0.15);
+    prices.insert("Essence of the Breach", 0.1453);
+    prices.insert("Omen of Sinistral Crystallisation", 0.1564);
+    prices.insert("Omen of Dextral Crystallisation", 0.3522);
+    prices.insert("Preserved Collarbone", 0.0985);
+    prices.insert("Omen of Sinistral Necromancy", 0.28);
+    prices.insert("Omen of Dextral Necromancy", 0.28);
+
+    let epd = prices.effective_epd();
+    let empty_ov = ModelOverridesFile::default();
+    let mut model = LocalFactorModel::default();
+    let mut amu_ex = Vec::new();
+    for i in 0..18 {
+        amu_ex.push(SlotTrainingExample {
+            base_type: "Lament Amulet".into(),
+            price_ex: (15.0 + (i as f64) * 0.2) * epd,
+            features: vec![
+                ("+# to Spirit".into(), 48.0),
+                ("+# to Level of all Melee Skills".into(), 3.0),
+                ("+#% to Maximum Quality".into(), 20.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+    }
+    for i in 0..14 {
+        amu_ex.push(SlotTrainingExample {
+            base_type: "Lament Amulet".into(),
+            price_ex: (0.05 + (i as f64) * 0.01) * epd,
+            features: vec![
+                ("+# to maximum Energy Shield".into(), 54.0),
+                ("+#% to Fire Resistance".into(), 40.0),
+            ],
+            sample_weight: 1.0,
+            timestamp_s: 1_750_000_000,
+        });
+    }
+    assert!(model.fit_slot_from_examples(&empty_ov, "Amulet", &amu_ex, 1_750_000_000) > 0);
+    model.slots.get_mut("Amulet").unwrap().archetypes = vec![
+        // Legal 2P+1S archetype (triggers Bellman MDP on normal 3P/3S AND 2P/3S Lament Amulets)
+        LearnedCraftArchetype {
+            min_sockets: 0,
+            target_families: vec![
+                ("prefix".into(), "LocalMaximumQuality".into(), 0),
+                ("suffix".into(), "IncreaseSocketedGemLevel".into(), 1),
+                ("prefix".into(), "BaseSpirit".into(), 2),
+            ],
+            market_price_div: 15.3,
+            base_cost_div: 0.25,
+            support: 59,
+        },
+        // Impossible 3P archetype on a 2P/3S Lament Amulet (must be skipped cleanly!)
+        LearnedCraftArchetype {
+            min_sockets: 0,
+            target_families: vec![
+                ("prefix".into(), "LocalMaximumQuality".into(), 0),
+                ("prefix".into(), "BaseSpirit".into(), 2),
+                ("prefix".into(), "IncreasedLife".into(), 1),
+            ],
+            market_price_div: 40.0,
+            base_cost_div: 0.25,
+            support: 20,
+        },
+    ];
+
+    // Step 1: Warm `MDP_CACHE` with a standard 3P/3S `2P/3S` Amulet (`Blood Medallion`, ilvl 81)
+    // so if `MDP_CACHE` failed to key on `(max_p, max_s)`, `Gale Noose` would hit its cached
+    // `Greater Exalted Orb (Exact Bellman MDP)` policy!
+    let normal_2p3s = "\
+Item Class: Amulets
+Rarity: Rare
+Blood Medallion
+Stellar Amulet
+--------
+Requires: Level 44
+--------
+Item Level: 81
+--------
+{ Implicit Modifier — Attribute }
++7(5-7) to all Attributes
+--------
+{ Prefix Modifier \"Phantasm's\" (Tier: 3) — Evasion }
+34(33-38)% increased Evasion Rating
+{ Prefix Modifier \"Blazing\" (Tier: 4) — Energy Shield }
++54(52-61) to maximum Energy Shield
+{ Suffix Modifier \"of the Yeti\" (Tier: 5) — Elemental, Cold, Resistance }
++25(21-25)% to Cold Resistance
+{ Suffix Modifier \"of the Galaxy\" (Tier: 4) — Attribute }
++18(17-18) to all Attributes
+{ Suffix Modifier \"of Rage\" (Tier: 4) — Damage, Critical }
+24(20-24)% increased Critical Damage Bonus";
+    let p_norm = parse_poe2_item(normal_2p3s, &pdb).expect("parse standard 2P/3S Amulet");
+    let (st_norm, meta_norm) = state_from_parsed(&p_norm);
+    assert_eq!(meta_norm.max_ps(), (3, 3));
+    assert_eq!(st_norm.open_ps_for(&meta_norm), (1, 0));
+    let pr_norm = make_verdict(0.10, 0.10, None, None, V3PriceSource::LocalModel);
+    let (cands_norm, _) = moves::generate_candidate_moves_with_model(
+        &p_norm,
+        normal_2p3s,
+        &pdb,
+        &prices,
+        &pr_norm,
+        &model,
+        &empty_ov,
+    );
+    assert!(
+        cands_norm
+            .iter()
+            .any(|c| c.badge == "EXALT" || (c.badge == "MDP" && c.action_label.to_ascii_lowercase().contains("exalt"))),
+        "Normal 3P/3S Amulet at 2P/3S has 1 open Prefix and warms MDP_CACHE"
+    );
+
+    // Step 2: Exact live `Gale Noose` (`Lament Amulet`, 2P/3S, `-1 Prefix Modifier allowed`)
+    let gale_noose = "\
+Item Class: Amulets
+Rarity: Rare
+Gale Noose
+Lament Amulet
+--------
+Requires: Level 56
+--------
+Item Level: 81
+--------
+{ Implicit Modifier }
+-1 Prefix Modifier allowed
+--------
+Grants Skill: Level 18 Herald of Blood
+--------
+{ Prefix Modifier \"Blazing\" (Tier: 4) — Energy Shield }
++54(52-61) to maximum Energy Shield
+{ Prefix Modifier \"Buttressed\" (Tier: 4) — Armour }
+30(27-32)% increased Armour
+{ Suffix Modifier \"of the Panther\" (Tier: 4) — Attribute }
++24(21-24) to Dexterity
+{ Suffix Modifier \"of the Savant\" (Tier: 2) — Attribute }
++30(28-30) to Intelligence
+{ Suffix Modifier \"of Magma\" (Tier: 2) — Elemental, Fire, Resistance }
++40(36-40)% to Fire Resistance
+--------
+We search for the memories missing...";
+
+    let p_gale = parse_poe2_item(gale_noose, &pdb).expect("parse Gale Noose");
+    let (st_gale, meta_gale) = state_from_parsed(&p_gale);
+    assert_eq!(meta_gale.max_ps(), (2, 3), "Lament Amulet caps Prefixes at 2");
+    assert_eq!(
+        st_gale.open_ps_for(&meta_gale),
+        (0, 0),
+        "2P/3S Lament Amulet has 0 open Prefixes and 0 open Suffixes"
+    );
+
+    let pr_gale = make_verdict(0.0183, 0.0183, None, None, V3PriceSource::LocalModel);
+    let (cands_gale, _) = moves::generate_candidate_moves_with_model(
+        &p_gale,
+        gale_noose,
+        &pdb,
+        &prices,
+        &pr_gale,
+        &model,
+        &empty_ov,
+    );
+    let illegal_gale: Vec<&str> = cands_gale
+        .iter()
+        .filter(|c| {
+            let low = c.action_label.to_ascii_lowercase();
+            let id_low = c.move_id.to_ascii_lowercase();
+            low.contains("exalt")
+                || low.contains("open prefix")
+                || id_low.contains("exalt")
+                || id_low.contains("open_p")
+        })
+        .map(|c| c.action_label.as_str())
+        .collect();
+    assert!(
+        illegal_gale.is_empty(),
+        "Gale Noose (2P/3S Lament Amulet, 0 open P / 0 open S) MUST NOT emit any Exalt or open-prefix move (incl. MDP!), got: {illegal_gale:?}"
+    );
+    // Also verify end-to-end ranking never recommends Exalt on Gale Noose!
+    let ranked_gale = eval::evaluate_candidates_with_evaluator(
+        &cands_gale,
+        &pr_gale,
+        0.05,
+        |texts| {
+            texts
+                .iter()
+                .map(|t| {
+                    parse_poe2_item(t, &pdb).ok().map(|p| {
+                        model.predict_item_local_scalar(
+                            &empty_ov,
+                            &p.slot_key,
+                            &p.base_type,
+                            t,
+                            &p,
+                            epd,
+                        )
+                    })
+                })
+                .collect()
+        },
+    );
+    assert!(
+        !ranked_gale.is_empty()
+            && ranked_gale
+                .iter()
+                .all(|m| !m.action_label.to_ascii_lowercase().contains("exalt")),
+        "ranked Gale Noose moves must never include Exalt anywhere, got: {:?}",
+        ranked_gale
+            .iter()
+            .map(|m| (&m.move_id, &m.action_label, m.net_div))
+            .collect::<Vec<_>>()
+    );
+
+    // Step 3: Exact live `Tempest Noose` (`Lament Amulet`, 1P/3S -> open_p == 1, open_s == 0):
+    //   - DOES emit 1P Exalt moves (`open_p == 1`),
+    //   - Does NOT emit `2P` `Greater Exaltation`,
+    //   - MDP cache stays strictly isolated from a normal `3P/3S` Amulet!
+    let tempest_noose = "\
+Item Class: Amulets
+Rarity: Rare
+Tempest Noose
+Lament Amulet
+--------
+Requires: Level 52
+--------
+Item Level: 81
+--------
+{ Implicit Modifier }
+-1 Prefix Modifier allowed
+--------
+Grants Skill: Level 18 Wind Dancer
+--------
+{ Prefix Modifier \"Rotund\" (Tier: 3) — Life }
++116(100-119) to maximum Life
+{ Suffix Modifier \"of the Fletcher\" (Tier: 2) }
++2 to Level of all Projectile Skills
+{ Suffix Modifier \"of the Panther\" (Tier: 4) — Attribute }
++24(21-24) to Dexterity
+{ Suffix Modifier \"of Prestidigitation\" (Tier: 1) — Caster, Speed }
+24(21-24)% increased Cast Speed
+--------
+We search for the memories missing...";
+
+    let p_tempest = parse_poe2_item(tempest_noose, &pdb).expect("parse Tempest Noose");
+    let (st_tempest, meta_tempest) = state_from_parsed(&p_tempest);
+    assert_eq!(meta_tempest.max_ps(), (2, 3));
+    assert_eq!(st_tempest.open_ps_for(&meta_tempest), (1, 0));
+
+    let pr_tempest = make_verdict(0.10, 0.10, None, None, V3PriceSource::LocalModel);
+    let (cands_tempest, _) = moves::generate_candidate_moves_with_model(
+        &p_tempest,
+        tempest_noose,
+        &pdb,
+        &prices,
+        &pr_tempest,
+        &model,
+        &empty_ov,
+    );
+    assert!(
+        cands_tempest
+            .iter()
+            .any(|c| c.move_id == "exalt_open_p"),
+        "1P/3S Lament Amulet has 1 open Prefix (P2) and MUST emit 1P Greater Exalt (exalt_open_p), got: {:?}",
+        cands_tempest
+            .iter()
+            .map(|c| (&c.move_id, &c.action_label))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        cands_tempest
+            .iter()
+            .all(|c| !c.action_label.contains("Greater Exaltation")),
+        "1P/3S Lament Amulet has only 1 open Prefix and MUST NEVER emit 2P Greater Exaltation: {:?}",
+        cands_tempest
+            .iter()
+            .map(|c| &c.action_label)
+            .collect::<Vec<_>>()
+    );
+    // Re-check `Gale Noose` AFTER `Tempest Noose` + `Blood Medallion` to guarantee MDP_CACHE isolation!
+    let (cands_gale_after, _) = moves::generate_candidate_moves_with_model(
+        &p_gale,
+        gale_noose,
+        &pdb,
+        &prices,
+        &pr_gale,
+        &model,
+        &empty_ov,
+    );
+    assert!(
+        cands_gale_after
+            .iter()
+            .all(|c| !c.action_label.to_ascii_lowercase().contains("exalt")),
+        "Gale Noose must STILL never emit Exalt after Tempest Noose & Blood Medallion warmed MDP_CACHE"
+    );
+}
+
+#[test]
+fn k88_damnation_grip_ulaman_open_suffix_expands_into_void_flux_hybrid() {
+    use crate::local_model::{LocalFactorModel, ModelOverridesFile};
+
+    // Minimal Ring poe2db with exact PoE2 1.0 Ulaman (4 suffixes -> 75% Lightning+Chaos) and
+    // Amanamu (5 suffixes -> 60% Fire+Chaos) pools.
+    let pdb = Poe2Db::load_from_str(
+        r#"{
+      "Ring": {
+        "prefix": [
+          {"family":"MinionDamage","tags":["damage","minion"],"tiers":[
+            {"ilvl":75,"weight":500,"weight_known":true,"str":"Minions deal (22—24)% increased Damage","name":"Exploiter's"}
+          ]},
+          {"family":"MinionLife","tags":["life","minion"],"tiers":[
+            {"ilvl":75,"weight":500,"weight_known":true,"str":"Minions have (19—22)% increased maximum Life","name":"Reinforcing"}
+          ]},
+          {"family":"ItemFoundRarityIncrease","tags":[],"tiers":[
+            {"ilvl":47,"weight":500,"weight_known":true,"str":"(12—15)% increased Rarity of Items found","name":"Collector's"}
+          ]}
+        ],
+        "suffix": [
+          {"family":"MinionCriticalStrikeChance","tags":["minion","critical"],"tiers":[
+            {"ilvl":75,"weight":500,"weight_known":true,"str":"Minions have (29—36)% increased Critical Hit Chance","name":"of Puncturing"}
+          ]},
+          {"family":"Strength","tags":["attribute"],"tiers":[
+            {"ilvl":74,"weight":1000,"weight_known":true,"str":"+(31—33) to Strength","name":"of the Gorilla"}
+          ]},
+          {"family":"Dexterity","tags":["attribute"],"tiers":[
+            {"ilvl":74,"weight":1000,"weight_known":true,"str":"+(31—33) to Dexterity","name":"of the Phantom"}
+          ]},
+          {"family":"ChaosResistance","tags":["chaos","resistance"],"tiers":[
+            {"ilvl":75,"weight":300,"weight_known":true,"str":"+(23—25)% to Chaos Resistance","name":"of Bameth"}
+          ]}
+        ],
+        "desecrated_prefix": [],
+        "desecrated_suffix": [
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"of Ulaman","tags":["lightning","chaos","resistance"],"str":"+(13—17)% to Lightning and Chaos Resistances","family":"LightningAndChaosDamageResistance"},
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"of Ulaman","tags":["life"],"str":"Recover (2—3)% of maximum Life on Kill","family":"RecoverPercentMaxLifeOnKill"},
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"of Ulaman","tags":["speed"],"str":"(3—6)% increased Skill Speed","family":"IncreasedSpeed"},
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"of Ulaman","tags":["attribute"],"str":"+(9—15) to Strength and Dexterity","family":"Strength|Dexterity"},
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"of Amanamu","tags":["fire","chaos","resistance"],"str":"+(13—17)% to Fire and Chaos Resistances","family":"FireAndChaosDamageResistance"},
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"of Amanamu","tags":["attribute"],"str":"+(9—15) to Strength and Intelligence","family":"Strength|Intelligence"},
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"of Amanamu","tags":["life"],"str":"(12—20)% increased amount of Life Leeched","family":"LifeLeech"},
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"of Amanamu","tags":[],"str":"Remnants can be collected from (20—30)% further away","family":"RemnantPickupRadius"},
+          {"ilvl":65,"weight":1,"weight_known":false,"lord":"of Amanamu","tags":[],"str":"(8—12)% increased Skill Effect Duration","family":"SkillEffectDuration"}
+        ],
+        "bloodmark": [],
+        "essence": [],
+        "perfect_essence": []
+      }
+    }"#,
+    )
+    .expect("load Ring Ulaman/Amanamu test db");
+
+    let damnation_grip = "\
+Item Class: Rings
+Rarity: Rare
+Damnation Grip
+Breach Ring
+--------
+Quality (Minion Modifiers): +40% (augmented)
+--------
+Requires: Level 52
+--------
+Item Level: 81
+--------
+{ Implicit Modifier }
++20% to Maximum Quality
+--------
+{ Prefix Modifier \"Exploiter's\" (Tier: 1) — Damage, Minion — 40% Increased }
+Minions deal 24(22-24)% increased Damage
+{ Prefix Modifier \"Reinforcing\" (Tier: 1) — Life, Minion — 40% Increased }
+Minions have 21(19-22)% increased maximum Life
+{ Prefix Modifier \"Collector's\" (Tier: 2) }
+14(12-15)% increased Rarity of Items found
+{ Suffix Modifier \"of Puncturing\" (Tier: 1) — Minion, Critical — 40% Increased }
+Minions have 36(29-36)% increased Critical Hit Chance";
+
+    let parsed = parse_poe2_item(damnation_grip, &pdb).expect("parse Damnation Grip");
+    let prices = SolverPrices::test_fixture()
+        .with_price("Preserved Collarbone", 0.08)
+        .with_price("Omen of the Sovereign", 0.01)
+        .with_price("Omen of the Liege", 0.01)
+        .with_price("Omen of the Blackblooded", 0.01)
+        .with_price("Void Flux", 0.10)
+        .with_price("Greater Exalted Orb", 0.02)
+        .with_price("Omen of Greater Exaltation", 0.02)
+        .with_price("Omen of Catalysing Exaltation", 0.30)
+        .with_price("Perfect Exalted Orb", 2.75)
+        .with_price("Auric Gold", 1.88)
+        .with_price("Fracturing Orb", 3.68);
+    let pricing = make_verdict(12.0, 11.0, None, None, V3PriceSource::LocalModel);
+
+    // Seed overrides so 1-step Fire+Chaos slightly beats Lightning+Chaos (1.35x vs 1.25x),
+    // ensuring `open_slot.rs` does NOT discard `desecrate_ulaman_open_s` before Bellman lookahead!
+    let mut ov = ModelOverridesFile::default();
+    let ring_ov = ov.mod_mult_overrides.entry("Ring".to_string()).or_default();
+    ring_ov.insert("+#% to Fire and Chaos Resistances".to_string(), 1.35);
+    ring_ov.insert("+#% to Lightning and Chaos Resistances".to_string(), 1.25);
+
+    let model = LocalFactorModel::default();
+    let (cands, _) = moves::generate_candidate_moves_with_model(
+        &parsed,
+        damnation_grip,
+        &pdb,
+        &prices,
+        &pricing,
+        &model,
+        &ov,
+    );
+    assert!(
+        cands.iter().any(|c| c.move_id == "desecrate_ulaman_open_s"),
+        "Damnation Grip (3P/1S) MUST emit desecrate_ulaman_open_s even when 1-step Amanamu scores slightly higher"
+    );
+
+    let pruned = eval::prune_dominated_candidates(cands);
+    let collected = eval::collect_unique_outcome_texts(&pruned, eval::MAX_ADVISOR_UNIQUE_OUTCOMES);
+    let oracle = |texts: &[&str]| -> Vec<Option<f64>> {
+        texts
+            .iter()
+            .map(|t| {
+                let low = t.to_ascii_lowercase();
+                if low.contains("+25% to chaos resistance") {
+                    Some(24.0)
+                } else if low.contains("fire and chaos resistances") {
+                    Some(15.5)
+                } else if low.contains("lightning and chaos resistances") {
+                    Some(15.0)
+                } else {
+                    Some(12.0)
+                }
+            })
+            .collect()
+    };
+    let refs: Vec<&str> = collected.unique_texts.iter().map(String::as_str).collect();
+    let batch_prices = oracle(&refs);
+    let bellman = eval::BellmanContext {
+        root_item_text: damnation_grip,
+        pdb: &pdb,
+        prices: &prices,
+        local_model: &model,
+        overrides: &ov,
+        depth: eval::DEFAULT_BELLMAN_DEPTH,
+    };
+    let policy_cont = eval::compute_policy_continuations(
+        &pruned,
+        &pricing,
+        0.25,
+        &collected,
+        &batch_prices,
+        &bellman,
+        oracle,
+    );
+    let (ranked, _) = eval::score_candidates_with_policy_and_cycles(
+        &pruned,
+        &pricing,
+        0.25,
+        &collected,
+        &batch_prices,
+        &policy_cont,
+        true,
+    );
+    let ulaman = ranked
+        .iter()
+        .find(|m| m.move_id == "desecrate_ulaman_open_s")
+        .expect("desecrate_ulaman_open_s ranked");
+    let amanamu = ranked
+        .iter()
+        .find(|m| m.move_id == "desecrate_amanamu_open_s")
+        .expect("desecrate_amanamu_open_s ranked");
+    assert!(
+        ulaman.outcomes.iter().any(|o| o.label.contains("Void Flux")),
+        "desecrate_ulaman_open_s Lightning+Chaos outcome MUST continue into Void Flux, got: {:?}",
+        ulaman.outcomes.iter().map(|o| (&o.label, o.value_div)).collect::<Vec<_>>()
+    );
+    assert!(
+        ulaman.ev_div > amanamu.ev_div + 1.0,
+        "Ulaman (75% -> Void Flux 24d, ev={:.2}) must beat Amanamu (60% -> Void Flux 24d, ev={:.2})",
+        ulaman.ev_div,
+        amanamu.ev_div
+    );
+    assert_eq!(
+        ranked[0].move_id, "desecrate_ulaman_open_s",
+        "desecrate_ulaman_open_s -> Void Flux must be #1 on Damnation Grip, got: {:?}",
+        ranked.iter().take(5).map(|m| (&m.move_id, m.ev_div)).collect::<Vec<_>>()
+    );
+}

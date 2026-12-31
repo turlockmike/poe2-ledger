@@ -1838,29 +1838,52 @@ fn is_unambiguous_adjacent_hybrid_triple(slot_id: u8, a: &str, b: &str, c: &str)
     is_ev_es || is_ar_es || is_ar_ev
 }
 
-/// Compute effective `(max_p, max_s)` honoring implicit cap modifiers (e.g. Lament Amulet `-1 Prefix`).
+/// Extract the nearest signed integer delta preceding a modifier-cap phrase (e.g.
+/// `"-1"`, `"-2"`, `"+1"`, `"-1(-2--1)"`) within the same clause.
+fn extract_signed_cap_delta(before_keyword: &str) -> Option<i32> {
+    let segment = before_keyword
+        .rsplit([',', ';', '\n'])
+        .next()
+        .unwrap_or(before_keyword);
+    for tok in segment.split_whitespace().rev() {
+        let head = tok.split('(').next().unwrap_or(tok).trim_matches(|c: char| {
+            !c.is_ascii_digit() && c != '+' && c != '-'
+        });
+        if let Ok(v) = head.parse::<i32>()
+            && v != 0
+        {
+            return Some(v);
+        }
+    }
+    None
+}
+
+/// Compute effective `(max_p, max_s)` honoring implicit cap modifiers (e.g. `-1 Prefix Modifier
+/// allowed`, `-2 Prefix Modifiers allowed`, `+1 Suffix Modifier allowed`).
 fn implicit_max_ps(slot_id: u8, implicits: &[String]) -> (u8, u8) {
     let (def_max_p, def_max_s) = slot_max_ps(slot_id);
     let mut eff_max_p = def_max_p as i32;
     let mut eff_max_s = def_max_s as i32;
     for imp in implicits {
         let low = imp.to_ascii_lowercase();
-        if low.contains("prefix modifier allowed") || low.contains("prefix modifiers allowed") {
-            if low.contains("-1") {
-                eff_max_p -= 1;
-            } else if low.contains("+1") {
-                eff_max_p += 1;
+        for pat in ["prefix modifiers allowed", "prefix modifier allowed"] {
+            if let Some(pos) = low.find(pat) {
+                if let Some(delta) = extract_signed_cap_delta(&low[..pos]) {
+                    eff_max_p += delta;
+                }
+                break;
             }
         }
-        if low.contains("suffix modifier allowed") || low.contains("suffix modifiers allowed") {
-            if low.contains("-1") {
-                eff_max_s -= 1;
-            } else if low.contains("+1") {
-                eff_max_s += 1;
+        for pat in ["suffix modifiers allowed", "suffix modifier allowed"] {
+            if let Some(pos) = low.find(pat) {
+                if let Some(delta) = extract_signed_cap_delta(&low[..pos]) {
+                    eff_max_s += delta;
+                }
+                break;
             }
         }
     }
-    (eff_max_p.clamp(1, 3) as u8, eff_max_s.clamp(1, 3) as u8)
+    (eff_max_p.clamp(1, 6) as u8, eff_max_s.clamp(1, 6) as u8)
 }
 
 /// Rank which half of a merged 2-line hybrid mod carries the primary value so `extract_midpoint_int`

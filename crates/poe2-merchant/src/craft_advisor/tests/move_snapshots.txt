@@ -368,6 +368,12 @@
     step 100% guaranteed (3/3 Amanamu options — all shown at Well): 25% increased Magnitude of Ignite if yo... | Minions deal 20% increased Damage if yo... | Remnants you create have 11% increased ...
     step Exact poe2db pool (3 mods): 25% increased Magnitude of Ignite if yo... (100.0%)
     odds 1.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 15.0075
+  desecrate_kurgal_open_p | DESECRATE | Blackblooded + Preserved Collarbone | Omen of the Blackblooded + Preserved Collarbone (Open Prefix) | P3 | 100% (2 Kurgal): 25% increased Freeze Buildup if you've ... | 0.1045d | zero risk
+    hit  1.000000 Guaranteed Kurgal (2 + 1 normal): 25% increased Freeze Buildup if you've ... | +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of the Blackblooded + apply Preserved Collarbone into open P3
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): 25% increased Freeze Buildup if you've ... (100.0%)
+    odds 1.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
   desecrate_open_p | DESECRATE | Preserved Collarbone | Preserved Collarbone (0 Omen — Open Prefix) | P3 | Open Prefix (9 mods) | 0.0667d | zero risk
     hit  0.691298 Unveil +57 to maximum Mana | +[+57 to maximum Mana (desecrated)]
     hit  0.235639 Mid Adds 22 to 34 Fire damage to Attacks | +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
@@ -668,6 +674,12 @@
     step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): +44 to maximum Energy Shield (13.9%) · 25% increased Freeze Buildup if you've ... (86.1%)
     odds 0.138900 +44 to maximum Energy Shield worth 90.0000
     odds 0.861100 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
+  desecrate_amanamu_open_p | DESECRATE | Liege + Preserved Collarbone | Omen of the Liege + Preserved Collarbone (Open Prefix) | P3 | 100% (3 Amanamu): 25% increased Magnitude of Ignite if yo... | 0.0703d | zero risk
+    hit  1.000000 Guaranteed (3/3 Amanamu): 25% increased Magnitude of Ignite if yo... | +[25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (desecrated)]
+    step Activate Omen of the Liege + apply Preserved Collarbone into open P3
+    step 100% guaranteed (3/3 Amanamu options — all shown at Well): 25% increased Magnitude of Ignite if yo... | Minions deal 20% increased Damage if yo... | Remnants you create have 11% increased ...
+    step Exact poe2db pool (3 mods): 25% increased Magnitude of Ignite if yo... (100.0%)
+    odds 1.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 15.0075
   desecrate_open_p | DESECRATE | Preserved Collarbone | Preserved Collarbone (0 Omen — Open Prefix) | P3 | Open Prefix (9 mods) | 0.0667d | zero risk
     hit  0.295440 Unveil +44 to maximum Energy Shield | +[+44 to maximum Energy Shield (desecrated)]
     miss 0.704560 Miss +57 to maximum Mana | removes x1.0000 | +[+57 to maximum Mana (desecrated)]
@@ -953,6 +965,12 @@
     step 100% guaranteed (3/3 Amanamu options — all shown at Well): 25% increased Magnitude of Ignite if yo... | Minions deal 20% increased Damage if yo... | Remnants you create have 11% increased ...
     step Exact poe2db pool (3 mods): 25% increased Magnitude of Ignite if yo... (100.0%)
     odds 1.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 1.0005
+  desecrate_kurgal_open_p | DESECRATE | Blackblooded + Preserved Collarbone | Omen of the Blackblooded + Preserved Collarbone (Open Prefix) | P3 | 100% (2 Kurgal): 25% increased Freeze Buildup if you've ... | 0.1045d | zero risk
+    hit  1.000000 Guaranteed Kurgal (2 + 1 normal): 25% increased Freeze Buildup if you've ... | +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of the Blackblooded + apply Preserved Collarbone into open P3
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): 25% increased Freeze Buildup if you've ... (100.0%)
+    odds 1.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 1.0005
   desecrate_open_p | DESECRATE | Preserved Collarbone | Preserved Collarbone (0 Omen — Open Prefix) | P3 | Open Prefix (9 mods) | 0.0667d | zero risk
     hit  0.691298 Unveil +57 to maximum Mana | +[+57 to maximum Mana (desecrated)]
     hit  0.235639 Mid Adds 22 to 34 Fire damage to Attacks | +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
@@ -1267,12 +1285,12 @@
   without omen of dextral crystallisation: -[essence_breach_cross] +[] 
   without omen of dextral necromancy: -[desecrate_full_s desecrate_ulaman_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Omen of Dextral Necromancy — dependent move skipped
   without omen of sinistral crystallisation: -[essence_breach] +[] Live price missing for Omen of Sinistral Crystallisation — dependent move skipped
-  without omen of the blackblooded: -[desecrate_kurgal_ancient_open_p] +[] Live price missing for Omen of the Blackblooded — dependent move skipped
-  without omen of the liege: -[desecrate_amanamu_open_p] +[desecrate_kurgal_open_p] Live price missing for Omen of the Liege — dependent move skipped
+  without omen of the blackblooded: -[desecrate_kurgal_open_p desecrate_kurgal_ancient_open_p] +[] Live price missing for Omen of the Blackblooded — dependent move skipped
+  without omen of the liege: -[desecrate_amanamu_open_p] +[] Live price missing for Omen of the Liege — dependent move skipped
   without omen of the sovereign: -[desecrate_ulaman_full_s] +[] Live price missing for Omen of the Sovereign — dependent move skipped
   without orb of annulment: -[annul_dextral] +[] 
   without perfect exalted orb: -[perfect_exalt_open_p catalysed_perfect_exalt_open_p] +[] 
-  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_full_s desecrate_ulaman_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
+  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_kurgal_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_full_s desecrate_ulaman_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
   without void flux: -[void_flux] +[] Live price missing for Void Flux — dependent move skipped
 == phoenix_clutches, base
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
@@ -4463,6 +4481,12 @@
     step 100% guaranteed (3/3 Amanamu options — all shown at Well): 25% increased Magnitude of Ignite if yo... | Minions deal 20% increased Damage if yo... | Remnants you create have 11% increased ...
     step Exact poe2db pool (3 mods): 25% increased Magnitude of Ignite if yo... (100.0%)
     odds 1.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 15.0075
+  desecrate_kurgal_open_p | DESECRATE | Blackblooded + Preserved Collarbone | Omen of the Blackblooded + Preserved Collarbone (Open Prefix) | P3 | 100% (2 Kurgal): 25% increased Freeze Buildup if you've ... | 0.1045d | zero risk
+    hit  1.000000 Guaranteed Kurgal (2 + 1 normal): 25% increased Freeze Buildup if you've ... | +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of the Blackblooded + apply Preserved Collarbone into open P3
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): 25% increased Freeze Buildup if you've ... (100.0%)
+    odds 1.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
   desecrate_open_p | DESECRATE | Preserved Collarbone | Preserved Collarbone (0 Omen — Open Prefix) | P3 | Open Prefix (8 mods) | 0.0667d | zero risk
     hit  0.800110 Unveil +57 to maximum Mana | +[+57 to maximum Mana (desecrated)]
     hit  0.174496 Mid Adds 22 to 34 Fire damage to Attacks | +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
@@ -4730,6 +4754,12 @@
     step 100% guaranteed (3/3 Amanamu options — all shown at Well): 25% increased Magnitude of Ignite if yo... | Minions deal 20% increased Damage if yo... | Remnants you create have 11% increased ...
     step Exact poe2db pool (3 mods): 25% increased Magnitude of Ignite if yo... (100.0%)
     odds 1.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 15.0075
+  desecrate_kurgal_open_p | DESECRATE | Blackblooded + Preserved Collarbone | Omen of the Blackblooded + Preserved Collarbone (Open Prefix) | P3 | 100% (2 Kurgal): 25% increased Freeze Buildup if you've ... | 0.1045d | zero risk
+    hit  1.000000 Guaranteed Kurgal (2 + 1 normal): 25% increased Freeze Buildup if you've ... | +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of the Blackblooded + apply Preserved Collarbone into open P3
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): 25% increased Freeze Buildup if you've ... (100.0%)
+    odds 1.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
   desecrate_open_p | DESECRATE | Preserved Collarbone | Preserved Collarbone (0 Omen — Open Prefix) | P3 | Open Prefix (8 mods) | 0.0667d | zero risk
     hit  0.800110 Unveil +57 to maximum Mana | +[+57 to maximum Mana (desecrated)]
     hit  0.174496 Mid Adds 22 to 34 Fire damage to Attacks | +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
@@ -5058,6 +5088,12 @@
     step 100% guaranteed (3/3 Amanamu options — all shown at Well): 25% increased Magnitude of Ignite if yo... | Minions deal 20% increased Damage if yo... | Remnants you create have 11% increased ...
     step Exact poe2db pool (3 mods): 25% increased Magnitude of Ignite if yo... (100.0%)
     odds 1.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 1.0005
+  desecrate_kurgal_open_p | DESECRATE | Blackblooded + Preserved Collarbone | Omen of the Blackblooded + Preserved Collarbone (Open Prefix) | P3 | 100% (2 Kurgal): 25% increased Freeze Buildup if you've ... | 0.1045d | zero risk
+    hit  1.000000 Guaranteed Kurgal (2 + 1 normal): 25% increased Freeze Buildup if you've ... | +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of the Blackblooded + apply Preserved Collarbone into open P3
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): 25% increased Freeze Buildup if you've ... (100.0%)
+    odds 1.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 1.0005
   desecrate_open_p | DESECRATE | Preserved Collarbone | Preserved Collarbone (0 Omen — Open Prefix) | P3 | Open Prefix (8 mods) | 0.0667d | zero risk
     hit  0.800110 Unveil +57 to maximum Mana | +[+57 to maximum Mana (desecrated)]
     hit  0.174496 Mid Adds 22 to 34 Fire damage to Attacks | +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
@@ -5297,14 +5333,14 @@
   without omen of dextral necromancy: -[desecrate_full_s desecrate_ulaman_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Omen of Dextral Necromancy — dependent move skipped
   without omen of sinistral crystallisation: -[essence_breach] +[] Live price missing for Omen of Sinistral Crystallisation — dependent move skipped
   without omen of sinistral erasure: -[whittle_sinistral_greater_chaos whittle_sinistral_perfect_chaos] +[] 
-  without omen of the blackblooded: -[desecrate_kurgal_ancient_open_p] +[] Live price missing for Omen of the Blackblooded — dependent move skipped
-  without omen of the liege: -[desecrate_amanamu_open_p] +[desecrate_kurgal_open_p] Live price missing for Omen of the Liege — dependent move skipped
+  without omen of the blackblooded: -[desecrate_kurgal_open_p desecrate_kurgal_ancient_open_p] +[] Live price missing for Omen of the Blackblooded — dependent move skipped
+  without omen of the liege: -[desecrate_amanamu_open_p] +[] Live price missing for Omen of the Liege — dependent move skipped
   without omen of the sovereign: -[desecrate_ulaman_full_s] +[] Live price missing for Omen of the Sovereign — dependent move skipped
   without omen of whittling: -[whittle_greater_chaos whittle_perfect_chaos whittle_sinistral_greater_chaos whittle_sinistral_perfect_chaos] +[] Live price missing for Omen of Whittling — dependent move skipped
   without orb of annulment: -[annul_dextral] +[] 
   without perfect chaos orb: -[whittle_perfect_chaos whittle_sinistral_perfect_chaos] +[] 
   without perfect exalted orb: -[perfect_exalt_open_p catalysed_perfect_exalt_open_p] +[] 
-  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_full_s desecrate_ulaman_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
+  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_kurgal_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_full_s desecrate_ulaman_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
   without void flux: -[void_flux] +[] Live price missing for Void Flux — dependent move skipped
 == amethyst_flux_ring, base
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
@@ -5334,6 +5370,12 @@
     step 100% guaranteed (3/3 Amanamu options — all shown at Well): 25% increased Magnitude of Ignite if yo... | Minions deal 20% increased Damage if yo... | Remnants you create have 11% increased ...
     step Exact poe2db pool (3 mods): 25% increased Magnitude of Ignite if yo... (100.0%)
     odds 1.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 15.0075
+  desecrate_kurgal_open_p | DESECRATE | Sinistral Necro + Blackblooded + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Preserved Collarbone (Open Prefix) | P3 | 100% (2 Kurgal): 25% increased Freeze Buildup if you've ... | 0.4863d | zero risk
+    hit  1.000000 Guaranteed Kurgal (2 + 1 normal): 25% increased Freeze Buildup if you've ... | +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Blackblooded + apply Preserved Collarbone into open P3
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): 25% increased Freeze Buildup if you've ... (100.0%)
+    odds 1.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
   desecrate_open_p | DESECRATE | Sinistral Necro + Preserved Collarbone | Omen of Sinistral Necromancy + Preserved Collarbone (Open Prefix) | P3 | Open Prefix (8 mods) | 0.4485d | zero risk
     hit  0.800110 Unveil +57 to maximum Mana | +[+57 to maximum Mana (desecrated)]
     hit  0.174496 Mid Adds 22 to 34 Fire damage to Attacks | +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
@@ -5682,6 +5724,12 @@
     step 100% guaranteed (3/3 Amanamu options — all shown at Well): 25% increased Magnitude of Ignite if yo... | Minions deal 20% increased Damage if yo... | Remnants you create have 11% increased ...
     step Exact poe2db pool (3 mods): 25% increased Magnitude of Ignite if yo... (100.0%)
     odds 1.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 15.0075
+  desecrate_kurgal_open_p | DESECRATE | Sinistral Necro + Blackblooded + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Preserved Collarbone (Open Prefix) | P3 | 100% (2 Kurgal): 25% increased Freeze Buildup if you've ... | 0.4863d | zero risk
+    hit  1.000000 Guaranteed Kurgal (2 + 1 normal): 25% increased Freeze Buildup if you've ... | +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Blackblooded + apply Preserved Collarbone into open P3
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): 25% increased Freeze Buildup if you've ... (100.0%)
+    odds 1.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
   desecrate_open_p | DESECRATE | Sinistral Necro + Preserved Collarbone | Omen of Sinistral Necromancy + Preserved Collarbone (Open Prefix) | P3 | Open Prefix (8 mods) | 0.4485d | zero risk
     hit  0.800110 Unveil +57 to maximum Mana | +[+57 to maximum Mana (desecrated)]
     hit  0.174496 Mid Adds 22 to 34 Fire damage to Attacks | +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
@@ -6040,6 +6088,12 @@
     step 100% guaranteed (3/3 Amanamu options — all shown at Well): 25% increased Magnitude of Ignite if yo... | Minions deal 20% increased Damage if yo... | Remnants you create have 11% increased ...
     step Exact poe2db pool (3 mods): 25% increased Magnitude of Ignite if yo... (100.0%)
     odds 1.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 1.0005
+  desecrate_kurgal_open_p | DESECRATE | Sinistral Necro + Blackblooded + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Preserved Collarbone (Open Prefix) | P3 | 100% (2 Kurgal): 25% increased Freeze Buildup if you've ... | 0.4863d | zero risk
+    hit  1.000000 Guaranteed Kurgal (2 + 1 normal): 25% increased Freeze Buildup if you've ... | +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Blackblooded + apply Preserved Collarbone into open P3
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): 25% increased Freeze Buildup if you've ... (100.0%)
+    odds 1.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 1.0005
   desecrate_open_p | DESECRATE | Sinistral Necro + Preserved Collarbone | Omen of Sinistral Necromancy + Preserved Collarbone (Open Prefix) | P3 | Open Prefix (8 mods) | 0.4485d | zero risk
     hit  0.800110 Unveil +57 to maximum Mana | +[+57 to maximum Mana (desecrated)]
     hit  0.174496 Mid Adds 22 to 34 Fire damage to Attacks | +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
@@ -6406,12 +6460,12 @@
   without omen of greater exaltation: -[greater_exaltation_ps perfect_greater_exaltation_ps catalysed_greater_exaltation_ps catalysed_perfect_greater_exaltation_ps] +[] 
   without omen of sinistral crystallisation: -[essence_breach] +[] Live price missing for Omen of Sinistral Crystallisation — dependent move skipped
   without omen of sinistral exaltation: -[exalt_open_p perfect_exalt_open_p catalysed_exalt_open_p catalysed_perfect_exalt_open_p] +[] Live price missing for Omen of Sinistral Exaltation — dependent move skipped
-  without omen of sinistral necromancy: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p] +[] Live price missing for Omen of Sinistral Necromancy — dependent move skipped
-  without omen of the blackblooded: -[desecrate_kurgal_ancient_open_p] +[] Live price missing for Omen of the Blackblooded — dependent move skipped
-  without omen of the liege: -[desecrate_amanamu_open_p] +[desecrate_kurgal_open_p] Live price missing for Omen of the Liege — dependent move skipped
+  without omen of sinistral necromancy: -[desecrate_amanamu_open_p desecrate_kurgal_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p] +[] Live price missing for Omen of Sinistral Necromancy — dependent move skipped
+  without omen of the blackblooded: -[desecrate_kurgal_open_p desecrate_kurgal_ancient_open_p] +[] Live price missing for Omen of the Blackblooded — dependent move skipped
+  without omen of the liege: -[desecrate_amanamu_open_p] +[] Live price missing for Omen of the Liege — dependent move skipped
   without omen of the sovereign: -[desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s] +[] Live price missing for Omen of the Sovereign — dependent move skipped
   without perfect exalted orb: -[perfect_exalt_open_p perfect_exalt_open_s perfect_greater_exaltation_ps catalysed_perfect_exalt_open_p catalysed_perfect_exalt_open_s catalysed_perfect_greater_exaltation_ps] +[] 
-  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
+  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_kurgal_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
   without void flux: -[void_flux] +[] Live price missing for Void Flux — dependent move skipped
 == quiver_one_life, base
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
@@ -6652,6 +6706,12 @@
     step 100% guaranteed (3/3 Amanamu options — all shown at Well): 25% increased Magnitude of Ignite if yo... | Minions deal 20% increased Damage if yo... | Remnants you create have 11% increased ...
     step Exact poe2db pool (3 mods): 25% increased Magnitude of Ignite if yo... (100.0%)
     odds 1.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 15.0075
+  desecrate_kurgal_open_p | DESECRATE | Sinistral Necro + Blackblooded + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Preserved Collarbone (Open Prefix) | P2 | 100% (2 Kurgal): 25% increased Freeze Buildup if you've ... | 0.4863d | zero risk
+    hit  1.000000 Guaranteed Kurgal (2 + 1 normal): 25% increased Freeze Buildup if you've ... | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Blackblooded + apply Preserved Collarbone into open P2
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): 25% increased Freeze Buildup if you've ... (100.0%)
+    odds 1.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
   desecrate_open_p | DESECRATE | Sinistral Necro + Preserved Collarbone | Omen of Sinistral Necromancy + Preserved Collarbone (Open Prefix) | P2 | Open Prefix (10 mods) | 0.4485d | zero risk
     hit  0.607563 Unveil Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
     hit  0.120776 Mid +84 to maximum Life | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+84 to maximum Life (desecrated)]
@@ -6990,6 +7050,12 @@
     odds 0.135100 +44 to maximum Energy Shield worth 90.0000
     odds 0.432400 +84 to maximum Life worth 45.0000
     odds 0.432400 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
+  desecrate_amanamu_open_p | DESECRATE | Sinistral Necro + Liege + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Liege + Preserved Collarbone (Open Prefix) | P2 | 100% (3 Amanamu): 25% increased Magnitude of Ignite if yo... | 0.4521d | zero risk
+    hit  1.000000 Guaranteed (3/3 Amanamu): 25% increased Magnitude of Ignite if yo... | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Liege + apply Preserved Collarbone into open P2
+    step 100% guaranteed (3/3 Amanamu options — all shown at Well): 25% increased Magnitude of Ignite if yo... | Minions deal 20% increased Damage if yo... | Remnants you create have 11% increased ...
+    step Exact poe2db pool (3 mods): 25% increased Magnitude of Ignite if yo... (100.0%)
+    odds 1.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 15.0075
   desecrate_open_p | DESECRATE | Sinistral Necro + Preserved Collarbone | Omen of Sinistral Necromancy + Preserved Collarbone (Open Prefix) | P2 | Open Prefix (10 mods) | 0.4485d | zero risk
     hit  0.290181 Unveil +44 to maximum Energy Shield | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+44 to maximum Energy Shield (desecrated)]
     hit  0.562570 Mid +64 to maximum Life | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+64 to maximum Life (desecrated)]
@@ -7365,6 +7431,12 @@
     step 100% guaranteed (3/3 Amanamu options — all shown at Well): 25% increased Magnitude of Ignite if yo... | Minions deal 20% increased Damage if yo... | Remnants you create have 11% increased ...
     step Exact poe2db pool (3 mods): 25% increased Magnitude of Ignite if yo... (100.0%)
     odds 1.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 1.0005
+  desecrate_kurgal_open_p | DESECRATE | Sinistral Necro + Blackblooded + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Preserved Collarbone (Open Prefix) | P2 | 100% (2 Kurgal): 25% increased Freeze Buildup if you've ... | 0.4863d | zero risk
+    hit  1.000000 Guaranteed Kurgal (2 + 1 normal): 25% increased Freeze Buildup if you've ... | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Blackblooded + apply Preserved Collarbone into open P2
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): 25% increased Freeze Buildup if you've ... (100.0%)
+    odds 1.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 1.0005
   desecrate_open_p | DESECRATE | Sinistral Necro + Preserved Collarbone | Omen of Sinistral Necromancy + Preserved Collarbone (Open Prefix) | P2 | Open Prefix (10 mods) | 0.4485d | zero risk
     hit  0.607563 Unveil Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
     hit  0.120776 Mid +84 to maximum Life | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+84 to maximum Life (desecrated)]
@@ -7715,12 +7787,12 @@
   without omen of greater exaltation: -[greater_exaltation_mixed perfect_greater_exaltation_mixed greater_exaltation_sin_2p perfect_greater_exaltation_sin_2p catalysed_greater_exaltation_mixed catalysed_perfect_greater_exaltation_mixed catalysed_greater_exaltation_sin_2p catalysed_perfect_greater_exaltation_sin_2p] +[] 
   without omen of sinistral crystallisation: -[essence_breach] +[] Live price missing for Omen of Sinistral Crystallisation — dependent move skipped
   without omen of sinistral exaltation: -[exalt_open_p perfect_exalt_open_p greater_exaltation_sin_2p perfect_greater_exaltation_sin_2p catalysed_exalt_open_p catalysed_perfect_exalt_open_p catalysed_greater_exaltation_sin_2p catalysed_perfect_greater_exaltation_sin_2p] +[] Live price missing for Omen of Sinistral Exaltation — dependent move skipped
-  without omen of sinistral necromancy: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p] +[] Live price missing for Omen of Sinistral Necromancy — dependent move skipped
-  without omen of the blackblooded: -[desecrate_kurgal_ancient_open_p] +[] Live price missing for Omen of the Blackblooded — dependent move skipped
-  without omen of the liege: -[desecrate_amanamu_open_p] +[desecrate_kurgal_open_p] Live price missing for Omen of the Liege — dependent move skipped
+  without omen of sinistral necromancy: -[desecrate_amanamu_open_p desecrate_kurgal_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p] +[] Live price missing for Omen of Sinistral Necromancy — dependent move skipped
+  without omen of the blackblooded: -[desecrate_kurgal_open_p desecrate_kurgal_ancient_open_p] +[] Live price missing for Omen of the Blackblooded — dependent move skipped
+  without omen of the liege: -[desecrate_amanamu_open_p] +[] Live price missing for Omen of the Liege — dependent move skipped
   without omen of the sovereign: -[desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s] +[] Live price missing for Omen of the Sovereign — dependent move skipped
   without perfect exalted orb: -[perfect_exalt_open_p perfect_exalt_open_s perfect_greater_exaltation_mixed perfect_greater_exaltation_sin_2p catalysed_perfect_exalt_open_p catalysed_perfect_exalt_open_s catalysed_perfect_greater_exaltation_mixed catalysed_perfect_greater_exaltation_sin_2p] +[] 
-  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
+  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_kurgal_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
   without void flux: -[void_flux] +[] Live price missing for Void Flux — dependent move skipped
 == ring_open_prefixes, base
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
@@ -7747,6 +7819,12 @@
     step 100% guaranteed (3/3 Amanamu options — all shown at Well): 25% increased Magnitude of Ignite if yo... | Minions deal 20% increased Damage if yo... | Remnants you create have 11% increased ...
     step Exact poe2db pool (3 mods): 25% increased Magnitude of Ignite if yo... (100.0%)
     odds 1.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 15.0075
+  desecrate_kurgal_open_p | DESECRATE | Blackblooded + Preserved Collarbone | Omen of the Blackblooded + Preserved Collarbone (Open Prefix) | P1 | 100% (2 Kurgal): 25% increased Freeze Buildup if you've ... | 0.1045d | zero risk
+    hit  1.000000 Guaranteed Kurgal (2 + 1 normal): 25% increased Freeze Buildup if you've ... | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of the Blackblooded + apply Preserved Collarbone into open P1
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): 25% increased Freeze Buildup if you've ... (100.0%)
+    odds 1.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
   desecrate_open_p | DESECRATE | Preserved Collarbone | Preserved Collarbone (0 Omen — Open Prefix) | P1 | Open Prefix (11 mods) | 0.0667d | zero risk
     hit  0.514694 Unveil +57 to maximum Mana | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[+57 to maximum Mana (desecrated)]
     hit  0.279912 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
@@ -7995,6 +8073,12 @@
     odds 0.096200 +44 to maximum Energy Shield worth 90.0000
     odds 0.307700 +84 to maximum Life worth 45.0000
     odds 0.596200 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
+  desecrate_amanamu_open_p | DESECRATE | Liege + Preserved Collarbone | Omen of the Liege + Preserved Collarbone (Open Prefix) | P1 | 100% (3 Amanamu): 25% increased Magnitude of Ignite if yo... | 0.0703d | zero risk
+    hit  1.000000 Guaranteed (3/3 Amanamu): 25% increased Magnitude of Ignite if yo... | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (desecrated)]
+    step Activate Omen of the Liege + apply Preserved Collarbone into open P1
+    step 100% guaranteed (3/3 Amanamu options — all shown at Well): 25% increased Magnitude of Ignite if yo... | Minions deal 20% increased Damage if yo... | Remnants you create have 11% increased ...
+    step Exact poe2db pool (3 mods): 25% increased Magnitude of Ignite if yo... (100.0%)
+    odds 1.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 15.0075
   desecrate_open_p | DESECRATE | Preserved Collarbone | Preserved Collarbone (0 Omen — Open Prefix) | P1 | Open Prefix (11 mods) | 0.0667d | zero risk
     hit  0.195901 Unveil +44 to maximum Energy Shield | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[+44 to maximum Energy Shield (desecrated)]
     hit  0.474964 Mid +64 to maximum Life | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[+64 to maximum Life (desecrated)]
@@ -8310,6 +8394,12 @@
     step 100% guaranteed (3/3 Amanamu options — all shown at Well): 25% increased Magnitude of Ignite if yo... | Minions deal 20% increased Damage if yo... | Remnants you create have 11% increased ...
     step Exact poe2db pool (3 mods): 25% increased Magnitude of Ignite if yo... (100.0%)
     odds 1.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 1.0005
+  desecrate_kurgal_open_p | DESECRATE | Blackblooded + Preserved Collarbone | Omen of the Blackblooded + Preserved Collarbone (Open Prefix) | P1 | 100% (2 Kurgal): 25% increased Freeze Buildup if you've ... | 0.1045d | zero risk
+    hit  1.000000 Guaranteed Kurgal (2 + 1 normal): 25% increased Freeze Buildup if you've ... | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of the Blackblooded + apply Preserved Collarbone into open P1
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): 25% increased Freeze Buildup if you've ... (100.0%)
+    odds 1.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 1.0005
   desecrate_open_p | DESECRATE | Preserved Collarbone | Preserved Collarbone (0 Omen — Open Prefix) | P1 | Open Prefix (11 mods) | 0.0667d | zero risk
     hit  0.514694 Unveil +57 to maximum Mana | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[+57 to maximum Mana (desecrated)]
     hit  0.279912 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 3) }] -[+27(25-30) to Intelligence] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Intelligence] +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
@@ -8565,12 +8655,12 @@
   without omen of catalysing exaltation: -[catalysed_exalt_open_p catalysed_perfect_exalt_open_p catalysed_greater_exaltation_2p catalysed_perfect_greater_exaltation_2p] +[] 
   without omen of dextral necromancy: -[desecrate_full_s desecrate_ulaman_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Omen of Dextral Necromancy — dependent move skipped
   without omen of greater exaltation: -[greater_exaltation_2p perfect_greater_exaltation_2p catalysed_greater_exaltation_2p catalysed_perfect_greater_exaltation_2p] +[] 
-  without omen of the blackblooded: -[desecrate_kurgal_ancient_open_p] +[] Live price missing for Omen of the Blackblooded — dependent move skipped
-  without omen of the liege: -[desecrate_amanamu_open_p] +[desecrate_kurgal_open_p] Live price missing for Omen of the Liege — dependent move skipped
+  without omen of the blackblooded: -[desecrate_kurgal_open_p desecrate_kurgal_ancient_open_p] +[] Live price missing for Omen of the Blackblooded — dependent move skipped
+  without omen of the liege: -[desecrate_amanamu_open_p] +[] Live price missing for Omen of the Liege — dependent move skipped
   without omen of the sovereign: -[desecrate_ulaman_full_s] +[] Live price missing for Omen of the Sovereign — dependent move skipped
   without orb of annulment: -[annul_dextral] +[] 
   without perfect exalted orb: -[perfect_exalt_open_p perfect_greater_exaltation_2p catalysed_perfect_exalt_open_p catalysed_perfect_greater_exaltation_2p] +[] 
-  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_full_s desecrate_ulaman_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
+  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_kurgal_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_full_s desecrate_ulaman_full_s desecrate_ancient_full_s desecrate_echoes_full_s desecrate_ancient_echoes_full_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
   without void flux: -[void_flux] +[] Live price missing for Void Flux — dependent move skipped
 == ring_one_life_low, base
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
@@ -8598,6 +8688,12 @@
     step 100% guaranteed (3/3 Amanamu options — all shown at Well): 25% increased Magnitude of Ignite if yo... | Minions deal 20% increased Damage if yo... | Remnants you create have 11% increased ...
     step Exact poe2db pool (3 mods): 25% increased Magnitude of Ignite if yo... (100.0%)
     odds 1.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 15.0075
+  desecrate_kurgal_open_p | DESECRATE | Sinistral Necro + Blackblooded + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Preserved Collarbone (Open Prefix) | P2 | 100% (2 Kurgal): 25% increased Freeze Buildup if you've ... | 0.4863d | zero risk
+    hit  1.000000 Guaranteed Kurgal (2 + 1 normal): 25% increased Freeze Buildup if you've ... | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Blackblooded + apply Preserved Collarbone into open P2
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): 25% increased Freeze Buildup if you've ... (100.0%)
+    odds 1.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
   desecrate_open_p | DESECRATE | Sinistral Necro + Preserved Collarbone | Omen of Sinistral Necromancy + Preserved Collarbone (Open Prefix) | P2 | Open Prefix (9 mods) | 0.4485d | zero risk
     hit  0.691298 Unveil +57 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+57 to maximum Mana (desecrated)]
     hit  0.235639 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
@@ -8987,6 +9083,12 @@
     step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): +44 to maximum Energy Shield (13.9%) · 25% increased Freeze Buildup if you've ... (86.1%)
     odds 0.138900 +44 to maximum Energy Shield worth 90.0000
     odds 0.861100 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
+  desecrate_amanamu_open_p | DESECRATE | Sinistral Necro + Liege + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Liege + Preserved Collarbone (Open Prefix) | P2 | 100% (3 Amanamu): 25% increased Magnitude of Ignite if yo... | 0.4521d | zero risk
+    hit  1.000000 Guaranteed (3/3 Amanamu): 25% increased Magnitude of Ignite if yo... | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Liege + apply Preserved Collarbone into open P2
+    step 100% guaranteed (3/3 Amanamu options — all shown at Well): 25% increased Magnitude of Ignite if yo... | Minions deal 20% increased Damage if yo... | Remnants you create have 11% increased ...
+    step Exact poe2db pool (3 mods): 25% increased Magnitude of Ignite if yo... (100.0%)
+    odds 1.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 15.0075
   desecrate_open_p | DESECRATE | Sinistral Necro + Preserved Collarbone | Omen of Sinistral Necromancy + Preserved Collarbone (Open Prefix) | P2 | Open Prefix (9 mods) | 0.4485d | zero risk
     hit  0.295440 Unveil +44 to maximum Energy Shield | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+44 to maximum Energy Shield (desecrated)]
     miss 0.704560 Miss +57 to maximum Mana | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+57 to maximum Mana (desecrated)]
@@ -9360,6 +9462,12 @@
     step 100% guaranteed (3/3 Amanamu options — all shown at Well): 25% increased Magnitude of Ignite if yo... | Minions deal 20% increased Damage if yo... | Remnants you create have 11% increased ...
     step Exact poe2db pool (3 mods): 25% increased Magnitude of Ignite if yo... (100.0%)
     odds 1.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 1.0005
+  desecrate_kurgal_open_p | DESECRATE | Sinistral Necro + Blackblooded + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Preserved Collarbone (Open Prefix) | P2 | 100% (2 Kurgal): 25% increased Freeze Buildup if you've ... | 0.4863d | zero risk
+    hit  1.000000 Guaranteed Kurgal (2 + 1 normal): 25% increased Freeze Buildup if you've ... | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Blackblooded + apply Preserved Collarbone into open P2
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): 25% increased Freeze Buildup if you've ... (100.0%)
+    odds 1.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 1.0005
   desecrate_open_p | DESECRATE | Sinistral Necro + Preserved Collarbone | Omen of Sinistral Necromancy + Preserved Collarbone (Open Prefix) | P2 | Open Prefix (9 mods) | 0.4485d | zero risk
     hit  0.691298 Unveil +57 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+57 to maximum Mana (desecrated)]
     hit  0.235639 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
@@ -9761,12 +9869,12 @@
   without omen of greater exaltation: -[greater_exaltation_mixed perfect_greater_exaltation_mixed greater_exaltation_sin_2p perfect_greater_exaltation_sin_2p greater_exaltation_dex_2s perfect_greater_exaltation_dex_2s catalysed_greater_exaltation_mixed catalysed_perfect_greater_exaltation_mixed catalysed_greater_exaltation_sin_2p catalysed_perfect_greater_exaltation_sin_2p catalysed_greater_exaltation_dex_2s catalysed_perfect_greater_exaltation_dex_2s] +[] 
   without omen of sinistral crystallisation: -[essence_breach] +[] Live price missing for Omen of Sinistral Crystallisation — dependent move skipped
   without omen of sinistral exaltation: -[exalt_open_p perfect_exalt_open_p greater_exaltation_sin_2p perfect_greater_exaltation_sin_2p catalysed_exalt_open_p catalysed_perfect_exalt_open_p catalysed_greater_exaltation_sin_2p catalysed_perfect_greater_exaltation_sin_2p] +[] Live price missing for Omen of Sinistral Exaltation — dependent move skipped
-  without omen of sinistral necromancy: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p] +[] Live price missing for Omen of Sinistral Necromancy — dependent move skipped
-  without omen of the blackblooded: -[desecrate_kurgal_ancient_open_p] +[] Live price missing for Omen of the Blackblooded — dependent move skipped
-  without omen of the liege: -[desecrate_amanamu_open_p] +[desecrate_kurgal_open_p] Live price missing for Omen of the Liege — dependent move skipped
+  without omen of sinistral necromancy: -[desecrate_amanamu_open_p desecrate_kurgal_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p] +[] Live price missing for Omen of Sinistral Necromancy — dependent move skipped
+  without omen of the blackblooded: -[desecrate_kurgal_open_p desecrate_kurgal_ancient_open_p] +[] Live price missing for Omen of the Blackblooded — dependent move skipped
+  without omen of the liege: -[desecrate_amanamu_open_p] +[] Live price missing for Omen of the Liege — dependent move skipped
   without omen of the sovereign: -[desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s] +[] Live price missing for Omen of the Sovereign — dependent move skipped
   without perfect exalted orb: -[perfect_exalt_open_p perfect_exalt_open_s perfect_greater_exaltation_mixed perfect_greater_exaltation_sin_2p perfect_greater_exaltation_dex_2s catalysed_perfect_exalt_open_p catalysed_perfect_exalt_open_s catalysed_perfect_greater_exaltation_mixed catalysed_perfect_greater_exaltation_sin_2p catalysed_perfect_greater_exaltation_dex_2s] +[] 
-  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
+  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_kurgal_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
   without void flux: -[void_flux] +[] Live price missing for Void Flux — dependent move skipped
 == ring_already_desecrated, base
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
@@ -14542,6 +14650,12 @@
     step 100% guaranteed (3/3 Amanamu options — all shown at Well): 25% increased Magnitude of Ignite if yo... | Minions deal 20% increased Damage if yo... | Remnants you create have 11% increased ...
     step Exact poe2db pool (3 mods): 25% increased Magnitude of Ignite if yo... (100.0%)
     odds 1.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 15.0075
+  desecrate_kurgal_open_p | DESECRATE | Sinistral Necro + Blackblooded + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Preserved Collarbone (Open Prefix) | P2 | 100% (2 Kurgal): 25% increased Freeze Buildup if you've ... | 0.4863d | zero risk
+    hit  1.000000 Guaranteed Kurgal (2 + 1 normal): 25% increased Freeze Buildup if you've ... | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Blackblooded + apply Preserved Collarbone into open P2
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): 25% increased Freeze Buildup if you've ... (100.0%)
+    odds 1.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
   desecrate_open_p | DESECRATE | Sinistral Necro + Preserved Collarbone | Omen of Sinistral Necromancy + Preserved Collarbone (Open Prefix) | P2 | Open Prefix (9 mods) | 0.4485d | zero risk
     hit  0.691298 Unveil +57 to maximum Mana | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+57 to maximum Mana (desecrated)]
     hit  0.235639 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
@@ -14965,6 +15079,12 @@
     step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): +44 to maximum Energy Shield (13.9%) · 25% increased Freeze Buildup if you've ... (86.1%)
     odds 0.138900 +44 to maximum Energy Shield worth 90.0000
     odds 0.861100 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 15.0075
+  desecrate_amanamu_open_p | DESECRATE | Sinistral Necro + Liege + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Liege + Preserved Collarbone (Open Prefix) | P2 | 100% (3 Amanamu): 25% increased Magnitude of Ignite if yo... | 0.4521d | zero risk
+    hit  1.000000 Guaranteed (3/3 Amanamu): 25% increased Magnitude of Ignite if yo... | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Liege + apply Preserved Collarbone into open P2
+    step 100% guaranteed (3/3 Amanamu options — all shown at Well): 25% increased Magnitude of Ignite if yo... | Minions deal 20% increased Damage if yo... | Remnants you create have 11% increased ...
+    step Exact poe2db pool (3 mods): 25% increased Magnitude of Ignite if yo... (100.0%)
+    odds 1.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 15.0075
   desecrate_open_p | DESECRATE | Sinistral Necro + Preserved Collarbone | Omen of Sinistral Necromancy + Preserved Collarbone (Open Prefix) | P2 | Open Prefix (9 mods) | 0.4485d | zero risk
     hit  0.295440 Unveil +44 to maximum Energy Shield | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+44 to maximum Energy Shield (desecrated)]
     miss 0.704560 Miss +57 to maximum Mana | removes x1.0000 | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+57 to maximum Mana (desecrated)]
@@ -15367,6 +15487,12 @@
     step 100% guaranteed (3/3 Amanamu options — all shown at Well): 25% increased Magnitude of Ignite if yo... | Minions deal 20% increased Damage if yo... | Remnants you create have 11% increased ...
     step Exact poe2db pool (3 mods): 25% increased Magnitude of Ignite if yo... (100.0%)
     odds 1.000000 25% increased Magnitude of Ignite if you've consumed an Endurance Charge Recently (lord) worth 1.0005
+  desecrate_kurgal_open_p | DESECRATE | Sinistral Necro + Blackblooded + Preserved Collarbone | Omen of Sinistral Necromancy + Omen of the Blackblooded + Preserved Collarbone (Open Prefix) | P2 | 100% (2 Kurgal): 25% increased Freeze Buildup if you've ... | 0.4863d | zero risk
+    hit  1.000000 Guaranteed Kurgal (2 + 1 normal): 25% increased Freeze Buildup if you've ... | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[25% increased Freeze Buildup if you've consumed a Power Charge Recently (desecrated)]
+    step Activate Omen of Sinistral Necromancy + Omen of the Blackblooded + apply Preserved Collarbone into open P2
+    step All 2 Kurgal option(s) guaranteed + 1 normal pool option(s) at Well: 25% increased Freeze Buildup if you've ... | 20% increased Spell Damage while on Ful...
+    step Estimated odds from the poe2db pool (2 mods; assumes Lord mods shown first): 25% increased Freeze Buildup if you've ... (100.0%)
+    odds 1.000000 25% increased Freeze Buildup if you've consumed a Power Charge Recently (lord) worth 1.0005
   desecrate_open_p | DESECRATE | Sinistral Necro + Preserved Collarbone | Omen of Sinistral Necromancy + Preserved Collarbone (Open Prefix) | P2 | Open Prefix (9 mods) | 0.4485d | zero risk
     hit  0.691298 Unveil +57 to maximum Mana | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+57 to maximum Mana (desecrated)]
     hit  0.235639 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
@@ -15788,14 +15914,14 @@
   without omen of dextral necromancy: -[desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] Live price missing for Omen of Dextral Necromancy — dependent move skipped
   without omen of greater exaltation: -[greater_exaltation_mixed perfect_greater_exaltation_mixed greater_exaltation_sin_2p perfect_greater_exaltation_sin_2p greater_exaltation_dex_2s perfect_greater_exaltation_dex_2s catalysed_greater_exaltation_mixed catalysed_perfect_greater_exaltation_mixed catalysed_greater_exaltation_sin_2p catalysed_perfect_greater_exaltation_sin_2p catalysed_greater_exaltation_dex_2s catalysed_perfect_greater_exaltation_dex_2s] +[] 
   without omen of sinistral exaltation: -[exalt_open_p perfect_exalt_open_p greater_exaltation_sin_2p perfect_greater_exaltation_sin_2p catalysed_exalt_open_p catalysed_perfect_exalt_open_p catalysed_greater_exaltation_sin_2p catalysed_perfect_greater_exaltation_sin_2p] +[] Live price missing for Omen of Sinistral Exaltation — dependent move skipped
-  without omen of sinistral necromancy: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p] +[] Live price missing for Omen of Sinistral Necromancy — dependent move skipped
-  without omen of the blackblooded: -[desecrate_kurgal_ancient_open_p] +[] Live price missing for Omen of the Blackblooded — dependent move skipped
-  without omen of the liege: -[desecrate_amanamu_open_p] +[desecrate_kurgal_open_p] Live price missing for Omen of the Liege — dependent move skipped
+  without omen of sinistral necromancy: -[desecrate_amanamu_open_p desecrate_kurgal_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p] +[] Live price missing for Omen of Sinistral Necromancy — dependent move skipped
+  without omen of the blackblooded: -[desecrate_kurgal_open_p desecrate_kurgal_ancient_open_p] +[] Live price missing for Omen of the Blackblooded — dependent move skipped
+  without omen of the liege: -[desecrate_amanamu_open_p] +[] Live price missing for Omen of the Liege — dependent move skipped
   without omen of the sovereign: -[desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s] +[] Live price missing for Omen of the Sovereign — dependent move skipped
   without omen of whittling: -[whittle_greater_chaos whittle_perfect_chaos] +[] Live price missing for Omen of Whittling — dependent move skipped
   without perfect chaos orb: -[perfect_chaos_frac_lone whittle_perfect_chaos] +[] 
   without perfect exalted orb: -[perfect_exalt_open_p perfect_exalt_open_s perfect_greater_exaltation_mixed perfect_greater_exaltation_sin_2p perfect_greater_exaltation_dex_2s catalysed_perfect_exalt_open_p catalysed_perfect_exalt_open_s catalysed_perfect_greater_exaltation_mixed catalysed_perfect_greater_exaltation_sin_2p catalysed_perfect_greater_exaltation_dex_2s] +[] 
-  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
+  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_kurgal_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
 == gloves_normal, base
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged

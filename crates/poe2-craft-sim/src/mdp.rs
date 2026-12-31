@@ -275,6 +275,12 @@ pub struct MdpSpec {
     /// Optional maximum reachable state count guard.
     #[serde(default)]
     pub max_states: Option<usize>,
+    /// Optional explicit Prefix cap override (`0` = use `slot_max_ps(slot_id)`; e.g. `2` for `-1 Prefix Modifier allowed`).
+    #[serde(default)]
+    pub max_p_override: u8,
+    /// Optional explicit Suffix cap override (`0` = use `slot_max_ps(slot_id)`; e.g. `2` for `-1 Suffix Modifier allowed`).
+    #[serde(default)]
+    pub max_s_override: u8,
 }
 
 /// Abstract finite MDP crafting state.
@@ -762,7 +768,17 @@ impl<'a> CraftMdpBuilder<'a> {
                 .map_err(MdpError::UnknownSlot)?;
         let slot_id = slot_key_to_id(&slot_key);
         let slot_cat = slot_category(slot_id);
-        let (max_p, max_s) = slot_max_ps(slot_id);
+        let (def_max_p, def_max_s) = slot_max_ps(slot_id);
+        let max_p = if spec.max_p_override > 0 {
+            spec.max_p_override.max(1)
+        } else {
+            def_max_p
+        };
+        let max_s = if spec.max_s_override > 0 {
+            spec.max_s_override.max(1)
+        } else {
+            def_max_s
+        };
 
         if spec.targets.is_empty() {
             return Err(MdpError::EmptyTargets);
@@ -869,7 +885,7 @@ impl<'a> CraftMdpBuilder<'a> {
         let (start_hp, start_hs) = hit_counts_for(&targets, start_hit_mask);
         let (cap_p, cap_s) = match spec.start_rarity {
             StartRarity::Normal => (0u8, 0u8),
-            StartRarity::Magic => (1u8, 1u8),
+            StartRarity::Magic => (1u8.min(max_p), 1u8.min(max_s)),
             StartRarity::Rare => (max_p, max_s),
         };
         if start_hp + spec.start_junk_p > cap_p {
@@ -1552,7 +1568,7 @@ impl<'a> CraftMdpBuilder<'a> {
 
         let (hp, hs) = self.hit_counts(hit_mask);
         let (cap_p, cap_s) = if new_rarity == RARITY_MAGIC {
-            (1u8, 1u8)
+            (1u8.min(self.max_p), 1u8.min(self.max_s))
         } else {
             (self.max_p, self.max_s)
         };
@@ -2478,7 +2494,7 @@ impl<'a> CraftMdpBuilder<'a> {
         // `crafted_used = true`, `crafted_junk = true`), enabling free full-side Desecration
         // cycling without `Omen of Light`!
         let scrubber_side_opt = if st.fractured == FRAC_2P_JUNK
-            && self.max_p == 3
+            && self.max_p >= 3
             && open_p == 0
             && rem_jp == 1
             && p_hits.is_empty()
@@ -2486,7 +2502,7 @@ impl<'a> CraftMdpBuilder<'a> {
         {
             Some(AffixSide::Prefix)
         } else if st.fractured == FRAC_2S_JUNK
-            && self.max_s == 3
+            && self.max_s >= 3
             && open_s == 0
             && rem_js == 1
             && s_hits.is_empty()
@@ -3668,6 +3684,18 @@ fn validate_spec_scalars(spec: &MdpSpec) -> Result<(), MdpError> {
             reason: format!("must be in 1..=100, got {}", spec.ilvl),
         });
     }
+    if spec.max_p_override > 6 {
+        return Err(MdpError::InvalidParameter {
+            name: "max_p_override".to_string(),
+            reason: format!("must be 0 (slot default) or in 1..=6, got {}", spec.max_p_override),
+        });
+    }
+    if spec.max_s_override > 6 {
+        return Err(MdpError::InvalidParameter {
+            name: "max_s_override".to_string(),
+            reason: format!("must be 0 (slot default) or in 1..=6, got {}", spec.max_s_override),
+        });
+    }
     check_non_neg("recovery.base_cost_div", spec.recovery.base_cost_div)?;
     check_non_neg("recovery.reforge_fee_div", spec.recovery.reforge_fee_div)?;
     check_non_neg("recovery.bailout_value_div", spec.recovery.bailout_value_div)?;
@@ -4523,7 +4551,7 @@ fn solve_mdp_inner(
         let (hp, hs) = builder.hit_counts(seed.hit_mask);
         let (cap_p, cap_s) = match seed.rarity {
             RARITY_NORMAL => (0u8, 0u8),
-            RARITY_MAGIC => (1u8, 1u8),
+            RARITY_MAGIC => (1u8.min(builder.max_p), 1u8.min(builder.max_s)),
             _ => (builder.max_p, builder.max_s),
         };
         if hp + seed.junk_p <= cap_p && hs + seed.junk_s <= cap_s {
@@ -4983,6 +5011,8 @@ mod tests {
             rollouts: 0,
             seed: 42,
             max_states: Some(1000),
+            max_p_override: 0,
+            max_s_override: 0,
         };
 
         let rare_brick = MdpState {
@@ -5199,6 +5229,8 @@ mod tests {
             rollouts: 0,
             seed: 42,
             max_states: None,
+            max_p_override: 0,
+            max_s_override: 0,
         };
 
         assert!(
@@ -5371,6 +5403,8 @@ mod tests {
             rollouts: 0,
             seed: 42,
             max_states: None,
+            max_p_override: 0,
+            max_s_override: 0,
         };
 
         // 1. Unfractured 3P/2S (1 prefix hit + 2 prefix junk, 2 suffix junk -> open_p=0, open_s=1):
@@ -5521,5 +5555,206 @@ mod tests {
         // 4. Full MDP solve with full-side Necromancy enabled converges with residual < 1e-10.
         let sol = solve_mdp(&db, &spec_1f, &pr).expect("1-frac MDP with full-side necro solves");
         assert!(sol.bellman_residual < 1e-10, "residual={}", sol.bellman_residual);
+    }
+
+    #[test]
+    fn mdp_respects_max_p_override_2_on_2p3s_rare_and_never_recommends_exalt() {
+        let db = Poe2Db::load_from_str(
+            r#"{
+              "Amulet": {
+                "prefix": [
+                  {"family": "BaseSpirit", "tags": ["spirit"], "tiers": [
+                    {"ilvl": 75, "weight": 300, "weight_known": true, "str": "+(47—50) to Spirit", "name": "Spirit's"},
+                    {"ilvl": 65, "weight": 400, "weight_known": true, "str": "+(43—46) to Spirit", "name": "Ghostly"}
+                  ]},
+                  {"family": "IncreasedLife", "tags": ["life"], "tiers": [
+                    {"ilvl": 75, "weight": 1000, "weight_known": true, "str": "+(80—90) to maximum Life", "name": "Athlete's"}
+                  ]},
+                  {"family": "EnergyShield", "tags": ["defences"], "tiers": [
+                    {"ilvl": 72, "weight": 1000, "weight_known": true, "str": "+(40—49) to maximum Energy Shield", "name": "Blazing"}
+                  ]},
+                  {"family": "IncreasedArmourPercent", "tags": ["defences"], "tiers": [
+                    {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "(27—32)% increased Armour", "name": "Buttressed"}
+                  ]}
+                ],
+                "suffix": [
+                  {"family": "IncreaseSocketedGemLevel", "tags": ["attack", "gem"], "tiers": [
+                    {"ilvl": 75, "weight": 150, "weight_known": true, "str": "+3 to Level of all Melee Skills", "name": "of the Warlord"}
+                  ]},
+                  {"family": "FireResistance", "tags": ["fire", "resistance"], "tiers": [
+                    {"ilvl": 72, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Fire Resistance", "name": "of Magma"}
+                  ]},
+                  {"family": "Dexterity", "tags": ["attribute"], "tiers": [
+                    {"ilvl": 60, "weight": 1000, "weight_known": true, "str": "+(21—24) to Dexterity", "name": "of the Panther"}
+                  ]},
+                  {"family": "Intelligence", "tags": ["attribute"], "tiers": [
+                    {"ilvl": 70, "weight": 1000, "weight_known": true, "str": "+(28—30) to Intelligence", "name": "of the Savant"}
+                  ]}
+                ],
+                "desecrated_prefix": [],
+                "desecrated_suffix": [],
+                "essence": [],
+                "perfect_essence": [
+                  {"gen": "prefix", "ilvl": 72, "name": "Essence of the Breach", "family": "LocalMaximumQuality", "is_alloy": false, "str": "+20% to Maximum Quality"}
+                ]
+              }
+            }"#,
+        )
+        .expect("valid Amulet db");
+
+        let mut pr = SolverPrices::test_fixture();
+        pr.insert("Exalted Orb", 0.005);
+        pr.insert("Greater Exalted Orb", 0.017);
+        pr.insert("Perfect Exalted Orb", 0.25);
+        pr.insert("Chaos Orb", 0.05);
+        pr.insert("Greater Chaos Orb", 0.20);
+        pr.insert("Orb of Annulment", 0.15);
+        pr.insert("Essence of the Breach", 0.15);
+        pr.insert("Omen of Sinistral Crystallisation", 0.15);
+        pr.insert("Omen of Dextral Crystallisation", 0.35);
+
+        // 1. 2P/3S Rare Amulet with `max_p_override = 2` (Lament Amulet `-1 Prefix Modifier allowed`):
+        //    `2P/3S` is FULL (0 open P, 0 open S) -> ZERO Exalt actions may be generated or chosen!
+        let spec_2p = MdpSpec {
+            name: "Lament Amulet 2P/3S".into(),
+            slot_key: "Amulet".into(),
+            ilvl: 81,
+            start_rarity: StartRarity::Normal,
+            start_hits: Vec::new(),
+            start_junk_p: 0,
+            start_junk_s: 0,
+            start_desec_state: DESEC_NONE,
+            start_fractured: FRAC_NONE,
+            start_crafted_used: false,
+            targets: vec![
+                TargetModSpec {
+                    label: "Breach".into(),
+                    side: AffixSide::Prefix,
+                    families: vec!["LocalMaximumQuality".into()],
+                    max_tier: None,
+                    allow_desecrated: true,
+                    allow_essence: true,
+                },
+                TargetModSpec {
+                    label: "T2 Spirit".into(),
+                    side: AffixSide::Prefix,
+                    families: vec!["BaseSpirit".into()],
+                    max_tier: Some(2),
+                    allow_desecrated: true,
+                    allow_essence: true,
+                },
+                TargetModSpec {
+                    label: "+3 Melee".into(),
+                    side: AffixSide::Suffix,
+                    families: vec!["IncreaseSocketedGemLevel".into()],
+                    max_tier: Some(1),
+                    allow_desecrated: true,
+                    allow_essence: true,
+                },
+            ],
+            recovery: RecoveryConfig {
+                base_cost_div: 0.25,
+                recycle_3_to_1: true,
+                ..RecoveryConfig::default()
+            },
+            market_price_div: Some(15.0),
+            allow_catalysts: false,
+            allow_desecrate: true,
+            allow_lord_omens: false,
+            allow_annul: true,
+            allow_chaos: true,
+            allow_omen_of_light: true,
+            allow_essences: true,
+            allow_fracture: false,
+            side_split: false,
+            rollouts: 0,
+            seed: 42,
+            max_states: Some(12_000),
+            max_p_override: 2,
+            max_s_override: 0,
+        };
+
+        let st_2p3s = MdpState {
+            rarity: RARITY_RARE,
+            hit_mask: 0,
+            junk_p: 2,
+            junk_s: 3,
+            desec_state: DESEC_NONE,
+            fractured: FRAC_NONE,
+            crafted_used: false,
+            crafted_junk: false,
+        };
+        let mut builder = CraftMdpBuilder::new(&db, &spec_2p, &pr, &[]).expect("2P builder");
+        assert_eq!((builder.max_p, builder.max_s), (2, 3));
+        assert_eq!(builder.open_slots_rare(st_2p3s), (0, 0));
+
+        let acts_2p3s = builder.actions_for(st_2p3s);
+        assert!(
+            acts_2p3s
+                .iter()
+                .all(|a| !a.name.to_ascii_lowercase().contains("exalt")),
+            "2P/3S Rare with max_p_override=2 must NEVER emit any Exalt action, got: {:?}",
+            acts_2p3s.iter().map(|a| &a.name).collect::<Vec<_>>()
+        );
+
+        let (sol, full_policy) =
+            solve_mdp_with_full_policy_and_seed(&db, &spec_2p, &pr, Some(st_2p3s))
+                .expect("2P/3S Lament Amulet MDP solves");
+        assert!(sol.bellman_residual < 1e-10);
+        let row_2p3s = full_policy
+            .get(&st_2p3s)
+            .expect("full_policy must contain seeded 2P/3S state");
+        assert!(
+            !row_2p3s.action.to_ascii_lowercase().contains("exalt"),
+            "2P/3S Rare with max_p_override=2 must NEVER recommend Exalt, got: {}",
+            row_2p3s.action
+        );
+        // No reachable state in the entire policy may ever exceed 2 prefixes!
+        for st in full_policy.keys() {
+            let (hp, _) = builder.hit_counts(st.hit_mask);
+            assert!(
+                hp + st.junk_p <= 2,
+                "state exceeded max_p_override=2: {st:?} (hp={hp})"
+            );
+        }
+
+        // 2. 1P/3S Rare with max_p_override=2 HAS 1 open Prefix -> Exalt IS legal and lands on 2P/3S only.
+        let st_1p3s = MdpState {
+            junk_p: 1,
+            ..st_2p3s
+        };
+        assert_eq!(builder.open_slots_rare(st_1p3s), (1, 0));
+        let acts_1p3s = builder.actions_for(st_1p3s);
+        let exalt_1p3s = acts_1p3s
+            .iter()
+            .find(|a| a.name == "Greater Exalted Orb")
+            .expect("1P/3S Rare with max_p_override=2 must allow Greater Exalted Orb on P2");
+        for &(nxt, _) in &exalt_1p3s.transitions {
+            let (hp, hs) = builder.hit_counts(nxt.hit_mask);
+            assert_eq!(hp + nxt.junk_p, 2, "Exalt from 1P/3S must produce 2P/3S: {nxt:?}");
+            assert_eq!(hs + nxt.junk_s, 3);
+        }
+
+        // 3. Impossible 3-Prefix target spec on a max_p_override=2 Amulet returns TooManyTargetSlots.
+        let mut spec_3p_impossible = spec_2p.clone();
+        spec_3p_impossible.targets[2] = TargetModSpec {
+            label: "T1 Life".into(),
+            side: AffixSide::Prefix,
+            families: vec!["IncreasedLife".into()],
+            max_tier: Some(1),
+            allow_desecrated: true,
+            allow_essence: true,
+        };
+        assert!(
+            matches!(
+                solve_mdp(&db, &spec_3p_impossible, &pr),
+                Err(MdpError::TooManyTargetSlots {
+                    side,
+                    count: 3,
+                    max: 2,
+                }) if side == "prefix"
+            ),
+            "3 Prefix targets on max_p_override=2 must error with TooManyTargetSlots"
+        );
     }
 }

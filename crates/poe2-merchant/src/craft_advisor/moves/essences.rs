@@ -231,23 +231,24 @@ pub(super) fn breach_with_mode(
                     }
                 },
             );
+            let mp = prefixes.max;
             let (short_name, action_label, step) = if needs_omen {
                 (
-                    "Sinistral Cryst + Breach",
-                    "Omen of Sinistral Crystallisation + Essence of the Breach",
-                    "Activate Omen of Sinistral Crystallisation so Breach removes a Prefix (protects Suffixes)",
+                    "Sinistral Cryst + Breach".to_string(),
+                    "Omen of Sinistral Crystallisation + Essence of the Breach".to_string(),
+                    "Activate Omen of Sinistral Crystallisation so Breach removes a Prefix (protects Suffixes)".to_string(),
                 )
             } else if prefixes.open_slots() == 0 {
                 (
-                    "Essence of the Breach",
-                    "Essence of the Breach (0 Omen — 3/3 Prefixes full)",
-                    "Apply Essence of the Breach directly (3/3 Prefixes full -> 0 Omen needed)",
+                    "Essence of the Breach".to_string(),
+                    format!("Essence of the Breach (0 Omen — {mp}/{mp} Prefixes full)"),
+                    format!("Apply Essence of the Breach directly ({mp}/{mp} Prefixes full -> 0 Omen needed)"),
                 )
             } else {
                 (
-                    "Essence of the Breach",
-                    "Essence of the Breach (0 Omen — no unfractured Suffixes)",
-                    "Apply Essence of the Breach directly (no unfractured Suffixes -> 0 Omen needed)",
+                    "Essence of the Breach".to_string(),
+                    "Essence of the Breach (0 Omen — no unfractured Suffixes)".to_string(),
+                    "Apply Essence of the Breach directly (no unfractured Suffixes -> 0 Omen needed)".to_string(),
                 )
             };
             let unrev_p_cnt = prefixes
@@ -256,7 +257,7 @@ pub(super) fn breach_with_mode(
                 .filter(|&&i| is_unrevealed_mod(&parsed.mods[i]))
                 .count();
             let mut plan_steps = vec![
-                step.to_string(),
+                step,
                 format!("Apply ~{cat_count}x {catalyst} to reach Q{target_q}% ({target_label})"),
             ];
             if unrev_p_cnt > 0 {
@@ -267,8 +268,8 @@ pub(super) fn breach_with_mode(
             }
             moves.push(CandidateMove {
                 move_id: "essence_breach".to_string(),
-                short_name: short_name.to_string(),
-                action_label: action_label.to_string(),
+                short_name,
+                action_label,
                 badge: "BREACH".to_string(),
                 target_slot: removal_slot(ctx, prefixes),
                 target_mod: format!("{} -> +20% Max Quality", removes_one_of(prefixes)),
@@ -418,23 +419,24 @@ pub(super) fn horror_with_mode(
                 },
                 |removed| add_horror_and_project_runes(ctx.item_text, parsed, Some(removed)),
             );
+            let ms = suffixes.max;
             let (short_name, action_label, step) = if needs_omen {
                 (
-                    "Dextral Cryst + Horror",
-                    "Omen of Dextral Crystallisation + Essence of Horror",
-                    "Activate Omen of Dextral Crystallisation so Horror removes a Suffix (protects Prefixes)",
+                    "Dextral Cryst + Horror".to_string(),
+                    "Omen of Dextral Crystallisation + Essence of Horror".to_string(),
+                    "Activate Omen of Dextral Crystallisation so Horror removes a Suffix (protects Prefixes)".to_string(),
                 )
             } else {
                 (
-                    "Essence of Horror",
-                    "Essence of Horror (0 Omen — 3/3 Suffixes full)",
-                    "Apply Essence of Horror directly (3/3 Suffixes full -> 0 Omen needed)",
+                    "Essence of Horror".to_string(),
+                    format!("Essence of Horror (0 Omen — {ms}/{ms} Suffixes full)"),
+                    format!("Apply Essence of Horror directly ({ms}/{ms} Suffixes full -> 0 Omen needed)"),
                 )
             };
             moves.push(CandidateMove {
                 move_id: "essence_horror".to_string(),
-                short_name: short_name.to_string(),
-                action_label: action_label.to_string(),
+                short_name,
+                action_label,
                 badge: "HORROR".to_string(),
                 target_slot: removal_slot(ctx, suffixes),
                 target_mod: format!("{} -> 60% Augment Effect", removes_one_of(suffixes)),
@@ -442,7 +444,7 @@ pub(super) fn horror_with_mode(
                 is_zero_risk,
                 outcomes,
                 plan_steps: vec![
-                    step.to_string(),
+                    step,
                     "Quality to Q20% and socket 2x Greater Iron Runes (58% ES/AR/EV)".to_string(),
                 ],
                 top_mod_odds: Vec::new(),

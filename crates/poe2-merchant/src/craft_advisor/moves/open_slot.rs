@@ -97,7 +97,15 @@ pub(super) fn desecrate_with_mode(
             .then(|| ctx.prices.price_div("Omen of Abyssal Echoes"))
             .flatten();
         if allows_lord_omens {
-            moves.extend(best_lord(ctx, &slot, 0, false, bone_div, omen_div, 0.0, warnings));
+            if mode == MoveGenMode::Full {
+                // Emit all eligible primary (`Preserved`, `1x3`) Abyssal Lord Omens so Stage C
+                // and Howard Policy Iteration (`eval.rs`) evaluate every Lord's multi-step
+                // continuations honestly (e.g. Ulaman's 75% Hybrid Lightning+Chaos -> Void Flux
+                // -> T1 +25% Chaos Res vs Amanamu's 60% Fire+Chaos).
+                moves.extend(all_lords(ctx, &slot, 0, false, bone_div, omen_div, 0.0, warnings));
+            } else {
+                moves.extend(best_lord(ctx, &slot, 0, false, bone_div, omen_div, 0.0, warnings));
+            }
             // Only emit `Lord Omen + Echoes` when `N > 3` (`evaluate_lord_pool_move_ex` returns
             // `None` whenever `N <= 3` since all Lord mods are already guaranteed on roll 1).
             if let Some(echo_div) = echo_div_opt {
@@ -231,6 +239,58 @@ pub(super) fn desecrate_with_mode(
         }
     }
     moves
+}
+
+/// All eligible Abyssal Lords for `slot` (`min_ilvl == 0 && !use_echoes` in `MoveGenMode::Full`),
+/// sorted deterministically by 1-step net EV descending so Stage C outcome budgeting and Bellman
+/// lookahead prioritize the strongest Lords first without discarding a Lord whose downstream
+/// continuation (e.g. `Void Flux` on Ulaman's 75% Hybrid Ele+Chaos Res) dominates 1-step EV.
+#[allow(clippy::too_many_arguments)]
+fn all_lords(
+    ctx: &MoveContext,
+    slot: &BoneSlot,
+    min_ilvl: u8,
+    use_echoes: bool,
+    bone_div: f64,
+    side_omen_div: f64,
+    echo_div: f64,
+    warnings: &mut Vec<String>,
+) -> Vec<CandidateMove> {
+    let mut scored: Vec<(f64, CandidateMove)> = Vec::with_capacity(LORDS.len());
+    for lord in &LORDS {
+        let Some(omen_div) = (if min_ilvl == 0 && !use_echoes {
+            require_price_div(ctx.prices, lord.omen, warnings)
+        } else {
+            ctx.prices.price_div(lord.omen)
+        }) else {
+            continue;
+        };
+        let cost_div = round_4dp(omen_div + bone_div + side_omen_div + echo_div);
+        let Some(ev) = evaluate_lord_pool_move_ex(
+            ctx.parsed,
+            ctx.item_text,
+            slot.side.key,
+            lord.key,
+            lord.name,
+            min_ilvl,
+            use_echoes,
+            None,
+            1.0,
+            ctx.pdb,
+            ctx.model,
+            ctx.overrides,
+            ctx.root_div,
+        ) else {
+            continue;
+        };
+        if min_ilvl > 0 && ev.normal_fill_slots == 0 {
+            continue;
+        }
+        let net_div = ev.local_ev_div - cost_div;
+        scored.push((net_div, lord_bone(slot, lord, min_ilvl, use_echoes, cost_div, ev)));
+    }
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.move_id.cmp(&b.1.move_id)));
+    scored.into_iter().map(|(_, mv)| mv).collect()
 }
 
 /// The Lord whose mods are worth the most after costs (`min_ilvl`: `0` for Preserved, `40` for

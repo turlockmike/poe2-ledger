@@ -25,7 +25,7 @@ use poe2_craft_sim::{
     MdpState, RecoveryConfig, StartRarity, TargetModSpec, solve_mdp_with_full_policy_and_seed,
 };
 use poe2_craft_solver::poe2db::{SlotModDb, normalize_mod_template};
-use poe2_craft_solver::state::{RARITY_MAGIC, RARITY_NORMAL, RARITY_RARE, slot_key_to_id, slot_max_ps};
+use poe2_craft_solver::state::{RARITY_MAGIC, RARITY_NORMAL, RARITY_RARE};
 use poe2_craft_solver::{
     ParsedItem, ParsedMod, Poe2Db, SolverPrices, is_attack_weapon_slot, normal_max_sockets,
     projected_defences, shares_group, state_from_parsed,
@@ -79,6 +79,7 @@ fn fnv1a_update(mut h: u64, bytes: &[u8]) -> u64 {
 fn compute_mdp_cache_key(
     slot_key: &str,
     ilvl: u8,
+    max_ps: (u8, u8),
     arch: &LearnedCraftArchetype,
     effective_target_div: f64,
     cfg: &MdpStartConfig,
@@ -93,6 +94,8 @@ fn compute_mdp_cache_key(
         &[
             0xff,
             ilvl,
+            max_ps.0,
+            max_ps.1,
             arch.min_sockets,
             cfg.start_rarity.as_u8(),
             cfg.start_fractured,
@@ -269,6 +272,7 @@ fn is_breach_only_target(slot_db: &SlotModDb, side: &str, family: &str, ilvl: u8
 
 fn map_parsed_to_mdp_state_and_config(
     parsed: &ParsedItem,
+    max_ps: (u8, u8),
     arch: &LearnedCraftArchetype,
     pdb: &Poe2Db,
     slot_db: &SlotModDb,
@@ -296,7 +300,20 @@ fn map_parsed_to_mdp_state_and_config(
     }
 
     let ilvl = parsed.ilvl.max(1);
-    let (max_p, max_s) = slot_max_ps(slot_key_to_id(&parsed.slot_key));
+    let (max_p, max_s) = max_ps;
+    let arch_p_targets = arch
+        .target_families
+        .iter()
+        .filter(|(s, _, _)| s.eq_ignore_ascii_case("prefix"))
+        .count() as u8;
+    let arch_s_targets = arch
+        .target_families
+        .iter()
+        .filter(|(s, _, _)| s.eq_ignore_ascii_case("suffix"))
+        .count() as u8;
+    if arch_p_targets > max_p || arch_s_targets > max_s {
+        return None;
+    }
 
     // Prohibitive restart cost on fractured bases so the Bellman solver NEVER shortcuts via
     // `Restart (buy new base)` and `expected_remaining_div` is purely the remaining currency cost
@@ -685,8 +702,12 @@ fn map_parsed_to_mdp_state_and_config(
 
     // States with non-target crafted junk (outside 2-frac full-side scrubber states) or 0-hit
     // crafted_used are not reached by Normal-start BFS unless explicitly seeded.
-    let is_2frac_scrubber = (cfg.start_fractured == FRAC_2P_JUNK && junk_p == 3 && cur_crafted_junk)
-        || (cfg.start_fractured == FRAC_2S_JUNK && junk_s == 3 && cur_crafted_junk);
+    let is_2frac_scrubber =
+        (cfg.start_fractured == FRAC_2P_JUNK && max_p >= 3 && junk_p == max_p && cur_crafted_junk)
+            || (cfg.start_fractured == FRAC_2S_JUNK
+                && max_s >= 3
+                && junk_s == max_s
+                && cur_crafted_junk);
     let needs_seed = (cur_crafted_junk && !is_2frac_scrubber)
         || (cur_crafted_used && !cfg.start_crafted_used && hit_mask == 0);
 
@@ -1105,7 +1126,12 @@ fn synthesize_and_price_archetype_target(
 /// overwrites existing modifiers). Destructive or stochastic actions (`Chaos`, `Annul`, `Restart` /
 /// `3-to-1 Reforge`, Rare `Essence`/`Alloy`, `Fracturing Orb`, Magic `Alchemy`, full-side
 /// `Necromancy`) return `false` so `eval.rs` enforces the `0.10 * downside` safety hurdle.
-fn mdp_action_is_zero_risk(action: &str, cur_state: &MdpState, slot_key: &str, targets: &[(String, String, u8)]) -> bool {
+fn mdp_action_is_zero_risk(
+    action: &str,
+    cur_state: &MdpState,
+    max_ps: (u8, u8),
+    targets: &[(String, String, u8)],
+) -> bool {
     let low = action.to_ascii_lowercase();
     if low.starts_with("restart")
         || low.contains("reforge")
@@ -1134,7 +1160,7 @@ fn mdp_action_is_zero_risk(action: &str, cur_state: &MdpState, slot_key: &str, t
         || low.contains("jawbone")
         || low.contains("cranium")
     {
-        let (max_p, max_s) = slot_max_ps(slot_key_to_id(slot_key));
+        let (max_p, max_s) = max_ps;
         let mut cur_p = cur_state.junk_p;
         let mut cur_s = cur_state.junk_s;
         for (ti, (side, _, _)) in targets.iter().enumerate() {
@@ -1364,6 +1390,8 @@ fn human_label_for_archetype_target(
 fn build_mdp_spec(
     slot_key: &str,
     ilvl: u8,
+    max_p_override: u8,
+    max_s_override: u8,
     effective_target_div: f64,
     cfg: &MdpStartConfig,
 ) -> Option<MdpSpec> {
@@ -1427,6 +1455,8 @@ fn build_mdp_spec(
         rollouts: 0,
         seed: 42,
         max_states: Some(12_000),
+        max_p_override,
+        max_s_override,
     })
 }
 
@@ -1434,6 +1464,9 @@ fn build_mdp_spec(
 fn solve_or_get_cached(
     slot_key: &str,
     ilvl: u8,
+    max_ps: (u8, u8),
+    max_p_override: u8,
+    max_s_override: u8,
     arch: &LearnedCraftArchetype,
     effective_target_div: f64,
     cfg: &MdpStartConfig,
@@ -1445,6 +1478,7 @@ fn solve_or_get_cached(
     let key = compute_mdp_cache_key(
         slot_key,
         ilvl,
+        max_ps,
         arch,
         effective_target_div,
         cfg,
@@ -1459,7 +1493,14 @@ fn solve_or_get_cached(
         return Some(hit.clone());
     }
 
-    let spec = build_mdp_spec(slot_key, ilvl, effective_target_div, cfg)?;
+    let spec = build_mdp_spec(
+        slot_key,
+        ilvl,
+        max_p_override,
+        max_s_override,
+        effective_target_div,
+        cfg,
+    )?;
     let (sol, full_policy) =
         solve_mdp_with_full_policy_and_seed(pdb, &spec, prices, extra_seed).ok()?;
     let entry = CachedMdpSolution {
@@ -1495,6 +1536,9 @@ pub(super) fn optimal_mdp_move(ctx: &MoveContext) -> Option<CandidateMove> {
     }
 
     let crafted_cap = usize::from(ctx.state.eff_crafted_mod_cap(&ctx.meta));
+    let max_ps = ctx.meta.max_ps();
+    let max_p_override = ctx.meta.max_p_override;
+    let max_s_override = ctx.meta.max_s_override;
     let slot_model = ctx.model.slots.get(&parsed.slot_key)?;
     if slot_model.archetypes.is_empty() {
         return None;
@@ -1530,6 +1574,7 @@ pub(super) fn optimal_mdp_move(ctx: &MoveContext) -> Option<CandidateMove> {
 
         let Some(mapped) = map_parsed_to_mdp_state_and_config(
             parsed,
+            max_ps,
             arch,
             ctx.pdb,
             slot_db,
@@ -1592,6 +1637,9 @@ pub(super) fn optimal_mdp_move(ctx: &MoveContext) -> Option<CandidateMove> {
         let Some(mut cached) = solve_or_get_cached(
             &parsed.slot_key,
             parsed.ilvl,
+            max_ps,
+            max_p_override,
+            max_s_override,
             arch,
             effective_target_div,
             &start_cfg,
@@ -1607,6 +1655,9 @@ pub(super) fn optimal_mdp_move(ctx: &MoveContext) -> Option<CandidateMove> {
             if let Some(seeded) = solve_or_get_cached(
                 &parsed.slot_key,
                 parsed.ilvl,
+                max_ps,
+                max_p_override,
+                max_s_override,
                 arch,
                 effective_target_div,
                 &start_cfg,
@@ -1741,7 +1792,7 @@ pub(super) fn optimal_mdp_move(ctx: &MoveContext) -> Option<CandidateMove> {
                 let is_zero_risk = mdp_action_is_zero_risk(
                     &row.action,
                     &cur_state,
-                    &parsed.slot_key,
+                    max_ps,
                     &start_cfg.ordered_targets,
                 );
                 let outcome_label = format!(

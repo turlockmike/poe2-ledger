@@ -45,6 +45,42 @@ pub fn is_skill_level_feature(key: &str) -> bool {
     low.starts_with("+# to level of all ") && low.contains("skill")
 }
 
+/// True iff `key` is a non-header Minion-scoped modifier feature (e.g. `Minions deal #% increased
+/// Damage`, `Minions have #% increased Critical Hit Chance`, `+# to Level of all Minion Skills`).
+#[inline]
+pub fn is_minion_mod_feature(key: &str) -> bool {
+    if is_gbdt_header_or_rarity_feature(key) {
+        return false;
+    }
+    key.to_ascii_lowercase().contains("minion")
+}
+
+/// True iff `key` is a universal PoE2 defensive, resistance, attribute, spirit, or loot-rarity
+/// modifier that benefits every build archetype (Minion, Attack, and Caster alike) and must
+/// never be masked as a competing offensive archetype in Stage 2 cross-archetype positivity.
+#[inline]
+fn is_universal_defensive_or_utility_feature(key: &str) -> bool {
+    let low = key.to_ascii_lowercase();
+    low.contains("resistance")
+        || low.contains("maximum life")
+        || low.contains("energy shield")
+        || low.contains("armour")
+        || low.contains("evasion")
+        || low.contains("rarity of items")
+        || low.contains("to spirit")
+        || low.contains("to strength")
+        || low.contains("to dexterity")
+        || low.contains("to intelligence")
+        || low.contains("to all attributes")
+        || low.contains("movement speed")
+}
+
+/// Sentinel anchor index inside [`SlotGbdtModel::disjoint_unsupported_pairs`] representing the
+/// data-driven multi-Minion build archetype (`>= 2` distinct active Minion-scoped modifiers).
+/// Uses `u16::MAX` (guaranteed outside `0..feature_names.len()`, `<= 4096`) so `P2LFM003` binary
+/// and JSON serialization remain 100% backwards-compatible.
+pub const GBDT_MINION_ARCHETYPE_ANCHOR: u16 = u16::MAX;
+
 /// True iff `key` is a GBDT-only synthetic structural feature that must be excluded from
 /// additive `ModFactorCurve` training, `unseen_mods`, and per-mod counterfactual LOO.
 #[inline]
@@ -1106,8 +1142,14 @@ impl SlotGbdtModel {
             0.0
         };
 
-        let disjoint_unsupported_pairs =
-            detect_disjoint_unsupported_pairs(&feature_names, &cols, min_feature_support, min_samples_leaf);
+        let disjoint_unsupported_pairs = detect_disjoint_unsupported_pairs(
+            &feature_names,
+            &cols,
+            &ys,
+            &ws,
+            min_feature_support,
+            min_samples_leaf,
+        );
 
         Some(Self {
             feature_names,
@@ -1125,8 +1167,32 @@ impl SlotGbdtModel {
         })
     }
 
+    #[inline]
+    fn has_multi_minion_archetype(&self, feat_vec: &[f64]) -> bool {
+        let mut count = 0usize;
+        for (i, fnm) in self.feature_names.iter().enumerate() {
+            if feat_vec.get(i).copied().unwrap_or(0.0) > 0.0 && is_minion_mod_feature(fnm) {
+                count += 1;
+                if count >= 2 {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    #[inline]
+    fn is_anchor_active(&self, feat_vec: &[f64], anchor: u16, multi_minion_cache: &mut Option<bool>) -> bool {
+        if anchor == GBDT_MINION_ARCHETYPE_ANCHOR {
+            *multi_minion_cache.get_or_insert_with(|| self.has_multi_minion_archetype(feat_vec))
+        } else {
+            feat_vec.get(usize::from(anchor)).copied().unwrap_or(0.0) > 0.0
+        }
+    }
+
     /// True when `feat_idx` is active on `feat_vec` alongside an empirically disjoint anchor
-    /// feature `(anchor_idx, feat_idx)` that had sub-leaf common support during training.
+    /// feature `(anchor_idx, feat_idx)` that had sub-leaf common support or empirically
+    /// non-positive conditional lift during training.
     #[inline]
     pub fn is_feature_disjoint_unsupported(&self, feat_vec: &[f64], feat_idx: usize) -> bool {
         if self.disjoint_unsupported_pairs.is_empty()
@@ -1134,8 +1200,9 @@ impl SlotGbdtModel {
         {
             return false;
         }
+        let mut multi_minion_cache: Option<bool> = None;
         self.disjoint_unsupported_pairs.iter().any(|&(a, m)| {
-            usize::from(m) == feat_idx && feat_vec.get(usize::from(a)).copied().unwrap_or(0.0) > 0.0
+            usize::from(m) == feat_idx && self.is_anchor_active(feat_vec, a, &mut multi_minion_cache)
         })
     }
 
@@ -1208,9 +1275,10 @@ impl SlotGbdtModel {
         if self.disjoint_unsupported_pairs.is_empty() {
             return raw;
         }
+        let mut multi_minion_cache: Option<bool> = None;
         let any_active = self.disjoint_unsupported_pairs.iter().any(|&(a, m)| {
-            feat_vec.get(usize::from(a)).copied().unwrap_or(0.0) > 0.0
-                && feat_vec.get(usize::from(m)).copied().unwrap_or(0.0) > 0.0
+            feat_vec.get(usize::from(m)).copied().unwrap_or(0.0) > 0.0
+                && self.is_anchor_active(feat_vec, a, &mut multi_minion_cache)
         });
         if !any_active {
             return raw;
@@ -1226,9 +1294,11 @@ impl SlotGbdtModel {
             &mut heap_buf[..n]
         };
         for &(a, m) in &self.disjoint_unsupported_pairs {
-            let ai = usize::from(a);
             let mi = usize::from(m);
-            if ai < n && mi < n && feat_vec[ai] > 0.0 && feat_vec[mi] > 0.0 {
+            if mi < n
+                && feat_vec[mi] > 0.0
+                && self.is_anchor_active(feat_vec, a, &mut multi_minion_cache)
+            {
                 masked[mi] = 0.0;
             }
         }
@@ -1278,6 +1348,8 @@ impl SlotGbdtModel {
 fn detect_disjoint_unsupported_pairs(
     feature_names: &[String],
     cols: &[Vec<f64>],
+    ys: &[f64],
+    ws: &[f64],
     min_feature_support: usize,
     min_samples_leaf: usize,
 ) -> Vec<(u16, u16)> {
@@ -1302,14 +1374,6 @@ fn detect_disjoint_unsupported_pairs(
     for &i in &mod_idxs {
         marg[i] = cols[i].iter().filter(|&&v| v > 0.0).count();
     }
-    let anchors: Vec<usize> = mod_idxs
-        .iter()
-        .copied()
-        .filter(|&i| is_skill_level_feature(&feature_names[i]) && marg[i] >= anchor_min)
-        .collect();
-    if anchors.len() < 2 {
-        return Vec::new();
-    }
 
     let co_count = |i: usize, j: usize| -> usize {
         cols[i]
@@ -1319,52 +1383,168 @@ fn detect_disjoint_unsupported_pairs(
             .count()
     };
 
-    let mut disjoint_anchors: Vec<(usize, usize)> = Vec::new();
-    for pos_a in 0..anchors.len() {
-        let a = anchors[pos_a];
-        for &b in &anchors[(pos_a + 1)..] {
-            let expected_ab = (marg[a] as f64) * (marg[b] as f64) / n_rows_f;
-            if expected_ab >= 5.0 && co_count(a, b) == 0 {
-                disjoint_anchors.push((a, b));
-                disjoint_anchors.push((b, a));
-            }
-        }
-    }
-    if disjoint_anchors.is_empty() {
-        return Vec::new();
-    }
-
     let mut pairs: Vec<(u16, u16)> = Vec::new();
-    for &m in &mod_idxs {
-        if marg[m] < min_feature_support || is_skill_level_feature(&feature_names[m]) {
-            continue;
+
+    // Stage 1: Mutually exclusive `+Level of Skills` archetype anchors (e.g. Focus `+1 Minion`
+    // vs `+1 Spell`).
+    let anchors: Vec<usize> = mod_idxs
+        .iter()
+        .copied()
+        .filter(|&i| is_skill_level_feature(&feature_names[i]) && marg[i] >= anchor_min)
+        .collect();
+    if anchors.len() >= 2 {
+        let mut disjoint_anchors: Vec<(usize, usize)> = Vec::new();
+        for pos_a in 0..anchors.len() {
+            let a = anchors[pos_a];
+            for &b in &anchors[(pos_a + 1)..] {
+                let expected_ab = (marg[a] as f64) * (marg[b] as f64) / n_rows_f;
+                if expected_ab >= 5.0 && co_count(a, b) == 0 {
+                    disjoint_anchors.push((a, b));
+                    disjoint_anchors.push((b, a));
+                }
+            }
         }
-        for &(a, b) in &disjoint_anchors {
-            if m == a || m == b {
-                continue;
-            }
-            let expected_ma = (marg[m] as f64) * (marg[a] as f64) / n_rows_f;
-            if expected_ma < 3.5 {
-                continue;
-            }
-            let ca = co_count(m, a);
-            if ca >= min_samples_leaf {
-                continue;
-            }
-            let cb = co_count(m, b);
-            let rate_a = (ca.max(1) as f64) / (marg[a] as f64);
-            let rate_b = (cb as f64) / (marg[b] as f64);
-            if cb >= min_samples_leaf
-                && rate_b >= 4.0 * rate_a
-                && cb >= 3 * ca.max(1)
-            {
-                let pair = (a as u16, m as u16);
-                if !pairs.contains(&pair) {
-                    pairs.push(pair);
+        if !disjoint_anchors.is_empty() {
+            for &m in &mod_idxs {
+                if marg[m] < min_feature_support || is_skill_level_feature(&feature_names[m]) {
+                    continue;
+                }
+                for &(a, b) in &disjoint_anchors {
+                    if m == a || m == b {
+                        continue;
+                    }
+                    let expected_ma = (marg[m] as f64) * (marg[a] as f64) / n_rows_f;
+                    if expected_ma < 3.5 {
+                        continue;
+                    }
+                    let ca = co_count(m, a);
+                    if ca >= min_samples_leaf {
+                        continue;
+                    }
+                    let cb = co_count(m, b);
+                    let rate_a = (ca.max(1) as f64) / (marg[a] as f64);
+                    let rate_b = (cb as f64) / (marg[b] as f64);
+                    if cb >= min_samples_leaf
+                        && rate_b >= 4.0 * rate_a
+                        && cb >= 3 * ca.max(1)
+                    {
+                        let pair = (a as u16, m as u16);
+                        if !pairs.contains(&pair) {
+                            pairs.push(pair);
+                        }
+                    }
                 }
             }
         }
     }
+
+    // Stage 2: Data-driven multi-Minion build archetype (`>= 2` active Minion-scoped mods) vs
+    // non-Minion (`0` Minion mods) conditional-lift guard. Purely statistical over `(cols, ys, ws)`
+    // with zero hardcoded mod or slot names: flags a non-Minion modifier `m` ONLY when its
+    // upper-half rolls carry strong market lift (`>= +1.0` log-ex ~= 2.7x) on non-Minion items,
+    // are empirically depleted (`>= 2x` rarer) on multi-Minion items, AND exhibit sub-leaf support
+    // or non-positive conditional lift (`<= +0.15` log-ex) on multi-Minion items (preserving all
+    // universal Life/Res/Rarity/ES/Spirit modifiers cleanly).
+    let minion_idxs: Vec<usize> = mod_idxs
+        .iter()
+        .copied()
+        .filter(|&i| is_minion_mod_feature(&feature_names[i]))
+        .collect();
+    if minion_idxs.len() >= 2 && ys.len() == n_rows && ws.len() == n_rows {
+        let mut m2_rows: Vec<usize> = Vec::new();
+        let mut m0_rows: Vec<usize> = Vec::new();
+        for r in 0..n_rows {
+            let mut nm = 0usize;
+            for &mi in &minion_idxs {
+                if cols[mi][r] > 0.0 {
+                    nm += 1;
+                    if nm >= 2 {
+                        break;
+                    }
+                }
+            }
+            if nm >= 2 {
+                m2_rows.push(r);
+            } else if nm == 0 {
+                m0_rows.push(r);
+            }
+        }
+        if m2_rows.len() >= 20 && m0_rows.len() >= 20 {
+            let wmean_split = |rows: &[usize], col: &[f64], floor: f64| -> (usize, f64, usize, f64) {
+                let (mut ny, mut wy_yes, mut w_yes) = (0usize, 0.0_f64, 0.0_f64);
+                let (mut nn, mut wy_no, mut w_no) = (0usize, 0.0_f64, 0.0_f64);
+                for &r in rows {
+                    let v = col[r];
+                    let w = ws[r];
+                    if v > 0.0 && v >= floor {
+                        ny += 1;
+                        wy_yes += w * ys[r];
+                        w_yes += w;
+                    } else if v <= 0.0 {
+                        nn += 1;
+                        wy_no += w * ys[r];
+                        w_no += w;
+                    }
+                }
+                let mean_yes = if w_yes > 1e-12 { wy_yes / w_yes } else { 0.0 };
+                let mean_no = if w_no > 1e-12 { wy_no / w_no } else { 0.0 };
+                (ny, mean_yes, nn, mean_no)
+            };
+
+            let mut pos_buf: Vec<f64> = Vec::with_capacity(n_rows);
+            for &m in &mod_idxs {
+                if marg[m] < 15
+                    || is_minion_mod_feature(&feature_names[m])
+                    || is_skill_level_feature(&feature_names[m])
+                    || is_universal_defensive_or_utility_feature(&feature_names[m])
+                {
+                    continue;
+                }
+                pos_buf.clear();
+                pos_buf.extend(cols[m].iter().copied().filter(|&v| v > 0.0));
+                if pos_buf.len() < 15 {
+                    continue;
+                }
+                pos_buf.sort_by(f64::total_cmp);
+                let min_pos = pos_buf[0];
+                let max_pos = *pos_buf.last().unwrap_or(&min_pos);
+                let roll_floor = if max_pos > min_pos + 1e-9 {
+                    pos_buf[pos_buf.len() / 2]
+                } else {
+                    0.0
+                };
+                let (n0_yes, mean0_yes, n0_no, mean0_no) = wmean_split(&m0_rows, &cols[m], roll_floor);
+                if n0_yes < 10 || n0_no < 10 {
+                    continue;
+                }
+                let lift_m0 = mean0_yes - mean0_no;
+                if lift_m0 < 1.00 {
+                    continue;
+                }
+                let (n2_yes, mean2_yes, n2_no, mean2_no) = wmean_split(&m2_rows, &cols[m], roll_floor);
+                if n2_no < 10 {
+                    continue;
+                }
+                let rate_m0 = (n0_yes as f64) / (m0_rows.len() as f64);
+                let rate_m2 = (n2_yes as f64) / (m2_rows.len() as f64);
+                if rate_m0 < 2.0 * rate_m2 {
+                    continue;
+                }
+                let lift_m2 = if n2_yes >= min_samples_leaf {
+                    mean2_yes - mean2_no
+                } else {
+                    0.0
+                };
+                if n2_yes < min_samples_leaf || lift_m2 <= 0.15 {
+                    let pair = (GBDT_MINION_ARCHETYPE_ANCHOR, m as u16);
+                    if !pairs.contains(&pair) {
+                        pairs.push(pair);
+                    }
+                }
+            }
+        }
+    }
+
     pairs.sort_unstable();
     pairs
 }
@@ -2294,5 +2474,147 @@ Item Level: 82";
             );
             prev_log = pred_log;
         }
+    }
+
+    #[test]
+    fn k88_multi_minion_archetype_blocks_attack_phys_cross_contamination_while_preserving_attack_rings() {
+        // Synthetic Ring market mirroring real PoE2 1.0 co-occurrence:
+        // - Non-Minion Rings (`m == 0`): high Physical Damage to Attacks lifts 1d -> 30d (+3.4 log).
+        // - Multi-Minion Rings (`m >= 2`): 8d without Phys, 7.5d with Phys (zero lift, depleted),
+        //   while universal Life (+1.1 log) and Chaos Resistance (+1.0 log) genuinely lift both!
+        let mut examples: Vec<SlotTrainingExample> = Vec::new();
+        for i in 0..30 {
+            let has_life = i % 3 == 0;
+            let has_chaos = i % 5 == 0;
+            let mut feats = vec![("+#% to all Elemental Resistances".to_string(), 14.0)];
+            let mut price_div = 0.8;
+            if has_life {
+                feats.push(("+# to maximum Life".to_string(), 125.0));
+                price_div *= 2.5;
+            }
+            if has_chaos {
+                feats.push(("+#% to Chaos Resistance".to_string(), 25.0));
+                price_div *= 2.0;
+            }
+            examples.push(SlotTrainingExample {
+                base_type: "Gold Ring".to_string(),
+                price_ex: price_div * 250.0,
+                features: feats,
+                sample_weight: 1.0,
+                timestamp_s: 1_750_000_000,
+            });
+        }
+        for i in 0..24 {
+            let has_life = i % 2 == 0;
+            let mut feats = vec![
+                ("Adds # to # Physical Damage to Attacks".to_string(), 19.0 + (i % 4) as f64),
+                ("+#% to all Elemental Resistances".to_string(), 14.0),
+            ];
+            let mut price_div = 22.0;
+            if has_life {
+                feats.push(("+# to maximum Life".to_string(), 130.0));
+                price_div = 45.0;
+            }
+            examples.push(SlotTrainingExample {
+                base_type: "Gold Ring".to_string(),
+                price_ex: price_div * 250.0,
+                features: feats,
+                sample_weight: 1.0,
+                timestamp_s: 1_750_000_000,
+            });
+        }
+        for i in 0..50 {
+            let has_life = i % 5 == 0;
+            let has_chaos = i % 7 == 0;
+            let has_phys = i < 5; // depleted ~10% vs ~44% on non-Minion, zero lift
+            let mut feats = vec![
+                ("Minions have #% increased maximum Life".to_string(), 38.0),
+                ("Minions have #% increased Critical Hit Chance".to_string(), 50.0),
+                ("Minions have #% increased Attack and Cast Speed".to_string(), 12.0),
+            ];
+            let mut price_div = 7.5;
+            if has_life {
+                feats.push(("+# to maximum Life".to_string(), 115.0));
+                price_div *= 2.4;
+            }
+            if has_chaos {
+                feats.push(("+#% to Chaos Resistance".to_string(), 25.0));
+                price_div *= 2.0;
+            }
+            if has_phys {
+                feats.push(("Adds # to # Physical Damage to Attacks".to_string(), 21.0));
+                price_div *= 0.95;
+            }
+            examples.push(SlotTrainingExample {
+                base_type: "Breach Ring".to_string(),
+                price_ex: price_div * 250.0,
+                features: feats,
+                sample_weight: 1.0,
+                timestamp_s: 1_750_000_000,
+            });
+        }
+
+        let model = SlotGbdtModel::fit(&examples, |_| 250.0, "Ring").expect("fit Ring gbdt");
+        let phys_idx = model
+            .feature_index("Adds # to # Physical Damage to Attacks")
+            .expect("phys feature present");
+        let life_idx = model
+            .feature_index("+# to maximum Life")
+            .expect("life feature present");
+        let chaos_idx = model
+            .feature_index("+#% to Chaos Resistance")
+            .expect("chaos feature present");
+
+        assert!(
+            model
+                .disjoint_unsupported_pairs
+                .contains(&(GBDT_MINION_ARCHETYPE_ANCHOR, phys_idx as u16)),
+            "Attack Phys must be flagged under multi-Minion archetype: {:?}",
+            model.disjoint_unsupported_pairs
+        );
+        assert!(
+            !model
+                .disjoint_unsupported_pairs
+                .contains(&(GBDT_MINION_ARCHETYPE_ANCHOR, life_idx as u16)),
+            "Universal Life must NEVER be masked under multi-Minion archetype"
+        );
+        assert!(
+            !model
+                .disjoint_unsupported_pairs
+                .contains(&(GBDT_MINION_ARCHETYPE_ANCHOR, chaos_idx as u16)),
+            "Universal Chaos Res must NEVER be masked under multi-Minion archetype"
+        );
+
+        // 1. 3x Minion Ring (Blight Whorl): adding T1 Attack Phys MUST NOT inflate valuation!
+        let mut bw: HashMap<&str, f64> = HashMap::new();
+        bw.insert("Minions have #% increased maximum Life", 42.0);
+        bw.insert("Minions have #% increased Critical Hit Chance", 53.0);
+        bw.insert("Minions have #% increased Attack and Cast Speed", 12.0);
+        let bw_base = model.predict_log_ex(&bw, 250.0);
+
+        let mut bw_phys = bw.clone();
+        bw_phys.insert("Adds # to # Physical Damage to Attacks", 21.0);
+        let bw_with_phys = model.predict_log_ex(&bw_phys, 250.0);
+        assert!(
+            bw_with_phys <= bw_base + 1e-6,
+            "Adding Attack Phys to 3x Minion Ring must not inject positive lift ({:.3} -> {:.3})",
+            bw_base,
+            bw_with_phys
+        );
+
+        // 2. Non-Minion Ring (Miracle Turn): adding T1 Attack Phys MUST keep full strong lift!
+        let mut mt: HashMap<&str, f64> = HashMap::new();
+        mt.insert("+# to maximum Life", 130.0);
+        mt.insert("+#% to all Elemental Resistances", 14.0);
+        let mt_base = model.predict_log_ex(&mt, 250.0);
+
+        let mut mt_phys = mt.clone();
+        mt_phys.insert("Adds # to # Physical Damage to Attacks", 21.0);
+        let mt_with_phys = model.predict_log_ex(&mt_phys, 250.0);
+        assert!(
+            (mt_with_phys - mt_base).exp() > 3.0,
+            "Attack Phys must preserve strong >3x lift on non-Minion Rings (got {:.2}x)",
+            (mt_with_phys - mt_base).exp()
+        );
     }
 }

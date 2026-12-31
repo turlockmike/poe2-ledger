@@ -1690,3 +1690,70 @@ fn k44_over_quality_armour_and_weapon_preserved_without_clipping() {
     );
     assert_eq!(fc_sw.quality_cost_div, 0.0);
 }
+
+#[test]
+fn implicit_modifier_cap_parsing_handles_all_signed_deltas_and_clipboard_formats() {
+    let pdb = Poe2Db::default();
+
+    type CapCase = (&'static str, (u8, u8), (u8, u8));
+    let cases: &[CapCase] = &[
+        // Ctrl+Alt+C `{ Implicit Modifier }` block: -1 Prefix
+        (
+            "Item Class: Amulets\nRarity: Rare\nGale Noose\nLament Amulet\n--------\nItem Level: 81\n--------\n{ Implicit Modifier }\n-1 Prefix Modifier allowed\n--------\n{ Prefix Modifier \"Blazing\" (Tier: 4) }\n+54(52-61) to maximum Energy Shield\n{ Prefix Modifier \"Buttressed\" (Tier: 4) }\n30(27-32)% increased Armour\n{ Suffix Modifier \"of the Panther\" (Tier: 4) }\n+24(21-24) to Dexterity\n{ Suffix Modifier \"of the Savant\" (Tier: 2) }\n+30(28-30) to Intelligence\n{ Suffix Modifier \"of Magma\" (Tier: 2) }\n+40(36-40)% to Fire Resistance\n",
+            (2, 3),
+            (0, 0),
+        ),
+        // Plain Ctrl+C `(implicit)`: -1 Prefix
+        (
+            "Item Class: Amulets\nRarity: Rare\nGale Noose\nLament Amulet\n--------\nItem Level: 81\n--------\n-1 Prefix Modifier allowed (implicit)\n--------\n+54 to maximum Energy Shield\n",
+            (2, 3),
+            (1, 3),
+        ),
+        // -2 Prefix Modifiers allowed (plural)
+        (
+            "Item Class: Amulets\nRarity: Rare\nStrict Noose\nGold Amulet\n--------\nItem Level: 81\n--------\n{ Implicit Modifier }\n-2 Prefix Modifiers allowed\n--------\n{ Prefix Modifier \"Blazing\" (Tier: 4) }\n+54(52-61) to maximum Energy Shield\n",
+            (1, 3),
+            (0, 3),
+        ),
+        // +1 Prefix Modifier allowed (raises 3 -> 4)
+        (
+            "Item Class: Amulets\nRarity: Rare\nDeep Noose\nGold Amulet\n--------\nItem Level: 81\n--------\n+1 Prefix Modifier allowed (implicit)\n--------\n+54 to maximum Energy Shield\n",
+            (4, 3),
+            (3, 3),
+        ),
+        // -1 Suffix Modifier allowed
+        (
+            "Item Class: Amulets\nRarity: Rare\nShort Suffix\nGold Amulet\n--------\nItem Level: 81\n--------\n{ Implicit Modifier }\n-1 Suffix Modifier allowed\n--------\n{ Suffix Modifier \"of Magma\" (Tier: 2) }\n+40(36-40)% to Fire Resistance\n{ Suffix Modifier \"of the Savant\" (Tier: 2) }\n+30(28-30) to Intelligence\n",
+            (3, 2),
+            (3, 0),
+        ),
+        // -2 Suffix Modifiers allowed (plural, plain Ctrl+C)
+        (
+            "Item Class: Amulets\nRarity: Rare\nTight Suffix\nGold Amulet\n--------\nItem Level: 81\n--------\n-2 Suffix Modifiers allowed (implicit)\n--------\n",
+            (3, 1),
+            (3, 1),
+        ),
+        // +1 Suffix Modifier allowed (Ctrl+Alt+C with range annotation)
+        (
+            "Item Class: Amulets\nRarity: Rare\nWide Suffix\nGold Amulet\n--------\nItem Level: 81\n--------\n{ Implicit Modifier }\n+1(1-1) Suffix Modifier allowed\n--------\n",
+            (3, 4),
+            (3, 4),
+        ),
+    ];
+
+    for (idx, &(txt, exp_max, exp_open)) in cases.iter().enumerate() {
+        let parsed = parse_poe2_item(txt, &pdb).expect("parse implicit cap test case");
+        assert_eq!(
+            parsed.max_prefix_suffix_caps(),
+            exp_max,
+            "case #{idx}: max_prefix_suffix_caps mismatch"
+        );
+        let (st, meta) = state_from_parsed(&parsed);
+        assert_eq!(meta.max_ps(), exp_max, "case #{idx}: meta.max_ps mismatch");
+        assert_eq!(
+            st.open_ps_for(&meta),
+            exp_open,
+            "case #{idx}: st.open_ps_for mismatch"
+        );
+    }
+}

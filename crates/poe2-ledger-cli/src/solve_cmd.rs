@@ -465,6 +465,8 @@ fn solve_for_args_with_slots(
             rollouts: DEFAULT_MDP_ROLLOUTS,
             seed: DEFAULT_MDP_SEED,
             max_states: None,
+            max_p_override: 0,
+            max_s_override: 0,
         }
     };
 
