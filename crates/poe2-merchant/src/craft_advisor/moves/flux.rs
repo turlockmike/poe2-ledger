@@ -19,6 +19,7 @@ use super::{CandidateMove, CandidateOutcome, MoveContext, short_mod_snippet};
 use crate::craft_advisor::synth::{
     replace_ele_res_with_chaos_res, replace_hybrid_ele_chaos_with_ele, void_flux_chaos_res_pct,
 };
+use poe2_craft_solver::state::{SLOT_AMULET, SLOT_RING};
 
 pub(super) fn void_flux(ctx: &MoveContext, warnings: &mut Vec<String>) -> Option<CandidateMove> {
     let parsed = ctx.parsed;
@@ -90,10 +91,18 @@ pub(super) fn void_flux(ctx: &MoveContext, warnings: &mut Vec<String>) -> Option
 /// Desecrated hybrid `<Ele> and Chaos Resistances` suffix: switches the elemental half at identical
 /// tier (e.g. Ulaman `Lightning and Chaos` -> `Fire and Chaos` for `Xoph's Catalyst` multi-mod
 /// synergy).
+///
+/// Restricted to Rings & Amulets (`SLOT_RING | SLOT_AMULET`) where Breach Catalysts can actually
+/// be applied. On non-Catalyst slots (Armour, Focus, Belt, Weapons), swapping Fire/Cold/Lightning
+/// via a cheap Elemental Flux has zero Catalyst synergy and is a buyer-accessible one-click swap
+/// that otherwise manufactures sparse-sample noise arbitrage inside Bellman continuation.
 pub(super) fn elemental_flux_hybrid(
     ctx: &MoveContext,
     _warnings: &mut Vec<String>,
 ) -> Vec<CandidateMove> {
+    if !matches!(ctx.slot_id, SLOT_RING | SLOT_AMULET) {
+        return Vec::new();
+    }
     let parsed = ctx.parsed;
     let hybrids: Vec<usize> = (0..parsed.mods.len())
         .filter(|&i| is_hybrid_ele_chaos_res_suffix(&parsed.mods[i]))
@@ -228,6 +237,44 @@ mod tests {
                 .contains("+19% to Fire and Chaos Resistances"),
             "Blazing Flux must synthesize +19% to Fire and Chaos Resistances, got {:?}",
             blazing.outcomes[0].synthesized_text
+        );
+    }
+
+    #[test]
+    fn p0_1_elemental_flux_hybrid_skipped_on_non_catalyst_slots_like_focus() {
+        let focus_txt = "Item Class: Foci\nRarity: Rare\nTest Focus\nLeyline Focus\n--------\nEnergy Shield: 270 (augmented)\n--------\nItem Level: 81\n--------\n+1 to Level of all Spell Skills\n78% increased Energy Shield\n+80 to maximum Energy Shield\n25% increased Cooldown Recovery Rate (fractured)\n+15% to Fire and Chaos Resistances (desecrated)\n--------\nFractured Item";
+        let pdb = Poe2Db::empty();
+        let mut parsed = parse_poe2_item(focus_txt, &pdb).unwrap();
+        if let Some(m) = parsed.mods.last_mut() {
+            m.side = "suffix".to_string();
+            m.desecrated = true;
+        }
+        let mut prices = SolverPrices {
+            cpd: 15.0,
+            ex_per_div: 350.0,
+            ..Default::default()
+        };
+        for name in ["Void Flux", "Blazing Flux", "Chilling Flux", "Crackling Flux"] {
+            prices
+                .prices_chaos
+                .insert(poe2_craft_solver::normalize_price_key(name), 2.0);
+        }
+        let verdict = V3PriceVerdict::default();
+        let model = LocalFactorModel::default();
+        let overrides = ModelOverridesFile::default();
+        let ctx = MoveContext::new(&parsed, focus_txt, &pdb, &prices, &verdict, &model, &overrides);
+
+        let mut warnings = Vec::new();
+        let ef = elemental_flux_hybrid(&ctx, &mut warnings);
+        assert!(
+            ef.is_empty(),
+            "Non-Catalyst slot (Focus) must NOT emit Blazing/Chilling/Crackling Flux, got {:?}",
+            ef.iter().map(|m| &m.move_id).collect::<Vec<_>>()
+        );
+        // Void Flux (hybrid Ele+Chaos -> pure Chaos Res) remains eligible on Focus!
+        assert!(
+            void_flux(&ctx, &mut warnings).is_some(),
+            "Void Flux must remain eligible on Focus Desecrated hybrid Ele+Chaos suffix"
         );
     }
 }

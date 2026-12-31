@@ -1143,9 +1143,14 @@ where
             || cand.move_id == "forgemark_2x_p"
             || cand.move_id == "forgemark_2x_s"
             || cand.move_id == "forgemark_2x_pre_fracture_p"
-            || cand.move_id == "forgemark_2x_pre_fracture_s";
+            || cand.move_id == "forgemark_2x_pre_fracture_s"
+            || (cand.move_id == "forgemark_1x" && cand.target_slot.contains('+'));
+        let is_blood_setup =
+            cand.move_id == "forgemark_plus_bloodvial" || b.eq_ignore_ascii_case("BLOOD");
         if is_fm_setup {
             1
+        } else if is_blood_setup {
+            2
         } else if b.eq_ignore_ascii_case("FRACTURE")
             || b.eq_ignore_ascii_case("ASTRID")
             || b.eq_ignore_ascii_case("ANNUL")
@@ -1157,15 +1162,16 @@ where
         {
             0
         } else if b.eq_ignore_ascii_case("DESECRATE") && cand.move_id.contains("_open_") {
-            2
-        } else {
             3
+        } else {
+            4
         }
     };
 
     // --- Hop 1: collect Depth-1 branch states `s'` from root `candidates` (exact priority parity) ---
     let mut pure_setup_cands: Vec<(usize, f64)> = Vec::new();
     let mut forgemark_setup_cands: Vec<(usize, f64)> = Vec::new();
+    let mut blood_setup_cands: Vec<(usize, f64)> = Vec::new();
     let mut open_desecrate_cands: Vec<(usize, f64)> = Vec::new();
     let mut regular_cands: Vec<(usize, f64)> = Vec::new();
     for (cand_idx, cand) in candidates.iter().enumerate() {
@@ -1199,18 +1205,22 @@ where
         match classify_setup_tier(cand) {
             0 => pure_setup_cands.push((cand_idx, prob_norm)),
             1 => forgemark_setup_cands.push((cand_idx, prob_norm)),
-            2 => open_desecrate_cands.push((cand_idx, prob_norm)),
+            2 => blood_setup_cands.push((cand_idx, prob_norm)),
+            3 => open_desecrate_cands.push((cand_idx, prob_norm)),
             _ => regular_cands.push((cand_idx, prob_norm)),
         }
     }
 
-    // Reserve up to 4 extra Hop-1 states specifically when open-slot Desecrate moves exist alongside
-    // a full Tier 0 + Tier 1 setup budget (`forgemark_2x` + `fracturing_orb` + `annul`), so
-    // `Omen of the Sovereign/Liege/Blackblooded + Collarbone -> Void Flux / Omen of Light` chains
-    // are never starved without crowding out Tier 0/1 setup moves.
+    // Reserve dedicated Hop-1 budget for Bloodvial / `Forgemark + Bloodvial` (Tier 2) and
+    // open-slot Desecrate (Tier 3) on top of Tier 0 + Tier 1 (`MAX_DEPTH1_STATES`), so Bloodvial
+    // CDR hits expand into `Transcendent Alloy` and Lord Desecrates expand into `Void Flux`
+    // WITHOUT crowding out a single Tier 0 (`Fracture`/`Annul`/`Abyss`) or Tier 1 (`forgemark_2x`
+    // / `Hide + Fracture`) state!
+    let blood_reserve = if blood_setup_cands.is_empty() { 0 } else { 6 };
     let desec_reserve = if open_desecrate_cands.is_empty() { 0 } else { 4 };
-    let hop1_cap = (MAX_DEPTH1_STATES + desec_reserve).min(max_expand);
+    let hop1_cap = (MAX_DEPTH1_STATES + blood_reserve + desec_reserve).min(max_expand);
     let tier01_cap = MAX_DEPTH1_STATES.min(hop1_cap);
+    let tier012_cap = (MAX_DEPTH1_STATES + blood_reserve).min(hop1_cap);
     let pending_cap = hop1_cap + 4;
     let mut pending_hop1: Vec<PendingExpand> = Vec::with_capacity(pending_cap);
 
@@ -1282,7 +1292,16 @@ where
             pending_hop1.len() < cap_limit
         };
 
-    let tier01_queue_limit = if desec_reserve > 0 { tier01_cap } else { pending_cap };
+    let tier01_queue_limit = if blood_reserve > 0 || desec_reserve > 0 {
+        tier01_cap
+    } else {
+        pending_cap
+    };
+    let tier012_queue_limit = if desec_reserve > 0 {
+        tier012_cap
+    } else {
+        pending_cap
+    };
     let max_pure_out_len = pure_setup_cands
         .iter()
         .map(|&(idx, _)| candidates[idx].outcomes.len())
@@ -1307,6 +1326,18 @@ where
             }
         }
     }
+    let max_blood_out_len = blood_setup_cands
+        .iter()
+        .map(|&(idx, _)| candidates[idx].outcomes.len())
+        .max()
+        .unwrap_or(0);
+    'expand_blood_setup: for out_pos in 0..max_blood_out_len {
+        for &(cand_idx, prob_norm) in &blood_setup_cands {
+            if !queue_root_outcome(cand_idx, prob_norm, out_pos, 2, tier012_queue_limit) {
+                break 'expand_blood_setup;
+            }
+        }
+    }
     let max_desec_out_len = open_desecrate_cands
         .iter()
         .map(|&(idx, _)| candidates[idx].outcomes.len())
@@ -1314,7 +1345,7 @@ where
         .unwrap_or(0);
     'expand_desec_setup: for out_pos in 0..max_desec_out_len {
         for &(cand_idx, prob_norm) in &open_desecrate_cands {
-            if !queue_root_outcome(cand_idx, prob_norm, out_pos, 2, pending_cap) {
+            if !queue_root_outcome(cand_idx, prob_norm, out_pos, 3, pending_cap) {
                 break 'expand_desec_setup;
             }
         }
@@ -1326,7 +1357,7 @@ where
         .unwrap_or(0);
     'expand_states: for out_pos in 0..max_reg_out_len {
         for &(cand_idx, prob_norm) in &regular_cands {
-            if !queue_root_outcome(cand_idx, prob_norm, out_pos, 3, pending_cap) {
+            if !queue_root_outcome(cand_idx, prob_norm, out_pos, 4, pending_cap) {
                 break 'expand_states;
             }
         }
@@ -1444,10 +1475,18 @@ where
         };
 
         // Pass 0: ensure every expanded state gets its first low-branching continuation move
-        // (e.g., 1-outcome Void Flux / Elemental Flux on newly desecrated hybrid resists) priced
-        // before deeper moves of higher tiers consume `rem_budget`.
+        // (`<= 2` outcomes) priced before deeper moves consume `rem_budget`. For Bloodvial setup
+        // states (`setup_tier == 2`), skip leading no-arb `void_flux` so `Bloodvial CDR hit ->
+        // Transcendent Alloy` (2 outcomes) is never blocked by a capped single-ele swap.
         for st in layer_states {
-            if let Some(m2) = st.m2_cands.first()
+            let first_cand = if st.setup_tier == 2 {
+                st.m2_cands
+                    .iter()
+                    .find(|m| !is_buyer_accessible_one_way_conversion(m))
+            } else {
+                st.m2_cands.first()
+            };
+            if let Some(m2) = first_cand
                 && m2.outcomes.len() <= 2
                 && !collect_move(m2)
             {
@@ -1455,7 +1494,7 @@ where
             }
         }
 
-        for tier in 0u8..=3u8 {
+        for tier in 0u8..=4u8 {
             let max_m2_len = layer_states
                 .iter()
                 .filter(|s| s.setup_tier == tier)
@@ -1517,9 +1556,14 @@ where
     }
 
     // 3a. Price Hop 1 unpriced states + Depth-2 child outcome texts in ONE batch call.
+    let depth1_outcomes_cap = if blood_reserve > 0 {
+        (MAX_DEPTH1_OUTCOMES + 40).min(MAX_CONTINUATION_OUTCOMES)
+    } else {
+        MAX_DEPTH1_OUTCOMES
+    };
     price_layer_outcomes(
         &states[prev_layer_range.clone()],
-        MAX_DEPTH1_OUTCOMES,
+        depth1_outcomes_cap,
         &mut v0_by_canon_hash,
         &mut total_priced_cont_outcomes,
     );

@@ -2303,10 +2303,20 @@ impl LocalFactorModel {
 
     /// Cross-slot empirical-Bayes geometric median log-multiplier for a non-header affix `mod_key`
     /// evaluated at `roll`, damped slightly (`0.70x` in log-space) so slot-specific curves win.
+    ///
+    /// Isolates distinct game-category classes (`CAT_JEWEL` vs `CAT_TABLET` vs regular equipment)
+    /// so Jewel-only scaling curves (e.g. `Sapphire Jewel` Curse Activation) never leak onto
+    /// equipment slots like `Focus`, and vice versa.
     fn cross_slot_median_log_mult(&self, exclude_slot: &str, mod_key: &str, roll: f64) -> Option<f64> {
         if self.slots.len() <= 1 {
             return None;
         }
+        let slot_is_jewel = |sk: &str| {
+            poe2_craft_solver::state::slot_category(poe2_craft_solver::state::slot_key_to_id(sk))
+                == poe2_craft_solver::CAT_JEWEL
+        };
+        let target_is_jewel = slot_is_jewel(exclude_slot);
+        let target_is_tablet = poe2_craft_solver::state::is_tablet_slot_key(exclude_slot);
         let total_curves: usize = self.slots.values().map(|s| s.mods.len()).sum();
         let (cached_slots, cached_curves, inv_idx) = self.cross_slot_idx.0.get_or_init(|| {
             let mut idx: HashMap<String, Vec<(String, String)>> = HashMap::new();
@@ -2326,7 +2336,10 @@ impl LocalFactorModel {
         if *cached_slots == self.slots.len() && *cached_curves == total_curves {
             let entries = with_ascii_lower(mod_key, |low| inv_idx.get(low))?;
             for (sk, mk) in entries {
-                if sk.eq_ignore_ascii_case(exclude_slot) {
+                if sk.eq_ignore_ascii_case(exclude_slot)
+                    || slot_is_jewel(sk) != target_is_jewel
+                    || poe2_craft_solver::state::is_tablet_slot_key(sk) != target_is_tablet
+                {
                     continue;
                 }
                 if let Some(slot) = self.slots.get(sk.as_str())
@@ -2339,7 +2352,10 @@ impl LocalFactorModel {
             }
         } else {
             for (sk, slot) in &self.slots {
-                if sk.eq_ignore_ascii_case(exclude_slot) {
+                if sk.eq_ignore_ascii_case(exclude_slot)
+                    || slot_is_jewel(sk) != target_is_jewel
+                    || poe2_craft_solver::state::is_tablet_slot_key(sk) != target_is_tablet
+                {
                     continue;
                 }
                 if let Some((_, curve)) = slot.get_mod_curve(mod_key)
@@ -14956,6 +14972,73 @@ Adds 38 to 65 Physical Damage";
         assert!(
             pred_div > 40.0 && pred_div < 85.0,
             "Hybrid pricer with adaptive Huber + tanh_scale=2.50 must accurately price 60d chase tail, got {pred_div:.2}d"
+        );
+    }
+
+    #[test]
+    fn p0_1_cross_slot_median_isolates_jewels_from_equipment_slots() {
+        let mut model = LocalFactorModel::new("Conquerors of Wraeclast");
+        let ov = ModelOverridesFile::default();
+        let mk_curse = "#% faster Curse Activation";
+        let mk_cast = "#% increased Cast Speed";
+
+        let make_curve = |log_m: f64| ModFactorCurve {
+            knots: vec![ModRollKnot {
+                roll: 15.0,
+                log_mult: log_m,
+                weight: 5.0,
+                samples: 5,
+                last_seen_epoch_s: 1_750_000_000,
+            }],
+            total_samples: 5,
+            last_seen_epoch_s: 1_750_000_000,
+        };
+
+        // Sapphire Jewel has a huge 7.18x (`log_mult = 1.9711`) Curse Activation curve
+        let mut sapphire = SlotFactorModel::default();
+        sapphire
+            .mods
+            .insert(mk_curse.to_string(), make_curve(1.9711));
+        model.slots.insert("Sapphire Jewel".to_string(), sapphire);
+
+        // Wand (equipment) has a 1.60x (`log_mult = 0.47`) Cast Speed curve
+        let mut wand = SlotFactorModel::default();
+        wand.mods.insert(mk_cast.to_string(), make_curve(0.47));
+        model.slots.insert("Wand".to_string(), wand);
+
+        // Focus (equipment) has neither curve yet
+        model
+            .slots
+            .insert("Focus".to_string(), SlotFactorModel::default());
+        // Ruby Jewel has neither curve yet
+        model
+            .slots
+            .insert("Ruby Jewel".to_string(), SlotFactorModel::default());
+
+        // 1. Jewel -> Equipment leakage MUST be blocked (Focus must NOT inherit Sapphire Jewel's 7.18x!)
+        assert_eq!(
+            model.lookup_learned_mod_mult(&ov, "Focus", mk_curse, 15.0),
+            None,
+            "Sapphire Jewel curve must NEVER leak onto Focus via cross-slot fallback"
+        );
+        // 2. Equipment -> Jewel leakage MUST also be blocked
+        assert_eq!(
+            model.lookup_learned_mod_mult(&ov, "Ruby Jewel", mk_cast, 15.0),
+            None,
+            "Equipment curve (Wand) must NEVER leak onto Ruby Jewel"
+        );
+        // 3. Same-class cross-slot fallback STILL works: Jewel -> Jewel and Equipment -> Equipment!
+        assert!(
+            model
+                .lookup_learned_mod_mult(&ov, "Ruby Jewel", mk_curse, 15.0)
+                .is_some_and(|m| m > 2.5),
+            "Ruby Jewel should still inherit same-class Sapphire Jewel prior"
+        );
+        assert!(
+            model
+                .lookup_learned_mod_mult(&ov, "Focus", mk_cast, 15.0)
+                .is_some_and(|m| m > 1.2),
+            "Focus should still inherit same-class equipment (Wand) prior"
         );
     }
 }

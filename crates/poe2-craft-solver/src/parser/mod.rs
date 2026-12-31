@@ -1938,33 +1938,34 @@ fn merge_plain_hybrid_mods(it: &mut ParsedItem, raw_header: &str, pdb: &Poe2Db) 
         return;
     };
 
-    let merge_pair = |it: &mut ParsedItem, i: usize, j: usize, force_side: Option<&str>| {
-        let b = it.mods.remove(j);
-        let a = &mut it.mods[i];
-        if hybrid_primary_rank(&b.text) < hybrid_primary_rank(&a.text) {
-            a.text = format!("{} + {}", b.text, a.text);
-        } else {
-            a.text = format!("{} + {}", a.text, b.text);
-        }
-        a.fractured |= b.fractured;
-        a.desecrated |= b.desecrated;
-        a.crafted |= b.crafted;
-        if let Some(fs) = force_side {
-            a.side = fs.to_string();
-        } else if a.side != "prefix" && b.side == "prefix" {
-            a.side = "prefix".to_string();
-        }
-        let (fam, ilvl, tier) =
-            pdb.lookup_mod_meta_with_tier(&it.slot_key, &a.side, "", &a.text, a.desecrated);
-        if !fam.is_empty() {
-            a.family = fam;
-            a.ilvl = ilvl;
-            if tier > 0 {
-                a.tier = tier;
+    let merge_pair =
+        |it: &mut ParsedItem, i: usize, j: usize, force_side: Option<&str>, mark_crafted: bool| {
+            let b = it.mods.remove(j);
+            let a = &mut it.mods[i];
+            if hybrid_primary_rank(&b.text) < hybrid_primary_rank(&a.text) {
+                a.text = format!("{} + {}", b.text, a.text);
+            } else {
+                a.text = format!("{} + {}", a.text, b.text);
             }
-        }
-        a.is_good = a.is_good || b.is_good || is_good_parsed_mod(&a.side, &a.text, a.tier);
-    };
+            a.fractured |= b.fractured;
+            a.desecrated |= b.desecrated;
+            a.crafted |= b.crafted || mark_crafted;
+            if let Some(fs) = force_side {
+                a.side = fs.to_string();
+            } else if a.side != "prefix" && b.side == "prefix" {
+                a.side = "prefix".to_string();
+            }
+            let (fam, ilvl, tier) =
+                pdb.lookup_mod_meta_with_tier(&it.slot_key, &a.side, "", &a.text, a.desecrated);
+            if !fam.is_empty() {
+                a.family = fam;
+                a.ilvl = ilvl;
+                if tier > 0 {
+                    a.tier = tier;
+                }
+            }
+            a.is_good = a.is_good || b.is_good || is_good_parsed_mod(&a.side, &a.text, a.tier);
+        };
 
     let merge_triple = |it: &mut ParsedItem, i: usize, force_side: Option<&str>| {
         let c = it.mods.remove(i + 2);
@@ -2033,7 +2034,7 @@ fn merge_plain_hybrid_mods(it: &mut ParsedItem, raw_header: &str, pdb: &Poe2Db) 
     // Uses `poe2db` range-verified hybrid templates FIRST, plus unambiguous non-colliding pairs,
     // so standalone T1 Flat ES + T1 %ES are NEVER falsely merged while real hybrids ALWAYS merge.
     loop {
-        let mut found: Option<(usize, usize, Option<&'static str>)> = None;
+        let mut found: Option<(usize, usize, Option<&'static str>, bool)> = None;
         for i in 0..it.mods.len().saturating_sub(1) {
             let ma = &it.mods[i];
             let mb = &it.mods[i + 1];
@@ -2043,22 +2044,22 @@ fn merge_plain_hybrid_mods(it: &mut ParsedItem, raw_header: &str, pdb: &Poe2Db) 
             {
                 continue;
             }
-            if let Some((side, exact_fit)) =
-                pdb.match_hybrid_pair_template(&it.slot_key, &ma.text, &mb.text)
+            if let Some((side, exact_fit, is_crafted)) =
+                pdb.match_hybrid_pair_template_meta(&it.slot_key, &ma.text, &mb.text)
                 && exact_fit
             {
-                found = Some((i, i + 1, Some(side)));
+                found = Some((i, i + 1, Some(side), is_crafted));
                 break;
             }
             if is_unambiguous_adjacent_hybrid(slot_id, &ma.text, &mb.text) {
-                found = Some((i, i + 1, None));
+                found = Some((i, i + 1, None, false));
                 break;
             }
         }
-        let Some((i, j, side_opt)) = found else {
+        let Some((i, j, side_opt, mark_crafted)) = found else {
             break;
         };
-        merge_pair(it, i, j, side_opt);
+        merge_pair(it, i, j, side_opt, mark_crafted);
     }
 
     // Pass 2: Merge remaining hybrids whenever total mods or per-side count exceed item caps
@@ -2071,30 +2072,34 @@ fn merge_plain_hybrid_mods(it: &mut ParsedItem, raw_header: &str, pdb: &Poe2Db) 
         if !over_cap {
             break;
         }
-        let mut found: Option<(usize, usize, Option<&'static str>)> = None;
+        let mut found: Option<(usize, usize, Option<&'static str>, bool)> = None;
         for i in 0..it.mods.len().saturating_sub(1) {
-            if let Some((side, _)) =
-                pdb.match_hybrid_pair_template(&it.slot_key, &it.mods[i].text, &it.mods[i + 1].text)
-            {
-                found = Some((i, i + 1, Some(side)));
+            if let Some((side, _, is_crafted)) = pdb.match_hybrid_pair_template_meta(
+                &it.slot_key,
+                &it.mods[i].text,
+                &it.mods[i + 1].text,
+            ) {
+                found = Some((i, i + 1, Some(side), is_crafted));
                 break;
             }
             if is_plain_hybrid_pair(slot_id, &it.mods[i].text, &it.mods[i + 1].text) {
-                found = Some((i, i + 1, None));
+                found = Some((i, i + 1, None, false));
                 break;
             }
         }
         if found.is_none() {
             'outer: for i in 0..it.mods.len() {
                 for j in (i + 1)..it.mods.len() {
-                    if let Some((side, _)) =
-                        pdb.match_hybrid_pair_template(&it.slot_key, &it.mods[i].text, &it.mods[j].text)
-                    {
-                        found = Some((i, j, Some(side)));
+                    if let Some((side, _, is_crafted)) = pdb.match_hybrid_pair_template_meta(
+                        &it.slot_key,
+                        &it.mods[i].text,
+                        &it.mods[j].text,
+                    ) {
+                        found = Some((i, j, Some(side), is_crafted));
                         break 'outer;
                     }
                     if is_plain_hybrid_pair(slot_id, &it.mods[i].text, &it.mods[j].text) {
-                        found = Some((i, j, None));
+                        found = Some((i, j, None, false));
                         break 'outer;
                     }
                 }
@@ -2102,12 +2107,12 @@ fn merge_plain_hybrid_mods(it: &mut ParsedItem, raw_header: &str, pdb: &Poe2Db) 
         }
         // For 1-mod Magic items with multi-line single affixes (e.g. hybrid/compound mod), merge lines 0 & 1
         if found.is_none() && target_cap == 1 && it.mods.len() >= 2 {
-            found = Some((0, 1, None));
+            found = Some((0, 1, None, false));
         }
-        let Some((i, j, side_opt)) = found else {
+        let Some((i, j, side_opt, mark_crafted)) = found else {
             break;
         };
-        merge_pair(it, i, j, side_opt);
+        merge_pair(it, i, j, side_opt, mark_crafted);
     }
 }
 
@@ -2857,6 +2862,14 @@ pub fn parse_poe2_item(text: &str, pdb: &Poe2Db) -> Result<ParsedItem, String> {
                 || clean_low.contains("forgemark")
                 || clean_low.contains("veiled")
                 || clean_low.contains("unrevealed");
+            if !is_unique
+                && !is_explicit_veil_line
+                && !crafted
+                && !desecrated
+                && pdb.is_exclusively_crafted_mod(&it.slot_key, &clean_txt)
+            {
+                crafted = true;
+            }
             let (side, fam, mut ilvl, tier) = if is_unique {
                 ("unique".to_string(), String::new(), 0u8, 0u8)
             } else if !is_explicit_veil_line

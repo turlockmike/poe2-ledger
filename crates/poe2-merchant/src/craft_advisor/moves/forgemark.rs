@@ -1,11 +1,12 @@
 //! One Forgemark on the weakest mod, or two stacked on the two weakest ones before a single reveal. Each mark
 //! becomes one random mod of the same side (`FORGEMARK_REVEAL`).
 
+use super::finish::eval_one_pending_mark;
 use super::prices::{require_price_div, round_4dp};
 use super::rules::{
-    detect_jewellery_catalyst_plan, has_max_quality_mod, is_merged_es_prefix_mod,
-    is_unrevealed_mod, slot_base_forgemark_name, slot_forgemark_name, slot_num_label,
-    slot_perfect_forgemark_name,
+    PendingMarkKind, classify_pending_mark, detect_jewellery_catalyst_plan, has_max_quality_mod,
+    is_merged_es_prefix_mod, is_unrevealed_mod, slot_base_forgemark_name, slot_forgemark_name,
+    slot_num_label, slot_perfect_forgemark_name,
 };
 use super::{
     CandidateMove, CandidateOutcome, MoveContext, MoveGenMode, OutcomeAlgebra, format_top_odds_line,
@@ -332,6 +333,16 @@ pub(super) fn one_or_two_with_mode(
     let (weak, has_keeper) = weak_mods(ctx);
     let mut moves: Vec<CandidateMove> = Vec::new();
 
+    let pending_marks: Vec<(usize, PendingMarkKind)> = parsed
+        .mods
+        .iter()
+        .enumerate()
+        .filter_map(|(i, m)| classify_pending_mark(m, ctx.category).map(|k| (i, k)))
+        .collect();
+    if pending_marks.len() >= 2 {
+        return Vec::new();
+    }
+
     let currency = slot_forgemark_name(ctx.slot_id, ctx.prices);
     let greater_eligible = ctx.category == CAT_JEWEL || parsed.ilvl >= 35;
     let unit_div = if greater_eligible {
@@ -347,6 +358,120 @@ pub(super) fn one_or_two_with_mode(
     } else {
         None
     };
+
+    // PoE2 1.0 simultaneous single-Reveal law: when the item already holds 1 pending unrevealed
+    // Forgemark or Bloodmark, stacking a 2nd Forgemark (or Bloodvial if the existing mark is not
+    // already a Bloodmark) onto a distinct revealed non-fractured mod MUST evaluate the joint
+    // simultaneous 2-mark fractured reveal — NEVER a sequential reveal that leaves the existing
+    // pending mark unrevealed!
+    if let &[(pending_idx, pending_kind)] = pending_marks.as_slice() {
+        let Some(existing_eval) = eval_one_pending_mark(ctx, pending_idx, pending_kind) else {
+            return Vec::new();
+        };
+        let existing_mark = Mark {
+            idx: pending_idx,
+            factor: 1.0,
+            slot: slot_num_label(parsed, pending_idx),
+            snippet: short_mod_snippet(&parsed.mods[pending_idx].text),
+            reveal: existing_eval,
+        };
+        let existing_label = match pending_kind {
+            PendingMarkKind::Bloodmark { label, .. } => label,
+            PendingMarkKind::Forgemark { .. } => "Forgemark",
+        };
+        if let Some(&weakest) = weak.first().filter(|_| has_keeper) {
+            if ctx.category != CAT_JEWEL
+                && parsed.ilvl <= 64
+                && let Some(base_name) = slot_base_forgemark_name(ctx.slot_id, ctx.prices)
+                && let Some(base_div) = ctx.prices.price_div(base_name)
+                && let Some(base_mark) = Mark::with_min_ilvl(ctx, weakest, 1)
+                && let Some(mv) = stack_onto_pending_mark(
+                    ctx,
+                    "forgemark_base_1x",
+                    "HIDE",
+                    base_name,
+                    base_div,
+                    &existing_mark,
+                    existing_label,
+                    &base_mark,
+                )
+            {
+                moves.push(mv);
+            }
+            if let Some(unit_div) = unit_div
+                && let Some(first) = Mark::new(ctx, weakest)
+                && let Some(mv) = stack_onto_pending_mark(
+                    ctx,
+                    "forgemark_1x",
+                    "HIDE",
+                    currency,
+                    unit_div,
+                    &existing_mark,
+                    existing_label,
+                    &first,
+                )
+            {
+                moves.push(mv);
+            }
+            if mode == MoveGenMode::Full
+                && parsed.ilvl >= 50
+                && let Some(perf_name) = slot_perfect_forgemark_name(ctx.slot_id, ctx.prices)
+                && let Some(perf_div) = ctx.prices.price_div(perf_name)
+                && let Some(perf_mark) = Mark::with_min_ilvl(ctx, weakest, 50)
+                && let Some(mv) = stack_onto_pending_mark(
+                    ctx,
+                    "forgemark_perfect_1x",
+                    "HIDE",
+                    perf_name,
+                    perf_div,
+                    &existing_mark,
+                    existing_label,
+                    &perf_mark,
+                )
+            {
+                moves.push(mv);
+            }
+        }
+        // PoE2 1.0.1 enforces max 1 Bloodmark per item: allow stacking a Bloodvial onto a pending
+        // ordinary Forgemark, never onto an existing pending Bloodmark.
+        if ctx.is_rare
+            && (ctx.category == CAT_JEWEL || parsed.ilvl >= 65)
+            && !matches!(pending_kind, PendingMarkKind::Bloodmark { .. })
+        {
+            let bloodvials = slot_bloodvials(ctx);
+            let multi_vial = bloodvials.len() > 1;
+            for &(bv_name, bv_tag) in &bloodvials {
+                let Some(bv_div) = ctx.prices.price_div(bv_name) else {
+                    continue;
+                };
+                let Some(bv_mark) = best_bloodvial_mark(ctx, mode, &weak, bv_tag) else {
+                    continue;
+                };
+                let move_id = if multi_vial {
+                    match bv_tag {
+                        "conquerors_maraketh_mod" => "bloodvial_rithva_1x",
+                        "conquerors_vampire_mod" => "bloodvial_sevira_1x",
+                        _ => "bloodvial_1x",
+                    }
+                } else {
+                    "bloodvial_1x"
+                };
+                if let Some(mv) = stack_onto_pending_mark(
+                    ctx,
+                    move_id,
+                    "BLOOD",
+                    bv_name,
+                    bv_div,
+                    &existing_mark,
+                    existing_label,
+                    &bv_mark,
+                ) {
+                    moves.push(mv);
+                }
+            }
+        }
+        return moves;
+    }
 
     let mut cached_first: Option<Mark> = None;
     if let Some(&weakest) = weak.first().filter(|_| has_keeper) {
@@ -1093,6 +1218,76 @@ fn mixed_two_marks(
             ),
         ],
         top_mod_odds: a.reveal.top_mod_odds.clone(),
+    })
+}
+
+/// Stack one additional Forgemark or Bloodvial (`added`, costing `unit_div`) onto an item that
+/// already holds 1 pending unrevealed Forgemark/Bloodmark (`existing`), evaluating the **joint
+/// simultaneous 2-mark fractured reveal** (`two_mark_outcomes`) as enforced by PoE2 1.0's single
+/// Reforging Bench Reveal rule.
+#[allow(clippy::too_many_arguments)]
+fn stack_onto_pending_mark(
+    ctx: &MoveContext,
+    move_id: &str,
+    badge: &str,
+    currency: &str,
+    unit_div: f64,
+    existing: &Mark,
+    existing_label: &str,
+    added: &Mark,
+) -> Option<CandidateMove> {
+    let mods = &ctx.parsed.mods;
+    let top_a = existing.top_mod()?;
+    let same_side = mods[existing.idx]
+        .side
+        .eq_ignore_ascii_case(&mods[added.idx].side);
+    let top_b = distinct_top_for_b(same_side, top_a, added)?;
+    let outcomes = two_mark_outcomes(ctx, existing, added, top_a, top_b);
+    if outcomes.is_empty() {
+        return None;
+    }
+    let mut est_names: Vec<&'static str> = vec![FORGEMARK_REVEAL.name];
+    for e in existing
+        .reveal
+        .estimates
+        .iter()
+        .chain(added.reveal.estimates.iter())
+    {
+        if !est_names.contains(&e.name) {
+            est_names.push(e.name);
+        }
+    }
+    let top_odds = if !existing.reveal.top_mod_odds.is_empty() {
+        existing.reveal.top_mod_odds.clone()
+    } else {
+        added.reveal.top_mod_odds.clone()
+    };
+    Some(CandidateMove {
+        move_id: move_id.to_string(),
+        short_name: format!("Stack {currency} + Reveal"),
+        action_label: format!(
+            "Stack {currency} on {} ({}) + Reveal {existing_label} ({}) simultaneously",
+            added.slot, added.snippet, existing.slot
+        ),
+        badge: badge.to_string(),
+        target_slot: format!("{}+{}", existing.slot, added.slot),
+        target_mod: format!("{} + {}", existing.snippet, added.snippet),
+        cost_div: round_4dp(unit_div),
+        is_zero_risk: false,
+        outcomes,
+        plan_steps: vec![
+            format!(
+                "Apply {currency} onto {} ({}) BEFORE clicking Reveal (stacks with pending {existing_label} on {})",
+                added.slot, added.snippet, existing.slot
+            ),
+            "Click Reveal once at Reforging Bench to unveil & lock BOTH marks as Fractured simultaneously"
+                .to_string(),
+            format!(
+                "Estimated odds: assumes {}, and counts the two reveals as independent",
+                est_names.join(", ")
+            ),
+        ],
+        top_mod_odds: top_odds,
     })
 }
 

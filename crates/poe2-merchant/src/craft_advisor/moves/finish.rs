@@ -76,7 +76,7 @@ pub(super) fn reveal_first(ctx: &MoveContext) -> CandidateMove {
 /// Works even when `ctx.parsed.fractured_item == true` (PoE2 1.0.1 rule: an item that received
 /// `{ Fractured, Crafted } +20% to Maximum Quality` from `Essence of the Breach` while holding an
 /// unrevealed Forgemark/Bloodmark CAN and MUST still reveal that pending mark at the Reforging Bench).
-fn eval_one_pending_mark(
+pub(super) fn eval_one_pending_mark(
     ctx: &MoveContext,
     idx: usize,
     kind: PendingMarkKind,

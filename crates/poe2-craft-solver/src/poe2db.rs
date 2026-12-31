@@ -173,6 +173,39 @@ pub struct SlotModDb {
     pub(crate) suffix_by_norm: HashMap<String, Vec<(usize, usize)>>,
 }
 
+/// True when a raw `poe2db_1_0.json` modifier template represents >= 2 clipboard lines:
+/// either explicit `\n` / `" + "` separators, or a zero-separator glued clause boundary
+/// (`Shield+(33—39)`, `Mana+1`, `Cold Damage(26—31)%`, `DamageMinions`, `BlockingYou`, etc.).
+fn is_multi_clause_mod_template(text: &str) -> bool {
+    if text.contains('\n') || text.contains(" + ") {
+        return true;
+    }
+    let bytes = text.as_bytes();
+    for i in 1..bytes.len() {
+        let prev = bytes[i - 1];
+        let cur = bytes[i];
+        // Glued `word+(range)` or `word+digit` (e.g. `Shield+(33—39)`, `Mana+1`)
+        if prev.is_ascii_alphabetic()
+            && cur == b'+'
+            && bytes.get(i + 1).is_some_and(|&n| n == b'(' || n.is_ascii_digit())
+        {
+            return true;
+        }
+        // Glued `word(digit` (e.g. `Cold Damage(26—31)%`, `Accuracy Rating(5—8)%`)
+        if prev.is_ascii_alphabetic()
+            && cur == b'('
+            && bytes.get(i + 1).is_some_and(|&n| n.is_ascii_digit())
+        {
+            return true;
+        }
+        // Glued `lowercaseUppercase` or `)/%Uppercase` (e.g. `DamageMinions`, `BlockingYou`)
+        if (prev.is_ascii_lowercase() || prev == b')' || prev == b'%') && cur.is_ascii_uppercase() {
+            return true;
+        }
+    }
+    false
+}
+
 impl SlotModDb {
     /// Precompute normalized templates, tier ranks, and the multi-line hybrid template set once on
     /// load so hot-path parsing & lookup never re-allocates or re-sorts static `poe2db` tables.
@@ -196,7 +229,7 @@ impl SlotModDb {
                             .entry(t.norm_text.clone())
                             .or_default()
                             .push((fam_idx, idx));
-                        if t.text.contains('\n') || t.text.contains(" + ") {
+                        if is_multi_clause_mod_template(&t.text) {
                             self.hybrid_templates.insert(t.norm_text.clone());
                         }
                     }
@@ -227,16 +260,19 @@ impl SlotModDb {
             .chain(self.desecrated_suffix.iter_mut())
         {
             d.norm_text = normalize_mod_template(&d.text);
-            if !d.norm_text.is_empty() && (d.text.contains('\n') || d.text.contains(" + ")) {
+            if !d.norm_text.is_empty() && is_multi_clause_mod_template(&d.text) {
                 self.hybrid_templates.insert(d.norm_text.clone());
             }
         }
         for bm in &mut self.bloodmark {
             bm.norm_text = normalize_mod_template(&bm.text);
+            if !bm.norm_text.is_empty() && is_multi_clause_mod_template(&bm.text) {
+                self.hybrid_templates.insert(bm.norm_text.clone());
+            }
         }
         for e in self.essence.iter_mut().chain(self.perfect_essence.iter_mut()) {
             e.norm_text = normalize_mod_template(&e.text);
-            if !e.norm_text.is_empty() && (e.text.contains('\n') || e.text.contains(" + ")) {
+            if !e.norm_text.is_empty() && is_multi_clause_mod_template(&e.text) {
                 self.hybrid_templates.insert(e.norm_text.clone());
             }
         }
@@ -1462,6 +1498,23 @@ impl Poe2Db {
         a: &str,
         b: &str,
     ) -> Option<(&'static str, bool)> {
+        self.match_hybrid_pair_template_meta(slot_key, a, b)
+            .map(|(side, fit, _)| (side, fit))
+    }
+
+    /// Return `Some((side, exact_range_fit, is_crafted))` if `a` and `b` combine into a real
+    /// 2-line hybrid template present in `poe2db_1_0.json` for `slot_key`.
+    ///
+    /// `is_crafted == true` iff the matched hybrid template comes from `perfect_essence` or
+    /// `essence` (e.g., `Transcendent Alloy`, `Celestial Alloy`), allowing plain `Ctrl+C`
+    /// parsing (which omits `(crafted)`) to preserve `crafted = true` and prevent illegal
+    /// 2nd-Crafted-Essence recommendations.
+    pub fn match_hybrid_pair_template_meta(
+        &self,
+        slot_key: &str,
+        a: &str,
+        b: &str,
+    ) -> Option<(&'static str, bool, bool)> {
         let slot = self.slots.get(slot_key)?;
         let ab = format!("{a} + {b}");
         let ba = format!("{b} + {a}");
@@ -1519,10 +1572,10 @@ impl Poe2Db {
         };
 
         if let Some(fit) = check_fams(&slot.prefix) {
-            return Some(("prefix", fit));
+            return Some(("prefix", fit, false));
         }
         if let Some(fit) = check_fams(&slot.suffix) {
-            return Some(("suffix", fit));
+            return Some(("suffix", fit, false));
         }
         let mut matched_desec: Option<&'static str> = None;
         for d in &slot.desecrated_prefix {
@@ -1534,7 +1587,7 @@ impl Poe2Db {
             };
             if matches {
                 if fits_template_ranges(&d.text) {
-                    return Some(("prefix", true));
+                    return Some(("prefix", true, false));
                 }
                 matched_desec.get_or_insert("prefix");
             }
@@ -1548,13 +1601,29 @@ impl Poe2Db {
             };
             if matches {
                 if fits_template_ranges(&d.text) {
-                    return Some(("suffix", true));
+                    return Some(("suffix", true, false));
                 }
                 matched_desec.get_or_insert("suffix");
             }
         }
         if let Some(side) = matched_desec {
-            return Some((side, false));
+            return Some((side, false, false));
+        }
+        for bm in &slot.bloodmark {
+            let matches = if !bm.norm_text.is_empty() {
+                bm.norm_text == norm_ab || bm.norm_text == norm_ba
+            } else {
+                let nt = normalize_mod_template(&bm.text);
+                nt == norm_ab || nt == norm_ba
+            };
+            if matches {
+                let s = if bm.side.eq_ignore_ascii_case("prefix") {
+                    "prefix"
+                } else {
+                    "suffix"
+                };
+                return Some((s, fits_template_ranges(&bm.text), false));
+            }
         }
         for e in slot.perfect_essence.iter().chain(slot.essence.iter()) {
             let matches = if !e.norm_text.is_empty() {
@@ -1569,10 +1638,67 @@ impl Poe2Db {
                 } else {
                     "suffix"
                 };
-                return Some((s, fits_template_ranges(&e.text)));
+                return Some((s, fits_template_ranges(&e.text), true));
             }
         }
         None
+    }
+
+    /// True iff `text` matches a `perfect_essence` / `essence` modifier for `slot_key` AND cannot
+    /// roll in that slot's core prefix/suffix, desecrated, or bloodmark pools. Used on plain
+    /// `Ctrl+C` pastes (where PoE2 omits `(crafted)`) so exclusive Crafted Essence / Alloy mods
+    /// still set `crafted = true`.
+    pub fn is_exclusively_crafted_mod(&self, slot_key: &str, text: &str) -> bool {
+        let Some(slot) = self.slots.get(slot_key) else {
+            return false;
+        };
+        let norm = normalize_mod_template(text);
+        if norm.is_empty() {
+            return false;
+        }
+        let matches_norm = |cached: &str, raw: &str| {
+            if !cached.is_empty() {
+                cached == norm
+            } else {
+                normalize_mod_template(raw) == norm
+            }
+        };
+        let in_essence = slot
+            .perfect_essence
+            .iter()
+            .chain(slot.essence.iter())
+            .any(|e| matches_norm(&e.norm_text, &e.text));
+        if !in_essence {
+            return false;
+        }
+        if slot.prefix_by_norm.contains_key(&norm) || slot.suffix_by_norm.contains_key(&norm) {
+            return false;
+        }
+        if slot.prefix_by_norm.is_empty()
+            && slot
+                .prefix
+                .iter()
+                .chain(slot.suffix.iter())
+                .any(|f| f.tiers.iter().any(|t| matches_norm(&t.norm_text, &t.text)))
+        {
+            return false;
+        }
+        if slot
+            .desecrated_prefix
+            .iter()
+            .chain(slot.desecrated_suffix.iter())
+            .any(|d| matches_norm(&d.norm_text, &d.text))
+        {
+            return false;
+        }
+        if slot
+            .bloodmark
+            .iter()
+            .any(|bm| matches_norm(&bm.norm_text, &bm.text))
+        {
+            return false;
+        }
+        true
     }
 
     /// Return `Some((side, exact_range_fit))` if three adjacent lines `(a, b, c)` combine into a
@@ -3437,5 +3563,131 @@ mod wave4a_poe2db_tests {
         let cb_t2 = cb.iter().find(|t| t.text.contains("an additional bolt")).unwrap();
         assert_eq!(cb_t1.tier, 1);
         assert_eq!(cb_t2.tier, 2);
+    }
+
+    #[test]
+    fn p0_4_glued_alloy_hybrid_template_registers_and_plain_ctrlc_sets_crafted_true() {
+        let json = r#"{
+            "Focus": {
+                "prefix": [
+                    {
+                        "family": "SpellSkills",
+                        "tags": ["caster", "gem"],
+                        "tiers": [
+                            {"ilvl": 1, "weight": 200, "weight_known": true, "str": "+1 to Level of all Spell Skills", "name": "Mage's"}
+                        ]
+                    },
+                    {
+                        "family": "DefencesPercent",
+                        "tags": ["energy_shield"],
+                        "tiers": [
+                            {"ilvl": 65, "weight": 1000, "weight_known": true, "str": "(68—79)% increased Energy Shield", "name": "Dauntless"}
+                        ]
+                    },
+                    {
+                        "family": "BaseLocalDefences",
+                        "tags": ["energy_shield"],
+                        "tiers": [
+                            {"ilvl": 65, "weight": 1000, "weight_known": true, "str": "+(74—80) to maximum Energy Shield", "name": "Scintillating"}
+                        ]
+                    },
+                    {
+                        "family": "DefencesPercentAndMana",
+                        "tags": ["energy_shield", "mana"],
+                        "tiers": [
+                            {"ilvl": 65, "weight": 500, "weight_known": true, "str": "(39—42)% increased Energy Shield\n+(33—39) to maximum Mana", "name": "Siren's"}
+                        ]
+                    }
+                ],
+                "suffix": [
+                    {
+                        "family": "CastSpeed",
+                        "tags": ["caster", "speed"],
+                        "tiers": [
+                            {"ilvl": 65, "weight": 1000, "weight_known": true, "str": "(20—24)% increased Cast Speed", "name": "of Expertise"}
+                        ]
+                    }
+                ],
+                "perfect_essence": [
+                    {
+                        "gen": "suffix",
+                        "ilvl": 65,
+                        "name": "Transcendent Alloy",
+                        "family": "IncreasedCastSpeed",
+                        "is_alloy": true,
+                        "tags": [],
+                        "str": "Gain (7—11)% of Elemental Damage as Extra Cold Damage(26—31)% increased Cast Speed"
+                    },
+                    {
+                        "gen": "suffix",
+                        "ilvl": 45,
+                        "name": "Prismatic Alloy",
+                        "family": "ExposureEffect",
+                        "is_alloy": true,
+                        "tags": ["elemental"],
+                        "str": "(40—50)% increased Exposure Effect"
+                    }
+                ]
+            }
+        }"#;
+        let pdb = Poe2Db::load_from_str(json).expect("parse Focus db");
+
+        // Even when `hybrid_templates` is non-empty (from the `\n` prefix), the glued
+        // `Transcendent Alloy` template MUST be registered and match with `is_crafted == true`!
+        let m = pdb.match_hybrid_pair_template_meta(
+            "Focus",
+            "Gain 10% of Elemental Damage as Extra Cold Damage",
+            "29% increased Cast Speed",
+        );
+        assert_eq!(
+            m,
+            Some(("suffix", true, true)),
+            "glued Transcendent Alloy must match with side=suffix, exact_fit=true, is_crafted=true"
+        );
+
+        // Plain Ctrl+C (no `(crafted)` suffix on lines) MUST merge Transcendent Alloy into 1 Suffix
+        // with `crafted == true` so downstream craft advisor blocks a 2nd Crafted Essence/Alloy!
+        let plain_focus = "\
+Item Class: Foci
+Rarity: Rare
+Test Focus
+Leyline Focus
+--------
+Energy Shield: 270 (augmented)
+--------
+Item Level: 81
+--------
++1 to Level of all Spell Skills
+78% increased Energy Shield
++80 to maximum Energy Shield
+25% increased Cooldown Recovery Rate (fractured)
+Gain 10% of Elemental Damage as Extra Cold Damage
+29% increased Cast Speed
+--------
+Fractured Item";
+        let parsed = crate::parse_poe2_item(plain_focus, &pdb).expect("parse plain Focus");
+        assert_eq!(parsed.mods.len(), 5, "Transcendent Alloy must merge into 1 Suffix: {:?}", parsed.mods);
+        let alloy_mod = parsed
+            .mods
+            .iter()
+            .find(|m| m.text.contains("Extra Cold Damage") && m.text.contains("Cast Speed"))
+            .expect("merged Transcendent Alloy suffix");
+        assert_eq!(alloy_mod.side, "suffix");
+        assert!(
+            alloy_mod.crafted,
+            "Plain Ctrl+C Transcendent Alloy MUST set crafted=true: {alloy_mod:?}"
+        );
+        assert!(
+            parsed.mods.iter().any(|m| m.crafted),
+            "parsed must have a crafted mod"
+        );
+        assert!(
+            pdb.is_exclusively_crafted_mod("Focus", "45% increased Exposure Effect"),
+            "Prismatic Alloy is exclusive to perfect_essence and must flag crafted=true"
+        );
+        assert!(
+            !pdb.is_exclusively_crafted_mod("Focus", "22% increased Cast Speed"),
+            "Core Cast Speed must not be flagged as exclusively crafted"
+        );
     }
 }

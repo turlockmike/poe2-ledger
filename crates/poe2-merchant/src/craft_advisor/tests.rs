@@ -18322,3 +18322,370 @@ fn k89_paid_craft_downside_and_hit_prob_account_for_currency_spend() {
         fm.transparent_summary
     );
 }
+
+#[test]
+fn p0_2_and_p0_3_focus_bloodvial_bellman_continuation_and_pending_stack_simultaneous_reveal() {
+    let focus_db_json = r#"{
+        "Focus": {
+            "prefix": [
+                {"family": "SpellSkills", "tags": ["caster", "gem"], "tiers": [
+                    {"ilvl": 1, "weight": 200, "weight_known": true, "str": "+1 to Level of all Spell Skills", "name": "Mage's"}
+                ]},
+                {"family": "DefencesPercent", "tags": ["energy_shield"], "tiers": [
+                    {"ilvl": 65, "weight": 1000, "weight_known": true, "str": "(68—79)% increased Energy Shield", "name": "Dauntless"}
+                ]},
+                {"family": "BaseLocalDefences", "tags": ["energy_shield"], "tiers": [
+                    {"ilvl": 65, "weight": 1000, "weight_known": true, "str": "+(74—80) to maximum Energy Shield", "name": "Scintillating"}
+                ]}
+            ],
+            "suffix": [
+                {"family": "ManaRegen", "tags": ["mana"], "tiers": [
+                    {"ilvl": 70, "weight": 1000, "weight_known": true, "str": "(60—69)% increased Mana Regeneration Rate", "name": "of Nirvana"}
+                ]},
+                {"family": "ColdResistance", "tags": ["elemental", "cold", "resistance"], "tiers": [
+                    {"ilvl": 50, "weight": 1000, "weight_known": true, "str": "+(36—40)% to Cold Resistance", "name": "of the Ice"}
+                ]},
+                {"family": "LightningResistance", "tags": ["elemental", "lightning", "resistance"], "tiers": [
+                    {"ilvl": 50, "weight": 1000, "weight_known": true, "str": "+(31—35)% to Lightning Resistance", "name": "of the Storm"}
+                ]},
+                {"family": "Intelligence", "tags": ["attribute"], "tiers": [
+                    {"ilvl": 55, "weight": 1000, "weight_known": true, "str": "+(25—28) to Intelligence", "name": "of the Philosopher"}
+                ]},
+                {"family": "ReducedAttrReq", "tags": ["attribute"], "tiers": [
+                    {"ilvl": 35, "weight": 1000, "weight_known": true, "str": "(20—25)% reduced Attribute Requirements", "name": "of Ease"}
+                ]}
+            ],
+            "bloodmark": [
+                {"gen": "suffix", "ilvl": 65, "weight": 0, "weight_known": false, "family": "CooldownRecovery", "tags": ["conquerors_ezomyte_mod"], "str": "(20—30)% increased Cooldown Recovery Rate"},
+                {"gen": "suffix", "ilvl": 65, "weight": 0, "weight_known": false, "family": "TotemLimit", "tags": ["conquerors_ezomyte_mod"], "str": "+1 to maximum number of Summoned Totems"},
+                {"gen": "suffix", "ilvl": 65, "weight": 0, "weight_known": false, "family": "SpellCrit", "tags": ["conquerors_ezomyte_mod"], "str": "(50—60)% increased Critical Hit Chance for Spells"}
+            ],
+            "perfect_essence": [
+                {"gen": "suffix", "ilvl": 65, "name": "Transcendent Alloy", "family": "IncreasedCastSpeed", "is_alloy": true, "tags": [], "str": "Gain (7—11)% of Elemental Damage as Extra Cold Damage(26—31)% increased Cast Speed"},
+                {"gen": "suffix", "ilvl": 66, "name": "Essence of Hysteria", "family": "EnergyShieldRegeneration", "is_alloy": false, "tags": ["energy_shield"], "str": "(20—23)% increased Energy Shield Recharge Rate"}
+            ]
+        }
+    }"#;
+    let pdb = Poe2Db::load_from_str(focus_db_json).expect("focus poe2db");
+    let mut prices = SolverPrices::test_fixture();
+    prices.prices_chaos.insert(
+        poe2_craft_solver::normalize_price_key("Transcendent Alloy"),
+        5.0,
+    );
+    prices.prices_chaos.insert(
+        poe2_craft_solver::normalize_price_key("Essence of Hysteria"),
+        4.0,
+    );
+    let mut ov = ModelOverridesFile::default();
+    let foc_ov = ov.mod_mult_overrides.entry("Focus".into()).or_default();
+    foc_ov.insert("+# to Level of all Spell Skills".into(), 5.0);
+    foc_ov.insert("#% increased Energy Shield".into(), 2.5);
+    foc_ov.insert("+# to maximum Energy Shield".into(), 2.5);
+    foc_ov.insert("#% increased Cooldown Recovery Rate".into(), 4.5);
+    foc_ov.insert("#% increased Cast Speed".into(), 2.5);
+    foc_ov.insert("+# to Intelligence".into(), 1.4);
+    foc_ov.insert("+#% to Lightning Resistance".into(), 1.3);
+    foc_ov.insert("#% reduced Attribute Requirements".into(), 0.75);
+    foc_ov.insert("+#% to Cold Resistance".into(), 0.90);
+    foc_ov.insert("#% increased Mana Regeneration Rate".into(), 1.25);
+
+    // --- P0-2: Clean P3/S3 Focus -> BOTH `forgemark_plus_bloodvial` AND `bloodvial_1x`
+    //     MUST expand their CDR hit outcomes into `Transcendent Alloy` continuation! ---
+    let clean_p3s3 = "\
+Item Class: Foci
+Rarity: Rare
+Test Focus
+Leyline Focus
+--------
+Energy Shield: 270 (augmented)
+--------
+Item Level: 81
+--------
+{ Prefix Modifier \"Mage's\" (Tier: 1) }
++1 to Level of all Spell Skills
+{ Prefix Modifier \"Dauntless\" (Tier: 3) }
+78(68-79)% increased Energy Shield
+{ Prefix Modifier \"Scintillating\" (Tier: 2) }
++80(74-80) to maximum Energy Shield
+{ Suffix Modifier \"of Nirvana\" (Tier: 1) }
+65(60-69)% increased Mana Regeneration Rate
+{ Suffix Modifier \"of the Ice\" (Tier: 2) }
++38(36-40)% to Cold Resistance
+{ Suffix Modifier \"of Ease\" (Tier: 2) }
+25(20-25)% reduced Attribute Requirements";
+
+    let parsed_p3s3 = parse_poe2_item(clean_p3s3, &pdb).expect("parse P3/S3 Focus");
+    let mut pricing_p3s3 = make_verdict(11.5, 10.5, None, None, V3PriceSource::LocalModel);
+    pricing_p3s3.ml_estimate = Some(crate::Poe2PriceEstimate {
+        mod_factors: vec![
+            crate::Poe2PriceModFactor { factor: 5.0, text: "+1 to Level of all Spell Skills".into() },
+            crate::Poe2PriceModFactor { factor: 2.5, text: "78% increased Energy Shield".into() },
+            crate::Poe2PriceModFactor { factor: 2.5, text: "+80 to maximum Energy Shield".into() },
+            crate::Poe2PriceModFactor { factor: 1.25, text: "65% increased Mana Regeneration Rate".into() },
+            crate::Poe2PriceModFactor { factor: 0.90, text: "+38% to Cold Resistance".into() },
+            crate::Poe2PriceModFactor { factor: 0.75, text: "25% reduced Attribute Requirements".into() },
+        ],
+        ..Default::default()
+    });
+    let (cands_p3s3, _) = generate_candidate_moves_with_model(
+        &parsed_p3s3,
+        clean_p3s3,
+        &pdb,
+        &prices,
+        &pricing_p3s3,
+        &LocalFactorModel::default(),
+        &ov,
+    );
+    let collected = collect_unique_outcome_texts(&cands_p3s3, MAX_ADVISOR_UNIQUE_OUTCOMES);
+    let eval_fn = |texts: &[&str]| -> Vec<Option<f64>> {
+        texts
+            .iter()
+            .map(|t| {
+                let has_cdr = t.contains("Cooldown Recovery Rate");
+                let has_alloy = t.contains("Extra Cold Damage");
+                let v = match (has_cdr, has_alloy) {
+                    (true, true) => 62.0,
+                    (true, false) => 45.0,
+                    (false, true) => 22.0,
+                    (false, false) => 11.5,
+                };
+                Some(v)
+            })
+            .collect()
+    };
+    let batch_refs: Vec<&str> = collected.unique_texts.iter().map(String::as_str).collect();
+    let batch_prices = eval_fn(&batch_refs);
+    let bellman = BellmanContext {
+        root_item_text: clean_p3s3,
+        pdb: &pdb,
+        prices: &prices,
+        local_model: &LocalFactorModel::default(),
+        overrides: &ov,
+        depth: 2,
+    };
+    let policy = compute_policy_continuations(
+        &cands_p3s3,
+        &pricing_p3s3,
+        0.05,
+        &collected,
+        &batch_prices,
+        &bellman,
+        eval_fn,
+    );
+    for move_id in ["forgemark_plus_bloodvial", "bloodvial_1x"] {
+        let mv = cands_p3s3
+            .iter()
+            .find(|c| c.move_id == move_id)
+            .unwrap_or_else(|| panic!("{move_id} must be emitted on clean P3/S3 Focus"));
+        let cdr_txt = mv
+            .outcomes
+            .iter()
+            .find_map(|o| {
+                o.synthesized_text
+                    .as_deref()
+                    .filter(|t| t.contains("Cooldown Recovery Rate"))
+            })
+            .unwrap_or_else(|| panic!("{move_id} must have a CDR hit outcome"));
+        let ch = canonical_state_hash(cdr_txt);
+        let cont = policy
+            .continuations
+            .get(&ch)
+            .unwrap_or_else(|| panic!("{move_id} CDR hit MUST expand in Bellman Continuation"));
+        assert!(
+            cont.best_move_id == "essence_perfect_s"
+                && cont.best_short_name.contains("Transcendent Alloy")
+                && cont.v1_div > cont.v0_div + 7.5,
+            "{move_id} CDR hit must continue into Transcendent Alloy (+7.5d+ lift over 45d), got {cont:?}"
+        );
+        if move_id == "forgemark_plus_bloodvial" {
+            assert!(
+                cont.v1_div > 58.0,
+                "forgemark_plus_bloodvial 2-frac CDR hit must lock deterministic Transcendent Alloy (~61.8d), got {cont:?}"
+            );
+        }
+    }
+
+    // --- P0-3: P3/S2 Focus holding 1 pending `Bloodmarked by Eldra` + 1 weak Suffix:
+    //     stacking `Incurable Hide` (`forgemark_1x`) MUST evaluate the joint simultaneous
+    //     2-mark fractured reveal (ZERO leftover unrevealed `Bloodmarked by Eldra` lines!) ---
+    let pending_bm_focus = "\
+Item Class: Foci
+Rarity: Rare
+Test Focus
+Leyline Focus
+--------
+Energy Shield: 270 (augmented)
+--------
+Item Level: 81
+--------
+{ Prefix Modifier \"Mage's\" (Tier: 1) }
++1 to Level of all Spell Skills
+{ Prefix Modifier \"Dauntless\" (Tier: 3) }
+78(68-79)% increased Energy Shield
+{ Prefix Modifier \"Scintillating\" (Tier: 2) }
++80(74-80) to maximum Energy Shield
+{ Suffix Modifier \"\" (Tier: 1) }
+Bloodmarked by Eldra — Unscalable Value
+{ Suffix Modifier \"of Ease\" (Tier: 2) }
+25(20-25)% reduced Attribute Requirements";
+
+    let parsed_bm = parse_poe2_item(pending_bm_focus, &pdb).expect("parse pending bloodmark Focus");
+    let (cands_bm, _) = generate_candidate_moves_with_model(
+        &parsed_bm,
+        pending_bm_focus,
+        &pdb,
+        &prices,
+        &pricing_p3s3,
+        &LocalFactorModel::default(),
+        &ov,
+    );
+    let stack_hide = cands_bm
+        .iter()
+        .find(|c| c.move_id == "forgemark_1x")
+        .expect("forgemark_1x stack move must be offered when 1 Bloodmark is pending");
+    assert!(
+        stack_hide.target_slot.contains('+'),
+        "stacked forgemark_1x must target BOTH existing pending mark and weak mod: {}",
+        stack_hide.target_slot
+    );
+    assert!(
+        stack_hide.outcomes.len() >= 2,
+        "joint simultaneous reveal must produce multi-cell outcomes"
+    );
+    for out in &stack_hide.outcomes {
+        let txt = out
+            .synthesized_text
+            .as_deref()
+            .expect("joint outcome synthesized text");
+        assert!(
+            !txt.to_ascii_lowercase().contains("bloodmarked"),
+            "simultaneous reveal must NEVER leave unrevealed Bloodmarked by Eldra behind:\n{txt}"
+        );
+        let reparsed = parse_poe2_item(txt, &pdb).expect("reparse stacked reveal outcome");
+        let frac_cnt = reparsed.mods.iter().filter(|m| m.fractured).count();
+        assert_eq!(
+            frac_cnt, 2,
+            "simultaneous 2-mark reveal must lock BOTH revealed mods as Fractured, got {frac_cnt}:\n{txt}"
+        );
+    }
+
+    // --- P0-4 end-to-end: Plain Ctrl+C Focus with Transcendent Alloy blocks 2nd Crafted Essence ---
+    let plain_alloy_focus = "\
+Item Class: Foci
+Rarity: Rare
+Test Focus
+Leyline Focus
+--------
+Energy Shield: 270 (augmented)
+--------
+Item Level: 81
+--------
++1 to Level of all Spell Skills
+78% increased Energy Shield
++80 to maximum Energy Shield
+25% increased Cooldown Recovery Rate (fractured)
+Gain 10% of Elemental Damage as Extra Cold Damage
+29% increased Cast Speed
+--------
+Fractured Item";
+    let parsed_plain = parse_poe2_item(plain_alloy_focus, &pdb).expect("parse plain alloy Focus");
+    assert!(
+        parsed_plain.mods.iter().any(|m| m.crafted),
+        "plain Ctrl+C Transcendent Alloy must set crafted=true"
+    );
+    let (cands_plain, _) = generate_candidate_moves_with_model(
+        &parsed_plain,
+        plain_alloy_focus,
+        &pdb,
+        &prices,
+        &pricing_p3s3,
+        &LocalFactorModel::default(),
+        &ov,
+    );
+    assert!(
+        !cands_plain
+            .iter()
+            .any(|c| c.move_id.starts_with("essence_perfect_") || c.badge == "ALLOY"),
+        "Plain Ctrl+C Focus with Transcendent Alloy must NOT emit any 2nd Crafted Essence/Alloy: {:?}",
+        cands_plain.iter().map(|c| (&c.move_id, &c.short_name)).collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn k94_poe_ninja_unique_high_reliability_never_confidence_gates_or_reports_zero() {
+    let dir = std::env::temp_dir().join(format!(
+        "poe2-k94-unique-conf-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    let league = "Conquerors of Wraeclast";
+    let league_dir = dir.join("leagues").join("conquerors_of_wraeclast");
+    let ninja_dir = dir.join("ninja").join("Conquerors_of_Wraeclast");
+    std::fs::create_dir_all(&league_dir).unwrap();
+    std::fs::create_dir_all(&ninja_dir).unwrap();
+
+    let body = serde_json::json!({
+        "core": { "primary": "divine", "rates": { "divine": 1.0, "chaos": 16.0, "exalted": 320.0 } },
+        "lines": [
+            {
+                "name": "Siegebreaker",
+                "baseType": "Ornate Belt",
+                "primaryValue": 0.0008,
+                "listingCount": 19178,
+                "corrupted": false
+            }
+        ]
+    });
+    let cached = serde_json::json!({
+        "fetched_at": "2026-12-30T21:00:00Z",
+        "etag": null,
+        "body": body.to_string()
+    });
+    std::fs::write(
+        ninja_dir.join("UniqueAccessories.json"),
+        serde_json::to_string(&cached).unwrap(),
+    )
+    .unwrap();
+
+    let siegebreaker = "\
+Item Class: Belts
+Rarity: Unique
+Siegebreaker
+Ornate Belt
+--------
+Item Level: 82
+--------
++61(60-100) to maximum Life
++20(20-30) to Strength
+Minions have 22(20-30)% increased maximum Life";
+
+    let pdb = Poe2Db::empty();
+    let prices = SolverPrices::test_fixture();
+    let req = CraftAdvisorRequest {
+        item_text: siegebreaker,
+        league,
+        league_dir: &league_dir,
+        pdb: &pdb,
+        prices: &prices,
+        allow_live_comps: false,
+        no_cache: true,
+        min_craft_net_div: 0.0,
+        min_confidence: DEFAULT_MIN_CONFIDENCE,
+        allow_auto_resolve_queue: false,
+        poesessid: None,
+        bin_override: None,
+    };
+    let rep = advise_item_v3(&req).expect("advise Siegebreaker");
+    assert_eq!(rep.pricing.source, V3PriceSource::PoeNinjaUnique);
+    assert_eq!(rep.pricing.reliability, crate::PriceReliability::High);
+    assert!(
+        rep.confidence_score >= 80,
+        "PoeNinjaUnique High reliability must never report confidence_score=0, got {}",
+        rep.confidence_score
+    );
+    assert!(
+        !rep.confidence_gated,
+        "PoeNinjaUnique High reliability must never set confidence_gated=true"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
