@@ -126,7 +126,9 @@ impl HudWorker<'_> {
         if let Some(txt) = read_clipboard_text()
             && is_poe2_clipboard_item(&txt)
         {
-            if poe2_merchant::is_craftable_clipboard_item(&txt) {
+            if poe2_merchant::analyze_unique_rolls(&txt).is_none()
+                && poe2_merchant::is_craftable_clipboard_item(&txt)
+            {
                 self.copy.next_craft_req_id = next_req_id(self.copy.next_craft_req_id);
                 let _ = self
                     .craft_req_tx

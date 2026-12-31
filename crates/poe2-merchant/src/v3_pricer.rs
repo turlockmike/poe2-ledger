@@ -35,8 +35,9 @@ use poe2_craft_solver::{
     ItemMeta, ParsedItem, Poe2Db, is_attack_weapon_slot, parse_poe2_item, state_from_parsed,
 };
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 /// Primary valuation source selected by the V3 Unified Live Pricer.
@@ -46,6 +47,8 @@ pub enum V3PriceSource {
     LiveCompsAndMl,
     /// Roll-filtered live Trade2 comps for a `Rarity: Unique` item.
     LiveUnique,
+    /// Local on-disk `poe.ninja` Unique price book floor (`ninja/<league>/Unique*.json`).
+    PoeNinjaUnique,
     /// High-confidence `< 2ms` self-learning local factor model (`local_factor_model.json`).
     LocalModel,
     /// Normalized/projected `poe2price -m` prior (offline, gated skip, or live comps unavailable).
@@ -62,6 +65,7 @@ impl V3PriceSource {
         match self {
             Self::LiveCompsAndMl => "LiveCompsAndMl",
             Self::LiveUnique => "LiveUnique",
+            Self::PoeNinjaUnique => "PoeNinjaUnique",
             Self::LocalModel => "LocalModel",
             Self::MlPrior => "MlPrior",
             Self::Vendor => "Vendor",
@@ -243,8 +247,180 @@ impl V3PriceVerdict {
             return live_conf.min(95);
         }
 
+        if self.source == V3PriceSource::PoeNinjaUnique {
+            return match self.reliability {
+                PriceReliability::High => 86,
+                PriceReliability::Moderate => 76,
+                PriceReliability::Low => 58,
+            };
+        }
+
         ml_conf
     }
+}
+
+const NINJA_UNIQUE_CACHE_FILES: &[&str] = &[
+    "UniqueArmours.json",
+    "UniqueWeapons.json",
+    "UniqueAccessories.json",
+    "UniqueJewels.json",
+    "UniqueFlasks.json",
+    "UniqueCharms.json",
+    "UniqueSanctumRelics.json",
+    "UniqueTablets.json",
+];
+
+#[derive(Default)]
+struct NinjaUniqueBookCache {
+    dir: PathBuf,
+    sig: (usize, u64),
+    by_lower_name: HashMap<String, (f64, u32)>,
+}
+
+static NINJA_UNIQUE_CACHE: OnceLock<Mutex<NinjaUniqueBookCache>> = OnceLock::new();
+
+fn ninja_unique_to_div(v: &serde_json::Value) -> f64 {
+    let core = v.get("core");
+    let primary = core
+        .and_then(|c| c.get("primary"))
+        .and_then(|p| p.as_str())
+        .unwrap_or("divine");
+    if primary == "divine" {
+        return 1.0;
+    }
+    core.and_then(|c| c.get("rates"))
+        .and_then(|r| r.get("divine"))
+        .and_then(serde_json::Value::as_f64)
+        .filter(|x| x.is_finite() && *x > 0.0)
+        .unwrap_or(1.0)
+}
+
+fn ninja_unique_dir_for_league(league_dir: &Path, league: &str) -> Option<PathBuf> {
+    let safe_league: String = league
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
+    // Standard layout: `<state_dir>/leagues/<league_slug>` -> `<state_dir>/ninja/<SafeLeague>`.
+    if let Some(state_dir) = league_dir.parent().and_then(Path::parent) {
+        let cand = state_dir.join("ninja").join(&safe_league);
+        if cand.is_dir() {
+            return Some(cand);
+        }
+    }
+    // Also support tests/callers passing a flat directory containing `ninja/<SafeLeague>` directly.
+    let direct = league_dir.join("ninja").join(&safe_league);
+    if direct.is_dir() {
+        return Some(direct);
+    }
+    None
+}
+
+/// Look up a `Rarity: Unique` item's local on-disk `poe.ninja` Divine floor price and listing
+/// count from `<state_dir>/ninja/<SafeLeague>/Unique*.json` (zero network, `<0.05ms` cached).
+pub fn lookup_cached_ninja_unique_div(
+    league_dir: &Path,
+    league: &str,
+    unique_name: &str,
+) -> Option<(f64, u32)> {
+    let target = unique_name.trim().to_ascii_lowercase();
+    if target.is_empty() {
+        return None;
+    }
+    let ninja_dir = ninja_unique_dir_for_league(league_dir, league)?;
+
+    let mut file_count = 0usize;
+    let mut max_mtime_s = 0u64;
+    for fname in NINJA_UNIQUE_CACHE_FILES {
+        if let Ok(meta) = std::fs::metadata(ninja_dir.join(fname)) {
+            file_count += 1;
+            if let Ok(mod_t) = meta.modified()
+                && let Ok(dur) = mod_t.duration_since(UNIX_EPOCH)
+            {
+                max_mtime_s = max_mtime_s.max(dur.as_secs());
+            }
+        }
+    }
+    if file_count == 0 {
+        return None;
+    }
+
+    let sig = (file_count, max_mtime_s);
+    let cache = NINJA_UNIQUE_CACHE.get_or_init(|| Mutex::new(NinjaUniqueBookCache::default()));
+    if let Ok(guard) = cache.lock()
+        && guard.dir == ninja_dir
+        && guard.sig == sig
+    {
+        return guard.by_lower_name.get(&target).copied();
+    }
+
+    let mut by_lower_name: HashMap<String, (f64, u32)> = HashMap::new();
+    for fname in NINJA_UNIQUE_CACHE_FILES {
+        let Ok(raw) = std::fs::read_to_string(ninja_dir.join(fname)) else {
+            continue;
+        };
+        let Ok(wrapper) = serde_json::from_str::<serde_json::Value>(&raw) else {
+            continue;
+        };
+        let payload_val = if let Some(body_str) = wrapper.get("body").and_then(|v| v.as_str()) {
+            let Ok(parsed_body) = serde_json::from_str::<serde_json::Value>(body_str) else {
+                continue;
+            };
+            parsed_body
+        } else {
+            wrapper
+        };
+        let Some(lines) = payload_val.get("lines").and_then(|l| l.as_array()) else {
+            continue;
+        };
+        let to_div = ninja_unique_to_div(&payload_val);
+        for line in lines {
+            if line
+                .get("corrupted")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            let base = line
+                .get("baseType")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("");
+            if base.starts_with("Runemastered ") || base.starts_with("Runeforged ") {
+                continue;
+            }
+            let Some(name) = line.get("name").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let Some(pv) = line.get("primaryValue").and_then(serde_json::Value::as_f64) else {
+                continue;
+            };
+            let div = pv * to_div;
+            if !div.is_finite() || div <= 0.0 {
+                continue;
+            }
+            let listings = line
+                .get("listingCount")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0) as u32;
+            let key = name.trim().to_ascii_lowercase();
+            by_lower_name
+                .entry(key)
+                .and_modify(|e| {
+                    if listings > e.1 {
+                        *e = (div, listings);
+                    }
+                })
+                .or_insert((div, listings));
+        }
+    }
+
+    let hit = by_lower_name.get(&target).copied();
+    if let Ok(mut guard) = cache.lock() {
+        guard.dir = ninja_dir;
+        guard.sig = sig;
+        guard.by_lower_name = by_lower_name;
+    }
+    hit
 }
 
 fn now_epoch_secs() -> u64 {
@@ -737,9 +913,17 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
         }
     };
 
-    // Unique item Stage A path (roll analysis only; live Trade2 comps run in Stage B)
+    // Unique item Stage A path: instant (<0.05ms) lookup in local on-disk `poe.ninja` Unique
+    // price book (`<state_dir>/ninja/<SafeLeague>/Unique*.json`) + roll analysis; roll-filtered
+    // live Trade2 comps run in Stage B when enabled or cached.
     if parsed.rarity.eq_ignore_ascii_case("Unique") {
-        let _roll_report = analyze_unique_rolls(&req.item_text);
+        let roll_report = analyze_unique_rolls(&req.item_text);
+        let unique_name = roll_report
+            .as_ref()
+            .map(|r| r.name.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(parsed.name.as_str());
+        let ninja_floor = lookup_cached_ninja_unique_div(&req.league_dir, &req.league, unique_name);
         let ask_staleness_slope = req
             .preloaded_model
             .as_ref()
@@ -747,15 +931,40 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
                 || load_local_factor_model_cached_arc(&req.league_dir, &req.league).ask_staleness_slope,
                 |m| m.ask_staleness_slope,
             );
+        let (fair_div, fast_div, source, reliability) = if let Some((floor_div, listings)) =
+            ninja_floor
+        {
+            let fair = round_4dp(floor_div);
+            let fast = if fair >= 0.05 {
+                round_4dp(fair * 0.90)
+            } else {
+                fair
+            };
+            let is_high_roll = roll_report.as_ref().is_some_and(|r| r.is_high_roll);
+            let rel = if is_high_roll {
+                // High-roll Uniques can command well above the poe.ninja floor — signal Moderate
+                // reliability so users know F9 roll-filtered comps can refine further.
+                PriceReliability::Moderate
+            } else if listings >= 20 {
+                PriceReliability::High
+            } else if listings >= 5 {
+                PriceReliability::Moderate
+            } else {
+                PriceReliability::Low
+            };
+            (fair, fast, V3PriceSource::PoeNinjaUnique, rel)
+        } else {
+            (0.0, 0.0, V3PriceSource::Unavailable, PriceReliability::Low)
+        };
         let preliminary_verdict = V3PriceVerdict {
-            fair_div: 0.0,
-            fast_div: 0.0,
+            fair_div,
+            fast_div,
             as_is_ml_div: 0.0,
             projected_ml_div: None,
             ml_estimate: None,
             live_comps: None,
-            source: V3PriceSource::Unavailable,
-            reliability: PriceReliability::Low,
+            source,
+            reliability,
             projected_es: None,
             observed_es: (parsed.energy_shield > 0).then_some(parsed.energy_shield),
             unfinished_finish_note: None,
@@ -1276,41 +1485,52 @@ pub fn finish_stage_b_live_comps(
         } else {
             None
         };
-        let ml_est = preliminary_verdict.ml_estimate.as_ref();
-        let as_is_ml_div = ml_est.map_or(0.0, |e| e.price_div);
-        let ml_low = ml_est.map_or(0.0, |e| e.low_div);
-        let ml_high = ml_est.map_or(0.0, |e| e.high_div);
-        let ml_conf = ml_est.map_or(0, |e| e.confidence);
-        let (raw_fair_div, raw_fast_div, source, reliability) = reconcile_v3_price(
-            as_is_ml_div,
-            ml_low,
-            ml_high,
-            ml_conf,
-            live_comps.as_ref(),
-            true,
-        );
-        let (fair_div, fast_div) = if let Some(ref lc) = live_comps
-            && lc.comp_count > 0
-        {
-            let (liq_f, liq_note) = compute_live_comps_liquidity(lc, ask_staleness_slope);
-            preliminary_verdict.liquidity_factor = liq_f;
-            preliminary_verdict.liquidity_note = liq_note;
-            if liq_f < 0.995 && raw_fair_div > 0.0 {
-                let adj_fair = round_4dp((raw_fair_div * liq_f).max(0.01));
-                let adj_fast = round_4dp((raw_fast_div * liq_f).max(0.01)).min(adj_fair);
-                (adj_fair, adj_fast)
+        let has_live_unique = live_comps.as_ref().is_some_and(|lc| lc.comp_count > 0);
+        if has_live_unique {
+            let ml_est = preliminary_verdict.ml_estimate.as_ref();
+            let as_is_ml_div = ml_est.map_or(0.0, |e| e.price_div);
+            let ml_low = ml_est.map_or(0.0, |e| e.low_div);
+            let ml_high = ml_est.map_or(0.0, |e| e.high_div);
+            let ml_conf = ml_est.map_or(0, |e| e.confidence);
+            let (raw_fair_div, raw_fast_div, source, reliability) = reconcile_v3_price(
+                as_is_ml_div,
+                ml_low,
+                ml_high,
+                ml_conf,
+                live_comps.as_ref(),
+                true,
+            );
+            let (fair_div, fast_div) = if let Some(ref lc) = live_comps
+                && lc.comp_count > 0
+            {
+                let (liq_f, liq_note) = compute_live_comps_liquidity(lc, ask_staleness_slope);
+                preliminary_verdict.liquidity_factor = liq_f;
+                preliminary_verdict.liquidity_note = liq_note;
+                if liq_f < 0.995 && raw_fair_div > 0.0 {
+                    let adj_fair = round_4dp((raw_fair_div * liq_f).max(0.01));
+                    let adj_fast = round_4dp((raw_fast_div * liq_f).max(0.01)).min(adj_fair);
+                    (adj_fair, adj_fast)
+                } else {
+                    (raw_fair_div, raw_fast_div)
+                }
             } else {
                 (raw_fair_div, raw_fast_div)
-            }
-        } else {
-            (raw_fair_div, raw_fast_div)
-        };
+            };
 
-        preliminary_verdict.fair_div = fair_div;
-        preliminary_verdict.fast_div = fast_div;
-        preliminary_verdict.live_comps = live_comps;
-        preliminary_verdict.source = source;
-        preliminary_verdict.reliability = reliability;
+            preliminary_verdict.fair_div = fair_div;
+            preliminary_verdict.fast_div = fast_div;
+            preliminary_verdict.live_comps = live_comps;
+            preliminary_verdict.source = source;
+            preliminary_verdict.reliability = reliability;
+        } else if preliminary_verdict.source != V3PriceSource::PoeNinjaUnique {
+            preliminary_verdict.fair_div = 0.0;
+            preliminary_verdict.fast_div = 0.0;
+            preliminary_verdict.live_comps = live_comps;
+            preliminary_verdict.source = V3PriceSource::Unavailable;
+            preliminary_verdict.reliability = PriceReliability::Low;
+        } else {
+            preliminary_verdict.live_comps = live_comps;
+        }
         preliminary_verdict.elapsed_ms = started_at.elapsed().as_millis() as u64;
         return Ok(preliminary_verdict);
     }
@@ -2321,5 +2541,83 @@ Item Level: 80
             "unexpected floor note: {:?}",
             dom_floor.note
         );
+    }
+
+    #[test]
+    fn unique_prices_from_local_ninja_cache_and_falls_back_cleanly_when_missing() {
+        let dir = TestDir::new("unique-ninja-floor");
+        let league = "Conquerors of Wraeclast";
+        let league_dir = dir.0.join("leagues").join("conquerors_of_wraeclast");
+        let ninja_dir = dir.0.join("ninja").join("Conquerors_of_Wraeclast");
+        fs::create_dir_all(&league_dir).unwrap();
+        fs::create_dir_all(&ninja_dir).unwrap();
+
+        let body = serde_json::json!({
+            "core": { "primary": "divine", "rates": { "divine": 1.0, "chaos": 16.0, "exalted": 320.0 } },
+            "lines": [
+                {
+                    "name": "Siegebreaker",
+                    "baseType": "Ornate Belt",
+                    "primaryValue": 0.0008,
+                    "listingCount": 19178,
+                    "corrupted": false
+                },
+                {
+                    "name": "Headhunter",
+                    "baseType": "Heavy Belt",
+                    "primaryValue": 42.5,
+                    "listingCount": 420,
+                    "corrupted": false
+                }
+            ]
+        });
+        let cached = serde_json::json!({
+            "fetched_at": "2026-12-30T21:00:00Z",
+            "etag": null,
+            "body": body.to_string()
+        });
+        fs::write(
+            ninja_dir.join("UniqueAccessories.json"),
+            serde_json::to_string(&cached).unwrap(),
+        )
+        .unwrap();
+
+        let siegebreaker_txt = "\
+Item Class: Belts
+Rarity: Unique
+Siegebreaker
+Ornate Belt
+--------
+Item Level: 82
+--------
++61(60-100) to maximum Life
++20(20-30) to Strength
+Minions have 22(20-30)% increased maximum Life";
+
+        let mut req = V3PriceRequest::new(siegebreaker_txt, league, league_dir.clone(), 16.0, 320.0);
+        req.allow_live_comps = false;
+        req.offline = true;
+        let v = price_item_v3(&req).expect("Siegebreaker verdict");
+        assert_eq!(v.source, V3PriceSource::PoeNinjaUnique);
+        assert!((v.fair_div - 0.0008).abs() < 1e-6, "got {}", v.fair_div);
+        assert_eq!(v.reliability, PriceReliability::High);
+        assert!(v.calibrated_confidence() >= 80);
+
+        // Missing Unique genuinely absent from local price book & live Trade2 comps -> Unavailable
+        let missing_unique = "\
+Item Class: Belts
+Rarity: Unique
+Unlisted Mystery Belt
+Ornate Belt
+--------
+Item Level: 82
+--------
++61(60-100) to maximum Life";
+        let mut req2 = V3PriceRequest::new(missing_unique, league, league_dir, 16.0, 320.0);
+        req2.allow_live_comps = false;
+        req2.offline = true;
+        let v2 = price_item_v3(&req2).expect("missing unique verdict");
+        assert_eq!(v2.source, V3PriceSource::Unavailable);
+        assert_eq!(v2.fair_div, 0.0);
     }
 }

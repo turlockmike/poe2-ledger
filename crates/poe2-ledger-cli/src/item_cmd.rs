@@ -192,6 +192,7 @@ pub fn price_source_label(src: V3PriceSource) -> &'static str {
     match src {
         V3PriceSource::LiveCompsAndMl => "Live Trade2 + ML",
         V3PriceSource::LiveUnique => "Live Unique",
+        V3PriceSource::PoeNinjaUnique => "poe.ninja Unique",
         V3PriceSource::LocalModel => "Local Model",
         V3PriceSource::MlPrior => "ML Prior",
         V3PriceSource::Vendor => "Vendor",

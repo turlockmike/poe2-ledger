@@ -33,10 +33,15 @@ impl HudWorker<'_> {
 
     /// Route one copied PoE2 item to the unveil advisor, craft card, Unique price card or PoB2 comparison.
     pub(super) fn on_item_copied(&mut self, tick: &Tick, copy: PendingCopy, trimmed_txt: &str) {
-        let is_craftable = poe2_merchant::is_craftable_clipboard_item(trimmed_txt);
-        // 0) Pre-filter non-craftable clipboard items (currency, gems, maps, tablets, omens)
-        //    BEFORE queuing SolveText or pending_craft_hud (prevents 500 Hz spin & ghost cards!).
-        if is_craftable {
+        // 0) Route ALL `Rarity: Unique` items (Belts, Rings, Amulets, Armours, Weapons, Jewels,
+        //    Charms, Flasks) directly to the instant `<5ms` poe.ninja + roll-percentile Unique
+        //    price HUD card BEFORE `is_craftable_clipboard_item`, so Unique equipment (e.g.
+        //    `Siegebreaker` Ornate Belt) is never misrouted into the Rare Craft Lab solver.
+        if let Some(roll) = poe2_merchant::analyze_unique_rolls(trimmed_txt) {
+            if !self.hud_pob2_upgrade_enabled && self.enabled {
+                self.show_unique_price(tick, copy, trimmed_txt, roll);
+            }
+        } else if poe2_merchant::is_craftable_clipboard_item(trimmed_txt) {
             let is_veiled_item = poe2_craft_solver::has_unrevealed_veil(trimmed_txt);
             self.copy.next_craft_req_id = next_req_id(self.copy.next_craft_req_id);
             let req_id = self.copy.next_craft_req_id;
@@ -53,11 +58,6 @@ impl HudWorker<'_> {
             if !auto_unveil_drawn && !self.hud_pob2_upgrade_enabled && self.enabled {
                 self.show_loading_card(tick, copy, trimmed_txt, req_id);
             }
-        } else if !self.hud_pob2_upgrade_enabled
-            && self.enabled
-            && let Some(roll) = poe2_merchant::analyze_unique_rolls(trimmed_txt)
-        {
-            self.show_unique_price(tick, copy, trimmed_txt, roll);
         }
 
         if self.hud_pob2_upgrade_enabled {

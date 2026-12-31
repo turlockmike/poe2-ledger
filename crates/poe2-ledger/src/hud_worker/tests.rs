@@ -681,6 +681,46 @@ fn copying_a_priced_low_roll_unique_shows_its_price_without_a_live_lookup() {
 }
 
 #[test]
+fn copying_unique_equipment_like_siegebreaker_shows_unique_card_not_craft_lab() {
+    let siegebreaker = "\
+Item Class: Belts
+Rarity: Unique
+Siegebreaker
+Ornate Belt
+--------
+Item Level: 82
+--------
++61(60-100) to maximum Life
++20(20-30) to Strength
+Minions have 22(20-30)% increased maximum Life";
+
+    with_worker("unique_belt_siegebreaker", |w, e| {
+        let mut book = priced_book(LEAGUE);
+        book.by_name.insert(
+            "Siegebreaker".into(),
+            Price {
+                divine: 0.0008,
+                exalted: 0.25,
+                chaos: 0.013,
+                ..Default::default()
+            },
+        );
+        assert!(w.engine.apply_price_book(book));
+
+        w.on_item_copied(&front_tick(), copied(), siegebreaker);
+        assert!(
+            w.copy.shown.as_ref().is_some_and(|s| s.is_unique),
+            "Unique Belt (Siegebreaker) must render the instant Unique price card"
+        );
+        assert!(
+            w.copy.pending_craft.is_none() && e.craft_reqs().is_empty(),
+            "Unique equipment must NEVER be routed into CraftLabWorker SolveText"
+        );
+        assert!(e.snap_visible() && e.draws() == 1);
+    });
+}
+
+#[test]
 fn pob2_mode_compares_the_item_instead_of_drawing_craft_cards() {
     with_worker("pob2", |w, e| {
         w.hud_pob2_upgrade_enabled = true;

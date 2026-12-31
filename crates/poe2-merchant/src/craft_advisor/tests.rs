@@ -1174,6 +1174,75 @@ fn eval_unavailable_pricer_emits_check_verdict_never_vendor() {
     );
 }
 
+#[test]
+fn unique_missing_from_price_book_emits_unique_specific_check_message_never_ml_unavailable() {
+    let dir = std::env::temp_dir().join(format!(
+        "poe2-unique-missing-check-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let pdb = Poe2Db::default();
+    let prices = SolverPrices::default();
+
+    let siegebreaker = "\
+Item Class: Belts
+Rarity: Unique
+Siegebreaker
+Ornate Belt
+--------
+Item Level: 82
+--------
++61(60-100) to maximum Life
++20(20-30) to Strength
+Minions have 22(20-30)% increased maximum Life";
+
+    let req = CraftAdvisorRequest {
+        item_text: siegebreaker,
+        league: "Conquerors of Wraeclast",
+        league_dir: &dir,
+        pdb: &pdb,
+        prices: &prices,
+        allow_live_comps: false,
+        no_cache: true,
+        min_craft_net_div: 0.25,
+        min_confidence: 0,
+        allow_auto_resolve_queue: false,
+        poesessid: None,
+        bin_override: None,
+    };
+
+    let report = advise_item_v3(&req).expect("advise missing unique");
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(report.pricing.source, V3PriceSource::Unavailable);
+    assert_eq!(report.verdict.badge, "CHECK");
+    assert!(
+        report
+            .verdict
+            .action_label
+            .contains("Unique not in local price book"),
+        "expected Unique-specific message, got: {}",
+        report.verdict.action_label
+    );
+    assert!(
+        !report
+            .verdict
+            .action_label
+            .contains("ML pricer unavailable"),
+        "Unique item must NEVER claim ML pricer unavailable: {}",
+        report.verdict.action_label
+    );
+    assert!(
+        report
+            .verdict
+            .plan_steps
+            .iter()
+            .any(|s| s.contains("press F9 for live Trade2 comps")),
+        "plan_steps should point to F9 live comps: {:?}",
+        report.verdict.plan_steps
+    );
+}
+
 // =========================================================================
 // 4. unveil.rs 3-way ranking & Abyssal Echoes reroll tests
 // =========================================================================

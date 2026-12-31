@@ -49,8 +49,10 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 pub const LOCAL_MODEL_GBDT_ALPHA_MAX: f64 = 0.85;
 
 /// Default Comp-Bracketing blend weight inside Hybrid inference (`(1 - w_comp) * (GBDT+Add) +
-/// w_comp * CompBracket`), calibrated strictly on decontaminated time-causal CV (`k84`).
-pub const LOCAL_MODEL_COMP_BRACKET_WEIGHT: f64 = 0.35;
+/// w_comp * CompBracket`), calibrated strictly on decontaminated time-causal CV (`k86`: balanced
+/// `50/50` parametric/non-parametric blend minimizes `WF_Ange VW_MAE` and improves `VW-Clearing-MAE`,
+/// `WF >=5d` MdAPE & `Big>2.5x`, `Std >=5d` MdAPE & `Within+-35%`, `Fresh <=24h`, and `Combined Clearing`).
+pub const LOCAL_MODEL_COMP_BRACKET_WEIGHT: f64 = 0.50;
 
 /// Default dominance-gap slope `lambda` in `ln P_clear(c) + lambda * s * tanh((f(x) - f(c)) / s)`.
 pub const LOCAL_MODEL_COMP_BRACKET_LAMBDA: f64 = 1.00;
@@ -310,6 +312,38 @@ impl HistoricalRateTable {
         self.convert_to_div(amount, currency, ts_epoch_s)
             .map(|d| d * effective_epd(target_epd))
     }
+
+    /// Convert `(amount, currency)` at `ts_epoch_s` into normalized Exalted Orbs while rejecting
+    /// sub-1-Exalt dust listings (`price_div < 1.0 / obs_epd`) and non-main dust currencies
+    /// (`transmute`/`aug`/`regal`/`alch`/`chance`/`wisdom`) identically across train and eval (`k85`).
+    pub fn convert_listing_to_ex_filtered(
+        &self,
+        amount: f64,
+        currency: &str,
+        ts_epoch_s: u64,
+        target_epd: f64,
+    ) -> Option<f64> {
+        let price_div = self.convert_to_div(amount, currency, ts_epoch_s)?;
+        let (_, obs_epd) = self.lookup(ts_epoch_s);
+        if is_sub_exalt_dust_div(price_div, obs_epd) {
+            return None;
+        }
+        Some(price_div * effective_epd(target_epd))
+    }
+}
+
+/// Minimum valid market listing floor in Exalted Orbs at observation time (`>= 1.0 Exalt`).
+/// Sub-1-Exalt dust listings (`1 transmute`, `1 aug`, `1 regal`, `1 alch`, `1 chance`, `1 wisdom`,
+/// or fractional `< 1 ex` prices) are non-clearing noise that distort log-price residuals (`k85`).
+const MIN_LISTING_PRICE_OBS_EX: f64 = 1.0;
+
+/// True when a listing's Divine price at observation-time `obs_epd` is strictly below `1.0 Exalt`
+/// (or non-positive / non-finite).
+fn is_sub_exalt_dust_div(price_div: f64, obs_epd: f64) -> bool {
+    let epd = effective_epd(obs_epd);
+    !price_div.is_finite()
+        || price_div <= 0.0
+        || price_div * epd + 1e-9 < MIN_LISTING_PRICE_OBS_EX
 }
 
 /// Current schema version for `local_factor_model.json` and `model_overrides.json`.
@@ -7905,9 +7939,12 @@ fn load_market_sources(
                 .filter(|&t| t > 0);
             let ts = indexed_opt.unwrap_or(ingested_ts);
 
-            let Some(price_ex) =
-                rate_table.convert_to_ex(rec.price_amount, &rec.price_currency, ts, epd)
-            else {
+            let Some(price_ex) = rate_table.convert_listing_to_ex_filtered(
+                rec.price_amount,
+                &rec.price_currency,
+                ts,
+                epd,
+            ) else {
                 continue;
             };
             if price_ex > 1_000.0 * epd {
@@ -8072,21 +8109,24 @@ fn load_market_sources(
                     .unwrap_or("");
                 let price_ex = if raw_amt.is_finite() && raw_amt > 0.0 && !raw_cur.trim().is_empty()
                 {
-                    match rate_table.convert_to_ex(raw_amt, raw_cur, ts, epd) {
-                        Some(ex_v) => ex_v,
-                        None => {
-                            let pd = row
-                                .get("price_div")
-                                .and_then(serde_json::Value::as_f64)
-                                .unwrap_or(0.0);
-                            pd * epd
-                        }
-                    }
+                    // Reject non-main dust currencies (`regal`/`alch`/`aug`/`transmute`/`chance`/
+                    // `wisdom`) and sub-1-Exalt listings outright — NEVER fall back to `price_div`
+                    // when an explicit currency string failed validation (`k85`).
+                    let Some(ex_v) =
+                        rate_table.convert_listing_to_ex_filtered(raw_amt, raw_cur, ts, epd)
+                    else {
+                        continue;
+                    };
+                    ex_v
                 } else {
                     let pd = row
                         .get("price_div")
                         .and_then(serde_json::Value::as_f64)
                         .unwrap_or(0.0);
+                    let (_, obs_epd) = rate_table.lookup(ts);
+                    if is_sub_exalt_dust_div(pd, obs_epd) {
+                        continue;
+                    }
                     pd * epd
                 };
                 if !price_ex.is_finite() || price_ex <= 0.0 || price_ex > 1_000.0 * epd {
@@ -8171,6 +8211,10 @@ fn load_market_sources(
                 continue;
             }
             let ts = parse_utc_to_epoch(&rec.timestamp_utc, now_s);
+            let (_, obs_epd) = rate_table.lookup(ts);
+            if is_sub_exalt_dust_div(live_div, obs_epd) {
+                continue;
+            }
             let fair_ex = live_div * epd;
             let features = extract_model_features(&rec.raw_text, &parsed);
             if !features.is_empty() {
@@ -14676,5 +14720,153 @@ Adds 38 to 65 Physical Damage";
             "Structured pre-summed chaos_res (36.0) must NOT be double-counted by key_stats, got {:?}",
             feats
         );
+    }
+
+    #[test]
+    fn k85_load_market_sources_filters_sub_1_exalt_and_dust_currency_listings() {
+        let dir = TestDir::new("k85-dust-filter");
+        let ts = 1_798_600_000u64;
+        let epd = 350.0;
+
+        // 1) `live_surface_sceptre.json`: includes dust currencies (`regal`, `transmute`, `alch`,
+        //    `aug`, `chance`) that previously slipped through the `price_div * epd` fallback, plus
+        //    a fractional `< 1 ex` listing and a raw `price_div` below `1 / epd`, alongside 2 valid
+        //    listings (`1 ex` and `1 divine`).
+        let sf = serde_json::json!({
+            "league": "Conquerors of Wraeclast",
+            "slot_key": "Sceptre",
+            "fetched_at_epoch_s": ts + 3600,
+            "listings": [
+                {
+                    "id": "dust-regal",
+                    "base_type": "Rattling Sceptre",
+                    "item_rarity": "Rare",
+                    "ilvl": 80,
+                    "price_amount": 1.0,
+                    "price_currency": "regal",
+                    "price_div": 0.003,
+                    "indexed_utc_secs": ts,
+                    "key_stats": "i80 · Allies in your Presence deal 70% increased Damage"
+                },
+                {
+                    "id": "dust-transmute",
+                    "base_type": "Rattling Sceptre",
+                    "item_rarity": "Rare",
+                    "ilvl": 80,
+                    "price_amount": 1.0,
+                    "price_currency": "transmute",
+                    "price_div": 0.003,
+                    "indexed_utc_secs": ts,
+                    "key_stats": "i80 · Allies in your Presence deal 70% increased Damage"
+                },
+                {
+                    "id": "dust-half-ex",
+                    "base_type": "Rattling Sceptre",
+                    "item_rarity": "Rare",
+                    "ilvl": 80,
+                    "price_amount": 0.5,
+                    "price_currency": "exalted",
+                    "price_div": 0.0014,
+                    "indexed_utc_secs": ts,
+                    "key_stats": "i80 · Allies in your Presence deal 70% increased Damage"
+                },
+                {
+                    "id": "dust-raw-div",
+                    "base_type": "Rattling Sceptre",
+                    "item_rarity": "Rare",
+                    "ilvl": 80,
+                    "price_div": 0.001,
+                    "indexed_utc_secs": ts,
+                    "key_stats": "i80 · Allies in your Presence deal 70% increased Damage"
+                },
+                {
+                    "id": "valid-1ex",
+                    "base_type": "Rattling Sceptre",
+                    "item_rarity": "Rare",
+                    "ilvl": 80,
+                    "price_amount": 1.0,
+                    "price_currency": "exalted",
+                    "price_div": 0.0029,
+                    "indexed_utc_secs": ts,
+                    "key_stats": "i80 · Allies in your Presence deal 70% increased Damage"
+                },
+                {
+                    "id": "valid-1div",
+                    "base_type": "Rattling Sceptre",
+                    "item_rarity": "Rare",
+                    "ilvl": 82,
+                    "price_amount": 1.0,
+                    "price_currency": "divine",
+                    "price_div": 1.0,
+                    "indexed_utc_secs": ts,
+                    "key_stats": "i82 · +4 to Level of all Minion Skills"
+                }
+            ]
+        });
+        fs::write(
+            dir.0.join("live_surface_sceptre.json"),
+            serde_json::to_string_pretty(&sf).unwrap(),
+        )
+        .unwrap();
+
+        // 2) `live_comps_ingested.jsonl`: 1 transmute, 1 regal, 0.5 ex dust rows + 1 valid 1c row.
+        let mk_ingested = |id: &str, amt: f64, cur: &str| {
+            serde_json::json!({
+                "schema_version": 1,
+                "id": id,
+                "league": "Conquerors of Wraeclast",
+                "slot_key": "Sceptre",
+                "query_hash": "test_sceptre_dust",
+                "ingested_at_utc": "2026-12-30T12:00:00Z",
+                "price_amount": amt,
+                "price_currency": cur,
+                "listing": { "indexed": "2026-12-30T11:00:00Z" },
+                "item": {
+                    "id": id,
+                    "frameType": 2,
+                    "baseType": "Rattling Sceptre",
+                    "ilvl": 82,
+                    "explicitMods": ["Allies in your Presence deal 75% increased Damage"]
+                }
+            })
+            .to_string()
+        };
+        let ingested_lines = [
+            mk_ingested("lc-dust-transmute", 1.0, "transmute"),
+            mk_ingested("lc-dust-regal", 1.0, "regal"),
+            mk_ingested("lc-dust-half-ex", 0.5, "exalted"),
+            mk_ingested("lc-valid-1c", 1.0, "chaos"),
+        ];
+        fs::write(
+            live_comps_ingested_path(&dir.0),
+            ingested_lines.join("\n"),
+        )
+        .unwrap();
+
+        let pdb = Poe2Db::default();
+        let sources = load_market_sources(&dir.0, None, epd, &pdb, ts + 3600);
+        let sceptres = sources
+            .non_ange_by_slot
+            .get("Sceptre")
+            .expect("valid Sceptre rows retained");
+        let ids: Vec<&str> = sceptres
+            .iter()
+            .map(|r| r.meta.listing_id.as_str())
+            .collect();
+        assert_eq!(
+            ids.len(),
+            3,
+            "exactly the 3 valid (>= 1 ex) rows should survive dust filtering, got {ids:?}"
+        );
+        assert!(ids.contains(&"lc-valid-1c"));
+        assert!(ids.contains(&"valid-1ex"));
+        assert!(ids.contains(&"valid-1div"));
+        assert!(!ids.contains(&"dust-regal"));
+        assert!(!ids.contains(&"dust-transmute"));
+        assert!(!ids.contains(&"dust-half-ex"));
+        assert!(!ids.contains(&"dust-raw-div"));
+        assert!(!ids.contains(&"lc-dust-transmute"));
+        assert!(!ids.contains(&"lc-dust-regal"));
+        assert!(!ids.contains(&"lc-dust-half-ex"));
     }
 }

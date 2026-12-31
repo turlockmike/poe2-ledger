@@ -195,6 +195,7 @@ pub(crate) fn v3_source_label(source: V3PriceSource) -> &'static str {
     match source {
         V3PriceSource::LiveCompsAndMl => "Live Trade2",
         V3PriceSource::LiveUnique => "Live Unique",
+        V3PriceSource::PoeNinjaUnique => "poe.ninja Unique",
         V3PriceSource::LocalModel => "Local Model",
         V3PriceSource::MlPrior => "ML Prior",
         V3PriceSource::Vendor => "Vendor",

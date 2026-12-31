@@ -178,6 +178,7 @@ fn v3_price_source_label(source: V3PriceSource) -> &'static str {
     match source {
         V3PriceSource::LiveCompsAndMl => "LiveCompsAndMl",
         V3PriceSource::LiveUnique => "LiveUnique",
+        V3PriceSource::PoeNinjaUnique => "PoeNinjaUnique",
         V3PriceSource::LocalModel => "LocalModel",
         V3PriceSource::MlPrior => "MlPrior",
         V3PriceSource::Vendor => "Vendor",
@@ -923,8 +924,13 @@ pub fn classify_v3_advisor_item_with_min_net(
             step_cost_d: 0.0,
             best_move: "Check Manually".to_string(),
             top_kind: "CHECK".to_string(),
-            summary_line: "ML pricer unavailable/rate-limited — check live Trade2 comps"
-                .to_string(),
+            summary_line: if report.rarity.eq_ignore_ascii_case("Unique")
+                || entry.rarity.eq_ignore_ascii_case("Unique")
+            {
+                "Unique not in local price book — press F9 for live Trade2 comps".to_string()
+            } else {
+                "ML pricer unavailable/rate-limited — check live Trade2 comps".to_string()
+            },
             item_text: entry.item_text.clone(),
         };
     }
@@ -1020,7 +1026,8 @@ pub fn classify_v3_advisor_item_with_min_net(
 
     let live_tag = match report.pricing.source {
         V3PriceSource::LiveCompsAndMl | V3PriceSource::LiveUnique => " [Live]",
-        V3PriceSource::LocalModel
+        V3PriceSource::PoeNinjaUnique
+        | V3PriceSource::LocalModel
         | V3PriceSource::MlPrior
         | V3PriceSource::Vendor
         | V3PriceSource::Unavailable => "",

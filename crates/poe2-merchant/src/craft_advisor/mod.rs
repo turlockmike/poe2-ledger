@@ -457,17 +457,7 @@ where
             "Skipped {dropped_unpriced} craft move(s): ML pricer rate-limited or unavailable — retry shortly"
         ));
     }
-    if pricing.source == V3PriceSource::Unavailable && parsed.rarity.eq_ignore_ascii_case("Normal")
-    {
-        for mv in &mut alternatives {
-            if mv.badge.eq_ignore_ascii_case("CHECK") {
-                mv.action_label = "CHECK — ML pricer does not price Normal bases".to_string();
-                mv.transparent_summary =
-                    "ML pricer does not support Normal bases — check base Trade2 comps manually"
-                        .to_string();
-            }
-        }
-    }
+    rewrite_unavailable_check_messages(&mut alternatives, &parsed, &pricing);
 
     Ok(assemble_report(
         req.item_text,
@@ -552,7 +542,7 @@ where
     } else {
         depth.max(1)
     };
-    let (alternatives, search_depth_reached, policy_states_explored) =
+    let (mut alternatives, search_depth_reached, policy_states_explored) =
         if pricing.source == V3PriceSource::Unavailable {
             (
                 eval::score_candidates_with_batch_prices_checked_with_policy(
@@ -608,6 +598,8 @@ where
             (scored, depth_reached, states_explored)
         };
 
+    rewrite_unavailable_check_messages(&mut alternatives, &parsed, &pricing);
+
     Ok(assemble_report(
         req.item_text,
         &parsed,
@@ -625,6 +617,38 @@ where
     ))
 }
 
+fn rewrite_unavailable_check_messages(
+    alternatives: &mut [AdvisorMove],
+    parsed: &ParsedItem,
+    pricing: &V3PriceVerdict,
+) {
+    if pricing.source != V3PriceSource::Unavailable {
+        return;
+    }
+    if parsed.rarity.eq_ignore_ascii_case("Unique") {
+        let msg = "Unique not in local price book — press F9 for live Trade2 comps";
+        for mv in alternatives {
+            if mv.badge.eq_ignore_ascii_case("CHECK") {
+                mv.action_label = msg.to_string();
+                mv.transparent_summary = msg.to_string();
+                mv.plan_steps = vec![msg.to_string()];
+                for o in &mut mv.outcomes {
+                    o.label = "Press F9 for live Trade2 comps".to_string();
+                }
+            }
+        }
+    } else if parsed.rarity.eq_ignore_ascii_case("Normal") {
+        for mv in alternatives {
+            if mv.badge.eq_ignore_ascii_case("CHECK") {
+                mv.action_label = "CHECK — ML pricer does not price Normal bases".to_string();
+                mv.transparent_summary =
+                    "ML pricer does not support Normal bases — check base Trade2 comps manually"
+                        .to_string();
+            }
+        }
+    }
+}
+
 fn build_low_confidence_reason(
     parsed: &ParsedItem,
     pricing: &V3PriceVerdict,
@@ -634,7 +658,11 @@ fn build_low_confidence_reason(
 ) -> String {
     let mut causes: Vec<String> = Vec::new();
     if pricing.source == V3PriceSource::Unavailable {
-        causes.push(format!("no market price data for slot '{}'", parsed.slot_key));
+        if parsed.rarity.eq_ignore_ascii_case("Unique") {
+            causes.push("Unique not found in local poe.ninja price book".to_string());
+        } else {
+            causes.push(format!("no market price data for slot '{}'", parsed.slot_key));
+        }
     }
     if let Some(m) = model {
         if let Some(age_h) = m.model_age_hours()

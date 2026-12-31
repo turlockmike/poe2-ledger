@@ -879,8 +879,43 @@ fn resolve_archetype_target_mod(
     None
 }
 
-/// Infer unaugmented base Spirit from `item_text` + `parsed.mods` (for Sceptres carrying a
-/// `Spirit: <N>` header) and project the synthesized terminal item's Spirit header cleanly.
+/// Accumulate flat (`+# to Spirit`) and percentage (`#% increased Spirit`) contributions across
+/// single-line AND multi-line hybrid modifiers (e.g. `Diplomat's` `31% increased Spirit\n+39 to
+/// maximum Mana`, `poe2db_1_0.json` concatenated `(35—38)% increased Spirit+(42—45) to maximum Mana`,
+/// or ` / ` / ` + ` separated lines).
+fn accumulate_spirit_mod_lines(text: &str, flat_out: &mut f64, pct_out: &mut f64) {
+    for line in text
+        .lines()
+        .flat_map(|l| l.split(" / "))
+        .flat_map(|l| l.split(" + "))
+    {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        // Handle `poe2db_1_0.json` concatenated hybrid strings like
+        // `(35—38)% increased Spirit+(42—45) to maximum Mana` where `+` has no spaces.
+        if let Some(idx) = trimmed.find("Spirit+") {
+            let first = &trimmed[..idx + "Spirit".len()];
+            let (k, r) = normalize_mod_key_and_roll(first);
+            if k.eq_ignore_ascii_case("#% increased Spirit") {
+                *pct_out += r;
+            } else if k.eq_ignore_ascii_case("+# to Spirit") {
+                *flat_out += r;
+            }
+            continue;
+        }
+        let (k, r) = normalize_mod_key_and_roll(trimmed);
+        if k.eq_ignore_ascii_case("+# to Spirit") {
+            *flat_out += r;
+        } else if k.eq_ignore_ascii_case("#% increased Spirit") {
+            *pct_out += r;
+        }
+    }
+}
+
+/// Infer unaugmented base Spirit from `item_text` + `parsed.mods` + `parsed.runes` (for Sceptres
+/// carrying a `Spirit: <N>` header) and project the synthesized terminal item's Spirit header cleanly.
 fn project_terminal_spirit_header(
     item_text: &str,
     parsed: &ParsedItem,
@@ -902,12 +937,10 @@ fn project_terminal_spirit_header(
     let mut old_flat = 0.0_f64;
     let mut old_pct = 0.0_f64;
     for m in &parsed.mods {
-        let (k, r) = normalize_mod_key_and_roll(&m.text);
-        if k.eq_ignore_ascii_case("+# to Spirit") {
-            old_flat += r;
-        } else if k.eq_ignore_ascii_case("#% increased Spirit") {
-            old_pct += r;
-        }
+        accumulate_spirit_mod_lines(&m.text, &mut old_flat, &mut old_pct);
+    }
+    for r in &parsed.runes {
+        accumulate_spirit_mod_lines(r, &mut old_flat, &mut old_pct);
     }
     let old_q_mult = 1.0 + f64::from(parsed.quality) * 0.01;
     let denom = (1.0 + old_pct * 0.01) * old_q_mult;
@@ -916,12 +949,7 @@ fn project_terminal_spirit_header(
     let mut new_flat = 0.0_f64;
     let mut new_pct = 0.0_f64;
     for m in term_mods {
-        let (k, r) = normalize_mod_key_and_roll(&m.text);
-        if k.eq_ignore_ascii_case("+# to Spirit") {
-            new_flat += r;
-        } else if k.eq_ignore_ascii_case("#% increased Spirit") {
-            new_pct += r;
-        }
+        accumulate_spirit_mod_lines(&m.text, &mut new_flat, &mut new_pct);
     }
     let proj = ((base_spirit + new_flat) * (1.0 + new_pct * 0.01) * 1.20)
         .round()
@@ -1851,5 +1879,92 @@ mod tests {
         );
         assert_eq!(humanize_pascal_family("LocalEnergyShield"), "Energy Shield");
         assert_eq!(humanize_pascal_family("SoulCore"), "Soul Core");
+    }
+
+    #[test]
+    fn k85_project_terminal_spirit_header_strips_hybrid_spirit_mana_and_runes() {
+        // Regression for `Rift Chant` (Rattling Sceptre, Spirit: 131, hybrid Diplomat's
+        // `31(31-34)% increased Spirit\n+39(38-41) to maximum Mana`): previously
+        // `project_terminal_spirit_header` failed to split multi-line hybrid mods, inflating
+        // base Spirit to 131 -> projected Spirit 157 (or 186 on 55% Spirit) and causing
+        // 2-mod Ally Crit MDP targets with zero Spirit mods to price at 29d-49d instead of 12c!
+        let rift_chant_txt = "\
+Item Class: Sceptres
+Rarity: Rare
+Rift Chant
+Rattling Sceptre
+--------
+Spirit: 131 (augmented)
+--------
+Item Level: 82
+--------
+31(31-34)% increased Spirit
++39(38-41) to maximum Mana
+Allies in your Presence deal 1 to 27(23-27) added Attack Lightning Damage";
+
+        let parsed = ParsedItem {
+            slot_key: "Sceptre".to_string(),
+            base_type: "Rattling Sceptre".to_string(),
+            rarity: "Rare".to_string(),
+            ilvl: 82,
+            quality: 0,
+            mods: vec![ParsedMod {
+                side: "prefix".to_string(),
+                text: "31(31-34)% increased Spirit\n+39(38-41) to maximum Mana".to_string(),
+                family: "LocalIncreasedSpiritAndMana".to_string(),
+                tier: 2,
+                ilvl: 58,
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+
+        // 2-mod Ally Crit terminal target carries NO Spirit mod -> must project Q20 base Spirit = 120!
+        let crit_targets = vec![
+            ParsedMod {
+                side: "suffix".to_string(),
+                text: "Allies in your Presence have 32% increased Critical Hit Chance".to_string(),
+                family: "CriticalStrikeChanceIncrease".to_string(),
+                tier: 2,
+                ..Default::default()
+            },
+            ParsedMod {
+                side: "suffix".to_string(),
+                text: "Allies in your Presence have 32% increased Critical Damage Bonus".to_string(),
+                family: "CriticalStrikeMultiplier".to_string(),
+                tier: 2,
+                ..Default::default()
+            },
+        ];
+        assert_eq!(
+            project_terminal_spirit_header(rift_chant_txt, &parsed, &crit_targets),
+            Some(120)
+        );
+
+        // When a rune also adds 10% increased Spirit (`obs_spirit = 141`), stripping both hybrid
+        // mod + rune must still recover base Spirit 100 -> Q20 projected Spirit 120.
+        let mut with_rune = parsed.clone();
+        with_rune
+            .runes
+            .push("10% increased Spirit (rune)".to_string());
+        let with_rune_txt = rift_chant_txt.replace("Spirit: 131", "Spirit: 141");
+        assert_eq!(
+            project_terminal_spirit_header(&with_rune_txt, &with_rune, &crit_targets),
+            Some(120)
+        );
+
+        // When `term_mods` DOES target a hybrid Spirit+Mana mod (poe2db concatenated format),
+        // it must project `(100 * 1.36 * 1.20) = 163`.
+        let hybrid_target = vec![ParsedMod {
+            side: "prefix".to_string(),
+            text: "36% increased Spirit+43 to maximum Mana".to_string(),
+            family: "LocalIncreasedSpiritAndMana".to_string(),
+            tier: 1,
+            ..Default::default()
+        }];
+        assert_eq!(
+            project_terminal_spirit_header(rift_chant_txt, &parsed, &hybrid_target),
+            Some(163)
+        );
     }
 }

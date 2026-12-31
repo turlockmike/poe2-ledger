@@ -248,6 +248,10 @@ pub fn v3_price_source_badge(report: &CraftAdvisorReport) -> V3SourceBadge {
         (V3PriceSource::LiveCompsAndMl | V3PriceSource::LiveUnique, PriceReliability::Moderate) => {
             (CYAN, CYAN, 0x0b222c, 0x1f5266)
         }
+        (V3PriceSource::PoeNinjaUnique, PriceReliability::High) => {
+            (GREEN, GREEN, 0x0d2219, 0x1f5940)
+        }
+        (V3PriceSource::PoeNinjaUnique, _) => (CYAN, CYAN, 0x0b222c, 0x1f5266),
         (V3PriceSource::LocalModel, _) => (CYAN, CYAN, 0x0b222c, 0x1f5266),
         (V3PriceSource::MlPrior, PriceReliability::Moderate | PriceReliability::High) => {
             (GOLD_HI, GOLD_HI, 0x221b0f, GOLD_BORDER)
