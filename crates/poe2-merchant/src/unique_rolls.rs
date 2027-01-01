@@ -6,9 +6,54 @@
 #![forbid(unsafe_code)]
 
 use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+use std::sync::OnceLock;
+
+/// Embedded PoE2 1.0.1 unique Divine-orb & variant catalog generated directly from
+/// `pob2-ggpk` (`Mods.datc64` + `stat_descriptions.csd`).
+const UNIQUE_DIVINE_RULES_JSON: &str = include_str!("../../../data/unique_divine_rules_1_0.json");
+
+#[derive(Default, Deserialize)]
+struct RawUniqueDivineRules {
+    #[serde(default)]
+    divine_rerolls_mod_identity: HashMap<String, Vec<String>>,
+    #[serde(default)]
+    variant_uniques: Vec<String>,
+}
+
+struct UniqueDivineIndex {
+    divine_rerolls: HashMap<String, Vec<String>>,
+    variant_names: HashSet<String>,
+}
+
+fn unique_divine_index() -> &'static UniqueDivineIndex {
+    static INDEX: OnceLock<UniqueDivineIndex> = OnceLock::new();
+    INDEX.get_or_init(|| {
+        let raw: RawUniqueDivineRules =
+            serde_json::from_str(UNIQUE_DIVINE_RULES_JSON).unwrap_or_default();
+        let divine_rerolls = raw
+            .divine_rerolls_mod_identity
+            .into_iter()
+            .map(|(k, v)| (normalize_unique_name(&k), v))
+            .collect();
+        let variant_names = raw
+            .variant_uniques
+            .into_iter()
+            .map(|n| normalize_unique_name(&n))
+            .collect();
+        UniqueDivineIndex {
+            divine_rerolls,
+            variant_names,
+        }
+    })
+}
 
 /// Known high-variance PoE2 1.0 Unique items whose value depends heavily on
 /// explicit rolls, socket counts, or variable keystone/skill outcomes.
+///
+/// Supplemented automatically by `data/unique_divine_rules_1_0.json` (generated from
+/// `Mods.datc64` + `stat_descriptions.csd`), which covers all variant-pool and
+/// Divine-identity-rerolling Uniques such as `Mageblood` and `Pale Sovereign's Demand`.
 pub const ROLL_SENSITIVE_UNIQUES: &[&str] = &[
     "Ventor's Gamble",
     "Bones of Ullr",
@@ -53,6 +98,17 @@ pub struct UniqueRollReport {
     pub range_mod_count: usize,
     pub is_roll_sensitive_unique: bool,
     pub is_high_roll: bool,
+    /// True when client `Mods.datc64` + `stat_descriptions.csd` prove that using a Divine Orb on
+    /// this Unique rerolls discrete identity-selecting modifier stats (`lo < hi`), wiping chosen
+    /// Legacy / Affinity / Ring-radius / Keystone / Leader mods alongside numeric rolls.
+    #[serde(default)]
+    pub divine_rerolls_mod_identity: bool,
+    /// Client `Mods.datc64` provenance entries for `divine_rerolls_mod_identity`.
+    #[serde(default)]
+    pub divine_reroll_sources: Vec<String>,
+    /// Actionable warning emitted when `divine_rerolls_mod_identity` is true.
+    #[serde(default)]
+    pub divine_warning: Option<String>,
     #[serde(default)]
     pub mod_rolls: Vec<UniqueModRoll>,
 }
@@ -64,15 +120,33 @@ fn normalize_unique_name(name: &str) -> String {
         .to_ascii_lowercase()
 }
 
-/// Returns `true` if `name` matches one of PoE2 1.0's high-variance [`ROLL_SENSITIVE_UNIQUES`].
+/// Return client `Mods.datc64` provenance lines if Divining `name` rerolls discrete
+/// identity-selecting modifier stats (e.g. `Mageblood`, `Pale Sovereign's Demand`,
+/// `Controlled Metamorphosis`, `Flesh Crucible`, `Heroic Tragedy`, `Undying Hate`).
+pub fn divine_rerolls_mod_identity_sources(name: &str) -> &'static [String] {
+    let norm = normalize_unique_name(name);
+    if norm.is_empty() {
+        return &[];
+    }
+    unique_divine_index()
+        .divine_rerolls
+        .get(&norm)
+        .map_or(&[], Vec::as_slice)
+}
+
+/// Returns `true` if `name` matches one of PoE2 1.0's high-variance [`ROLL_SENSITIVE_UNIQUES`]
+/// or any variant-pool / Divine-identity-rerolling Unique from `unique_divine_rules_1_0.json`.
 pub fn is_roll_sensitive_unique_name(name: &str) -> bool {
     let norm = normalize_unique_name(name);
     if norm.is_empty() {
         return false;
     }
-    ROLL_SENSITIVE_UNIQUES
-        .iter()
-        .any(|&u| normalize_unique_name(u) == norm)
+    let idx = unique_divine_index();
+    idx.variant_names.contains(&norm)
+        || idx.divine_rerolls.contains_key(&norm)
+        || ROLL_SENSITIVE_UNIQUES
+            .iter()
+            .any(|&u| normalize_unique_name(u) == norm)
 }
 
 /// Parse a leading signed decimal number from `s`, returning `(value, rest)`.
@@ -377,6 +451,14 @@ pub fn analyze_unique_rolls(item_text: &str) -> Option<UniqueRollReport> {
         .map(|m| m.percentile)
         .fold(0.0f64, f64::max);
     let is_roll_sensitive_unique = is_roll_sensitive_unique_name(&name);
+    let divine_reroll_sources = divine_rerolls_mod_identity_sources(&name).to_vec();
+    let divine_rerolls_mod_identity = !divine_reroll_sources.is_empty();
+    let divine_warning = divine_rerolls_mod_identity.then(|| {
+        format!(
+            "DO NOT Divine {name}: Divine Orb rerolls discrete modifier identity ({}) alongside numeric rolls.",
+            divine_reroll_sources.join(", ")
+        )
+    });
     let is_high_roll = (range_mod_count >= 2 && roll_pct >= 78.0)
         || (range_mod_count >= 1 && max_mod_pct >= 90.0)
         || is_roll_sensitive_unique;
@@ -389,6 +471,9 @@ pub fn analyze_unique_rolls(item_text: &str) -> Option<UniqueRollReport> {
         range_mod_count,
         is_roll_sensitive_unique,
         is_high_roll,
+        divine_rerolls_mod_identity,
+        divine_reroll_sources,
+        divine_warning,
         mod_rolls,
     })
 }
@@ -528,5 +613,57 @@ Item Level: 82
         assert!(rep.is_roll_sensitive_unique);
         assert!((rep.roll_pct - 90.0).abs() < 1e-6);
         assert!(rep.is_high_roll);
+        assert!(!rep.divine_rerolls_mod_identity);
+        assert!(rep.divine_warning.is_none());
+    }
+
+    #[test]
+    fn divine_identity_reroll_uniques_flagged_from_client_data() {
+        let mb = "\
+Item Class: Belts
+Rarity: Unique
+Mageblood
+Utility Belt
+--------
+Item Level: 82
+--------
+Has 2 Charm Slots (implicit)
+--------
+20% of Flask Recovery applied Instantly
+All Mage's Legacies have 36(25-50)% increased effect per duplicate Mage's Legacy you have
+Legacy of Basalt
+Legacy of Gold
+Legacy of Bismuth
+Legacy of Gold";
+        let rep = analyze_unique_rolls(mb).expect("parse mageblood");
+        assert!(rep.is_roll_sensitive_unique);
+        assert!(rep.is_high_roll);
+        assert!(rep.divine_rerolls_mod_identity);
+        assert_eq!(rep.divine_reroll_sources.len(), 4);
+        assert!(rep
+            .divine_warning
+            .as_deref()
+            .is_some_and(|w| w.contains("DO NOT Divine Mageblood")));
+
+        let psd = "\
+Item Class: Jewels
+Rarity: Unique
+Pale Sovereign's Demand
+Diamond
+--------
+Item Level: 82
+--------
+Grants Moderate Resilience Affinity
+Grants Greater Resilience Affinity";
+        let rep_psd = analyze_unique_rolls(psd).expect("parse pale sovereign");
+        assert!(rep_psd.is_roll_sensitive_unique);
+        assert!(rep_psd.divine_rerolls_mod_identity);
+        assert_eq!(rep_psd.divine_reroll_sources.len(), 3);
+
+        // Fixed-identity Uniques (e.g. Ventor's Gamble, Prism of Belief) must NOT be flagged.
+        assert!(divine_rerolls_mod_identity_sources("Ventor's Gamble").is_empty());
+        assert!(divine_rerolls_mod_identity_sources("Prism of Belief").is_empty());
+        assert!(!divine_rerolls_mod_identity_sources("Controlled Metamorphosis").is_empty());
+        assert!(!divine_rerolls_mod_identity_sources("Undying Hate").is_empty());
     }
 }

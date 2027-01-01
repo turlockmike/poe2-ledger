@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "game_version": "1.0.1",
+  "source": "Generated from pob2-ggpk Mods.datc64 + stat_descriptions.csd (uniques-1.0.1.json)",
+  "divine_rerolls_mod_identity": {
+    "Controlled Metamorphosis": [
+      "local_jewel_variable_ring_radius_value [1..=8] (discrete_enum(8))"
+    ],
+    "Flesh Crucible": [
+      "local_additional_vivisection_random_keystone_index [1..=38] (handler:passive_keystone_index)",
+      "local_vivisection_random_keystone_index [1..=38] (handler:passive_keystone_index)"
+    ],
+    "Heroic Tragedy": [
+      "local_unique_jewel_alternate_tree_keystone [1..=3] (discrete_enum(5))"
+    ],
+    "Mageblood": [
+      "local_unique_mages_legacy_1 [1..=14] (handler:mages_legacy_index)",
+      "local_unique_mages_legacy_2 [1..=14] (handler:mages_legacy_index)",
+      "local_unique_mages_legacy_3 [1..=14] (handler:mages_legacy_index)",
+      "local_unique_mages_legacy_4 [1..=14] (handler:mages_legacy_index)"
+    ],
+    "Pale Sovereign's Demand": [
+      "unique_jewel_conquerors_demand_greater_affinity_selection [1..=19] (handler:greater_affinity)",
+      "unique_jewel_conquerors_demand_lesser_affinity_selection [1..=19] (handler:lesser_affinity)",
+      "unique_jewel_conquerors_demand_medium_affinity_selection [1..=59] (handler:medium_affinity)"
+    ],
+    "Undying Hate": [
+      "local_unique_jewel_alternate_tree_keystone [1..=5] (discrete_enum(5))"
+    ]
+  },
+  "variant_uniques": [
+    "Against the Darkness",
+    "Atziri's Splendour",
+    "Byrnabas",
+    "Controlled Metamorphosis",
+    "Cursecarver",
+    "Darkness Enthroned",
+    "Flesh Crucible",
+    "From Nothing",
+    "Grip of Kulemak",
+    "Guiding Palm",
+    "Heart of the Well",
+    "Heroic Tragedy",
+    "Loreweave",
+    "Mageblood",
+    "Megalomaniac",
+    "Morior Invictus",
+    "Pale Sovereign's Demand",
+    "Prism of Belief",
+    "Rite of Passage",
+    "Serpent's Egg",
+    "Split Personality",
+    "Sunsplinter",
+    "The Adorned",
+    "The Fallen Formation",
+    "The Unborn Lich",
+    "The Vertex",
+    "The Watcher in the Dark",
+    "Undying Hate",
+    "Voices"
+  ]
+}

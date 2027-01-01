@@ -159,7 +159,8 @@ pub use local_model::{
     LocalFactorModel, LocalModelCvReport, LocalModelPrediction, LocalModelSeedSummary,
     ModFactorCurve, ModRollKnot, ModelObservationRecord, ModelOverridesFile, ModelVariantMetrics,
     SlotCvMetrics, SlotFactorModel, SlotTrainingExample, SynergyOverride, append_model_observation,
-    discover_slot_archetypes, estimate_within_query_staleness_slope, evaluate_local_model_cv,
+    discover_slot_archetypes, discover_slot_archetypes_with_slot_model,
+    estimate_within_query_staleness_slope, evaluate_local_model_cv,
     evaluate_local_model_cv_with_comp_config, evaluate_local_model_cv_with_config,
     evaluate_local_model_cv_with_full_config, extract_model_features, load_local_factor_model,
     load_local_factor_model_cached, load_local_factor_model_strict, load_model_overrides,
@@ -200,7 +201,8 @@ pub use trades::{
 };
 pub use unique_rolls::{
     ROLL_SENSITIVE_UNIQUES, UniqueModRoll, UniqueRollReport, analyze_unique_rolls,
-    is_roll_sensitive_unique_name, parse_mod_roll_ranges, roll_percentile,
+    divine_rerolls_mod_identity_sources, is_roll_sensitive_unique_name, parse_mod_roll_ranges,
+    roll_percentile,
 };
 pub use v3_pricer::{
     LiveCompDominanceSummary, StageAPriceResult, V3PriceRequest, V3PriceSource, V3PriceVerdict,
