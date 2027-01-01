@@ -316,6 +316,7 @@ fn map_run_tracker_hideout_pause_same_seed_resume_bag_diff_and_reload() {
         timestamp: t0,
         area_level: 82,
         area_name: "MapMire".into(),
+        display_name: None,
         seed: 777,
         is_haven: false,
         is_logbook: false,
@@ -324,6 +325,7 @@ fn map_run_tracker_hideout_pause_same_seed_resume_bag_diff_and_reload() {
         timestamp: t0 + ChronoDuration::seconds(60),
         area_level: 60,
         area_name: "HideoutCanal".into(),
+        display_name: None,
         seed: 1,
         is_haven: true,
         is_logbook: false,
@@ -332,6 +334,7 @@ fn map_run_tracker_hideout_pause_same_seed_resume_bag_diff_and_reload() {
         timestamp: t0 + ChronoDuration::seconds(90), // 30s in hideout
         area_level: 82,
         area_name: "MapMire".into(),
+        display_name: None,
         seed: 777,
         is_haven: false,
         is_logbook: false,
@@ -340,6 +343,7 @@ fn map_run_tracker_hideout_pause_same_seed_resume_bag_diff_and_reload() {
         timestamp: t0 + ChronoDuration::seconds(150), // total 150s, 30s hideout -> 120s active
         area_level: 60,
         area_name: "HideoutCanal".into(),
+        display_name: None,
         seed: 2,
         is_haven: true,
         is_logbook: false,
@@ -1174,6 +1178,7 @@ fn map_run_tracker_finalizes_without_pre_map_scan_and_auto_writes_farming_csv() 
                 &LogEvent::Area(AreaEvent {
                     timestamp: t0,
                     area_name: "MapPlantation".into(),
+                    display_name: None,
                     area_level: 80,
                     seed: 1001,
                     is_haven: false,
@@ -1203,6 +1208,7 @@ fn map_run_tracker_finalizes_without_pre_map_scan_and_auto_writes_farming_csv() 
                 &LogEvent::Area(AreaEvent {
                     timestamp: t0 + Duration::seconds(300),
                     area_name: "HideoutCanal".into(),
+                    display_name: None,
                     area_level: 65,
                     seed: 1,
                     is_haven: true,
@@ -1241,6 +1247,7 @@ fn map_run_tracker_finalizes_without_pre_map_scan_and_auto_writes_farming_csv() 
                 &LogEvent::Area(AreaEvent {
                     timestamp: t0 + Duration::seconds(360),
                     area_name: "MapSavannah".into(),
+                    display_name: None,
                     area_level: 80,
                     seed: 2002,
                     is_haven: false,
@@ -1257,6 +1264,7 @@ fn map_run_tracker_finalizes_without_pre_map_scan_and_auto_writes_farming_csv() 
                 &LogEvent::Area(AreaEvent {
                     timestamp: t0 + Duration::seconds(600),
                     area_name: "HideoutCanal".into(),
+                    display_name: None,
                     area_level: 65,
                     seed: 1,
                     is_haven: true,
@@ -1300,6 +1308,7 @@ fn map_run_tracker_finalizes_without_pre_map_scan_and_auto_writes_farming_csv() 
     restarted.seed_active_area(AreaEvent {
         timestamp: t0 + Duration::seconds(700),
         area_name: "MapDesert".into(),
+        display_name: None,
         area_level: 80,
         seed: 3003,
         is_haven: false,
@@ -1404,6 +1413,7 @@ fn map_run_tracker_is_robust_to_double_clicks_stash_scans_and_multi_portal_runs(
                 &LogEvent::Area(AreaEvent {
                     timestamp: t0,
                     area_name: "MapWaywardIsle".into(),
+                    display_name: None,
                     area_level: 80,
                     seed: 5555,
                     is_haven: false,
@@ -1444,6 +1454,7 @@ fn map_run_tracker_is_robust_to_double_clicks_stash_scans_and_multi_portal_runs(
                 &LogEvent::Area(AreaEvent {
                     timestamp: t0 + Duration::seconds(120),
                     area_name: "HideoutSummit".into(),
+                    display_name: None,
                     area_level: 65,
                     seed: 1,
                     is_haven: true,
@@ -1496,6 +1507,7 @@ fn map_run_tracker_is_robust_to_double_clicks_stash_scans_and_multi_portal_runs(
                 &LogEvent::Area(AreaEvent {
                     timestamp: t0 + Duration::seconds(150),
                     area_name: "MapWaywardIsle".into(),
+                    display_name: None,
                     area_level: 80,
                     seed: 5555,
                     is_haven: false,
@@ -1512,6 +1524,7 @@ fn map_run_tracker_is_robust_to_double_clicks_stash_scans_and_multi_portal_runs(
                 &LogEvent::Area(AreaEvent {
                     timestamp: t0 + Duration::seconds(270),
                     area_name: "HideoutSummit".into(),
+                    display_name: None,
                     area_level: 65,
                     seed: 1,
                     is_haven: true,
@@ -1568,6 +1581,7 @@ fn map_run_tracker_is_robust_to_double_clicks_stash_scans_and_multi_portal_runs(
                 &LogEvent::Area(AreaEvent {
                     timestamp: t0 + Duration::seconds(300),
                     area_name: "MapSinkhole".into(),
+                    display_name: None,
                     area_level: 80,
                     seed: 6666,
                     is_haven: false,
@@ -1584,6 +1598,7 @@ fn map_run_tracker_is_robust_to_double_clicks_stash_scans_and_multi_portal_runs(
                 &LogEvent::Area(AreaEvent {
                     timestamp: t0 + Duration::seconds(420),
                     area_name: "HideoutSummit".into(),
+                    display_name: None,
                     area_level: 65,
                     seed: 1,
                     is_haven: true,

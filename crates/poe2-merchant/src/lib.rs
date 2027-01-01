@@ -7,6 +7,7 @@
 #![forbid(unsafe_code)]
 
 pub mod ange;
+pub mod base_scanner;
 pub mod brief;
 pub mod craft_advisor;
 pub mod craft_stash;
@@ -33,6 +34,14 @@ pub use ange::{
     fetch_ange_sales_with_options, infer_slot_label, is_ange_cache_fresh, load_ange_sales_cache,
     merge_ange_sales_cache, parse_ange_history_json, save_ange_sales_cache_atomic,
     summarize_ange_sales, verify_and_cache_ange_session,
+};
+pub use base_scanner::{
+    BASE_CRAFT_SCAN_SCHEMA_VERSION, BaseCraftEvaluation, BaseCraftScanCache, BaseListFilter,
+    BaseOutcomePreview, BaseScanKey, BaseScanOptions, BaseScanRunResult, BaseSortOrder,
+    DEFAULT_BASE_SCAN_LIMIT, DEFAULT_BASE_SCAN_MIN_ILVL, DEFAULT_BASE_SCAN_MIN_LISTED,
+    base_entry_key, build_normal_base_trade2_query, build_normal_base_trade2_url,
+    evaluate_single_normal_base, filter_and_sort_base_evaluations,
+    load_base_craft_scan_cached_arc, scan_normal_bases, synthesize_normal_base_text,
 };
 pub use brief::{
     BriefCompListing, BriefCompSummary, BriefItemFlags, BriefItemState, BriefLegalMove,
@@ -112,7 +121,8 @@ pub use outcomes::{
     summarize_move_outcomes_for_slot,
 };
 pub use paths::{
-    ANGE_HISTORY_RATE_LIMIT_FILENAME, ANGE_SALES_FILENAME, CRAFT_HISTORY_FILENAME,
+    ANGE_HISTORY_RATE_LIMIT_FILENAME, ANGE_SALES_FILENAME, BASE_CRAFT_SCAN_FILENAME,
+    CRAFT_HISTORY_FILENAME,
     CRAFT_LESSONS_FILENAME, CRAFT_STASH_CONFIG_FILENAME, CRAFT_STASH_DONE_FILENAME,
     CRAFT_STASH_SHEET_FILENAME, ENV_LEGACY_DATA_DIR, ENV_PRIMARY_DATA_DIR, LEGACY_APP_DIR_NAME,
     LIVE_COMPS_CACHE_FILENAME, LIVE_COMPS_INGESTED_FILENAME, LOCAL_FACTOR_MODEL_FILENAME,
@@ -122,7 +132,8 @@ pub use paths::{
     POE2PRICE_CACHE_FILENAME, PRIMARY_APP_DIR_NAME, RATE_HISTORY_FILENAME,
     REPRICE_DONE_FILENAME, REPRICE_SHEET_FILENAME, TRADE2_GLOBAL_PENALTY_FILENAME,
     TRADE2_RATE_LIMIT_FILENAME, TRADES_EXPORT_CSV_FILENAME, TRADES_FILENAME,
-    ange_history_rate_limit_path, ange_sales_path, ange_sales_path_under, craft_history_path,
+    ange_history_rate_limit_path, ange_sales_path, ange_sales_path_under, base_craft_scan_path,
+    craft_history_path,
     craft_lessons_path, craft_stash_config_path, craft_stash_done_path, craft_stash_sheet_path,
     league_dir_under, league_slug, live_comps_cache_path, live_comps_ingested_path,
     local_factor_model_path, low_confidence_queue_path, merchant_sales_path,

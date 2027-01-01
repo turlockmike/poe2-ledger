@@ -104,6 +104,10 @@ pub const LOW_CONFIDENCE_QUEUE_FILENAME: &str = "low_confidence_resolution_queue
 /// (`normal_base_prices.json`).
 pub const NORMAL_BASE_PRICES_FILENAME: &str = "normal_base_prices.json";
 
+/// Canonical filename for per-league evaluated Normal crafting base scan cache
+/// (`base_craft_scan.json`).
+pub const BASE_CRAFT_SCAN_FILENAME: &str = "base_craft_scan.json";
+
 /// Directory under the application data root that holds one directory per league.
 pub const LEAGUES_DIR_NAME: &str = "leagues";
 
@@ -266,6 +270,11 @@ pub fn low_confidence_queue_path(league_dir: &Path) -> PathBuf {
 /// Path to `normal_base_prices.json` inside a resolved per-league directory.
 pub fn normal_base_prices_path(league_dir: &Path) -> PathBuf {
     league_dir.join(NORMAL_BASE_PRICES_FILENAME)
+}
+
+/// Path to `base_craft_scan.json` inside a resolved per-league directory.
+pub fn base_craft_scan_path(league_dir: &Path) -> PathBuf {
+    league_dir.join(BASE_CRAFT_SCAN_FILENAME)
 }
 
 /// Resolve `morning_craft_playbook.json` by checking `<root>/leagues/<slug>/` first,

@@ -6,7 +6,8 @@
 
 #![cfg(windows)]
 
-use crate::theme_presets::{fmt_axis_div, fmt_div};
+use crate::gpui_primitives::FONT_UI;
+use crate::theme_presets::{fmt_axis_div, fmt_comma_int, fmt_div};
 use gpui::{
     AnyElement, Bounds, ContentMask, Corners, Font, FontFeatures, FontStyle, FontWeight, Image,
     ObjectFit, PathBuilder, Pixels, Point, SharedString, TextRun, Window, canvas, fill,
@@ -65,6 +66,84 @@ pub fn compute_y_ticks(max_val: f64) -> (Vec<f64>, f64) {
     (ticks, top)
 }
 
+fn nice_step_125(rough: f64) -> f64 {
+    let r = rough.max(1e-6);
+    let pow10 = 10f64.powf(r.log10().floor());
+    let norm = r / pow10;
+    let nice = if norm <= 1.0 {
+        1.0
+    } else if norm <= 2.0 {
+        2.0
+    } else if norm <= 5.0 {
+        5.0
+    } else {
+        10.0
+    };
+    nice * pow10
+}
+
+fn next_nice_step_125(step: f64) -> f64 {
+    let s = step.max(1e-6);
+    let pow10 = 10f64.powf(s.log10().floor());
+    let norm = s / pow10;
+    let next = if norm < 1.5 {
+        2.0
+    } else if norm < 3.5 {
+        5.0
+    } else {
+        10.0
+    };
+    next * pow10
+}
+
+/// Compute auto-ranged Y-axis ticks `(ticks, y_min, y_max)` for `[min_val, max_val]`.
+///
+/// Auto-ranges around `[min_val, max_val]` with ~15% breathing padding on top and bottom so real
+/// portfolio swings (e.g. `-208 div` on a `2,320 div` stash) show clear visual shape instead of
+/// flattening against a 0-anchored axis. Falls back cleanly to `[0.0, y_max]` when `min_val` is
+/// already near zero (`min_val < max_val * 0.25`) or the series is flat (`max_val - min_val < 1e-6`).
+pub fn compute_auto_y_ticks(min_val: f64, max_val: f64) -> (Vec<f64>, f64, f64) {
+    let lo = min_val.min(max_val).max(0.0);
+    let hi = max_val.max(min_val).max(0.0);
+    let span = hi - lo;
+    if hi <= 1e-6 || span < 1e-6 || lo < hi * 0.25 {
+        let (ticks, y_top) = compute_y_ticks(hi);
+        return (ticks, 0.0, y_top);
+    }
+
+    let pad = span * 0.15;
+    let padded_lo = (lo - pad).max(0.0);
+    let padded_hi = hi + pad;
+    let padded_span = (padded_hi - padded_lo).max(1e-6);
+
+    let mut step = nice_step_125(padded_span / 2.5);
+    let mut y_min = (padded_lo / step).floor() * step;
+    let mut y_max = (padded_hi / step).ceil() * step;
+
+    while ((y_max - y_min) / step).round() as usize > 4 {
+        step = next_nice_step_125(step);
+        y_min = (padded_lo / step).floor() * step;
+        y_max = (padded_hi / step).ceil() * step;
+    }
+
+    let mut ticks = Vec::new();
+    let mut v = y_min;
+    while v <= y_max + step * 0.001 && ticks.len() < 8 {
+        ticks.push(v);
+        v += step;
+    }
+    (ticks, y_min, y_max)
+}
+
+/// Format an auto-ranged Y-axis tick cleanly (`2.1K`, `2.4K`, or `2,320` when zoomed in `< 100` step).
+pub fn format_auto_y_tick(v: f64, step: f64) -> String {
+    if v.abs() >= 1000.0 && step < 100.0 - 1e-6 {
+        fmt_comma_int(v.round() as i64)
+    } else {
+        fmt_axis_div(v)
+    }
+}
+
 /// Fritsch-Carlson monotone cubic tangents (zero overshoot/undershoot on plateaus or steps).
 pub fn monotone_cubic_tangents(pts: &[(f32, f32)]) -> Vec<f32> {
     let n = pts.len();
@@ -111,7 +190,7 @@ fn shape_axis_label(window: &mut Window, text: &str, color: u32, size_px: f32) -
     let run = TextRun {
         len: text.len(),
         font: Font {
-            family: SharedString::from("Segoe UI"),
+            family: SharedString::from(FONT_UI),
             features: FontFeatures::default(),
             fallbacks: None,
             weight: FontWeight::NORMAL,
@@ -234,9 +313,12 @@ pub fn render_spline_area_chart_with_height(
                 return;
             }
             let pad_l = 48.0f32;
-            let pad_r = 14.0f32;
-            let pad_t = 12.0f32;
-            let pad_b = 26.0f32;
+            let pad_r = 12.0f32;
+            let (pad_t, pad_b) = if pf(bounds.size.height) <= 112.0 {
+                (8.0f32, 20.0f32)
+            } else {
+                (12.0f32, 26.0f32)
+            };
             let left = pf(bounds.origin.x) + pad_l;
             let right = pf(bounds.origin.x) + pf(bounds.size.width) - pad_r;
             let top = pf(bounds.origin.y) + pad_t;
@@ -244,18 +326,28 @@ pub fn render_spline_area_chart_with_height(
             let plot_w = (right - left).max(1.0);
             let plot_h = (bottom - top).max(1.0);
 
+            let min_v = points
+                .iter()
+                .map(|p| p.value)
+                .fold(f64::INFINITY, f64::min);
             let max_v = points
                 .iter()
                 .map(|p| p.value)
                 .fold(0.0f64, f64::max)
                 .max(1.0);
-            let (y_ticks, y_top) = compute_y_ticks(max_v);
+            let (y_ticks, y_min, y_max) = compute_auto_y_ticks(min_v, max_v);
+            let y_span = (y_max - y_min).max(1e-6);
+            let tick_step = y_ticks
+                .windows(2)
+                .next()
+                .map(|w| (w[1] - w[0]).abs())
+                .unwrap_or(y_span);
 
             // 1. Horizontal dashed gridlines & Y-axis labels
             for &tv in &y_ticks {
-                let frac = (tv / y_top).clamp(0.0, 1.0) as f32;
+                let frac = ((tv - y_min) / y_span).clamp(0.0, 1.0) as f32;
                 let y = bottom - frac * plot_h;
-                let is_base = tv.abs() < 1e-6;
+                let is_base = (tv - y_min).abs() < 1e-6;
                 let mut line = if is_base {
                     PathBuilder::stroke(px(1.0))
                 } else {
@@ -265,17 +357,17 @@ pub fn render_spline_area_chart_with_height(
                 line.line_to(point(px(right), px(y)));
                 if let Ok(path) = line.build() {
                     let col = if is_base {
-                        rgba(0x3f3425ff)
+                        rgba(0xffffff12)
                     } else {
-                        rgba(0x2d261dff)
+                        rgba(0xffffff09)
                     };
                     window.paint_path(path, col);
                 }
 
-                let lbl = fmt_axis_div(tv);
-                let shaped = shape_axis_label(window, &lbl, MUTED, 10.5);
+                let lbl = format_auto_y_tick(tv, tick_step);
+                let shaped = shape_axis_label(window, &lbl, MUTED, 10.0);
                 let lx = (left - 7.0 - pf(shaped.width)).max(pf(bounds.origin.x) + 2.0);
-                let _ = shaped.paint(point(px(lx), px(y - 6.5)), px(13.0), window, cx);
+                let _ = shaped.paint(point(px(lx), px(y - 6.0)), px(12.0), window, cx);
             }
 
             // 2. X-axis time labels (uniformly spaced in time + strict anti-collision guard)
@@ -285,13 +377,13 @@ pub fn render_spline_area_chart_with_height(
                     continue;
                 }
                 let x = left + x_norm.clamp(0.0, 1.0) * plot_w;
-                let shaped = shape_axis_label(window, lbl, MUTED, 10.5);
+                let shaped = shape_axis_label(window, lbl, MUTED, 10.0);
                 let w = pf(shaped.width);
                 let lx = (x - w * 0.5).clamp(left, (right - w).max(left));
                 if lx < prev_right + 14.0 {
                     continue;
                 }
-                let _ = shaped.paint(point(px(lx), px(bottom + 7.0)), px(13.0), window, cx);
+                let _ = shaped.paint(point(px(lx), px(bottom + 5.0)), px(12.0), window, cx);
                 prev_right = lx + w;
             }
 
@@ -300,7 +392,7 @@ pub fn render_spline_area_chart_with_height(
                 .iter()
                 .map(|p| {
                     let x = left + p.x_norm * plot_w;
-                    let y = bottom - ((p.value / y_top).clamp(0.0, 1.0) as f32) * plot_h;
+                    let y = bottom - (((p.value - y_min) / y_span).clamp(0.0, 1.0) as f32) * plot_h;
                     (x, y)
                 })
                 .collect();
@@ -963,6 +1055,42 @@ mod tests {
         assert!(ticks.len() >= 3 && ticks.len() <= 6);
         // 2253 / 3 = 751 -> nice step 1000 -> ticks [0, 1000, 2000, 3000]
         assert!((ticks[1] - 1000.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn auto_y_ticks_zooms_around_high_baseline_swings_and_falls_back_near_zero() {
+        // Real stash swing: 2,320 div -> 2,528 div (-208 div swing) must auto-range tightly, not start at 0!
+        let (ticks, y_min, y_max) = compute_auto_y_ticks(2320.0, 2528.0);
+        assert!(y_min >= 2000.0, "expected auto-ranged floor >= 2000, got {y_min}");
+        assert!(y_min < 2320.0, "floor must include breathing room below min_val");
+        assert!(y_max > 2528.0, "ceiling must include breathing room above max_val");
+        assert!(ticks.len() >= 3 && ticks.len() <= 5, "got ticks: {ticks:?}");
+        let step = ticks[1] - ticks[0];
+        let labels: Vec<String> = ticks.iter().map(|&v| format_auto_y_tick(v, step)).collect();
+        assert_eq!(labels, vec!["2.2K", "2.4K", "2.6K"]);
+
+        // Tight high-value range (< 100 step) formats with exact commas so ticks stay distinct
+        let (tight_ticks, tight_min, tight_max) = compute_auto_y_ticks(2310.0, 2330.0);
+        assert!(tight_min < 2310.0 && tight_max > 2330.0);
+        let tight_step = tight_ticks[1] - tight_ticks[0];
+        let tight_labels: Vec<String> = tight_ticks
+            .iter()
+            .map(|&v| format_auto_y_tick(v, tight_step))
+            .collect();
+        assert!(tight_labels.iter().all(|l| !l.ends_with('K')));
+        assert_ne!(tight_labels[0], tight_labels[1]);
+
+        // Near-zero min_val (< max * 0.25) falls back cleanly to 0-anchored range
+        let (zero_ticks, z_min, z_max) = compute_auto_y_ticks(100.0, 2500.0);
+        assert_eq!(z_min, 0.0);
+        assert_eq!(zero_ticks[0], 0.0);
+        assert!(z_max >= 2500.0);
+
+        // Flat constant series falls back cleanly to 0-anchored range
+        let (flat_ticks, f_min, f_max) = compute_auto_y_ticks(2320.0, 2320.0);
+        assert_eq!(f_min, 0.0);
+        assert_eq!(flat_ticks[0], 0.0);
+        assert!(f_max >= 2320.0);
     }
 
     #[test]

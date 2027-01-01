@@ -20,6 +20,7 @@ pub mod rare;
 pub mod reprice;
 pub mod rumours;
 pub mod runes;
+pub mod session_tracker;
 pub mod stack_digits;
 pub mod stash;
 pub mod state;

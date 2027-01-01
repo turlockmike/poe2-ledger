@@ -1,35 +1,39 @@
 //! Native GPUI (`gpui 0.2.2`) **Stash** tab for `PoE2 Crafting Bench`.
 //!
-//! Streamlined 2-part layout:
-//! - Compact top Net Worth card (`347 div  ▲ +22 today` + `[24h] [7d] [All]` smooth 140px spline).
-//! - Clean 2-column body: Left (`220px`) clickable Tab Breakdown list with div totals & % bar |
-//!   Right `/ Search` + `Stash Contents` table (`Item` · `Tab` · `Qty` · `Total` + persisted
-//!   `"N hidden · show"` toggle backed by `settings.hide_muted_stash`).
+//! PoE Overlay II-inspired calm matte obsidian layout:
+//! - Sleek top Net Worth header band (`2,320` + Divine orb · `▼ -208 today` + `ALL | div | c | ex`
+//!   currency switcher + `[24h] [7d] [All]` + auto-ranged `96px` spline area chart).
+//! - Clean 2-column body: Left (`196px`) borderless tonal Tab Breakdown with antique-gold left
+//!   accent bar | Right `/ Search` + breathable Stash Contents table (`Item` · `Tab` · `Qty` ·
+//!   `Total` with recessed `28px`/`32px` item icons, warm cream prices + natural orb icons, and
+//!   subtle low-opacity mute toggles).
 
 #![cfg(windows)]
 
 use crate::gpui_app::{
-    AMBER, BORDER, CARD_2, DIM, GOLD, GOLD_DARK, GOLD_HI, GREEN, LedgerApp, MUTED, RECESS_BG, RED,
-    TEXT, TEXT_SOFT, col_sort_btn, poe_btn, poe_card, poe_seg, resolve_tier_index, seg_btn,
+    AMBER, BORDER, DIM, GOLD, GOLD_DARK, GOLD_HI, GREEN, LedgerApp, MUTED, RECESS_BG, RED, TEXT,
+    TEXT_SOFT, col_sort_btn, poe_btn, poe_seg, seg_btn,
 };
 use crate::gpui_charts::{
     SplinePoint, build_uniform_x_ticks, render_eye_icon, render_spline_area_chart_with_height,
     spline_hit_index,
 };
-use crate::theme_presets::{DONUT_PALETTE, fmt_div, fmt_div_signed, fmt_qty, parse_hex_u32};
+use crate::gpui_primitives::{FONT_DISPLAY, poe_surface, row_divider};
+use crate::theme_presets::{DONUT_PALETTE, fmt_comma_int, fmt_div, fmt_div_signed, fmt_qty};
 use chrono::{Duration as ChronoDuration, Local, Utc};
 use gpui::{
-    Context, Div, FontWeight, KeyDownEvent, MouseButton, MouseMoveEvent, Window, div, prelude::*,
-    px, relative, rgb, rgba,
+    BoxShadow, Context, Div, FontWeight, KeyDownEvent, MouseButton, MouseMoveEvent, Window, div,
+    point, prelude::*, px, relative, rgb, rgba,
 };
-use poe2_core::state::{HudTier, PricedItemCount};
+use poe2_core::state::PricedItemCount;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-const COL_TAB_W: f32 = 152.0;
-const COL_QTY_W: f32 = 80.0;
-const COL_TOTAL_W: f32 = 142.0;
-const COL_MUTE_W: f32 = 38.0;
+const COL_TAB_W: f32 = 138.0;
+const COL_QTY_W: f32 = 64.0;
+const COL_TOTAL_W: f32 = 124.0;
+const COL_MUTE_W: f32 = 30.0;
+const JACKPOT_DIV_THRESHOLD: f64 = 50.0;
 
 /// Representative PoE2 `.webp` icon name for every stash tab in the Tab Breakdown sidebar.
 pub(crate) fn stash_tab_icon_name(tab_name: &str) -> &'static str {
@@ -80,9 +84,167 @@ pub(crate) enum ChartRange {
     All,
 }
 
+/// Currency display preference for the Stash tab (`Auto` picks natural PoE2 denomination per row).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum CurrencyUnit {
+    #[default]
+    Auto,
+    Divine,
+    Chaos,
+    Exalt,
+}
+
+/// Concrete orb denomination resolved for a single displayed value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ResolvedCurrency {
+    Divine,
+    Chaos,
+    Exalt,
+}
+
+impl ResolvedCurrency {
+    pub(crate) const fn suffix(self) -> &'static str {
+        match self {
+            Self::Divine => "d",
+            Self::Chaos => "c",
+            Self::Exalt => "ex",
+        }
+    }
+
+    pub(crate) const fn icon_name(self) -> &'static str {
+        match self {
+            Self::Divine => "Divine Orb",
+            Self::Chaos => "Chaos Orb",
+            Self::Exalt => "Exalted Orb",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FormattedCurrency {
+    pub amount_text: String,
+    pub currency: ResolvedCurrency,
+}
+
+impl FormattedCurrency {
+    pub(crate) fn with_suffix(&self) -> String {
+        format!("{}{}", self.amount_text, self.currency.suffix())
+    }
+}
+
+fn fmt_chaos_amount(v: f64) -> String {
+    if !v.is_finite() {
+        return "0".to_string();
+    }
+    if v.abs() >= 100.0 {
+        fmt_comma_int(v.round() as i64)
+    } else {
+        format!("{:.1}", v)
+    }
+}
+
+fn fmt_exalt_amount(v: f64) -> String {
+    if !v.is_finite() {
+        return "0".to_string();
+    }
+    let abs = v.abs();
+    if abs >= 100.0 {
+        fmt_comma_int(v.round() as i64)
+    } else if abs >= 10.0 {
+        format!("{}", v.round() as i64)
+    } else {
+        format!("{:.1}", v)
+    }
+}
+
+impl CurrencyUnit {
+    /// Resolve a Divine-denominated amount into its natural or forced display denomination using
+    /// live `chaos_per_div` and `ex_per_div` exchange rates.
+    pub(crate) fn format_value(
+        self,
+        val_div: f64,
+        chaos_per_div: f64,
+        ex_per_div: f64,
+    ) -> FormattedCurrency {
+        let safe_val = if val_div.is_finite() { val_div } else { 0.0 };
+        let cpd_ok = chaos_per_div.is_finite() && chaos_per_div > 1e-6;
+        let epd_ok = ex_per_div.is_finite() && ex_per_div > 1e-6;
+
+        let (currency, scaled) = match self {
+            Self::Divine => (ResolvedCurrency::Divine, safe_val),
+            Self::Chaos => {
+                if cpd_ok {
+                    (ResolvedCurrency::Chaos, safe_val * chaos_per_div)
+                } else {
+                    (ResolvedCurrency::Divine, safe_val)
+                }
+            }
+            Self::Exalt => {
+                if epd_ok {
+                    (ResolvedCurrency::Exalt, safe_val * ex_per_div)
+                } else {
+                    (ResolvedCurrency::Divine, safe_val)
+                }
+            }
+            Self::Auto => {
+                let abs = safe_val.abs();
+                if !(1e-9..1.0).contains(&abs) {
+                    (ResolvedCurrency::Divine, safe_val)
+                } else if cpd_ok && abs * chaos_per_div >= 1.0 {
+                    (ResolvedCurrency::Chaos, safe_val * chaos_per_div)
+                } else if epd_ok {
+                    (ResolvedCurrency::Exalt, safe_val * ex_per_div)
+                } else {
+                    (ResolvedCurrency::Divine, safe_val)
+                }
+            }
+        };
+
+        let amount_text = match currency {
+            ResolvedCurrency::Divine => fmt_div(scaled),
+            ResolvedCurrency::Chaos => fmt_chaos_amount(scaled),
+            ResolvedCurrency::Exalt => fmt_exalt_amount(scaled),
+        };
+        FormattedCurrency {
+            amount_text,
+            currency,
+        }
+    }
+
+    /// Format a compact single-line per-unit price (`"727d ea"`, `"18.1c ea"`, `"6.5ex ea"`).
+    pub(crate) fn format_unit_price(
+        self,
+        unit_div: f64,
+        chaos_per_div: f64,
+        ex_per_div: f64,
+    ) -> String {
+        let fmt = self.format_value(unit_div, chaos_per_div, ex_per_div);
+        format!("{} ea", fmt.with_suffix())
+    }
+
+    /// Format a signed delta respecting the selected currency unit (`"+22"`, `"-208"`, `"-3,744c"`).
+    pub(crate) fn format_signed_delta(
+        self,
+        delta_div: f64,
+        chaos_per_div: f64,
+        ex_per_div: f64,
+    ) -> String {
+        if !delta_div.is_finite() || delta_div.abs() < 0.005 {
+            return "0".to_string();
+        }
+        match self {
+            Self::Auto | Self::Divine => fmt_div_signed(delta_div),
+            Self::Chaos | Self::Exalt => {
+                let sign = if delta_div > 0.0 { "+" } else { "-" };
+                let fmt = self.format_value(delta_div.abs(), chaos_per_div, ex_per_div);
+                format!("{sign}{}", fmt.with_suffix())
+            }
+        }
+    }
+}
+
 impl LedgerApp {
     pub(crate) fn render_stash_tab(&self, window: &Window, cx: &mut Context<Self>) -> Div {
-        let tiers = self.snap.theme.effective_tiers();
         let mut tabs_sorted: Vec<(&String, &poe2_core::state::StashTabState)> =
             self.snap.state.stash.iter().collect();
         tabs_sorted.sort_by(|a, b| b.1.total_div.total_cmp(&a.1.total_div));
@@ -111,15 +273,16 @@ impl LedgerApp {
             }
         }
 
-        // 1. Compact Net Worth + 140px area spline
+        // 1. Sleek Net Worth header band + 96px auto-ranged spline
         let net_worth_card = self.render_net_worth_bar(grand_unmuted_div, cx);
 
-        // 2. Clean 2-column body: Left (220px) Tab Breakdown | Right Stash Contents table
+        // 2. Cohesive 2-column body: Left (196px) Tab Breakdown | Right Stash Contents table
         let left_tabs = self.render_tab_breakdown_list(&tab_totals, grand_unmuted_div, cx);
-        let right_table = self.render_stash_contents(all_rows, &tab_colors, &tiers, window, cx);
+        let right_table = self.render_stash_contents(all_rows, &tab_colors, window, cx);
 
         div()
             .w_full()
+            .max_w(px(1140.0))
             .flex()
             .flex_col()
             .gap(px(12.0))
@@ -133,6 +296,77 @@ impl LedgerApp {
                     .child(left_tabs)
                     .child(div().flex_1().min_w_0().child(right_table)),
             )
+    }
+
+    fn render_currency_unit_switcher(&self, cx: &mut Context<Self>) -> Div {
+        self.render_currency_unit_switcher_with_prefix("cur-unit", cx)
+    }
+
+    pub(crate) fn render_currency_unit_switcher_with_prefix(
+        &self,
+        id_prefix: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let unit = self.stash_currency_unit;
+        let orb_btn = |id: (&'static str, usize),
+                       target: CurrencyUnit,
+                       active: bool,
+                       content: gpui::AnyElement| {
+            let base = div()
+                .id(id)
+                .h(px(24.0))
+                .px(px(7.5))
+                .rounded(px(3.0))
+                .cursor_pointer()
+                .border_1()
+                .flex()
+                .items_center()
+                .justify_center()
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.stash_currency_unit = target;
+                    cx.notify();
+                }))
+                .child(content);
+            if active {
+                base.bg(rgb(GOLD_DARK))
+                    .border_color(rgba(0xc8aa6e66))
+                    .text_color(rgb(GOLD_HI))
+            } else {
+                base.border_color(rgba(0x00000000))
+                    .text_color(rgb(MUTED))
+                    .hover(|s| s.text_color(rgb(TEXT)).bg(rgba(0xffffff08)))
+            }
+        };
+
+        poe_seg()
+            .child(orb_btn(
+                (id_prefix, 0),
+                CurrencyUnit::Auto,
+                unit == CurrencyUnit::Auto,
+                div()
+                    .text_size(px(10.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("ALL")
+                    .into_any_element(),
+            ))
+            .child(orb_btn(
+                (id_prefix, 1),
+                CurrencyUnit::Divine,
+                unit == CurrencyUnit::Divine,
+                self.div_icon(14.5),
+            ))
+            .child(orb_btn(
+                (id_prefix, 2),
+                CurrencyUnit::Chaos,
+                unit == CurrencyUnit::Chaos,
+                self.chaos_icon(14.5),
+            ))
+            .child(orb_btn(
+                (id_prefix, 3),
+                CurrencyUnit::Exalt,
+                unit == CurrencyUnit::Exalt,
+                self.exalt_icon(14.5),
+            ))
     }
 
     fn render_net_worth_bar(&self, current_total: f64, cx: &mut Context<Self>) -> Div {
@@ -162,6 +396,17 @@ impl LedgerApp {
             _ => None,
         };
 
+        let cpd = self.snap.chaos_per_div;
+        let epd = self.snap.ex_per_div;
+        let hero_fmt = self
+            .stash_currency_unit
+            .format_value(current_total, cpd, epd);
+        let hero_unit_word = match hero_fmt.currency {
+            ResolvedCurrency::Divine => "div",
+            ResolvedCurrency::Chaos => "chaos",
+            ResolvedCurrency::Exalt => "ex",
+        };
+
         let ranges = [
             (ChartRange::Day, "24h"),
             (ChartRange::Week, "7d"),
@@ -171,12 +416,14 @@ impl LedgerApp {
         let pts_for_move = spline_pts.clone();
         let bounds_for_move = Rc::clone(&self.chart_bounds);
 
-        poe_card()
-            .py(px(12.0))
+        poe_surface()
+            .border_1()
+            .border_color(rgba(0xffffff0a))
+            .py(px(11.0))
             .px(px(16.0))
             .flex()
             .flex_col()
-            .gap(px(8.0))
+            .gap(px(6.0))
             .child(
                 div()
                     .flex()
@@ -188,21 +435,24 @@ impl LedgerApp {
                         div()
                             .flex()
                             .items_center()
-                            .gap(px(10.0))
+                            .gap(px(11.0))
                             .child(
                                 div()
                                     .flex()
                                     .items_center()
-                                    .gap(px(5.0))
+                                    .gap(px(6.0))
                                     .child(
                                         div()
-                                            .font_family("Georgia")
-                                            .text_size(px(24.0))
+                                            .font_family(FONT_DISPLAY)
+                                            .text_size(px(23.0))
                                             .font_weight(FontWeight::BOLD)
                                             .text_color(rgb(TEXT))
-                                            .child(format!("{} div", fmt_div(current_total))),
+                                            .child(format!(
+                                                "{} {hero_unit_word}",
+                                                hero_fmt.amount_text
+                                            )),
                                     )
-                                    .child(self.div_icon(22.0)),
+                                    .child(self.icon_raw(hero_fmt.currency.icon_name(), 21.0)),
                             )
                             .when_some(delta_div, |d, dv| {
                                 let (arrow, col) = if dv > 0.005 {
@@ -212,37 +462,44 @@ impl LedgerApp {
                                 } else {
                                     ("•", MUTED)
                                 };
+                                let delta_txt = self
+                                    .stash_currency_unit
+                                    .format_signed_delta(dv, cpd, epd);
                                 d.child(
                                     div()
-                                        .text_size(px(13.5))
-                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_size(px(12.5))
+                                        .font_weight(FontWeight::MEDIUM)
                                         .text_color(rgb(col))
-                                        .child(format!(
-                                            "{arrow} {} {range_word}",
-                                            fmt_div_signed(dv)
-                                        )),
+                                        .child(format!("{arrow} {delta_txt} {range_word}")),
                                 )
                             }),
                     )
                     .child(
-                        poe_seg().children(ranges.into_iter().enumerate().map(|(i, (r, lbl))| {
-                            seg_btn(("crng", i), lbl, self.chart_range == r).on_click(
-                                cx.listener(move |this, _, _, cx| {
-                                    this.chart_range = r;
-                                    this.chart_hover_idx = None;
-                                    cx.notify();
-                                }),
-                            )
-                        })),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .child(self.render_currency_unit_switcher(cx))
+                            .child(poe_seg().children(ranges.into_iter().enumerate().map(
+                                |(i, (r, lbl))| {
+                                    seg_btn(("crng", i), lbl, self.chart_range == r).on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.chart_range = r;
+                                            this.chart_hover_idx = None;
+                                            cx.notify();
+                                        }),
+                                    )
+                                },
+                            ))),
                     ),
             )
             .child(if spline_pts.is_empty() {
                 div()
-                    .h(px(140.0))
+                    .h(px(96.0))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(13.0))
+                    .text_size(px(12.5))
                     .text_color(rgb(MUTED))
                     .child("Press your scan key on a stash tab in PoE2 to track net worth over time.")
                     .into_any_element()
@@ -272,7 +529,7 @@ impl LedgerApp {
                         x_ticks,
                         self.chart_hover_idx,
                         Rc::clone(&self.chart_bounds),
-                        140.0,
+                        96.0,
                     ))
                     .into_any_element()
             })
@@ -291,70 +548,106 @@ impl LedgerApp {
         cx: &mut Context<Self>,
     ) -> Div {
         let all_selected = self.selected_tab_filter.is_none();
+        let cpd = self.snap.chaos_per_div;
+        let epd = self.snap.ex_per_div;
+        let grand_fmt = self.stash_currency_unit.format_value(grand_total, cpd, epd);
 
-        let mut list = poe_card()
-            .w(px(242.0))
+        let left_gold_accent = || {
+            div()
+                .absolute()
+                .left_0()
+                .top(px(5.0))
+                .bottom(px(5.0))
+                .w(px(2.0))
+                .rounded_full()
+                .bg(rgb(GOLD))
+                .shadow(vec![BoxShadow {
+                    color: rgba(0xc8aa6e88).into(),
+                    offset: point(px(0.0), px(0.0)),
+                    blur_radius: px(5.0),
+                    spread_radius: px(0.0),
+                }])
+        };
+
+        let mut list = poe_surface()
+            .w(px(196.0))
             .flex_shrink_0()
-            .p(px(10.0))
+            .p(px(8.0))
+            .border_1()
+            .border_color(rgba(0xffffff09))
             .flex()
             .flex_col()
-            .gap(px(4.0))
+            .gap(px(2.0))
             .child(
                 div()
                     .px(px(8.0))
                     .py(px(4.0))
-                    .text_size(px(12.0))
+                    .text_size(px(11.0))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(MUTED))
-                    .child("Tabs"),
+                    .child("TABS"),
             )
             .child(
                 div()
                     .id("stash-tab-all")
-                    .px(px(9.0))
+                    .relative()
+                    .pl(px(9.0))
+                    .pr(px(8.0))
                     .py(px(7.0))
                     .rounded(px(4.0))
                     .cursor_pointer()
-                    .border_1()
-                    .bg(rgb(if all_selected { GOLD_DARK } else { 0x13110e }))
-                    .border_color(rgb(if all_selected { GOLD } else { 0x00000000 }))
-                    .hover(|s| s.bg(rgb(CARD_2)).border_color(rgb(BORDER)))
+                    .bg(if all_selected {
+                        rgba(0xc8aa6e14)
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .hover(|s| s.bg(rgba(0xffffff07)))
                     .flex()
                     .items_center()
                     .justify_between()
                     .gap(px(6.0))
+                    .when(all_selected, |d| d.child(left_gold_accent()))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.selected_tab_filter = None;
                         cx.notify();
                     }))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .items_center()
-                            .gap(px(8.0))
+                            .gap(px(7.0))
                             .child(self.icon_raw("Mirror of Kalandra", 20.0))
                             .child(
                                 div()
-                                    .text_size(px(13.0))
-                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(12.5))
+                                    .font_weight(if all_selected {
+                                        FontWeight::SEMIBOLD
+                                    } else {
+                                        FontWeight::MEDIUM
+                                    })
                                     .text_color(rgb(if all_selected { GOLD_HI } else { TEXT }))
+                                    .truncate()
                                     .child("All Tabs"),
                             ),
                     )
                     .child(
                         div()
+                            .flex_shrink_0()
                             .flex()
                             .items_center()
-                            .gap(px(4.0))
+                            .gap(px(3.5))
                             .child(
                                 div()
-                                    .font_family("Consolas")
-                                    .text_size(px(12.5))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(GOLD_HI))
-                                    .child(format!("{}d", fmt_div(grand_total))),
+                                    .text_size(px(12.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(if all_selected { TEXT } else { TEXT_SOFT }))
+                                    .child(grand_fmt.amount_text),
                             )
-                            .child(self.div_icon(14.0)),
+                            .child(self.icon_raw(grand_fmt.currency.icon_name(), 13.0)),
                     ),
             );
 
@@ -366,21 +659,27 @@ impl LedgerApp {
                 0.0
             };
             let name_click = tab_name.to_string();
+            let tab_fmt = self.stash_currency_unit.format_value(val, cpd, epd);
 
             list = list.child(
                 div()
                     .id(("stash-tab-row", i))
-                    .px(px(9.0))
+                    .relative()
+                    .pl(px(9.0))
+                    .pr(px(8.0))
                     .py(px(6.5))
                     .rounded(px(4.0))
                     .cursor_pointer()
-                    .border_1()
-                    .bg(rgb(if is_sel { GOLD_DARK } else { 0x12100d }))
-                    .border_color(rgb(if is_sel { GOLD } else { 0x00000000 }))
-                    .hover(|s| s.bg(rgb(CARD_2)).border_color(rgb(BORDER)))
+                    .bg(if is_sel {
+                        rgba(0xc8aa6e14)
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .hover(|s| s.bg(rgba(0xffffff07)))
                     .flex()
                     .flex_col()
                     .gap(px(4.5))
+                    .when(is_sel, |d| d.child(left_gold_accent()))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.selected_tab_filter =
                             if this.selected_tab_filter.as_deref() == Some(name_click.as_str()) {
@@ -406,7 +705,9 @@ impl LedgerApp {
                                     .child(self.icon_raw(stash_tab_icon_name(tab_name), 20.0))
                                     .child(
                                         div()
-                                            .text_size(px(13.0))
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_size(px(12.5))
                                             .font_weight(if is_sel {
                                                 FontWeight::SEMIBOLD
                                             } else {
@@ -422,24 +723,23 @@ impl LedgerApp {
                                     .flex_shrink_0()
                                     .flex()
                                     .items_center()
-                                    .gap(px(3.5))
+                                    .gap(px(3.0))
                                     .child(
                                         div()
-                                            .font_family("Consolas")
-                                            .text_size(px(12.5))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(if is_sel { GOLD_HI } else { TEXT }))
-                                            .child(format!("{}d", fmt_div(val))),
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(if is_sel { TEXT } else { MUTED }))
+                                            .child(tab_fmt.amount_text),
                                     )
-                                    .child(self.div_icon(13.5)),
+                                    .child(self.icon_raw(tab_fmt.currency.icon_name(), 12.5)),
                             ),
                     )
                     .child(
                         div()
                             .w_full()
-                            .h(px(3.5))
+                            .h(px(2.5))
                             .rounded_full()
-                            .bg(rgb(RECESS_BG))
+                            .bg(rgba(0xffffff08))
                             .overflow_hidden()
                             .child(
                                 div()
@@ -470,7 +770,6 @@ impl LedgerApp {
         &self,
         all_rows: Vec<(&str, &PricedItemCount)>,
         tab_colors: &HashMap<&str, u32>,
-        tiers: &[HudTier],
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -513,13 +812,17 @@ impl LedgerApp {
             .track_focus(&self.search_focus)
             .flex_1()
             .min_w(px(200.0))
-            .max_w(px(360.0))
-            .h(px(32.0))
+            .max_w(px(340.0))
+            .h(px(30.0))
             .px(px(10.0))
             .rounded(px(4.0))
             .bg(rgb(RECESS_BG))
             .border_1()
-            .border_color(rgb(if search_focused { GOLD } else { BORDER }))
+            .border_color(if search_focused {
+                rgba(0xc8aa6eaa)
+            } else {
+                rgba(0xffffff0f)
+            })
             .cursor_text()
             .flex()
             .items_center()
@@ -590,13 +893,13 @@ impl LedgerApp {
                     .items_center()
                     .gap(px(6.0))
                     .min_w_0()
-                    .child(div().text_size(px(12.5)).text_color(rgb(MUTED)).child("/"))
+                    .child(div().text_size(px(12.0)).text_color(rgb(DIM)).child("/"))
                     .child(if self.search_query.is_empty() {
                         div()
                             .flex()
                             .items_center()
                             .when(search_focused, |d| {
-                                d.child(div().w(px(1.5)).h(px(14.0)).mr(px(2.0)).bg(rgb(GOLD)))
+                                d.child(div().w(px(1.5)).h(px(13.0)).mr(px(2.0)).bg(rgb(GOLD)))
                             })
                             .child(
                                 div()
@@ -617,7 +920,7 @@ impl LedgerApp {
                                     .child(self.search_query.clone()),
                             )
                             .when(search_focused, |d| {
-                                d.child(div().w(px(1.5)).h(px(14.0)).ml(px(1.0)).bg(rgb(GOLD)))
+                                d.child(div().w(px(1.5)).h(px(13.0)).ml(px(1.0)).bg(rgb(GOLD)))
                             })
                     }),
             )
@@ -639,6 +942,7 @@ impl LedgerApp {
             });
 
         let toolbar = div()
+            .px(px(4.0))
             .flex()
             .flex_wrap()
             .items_center()
@@ -655,14 +959,14 @@ impl LedgerApp {
                         d.child(
                             div()
                                 .id("toggle-show-muted")
-                                .px(px(9.0))
-                                .py(px(4.0))
+                                .px(px(8.5))
+                                .py(px(3.5))
                                 .rounded_full()
                                 .cursor_pointer()
-                                .bg(rgba(0xf0b94a1c))
+                                .bg(rgba(0xf0b94a18))
                                 .border_1()
-                                .border_color(rgba(0xf0b94a70))
-                                .text_size(px(12.0))
+                                .border_color(rgba(0xf0b94a55))
+                                .text_size(px(11.5))
                                 .text_color(rgb(AMBER))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     let mut p = this.current_settings_payload();
@@ -694,16 +998,13 @@ impl LedgerApp {
 
         let table_header = div()
             .w_full()
-            .px(px(12.0))
-            .py(px(8.0))
-            .bg(rgb(0x171410))
-            .border_b_1()
-            .border_color(rgb(BORDER))
+            .px(px(10.0))
+            .py(px(7.0))
             .flex()
             .items_center()
-            .gap(px(10.0))
+            .gap(px(12.0))
             .child(
-                div().flex_1().min_w(px(180.0)).child(
+                div().flex_1().min_w_0().child(
                     col_sort_btn(
                         "th-item",
                         &sort_arrow(StashSortCol::Name, "Item"),
@@ -791,7 +1092,7 @@ impl LedgerApp {
                 .children(filtered.iter().take(limit).enumerate().map(
                     |(i, &(tab_kind, item))| {
                         let tab_col = tab_colors.get(tab_kind).copied().unwrap_or(GOLD);
-                        self.render_ledger_row(i, tab_kind, tab_col, item, tiers, cx)
+                        self.render_ledger_row(i, tab_kind, tab_col, item, cx)
                     },
                 ))
                 .when(filtered.len() > limit, |d| {
@@ -815,23 +1116,21 @@ impl LedgerApp {
                 })
         };
 
-        poe_card()
-            .p(px(14.0))
+        poe_surface()
+            .p(px(12.0))
+            .border_1()
+            .border_color(rgba(0xffffff09))
             .flex()
             .flex_col()
-            .gap(px(10.0))
+            .gap(px(8.0))
             .child(toolbar)
             .child(
                 div()
                     .w_full()
-                    .rounded(px(5.0))
-                    .bg(rgb(0x0f0d0b))
-                    .border_1()
-                    .border_color(rgb(0x262018))
-                    .overflow_hidden()
                     .flex()
                     .flex_col()
                     .child(table_header)
+                    .child(row_divider())
                     .child(table_body),
             )
     }
@@ -851,40 +1150,56 @@ impl LedgerApp {
         tab_kind: &str,
         tab_color: u32,
         item: &PricedItemCount,
-        tiers: &[HudTier],
         cx: &mut Context<Self>,
     ) -> Div {
         let mute_key = (tab_kind.to_string(), item.name.clone());
         let muted = self.muted_items.contains(&mute_key);
-        let tier_idx = resolve_tier_index(tiers, item.total_div);
-        let tier_color = tiers
-            .get(tier_idx)
-            .map(|t| parse_hex_u32(&t.color))
-            .unwrap_or(TEXT);
+        let cpd = self.snap.chaos_per_div;
+        let epd = self.snap.ex_per_div;
+        let total_fmt = self
+            .stash_currency_unit
+            .format_value(item.total_div, cpd, epd);
         let show_unit = item.count > 1 && item.unit_div > 1e-4;
+        let unit_label = if show_unit {
+            Some(
+                self.stash_currency_unit
+                    .format_unit_price(item.unit_div, cpd, epd),
+            )
+        } else {
+            None
+        };
+        let total_color = if item.total_div >= JACKPOT_DIV_THRESHOLD {
+            GOLD_HI
+        } else {
+            TEXT
+        };
 
         div()
             .w_full()
-            .px(px(12.0))
-            .py(px(6.5))
+            .min_h(px(46.0))
+            .px(px(10.0))
+            .py(px(7.0))
             .border_b_1()
-            .border_color(rgba(0xfff0d20c))
-            .hover(|s| s.bg(rgba(0xc8aa6e0e)))
+            .border_color(rgba(0xffffff0a))
+            .hover(|s| s.bg(rgba(0xffffff07)))
             .when(muted, |d| d.opacity(0.45))
             .flex()
             .items_center()
-            .gap(px(10.0))
-            // Col 1: Item (26x26 crisp PoE2 icon inside 32px frame + 13.5px readable name)
+            .gap(px(12.0))
+            // Col 1: Item (28px icon inside 32px recessed obsidian well + unclipped name)
             .child(
                 div()
                     .flex_1()
-                    .min_w(px(180.0))
+                    .min_w_0()
+                    .overflow_hidden()
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
-                    .child(self.icon_framed(&item.name, 32.0))
+                    .gap(px(11.0))
+                    .child(self.icon_recessed(&item.name, 32.0, 28.0))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .text_size(px(13.5))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(TEXT))
@@ -892,43 +1207,45 @@ impl LedgerApp {
                             .child(item.name.clone()),
                     ),
             )
-            // Col 2: Tab (with representative 16px PoE2 icon + color indicator dot)
+            // Col 2: Tab (representative 16px orb icon + subtle color dot + label)
             .child(
                 div()
                     .w(px(COL_TAB_W))
                     .flex_shrink_0()
+                    .overflow_hidden()
                     .flex()
                     .items_center()
                     .gap(px(6.0))
                     .child(self.icon_raw(stash_tab_icon_name(tab_kind), 16.0))
                     .child(
                         div()
-                            .size(px(6.0))
+                            .size(px(5.0))
                             .rounded_full()
                             .flex_shrink_0()
                             .bg(rgb(tab_color)),
                     )
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .text_size(px(12.0))
-                            .text_color(rgb(TEXT_SOFT))
+                            .text_color(rgb(MUTED))
                             .truncate()
                             .child(tab_kind.to_string()),
                     ),
             )
-            // Col 3: Qty
+            // Col 3: Qty (clean proportional Inter numeral)
             .child(
                 div()
                     .w(px(COL_QTY_W))
                     .flex_shrink_0()
                     .flex()
                     .justify_end()
-                    .font_family("Consolas")
                     .text_size(px(13.0))
                     .text_color(rgb(TEXT_SOFT))
                     .child(fmt_qty(item.count)),
             )
-            // Col 4: Total (with Divine Orb icon & readable 12px unit price)
+            // Col 4: Total (warm cream / jackpot gold + matching orb icon + muted unit price)
             .child(
                 div()
                     .w(px(COL_TOTAL_W))
@@ -936,6 +1253,7 @@ impl LedgerApp {
                     .flex()
                     .flex_col()
                     .items_end()
+                    .gap(px(1.0))
                     .child(
                         div()
                             .flex()
@@ -943,25 +1261,23 @@ impl LedgerApp {
                             .gap(px(4.5))
                             .child(
                                 div()
-                                    .font_family("Consolas")
                                     .text_size(px(13.5))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(tier_color))
-                                    .child(fmt_div(item.total_div)),
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(total_color))
+                                    .child(total_fmt.amount_text),
                             )
-                            .child(self.div_icon(15.0)),
+                            .child(self.icon_raw(total_fmt.currency.icon_name(), 15.0)),
                     )
-                    .when(show_unit, |d| {
+                    .when_some(unit_label, |d, ul| {
                         d.child(
                             div()
-                                .font_family("Consolas")
-                                .text_size(px(12.0))
+                                .text_size(px(11.5))
                                 .text_color(rgb(MUTED))
-                                .child(format!("{}d ea", fmt_div(item.unit_div))),
+                                .child(ul),
                         )
                     }),
             )
-            // Col 5: Subtle mute eye
+            // Col 5: Subtle mute eye (dimmed until hovered)
             .child(
                 div()
                     .w(px(COL_MUTE_W))
@@ -971,20 +1287,21 @@ impl LedgerApp {
                     .child(
                         div()
                             .id(("eye-mute", idx))
-                            .size(px(26.0))
+                            .size(px(24.0))
                             .rounded(px(4.0))
                             .cursor_pointer()
+                            .opacity(if muted { 0.90 } else { 0.30 })
                             .flex()
                             .items_center()
                             .justify_center()
-                            .hover(|s| s.bg(rgb(CARD_2)))
+                            .hover(|s| s.opacity(1.0).bg(rgba(0xffffff0c)))
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if !this.muted_items.remove(&mute_key) {
                                     this.muted_items.insert(mute_key.clone());
                                 }
                                 cx.notify();
                             }))
-                            .child(render_eye_icon(muted, if muted { AMBER } else { MUTED })),
+                            .child(render_eye_icon(muted, if muted { AMBER } else { DIM })),
                     ),
             )
     }
@@ -1062,5 +1379,78 @@ mod tests {
         assert_eq!(stash_tab_icon_name("Socketable Soul Cores"), "Soul Core of Tacati");
         assert_eq!(stash_tab_icon_name("Socketable Idole"), "Idol of Sirrius");
         assert_eq!(stash_tab_icon_name("Socketable 5"), "Ulaman's Gaze");
+    }
+
+    #[test]
+    fn currency_unit_auto_picks_natural_div_chaos_ex_denominations() {
+        let cpd = 18.0;
+        let epd = 332.0;
+
+        // >= 1.0 div stays Divine
+        let hi = CurrencyUnit::Auto.format_value(2320.0, cpd, epd);
+        assert_eq!(hi.currency, ResolvedCurrency::Divine);
+        assert_eq!(hi.amount_text, "2,320");
+        assert_eq!(hi.currency.icon_name(), "Divine Orb");
+
+        let one = CurrencyUnit::Auto.format_value(1.25, cpd, epd);
+        assert_eq!(one.currency, ResolvedCurrency::Divine);
+        assert_eq!(one.amount_text, "1.25");
+
+        // < 1.0 div and >= 1.0 chaos switches to Chaos
+        let mid = CurrencyUnit::Auto.format_value(0.5, cpd, epd);
+        assert_eq!(mid.currency, ResolvedCurrency::Chaos);
+        assert_eq!(mid.amount_text, "9.0");
+        assert_eq!(mid.currency.icon_name(), "Chaos Orb");
+        assert_eq!(
+            CurrencyUnit::Auto.format_unit_price(0.5, cpd, epd),
+            "9.0c ea"
+        );
+
+        // < 1.0 chaos switches to Exalted
+        let low = CurrencyUnit::Auto.format_value(0.02, cpd, epd);
+        assert_eq!(low.currency, ResolvedCurrency::Exalt);
+        assert_eq!(low.amount_text, "6.6");
+        assert_eq!(low.currency.icon_name(), "Exalted Orb");
+        assert_eq!(
+            CurrencyUnit::Auto.format_unit_price(0.02, cpd, epd),
+            "6.6ex ea"
+        );
+
+        // Zero stays Divine cleanly
+        let zero = CurrencyUnit::Auto.format_value(0.0, cpd, epd);
+        assert_eq!(zero.currency, ResolvedCurrency::Divine);
+        assert_eq!(zero.amount_text, "0.00");
+    }
+
+    #[test]
+    fn currency_unit_explicit_modes_and_missing_rate_fallbacks() {
+        let cpd = 18.0;
+        let epd = 332.0;
+
+        let as_div = CurrencyUnit::Divine.format_value(0.5, cpd, epd);
+        assert_eq!(as_div.currency, ResolvedCurrency::Divine);
+        assert_eq!(as_div.amount_text, "0.50");
+
+        let as_chaos = CurrencyUnit::Chaos.format_value(10.0, cpd, epd);
+        assert_eq!(as_chaos.currency, ResolvedCurrency::Chaos);
+        assert_eq!(as_chaos.amount_text, "180");
+
+        let as_ex = CurrencyUnit::Exalt.format_value(1.0, cpd, epd);
+        assert_eq!(as_ex.currency, ResolvedCurrency::Exalt);
+        assert_eq!(as_ex.amount_text, "332");
+
+        // Missing exchange rates fall back safely to Divine without NaN or zeroing
+        let fallback_c = CurrencyUnit::Chaos.format_value(2.5, 0.0, 0.0);
+        assert_eq!(fallback_c.currency, ResolvedCurrency::Divine);
+        assert_eq!(fallback_c.amount_text, "2.50");
+
+        let fallback_auto = CurrencyUnit::Auto.format_value(0.25, 0.0, 0.0);
+        assert_eq!(fallback_auto.currency, ResolvedCurrency::Divine);
+        assert_eq!(fallback_auto.amount_text, "0.25");
+
+        // Signed deltas format cleanly in both Divine and Chaos modes
+        assert_eq!(CurrencyUnit::Auto.format_signed_delta(-208.0, cpd, epd), "-208");
+        assert_eq!(CurrencyUnit::Chaos.format_signed_delta(-10.0, cpd, epd), "-180c");
+        assert_eq!(CurrencyUnit::Exalt.format_signed_delta(1.0, cpd, epd), "+332ex");
     }
 }

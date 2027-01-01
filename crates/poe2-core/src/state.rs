@@ -597,7 +597,17 @@ impl MapRunTracker {
                 }
                 None
             }
+            LogEvent::SceneName { name, .. } => {
+                if let Some(ref mut active) = self.active_area
+                    && active.display_name.is_none()
+                {
+                    active.display_name = Some(name.clone());
+                }
+                None
+            }
             LogEvent::GameVersion(_)
+            | LogEvent::PlayerDeath { .. }
+            | LogEvent::PlayerLevelUp { .. }
             | LogEvent::TradeWhisper(_)
             | LogEvent::TradeAccepted { .. } => None,
             LogEvent::Area(area) => {

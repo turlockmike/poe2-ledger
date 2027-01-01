@@ -67,6 +67,10 @@ pub struct GggCharacterEntry {
     pub class: String,
     pub league: String,
     pub level: u32,
+    #[serde(default)]
+    pub experience: Option<u64>,
+    #[serde(default)]
+    pub current: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -349,6 +353,8 @@ pub fn parse_character_list(val: &serde_json::Value) -> Vec<GggCharacterEntry> {
                 .unwrap_or("Standard")
                 .to_string(),
             level: c.get("level").and_then(|v| v.as_u64()).unwrap_or(1) as u32,
+            experience: c.get("experience").and_then(|v| v.as_u64()),
+            current: c.get("current").and_then(|v| v.as_bool()).unwrap_or(false),
         });
     }
     out.sort_by(|a, b| b.level.cmp(&a.level).then_with(|| a.name.cmp(&b.name)));
@@ -632,14 +638,18 @@ mod tests {
     fn parse_character_list_sorts_by_level_desc() {
         let sample = serde_json::json!({
             "characters": [
-                {"id": "1", "name": "Mule", "class": "Warrior", "league": "Dawn", "level": 12},
-                {"id": "2", "name": "MainWitch", "class": "Infernalist", "league": "Dawn", "level": 95}
+                {"id": "1", "name": "Mule", "class": "Warrior", "league": "Dawn", "level": 12, "experience": 120000},
+                {"id": "2", "name": "MainWitch", "class": "Infernalist", "league": "Dawn", "level": 95, "experience": 2900000000u64, "current": true}
             ]
         });
         let list = parse_character_list(&sample);
         assert_eq!(list.len(), 2);
         assert_eq!(list[0].name, "MainWitch");
         assert_eq!(list[0].level, 95);
+        assert_eq!(list[0].experience, Some(2_900_000_000));
+        assert!(list[0].current);
         assert_eq!(list[1].name, "Mule");
+        assert_eq!(list[1].experience, Some(120_000));
+        assert!(!list[1].current);
     }
 }

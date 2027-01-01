@@ -40,6 +40,8 @@ use windows::core::{PCWSTR, w};
 
 const WINDOW_TITLE: &str = "PoE2 Crafting Bench";
 const EMBEDDED_ICO: &[u8] = include_bytes!("../../../assets/poe2-ledger.ico");
+const FONT_CINZEL_TTF: &[u8] = include_bytes!("../assets/fonts/Cinzel.ttf");
+const FONT_INTER_TTF: &[u8] = include_bytes!("../assets/fonts/Inter.ttf");
 const WM_TRAY_SYNC: u32 = WM_APP + 17;
 
 /// RAII guard for the Win32 single-instance mutex.
@@ -189,8 +191,8 @@ pub fn is_companion_window_visible() -> bool {
 
 fn apply_dark_titlebar(hwnd: HWND) {
     let dark: i32 = 1;
-    // COLORREF is 0x00BBGGRR — matches #12100d obsidian header
-    let caption_color: u32 = 0x000D_1012;
+    // COLORREF is 0x00BBGGRR — matches #0d0c0a obsidian header
+    let caption_color: u32 = 0x000A_0C0D;
     unsafe {
         let _ = DwmSetWindowAttribute(
             hwnd,
@@ -382,6 +384,13 @@ pub fn run_desktop_app(
     let mut tray_thread = Some(tray_thread);
 
     Application::new().run(move |cx: &mut App| {
+        if let Err(err) = cx.text_system().add_fonts(vec![
+            std::borrow::Cow::Borrowed(FONT_CINZEL_TTF),
+            std::borrow::Cow::Borrowed(FONT_INTER_TTF),
+        ]) {
+            tracing::warn!(error = %err, "failed to register embedded Cinzel/Inter fonts");
+        }
+
         let bounds = Bounds::centered(None, size(px(1280.0), px(860.0)), cx);
         let vis_for_view = Arc::clone(&window_visible);
         let vis_for_close = Arc::clone(&window_visible);

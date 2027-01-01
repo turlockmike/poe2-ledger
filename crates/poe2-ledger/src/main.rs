@@ -24,6 +24,8 @@ mod gpui_ange;
 #[cfg(windows)]
 mod gpui_app;
 #[cfg(windows)]
+mod gpui_bases;
+#[cfg(windows)]
 mod gpui_build;
 #[cfg(windows)]
 mod gpui_charts;

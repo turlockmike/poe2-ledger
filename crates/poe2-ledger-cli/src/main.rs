@@ -5,6 +5,7 @@
 //! offline stash-screenshot analyzer, and run ledger.
 
 mod advise;
+mod bases_cmd;
 mod brief;
 mod craft_sim;
 mod craft_stash;
@@ -27,6 +28,7 @@ mod unveil;
 
 use advise::{AdviseArgs, run_advise};
 use anyhow::Result;
+use bases_cmd::{BasesArgs, BasesSubcommand, run_bases};
 use brief::{BriefArgs, run_brief};
 use clap::{CommandFactory, Parser, Subcommand};
 use craft_sim::{
@@ -248,6 +250,8 @@ enum Cmd {
     Advise(AdviseArgs),
     /// Inspect, validate, or live-scan the 10-slot PoE2 1.0 crafting recipe catalog (`craft_recipes.json`).
     Recipes(RecipesArgs),
+    /// Scan or browse Normal & Exceptional crafting base profit opportunities (`base_craft_scan.json`).
+    Bases(BasesArgs),
     /// Ultra-compact (~15ms, zero network) session cockpit: Bankroll, Ange Sales, Craft Lab latency, & V3 cache health.
     Session(SessionArgs),
     /// Compile a 0-false-positive PoE2 Waystone / Tablet stash-search regex under a 50 or 250 char budget.
@@ -816,6 +820,16 @@ fn main() -> Result<()> {
             let out = run_recipes(&args, &lg, &state_dir, &cli.data_dir)?;
             print_output(&out);
         }
+        Cmd::Bases(args) => {
+            let opt_league = match &args.action {
+                BasesSubcommand::Scan { league, .. } | BasesSubcommand::List { league, .. } => {
+                    league.clone()
+                }
+            };
+            let lg = resolve_league(opt_league, &state_dir);
+            let out = run_bases(&args, &lg, &state_dir, &cli.data_dir)?;
+            print_output(&out);
+        }
         Cmd::Session(args) => {
             let lg = resolve_league(args.league.clone(), &state_dir);
             let out = run_session(&args, &lg, explicit_state_dir.as_deref(), &state_dir)?;
@@ -989,6 +1003,90 @@ fn draw_rect_outline(
 mod tests {
     use super::*;
     use craft_sim::{GradeArg, MechanicArg, SideArg};
+
+    #[test]
+    fn parse_bases_scan_and_list_cli_flags() {
+        let scan = Cli::try_parse_from([
+            "pcb",
+            "bases",
+            "scan",
+            "--slot",
+            "helmet",
+            "--min-listed",
+            "20",
+            "--min-ilvl",
+            "80",
+            "--limit",
+            "50",
+            "--exceptional-only",
+            "--json",
+        ])
+        .expect("parse pcb bases scan");
+        match scan.cmd {
+            Some(Cmd::Bases(BasesArgs {
+                action:
+                    BasesSubcommand::Scan {
+                        slot,
+                        min_listed,
+                        min_ilvl,
+                        limit,
+                        exceptional_only,
+                        json,
+                        ..
+                    },
+            })) => {
+                assert_eq!(slot.as_deref(), Some("helmet"));
+                assert_eq!(min_listed, 20);
+                assert_eq!(min_ilvl, 80);
+                assert_eq!(limit, 50);
+                assert!(exceptional_only);
+                assert!(json);
+            }
+            other => panic!("unexpected parsed cmd: {other:?}"),
+        }
+
+        let list = Cli::try_parse_from([
+            "pcb",
+            "bases",
+            "list",
+            "--slot",
+            "ring",
+            "--min-ilvl",
+            "82",
+            "--exceptional-only",
+            "--profitable-only",
+            "--sort",
+            "roi",
+            "--limit",
+            "15",
+            "--json",
+        ])
+        .expect("parse pcb bases list");
+        match list.cmd {
+            Some(Cmd::Bases(BasesArgs {
+                action:
+                    BasesSubcommand::List {
+                        slot,
+                        min_ilvl,
+                        exceptional_only,
+                        profitable_only,
+                        sort,
+                        limit,
+                        json,
+                        ..
+                    },
+            })) => {
+                assert_eq!(slot.as_deref(), Some("ring"));
+                assert_eq!(min_ilvl, 82);
+                assert!(exceptional_only);
+                assert!(profitable_only);
+                assert_eq!(sort, bases_cmd::BaseSortArg::Roi);
+                assert_eq!(limit, 15);
+                assert!(json);
+            }
+            other => panic!("unexpected parsed cmd: {other:?}"),
+        }
+    }
 
     #[test]
     fn parse_advise_v3_defaults_and_flags() {

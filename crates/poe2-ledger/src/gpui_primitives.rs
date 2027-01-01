@@ -9,13 +9,18 @@ use gpui::{
     linear_gradient, point, prelude::*, px, rgb, rgba,
 };
 
-// Shared PoE2 Obsidian & Antique-Gold Palette
-pub(crate) const CARD_TOP: u32 = 0x151310;
+// Shared PoE2 Typography (SIL OFL Cinzel + Inter embedded on startup; Consolas for code/regex only)
+pub(crate) const FONT_DISPLAY: &str = "Cinzel";
+pub(crate) const FONT_UI: &str = "Inter";
+pub(crate) const FONT_MONO: &str = "Consolas";
+
+// Shared PoE2 Matte Obsidian, Stone & Antique-Gold Palette
+pub(crate) const CARD_TOP: u32 = 0x14120f;
 pub(crate) const CARD_BOT: u32 = 0x110f0c;
-pub(crate) const CARD_2: u32 = 0x1b1713;
-pub(crate) const RECESS_BG: u32 = 0x0d0b09;
-pub(crate) const BORDER: u32 = 0x32291e;
-pub(crate) const BORDER_HI: u32 = 0x665236;
+pub(crate) const CARD_2: u32 = 0x1b1814;
+pub(crate) const RECESS_BG: u32 = 0x0c0b09;
+pub(crate) const BORDER: u32 = 0x24201a;
+pub(crate) const BORDER_HI: u32 = 0x544530;
 pub(crate) const GOLD: u32 = 0xc8aa6e;
 pub(crate) const GOLD_HI: u32 = 0xf0d79e;
 pub(crate) const GOLD_DARK: u32 = 0x2b2318;
@@ -36,21 +41,38 @@ pub(crate) fn poe_card() -> Div {
             linear_color_stop(rgb(CARD_BOT), 1.0),
         ))
         .border_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgba(0xc8aa6e18))
         .rounded(px(6.0))
         .p(px(16.0))
         .shadow(vec![BoxShadow {
-            color: rgba(0x00000052).into(),
-            offset: point(px(0.0), px(6.0)),
-            blur_radius: px(20.0),
+            color: rgba(0x00000038).into(),
+            offset: point(px(0.0), px(4.0)),
+            blur_radius: px(14.0),
             spread_radius: px(0.0),
         }])
 }
 
+/// Borderless elevated matte obsidian surface for clean, card-soup-free panels and tables.
+pub(crate) fn poe_surface() -> Div {
+    div()
+        .bg(linear_gradient(
+            180.0,
+            linear_color_stop(rgb(CARD_TOP), 0.0),
+            linear_color_stop(rgb(CARD_BOT), 1.0),
+        ))
+        .rounded(px(6.0))
+        .p(px(14.0))
+}
+
+/// Whisper-soft 1px horizontal divider for modern list and table rows.
+pub(crate) fn row_divider() -> Div {
+    div().h(px(1.0)).w_full().bg(rgba(0xffffff0b))
+}
+
 pub(crate) fn card_heading(title: &str) -> Div {
     div()
-        .font_family("Georgia")
-        .text_size(px(15.5))
+        .font_family(FONT_DISPLAY)
+        .text_size(px(15.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(TEXT))
         .child(title.to_string())
@@ -209,7 +231,7 @@ pub(crate) fn badge_chip(text: &str, fg: u32, bg: u32, bdr: u32) -> Div {
         .bg(rgb(bg))
         .border_1()
         .border_color(rgb(bdr))
-        .font_family("Consolas")
+        .font_family(FONT_UI)
         .text_size(px(10.5))
         .font_weight(FontWeight::BOLD)
         .text_color(rgb(fg))
@@ -218,15 +240,15 @@ pub(crate) fn badge_chip(text: &str, fg: u32, bg: u32, bdr: u32) -> Div {
 
 pub(crate) fn section_kicker(text: &str) -> Div {
     div()
-        .font_family("Consolas")
+        .font_family(FONT_UI)
         .text_size(px(11.0))
-        .font_weight(FontWeight::BOLD)
+        .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(GOLD))
         .child(text.to_string())
 }
 
 pub(crate) fn gold_hairline() -> Div {
-    div().w_full().h(px(1.0)).bg(rgba(0xc8aa6e55))
+    div().w_full().h(px(1.0)).bg(rgba(0xc8aa6e38))
 }
 
 /// Sleek, low-profile single-line keyboard shortcut hint strip for the bottom of active tabs.
@@ -237,9 +259,9 @@ pub(crate) fn shortcut_hint_strip(items: &[(&str, &str)]) -> Div {
         .px(px(12.0))
         .py(px(6.0))
         .rounded(px(5.0))
-        .bg(rgba(0x0d0b09cc))
+        .bg(rgba(0x0c0b09cc))
         .border_1()
-        .border_color(rgba(0x32291e88))
+        .border_color(rgba(0xffffff0c))
         .flex()
         .flex_wrap()
         .items_center()
@@ -259,10 +281,10 @@ pub(crate) fn shortcut_hint_strip(items: &[(&str, &str)]) -> Div {
                         .px(px(5.0))
                         .py(px(1.0))
                         .rounded(px(3.0))
-                        .bg(rgb(0x1b1712))
+                        .bg(rgb(0x1b1814))
                         .border_1()
-                        .border_color(rgb(0x473a28))
-                        .font_family("Consolas")
+                        .border_color(rgb(BORDER))
+                        .font_family(FONT_MONO)
                         .text_size(px(10.5))
                         .font_weight(FontWeight::BOLD)
                         .text_color(rgb(GOLD_HI))

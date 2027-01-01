@@ -15,6 +15,8 @@ pub struct AreaEvent {
     pub timestamp: DateTime<Utc>,
     pub area_level: u32,
     pub area_name: String,
+    #[serde(default)]
+    pub display_name: Option<String>,
     pub seed: u64,
     pub is_haven: bool,
     pub is_logbook: bool,
@@ -23,6 +25,20 @@ pub struct AreaEvent {
 #[derive(Debug, Clone, PartialEq)]
 pub enum LogEvent {
     Area(AreaEvent),
+    SceneName {
+        timestamp: DateTime<Utc>,
+        name: String,
+    },
+    PlayerDeath {
+        timestamp: DateTime<Utc>,
+        character: String,
+    },
+    PlayerLevelUp {
+        timestamp: DateTime<Utc>,
+        character: String,
+        character_class: Option<String>,
+        level: u32,
+    },
     GameVersion(String),
     AfkChanged(bool),
     TradeWhisper(ParsedTradeWhisper),
@@ -112,9 +128,19 @@ impl ClientLogTailer {
             if let Some(ev) = parse_client_line(line) {
                 match &ev {
                     LogEvent::Area(a) => self.current_area = Some(a.clone()),
+                    LogEvent::SceneName { name, .. } => {
+                        if let Some(ref mut area) = self.current_area
+                            && area.display_name.is_none()
+                        {
+                            area.display_name = Some(name.clone());
+                        }
+                    }
                     LogEvent::GameVersion(v) => self.game_version = Some(v.clone()),
                     LogEvent::AfkChanged(afk) => self.is_afk = *afk,
-                    LogEvent::TradeWhisper(_) | LogEvent::TradeAccepted { .. } => {}
+                    LogEvent::PlayerDeath { .. }
+                    | LogEvent::PlayerLevelUp { .. }
+                    | LogEvent::TradeWhisper(_)
+                    | LogEvent::TradeAccepted { .. } => {}
                 }
                 events.push(ev);
             }
@@ -147,6 +173,15 @@ pub fn parse_client_line(line: &str) -> Option<LogEvent> {
             raw_line: line.trim().to_string(),
         });
     }
+    if let Some(scene) = parse_scene_source_line(line) {
+        return Some(scene);
+    }
+    if let Some(death) = parse_player_death_line(line) {
+        return Some(death);
+    }
+    if let Some(lvl) = parse_player_level_up_line(line) {
+        return Some(lvl);
+    }
     // `Generating level 82 area "MapMire" with seed 123456789`
     let g_idx = line.find("Generating level ")?;
     let rest = &line[g_idx + "Generating level ".len()..];
@@ -162,15 +197,109 @@ pub fn parse_client_line(line: &str) -> Option<LogEvent> {
     let is_haven = is_haven_area(area_name);
     let is_logbook = area_name.starts_with("ExpeditionLogBook_")
         || area_name.starts_with("ExpeditionSubArea_");
+    let timestamp = parse_client_log_timestamp(line).unwrap_or_else(Utc::now);
 
     Some(LogEvent::Area(AreaEvent {
-        timestamp: Utc::now(),
+        timestamp,
         area_level: level,
         area_name: area_name.to_string(),
+        display_name: None,
         seed,
         is_haven,
         is_logbook,
     }))
+}
+
+/// Extract the system-message payload after `] : ` (or leading `: ` in synthetic lines).
+fn extract_system_colon_message(line: &str) -> Option<&str> {
+    let trimmed = line.trim();
+    let after_bracket = match trimmed.find(']') {
+        Some(idx) => trimmed[idx + 1..].trim_start(),
+        None => trimmed,
+    };
+    after_bracket.strip_prefix(": ").map(str::trim)
+}
+
+fn is_valid_character_token(name: &str) -> bool {
+    !name.is_empty()
+        && !name.contains(char::is_whitespace)
+        && !name.starts_with(['@', '#', '$', '%', '&', '<'])
+}
+
+/// Parse `[SCENE] Set Source [<name>]`, ignoring `(null)` and `Atlas` transitions.
+pub fn parse_scene_source_line(line: &str) -> Option<LogEvent> {
+    const MARKER: &str = "[SCENE] Set Source [";
+    let idx = line.find(MARKER)?;
+    let rest = &line[idx + MARKER.len()..];
+    let end = rest.find(']')?;
+    let name = rest[..end].trim();
+    if name.is_empty()
+        || name.eq_ignore_ascii_case("(null)")
+        || name.eq_ignore_ascii_case("null")
+        || name.eq_ignore_ascii_case("Atlas")
+    {
+        return None;
+    }
+    let timestamp = parse_client_log_timestamp(line).unwrap_or_else(Utc::now);
+    Some(LogEvent::SceneName {
+        timestamp,
+        name: name.to_string(),
+    })
+}
+
+/// Parse `: <character_name> has been slain.`
+pub fn parse_player_death_line(line: &str) -> Option<LogEvent> {
+    let msg = extract_system_colon_message(line)?;
+    let character = msg.strip_suffix(" has been slain.")?.trim();
+    if !is_valid_character_token(character) {
+        return None;
+    }
+    let timestamp = parse_client_log_timestamp(line).unwrap_or_else(Utc::now);
+    Some(LogEvent::PlayerDeath {
+        timestamp,
+        character: character.to_string(),
+    })
+}
+
+/// Parse `: <character_name> (<Class>) is now level <N>` or `: <character_name> is now level <N>`.
+pub fn parse_player_level_up_line(line: &str) -> Option<LogEvent> {
+    let msg = extract_system_colon_message(line)?;
+    let (lhs, rhs) = msg.split_once(" is now level ")?;
+    let level_token = rhs
+        .split_whitespace()
+        .next()?
+        .trim_end_matches(['.', '!', ',']);
+    let level: u32 = level_token.parse().ok()?;
+    if level == 0 {
+        return None;
+    }
+    let lhs = lhs.trim();
+    let (character, character_class) = if let Some(open) = lhs.find(" (")
+        && lhs.ends_with(')')
+    {
+        let char_part = lhs[..open].trim();
+        let class_part = lhs[open + 2..lhs.len() - 1].trim();
+        (
+            char_part,
+            if class_part.is_empty() {
+                None
+            } else {
+                Some(class_part.to_string())
+            },
+        )
+    } else {
+        (lhs, None)
+    };
+    if !is_valid_character_token(character) {
+        return None;
+    }
+    let timestamp = parse_client_log_timestamp(line).unwrap_or_else(Utc::now);
+    Some(LogEvent::PlayerLevelUp {
+        timestamp,
+        character: character.to_string(),
+        character_class,
+        level,
+    })
 }
 
 /// Classify whether a PoE2 `WorldAreas.Id` is a safe town/hideout/stash hub rather than a combat

@@ -10,7 +10,8 @@
 mod gpui_filter_tab;
 
 use crate::gpui_charts::render_split_compare_canvas;
-use crate::gpui_ledger::{ChartRange, StashSortCol};
+use crate::gpui_ledger::{ChartRange, CurrencyUnit, StashSortCol};
+use crate::gpui_primitives::{FONT_DISPLAY, FONT_MONO, FONT_UI};
 use crate::theme_presets::{
     COLOR_SWATCHES, SIM_ITEMS, add_tier, adjust_tier_threshold, build_theme_payload,
     built_in_presets, cycle_tier_label, fmt_bytes, fmt_comma_int, fmt_compact_num, fmt_div,
@@ -36,14 +37,14 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 // ----------------------------------------------------------------------------- PoE2 Design Tokens
 
-pub(crate) const BG: u32 = 0x0a0908;
-pub(crate) const TOPBAR_BG: u32 = 0x0c0a09;
-pub(crate) const CARD_TOP: u32 = 0x151310;
+pub(crate) const BG: u32 = 0x0b0a09;
+pub(crate) const TOPBAR_BG: u32 = 0x0d0c0a;
+pub(crate) const CARD_TOP: u32 = 0x14120f;
 pub(crate) const CARD_BOT: u32 = 0x110f0c;
-pub(crate) const CARD_2: u32 = 0x1b1713;
-pub(crate) const RECESS_BG: u32 = 0x0d0b09;
-pub(crate) const BORDER: u32 = 0x32291e;
-pub(crate) const BORDER_HI: u32 = 0x665236;
+pub(crate) const CARD_2: u32 = 0x1b1814;
+pub(crate) const RECESS_BG: u32 = 0x0c0b09;
+pub(crate) const BORDER: u32 = 0x24201a;
+pub(crate) const BORDER_HI: u32 = 0x544530;
 pub(crate) const GOLD: u32 = 0xc8aa6e;
 pub(crate) const GOLD_HI: u32 = 0xf0d79e;
 pub(crate) const GOLD_DIM: u32 = 0x7f6a44;
@@ -65,6 +66,7 @@ pub(crate) enum ActiveTab {
     Merchant,
     CraftLab,
     Tablets,
+    Bases,
     CraftSim,
     Build,
     ItemFilter,
@@ -83,13 +85,15 @@ enum FilterTextTarget {
 }
 
 impl ActiveTab {
-    pub(crate) const PRIMARY: [Self; 6] = [
+    pub(crate) const PRIMARY: [Self; 8] = [
         Self::Stash,
         Self::Ange,
         Self::Sales,
         Self::Merchant,
         Self::CraftLab,
         Self::Tablets,
+        Self::Bases,
+        Self::Runs,
     ];
 
     pub(crate) fn from_slug(slug: &str) -> Option<Self> {
@@ -100,12 +104,13 @@ impl ActiveTab {
             "merchant" => Some(Self::Merchant),
             "craft" | "craftlab" | "craft_lab" => Some(Self::CraftLab),
             "tablets" | "tablet" | "regex" => Some(Self::Tablets),
+            "bases" | "base" | "crafting_bases" => Some(Self::Bases),
             "sim" | "craftsim" | "craft_sim" => Some(Self::CraftSim),
             "build" => Some(Self::Build),
             "filter" | "itemfilter" | "item_filter" => Some(Self::ItemFilter),
             "theme" => Some(Self::Theme),
             "diag" | "diagnostics" => Some(Self::Diag),
-            "runs" | "maps" => Some(Self::Runs),
+            "runs" | "maps" | "mapping" | "session" => Some(Self::Runs),
             "settings" => Some(Self::Settings),
             _ => None,
         }
@@ -119,12 +124,13 @@ impl ActiveTab {
             Self::Merchant => "Merchant",
             Self::CraftLab => "Craft Lab",
             Self::Tablets => "Tablets",
+            Self::Bases => "Bases",
             Self::CraftSim => "Craft Sim",
             Self::Build => "Build",
             Self::ItemFilter => "Item Filter",
             Self::Theme => "HUD Theme",
             Self::Diag => "Diagnostics",
-            Self::Runs => "Map Runs",
+            Self::Runs => "Mapping",
             Self::Settings => "Settings",
         }
     }
@@ -137,6 +143,7 @@ impl ActiveTab {
             Self::Merchant => "Fracturing Orb",
             Self::CraftLab => "Essence of Horror",
             Self::Tablets => "Irradiated Tablet",
+            Self::Bases => "Perfect Orb of Transmutation",
             Self::CraftSim => "Omen of Whittling",
             Self::Build => "Astramentis",
             Self::ItemFilter => "Orb of Alchemy",
@@ -393,6 +400,8 @@ pub struct LedgerApp {
     last_seen_craft_solved_key: Option<(u64, String)>,
     pub(crate) craft_lab_ui: crate::gpui_craft_lab::CraftLabUiState,
     pub(crate) tablets_ui: crate::gpui_tablets::TabletsUiState,
+    pub(crate) bases_ui: crate::gpui_bases::BasesUiState,
+    pub(crate) bases_search_focus: FocusHandle,
     pub(crate) sim_ui: crate::gpui_sim::CraftSimUiState,
     pub(crate) merchant_ui: crate::gpui_merchant::MerchantUiState,
     pub(crate) craft_stash_search_focus: FocusHandle,
@@ -407,6 +416,7 @@ pub struct LedgerApp {
     pub(crate) sort_col: StashSortCol,
     pub(crate) sort_asc: bool,
     pub(crate) chart_range: ChartRange,
+    pub(crate) stash_currency_unit: CurrencyUnit,
     pub(crate) chart_hover_idx: Option<usize>,
     pub(crate) chart_bounds: Rc<Cell<Bounds<Pixels>>>,
     pub(crate) selected_tab_filter: Option<String>,
@@ -442,8 +452,9 @@ pub struct LedgerApp {
     lightbox_actual_size: bool,
     lightbox_focus: FocusHandle,
 
-    // Map Runs state (rendered in gpui_maps.rs)
+    // Map Runs / Mapping Session state (rendered in gpui_maps.rs)
     pub(crate) expanded_run_id: Option<String>,
+    pub(crate) session_ui: crate::gpui_maps::SessionUiState,
 
     // Build & Settings OAuth/PoB2 inputs (rendered in gpui_build.rs & Settings)
     pub(crate) build_code_focus: FocusHandle,
@@ -484,6 +495,7 @@ impl LedgerApp {
         let initial_fp = SnapshotFingerprint::from_snap(&initial_snap);
         let root_focus = cx.focus_handle();
         let search_focus = cx.focus_handle();
+        let bases_search_focus = cx.focus_handle();
         let craft_stash_search_focus = cx.focus_handle();
         let ange_search_focus = cx.focus_handle();
         let market_search_focus = cx.focus_handle();
@@ -543,13 +555,26 @@ impl LedgerApp {
                     if toast_expired {
                         app.toast = None;
                     }
+                    let bases_changed = app.bases_ui.poll_background_changed();
+                    let session_changed = app.session_ui.poll_background_changed();
+                    let mut live_session_tick = false;
+                    if app.active_tab == ActiveTab::Runs {
+                        if app.session_ui.is_periodic_refresh_due() {
+                            app.trigger_session_refresh();
+                        }
+                        let now_sec = chrono::Utc::now().timestamp();
+                        if now_sec != app.session_ui.last_tick_sec {
+                            app.session_ui.last_tick_sec = now_sec;
+                            live_session_tick = true;
+                        }
+                    }
                     if let Some((next_fp, latest)) = changed
                         && next_fp != app.last_fp
                     {
                         app.last_fp = next_fp;
                         app.apply_snapshot(latest);
                         cx.notify();
-                    } else if toast_expired {
+                    } else if toast_expired || bases_changed || session_changed || live_session_tick {
                         cx.notify();
                     }
                 });
@@ -589,6 +614,8 @@ impl LedgerApp {
             last_seen_craft_solved_key: initial_craft_solved_key,
             craft_lab_ui: crate::gpui_craft_lab::CraftLabUiState::default(),
             tablets_ui: crate::gpui_tablets::TabletsUiState::default(),
+            bases_ui: crate::gpui_bases::BasesUiState::default(),
+            bases_search_focus,
             sim_ui: crate::gpui_sim::CraftSimUiState::default(),
             merchant_ui: crate::gpui_merchant::MerchantUiState::default(),
             craft_stash_search_focus,
@@ -601,6 +628,7 @@ impl LedgerApp {
             sort_col: StashSortCol::Total,
             sort_asc: false,
             chart_range: ChartRange::Day,
+            stash_currency_unit: CurrencyUnit::Auto,
             chart_hover_idx: None,
             chart_bounds: Rc::new(Cell::new(Bounds::default())),
             selected_tab_filter: None,
@@ -630,6 +658,7 @@ impl LedgerApp {
             lightbox_actual_size: false,
             lightbox_focus,
             expanded_run_id: None,
+            session_ui: crate::gpui_maps::SessionUiState::default(),
             build_code_focus,
             build_code_buf: String::new(),
             oauth_client_id_focus,
@@ -677,7 +706,16 @@ impl LedgerApp {
             .craft_lab
             .as_ref()
             .and_then(|c| c.history.first().map(|h| (h.id, h.at_utc.clone())));
+        let next_zone = latest
+            .current_zone
+            .clone()
+            .or_else(|| latest.state.current_zone.clone())
+            .unwrap_or_default();
         self.snap = latest;
+        if !next_zone.is_empty() && next_zone != self.session_ui.last_zone_seen {
+            self.session_ui.last_zone_seen = next_zone;
+            self.trigger_session_refresh();
+        }
         if new_solved_key.is_some() && new_solved_key != self.last_seen_craft_solved_key {
             self.last_seen_craft_solved_key = new_solved_key;
             on_new_craft_solve(self.active_tab, &mut self.craft_lab_unread);
@@ -896,7 +934,7 @@ impl LedgerApp {
                 .flex()
                 .items_center()
                 .justify_center()
-                .font_family("Georgia")
+                .font_family(FONT_DISPLAY)
                 .text_size(px((size_px * 0.42).max(10.0)))
                 .font_weight(FontWeight::BOLD)
                 .text_color(rgb(GOLD))
@@ -911,13 +949,30 @@ impl LedgerApp {
             .h(px(box_px))
             .flex_shrink_0()
             .rounded(px(4.0))
-            .bg(rgb(0x16130f))
+            .bg(rgb(RECESS_BG))
             .border_1()
-            .border_color(rgb(0x30271d))
+            .border_color(rgba(0xffffff0c))
             .flex()
             .items_center()
             .justify_center()
             .child(self.icon_raw(item_name, (box_px - 6.0).max(14.0)))
+            .into_any_element()
+    }
+
+    /// Recessed dark obsidian item well (`32px` box holding a crisp `28px` item icon).
+    pub(crate) fn icon_recessed(&self, item_name: &str, box_px: f32, icon_px: f32) -> AnyElement {
+        div()
+            .w(px(box_px))
+            .h(px(box_px))
+            .flex_shrink_0()
+            .rounded(px(5.0))
+            .bg(rgb(RECESS_BG))
+            .border_1()
+            .border_color(rgba(0xffffff0b))
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(self.icon_raw(item_name, icon_px))
             .into_any_element()
     }
 
@@ -953,12 +1008,15 @@ impl LedgerApp {
 
     // ------------------------------------------------------------------------- Left Side Rail, Slim Top Status Bar
 
-    fn switch_to_tab(&mut self, tab: ActiveTab, cx: &mut Context<Self>) {
+    pub(crate) fn switch_to_tab(&mut self, tab: ActiveTab, cx: &mut Context<Self>) {
         self.active_tab = tab;
         self.merchant_ui.overflow_open = false;
         self.ange_ui.overflow_open = false;
         if tab == ActiveTab::CraftLab {
             self.craft_lab_unread = false;
+        }
+        if tab == ActiveTab::Runs && self.session_ui.is_periodic_refresh_due() {
+            self.trigger_session_refresh();
         }
         if tab == ActiveTab::Diag {
             self.reload_diag_assets(true);
@@ -1035,6 +1093,10 @@ impl LedgerApp {
                     .send(WebCmd::RefreshAngeSales { force: true });
                 self.show_toast("Refreshing prices & Ange sales…", GOLD);
             }
+            ActiveTab::Runs => {
+                self.trigger_session_refresh();
+                self.show_toast("Refreshing mapping session & prices…", GOLD);
+            }
             _ => {
                 self.show_toast("Refreshing currency prices…", GOLD);
             }
@@ -1044,6 +1106,7 @@ impl LedgerApp {
 
     fn any_text_input_focused(&self, window: &Window) -> bool {
         self.search_focus.is_focused(window)
+            || self.bases_search_focus.is_focused(window)
             || self.craft_stash_search_focus.is_focused(window)
             || self.ange_search_focus.is_focused(window)
             || self.market_search_focus.is_focused(window)
@@ -1102,6 +1165,8 @@ impl LedgerApp {
             "4" => self.switch_to_tab(ActiveTab::Merchant, cx),
             "5" => self.switch_to_tab(ActiveTab::CraftLab, cx),
             "6" => self.switch_to_tab(ActiveTab::Tablets, cx),
+            "7" => self.switch_to_tab(ActiveTab::Bases, cx),
+            "8" => self.switch_to_tab(ActiveTab::Runs, cx),
             "escape" => {
                 if self.merchant_ui.overflow_open || self.ange_ui.overflow_open {
                     self.merchant_ui.overflow_open = false;
@@ -1112,6 +1177,14 @@ impl LedgerApp {
                 {
                     self.craft_lab_ui.details_expanded = false;
                     cx.notify();
+                } else if self.active_tab == ActiveTab::Bases {
+                    if !self.bases_ui.search_query.is_empty() {
+                        self.bases_ui.search_query.clear();
+                        cx.notify();
+                    } else if self.bases_ui.expanded_key.is_some() {
+                        self.bases_ui.expanded_key = None;
+                        cx.notify();
+                    }
                 } else if self.active_tab == ActiveTab::Merchant
                     && self.merchant_ui.sub_tab == crate::gpui_merchant::MerchantSubTab::CraftStash
                     && !self.merchant_ui.craft_stash.search_query.is_empty()
@@ -1154,6 +1227,10 @@ impl LedgerApp {
                         == crate::gpui_merchant::MerchantSubTab::CraftStash =>
                 {
                     window.focus(&self.craft_stash_search_focus);
+                    cx.notify();
+                }
+                ActiveTab::Bases => {
+                    window.focus(&self.bases_search_focus);
                     cx.notify();
                 }
                 _ => {}
@@ -1310,7 +1387,7 @@ impl LedgerApp {
         let hud_on = self.snap.hud_enabled;
         let tabs = visible_tabs(&self.snap.settings.extra_tabs);
 
-        let mut nav_col = div().flex().flex_col().gap(px(4.0)).px(px(8.0));
+        let mut nav_col = div().flex().flex_col().gap(px(2.0)).px(px(6.0));
         for (idx, tab) in tabs.into_iter().enumerate() {
             let active = self.active_tab == tab;
             let shortcut_num = if idx < ActiveTab::PRIMARY.len() {
@@ -1321,33 +1398,44 @@ impl LedgerApp {
 
             let mut item = div()
                 .id(("nav-tab", idx))
+                .relative()
                 .w_full()
-                .px(px(9.0))
-                .py(px(8.0))
-                .rounded(px(5.0))
+                .h(px(33.0))
+                .pl(px(10.0))
+                .pr(px(8.0))
+                .rounded(px(4.0))
                 .cursor_pointer()
-                .border_1()
                 .flex()
                 .items_center()
                 .justify_between()
-                .gap(px(6.0))
+                .gap(px(4.0))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.switch_to_tab(tab, cx);
                 }));
 
             item = if active {
-                item.bg(rgb(GOLD_DARK))
-                    .border_color(rgb(GOLD))
+                item.bg(rgba(0xc8aa6e14))
                     .text_color(rgb(GOLD_HI))
+                    .child(
+                        div()
+                            .absolute()
+                            .left_0()
+                            .top(px(5.0))
+                            .bottom(px(5.0))
+                            .w(px(2.0))
+                            .rounded_full()
+                            .bg(rgb(GOLD))
+                            .shadow(vec![BoxShadow {
+                                color: rgba(0xc8aa6e99).into(),
+                                offset: point(px(0.0), px(0.0)),
+                                blur_radius: px(6.0),
+                                spread_radius: px(0.0),
+                            }]),
+                    )
             } else {
                 item.bg(rgba(0x00000000))
-                    .border_color(rgba(0x00000000))
                     .text_color(rgb(TEXT_SOFT))
-                    .hover(|s| {
-                        s.bg(rgb(0x191510))
-                            .border_color(rgb(BORDER))
-                            .text_color(rgb(GOLD_HI))
-                    })
+                    .hover(|s| s.bg(rgba(0xffffff07)).text_color(rgb(TEXT)))
             };
 
             let left_part = div()
@@ -1355,11 +1443,13 @@ impl LedgerApp {
                 .min_w_0()
                 .flex()
                 .items_center()
-                .gap(px(8.0))
-                .child(self.icon_raw(tab.icon_name(), 20.0))
+                .gap(px(7.0))
+                .child(self.icon_raw(tab.icon_name(), 18.0))
                 .child(
                     div()
-                        .text_size(px(13.5))
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(12.5))
                         .font_weight(if active {
                             FontWeight::SEMIBOLD
                         } else {
@@ -1369,7 +1459,7 @@ impl LedgerApp {
                         .child(tab.label()),
                 );
 
-            let mut right_part = div().flex_shrink_0().flex().items_center().gap(px(5.0));
+            let mut right_part = div().flex_shrink_0().flex().items_center().gap(px(4.0));
 
             if tab == ActiveTab::CraftLab && self.craft_lab_unread {
                 right_part = right_part.child(glow_dot(GOLD_HI));
@@ -1377,46 +1467,53 @@ impl LedgerApp {
             if tab == ActiveTab::Merchant && pending_reprice > 0 {
                 right_part = right_part.child(
                     div()
-                        .px(px(5.5))
+                        .px(px(5.0))
                         .py(px(0.5))
                         .rounded_full()
-                        .bg(rgba(0xff6b632c))
-                        .border_1()
-                        .border_color(rgba(0xff6b6380))
-                        .font_family("Consolas")
-                        .text_size(px(10.5))
+                        .bg(rgba(0xff6b6324))
+                        .text_size(px(10.0))
                         .font_weight(FontWeight::BOLD)
-                        .text_color(rgb(0xff7d75))
+                        .text_color(rgb(0xff847d))
                         .child(pending_reprice.to_string()),
                 );
             }
             if tab == ActiveTab::Sales && self.snap.ange_connected {
                 right_part = right_part.child(
                     div()
-                        .size(px(7.0))
+                        .size(px(6.0))
                         .rounded_full()
                         .bg(rgb(GREEN)),
                 );
             }
-            if tab == ActiveTab::Runs && !self.snap.recent_runs.is_empty() {
-                right_part = right_part.child(
-                    div()
-                        .px(px(5.5))
-                        .py(px(0.5))
-                        .rounded_full()
-                        .bg(rgba(0xc8aa6e26))
-                        .font_family("Consolas")
-                        .text_size(px(10.5))
-                        .text_color(rgb(GOLD_HI))
-                        .child(self.snap.recent_runs.len().to_string()),
-                );
+            if tab == ActiveTab::Runs {
+                let session_maps = self.session_ui.maps_completed_badge() as usize;
+                let badge = if session_maps > 0 {
+                    session_maps
+                } else {
+                    self.snap.recent_runs.len()
+                };
+                if badge > 0 {
+                    right_part = right_part.child(
+                        div()
+                            .px(px(5.0))
+                            .py(px(0.5))
+                            .rounded_full()
+                            .bg(rgba(0xc8aa6e20))
+                            .text_size(px(10.0))
+                            .text_color(rgb(GOLD_HI))
+                            .child(badge.to_string()),
+                    );
+                }
             }
             if let Some(num) = shortcut_num {
                 right_part = right_part.child(
                     div()
-                        .font_family("Consolas")
-                        .text_size(px(10.5))
-                        .text_color(rgb(if active { GOLD } else { DIM }))
+                        .text_size(px(10.0))
+                        .text_color(if active {
+                            rgba(0xc8aa6e99)
+                        } else {
+                            rgba(0x93897a66)
+                        })
                         .child(num),
                 );
             }
@@ -1425,17 +1522,15 @@ impl LedgerApp {
             nav_col = nav_col.child(item);
         }
 
+        let settings_active = self.active_tab == ActiveTab::Settings;
+
         div()
-            .w(px(178.0))
+            .w(px(138.0))
             .h_full()
             .flex_shrink_0()
-            .bg(linear_gradient(
-                180.0,
-                linear_color_stop(rgb(0x110e0b), 0.0),
-                linear_color_stop(rgb(0x0b0907), 1.0),
-            ))
+            .bg(rgb(0x0d0c0a))
             .border_r_1()
-            .border_color(rgb(0x2b2319))
+            .border_color(rgba(0xffffff0e))
             .flex()
             .flex_col()
             .justify_between()
@@ -1444,21 +1539,23 @@ impl LedgerApp {
                 div()
                     .flex()
                     .flex_col()
-                    .gap(px(10.0))
+                    .gap(px(8.0))
                     .child(
                         div()
                             .h(px(38.0))
-                            .px(px(12.0))
+                            .px(px(10.0))
                             .border_b_1()
-                            .border_color(rgb(0x2b2319))
+                            .border_color(rgba(0xffffff0b))
                             .flex()
                             .items_center()
-                            .gap(px(8.0))
-                            .child(self.div_icon(20.0))
+                            .gap(px(7.0))
+                            .child(self.div_icon(18.0))
                             .child(
                                 div()
-                                    .font_family("Georgia")
-                                    .text_size(px(13.5))
+                                    .flex_1()
+                                    .min_w_0()
+                                    .font_family(FONT_DISPLAY)
+                                    .text_size(px(12.0))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(rgb(GOLD_HI))
                                     .truncate()
@@ -1470,30 +1567,27 @@ impl LedgerApp {
             // Bottom Pinned HUD Toggle + Settings Trigger
             .child(
                 div()
-                    .p(px(8.0))
+                    .px(px(6.0))
+                    .py(px(8.0))
                     .border_t_1()
-                    .border_color(rgb(0x2b2319))
+                    .border_color(rgba(0xffffff0b))
                     .flex()
                     .flex_col()
-                    .gap(px(6.0))
+                    .gap(px(2.0))
                     .child(
                         div()
                             .id("hdr-hud-pill")
                             .w_full()
-                            .px(px(10.0))
+                            .px(px(9.0))
                             .py(px(6.5))
-                            .rounded(px(5.0))
+                            .rounded(px(4.0))
                             .cursor_pointer()
-                            .bg(rgb(if hud_on { 0x161c16 } else { 0x15120f }))
-                            .border_1()
-                            .border_color(rgb(if hud_on && poe_live {
-                                0x2c663a
-                            } else if hud_on {
-                                0x5c4a2e
+                            .bg(if hud_on && poe_live {
+                                rgba(0x4df2730e)
                             } else {
-                                BORDER
-                            }))
-                            .hover(|s| s.border_color(rgb(GOLD)))
+                                rgba(0x00000000)
+                            })
+                            .hover(|s| s.bg(rgba(0xffffff08)))
                             .flex()
                             .items_center()
                             .justify_between()
@@ -1508,16 +1602,16 @@ impl LedgerApp {
                                     .child(self.render_hud_indicator())
                                     .child(
                                         div()
-                                            .text_size(px(12.5))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(if hud_on { TEXT } else { MUTED }))
+                                            .text_size(px(12.0))
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(rgb(if hud_on { TEXT_SOFT } else { MUTED }))
                                             .child("HUD"),
                                     ),
                             )
                             .child(
                                 div()
-                                    .font_family("Consolas")
-                                    .text_size(px(10.5))
+                                    .text_size(px(10.0))
+                                    .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(if hud_on && poe_live {
                                         GREEN
                                     } else if hud_on {
@@ -1537,37 +1631,48 @@ impl LedgerApp {
                     .child(
                         div()
                             .id("hdr-gear-btn")
+                            .relative()
                             .w_full()
-                            .px(px(10.0))
+                            .px(px(9.0))
                             .py(px(6.5))
-                            .rounded(px(5.0))
+                            .rounded(px(4.0))
                             .cursor_pointer()
-                            .border_1()
-                            .bg(rgb(if self.active_tab == ActiveTab::Settings {
-                                GOLD_DARK
+                            .bg(if settings_active {
+                                rgba(0xc8aa6e14)
                             } else {
-                                0x15120f
-                            }))
-                            .border_color(rgb(if self.active_tab == ActiveTab::Settings {
-                                GOLD
-                            } else {
-                                BORDER
-                            }))
-                            .hover(|s| s.border_color(rgb(GOLD)).text_color(rgb(GOLD_HI)))
+                                rgba(0x00000000)
+                            })
+                            .hover(|s| s.bg(rgba(0xffffff07)).text_color(rgb(TEXT)))
                             .flex()
                             .items_center()
                             .gap(px(7.0))
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(rgb(if self.active_tab == ActiveTab::Settings {
+                            .text_size(px(12.5))
+                            .font_weight(if settings_active {
+                                FontWeight::SEMIBOLD
+                            } else {
+                                FontWeight::MEDIUM
+                            })
+                            .text_color(rgb(if settings_active {
                                 GOLD_HI
                             } else {
-                                TEXT_SOFT
+                                MUTED
                             }))
+                            .when(settings_active, |d| {
+                                d.child(
+                                    div()
+                                        .absolute()
+                                        .left_0()
+                                        .top(px(5.0))
+                                        .bottom(px(5.0))
+                                        .w(px(2.0))
+                                        .rounded_full()
+                                        .bg(rgb(GOLD)),
+                                )
+                            })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.switch_to_tab(ActiveTab::Settings, cx);
                             }))
-                            .child(div().text_size(px(14.5)).child("⚙"))
+                            .child(div().text_size(px(13.5)).child("⚙"))
                             .child("Settings"),
                     ),
             )
@@ -1586,34 +1691,34 @@ impl LedgerApp {
                 .flex()
                 .items_center()
                 .gap(px(5.0))
-                .font_family("Consolas")
                 .text_size(px(12.0))
                 .text_color(rgb(TEXT_SOFT))
                 .child("1")
-                .child(self.div_icon(15.0))
+                .child(self.div_icon(14.0))
                 .child(div().text_color(rgb(DIM)).child("="))
                 .child(format!("{:.0}c", self.snap.chaos_per_div))
-                .child(self.chaos_icon(15.0))
-                .child(div().text_color(rgb(DIM)).child("·"))
+                .child(self.chaos_icon(14.0))
+                .child(div().text_color(rgba(0xffffff24)).child("·"))
                 .child(format!("{:.0}ex", self.snap.ex_per_div))
-                .child(self.exalt_icon(15.0))
-                .child(div().text_color(rgb(DIM)).child(format!("· {age}")))
-                .child(div().text_color(rgb(GOLD)).child("↻"))
+                .child(self.exalt_icon(14.0))
+                .child(div().text_color(rgba(0xffffff24)).child("·"))
+                .child(div().text_color(rgb(MUTED)).child(age))
+                .child(div().pl(px(2.0)).text_color(rgb(GOLD)).child("↻"))
         } else if self.snap.ex_per_div > 0.0 {
             div()
                 .flex()
                 .items_center()
                 .gap(px(5.0))
-                .font_family("Consolas")
                 .text_size(px(12.0))
                 .text_color(rgb(TEXT_SOFT))
                 .child("1")
-                .child(self.div_icon(15.0))
+                .child(self.div_icon(14.0))
                 .child(div().text_color(rgb(DIM)).child("="))
                 .child(format!("{:.0}ex", self.snap.ex_per_div))
-                .child(self.exalt_icon(15.0))
-                .child(div().text_color(rgb(DIM)).child(format!("· {age}")))
-                .child(div().text_color(rgb(GOLD)).child("↻"))
+                .child(self.exalt_icon(14.0))
+                .child(div().text_color(rgba(0xffffff24)).child("·"))
+                .child(div().text_color(rgb(MUTED)).child(age))
+                .child(div().pl(px(2.0)).text_color(rgb(GOLD)).child("↻"))
         } else {
             div()
                 .text_size(px(12.0))
@@ -1628,7 +1733,7 @@ impl LedgerApp {
             .px(px(18.0))
             .bg(rgb(TOPBAR_BG))
             .border_b_1()
-            .border_color(rgb(0x2b2319))
+            .border_color(rgba(0xffffff0e))
             .flex()
             .items_center()
             .justify_between()
@@ -1637,46 +1742,50 @@ impl LedgerApp {
                 div()
                     .flex()
                     .items_center()
-                    .gap(px(10.0))
+                    .gap(px(9.0))
                     .child(
                         div()
-                            .font_family("Georgia")
-                            .text_size(px(13.0))
+                            .font_family(FONT_DISPLAY)
+                            .text_size(px(12.5))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(GOLD_HI))
                             .child(self.snap.league.clone()),
                     )
-                    .when_some(self.snap.current_zone.clone(), |d, zone| {
-                        d.child(div().text_size(px(11.5)).text_color(rgb(DIM)).child("·"))
+                    .when_some(
+                        self.session_ui.readable_zone_for(
+                            self.snap
+                                .current_zone
+                                .as_deref()
+                                .or(self.snap.state.current_zone.as_deref()),
+                        ),
+                        |d, zone| {
+                            d.child(
+                                div()
+                                    .text_size(px(11.5))
+                                    .text_color(rgba(0xffffff24))
+                                    .child("·"),
+                            )
                             .child(
                                 div()
                                     .text_size(px(12.0))
                                     .text_color(rgb(MUTED))
                                     .child(zone),
                             )
-                    }),
+                        },
+                    ),
             )
             .child(
                 div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .id("hdr-rate-refresh")
-                            .px(px(10.0))
-                            .py(px(3.5))
-                            .rounded_full()
-                            .cursor_pointer()
-                            .bg(rgb(0x16130f))
-                            .border_1()
-                            .border_color(rgb(0x2e251a))
-                            .hover(|s| s.border_color(rgb(GOLD)))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.refresh_current_context(cx);
-                            }))
-                            .child(rates_chip),
-                    ),
+                    .id("hdr-rate-refresh")
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(4.0))
+                    .cursor_pointer()
+                    .hover(|s| s.bg(rgba(0xffffff08)))
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.refresh_current_context(cx);
+                    }))
+                    .child(rates_chip),
             )
     }
 
@@ -1704,7 +1813,7 @@ impl LedgerApp {
                     .gap(px(6.0))
                     .child(
                         div()
-                            .font_family("Georgia")
+                            .font_family(FONT_DISPLAY)
                             .text_size(px(13.0))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(GOLD_HI))
@@ -2021,7 +2130,7 @@ impl LedgerApp {
                 .gap(px(10.0))
                 .child(
                     div()
-                        .font_family("Georgia")
+                        .font_family(FONT_DISPLAY)
                         .text_size(px(14.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(GOLD_HI))
@@ -2344,7 +2453,7 @@ impl LedgerApp {
                             .child(div().size(px(12.0)).rounded_full().bg(rgb(col)))
                             .child(
                                 div()
-                                    .font_family("Consolas")
+                                    .font_family(FONT_MONO)
                                     .text_size(px(11.0))
                                     .text_color(rgb(TEXT_SOFT))
                                     .child(tier.color.to_ascii_uppercase()),
@@ -2449,7 +2558,6 @@ impl LedgerApp {
                             .w(px(40.0))
                             .flex()
                             .justify_end()
-                            .font_family("Consolas")
                             .text_size(px(11.0))
                             .text_color(rgb(TEXT_SOFT))
                             .child(format!("{:.1}px", tier.size)),
@@ -2660,7 +2768,6 @@ impl LedgerApp {
                             .child(div().text_size(px(11.0)).text_color(rgb(MUTED)).child(format!("{k}:")))
                             .child(
                                 div()
-                                    .font_family("Consolas")
                                     .text_size(px(11.5))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(GOLD_HI))
@@ -2821,7 +2928,7 @@ impl LedgerApp {
                                     .justify_between()
                                     .child(
                                         div()
-                                            .font_family("Consolas")
+                                            .font_family(FONT_MONO)
                                             .text_size(px(11.5))
                                             .text_color(rgb(GOLD_HI))
                                             .child(
@@ -2862,7 +2969,7 @@ impl LedgerApp {
                                     .flex_1()
                                     .overflow_y_scroll()
                                     .p(px(12.0))
-                                    .font_family("Consolas")
+                                    .font_family(FONT_MONO)
                                     .text_size(px(11.5))
                                     .text_color(rgb(TEXT_SOFT))
                                     .child(txt.clone())
@@ -2921,7 +3028,7 @@ impl LedgerApp {
                     .child(card_heading("Overlay & Account"))
                     .child(
                         div()
-                            .font_family("Consolas")
+                            .font_family(FONT_MONO)
                             .text_size(px(11.0))
                             .text_color(rgb(DIM))
                             .child(env!("POE2_BUILD_VERSION")),
@@ -3614,7 +3721,7 @@ impl LedgerApp {
                         .justify_between()
                         .child(
                             div()
-                                .font_family("Georgia")
+                                .font_family(FONT_DISPLAY)
                                 .text_size(px(15.0))
                                 .text_color(rgb(GOLD_HI))
                                 .child(if self.diag_mode == DiagViewMode::Raw {
@@ -3723,6 +3830,9 @@ impl Render for LedgerApp {
         if !self.root_focus_seeded {
             self.root_focus_seeded = true;
             window.focus(&self.root_focus);
+            if self.session_ui.last_refresh_at.is_none() {
+                self.trigger_session_refresh();
+            }
         }
 
         let side_rail = self.render_side_nav_rail(cx);
@@ -3734,6 +3844,7 @@ impl Render for LedgerApp {
             ActiveTab::Merchant => crate::gpui_merchant::render_merchant_tab(self, window, cx),
             ActiveTab::CraftLab => crate::gpui_craft_lab::render_craft_lab_tab(self, cx),
             ActiveTab::Tablets => crate::gpui_tablets::render_tablets_tab(self, cx),
+            ActiveTab::Bases => self.render_bases_tab(window, cx),
             ActiveTab::CraftSim => crate::gpui_sim::render_craft_sim_tab(self, cx),
             ActiveTab::Build => self.render_build_tab(window, cx),
             ActiveTab::ItemFilter => self.render_item_filter_tab(window, cx),
@@ -3748,12 +3859,8 @@ impl Render for LedgerApp {
             .track_focus(&self.root_focus)
             .relative()
             .size_full()
-            .bg(linear_gradient(
-                180.0,
-                linear_color_stop(rgb(0x13100b), 0.0),
-                linear_color_stop(rgb(BG), 0.45),
-            ))
-            .font_family("Segoe UI")
+            .bg(rgb(BG))
+            .font_family(FONT_UI)
             .text_color(rgb(TEXT))
             .flex()
             .flex_row()
@@ -3810,21 +3917,21 @@ pub(crate) fn poe_card() -> Div {
             linear_color_stop(rgb(CARD_BOT), 1.0),
         ))
         .border_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgba(0xc8aa6e18))
         .rounded(px(6.0))
-        .p(px(18.0))
+        .p(px(16.0))
         .shadow(vec![BoxShadow {
-            color: rgba(0x00000052).into(),
-            offset: point(px(0.0), px(6.0)),
-            blur_radius: px(20.0),
+            color: rgba(0x00000038).into(),
+            offset: point(px(0.0), px(4.0)),
+            blur_radius: px(14.0),
             spread_radius: px(0.0),
         }])
 }
 
 pub(crate) fn card_heading(title: &str) -> Div {
     div()
-        .font_family("Georgia")
-        .text_size(px(16.0))
+        .font_family(FONT_DISPLAY)
+        .text_size(px(15.0))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(TEXT))
         .child(title.to_string())
@@ -4088,7 +4195,7 @@ pub(crate) fn path_readout_row(label: &str, path: &str) -> Div {
             div()
                 .flex_1()
                 .min_w_0()
-                .font_family("Consolas")
+                .font_family(FONT_MONO)
                 .text_size(px(11.0))
                 .text_color(rgb(TEXT_SOFT))
                 .truncate()
@@ -4109,7 +4216,7 @@ pub(crate) fn poe_kbd(key: &str) -> Div {
         .border_1()
         .border_b_2()
         .border_color(rgb(BORDER_HI))
-        .font_family("Consolas")
+        .font_family(FONT_MONO)
         .text_size(px(11.5))
         .font_weight(FontWeight::BOLD)
         .text_color(rgb(GOLD_HI))
@@ -4394,15 +4501,21 @@ mod tests {
         assert_eq!(ActiveTab::from_slug("craft"), Some(ActiveTab::CraftLab));
         assert_eq!(ActiveTab::from_slug("tablets"), Some(ActiveTab::Tablets));
         assert_eq!(ActiveTab::from_slug("regex"), Some(ActiveTab::Tablets));
+        assert_eq!(ActiveTab::from_slug("bases"), Some(ActiveTab::Bases));
+        assert_eq!(ActiveTab::from_slug("base"), Some(ActiveTab::Bases));
+        assert_eq!(ActiveTab::from_slug("crafting_bases"), Some(ActiveTab::Bases));
         assert_eq!(ActiveTab::from_slug("sim"), Some(ActiveTab::CraftSim));
         assert_eq!(ActiveTab::from_slug("build"), Some(ActiveTab::Build));
         assert_eq!(ActiveTab::from_slug("theme"), Some(ActiveTab::Theme));
         assert_eq!(ActiveTab::from_slug("diag"), Some(ActiveTab::Diag));
         assert_eq!(ActiveTab::from_slug("runs"), Some(ActiveTab::Runs));
+        assert_eq!(ActiveTab::from_slug("maps"), Some(ActiveTab::Runs));
+        assert_eq!(ActiveTab::from_slug("mapping"), Some(ActiveTab::Runs));
+        assert_eq!(ActiveTab::from_slug("session"), Some(ActiveTab::Runs));
         assert_eq!(ActiveTab::from_slug("settings"), Some(ActiveTab::Settings));
         assert_eq!(ActiveTab::from_slug("unknown"), None);
 
-        // Default 6 visible primary tabs in canonical left-rail order
+        // Default 8 visible primary tabs in canonical left-rail order
         assert_eq!(
             visible_tabs(&[]),
             vec![
@@ -4412,10 +4525,18 @@ mod tests {
                 ActiveTab::Merchant,
                 ActiveTab::CraftLab,
                 ActiveTab::Tablets,
+                ActiveTab::Bases,
+                ActiveTab::Runs,
             ]
         );
-        // extraTabs: ["runs"] appends Map Runs without duplicating primary tabs
-        let with_extra = visible_tabs(&["runs".into(), "craft".into(), "sales".into(), "runs".into()]);
+        // extraTabs appends optional tabs without duplicating primary tabs
+        let with_extra = visible_tabs(&[
+            "runs".into(),
+            "craft".into(),
+            "theme".into(),
+            "sales".into(),
+            "theme".into(),
+        ]);
         assert_eq!(
             with_extra,
             vec![
@@ -4425,7 +4546,9 @@ mod tests {
                 ActiveTab::Merchant,
                 ActiveTab::CraftLab,
                 ActiveTab::Tablets,
+                ActiveTab::Bases,
                 ActiveTab::Runs,
+                ActiveTab::Theme,
             ]
         );
     }
