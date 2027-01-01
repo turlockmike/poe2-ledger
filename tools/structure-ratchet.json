@@ -57,17 +57,17 @@
     "crates/poe2-ledger/src/web.rs": 1154,
     "crates/poe2-merchant/src/ange.rs": 1732,
     "crates/poe2-merchant/src/base_scanner.rs": 2086,
-    "crates/poe2-merchant/src/craft_advisor/eval.rs": 4156,
+    "crates/poe2-merchant/src/craft_advisor/eval.rs": 4078,
     "crates/poe2-merchant/src/craft_advisor/mod.rs": 886,
     "crates/poe2-merchant/src/craft_advisor/moves/essences.rs": 1332,
     "crates/poe2-merchant/src/craft_advisor/moves/finish.rs": 869,
     "crates/poe2-merchant/src/craft_advisor/moves/forgemark.rs": 1474,
     "crates/poe2-merchant/src/craft_advisor/moves/mdp_policy.rs": 3106,
-    "crates/poe2-merchant/src/craft_advisor/moves/open_slot.rs": 2043,
+    "crates/poe2-merchant/src/craft_advisor/moves/open_slot.rs": 1958,
     "crates/poe2-merchant/src/craft_advisor/moves/rules.rs": 817,
     "crates/poe2-merchant/src/craft_advisor/moves/tablet.rs": 1380,
     "crates/poe2-merchant/src/craft_advisor/policy_iter.rs": 877,
-    "crates/poe2-merchant/src/craft_advisor/pool_eval.rs": 4034,
+    "crates/poe2-merchant/src/craft_advisor/pool_eval.rs": 3695,
     "crates/poe2-merchant/src/craft_advisor/synth.rs": 2690,
     "crates/poe2-merchant/src/craft_advisor/unveil.rs": 819,
     "crates/poe2-merchant/src/craft_stash.rs": 1446,
@@ -241,9 +241,6 @@
     },
     "crates/poe2-craft-solver/src/solver/capabilities.rs": {
       "fallback": 361
-    },
-    "crates/poe2-craft-solver/src/solver/prices.rs": {
-      "test_fixture": 140
     },
     "crates/poe2-craft-solver/src/solver/report.rs": {
       "compute_legal_moves": 336
@@ -471,7 +468,7 @@
       "bug11_normal_base_magic_calibration_prevents_transmute_miss_profit_while_preserving_rare_crafts": 126,
       "bug14_post_pricing_zero_downside_unfractured_horror_is_capped_by_no_arbitrage": 157,
       "build_policy_action": 151,
-      "compute_policy_continuations": 908,
+      "compute_policy_continuations": 827,
       "normal_base_regal_or_alchemy_miss_cannot_exceed_normal_base_via_rarity_cliff": 213,
       "rerank_advisor_moves_with_policy": 124,
       "score_candidates_with_policy_and_cycles": 666
@@ -539,7 +536,6 @@
     "crates/poe2-merchant/src/craft_advisor/pool_eval.rs": {
       "build_scored_pool": 260,
       "eval_same_side_two_mod": 155,
-      "evaluate_alchemy_move": 204,
       "evaluate_combined_single_draw": 156,
       "evaluate_full_side_lord_desecrate_move": 133,
       "evaluate_greater_exaltation_move": 537,

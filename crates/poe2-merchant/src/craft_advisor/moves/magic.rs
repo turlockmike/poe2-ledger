@@ -11,6 +11,7 @@
 //! Zero hardcoded slot/mod lists or essence names: every pool and essence option is derived directly
 //! from `poe2db_1_0.json`, live prices, and the learned `LocalFactorModel`.
 
+use super::magic_grades::{alchemy_moves, min_ilvl_changes_any_side};
 use super::prices::round_4dp;
 use super::rules::slot_num_label;
 use super::{
@@ -18,8 +19,7 @@ use super::{
     short_mod_snippet,
 };
 use crate::craft_advisor::pool_eval::{
-    evaluate_alchemy_move, evaluate_combined_single_draw, evaluate_replacement_move,
-    render_poe2db_midroll_text,
+    evaluate_combined_single_draw, evaluate_replacement_move, render_poe2db_midroll_text,
 };
 use crate::craft_advisor::synth::{
     refresh_local_item_headers, remove_mod_and_add_with_side, set_item_rarity_and_base,
@@ -54,46 +54,50 @@ pub(super) fn normal_or_magic_with_mode(
         moves.extend(augment_grades(ctx, mode));
     }
 
-    // 1-mod or 2-mod Magic with >= 1 unfractured mod: offer Dual-Grade Orb of Annulment +
-    // Augmentation to reroll weak Magic mods while keeping the base Magic.
-    moves.extend(annul_and_augment_grades(ctx, mode));
-
-    // Any Magic item: offer top-K data-driven Greater Essences (Magic -> Rare, deterministic!),
-    // Dual-Grade Regal (combined P+S pool + optional Coronation Omens), and Patch 0.5/1.0 Alchemy
-    // (100% legal on any uncorrupted Magic item; let Policy Iteration & EV math decide whether to
-    // keep an existing Magic mod vs rerolling with Alchemy — zero hardcoded keeper gates!).
-    moves.extend(greater_essence_moves(ctx, mode));
-    moves.extend(regal_grades(ctx, mode));
-    moves.extend(alchemy_moves(ctx, mode));
+    // In `Continuation` mode, put core progression (`Greater Essence`, `Regal`, `Alchemy`) BEFORE
+    // expensive `Annul + Augment` resets so Bellman outcome budgets never let 14-outcome `Annul`
+    // starve `Regal` on low/mid-value Magic states. Keep legacy order in `Full` mode.
+    if mode.is_continuation() {
+        moves.extend(greater_essence_moves(ctx, mode));
+        moves.extend(regal_grades(ctx, mode));
+        moves.extend(alchemy_moves(ctx, mode));
+        moves.extend(annul_and_augment_grades(ctx, mode));
+    } else {
+        moves.extend(annul_and_augment_grades(ctx, mode));
+        moves.extend(greater_essence_moves(ctx, mode));
+        moves.extend(regal_grades(ctx, mode));
+        moves.extend(alchemy_moves(ctx, mode));
+    }
     moves
 }
 
 fn transmute_grades(ctx: &MoveContext, mode: MoveGenMode) -> Vec<CandidateMove> {
     let mut moves = Vec::new();
+    let g_chg = ctx.parsed.ilvl >= 44 && min_ilvl_changes_any_side(ctx.parsed, true, true, 44, ctx.pdb);
+    let p_chg = ctx.parsed.ilvl >= 70 && min_ilvl_changes_any_side(ctx.parsed, true, true, 70, ctx.pdb);
+    if !g_chg {
+        let mut emitted = false;
+        if let Some(mv) = transmute_one(ctx, "Orb of Transmutation", 0, "magic_transmute", "Transmute") {
+            moves.push(mv);
+            emitted = true;
+        }
+        if !emitted && ctx.parsed.ilvl >= 44
+            && let Some(mv) = transmute_one(ctx, "Greater Orb of Transmutation", 44, "magic_transmute_greater", "Gr. Transmute")
+        {
+            moves.push(mv);
+        }
+        if p_chg && let Some(mv) = transmute_one(ctx, "Perfect Orb of Transmutation", 70, "magic_transmute_perfect", "Perf. Transmute") {
+            moves.push(mv);
+        }
+        return moves;
+    }
     let mut emitted_any = false;
-
-    if ctx.parsed.ilvl >= 70
-        && let Some(mv) = transmute_one(ctx, "Perfect Orb of Transmutation", 70, "magic_transmute", "Perf. Transmute")
-    {
+    if p_chg && let Some(mv) = transmute_one(ctx, "Perfect Orb of Transmutation", 70, "magic_transmute", "Perf. Transmute") {
         moves.push(mv);
         emitted_any = true;
     }
-    if ctx.parsed.ilvl >= 44
-        && (mode == MoveGenMode::Full || !emitted_any)
-        && let Some(mv) = transmute_one(
-            ctx,
-            "Greater Orb of Transmutation",
-            44,
-            "magic_transmute_greater",
-            "Gr. Transmute",
-        )
-    {
-        moves.push(mv);
-        emitted_any = true;
-    }
-    if !emitted_any
-        && ctx.parsed.ilvl < 44
-        && let Some(mv) = transmute_one(ctx, "Orb of Transmutation", 0, "magic_transmute", "Transmute")
+    if ctx.parsed.ilvl >= 44 && (mode == MoveGenMode::Full || !emitted_any)
+        && let Some(mv) = transmute_one(ctx, "Greater Orb of Transmutation", 44, "magic_transmute_greater", "Gr. Transmute")
     {
         moves.push(mv);
     }
@@ -131,14 +135,20 @@ fn transmute_one(
             o.synthesized_text = Some(refresh_local_item_headers(&magic_txt, ctx.parsed));
         }
     }
-    let mut plan_steps = vec![format!(
-        "Apply {orb_name} (min ilvl {min_ilvl} with Family Retention)"
-    )];
+    let mut plan_steps = vec![if min_ilvl > 0 {
+        format!("Apply {orb_name} (min ilvl {min_ilvl} with Family Retention)")
+    } else {
+        format!("Apply {orb_name} (Normal -> Magic)")
+    }];
     plan_steps.extend(format_top_odds_line(&ev));
     Some(CandidateMove {
         move_id: move_id.to_string(),
         short_name: short_name.to_string(),
-        action_label: format!("{orb_name} (min ilvl {min_ilvl}, Normal -> Magic)"),
+        action_label: if min_ilvl > 0 {
+            format!("{orb_name} (min ilvl {min_ilvl}, Normal -> Magic)")
+        } else {
+            format!("{orb_name} (Normal -> Magic)")
+        },
         badge: "MAGIC".to_string(),
         target_slot: "P1/S1".to_string(),
         target_mod: format!("Normal -> Magic ({} mods)", ev.pool_size),
@@ -152,18 +162,35 @@ fn transmute_one(
 }
 
 fn augment_grades(ctx: &MoveContext, _mode: MoveGenMode) -> Vec<CandidateMove> {
+    let p_open = ctx.prefixes.count() == 0;
+    let s_open = ctx.suffixes.count() == 0;
+    if !p_open && !s_open {
+        return Vec::new();
+    }
+    let g_chg = ctx.parsed.ilvl >= 44 && min_ilvl_changes_any_side(ctx.parsed, p_open, s_open, 44, ctx.pdb);
+    let p_chg = ctx.parsed.ilvl >= 70 && min_ilvl_changes_any_side(ctx.parsed, p_open, s_open, 70, ctx.pdb);
     let mut moves = Vec::new();
-    if ctx.parsed.ilvl >= 70
-        && let Some(mv) = augment_one(ctx, "Perfect Orb of Augmentation", 70, "magic_augment")
-    {
+    if !g_chg {
+        let mut emitted = false;
+        if let Some(mv) = augment_one(ctx, "Orb of Augmentation", 0, "magic_augment") {
+            moves.push(mv);
+            emitted = true;
+        }
+        if !emitted && ctx.parsed.ilvl >= 44
+            && let Some(mv) = augment_one(ctx, "Greater Orb of Augmentation", 44, "magic_augment_greater")
+        {
+            moves.push(mv);
+        }
+        if p_chg && let Some(mv) = augment_one(ctx, "Perfect Orb of Augmentation", 70, "magic_augment_perfect") {
+            moves.push(mv);
+        }
+        return moves;
+    }
+    if p_chg && let Some(mv) = augment_one(ctx, "Perfect Orb of Augmentation", 70, "magic_augment") {
         moves.push(mv);
     }
-    // Emit Greater Augmentation (`min_ilvl 44`) in BOTH `Full` and `Continuation` modes so
-    // Bellman lookahead on low/mid-value Magic bases can pick cheap `Greater` (~0.02c) when
-    // `Perfect` (~4c / 0.22d) is locally net-negative.
     if ctx.parsed.ilvl >= 44
-        && let Some(mv) =
-            augment_one(ctx, "Greater Orb of Augmentation", 44, "magic_augment_greater")
+        && let Some(mv) = augment_one(ctx, "Greater Orb of Augmentation", 44, "magic_augment_greater")
     {
         moves.push(mv);
     }
@@ -197,18 +224,20 @@ fn augment_one(
             ctx.overrides,
             ctx.root_div,
         )?;
-        let mut plan_steps = vec![format!(
-            "Apply {orb_name} into open P1/S1 (min ilvl {min_ilvl} with Family Retention)"
-        )];
+        let mut plan_steps = vec![if min_ilvl > 0 {
+            format!("Apply {orb_name} into open P1/S1 (min ilvl {min_ilvl} with Family Retention)")
+        } else {
+            format!("Apply {orb_name} into open P1/S1")
+        }];
         plan_steps.extend(format_top_odds_line(&ev));
         return Some(CandidateMove {
             move_id: move_id.to_string(),
-            short_name: if min_ilvl >= 70 {
-                "Perf. Augment".to_string()
+            short_name: if min_ilvl >= 70 { "Perf. Augment" } else if min_ilvl >= 44 { "Gr. Augment" } else { "Augment" }.to_string(),
+            action_label: if min_ilvl > 0 {
+                format!("{orb_name} into open P1/S1 (min ilvl {min_ilvl})")
             } else {
-                "Gr. Augment".to_string()
+                format!("{orb_name} into open P1/S1")
             },
-            action_label: format!("{orb_name} into open P1/S1 (min ilvl {min_ilvl})"),
             badge: "MAGIC".to_string(),
             target_slot: "P1/S1".to_string(),
             target_mod: format!("0-mod Magic ({} mods)", ev.pool_size),
@@ -228,18 +257,26 @@ fn augment_one(
     };
     let ev = ctx.draw_one_min_ilvl(open_side.key, min_ilvl, None, false, "Augment")?;
     let slot = open_side.next_slot();
-    let mut plan_steps = vec![format!(
-        "Apply {orb_name} into open {slot} (min ilvl {min_ilvl} with Family Retention)"
-    )];
+    let mut plan_steps = vec![if min_ilvl > 0 {
+        format!("Apply {orb_name} into open {slot} (min ilvl {min_ilvl} with Family Retention)")
+    } else {
+        format!("Apply {orb_name} into open {slot}")
+    }];
     plan_steps.extend(format_top_odds_line(&ev));
     Some(CandidateMove {
         move_id: move_id.to_string(),
         short_name: if min_ilvl >= 70 {
             format!("Perf. Augment {}", open_side.letter)
-        } else {
+        } else if min_ilvl >= 44 {
             format!("Gr. Augment {}", open_side.letter)
+        } else {
+            format!("Augment {}", open_side.letter)
         },
-        action_label: format!("{orb_name} into open {slot} (min ilvl {min_ilvl})"),
+        action_label: if min_ilvl > 0 {
+            format!("{orb_name} into open {slot} (min ilvl {min_ilvl})")
+        } else {
+            format!("{orb_name} into open {slot}")
+        },
         badge: "MAGIC".to_string(),
         target_slot: slot,
         target_mod: format!("Open {} ({} mods)", open_side.title, ev.pool_size),
@@ -254,28 +291,31 @@ fn augment_one(
 
 fn annul_and_augment_grades(ctx: &MoveContext, mode: MoveGenMode) -> Vec<CandidateMove> {
     let mut moves = Vec::new();
+    let g_chg = ctx.parsed.ilvl >= 44 && min_ilvl_changes_any_side(ctx.parsed, true, true, 44, ctx.pdb);
+    let p_chg = ctx.parsed.ilvl >= 70 && min_ilvl_changes_any_side(ctx.parsed, true, true, 70, ctx.pdb);
+    if !g_chg {
+        let mut emitted = false;
+        if let Some(mv) = annul_and_augment_one(ctx, "Orb of Augmentation", 0, "Aug", "magic_annul_augment") {
+            moves.push(mv);
+            emitted = true;
+        }
+        if !emitted && ctx.parsed.ilvl >= 44
+            && let Some(mv) = annul_and_augment_one(ctx, "Greater Orb of Augmentation", 44, "Gr. Aug", "magic_annul_augment_greater")
+        {
+            moves.push(mv);
+        }
+        if p_chg && let Some(mv) = annul_and_augment_one(ctx, "Perfect Orb of Augmentation", 70, "Perf. Aug", "magic_annul_augment_perfect") {
+            moves.push(mv);
+        }
+        return moves;
+    }
     let mut emitted_any = false;
-    if ctx.parsed.ilvl >= 70
-        && let Some(mv) = annul_and_augment_one(
-            ctx,
-            "Perfect Orb of Augmentation",
-            70,
-            "Perf. Aug",
-            "magic_annul_augment",
-        )
-    {
+    if p_chg && let Some(mv) = annul_and_augment_one(ctx, "Perfect Orb of Augmentation", 70, "Perf. Aug", "magic_annul_augment") {
         moves.push(mv);
         emitted_any = true;
     }
-    if ctx.parsed.ilvl >= 44
-        && (mode == MoveGenMode::Full || !emitted_any)
-        && let Some(mv) = annul_and_augment_one(
-            ctx,
-            "Greater Orb of Augmentation",
-            44,
-            "Gr. Aug",
-            "magic_annul_augment_greater",
-        )
+    if ctx.parsed.ilvl >= 44 && (mode == MoveGenMode::Full || !emitted_any)
+        && let Some(mv) = annul_and_augment_one(ctx, "Greater Orb of Augmentation", 44, "Gr. Aug", "magic_annul_augment_greater")
     {
         moves.push(mv);
     }
@@ -553,43 +593,44 @@ fn regal_grades(ctx: &MoveContext, mode: MoveGenMode) -> Vec<CandidateMove> {
         return Vec::new();
     }
 
+    let g_chg = ctx.parsed.ilvl >= 35 && min_ilvl_changes_any_side(ctx.parsed, allow_p, allow_s, 35, ctx.pdb);
+    let p_chg = ctx.parsed.ilvl >= 50 && min_ilvl_changes_any_side(ctx.parsed, allow_p, allow_s, 50, ctx.pdb);
     let mut moves = Vec::new();
     let mut primary_orb: Option<(&'static str, u8, f64)> = None;
 
-    if ctx.parsed.ilvl >= 50
-        && let Some(orb_div) = ctx.prices.price_div("Perfect Regal Orb")
-        && let Some(mv) = regal_one(
-            ctx,
-            "Perfect Regal Orb",
-            50,
-            orb_div,
-            allow_p,
-            allow_s,
-            None,
-            "magic_regal",
-            "Perf. Regal",
-        )
-    {
-        moves.push(mv);
-        primary_orb = Some(("Perfect Regal Orb", 50, orb_div));
-    }
-    if ctx.parsed.ilvl >= 35
-        && let Some(orb_div) = ctx.prices.price_div("Greater Regal Orb")
-        && let Some(mv) = regal_one(
-            ctx,
-            "Greater Regal Orb",
-            35,
-            orb_div,
-            allow_p,
-            allow_s,
-            None,
-            "magic_regal_greater",
-            "Gr. Regal",
-        )
-    {
-        moves.push(mv);
-        if primary_orb.is_none() {
+    if !g_chg {
+        if let Some(orb_div) = ctx.prices.price_div("Regal Orb")
+            && let Some(mv) = regal_one(ctx, "Regal Orb", 0, orb_div, allow_p, allow_s, None, "magic_regal", "Regal")
+        {
+            moves.push(mv);
+            primary_orb = Some(("Regal Orb", 0, orb_div));
+        }
+        if primary_orb.is_none() && ctx.parsed.ilvl >= 35
+            && let Some(orb_div) = ctx.prices.price_div("Greater Regal Orb")
+            && let Some(mv) = regal_one(ctx, "Greater Regal Orb", 35, orb_div, allow_p, allow_s, None, "magic_regal_greater", "Gr. Regal")
+        {
+            moves.push(mv);
             primary_orb = Some(("Greater Regal Orb", 35, orb_div));
+        }
+        if p_chg && let Some(orb_div) = ctx.prices.price_div("Perfect Regal Orb")
+            && let Some(mv) = regal_one(ctx, "Perfect Regal Orb", 50, orb_div, allow_p, allow_s, None, "magic_regal_perfect", "Perf. Regal")
+        {
+            moves.push(mv);
+        }
+    } else {
+        if p_chg && let Some(orb_div) = ctx.prices.price_div("Perfect Regal Orb")
+            && let Some(mv) = regal_one(ctx, "Perfect Regal Orb", 50, orb_div, allow_p, allow_s, None, "magic_regal", "Perf. Regal")
+        {
+            moves.push(mv);
+            primary_orb = Some(("Perfect Regal Orb", 50, orb_div));
+        }
+        if ctx.parsed.ilvl >= 35 && let Some(orb_div) = ctx.prices.price_div("Greater Regal Orb")
+            && let Some(mv) = regal_one(ctx, "Greater Regal Orb", 35, orb_div, allow_p, allow_s, None, "magic_regal_greater", "Gr. Regal")
+        {
+            moves.push(mv);
+            if primary_orb.is_none() {
+                primary_orb = Some(("Greater Regal Orb", 35, orb_div));
+            }
         }
     }
 
@@ -676,15 +717,16 @@ fn regal_one(
         (false, true) => "S+".to_string(),
         (false, false) => return None,
     };
+    let ilvl_note = if min_ilvl > 0 { format!(", min ilvl {min_ilvl}") } else { String::new() };
     let action_label = match omen_name {
-        Some(om) => format!("{om} + {orb_name} (Magic -> Rare, min ilvl {min_ilvl})"),
-        None => format!("{orb_name} (Magic -> Rare, min ilvl {min_ilvl})"),
+        Some(om) => format!("{om} + {orb_name} (Magic -> Rare{ilvl_note})"),
+        None => format!("{orb_name} (Magic -> Rare{ilvl_note})"),
     };
-    let mut plan_steps = vec![match omen_name {
-        Some(om) => format!(
-            "Activate {om} + apply {orb_name} (Magic -> Rare, min ilvl {min_ilvl} with Family Retention)"
-        ),
-        None => format!("Apply {orb_name} (Magic -> Rare, min ilvl {min_ilvl} with Family Retention)"),
+    let mut plan_steps = vec![match (omen_name, min_ilvl > 0) {
+        (Some(om), true) => format!("Activate {om} + apply {orb_name} (Magic -> Rare, min ilvl {min_ilvl} with Family Retention)"),
+        (Some(om), false) => format!("Activate {om} + apply {orb_name} (Magic -> Rare)"),
+        (None, true) => format!("Apply {orb_name} (Magic -> Rare, min ilvl {min_ilvl} with Family Retention)"),
+        (None, false) => format!("Apply {orb_name} (Magic -> Rare)"),
     }];
     plan_steps.extend(format_top_odds_line(&ev));
     Some(CandidateMove {
@@ -701,100 +743,4 @@ fn regal_one(
         top_mod_odds: ev.top_mod_odds,
         ..Default::default()
     })
-}
-
-/// Patch 0.5/1.0 `Orb of Alchemy` (Normal or Magic without strong unfractured keeper -> 4-mod Rare)
-/// plus optional `Omen of Sinistral / Dextral Alchemy` (`price_div` only -> 0 warnings if unpriced).
-fn alchemy_moves(ctx: &MoveContext, mode: MoveGenMode) -> Vec<CandidateMove> {
-    let Some(alch_div) = ctx.prices.price_div("Orb of Alchemy") else {
-        return Vec::new();
-    };
-    let mut moves = Vec::new();
-
-    if let Some(ev) = evaluate_alchemy_move(
-        ctx.parsed,
-        ctx.item_text,
-        None,
-        "Alchemy",
-        ctx.pdb,
-        ctx.model,
-        ctx.overrides,
-        ctx.root_div,
-    ) {
-        let mut plan_steps = vec![format!(
-            "Apply Orb of Alchemy ({} -> 4-mod Rare, preserves any Fractured mods)",
-            ctx.parsed.rarity
-        )];
-        plan_steps.extend(format_top_odds_line(&ev));
-        moves.push(CandidateMove {
-            move_id: "magic_alchemy".to_string(),
-            short_name: "Orb of Alchemy".to_string(),
-            action_label: format!("Orb of Alchemy ({} -> 4-mod Rare)", ctx.parsed.rarity),
-            badge: "ALCHEMY".to_string(),
-            target_slot: "2P/2S".to_string(),
-            target_mod: format!("{} -> 4-mod Rare ({} mods)", ctx.parsed.rarity, ev.pool_size),
-            cost_div: round_4dp(alch_div),
-            is_zero_risk: false,
-            outcomes: ev.outcomes,
-            plan_steps,
-            top_mod_odds: ev.top_mod_odds,
-            ..Default::default()
-        });
-    }
-
-    if mode == MoveGenMode::Full {
-        for (omen_name, side, move_id, short_name, slot_lbl) in [
-            (
-                "Omen of Sinistral Alchemy",
-                "prefix",
-                "magic_alchemy_sinistral",
-                "Sinistral Alchemy",
-                "3P/1S",
-            ),
-            (
-                "Omen of Dextral Alchemy",
-                "suffix",
-                "magic_alchemy_dextral",
-                "Dextral Alchemy",
-                "1P/3S",
-            ),
-        ] {
-            let Some(omen_div) = ctx.prices.price_div(omen_name) else {
-                continue;
-            };
-            let Some(ev) = evaluate_alchemy_move(
-                ctx.parsed,
-                ctx.item_text,
-                Some(side),
-                "Alchemy",
-                ctx.pdb,
-                ctx.model,
-                ctx.overrides,
-                ctx.root_div,
-            ) else {
-                continue;
-            };
-            let mut plan_steps = vec![format!(
-                "Activate {omen_name} + apply Orb of Alchemy ({} -> {slot_lbl} Rare)",
-                ctx.parsed.rarity
-            )];
-            plan_steps.extend(format_top_odds_line(&ev));
-            moves.push(CandidateMove {
-                move_id: move_id.to_string(),
-                short_name: short_name.to_string(),
-                action_label: format!("{omen_name} + Orb of Alchemy ({} -> {slot_lbl} Rare)", ctx.parsed.rarity),
-                badge: "ALCHEMY".to_string(),
-                target_slot: slot_lbl.to_string(),
-                target_mod: format!("{slot_lbl} Rare ({} mods)", ev.pool_size),
-                cost_div: round_4dp(alch_div + omen_div),
-                is_zero_risk: false,
-                outcomes: ev.outcomes,
-                plan_steps,
-                top_mod_odds: ev.top_mod_odds,
-                ..Default::default()
-            });
-        }
-    }
-
-    moves
 }

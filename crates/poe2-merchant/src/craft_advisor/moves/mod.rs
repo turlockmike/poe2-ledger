@@ -21,6 +21,7 @@ mod finish;
 mod flux;
 mod forgemark;
 mod magic;
+mod magic_grades;
 mod mdp_grounding;
 mod mdp_policy;
 mod open_slot;
@@ -299,18 +300,6 @@ impl<'a> MoveContext<'a> {
     /// Both sides, each with the other one.
     fn sides(&self) -> [(&Side, &Side); 2] {
         [(&self.prefixes, &self.suffixes), (&self.suffixes, &self.prefixes)]
-    }
-
-    /// One mod drawn by weight from item level 35 up, in a free slot or in place of the mod `replacing`
-    /// (its index and value factor). Only a revealed Forgemark is `fractured`.
-    fn draw_one(
-        &self,
-        side: &str,
-        replacing: Option<(usize, f64)>,
-        fractured: bool,
-        verb: &str,
-    ) -> Option<ExactPoolEval> {
-        self.draw_one_min_ilvl(side, 35, replacing, fractured, verb)
     }
 
     /// One mod drawn by weight from `min_ilvl` up (e.g. `35` for Greater Forgemarks, `50` for

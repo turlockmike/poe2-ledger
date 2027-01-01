@@ -7666,7 +7666,7 @@ fn magic_dual_grade_orbs_combined_pool_regal_alchemy_and_optional_omens() {
     assert!(ids_norm.contains(&"magic_transmute_greater"));
     let alch = m_norm.iter().find(|m| m.move_id == "magic_alchemy").expect("Normal emits magic_alchemy");
     assert_eq!(alch.badge, "ALCHEMY");
-    assert!(!alch.outcomes.is_empty() && alch.outcomes.len() <= 3);
+    assert!(!alch.outcomes.is_empty() && alch.outcomes.len() <= 12);
     for o in &alch.outcomes {
         let txt = o.synthesized_text.as_deref().unwrap();
         assert!(txt.contains("Rarity: Rare"), "Alchemy must upgrade to Rare: {txt}");

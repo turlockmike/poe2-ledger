@@ -3060,6 +3060,7 @@
   without essence of the breach: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without essence of the sanguar: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without eternal gold: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without exalted orb: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without expansive alloy: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without flesh catalyst: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without fracturing orb: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
@@ -3105,6 +3106,8 @@
   without omen of whittling: -[whittle_sinistral_greater_chaos whittle_sinistral_perfect_chaos] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without orb of alchemy: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without orb of annulment: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without orb of augmentation: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without orb of transmutation: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without perfect chaos orb: -[whittle_sinistral_perfect_chaos] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without perfect essence of abrasion: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without perfect essence of alacrity: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
@@ -3137,6 +3140,7 @@
   without protective alloy: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without raw bloodstone: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without reaver catalyst: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
+  without regal orb: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without runic alloy: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without sanguar oil: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
   without sanguar resin: -[] +[] Combined Hybrid %ES (>100% / >110% chest) detected — a Forgemark is not offered on the merged %ES line, because it could remove two mods at once.
@@ -14461,6 +14465,7 @@
   without essence of the breach: -[] +[] Item is CORRUPTED — crafting locked; sell as-is.
   without essence of the sanguar: -[] +[] Item is CORRUPTED — crafting locked; sell as-is.
   without eternal gold: -[] +[] Item is CORRUPTED — crafting locked; sell as-is.
+  without exalted orb: -[] +[] Item is CORRUPTED — crafting locked; sell as-is.
   without expansive alloy: -[] +[] Item is CORRUPTED — crafting locked; sell as-is.
   without flesh catalyst: -[] +[] Item is CORRUPTED — crafting locked; sell as-is.
   without fracturing orb: -[] +[] Item is CORRUPTED — crafting locked; sell as-is.
@@ -14506,6 +14511,8 @@
   without omen of whittling: -[] +[] Item is CORRUPTED — crafting locked; sell as-is.
   without orb of alchemy: -[] +[] Item is CORRUPTED — crafting locked; sell as-is.
   without orb of annulment: -[] +[] Item is CORRUPTED — crafting locked; sell as-is.
+  without orb of augmentation: -[] +[] Item is CORRUPTED — crafting locked; sell as-is.
+  without orb of transmutation: -[] +[] Item is CORRUPTED — crafting locked; sell as-is.
   without perfect chaos orb: -[] +[] Item is CORRUPTED — crafting locked; sell as-is.
   without perfect essence of abrasion: -[] +[] Item is CORRUPTED — crafting locked; sell as-is.
   without perfect essence of alacrity: -[] +[] Item is CORRUPTED — crafting locked; sell as-is.
@@ -14538,6 +14545,7 @@
   without protective alloy: -[] +[] Item is CORRUPTED — crafting locked; sell as-is.
   without raw bloodstone: -[] +[] Item is CORRUPTED — crafting locked; sell as-is.
   without reaver catalyst: -[] +[] Item is CORRUPTED — crafting locked; sell as-is.
+  without regal orb: -[] +[] Item is CORRUPTED — crafting locked; sell as-is.
   without runic alloy: -[] +[] Item is CORRUPTED — crafting locked; sell as-is.
   without sanguar oil: -[] +[] Item is CORRUPTED — crafting locked; sell as-is.
   without sanguar resin: -[] +[] Item is CORRUPTED — crafting locked; sell as-is.
@@ -14666,7 +14674,9 @@
     odds 0.067600 +44 to maximum Energy Shield worth 15.0075
     odds 0.060800 +15% to all Elemental Resistances worth 15.0075
   magic_alchemy | ALCHEMY | Orb of Alchemy | Orb of Alchemy (Magic -> 4-mod Rare) | 2P/2S | Magic -> 4-mod Rare (10 mods) | 0.0067d | risky
-    hit  0.928552 Alchemy (+57 to maximum Mana + +84 to maximum Life +2 more) | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+57 to maximum Mana] +[+84 to maximum Life] +[10% increased Light Radius] +[+43% to Cold Resistance]
+    hit  0.467758 Alchemy 2xHit (+57 to maximum Mana + 10% increased Light Radius +2 more) | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+57 to maximum Mana] +[10% increased Light Radius] +[Adds 22 to 34 Fire damage to Attacks] +[+43% to Cold Resistance]
+    hit  0.090173 Alchemy (+57 to maximum Mana + Adds 22 to 34 Fire damage to Attacks +2 more) | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+57 to maximum Mana] +[Adds 22 to 34 Fire damage to Attacks] +[+43% to Cold Resistance] +[+24% to Chaos Resistance]
+    hit  0.370621 Alchemy (10% increased Light Radius + +43% to Cold Resistance +2 more) | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[10% increased Light Radius] +[+43% to Cold Resistance] +[Adds 22 to 34 Fire damage to Attacks] +[Minions deal 23% increased Damage]
     miss 0.067753 Mid (Adds 22 to 34 Fire damage to Attacks + Minions deal 23% increased Damage +2 more) | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[Adds 22 to 34 Fire damage to Attacks] +[Minions deal 23% increased Damage] +[+43% to Cold Resistance] +[+24% to Chaos Resistance]
     miss 0.003694 Miss (+84 to maximum Life + +44 to maximum Energy Shield +2 more) | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+84 to maximum Life] +[+44 to maximum Energy Shield] +[+15% to all Elemental Resistances] +[+24% to Chaos Resistance]
     step Apply Orb of Alchemy (Magic -> 4-mod Rare, preserves any Fractured mods)
@@ -14760,7 +14770,9 @@
     odds 0.135100 +43% to Cold Resistance worth 15.0075
     odds 0.060800 +15% to all Elemental Resistances worth 15.0075
   magic_alchemy | ALCHEMY | Orb of Alchemy | Orb of Alchemy (Magic -> 4-mod Rare) | 2P/2S | Magic -> 4-mod Rare (10 mods) | 0.0067d | risky
-    hit  0.873084 Alchemy (+64 to maximum Life + Adds 22 to 34 Fire damage to Attacks +2 more) | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+64 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks] +[10% increased Light Radius] +[+43% to Cold Resistance]
+    hit  0.180024 Alchemy 2xHit (+44 to maximum Energy Shield + 10% increased Light Radius +2 more) | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+44 to maximum Energy Shield] +[10% increased Light Radius] +[+64 to maximum Life] +[+43% to Cold Resistance]
+    hit  0.034705 Alchemy (+44 to maximum Energy Shield + +64 to maximum Life +2 more) | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+44 to maximum Energy Shield] +[+64 to maximum Life] +[+43% to Cold Resistance] +[+24% to Chaos Resistance]
+    hit  0.658355 Alchemy (10% increased Light Radius + +43% to Cold Resistance +2 more) | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[10% increased Light Radius] +[+43% to Cold Resistance] +[+64 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks]
     miss 0.120146 Mid (+64 to maximum Life + Adds 22 to 34 Fire damage to Attacks +2 more) | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+64 to maximum Life] +[Adds 22 to 34 Fire damage to Attacks] +[+43% to Cold Resistance] +[+24% to Chaos Resistance]
     miss 0.006770 Miss (+57 to maximum Mana + Adds 22 to 34 Fire damage to Attacks +2 more) | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+57 to maximum Mana] +[Adds 22 to 34 Fire damage to Attacks] +[+15% to all Elemental Resistances] +[+24% to Chaos Resistance]
     step Apply Orb of Alchemy (Magic -> 4-mod Rare, preserves any Fractured mods)
@@ -14858,7 +14870,9 @@
     odds 0.067600 +44 to maximum Energy Shield worth 1.0005
     odds 0.060800 +15% to all Elemental Resistances worth 1.0005
   magic_alchemy | ALCHEMY | Orb of Alchemy | Orb of Alchemy (Magic -> 4-mod Rare) | 2P/2S | Magic -> 4-mod Rare (10 mods) | 0.0067d | risky
-    hit  0.928552 Alchemy (+57 to maximum Mana + +84 to maximum Life +2 more) | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+57 to maximum Mana] +[+84 to maximum Life] +[10% increased Light Radius] +[+43% to Cold Resistance]
+    hit  0.467758 Alchemy 2xHit (+57 to maximum Mana + 10% increased Light Radius +2 more) | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+57 to maximum Mana] +[10% increased Light Radius] +[Adds 22 to 34 Fire damage to Attacks] +[+43% to Cold Resistance]
+    hit  0.090173 Alchemy (+57 to maximum Mana + Adds 22 to 34 Fire damage to Attacks +2 more) | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+57 to maximum Mana] +[Adds 22 to 34 Fire damage to Attacks] +[+43% to Cold Resistance] +[+24% to Chaos Resistance]
+    hit  0.370621 Alchemy (10% increased Light Radius + +43% to Cold Resistance +2 more) | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[10% increased Light Radius] +[+43% to Cold Resistance] +[Adds 22 to 34 Fire damage to Attacks] +[Minions deal 23% increased Damage]
     miss 0.067753 Mid (Adds 22 to 34 Fire damage to Attacks + Minions deal 23% increased Damage +2 more) | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[Adds 22 to 34 Fire damage to Attacks] +[Minions deal 23% increased Damage] +[+43% to Cold Resistance] +[+24% to Chaos Resistance]
     miss 0.003694 Miss (+84 to maximum Life + +44 to maximum Energy Shield +2 more) | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+84 to maximum Life] +[+44 to maximum Energy Shield] +[+15% to all Elemental Resistances] +[+24% to Chaos Resistance]
     step Apply Orb of Alchemy (Magic -> 4-mod Rare, preserves any Fractured mods)
@@ -16255,8 +16269,11 @@
     odds 0.104200 +38% to Lightning Resistance worth 15.0075
     odds 0.093800 +27 to Dexterity worth 15.0075
   magic_alchemy | ALCHEMY | Orb of Alchemy | Orb of Alchemy (Normal -> 4-mod Rare) | 2P/2S | Normal -> 4-mod Rare (10 mods) | 0.0067d | risky
-    hit  0.952122 Alchemy (+27 to maximum Mana + 87% increased Energy Shield +2 more) | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Rare] +[Energy Shield: 101 (augmented)] +[+27 to maximum Mana] +[87% increased Energy Shield] +[+38% to Fire Resistance] +[+27 to Intelligence]
-    miss 0.047878 Mid (+55 to maximum Energy Shield + 87% increased Energy Shield +2 more) | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Rare] +[Energy Shield: 204 (augmented)] +[+55 to maximum Energy Shield] +[87% increased Energy Shield] +[+38% to Fire Resistance] +[+27 to Intelligence]
+    hit  0.613740 Alchemy 2xHit (+27 to maximum Mana + 14% reduced Ignite Duration on you +2 more) | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Rare] +[Energy Shield: 109 (augmented)] +[+27 to maximum Mana] +[14% reduced Ignite Duration on you] +[+55 to maximum Energy Shield] +[+38% to Fire Resistance]
+    hit  0.294685 Alchemy (+27 to maximum Mana + +55 to maximum Energy Shield +2 more) | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Rare] +[Energy Shield: 109 (augmented)] +[+27 to maximum Mana] +[+55 to maximum Energy Shield] +[+38% to Lightning Resistance] +[+27 to Dexterity]
+    hit  0.043698 Alchemy (14% reduced Ignite Duration on you + +38% to Fire Resistance +2 more) | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Rare] +[Energy Shield: 204 (augmented)] +[14% reduced Ignite Duration on you] +[+38% to Fire Resistance] +[+55 to maximum Energy Shield] +[87% increased Energy Shield]
+    hit  0.018171 Alchemy Hit (+38% to Cold Resistance + +38% to Fire Resistance +2 more) | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Rare] +[Energy Shield: 204 (augmented)] +[+38% to Cold Resistance] +[+38% to Fire Resistance] +[+55 to maximum Energy Shield] +[87% increased Energy Shield]
+    miss 0.029706 Mid (+55 to maximum Energy Shield + 87% increased Energy Shield +2 more) | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Rare] +[Energy Shield: 204 (augmented)] +[+55 to maximum Energy Shield] +[87% increased Energy Shield] +[+38% to Lightning Resistance] +[+27 to Dexterity]
     step Apply Orb of Alchemy (Normal -> 4-mod Rare, preserves any Fractured mods)
     step Estimated odds from the poe2db pool (10 mods; assumes side by weight): +27 to maximum Mana (90.8%) · +55 to maximum Energy Shield (54.6%) · 87% increased Energy Shield (54.6%) · 14% reduced Ignite Duration on you (47.7%)
     odds 0.908400 +27 to maximum Mana worth 15.0075
@@ -16300,8 +16317,11 @@
     odds 0.104200 +38% to Fire Resistance worth 15.0075
     odds 0.104200 +38% to Lightning Resistance worth 15.0075
   magic_alchemy | ALCHEMY | Orb of Alchemy | Orb of Alchemy (Normal -> 4-mod Rare) | 2P/2S | Normal -> 4-mod Rare (10 mods) | 0.0067d | risky
-    hit  0.762527 Alchemy (+55 to maximum Energy Shield + +27 to maximum Mana +2 more) | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Rare] +[Energy Shield: 109 (augmented)] +[+55 to maximum Energy Shield] +[+27 to maximum Mana] +[+38% to Fire Resistance] +[+27 to Intelligence]
-    miss 0.158631 Mid (+27 to maximum Mana + 87% increased Energy Shield +2 more) | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Rare] +[Energy Shield: 101 (augmented)] +[+27 to maximum Mana] +[87% increased Energy Shield] +[+38% to Fire Resistance] +[+27 to Intelligence]
+    hit  0.368739 Alchemy 2xHit (+55 to maximum Energy Shield + 14% reduced Ignite Duration on you +2 more) | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Rare] +[Energy Shield: 109 (augmented)] +[+55 to maximum Energy Shield] +[14% reduced Ignite Duration on you] +[+27 to maximum Mana] +[+38% to Fire Resistance]
+    hit  0.177049 Alchemy (+55 to maximum Energy Shield + +27 to maximum Mana +2 more) | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Rare] +[Energy Shield: 109 (augmented)] +[+55 to maximum Energy Shield] +[+27 to maximum Mana] +[+38% to Lightning Resistance] +[+27 to Dexterity]
+    hit  0.216740 Alchemy (14% reduced Ignite Duration on you + +38% to Fire Resistance +2 more) | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Rare] +[Energy Shield: 101 (augmented)] +[14% reduced Ignite Duration on you] +[+38% to Fire Resistance] +[+27 to maximum Mana] +[87% increased Energy Shield]
+    hit  0.090130 Alchemy Hit (+38% to Cold Resistance + +38% to Fire Resistance +2 more) | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Rare] +[Energy Shield: 101 (augmented)] +[+38% to Cold Resistance] +[+38% to Fire Resistance] +[+27 to maximum Mana] +[87% increased Energy Shield]
+    miss 0.068501 Mid (+27 to maximum Mana + 87% increased Energy Shield +2 more) | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Rare] +[Energy Shield: 101 (augmented)] +[+27 to maximum Mana] +[87% increased Energy Shield] +[+38% to Fire Resistance] +[+27 to Intelligence]
     miss 0.078842 Miss (+27 to maximum Mana + 87% increased Energy Shield +2 more) | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Rare] +[Energy Shield: 101 (augmented)] +[+27 to maximum Mana] +[87% increased Energy Shield] +[+38% to Lightning Resistance] +[+27 to Dexterity]
     step Apply Orb of Alchemy (Normal -> 4-mod Rare, preserves any Fractured mods)
     step Estimated odds from the poe2db pool (10 mods; assumes side by weight): +55 to maximum Energy Shield (54.6%) · +27 to maximum Mana (90.8%) · 87% increased Energy Shield (54.6%) · 14% reduced Ignite Duration on you (47.7%)
@@ -16348,8 +16368,11 @@
     odds 0.104200 +38% to Lightning Resistance worth 1.0005
     odds 0.093800 +27 to Dexterity worth 1.0005
   magic_alchemy | ALCHEMY | Orb of Alchemy | Orb of Alchemy (Normal -> 4-mod Rare) | 2P/2S | Normal -> 4-mod Rare (10 mods) | 0.0067d | risky
-    hit  0.952122 Alchemy (+27 to maximum Mana + 87% increased Energy Shield +2 more) | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Rare] +[Energy Shield: 101 (augmented)] +[+27 to maximum Mana] +[87% increased Energy Shield] +[+38% to Fire Resistance] +[+27 to Intelligence]
-    miss 0.047878 Mid (+55 to maximum Energy Shield + 87% increased Energy Shield +2 more) | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Rare] +[Energy Shield: 204 (augmented)] +[+55 to maximum Energy Shield] +[87% increased Energy Shield] +[+38% to Fire Resistance] +[+27 to Intelligence]
+    hit  0.613740 Alchemy 2xHit (+27 to maximum Mana + 14% reduced Ignite Duration on you +2 more) | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Rare] +[Energy Shield: 109 (augmented)] +[+27 to maximum Mana] +[14% reduced Ignite Duration on you] +[+55 to maximum Energy Shield] +[+38% to Fire Resistance]
+    hit  0.294685 Alchemy (+27 to maximum Mana + +55 to maximum Energy Shield +2 more) | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Rare] +[Energy Shield: 109 (augmented)] +[+27 to maximum Mana] +[+55 to maximum Energy Shield] +[+38% to Lightning Resistance] +[+27 to Dexterity]
+    hit  0.043698 Alchemy (14% reduced Ignite Duration on you + +38% to Fire Resistance +2 more) | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Rare] +[Energy Shield: 204 (augmented)] +[14% reduced Ignite Duration on you] +[+38% to Fire Resistance] +[+55 to maximum Energy Shield] +[87% increased Energy Shield]
+    hit  0.018171 Alchemy Hit (+38% to Cold Resistance + +38% to Fire Resistance +2 more) | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Rare] +[Energy Shield: 204 (augmented)] +[+38% to Cold Resistance] +[+38% to Fire Resistance] +[+55 to maximum Energy Shield] +[87% increased Energy Shield]
+    miss 0.029706 Mid (+55 to maximum Energy Shield + 87% increased Energy Shield +2 more) | -[Rarity: Normal] -[Energy Shield: 95] +[Rarity: Rare] +[Energy Shield: 204 (augmented)] +[+55 to maximum Energy Shield] +[87% increased Energy Shield] +[+38% to Lightning Resistance] +[+27 to Dexterity]
     step Apply Orb of Alchemy (Normal -> 4-mod Rare, preserves any Fractured mods)
     step Estimated odds from the poe2db pool (10 mods; assumes side by weight): +27 to maximum Mana (90.8%) · +55 to maximum Energy Shield (54.6%) · 87% increased Energy Shield (54.6%) · 14% reduced Ignite Duration on you (47.7%)
     odds 0.908400 +27 to maximum Mana worth 1.0005
@@ -16409,11 +16432,6 @@
   exalt_open_p | EXALT | Sinistral + Gr. Exalt (P) | Omen of Sinistral Exaltation + Greater Exalted Orb (P2) | P2 | Open Prefix (1 mods) | 0.1156d | zero risk
     hit  1.000000 Exalt +27 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+55 to maximum Energy Shield] +[14% reduced Ignite Duration on you] +[+27 to maximum Mana]
     step Slam Greater Exalted Orb into open P2 (min ilvl 35)
-    step Exact poe2db pool (1 mods): +27 to maximum Mana (100.0%)
-    odds 1.000000 +27 to maximum Mana worth 15.0075
-  perfect_exalt_open_p | EXALT | Sinistral + Perf. Exalt (P) | Omen of Sinistral Exaltation + Perfect Exalted Orb (P2, min ilvl 50) | P2 | Open Prefix (1 mods, min i50) | 1.6622d | zero risk
-    hit  1.000000 Perf Exalt +27 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+55 to maximum Energy Shield] +[14% reduced Ignite Duration on you] +[+27 to maximum Mana]
-    step Slam Perfect Exalted Orb into open P2 (min ilvl 50)
     step Exact poe2db pool (1 mods): +27 to maximum Mana (100.0%)
     odds 1.000000 +27 to maximum Mana worth 15.0075
   forgemark_base_1x | HIDE | 1x Scarlet Hide | Scarlet Hide on S1 (14% reduced Ignite Duration on you) | S1 | 14% reduced Ignite Duration on you | 0.0053d | risky
@@ -16519,11 +16537,6 @@
     step Slam Greater Exalted Orb into open P2 (min ilvl 35)
     step Exact poe2db pool (1 mods): +27 to maximum Mana (100.0%)
     odds 1.000000 +27 to maximum Mana worth 15.0075
-  perfect_exalt_open_p | EXALT | Sinistral + Perf. Exalt (P) | Omen of Sinistral Exaltation + Perfect Exalted Orb (P2, min ilvl 50) | P2 | Open Prefix (1 mods, min i50) | 1.6622d | zero risk
-    hit  1.000000 Perf Exalt +27 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+55 to maximum Energy Shield] +[14% reduced Ignite Duration on you] +[+27 to maximum Mana]
-    step Slam Perfect Exalted Orb into open P2 (min ilvl 50)
-    step Exact poe2db pool (1 mods): +27 to maximum Mana (100.0%)
-    odds 1.000000 +27 to maximum Mana worth 15.0075
   whittle_greater_chaos | WHITTLE | Whittle + Gr. Chaos | Omen of Whittling + Greater Chaos on S1 (ilvl 35: 14% reduced Ignite Duration on you) | S1 | 14% reduced Ignite Duration on you | 2.8289d | risky
     hit  0.529412 Whittle hit 14% reduced Ignite Duration on you | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+55 to maximum Energy Shield] +[14% reduced Ignite Duration on you]
     miss 0.470588 Miss +27 to maximum Mana | removes x0.8000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+55 to maximum Energy Shield] +[+27 to maximum Mana]
@@ -16589,11 +16602,6 @@
     step Slam Greater Exalted Orb into open P2 (min ilvl 35)
     step Exact poe2db pool (1 mods): +27 to maximum Mana (100.0%)
     odds 1.000000 +27 to maximum Mana worth 1.0005
-  perfect_exalt_open_p | EXALT | Sinistral + Perf. Exalt (P) | Omen of Sinistral Exaltation + Perfect Exalted Orb (P2, min ilvl 50) | P2 | Open Prefix (1 mods, min i50) | 1.6622d | zero risk
-    hit  1.000000 Perf Exalt +27 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+55 to maximum Energy Shield] +[14% reduced Ignite Duration on you] +[+27 to maximum Mana]
-    step Slam Perfect Exalted Orb into open P2 (min ilvl 50)
-    step Exact poe2db pool (1 mods): +27 to maximum Mana (100.0%)
-    odds 1.000000 +27 to maximum Mana worth 1.0005
   forgemark_base_1x | HIDE | 1x Scarlet Hide | Scarlet Hide on S1 (14% reduced Ignite Duration on you) | S1 | 14% reduced Ignite Duration on you | 0.0053d | risky
     hit  1.000000 Reveal 14% reduced Ignite Duration on you | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+55 to maximum Energy Shield] +[14% reduced Ignite Duration on you (fractured)] +[--------] +[Fractured Item]
     step Apply Scarlet Hide targeting S1 (14% reduced Ignite Duration on you) — 0% risk to kept mods
@@ -16642,11 +16650,10 @@
   without omen of dextral exaltation: -[] +[] Live price missing for Omen of Dextral Exaltation — dependent move skipped
   without omen of dextral necromancy: -[] +[] Live price missing for Omen of Dextral Necromancy — dependent move skipped
   without omen of sinistral erasure: -[whittle_sinistral_greater_chaos whittle_sinistral_perfect_chaos] +[] 
-  without omen of sinistral exaltation: -[exalt_open_p perfect_exalt_open_p] +[] Live price missing for Omen of Sinistral Exaltation — dependent move skipped
+  without omen of sinistral exaltation: -[exalt_open_p] +[] Live price missing for Omen of Sinistral Exaltation — dependent move skipped
   without omen of sinistral necromancy: -[desecrate_open_p desecrate_echoes_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p] +[] Live price missing for Omen of Sinistral Necromancy — dependent move skipped
   without omen of whittling: -[whittle_greater_chaos whittle_perfect_chaos whittle_sinistral_greater_chaos whittle_sinistral_perfect_chaos] +[] Live price missing for Omen of Whittling — dependent move skipped
   without perfect chaos orb: -[whittle_perfect_chaos whittle_sinistral_perfect_chaos] +[] 
-  without perfect exalted orb: -[perfect_exalt_open_p] +[] 
   without perfect iron rune: -[finish_q20_perfect_iron] +[] 
   without preserved rib: -[desecrate_open_p desecrate_echoes_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p] +[] Live price missing for Preserved Rib — dependent move skipped
   without scarlet hide: -[forgemark_base_1x] +[] 

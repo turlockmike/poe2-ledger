@@ -556,95 +556,14 @@ fn ancient_bone(ctx: &MoveContext, slot: &BoneSlot) -> Option<CandidateMove> {
     })
 }
 
-/// Greater Exalted Orb (`min_ilvl 35`) and, in [`MoveGenMode::Full`], Perfect Exalted Orb
-/// (`min_ilvl 50`) on each open side.
+/// Open-slot Exalted Orb moves (`Exalted Orb` on single-tier/low-ilvl pools; `Greater` + `Full`-mode
+/// `Perfect Exalted Orb` on tiered gear) delegated to [`super::magic_grades::open_slot_exalt_moves`].
 pub(super) fn greater_exalt_with_mode(
     ctx: &MoveContext,
     mode: MoveGenMode,
     warnings: &mut Vec<String>,
 ) -> Vec<CandidateMove> {
-    let mut moves = Vec::new();
-    let no_room = ctx.sides().iter().all(|(side, _)| side.open_slots() == 0);
-    if no_room || ctx.parsed.ilvl < 35 {
-        return moves;
-    }
-    let greater_div = require_price_div(ctx.prices, "Greater Exalted Orb", warnings);
-    let perfect_div = if mode == MoveGenMode::Full && ctx.parsed.ilvl >= 50 {
-        ctx.prices.price_div("Perfect Exalted Orb")
-    } else {
-        None
-    };
-    if greater_div.is_none() && perfect_div.is_none() {
-        return moves;
-    }
-    for (side, other) in ctx.sides() {
-        if side.open_slots() == 0 {
-            continue;
-        }
-        let omen = (other.open_slots() > 0).then(|| side.exaltation_omen());
-        let omen_div = match omen {
-            None => 0.0,
-            Some(name) => match require_price_div(ctx.prices, name, warnings) {
-                Some(div) => div,
-                None => continue,
-            },
-        };
-        let slot = side.next_slot();
-        let side_short = if side.is_prefix() { "Sinistral" } else { "Dextral" };
-        if let Some(orb_div) = greater_div
-            && let Some(ev) = ctx.draw_one(side.key, None, false, "Exalt")
-        {
-            let mut plan_steps = vec![format!("Slam Greater Exalted Orb into open {slot} (min ilvl 35)")];
-            plan_steps.extend(format_top_odds_line(&ev));
-            moves.push(CandidateMove {
-                move_id: format!("exalt_open_{}", side.letter.to_ascii_lowercase()),
-                short_name: match omen {
-                    Some(_) => format!("{side_short} + Gr. Exalt ({})", side.letter),
-                    None => format!("Greater Exalt ({})", side.letter),
-                },
-                action_label: match omen {
-                    Some(omen) => format!("{omen} + Greater Exalted Orb ({slot})"),
-                    None => format!("Greater Exalted Orb (0 Omen — {slot})"),
-                },
-                badge: "EXALT".to_string(),
-                target_slot: slot.clone(),
-                target_mod: format!("Open {} ({} mods)", side.title, ev.pool_size),
-                cost_div: round_4dp(orb_div + omen_div),
-                is_zero_risk: true,
-                outcomes: ev.outcomes,
-                plan_steps,
-                top_mod_odds: ev.top_mod_odds,
-                ..Default::default()
-            });
-        }
-        if let Some(perf_div) = perfect_div
-            && let Some(ev) = ctx.draw_one_min_ilvl(side.key, 50, None, false, "Perf Exalt")
-        {
-            let mut plan_steps = vec![format!("Slam Perfect Exalted Orb into open {slot} (min ilvl 50)")];
-            plan_steps.extend(format_top_odds_line(&ev));
-            moves.push(CandidateMove {
-                move_id: format!("perfect_exalt_open_{}", side.letter.to_ascii_lowercase()),
-                short_name: match omen {
-                    Some(_) => format!("{side_short} + Perf. Exalt ({})", side.letter),
-                    None => format!("Perfect Exalt ({})", side.letter),
-                },
-                action_label: match omen {
-                    Some(omen) => format!("{omen} + Perfect Exalted Orb ({slot}, min ilvl 50)"),
-                    None => format!("Perfect Exalted Orb (0 Omen — {slot}, min ilvl 50)"),
-                },
-                badge: "EXALT".to_string(),
-                target_slot: slot,
-                target_mod: format!("Open {} ({} mods, min i50)", side.title, ev.pool_size),
-                cost_div: round_4dp(perf_div + omen_div),
-                is_zero_risk: true,
-                outcomes: ev.outcomes,
-                plan_steps,
-                top_mod_odds: ev.top_mod_odds,
-                ..Default::default()
-            });
-        }
-    }
-    moves
+    super::magic_grades::open_slot_exalt_moves(ctx, mode, warnings)
 }
 
 /// Shared PoE2 1.0 jewellery Catalyst quality context for `Omen of Catalysing Exaltation`
@@ -971,13 +890,9 @@ pub(super) fn greater_exaltation_with_mode(
     let Some(ge_omen_div) = ctx.prices.price_div("Omen of Greater Exaltation") else {
         return moves;
     };
-    let greater_div = ctx.prices.price_div("Greater Exalted Orb");
-    let perfect_div = if mode == MoveGenMode::Full && ctx.parsed.ilvl >= 50 {
-        ctx.prices.price_div("Perfect Exalted Orb")
-    } else {
-        None
-    };
-    if greater_div.is_none() && perfect_div.is_none() {
+    let ((base_orb_name, base_min_ilvl, base_div), perfect_div) =
+        super::magic_grades::resolve_exaltation_orbs(ctx, mode);
+    if base_div.is_none() && perfect_div.is_none() {
         return moves;
     }
 
@@ -988,7 +903,7 @@ pub(super) fn greater_exaltation_with_mode(
             _ => None,
         };
         for (orb_name, min_ilvl, orb_div_opt, id_pfx, verb, is_perfect) in [
-            ("Greater Exalted Orb", 35u8, greater_div, "greater_exaltation", "2x Exalt", false),
+            (base_orb_name, base_min_ilvl, base_div, "greater_exaltation", "2x Exalt", false),
             (
                 "Perfect Exalted Orb",
                 50u8,

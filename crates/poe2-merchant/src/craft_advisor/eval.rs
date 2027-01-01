@@ -13,6 +13,9 @@
 use crate::craft_advisor::confidence::{
     collect_policy_action_term_confs, propagate_policy_confidences,
 };
+#[path = "eval_expand.rs"]
+mod eval_expand;
+use eval_expand::{DeepHopContext, ExpandedState, PendingExpand, select_deep_hop_candidates};
 use crate::craft_advisor::moves::{
     CandidateMove, CandidateOutcome, MoveGenMode, OutcomeAlgebra, generate_candidate_moves_with_mode,
 };
@@ -561,7 +564,7 @@ fn round_4dp(v: f64) -> f64 {
     }
 }
 
-fn classify_setup_tier(cand: &CandidateMove) -> u8 {
+pub(super) fn classify_setup_tier(cand: &CandidateMove) -> u8 {
     let b = &cand.badge;
     let is_fm_setup = cand.move_id == "forgemark_2x"
         || cand.move_id == "forgemark_2x_p"
@@ -1008,28 +1011,6 @@ where
     //    `MAX_CONTINUATION_STATES`, `MAX_POLICY_STATES - 1`, and `MAX_CONTINUATION_OUTCOMES`) so
     //    ANY multi-step chain (`2, 3, 4, 5+` steps, including locally-negative intermediate setups)
     //    AND ANY multi-node cycle (`s0 -> s1 -> s2 -> s0`) merges into one shared induced MDP graph.
-    struct ExpandedState {
-        canon_hash: String,
-        raw_norm_hash: String,
-        text: String,
-        est_v0: f64,
-        /// `0` = pure setup (`FRACTURE`/`ASTRID`/`ANNUL`/`ABYSS`/`exalt_open`), `1` = `forgemark_2x`, `2` = regular.
-        setup_tier: u8,
-        reach_prob: f64,
-        m2_cands: Vec<CandidateMove>,
-    }
-
-    struct PendingExpand {
-        canon_hash: String,
-        raw_norm_hash: String,
-        text: String,
-        est_v0: f64,
-        raw_ml_div: Option<f64>,
-        setup_tier: u8,
-        priority_prob: f64,
-        is_deterministic_setup: bool,
-    }
-
     let max_expand = MAX_CONTINUATION_STATES.min(MAX_POLICY_STATES.saturating_sub(1));
     let mut queued_hashes: HashSet<String> = HashSet::with_capacity(max_expand + 8);
     let mut states: Vec<ExpandedState> = Vec::with_capacity(max_expand);
@@ -1216,6 +1197,8 @@ where
                 setup_tier,
                 priority_prob: p,
                 is_deterministic_setup: is_det_setup,
+                is_magic_augment_child: false,
+                magic_aug_parent_prob: 0.0,
             });
             pending_hop1.len() < cap_limit
         };
@@ -1493,92 +1476,26 @@ where
         {
             break;
         }
-        let hop_cap = MAX_DEEP_STATES_PER_HOP.min(rem_states);
-        let mut deep_candidates: Vec<PendingExpand> = Vec::new();
-        let mut deep_seen: HashSet<String> = HashSet::new();
-
-        for parent in &states[prev_layer_range.clone()] {
-            let parent_v0 = v0_by_canon_hash
-                .get(&parent.canon_hash)
-                .copied()
-                .unwrap_or(parent.est_v0);
-            for m2 in &parent.m2_cands {
-                if m2.move_id == "stop"
-                    || m2.move_id.starts_with("mdp_")
-                    || matches!(m2.badge.to_ascii_uppercase().as_str(), "STOP" | "FINISH" | "CYCLE" | "MDP")
-                {
-                    continue;
-                }
-                let prob_sum: f64 = m2
-                    .outcomes
-                    .iter()
-                    .map(|o| if o.prob.is_finite() && o.prob > 0.0 { o.prob } else { 0.0 })
-                    .sum();
-                let prob_norm = if prob_sum > 1e-9 { prob_sum } else { 1.0 };
-                let move_tier = classify_setup_tier(m2);
-                let min_prob = if m2.outcomes.len() > 8 { 0.08 } else { 0.02 };
-
-                for out in &m2.outcomes {
-                    if out.fixed_value_div.is_some() {
-                        continue;
-                    }
-                    let p = if out.prob.is_finite() && out.prob > 0.0 {
-                        out.prob / prob_norm
-                    } else {
-                        0.0
-                    };
-                    if p < min_prob {
-                        continue;
-                    }
-                    let Some(ref txt) = out.synthesized_text else {
-                        continue;
-                    };
-                    let ch = canonical_state_hash(txt);
-                    if ch == root_canon_hash
-                        || queued_hashes.contains(&ch)
-                        || !deep_seen.insert(ch.clone())
-                    {
-                        continue;
-                    }
-                    let est_v0 = v0_by_canon_hash.get(&ch).copied().unwrap_or(parent_v0);
-                    let raw_norm = normalize_ctrl_alt_c_for_poe2price(txt);
-                    let raw_norm_hash = hash_item_text(&raw_norm);
-                    let is_det_setup = m2.outcomes.len() == 1
-                        && p >= 0.999
-                        && !is_buyer_accessible_one_way_conversion(m2);
-                    let raw_ml_div = raw_ml_by_canon_hash.get(&ch).copied();
-                    deep_candidates.push(PendingExpand {
-                        canon_hash: ch,
-                        raw_norm_hash,
-                        text: txt.clone(),
-                        est_v0,
-                        raw_ml_div,
-                        setup_tier: move_tier,
-                        priority_prob: parent.reach_prob * p,
-                        is_deterministic_setup: is_det_setup,
-                    });
-                }
-            }
-        }
-
-        if deep_candidates.is_empty() {
+        let deep_ctx = DeepHopContext {
+            root_canon_hash: &root_canon_hash,
+            v0_by_canon_hash: &v0_by_canon_hash,
+            raw_ml_by_canon_hash: &raw_ml_by_canon_hash,
+        };
+        let (selected, has_magic_aug) = select_deep_hop_candidates(
+            &states[prev_layer_range.clone()],
+            &deep_ctx,
+            &mut queued_hashes,
+            MAX_DEEP_STATES_PER_HOP,
+            rem_states,
+        );
+        if selected.is_empty() {
             break;
         }
-        // Deterministic priority order: setup/unlocking moves first (preserving locally-negative
-        // intermediate states!), then higher est_v0 (preventing weaker-tier orbs from starving
-        // higher-tier orbs), then higher transition probability, then hash.
-        deep_candidates.sort_by(|a, b| {
-            a.setup_tier
-                .cmp(&b.setup_tier)
-                .then_with(|| b.est_v0.total_cmp(&a.est_v0))
-                .then_with(|| b.priority_prob.total_cmp(&a.priority_prob))
-                .then_with(|| a.canon_hash.cmp(&b.canon_hash))
-        });
-        let selected: Vec<PendingExpand> = deep_candidates
-            .into_iter()
-            .take(hop_cap + 2)
-            .filter(|t| queued_hashes.insert(t.canon_hash.clone()))
-            .collect();
+        let hop_cap = if has_magic_aug {
+            20usize.min(rem_states)
+        } else {
+            MAX_DEEP_STATES_PER_HOP.min(rem_states)
+        };
         let new_states = expand_batch(&selected, hop_cap);
         if new_states.is_empty() {
             break;
@@ -1588,9 +1505,14 @@ where
         prev_layer_range = start_idx..states.len();
         search_depth_reached = (hop + 1).max(search_depth_reached);
 
+        let deep_outcomes_cap = if has_magic_aug {
+            160usize.min(MAX_CONTINUATION_OUTCOMES)
+        } else {
+            MAX_DEEP_OUTCOMES_PER_HOP
+        };
         price_layer_outcomes(
             &states[prev_layer_range.clone()],
-            MAX_DEEP_OUTCOMES_PER_HOP,
+            deep_outcomes_cap,
             &mut v0_by_canon_hash,
             &mut raw_ml_by_canon_hash,
             &mut conf_by_canon_hash,
