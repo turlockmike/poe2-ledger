@@ -1545,17 +1545,39 @@ pub(super) fn optimal_mdp_move(ctx: &MoveContext) -> Option<CandidateMove> {
     }
     let slot_db = ctx.pdb.slot_db(&parsed.slot_key)?;
 
+    // Ground the uncorrupted Normal crafting base cost for THIS EXACT `(base_type, ilvl, sockets)`
+    // from `normal_base_prices.json` when available (preventing a slot archetype learned on a
+    // cheaper 1S base or a pricier top-tier base from distorting Transmute/Augment/Restart math).
+    let now_s = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let grounded_normal_base_div: Option<f64> = ctx
+        .normal_bases
+        .lookup(
+            &parsed.base_type,
+            &parsed.slot_key,
+            parsed.ilvl,
+            parsed.sockets,
+            parsed.quality,
+            now_s,
+        )
+        .map(|hit| hit.fair_div)
+        .filter(|v| v.is_finite() && *v > 0.0);
+
     let mut best_choice: Option<(f64, CandidateMove)> = None;
     let mut seen_target_sigs: std::collections::HashSet<Vec<(String, String, u8)>> =
         std::collections::HashSet::new();
 
     for arch in &slot_model.archetypes {
+        let effective_base_cost_div = grounded_normal_base_div
+            .unwrap_or(arch.base_cost_div)
+            .max(0.05);
         if parsed.sockets < arch.min_sockets
             || arch.target_families.len() < 2
             || arch.target_families.len() > 3
             || !arch.market_price_div.is_finite()
             || !arch.base_cost_div.is_finite()
-            || arch.market_price_div <= arch.base_cost_div * 2.0
+            || arch.market_price_div <= effective_base_cost_div * 2.0
         {
             continue;
         }
@@ -1610,12 +1632,14 @@ pub(super) fn optimal_mdp_move(ctx: &MoveContext) -> Option<CandidateMove> {
             arch.market_price_div
         };
         if !effective_target_div.is_finite()
-            || effective_target_div <= arch.base_cost_div * 2.0
+            || effective_target_div <= effective_base_cost_div * 2.0
             || effective_target_div <= ctx.root_div + 0.05
         {
             continue;
         }
-        if frac_count >= 1 {
+        if frac_count == 0 {
+            start_cfg.base_cost_div = effective_base_cost_div;
+        } else {
             start_cfg.base_cost_div = (effective_target_div * 100.0).max(10_000.0);
         }
 
@@ -1623,7 +1647,7 @@ pub(super) fn optimal_mdp_move(ctx: &MoveContext) -> Option<CandidateMove> {
         // floor & >= 15% of finished archetype value) from being treated as bricked craft bases.
         let total_archetype_hits =
             (cur_state.hit_mask.count_ones() as usize) + mapped.matched_frac_hits;
-        let offmeta_rare_cap = (arch.base_cost_div * 2.0)
+        let offmeta_rare_cap = (effective_base_cost_div * 2.0)
             .max(effective_target_div * 0.15)
             .max(2.0);
         if cur_state.rarity == RARITY_RARE
@@ -1743,7 +1767,7 @@ pub(super) fn optimal_mdp_move(ctx: &MoveContext) -> Option<CandidateMove> {
                 // base-salvage share (`fresh_base_value_div / 3.0`), NEVER the multi-step crafting
                 // profit (`V_target - V*(fresh_base)`) which can be earned directly by buying a
                 // fresh base on Trade2 without sacrificing 3 bricks.
-                let fresh_base_value_div = round_4dp(arch.base_cost_div.max(0.0));
+                let fresh_base_value_div = round_4dp(effective_base_cost_div.max(0.0));
                 let salvage_div = round_4dp(poe2_craft_sim::recycle_3_to_1_salvage_value(
                     fresh_base_value_div,
                     true,
@@ -1823,7 +1847,7 @@ pub(super) fn optimal_mdp_move(ctx: &MoveContext) -> Option<CandidateMove> {
                     // (`recycle_3_to_1_salvage_value`, 1/3 of base floor capped at current value;
                     // zero arbitrary 0.50 heuristics).
                     let salvage_floor = poe2_craft_sim::recycle_3_to_1_salvage_value(
-                        arch.base_cost_div.min(ctx.root_div).max(0.0),
+                        effective_base_cost_div.min(ctx.root_div).max(0.0),
                         true,
                         parsed.corrupted,
                         0.0,

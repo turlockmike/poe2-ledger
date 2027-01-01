@@ -5503,6 +5503,22 @@
     odds 0.000400 +24% to Chaos Resistance worth 15.0075
     odds 0.000000 Recover 2% of maximum Life on Kill (lord) worth 15.0075
     odds 0.000000 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
+  desecrate_open_both | DESECRATE | Preserved Collarbone (50/50 P/S) | Preserved Collarbone (0 Omen — 50/50 Open Prefix/Suffix) | P/S+ | Open P/S (16 mods) | 0.0667d | zero risk
+    hit  0.400055 Unveil +57 to maximum Mana | +[+57 to maximum Mana (desecrated)]
+    hit  0.087248 Mid Adds 22 to 34 Fire damage to Attacks | +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
+    miss 0.012697 Miss Minions deal 23% increased Damage | removes x1.0000 | +[Minions deal 23% increased Damage (desecrated)]
+    hit  0.393539 Unveil 10% increased Light Radius | +[10% increased Light Radius (desecrated)]
+    hit  0.077446 Mid +43% to Cold Resistance | +[+43% to Cold Resistance (desecrated)]
+    miss 0.029015 Miss +15% to all Elemental Resistances | removes x1.0000 | +[+15% to all Elemental Resistances (desecrated)]
+    step Apply Preserved Collarbone with 0 Necromancy Omen (50/50 Prefix/Suffix, 0% risk to existing mods)
+    step Unveil best of 3 options at Well of Souls
+    step Estimated odds from the poe2db pool (16 mods; assumes Well of Souls split, equal Desecrated weights, 50/50 side): +57 to maximum Mana (40.0%) · 10% increased Light Radius (39.4%) · Adds 22 to 34 Fire damage to Attacks (8.7%) · +43% to Cold Resistance (7.8%)
+    odds 0.400100 +57 to maximum Mana worth 15.0075
+    odds 0.393600 10% increased Light Radius worth 15.0075
+    odds 0.087300 Adds 22 to 34 Fire damage to Attacks worth 15.0075
+    odds 0.077500 +43% to Cold Resistance worth 15.0075
+    odds 0.019100 +15% to all Elemental Resistances worth 15.0075
+    odds 0.009500 Minions deal 23% increased Damage worth 15.0075
   exalt_open_p | EXALT | Sinistral + Gr. Exalt (P) | Omen of Sinistral Exaltation + Greater Exalted Orb (P3) | P3 | Open Prefix (3 mods) | 0.1156d | zero risk
     hit  0.483871 Exalt +57 to maximum Mana | +[+57 to maximum Mana]
     hit  0.387097 Mid Adds 22 to 34 Fire damage to Attacks | +[Adds 22 to 34 Fire damage to Attacks]
@@ -5857,6 +5873,22 @@
     odds 0.000400 +24% to Chaos Resistance worth 15.0075
     odds 0.000000 Recover 2% of maximum Life on Kill (lord) worth 15.0075
     odds 0.000000 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
+  desecrate_open_both | DESECRATE | Preserved Collarbone (50/50 P/S) | Preserved Collarbone (0 Omen — 50/50 Open Prefix/Suffix) | P/S+ | Open P/S (16 mods) | 0.0667d | zero risk
+    hit  0.400055 Unveil +57 to maximum Mana | +[+57 to maximum Mana (desecrated)]
+    hit  0.087248 Mid Adds 22 to 34 Fire damage to Attacks | +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
+    miss 0.012697 Miss Minions deal 23% increased Damage | removes x1.0000 | +[Minions deal 23% increased Damage (desecrated)]
+    hit  0.393539 Unveil 10% increased Light Radius | +[10% increased Light Radius (desecrated)]
+    hit  0.077446 Mid +43% to Cold Resistance | +[+43% to Cold Resistance (desecrated)]
+    miss 0.029015 Miss +15% to all Elemental Resistances | removes x1.0000 | +[+15% to all Elemental Resistances (desecrated)]
+    step Apply Preserved Collarbone with 0 Necromancy Omen (50/50 Prefix/Suffix, 0% risk to existing mods)
+    step Unveil best of 3 options at Well of Souls
+    step Estimated odds from the poe2db pool (16 mods; assumes Well of Souls split, equal Desecrated weights, 50/50 side): +57 to maximum Mana (40.0%) · 10% increased Light Radius (39.4%) · Adds 22 to 34 Fire damage to Attacks (8.7%) · +43% to Cold Resistance (7.8%)
+    odds 0.400100 +57 to maximum Mana worth 15.0075
+    odds 0.393600 10% increased Light Radius worth 15.0075
+    odds 0.087300 Adds 22 to 34 Fire damage to Attacks worth 15.0075
+    odds 0.077500 +43% to Cold Resistance worth 15.0075
+    odds 0.019100 +15% to all Elemental Resistances worth 15.0075
+    odds 0.009500 Minions deal 23% increased Damage worth 15.0075
   exalt_open_p | EXALT | Sinistral + Gr. Exalt (P) | Omen of Sinistral Exaltation + Greater Exalted Orb (P3) | P3 | Open Prefix (3 mods) | 0.1156d | zero risk
     hit  0.483871 Exalt +57 to maximum Mana | +[+57 to maximum Mana]
     hit  0.387097 Mid Adds 22 to 34 Fire damage to Attacks | +[Adds 22 to 34 Fire damage to Attacks]
@@ -6221,6 +6253,22 @@
     odds 0.000400 +24% to Chaos Resistance worth 1.0005
     odds 0.000000 Recover 2% of maximum Life on Kill (lord) worth 1.0005
     odds 0.000000 +15% to Lightning and Chaos Resistances (lord) worth 1.0005
+  desecrate_open_both | DESECRATE | Preserved Collarbone (50/50 P/S) | Preserved Collarbone (0 Omen — 50/50 Open Prefix/Suffix) | P/S+ | Open P/S (16 mods) | 0.0667d | zero risk
+    hit  0.400055 Unveil +57 to maximum Mana | +[+57 to maximum Mana (desecrated)]
+    hit  0.087248 Mid Adds 22 to 34 Fire damage to Attacks | +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
+    miss 0.012697 Miss Minions deal 23% increased Damage | removes x1.0000 | +[Minions deal 23% increased Damage (desecrated)]
+    hit  0.393539 Unveil 10% increased Light Radius | +[10% increased Light Radius (desecrated)]
+    hit  0.077446 Mid +43% to Cold Resistance | +[+43% to Cold Resistance (desecrated)]
+    miss 0.029015 Miss +15% to all Elemental Resistances | removes x1.0000 | +[+15% to all Elemental Resistances (desecrated)]
+    step Apply Preserved Collarbone with 0 Necromancy Omen (50/50 Prefix/Suffix, 0% risk to existing mods)
+    step Unveil best of 3 options at Well of Souls
+    step Estimated odds from the poe2db pool (16 mods; assumes Well of Souls split, equal Desecrated weights, 50/50 side): +57 to maximum Mana (40.0%) · 10% increased Light Radius (39.4%) · Adds 22 to 34 Fire damage to Attacks (8.7%) · +43% to Cold Resistance (7.8%)
+    odds 0.400100 +57 to maximum Mana worth 1.0005
+    odds 0.393600 10% increased Light Radius worth 1.0005
+    odds 0.087300 Adds 22 to 34 Fire damage to Attacks worth 1.0005
+    odds 0.077500 +43% to Cold Resistance worth 1.0005
+    odds 0.019100 +15% to all Elemental Resistances worth 1.0005
+    odds 0.009500 Minions deal 23% increased Damage worth 1.0005
   exalt_open_p | EXALT | Sinistral + Gr. Exalt (P) | Omen of Sinistral Exaltation + Greater Exalted Orb (P3) | P3 | Open Prefix (3 mods) | 0.1156d | zero risk
     hit  0.483871 Exalt +57 to maximum Mana | +[+57 to maximum Mana]
     hit  0.387097 Mid Adds 22 to 34 Fire damage to Attacks | +[Adds 22 to 34 Fire damage to Attacks]
@@ -6465,7 +6513,7 @@
   without omen of the liege: -[desecrate_amanamu_open_p] +[] Live price missing for Omen of the Liege — dependent move skipped
   without omen of the sovereign: -[desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s] +[] Live price missing for Omen of the Sovereign — dependent move skipped
   without perfect exalted orb: -[perfect_exalt_open_p perfect_exalt_open_s perfect_greater_exaltation_ps catalysed_perfect_exalt_open_p catalysed_perfect_exalt_open_s catalysed_perfect_greater_exaltation_ps] +[] 
-  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_kurgal_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
+  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_kurgal_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s desecrate_open_both] +[] Live price missing for Preserved Collarbone — dependent move skipped
   without void flux: -[void_flux] +[] Live price missing for Void Flux — dependent move skipped
 == quiver_one_life, base
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
@@ -6835,6 +6883,22 @@
     odds 0.000600 +24% to Chaos Resistance worth 15.0075
     odds 0.000000 Recover 2% of maximum Life on Kill (lord) worth 15.0075
     odds 0.000000 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
+  desecrate_open_both | DESECRATE | Preserved Collarbone (50/50 P/S) | Preserved Collarbone (0 Omen — 50/50 Open Prefix/Suffix) | P/S+ | Open P/S (17 mods) | 0.0667d | zero risk
+    hit  0.303782 Unveil Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
+    hit  0.060388 Mid +84 to maximum Life | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+84 to maximum Life (desecrated)]
+    miss 0.135830 Miss +44 to maximum Energy Shield | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+44 to maximum Energy Shield (desecrated)]
+    hit  0.455925 Unveil 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[10% increased Light Radius (desecrated)]
+    hit  0.031675 Mid +15% to all Elemental Resistances | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+15% to all Elemental Resistances (desecrated)]
+    miss 0.012400 Miss +24% to Chaos Resistance | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+24% to Chaos Resistance (desecrated)]
+    step Apply Preserved Collarbone with 0 Necromancy Omen (50/50 Prefix/Suffix, 0% risk to existing mods)
+    step Unveil best of 3 options at Well of Souls
+    step Estimated odds from the poe2db pool (17 mods; assumes Well of Souls split, equal Desecrated weights, 50/50 side): 10% increased Light Radius (45.6%) · Adds 22 to 34 Fire damage to Attacks (30.4%) · +44 to maximum Energy Shield (6.9%) · +84 to maximum Life (6.0%)
+    odds 0.456000 10% increased Light Radius worth 15.0075
+    odds 0.303800 Adds 22 to 34 Fire damage to Attacks worth 15.0075
+    odds 0.069200 +44 to maximum Energy Shield worth 15.0075
+    odds 0.060400 +84 to maximum Life worth 15.0075
+    odds 0.043600 Minions deal 23% increased Damage worth 15.0075
+    odds 0.031700 +15% to all Elemental Resistances worth 15.0075
   exalt_open_p | EXALT | Sinistral + Gr. Exalt (P) | Omen of Sinistral Exaltation + Greater Exalted Orb (P2) | P2 | Open Prefix (5 mods) | 0.1156d | zero risk
     hit  0.324324 Exalt Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[Adds 22 to 34 Fire damage to Attacks]
     hit  0.162162 Mid +84 to maximum Life | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+84 to maximum Life]
@@ -7182,6 +7246,22 @@
     odds 0.000600 +24% to Chaos Resistance worth 15.0075
     odds 0.000000 Recover 2% of maximum Life on Kill (lord) worth 15.0075
     odds 0.000000 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
+  desecrate_open_both | DESECRATE | Preserved Collarbone (50/50 P/S) | Preserved Collarbone (0 Omen — 50/50 Open Prefix/Suffix) | P/S+ | Open P/S (17 mods) | 0.0667d | zero risk
+    hit  0.145091 Unveil +44 to maximum Energy Shield | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+44 to maximum Energy Shield (desecrated)]
+    hit  0.281285 Mid +64 to maximum Life | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+64 to maximum Life (desecrated)]
+    miss 0.073625 Miss Adds 22 to 34 Fire damage to Attacks | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
+    hit  0.455925 Unveil 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[10% increased Light Radius (desecrated)]
+    hit  0.031675 Mid +15% to all Elemental Resistances | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+15% to all Elemental Resistances (desecrated)]
+    miss 0.012400 Miss +24% to Chaos Resistance | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+24% to Chaos Resistance (desecrated)]
+    step Apply Preserved Collarbone with 0 Necromancy Omen (50/50 Prefix/Suffix, 0% risk to existing mods)
+    step Unveil best of 3 options at Well of Souls
+    step Estimated odds from the poe2db pool (17 mods; assumes Well of Souls split, equal Desecrated weights, 50/50 side): +44 to maximum Energy Shield (14.5%) · +84 to maximum Life (28.1%) · 10% increased Light Radius (45.6%) · Adds 22 to 34 Fire damage to Attacks (6.2%)
+    odds 0.145100 +44 to maximum Energy Shield worth 90.0000
+    odds 0.281300 +84 to maximum Life worth 45.0000
+    odds 0.456000 10% increased Light Radius worth 15.0075
+    odds 0.062500 Adds 22 to 34 Fire damage to Attacks worth 15.0075
+    odds 0.031700 +15% to all Elemental Resistances worth 15.0075
+    odds 0.009200 +24% to Chaos Resistance worth 15.0075
   exalt_open_p | EXALT | Sinistral + Gr. Exalt (P) | Omen of Sinistral Exaltation + Greater Exalted Orb (P2) | P2 | Open Prefix (5 mods) | 0.1156d | zero risk
     hit  0.135135 Exalt +44 to maximum Energy Shield | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+44 to maximum Energy Shield]
     hit  0.432432 Mid +64 to maximum Life | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+64 to maximum Life]
@@ -7560,6 +7640,22 @@
     odds 0.000600 +24% to Chaos Resistance worth 1.0005
     odds 0.000000 Recover 2% of maximum Life on Kill (lord) worth 1.0005
     odds 0.000000 +15% to Lightning and Chaos Resistances (lord) worth 1.0005
+  desecrate_open_both | DESECRATE | Preserved Collarbone (50/50 P/S) | Preserved Collarbone (0 Omen — 50/50 Open Prefix/Suffix) | P/S+ | Open P/S (17 mods) | 0.0667d | zero risk
+    hit  0.303782 Unveil Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
+    hit  0.060388 Mid +84 to maximum Life | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+84 to maximum Life (desecrated)]
+    miss 0.135830 Miss +44 to maximum Energy Shield | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+44 to maximum Energy Shield (desecrated)]
+    hit  0.455925 Unveil 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[10% increased Light Radius (desecrated)]
+    hit  0.031675 Mid +15% to all Elemental Resistances | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+15% to all Elemental Resistances (desecrated)]
+    miss 0.012400 Miss +24% to Chaos Resistance | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+24% to Chaos Resistance (desecrated)]
+    step Apply Preserved Collarbone with 0 Necromancy Omen (50/50 Prefix/Suffix, 0% risk to existing mods)
+    step Unveil best of 3 options at Well of Souls
+    step Estimated odds from the poe2db pool (17 mods; assumes Well of Souls split, equal Desecrated weights, 50/50 side): 10% increased Light Radius (45.6%) · Adds 22 to 34 Fire damage to Attacks (30.4%) · +44 to maximum Energy Shield (6.9%) · +84 to maximum Life (6.0%)
+    odds 0.456000 10% increased Light Radius worth 1.0005
+    odds 0.303800 Adds 22 to 34 Fire damage to Attacks worth 1.0005
+    odds 0.069200 +44 to maximum Energy Shield worth 1.0005
+    odds 0.060400 +84 to maximum Life worth 1.0005
+    odds 0.043600 Minions deal 23% increased Damage worth 1.0005
+    odds 0.031700 +15% to all Elemental Resistances worth 1.0005
   exalt_open_p | EXALT | Sinistral + Gr. Exalt (P) | Omen of Sinistral Exaltation + Greater Exalted Orb (P2) | P2 | Open Prefix (5 mods) | 0.1156d | zero risk
     hit  0.324324 Exalt Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[Adds 22 to 34 Fire damage to Attacks]
     hit  0.162162 Mid +84 to maximum Life | -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+55(50-65) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Mana] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+84 to maximum Life]
@@ -7792,7 +7888,7 @@
   without omen of the liege: -[desecrate_amanamu_open_p] +[] Live price missing for Omen of the Liege — dependent move skipped
   without omen of the sovereign: -[desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s] +[] Live price missing for Omen of the Sovereign — dependent move skipped
   without perfect exalted orb: -[perfect_exalt_open_p perfect_exalt_open_s perfect_greater_exaltation_mixed perfect_greater_exaltation_sin_2p catalysed_perfect_exalt_open_p catalysed_perfect_exalt_open_s catalysed_perfect_greater_exaltation_mixed catalysed_perfect_greater_exaltation_sin_2p] +[] 
-  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_kurgal_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
+  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_kurgal_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s desecrate_open_both] +[] Live price missing for Preserved Collarbone — dependent move skipped
   without void flux: -[void_flux] +[] Live price missing for Void Flux — dependent move skipped
 == ring_open_prefixes, base
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
@@ -8821,6 +8917,22 @@
     odds 0.000400 +24% to Chaos Resistance worth 15.0075
     odds 0.000000 Recover 2% of maximum Life on Kill (lord) worth 15.0075
     odds 0.000000 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
+  desecrate_open_both | DESECRATE | Preserved Collarbone (50/50 P/S) | Preserved Collarbone (0 Omen — 50/50 Open Prefix/Suffix) | P/S+ | Open P/S (17 mods) | 0.0667d | zero risk
+    hit  0.345649 Unveil +57 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+57 to maximum Mana (desecrated)]
+    hit  0.117819 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
+    miss 0.036531 Miss +44 to maximum Energy Shield | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+44 to maximum Energy Shield (desecrated)]
+    hit  0.393539 Unveil 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[10% increased Light Radius (desecrated)]
+    hit  0.077446 Mid +43% to Cold Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+43% to Cold Resistance (desecrated)]
+    miss 0.029015 Miss +15% to all Elemental Resistances | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+15% to all Elemental Resistances (desecrated)]
+    step Apply Preserved Collarbone with 0 Necromancy Omen (50/50 Prefix/Suffix, 0% risk to existing mods)
+    step Unveil best of 3 options at Well of Souls
+    step Estimated odds from the poe2db pool (17 mods; assumes Well of Souls split, equal Desecrated weights, 50/50 side): 10% increased Light Radius (39.4%) · +57 to maximum Mana (34.6%) · Adds 22 to 34 Fire damage to Attacks (11.8%) · +43% to Cold Resistance (7.8%)
+    odds 0.393600 10% increased Light Radius worth 15.0075
+    odds 0.345700 +57 to maximum Mana worth 15.0075
+    odds 0.117800 Adds 22 to 34 Fire damage to Attacks worth 15.0075
+    odds 0.077500 +43% to Cold Resistance worth 15.0075
+    odds 0.025200 +44 to maximum Energy Shield worth 15.0075
+    odds 0.019100 +15% to all Elemental Resistances worth 15.0075
   exalt_open_p | EXALT | Sinistral + Gr. Exalt (P) | Omen of Sinistral Exaltation + Greater Exalted Orb (P2) | P2 | Open Prefix (4 mods) | 0.1156d | zero risk
     hit  0.416667 Exalt +57 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+57 to maximum Mana]
     hit  0.333333 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[Adds 22 to 34 Fire damage to Attacks]
@@ -9214,6 +9326,21 @@
     odds 0.000400 +24% to Chaos Resistance worth 15.0075
     odds 0.000000 Recover 2% of maximum Life on Kill (lord) worth 15.0075
     odds 0.000000 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
+  desecrate_open_both | DESECRATE | Preserved Collarbone (50/50 P/S) | Preserved Collarbone (0 Omen — 50/50 Open Prefix/Suffix) | P/S+ | Open P/S (17 mods) | 0.0667d | zero risk
+    hit  0.147720 Unveil +44 to maximum Energy Shield | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+44 to maximum Energy Shield (desecrated)]
+    miss 0.352280 Miss +57 to maximum Mana | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+57 to maximum Mana (desecrated)]
+    hit  0.393539 Unveil 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[10% increased Light Radius (desecrated)]
+    hit  0.077446 Mid +43% to Cold Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+43% to Cold Resistance (desecrated)]
+    miss 0.029015 Miss +15% to all Elemental Resistances | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+15% to all Elemental Resistances (desecrated)]
+    step Apply Preserved Collarbone with 0 Necromancy Omen (50/50 Prefix/Suffix, 0% risk to existing mods)
+    step Unveil best of 3 options at Well of Souls
+    step Estimated odds from the poe2db pool (17 mods; assumes Well of Souls split, equal Desecrated weights, 50/50 side): +44 to maximum Energy Shield (14.8%) · 10% increased Light Radius (39.4%) · +57 to maximum Mana (27.5%) · +43% to Cold Resistance (7.8%)
+    odds 0.147700 +44 to maximum Energy Shield worth 90.0000
+    odds 0.393600 10% increased Light Radius worth 15.0075
+    odds 0.275200 +57 to maximum Mana worth 15.0075
+    odds 0.077500 +43% to Cold Resistance worth 15.0075
+    odds 0.065700 Adds 22 to 34 Fire damage to Attacks worth 15.0075
+    odds 0.019100 +15% to all Elemental Resistances worth 15.0075
   exalt_open_p | EXALT | Sinistral + Gr. Exalt (P) | Omen of Sinistral Exaltation + Greater Exalted Orb (P2) | P2 | Open Prefix (4 mods) | 0.1156d | zero risk
     hit  0.138889 Exalt +44 to maximum Energy Shield | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+44 to maximum Energy Shield]
     miss 0.861111 Miss +57 to maximum Mana | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+57 to maximum Mana]
@@ -9595,6 +9722,22 @@
     odds 0.000400 +24% to Chaos Resistance worth 1.0005
     odds 0.000000 Recover 2% of maximum Life on Kill (lord) worth 1.0005
     odds 0.000000 +15% to Lightning and Chaos Resistances (lord) worth 1.0005
+  desecrate_open_both | DESECRATE | Preserved Collarbone (50/50 P/S) | Preserved Collarbone (0 Omen — 50/50 Open Prefix/Suffix) | P/S+ | Open P/S (17 mods) | 0.0667d | zero risk
+    hit  0.345649 Unveil +57 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+57 to maximum Mana (desecrated)]
+    hit  0.117819 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
+    miss 0.036531 Miss +44 to maximum Energy Shield | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+44 to maximum Energy Shield (desecrated)]
+    hit  0.393539 Unveil 10% increased Light Radius | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[10% increased Light Radius (desecrated)]
+    hit  0.077446 Mid +43% to Cold Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+43% to Cold Resistance (desecrated)]
+    miss 0.029015 Miss +15% to all Elemental Resistances | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+15% to all Elemental Resistances (desecrated)]
+    step Apply Preserved Collarbone with 0 Necromancy Omen (50/50 Prefix/Suffix, 0% risk to existing mods)
+    step Unveil best of 3 options at Well of Souls
+    step Estimated odds from the poe2db pool (17 mods; assumes Well of Souls split, equal Desecrated weights, 50/50 side): 10% increased Light Radius (39.4%) · +57 to maximum Mana (34.6%) · Adds 22 to 34 Fire damage to Attacks (11.8%) · +43% to Cold Resistance (7.8%)
+    odds 0.393600 10% increased Light Radius worth 1.0005
+    odds 0.345700 +57 to maximum Mana worth 1.0005
+    odds 0.117800 Adds 22 to 34 Fire damage to Attacks worth 1.0005
+    odds 0.077500 +43% to Cold Resistance worth 1.0005
+    odds 0.025200 +44 to maximum Energy Shield worth 1.0005
+    odds 0.019100 +15% to all Elemental Resistances worth 1.0005
   exalt_open_p | EXALT | Sinistral + Gr. Exalt (P) | Omen of Sinistral Exaltation + Greater Exalted Orb (P2) | P2 | Open Prefix (4 mods) | 0.1156d | zero risk
     hit  0.416667 Exalt +57 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[+57 to maximum Mana]
     hit  0.333333 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Prefix Modifier "Snapshot" (Tier: 7) }] -[+45(40-54) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+45 to maximum Life] +[+38% to Fire Resistance] +[Adds 22 to 34 Fire damage to Attacks]
@@ -9874,7 +10017,7 @@
   without omen of the liege: -[desecrate_amanamu_open_p] +[] Live price missing for Omen of the Liege — dependent move skipped
   without omen of the sovereign: -[desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s] +[] Live price missing for Omen of the Sovereign — dependent move skipped
   without perfect exalted orb: -[perfect_exalt_open_p perfect_exalt_open_s perfect_greater_exaltation_mixed perfect_greater_exaltation_sin_2p perfect_greater_exaltation_dex_2s catalysed_perfect_exalt_open_p catalysed_perfect_exalt_open_s catalysed_perfect_greater_exaltation_mixed catalysed_perfect_greater_exaltation_sin_2p catalysed_perfect_greater_exaltation_dex_2s] +[] 
-  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_kurgal_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
+  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_kurgal_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s desecrate_open_both] +[] Live price missing for Preserved Collarbone — dependent move skipped
   without void flux: -[void_flux] +[] Live price missing for Void Flux — dependent move skipped
 == ring_already_desecrated, base
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
@@ -10879,6 +11022,18 @@
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Exact poe2db pool (1 mods): +3 to Level of all Minion Skills (100.0%)
     odds 1.000000 +3 to Level of all Minion Skills worth 15.0075
+  desecrate_open_both | DESECRATE | Preserved Collarbone (50/50 P/S) | Preserved Collarbone (0 Omen — 50/50 Open Prefix/Suffix) | P/S+ | Open P/S (6 mods) | 0.0667d | zero risk
+    hit  0.483812 Unveil +70 to Accuracy Rating | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+70 to Accuracy Rating (desecrated)]
+    hit  0.012988 Mid +45 to Spirit | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+45 to Spirit (desecrated)]
+    miss 0.003200 Miss 42% increased Energy Shield from Equipp... | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    hit  0.500000 Unveil +3 to Level of all Minion Skills | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+3 to Level of all Minion Skills (desecrated)]
+    step Apply Preserved Collarbone with 0 Necromancy Omen (50/50 Prefix/Suffix, 0% risk to existing mods)
+    step Unveil best of 3 options at Well of Souls
+    step Estimated odds from the poe2db pool (6 mods; assumes Well of Souls split, equal Desecrated weights, 50/50 side): +3 to Level of all Minion Skills (50.0%) · +70 to Accuracy Rating (48.4%) · +45 to Spirit (1.3%) · 42% increased Energy Shield from Equipp... (0.3%)
+    odds 0.500000 +3 to Level of all Minion Skills worth 15.0075
+    odds 0.483800 +70 to Accuracy Rating worth 15.0075
+    odds 0.013000 +45 to Spirit worth 15.0075
+    odds 0.003200 42% increased Energy Shield from Equipped Body Armour (lord) worth 15.0075
   exalt_open_p | EXALT | Sinistral + Gr. Exalt (P) | Omen of Sinistral Exaltation + Greater Exalted Orb (P2) | P2 | Open Prefix (2 mods) | 0.1156d | zero risk
     hit  0.823529 Exalt +70 to Accuracy Rating | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+70 to Accuracy Rating]
     miss 0.176471 Miss +45 to Spirit | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+45 to Spirit]
@@ -11145,6 +11300,18 @@
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Exact poe2db pool (1 mods): +3 to Level of all Minion Skills (100.0%)
     odds 1.000000 +3 to Level of all Minion Skills worth 15.0075
+  desecrate_open_both | DESECRATE | Preserved Collarbone (50/50 P/S) | Preserved Collarbone (0 Omen — 50/50 Open Prefix/Suffix) | P/S+ | Open P/S (6 mods) | 0.0667d | zero risk
+    hit  0.483812 Unveil +70 to Accuracy Rating | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+70 to Accuracy Rating (desecrated)]
+    hit  0.012988 Mid +45 to Spirit | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+45 to Spirit (desecrated)]
+    miss 0.003200 Miss 42% increased Energy Shield from Equipp... | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    hit  0.500000 Unveil +3 to Level of all Minion Skills | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+3 to Level of all Minion Skills (desecrated)]
+    step Apply Preserved Collarbone with 0 Necromancy Omen (50/50 Prefix/Suffix, 0% risk to existing mods)
+    step Unveil best of 3 options at Well of Souls
+    step Estimated odds from the poe2db pool (6 mods; assumes Well of Souls split, equal Desecrated weights, 50/50 side): +3 to Level of all Minion Skills (50.0%) · +70 to Accuracy Rating (48.4%) · +45 to Spirit (1.3%) · 42% increased Energy Shield from Equipp... (0.3%)
+    odds 0.500000 +3 to Level of all Minion Skills worth 15.0075
+    odds 0.483800 +70 to Accuracy Rating worth 15.0075
+    odds 0.013000 +45 to Spirit worth 15.0075
+    odds 0.003200 42% increased Energy Shield from Equipped Body Armour (lord) worth 15.0075
   exalt_open_p | EXALT | Sinistral + Gr. Exalt (P) | Omen of Sinistral Exaltation + Greater Exalted Orb (P2) | P2 | Open Prefix (2 mods) | 0.1156d | zero risk
     hit  0.823529 Exalt +70 to Accuracy Rating | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+70 to Accuracy Rating]
     miss 0.176471 Miss +45 to Spirit | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+45 to Spirit]
@@ -11393,6 +11560,18 @@
     step Activate Omen of Abyssal Echoes BEFORE opening Well of Souls (2x3 choices)
     step Exact poe2db pool (1 mods): +3 to Level of all Minion Skills (100.0%)
     odds 1.000000 +3 to Level of all Minion Skills worth 1.0005
+  desecrate_open_both | DESECRATE | Preserved Collarbone (50/50 P/S) | Preserved Collarbone (0 Omen — 50/50 Open Prefix/Suffix) | P/S+ | Open P/S (6 mods) | 0.0667d | zero risk
+    hit  0.483812 Unveil +70 to Accuracy Rating | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+70 to Accuracy Rating (desecrated)]
+    hit  0.012988 Mid +45 to Spirit | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+45 to Spirit (desecrated)]
+    miss 0.003200 Miss 42% increased Energy Shield from Equipp... | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[42% increased Energy Shield from Equipped Body Armour (desecrated)]
+    hit  0.500000 Unveil +3 to Level of all Minion Skills | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+3 to Level of all Minion Skills (desecrated)]
+    step Apply Preserved Collarbone with 0 Necromancy Omen (50/50 Prefix/Suffix, 0% risk to existing mods)
+    step Unveil best of 3 options at Well of Souls
+    step Estimated odds from the poe2db pool (6 mods; assumes Well of Souls split, equal Desecrated weights, 50/50 side): +3 to Level of all Minion Skills (50.0%) · +70 to Accuracy Rating (48.4%) · +45 to Spirit (1.3%) · 42% increased Energy Shield from Equipp... (0.3%)
+    odds 0.500000 +3 to Level of all Minion Skills worth 1.0005
+    odds 0.483800 +70 to Accuracy Rating worth 1.0005
+    odds 0.013000 +45 to Spirit worth 1.0005
+    odds 0.003200 42% increased Energy Shield from Equipped Body Armour (lord) worth 1.0005
   exalt_open_p | EXALT | Sinistral + Gr. Exalt (P) | Omen of Sinistral Exaltation + Greater Exalted Orb (P2) | P2 | Open Prefix (2 mods) | 0.1156d | zero risk
     hit  0.823529 Exalt +70 to Accuracy Rating | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+70 to Accuracy Rating]
     miss 0.176471 Miss +45 to Spirit | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] +[+82 to maximum Life] +[+38% to Fire Resistance] +[+45 to Spirit]
@@ -11580,7 +11759,7 @@
   without omen of whittling: -[whittle_greater_chaos whittle_perfect_chaos whittle_sinistral_greater_chaos whittle_sinistral_perfect_chaos] +[] Live price missing for Omen of Whittling — dependent move skipped
   without perfect chaos orb: -[whittle_perfect_chaos whittle_sinistral_perfect_chaos] +[] 
   without perfect exalted orb: -[perfect_exalt_open_p perfect_exalt_open_s perfect_greater_exaltation_mixed perfect_greater_exaltation_sin_2p catalysed_perfect_exalt_open_p catalysed_perfect_exalt_open_s catalysed_perfect_greater_exaltation_mixed catalysed_perfect_greater_exaltation_sin_2p] +[] 
-  without preserved collarbone: -[desecrate_kurgal_open_p desecrate_open_p desecrate_echoes_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
+  without preserved collarbone: -[desecrate_kurgal_open_p desecrate_open_p desecrate_echoes_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s desecrate_open_both] +[] Live price missing for Preserved Collarbone — dependent move skipped
   without reaver catalyst: -[catalysed_exalt_open_p catalysed_perfect_exalt_open_p catalysed_greater_exaltation_sin_2p catalysed_perfect_greater_exaltation_sin_2p] +[] 
   without void flux: -[void_flux] +[] Live price missing for Void Flux — dependent move skipped
 == gloves_two_fractured_suffixes, base
@@ -12186,6 +12365,18 @@
     odds 0.973800 14% reduced Ignite Duration on you worth 15.0075
     odds 0.025500 +38% to Lightning Resistance worth 15.0075
     odds 0.000700 +27 to Dexterity worth 15.0075
+  desecrate_open_both | DESECRATE | Preserved Rib (50/50 P/S) | Preserved Rib (0 Omen — 50/50 Open Prefix/Suffix) | P/S+ | Open P/S (7 mods) | 0.0600d | zero risk
+    hit  0.500000 Unveil +27 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Energy Shield] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to maximum Mana (desecrated)]
+    hit  0.419029 Unveil 14% reduced Ignite Duration on you | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Energy Shield] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[14% reduced Ignite Duration on you (desecrated)]
+    hit  0.067954 Mid +38% to Lightning Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Energy Shield] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+38% to Lightning Resistance (desecrated)]
+    miss 0.013018 Miss +27 to Dexterity | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Energy Shield] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Dexterity (desecrated)]
+    step Apply Preserved Rib with 0 Necromancy Omen (50/50 Prefix/Suffix, 0% risk to existing mods)
+    step Unveil best of 3 options at Well of Souls
+    step Estimated odds from the poe2db pool (7 mods; assumes 50/50 side): +27 to maximum Mana (50.0%) · 14% reduced Ignite Duration on you (41.9%) · +38% to Lightning Resistance (6.8%) · +27 to Dexterity (1.3%)
+    odds 0.500000 +27 to maximum Mana worth 15.0075
+    odds 0.419100 14% reduced Ignite Duration on you worth 15.0075
+    odds 0.068000 +38% to Lightning Resistance worth 15.0075
+    odds 0.013000 +27 to Dexterity worth 15.0075
   exalt_open_p | EXALT | Sinistral + Gr. Exalt (P) | Omen of Sinistral Exaltation + Greater Exalted Orb (P2) | P2 | Open Prefix (2 mods) | 0.1156d | zero risk
     hit  0.761905 Exalt +27 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Energy Shield] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to maximum Mana]
     miss 0.238095 Miss 87% increased Energy Shield | removes x1.0000 | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[Energy Shield: 204 (augmented)] +[+55 to maximum Energy Shield] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[87% increased Energy Shield]
@@ -12430,6 +12621,18 @@
     odds 0.973800 14% reduced Ignite Duration on you worth 15.0075
     odds 0.025500 +38% to Lightning Resistance worth 15.0075
     odds 0.000700 +27 to Dexterity worth 15.0075
+  desecrate_open_both | DESECRATE | Preserved Rib (50/50 P/S) | Preserved Rib (0 Omen — 50/50 Open Prefix/Suffix) | P/S+ | Open P/S (7 mods) | 0.0600d | zero risk
+    hit  0.500000 Unveil +27 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Energy Shield] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to maximum Mana (desecrated)]
+    hit  0.419029 Unveil 14% reduced Ignite Duration on you | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Energy Shield] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[14% reduced Ignite Duration on you (desecrated)]
+    hit  0.067954 Mid +38% to Lightning Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Energy Shield] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+38% to Lightning Resistance (desecrated)]
+    miss 0.013018 Miss +27 to Dexterity | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Energy Shield] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Dexterity (desecrated)]
+    step Apply Preserved Rib with 0 Necromancy Omen (50/50 Prefix/Suffix, 0% risk to existing mods)
+    step Unveil best of 3 options at Well of Souls
+    step Estimated odds from the poe2db pool (7 mods; assumes 50/50 side): +27 to maximum Mana (50.0%) · 14% reduced Ignite Duration on you (41.9%) · +38% to Lightning Resistance (6.8%) · +27 to Dexterity (1.3%)
+    odds 0.500000 +27 to maximum Mana worth 15.0075
+    odds 0.419100 14% reduced Ignite Duration on you worth 15.0075
+    odds 0.068000 +38% to Lightning Resistance worth 15.0075
+    odds 0.013000 +27 to Dexterity worth 15.0075
   exalt_open_p | EXALT | Sinistral + Gr. Exalt (P) | Omen of Sinistral Exaltation + Greater Exalted Orb (P2) | P2 | Open Prefix (2 mods) | 0.1156d | zero risk
     hit  0.761905 Exalt +27 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Energy Shield] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to maximum Mana]
     miss 0.238095 Miss 87% increased Energy Shield | removes x1.0000 | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[Energy Shield: 204 (augmented)] +[+55 to maximum Energy Shield] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[87% increased Energy Shield]
@@ -12679,6 +12882,18 @@
     odds 0.973800 14% reduced Ignite Duration on you worth 1.0005
     odds 0.025500 +38% to Lightning Resistance worth 1.0005
     odds 0.000700 +27 to Dexterity worth 1.0005
+  desecrate_open_both | DESECRATE | Preserved Rib (50/50 P/S) | Preserved Rib (0 Omen — 50/50 Open Prefix/Suffix) | P/S+ | Open P/S (7 mods) | 0.0600d | zero risk
+    hit  0.500000 Unveil +27 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Energy Shield] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to maximum Mana (desecrated)]
+    hit  0.419029 Unveil 14% reduced Ignite Duration on you | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Energy Shield] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[14% reduced Ignite Duration on you (desecrated)]
+    hit  0.067954 Mid +38% to Lightning Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Energy Shield] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+38% to Lightning Resistance (desecrated)]
+    miss 0.013018 Miss +27 to Dexterity | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Energy Shield] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to Dexterity (desecrated)]
+    step Apply Preserved Rib with 0 Necromancy Omen (50/50 Prefix/Suffix, 0% risk to existing mods)
+    step Unveil best of 3 options at Well of Souls
+    step Estimated odds from the poe2db pool (7 mods; assumes 50/50 side): +27 to maximum Mana (50.0%) · 14% reduced Ignite Duration on you (41.9%) · +38% to Lightning Resistance (6.8%) · +27 to Dexterity (1.3%)
+    odds 0.500000 +27 to maximum Mana worth 1.0005
+    odds 0.419100 14% reduced Ignite Duration on you worth 1.0005
+    odds 0.068000 +38% to Lightning Resistance worth 1.0005
+    odds 0.013000 +27 to Dexterity worth 1.0005
   exalt_open_p | EXALT | Sinistral + Gr. Exalt (P) | Omen of Sinistral Exaltation + Greater Exalted Orb (P2) | P2 | Open Prefix (2 mods) | 0.1156d | zero risk
     hit  0.761905 Exalt +27 to maximum Mana | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[+55 to maximum Energy Shield] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[+27 to maximum Mana]
     miss 0.238095 Miss 87% increased Energy Shield | removes x1.0000 | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 1) }] -[+38(36-40)% to Cold Resistance] +[Energy Shield: 204 (augmented)] +[+55 to maximum Energy Shield] +[+38% to Fire Resistance] +[+38% to Cold Resistance] +[87% increased Energy Shield]
@@ -12820,7 +13035,7 @@
   without perfect chaos orb: -[whittle_perfect_chaos whittle_sinistral_perfect_chaos] +[] 
   without perfect exalted orb: -[perfect_exalt_open_p perfect_exalt_open_s perfect_greater_exaltation_mixed perfect_greater_exaltation_sin_2p] +[] 
   without perfect iron rune: -[finish_q20_perfect_iron] +[] 
-  without preserved rib: -[desecrate_open_p desecrate_echoes_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] Live price missing for Preserved Rib — dependent move skipped
+  without preserved rib: -[desecrate_open_p desecrate_echoes_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s desecrate_open_both] +[] Live price missing for Preserved Rib — dependent move skipped
   without void flux: -[void_flux] +[] Live price missing for Void Flux — dependent move skipped
 == ring_veiled, base
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
@@ -14384,7 +14599,7 @@
     odds 0.133300 Adds 22 to 34 Fire damage to Attacks worth 15.0075
     odds 0.111100 +43% to Cold Resistance worth 15.0075
     odds 0.055600 +44 to maximum Energy Shield worth 15.0075
-  magic_greater_essence | ESSENCE | Gr. Opulence | Greater Essence of Opulence -> guaranteed 16% increased Rarity of Items found (Magic -> Rare) | S1 | 16% increased Rarity of Items found | 0.1644d | zero risk
+  magic_greater_essence_opulence | ESSENCE | Gr. Opulence | Greater Essence of Opulence -> guaranteed 16% increased Rarity of Items found (Magic -> Rare) | S1 | 16% increased Rarity of Items found | 0.1644d | zero risk
     hit  1.000000 Guaranteed 16% increased Rarity of Items found (Magic -> Rare) | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[16% increased Rarity of Items found (crafted)]
     step Apply Greater Essence of Opulence to upgrade Magic -> Rare with guaranteed 16% increased Rarity of Items found
     step Consumes the 1/1 Crafted mod slot (0% risk to existing Magic mods)
@@ -14480,7 +14695,7 @@
     odds 0.166700 +57 to maximum Mana worth 13.6432
     odds 0.133300 Adds 22 to 34 Fire damage to Attacks worth 13.6432
     odds 0.111100 +43% to Cold Resistance worth 13.6432
-  magic_greater_essence | ESSENCE | Gr. Opulence | Greater Essence of Opulence -> guaranteed 16% increased Rarity of Items found (Magic -> Rare) | S1 | 16% increased Rarity of Items found | 0.1644d | zero risk
+  magic_greater_essence_opulence | ESSENCE | Gr. Opulence | Greater Essence of Opulence -> guaranteed 16% increased Rarity of Items found (Magic -> Rare) | S1 | 16% increased Rarity of Items found | 0.1644d | zero risk
     hit  1.000000 Guaranteed 16% increased Rarity of Items found (Magic -> Rare) | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[16% increased Rarity of Items found (crafted)]
     step Apply Greater Essence of Opulence to upgrade Magic -> Rare with guaranteed 16% increased Rarity of Items found
     step Consumes the 1/1 Crafted mod slot (0% risk to existing Magic mods)
@@ -14574,7 +14789,7 @@
     odds 0.133300 Adds 22 to 34 Fire damage to Attacks worth 1.0005
     odds 0.111100 +43% to Cold Resistance worth 1.0005
     odds 0.055600 +44 to maximum Energy Shield worth 1.0005
-  magic_greater_essence | ESSENCE | Gr. Opulence | Greater Essence of Opulence -> guaranteed 16% increased Rarity of Items found (Magic -> Rare) | S1 | 16% increased Rarity of Items found | 0.1644d | zero risk
+  magic_greater_essence_opulence | ESSENCE | Gr. Opulence | Greater Essence of Opulence -> guaranteed 16% increased Rarity of Items found (Magic -> Rare) | S1 | 16% increased Rarity of Items found | 0.1644d | zero risk
     hit  1.000000 Guaranteed 16% increased Rarity of Items found (Magic -> Rare) | -[Rarity: Magic] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] +[Rarity: Rare] +[+82 to maximum Life] +[16% increased Rarity of Items found (crafted)]
     step Apply Greater Essence of Opulence to upgrade Magic -> Rare with guaranteed 16% increased Rarity of Items found
     step Consumes the 1/1 Crafted mod slot (0% risk to existing Magic mods)
@@ -14629,7 +14844,7 @@
     hit  1.000000 Sell item as-is | item unchanged
     step List item directly at fair/fast Trade2 price
 == ring_magic, one price missing
-  without greater essence of opulence: -[magic_greater_essence] +[] 
+  without greater essence of opulence: -[magic_greater_essence_opulence] +[] 
   without greater orb of augmentation: -[magic_augment_greater magic_annul_augment_greater] +[] 
   without greater regal orb: -[magic_regal_greater] +[] 
   without orb of alchemy: -[magic_alchemy] +[] 
@@ -14779,6 +14994,22 @@
     odds 0.001200 +24% to Chaos Resistance worth 15.0075
     odds 0.000000 Recover 2% of maximum Life on Kill (lord) worth 15.0075
     odds 0.000000 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
+  desecrate_open_both | DESECRATE | Preserved Collarbone (50/50 P/S) | Preserved Collarbone (0 Omen — 50/50 Open Prefix/Suffix) | P/S+ | Open P/S (16 mods) | 0.0667d | zero risk
+    hit  0.345649 Unveil +57 to maximum Mana | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+57 to maximum Mana (desecrated)]
+    hit  0.117819 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
+    miss 0.036531 Miss +44 to maximum Energy Shield | removes x1.0000 | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+44 to maximum Energy Shield (desecrated)]
+    hit  0.411121 Unveil +43% to Cold Resistance | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+43% to Cold Resistance (desecrated)]
+    hit  0.071368 Mid +15% to all Elemental Resistances | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+15% to all Elemental Resistances (desecrated)]
+    miss 0.017511 Miss +24% to Chaos Resistance | removes x1.0000 | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+24% to Chaos Resistance (desecrated)]
+    step Apply Preserved Collarbone with 0 Necromancy Omen (50/50 Prefix/Suffix, 0% risk to existing mods)
+    step Unveil best of 3 options at Well of Souls
+    step Estimated odds from the poe2db pool (16 mods; assumes Well of Souls split, equal Desecrated weights, 50/50 side): +43% to Cold Resistance (41.1%) · +57 to maximum Mana (34.6%) · Adds 22 to 34 Fire damage to Attacks (11.8%) · +15% to all Elemental Resistances (7.1%)
+    odds 0.411100 +43% to Cold Resistance worth 15.0075
+    odds 0.345700 +57 to maximum Mana worth 15.0075
+    odds 0.117800 Adds 22 to 34 Fire damage to Attacks worth 15.0075
+    odds 0.071400 +15% to all Elemental Resistances worth 15.0075
+    odds 0.025200 +44 to maximum Energy Shield worth 15.0075
+    odds 0.014300 +24% to Chaos Resistance worth 15.0075
   exalt_open_p | EXALT | Sinistral + Gr. Exalt (P) | Omen of Sinistral Exaltation + Greater Exalted Orb (P2) | P2 | Open Prefix (4 mods) | 0.1156d | zero risk
     hit  0.416667 Exalt +57 to maximum Mana | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+57 to maximum Mana]
     hit  0.333333 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[Adds 22 to 34 Fire damage to Attacks]
@@ -15206,6 +15437,21 @@
     odds 0.001200 +24% to Chaos Resistance worth 15.0075
     odds 0.000000 Recover 2% of maximum Life on Kill (lord) worth 15.0075
     odds 0.000000 +15% to Lightning and Chaos Resistances (lord) worth 15.0075
+  desecrate_open_both | DESECRATE | Preserved Collarbone (50/50 P/S) | Preserved Collarbone (0 Omen — 50/50 Open Prefix/Suffix) | P/S+ | Open P/S (16 mods) | 0.0667d | zero risk
+    hit  0.147720 Unveil +44 to maximum Energy Shield | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+44 to maximum Energy Shield (desecrated)]
+    miss 0.352280 Miss +57 to maximum Mana | removes x1.0000 | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+57 to maximum Mana (desecrated)]
+    hit  0.411121 Unveil +43% to Cold Resistance | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+43% to Cold Resistance (desecrated)]
+    hit  0.071368 Mid +15% to all Elemental Resistances | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+15% to all Elemental Resistances (desecrated)]
+    miss 0.017511 Miss +24% to Chaos Resistance | removes x1.0000 | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+24% to Chaos Resistance (desecrated)]
+    step Apply Preserved Collarbone with 0 Necromancy Omen (50/50 Prefix/Suffix, 0% risk to existing mods)
+    step Unveil best of 3 options at Well of Souls
+    step Estimated odds from the poe2db pool (16 mods; assumes Well of Souls split, equal Desecrated weights, 50/50 side): +44 to maximum Energy Shield (14.8%) · +43% to Cold Resistance (41.1%) · +57 to maximum Mana (27.5%) · +15% to all Elemental Resistances (7.1%)
+    odds 0.147700 +44 to maximum Energy Shield worth 90.0000
+    odds 0.411100 +43% to Cold Resistance worth 15.0075
+    odds 0.275200 +57 to maximum Mana worth 15.0075
+    odds 0.071400 +15% to all Elemental Resistances worth 15.0075
+    odds 0.065700 Adds 22 to 34 Fire damage to Attacks worth 15.0075
+    odds 0.014300 +24% to Chaos Resistance worth 15.0075
   exalt_open_p | EXALT | Sinistral + Gr. Exalt (P) | Omen of Sinistral Exaltation + Greater Exalted Orb (P2) | P2 | Open Prefix (4 mods) | 0.1156d | zero risk
     hit  0.138889 Exalt +44 to maximum Energy Shield | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+44 to maximum Energy Shield]
     miss 0.861111 Miss +57 to maximum Mana | removes x1.0000 | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+57 to maximum Mana]
@@ -15616,6 +15862,22 @@
     odds 0.001200 +24% to Chaos Resistance worth 1.0005
     odds 0.000000 Recover 2% of maximum Life on Kill (lord) worth 1.0005
     odds 0.000000 +15% to Lightning and Chaos Resistances (lord) worth 1.0005
+  desecrate_open_both | DESECRATE | Preserved Collarbone (50/50 P/S) | Preserved Collarbone (0 Omen — 50/50 Open Prefix/Suffix) | P/S+ | Open P/S (16 mods) | 0.0667d | zero risk
+    hit  0.345649 Unveil +57 to maximum Mana | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+57 to maximum Mana (desecrated)]
+    hit  0.117819 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[Adds 22 to 34 Fire damage to Attacks (desecrated)]
+    miss 0.036531 Miss +44 to maximum Energy Shield | removes x1.0000 | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+44 to maximum Energy Shield (desecrated)]
+    hit  0.411121 Unveil +43% to Cold Resistance | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+43% to Cold Resistance (desecrated)]
+    hit  0.071368 Mid +15% to all Elemental Resistances | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+15% to all Elemental Resistances (desecrated)]
+    miss 0.017511 Miss +24% to Chaos Resistance | removes x1.0000 | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+24% to Chaos Resistance (desecrated)]
+    step Apply Preserved Collarbone with 0 Necromancy Omen (50/50 Prefix/Suffix, 0% risk to existing mods)
+    step Unveil best of 3 options at Well of Souls
+    step Estimated odds from the poe2db pool (16 mods; assumes Well of Souls split, equal Desecrated weights, 50/50 side): +43% to Cold Resistance (41.1%) · +57 to maximum Mana (34.6%) · Adds 22 to 34 Fire damage to Attacks (11.8%) · +15% to all Elemental Resistances (7.1%)
+    odds 0.411100 +43% to Cold Resistance worth 1.0005
+    odds 0.345700 +57 to maximum Mana worth 1.0005
+    odds 0.117800 Adds 22 to 34 Fire damage to Attacks worth 1.0005
+    odds 0.071400 +15% to all Elemental Resistances worth 1.0005
+    odds 0.025200 +44 to maximum Energy Shield worth 1.0005
+    odds 0.014300 +24% to Chaos Resistance worth 1.0005
   exalt_open_p | EXALT | Sinistral + Gr. Exalt (P) | Omen of Sinistral Exaltation + Greater Exalted Orb (P2) | P2 | Open Prefix (4 mods) | 0.1156d | zero risk
     hit  0.416667 Exalt +57 to maximum Mana | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[+57 to maximum Mana]
     hit  0.333333 Mid Adds 22 to 34 Fire damage to Attacks | -[{ Fractured Prefix Modifier "Snapshot" (Tier: 1) }] -[+82(80-89) to maximum Life] -[{ Suffix Modifier "Snapshot" (Tier: 6) }] +[+82 to maximum Life (fractured)] +[Adds 22 to 34 Fire damage to Attacks]
@@ -15921,7 +16183,7 @@
   without omen of whittling: -[whittle_greater_chaos whittle_perfect_chaos] +[] Live price missing for Omen of Whittling — dependent move skipped
   without perfect chaos orb: -[perfect_chaos_frac_lone whittle_perfect_chaos] +[] 
   without perfect exalted orb: -[perfect_exalt_open_p perfect_exalt_open_s perfect_greater_exaltation_mixed perfect_greater_exaltation_sin_2p perfect_greater_exaltation_dex_2s catalysed_perfect_exalt_open_p catalysed_perfect_exalt_open_s catalysed_perfect_greater_exaltation_mixed catalysed_perfect_greater_exaltation_sin_2p catalysed_perfect_greater_exaltation_dex_2s] +[] 
-  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_kurgal_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] Live price missing for Preserved Collarbone — dependent move skipped
+  without preserved collarbone: -[desecrate_amanamu_open_p desecrate_kurgal_open_p desecrate_open_p desecrate_echoes_open_p desecrate_kurgal_ancient_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_ulaman_open_s desecrate_ulaman_echoes_open_s desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s desecrate_open_both] +[] Live price missing for Preserved Collarbone — dependent move skipped
 == gloves_normal, base
   stop | STOP | Sell As-Is | STOP & Sell As-Is |  |  | 0.0000d | zero risk
     hit  1.000000 Sell item as-is | item unchanged
@@ -16439,6 +16701,18 @@
     odds 0.900100 +38% to Cold Resistance worth 15.0075
     odds 0.097500 +38% to Lightning Resistance worth 15.0075
     odds 0.002500 +27 to Dexterity worth 15.0075
+  desecrate_open_both | DESECRATE | Preserved Rib (50/50 P/S) | Preserved Rib (0 Omen — 50/50 Open Prefix/Suffix) | P/S+ | Open P/S (6 mods) | 0.0600d | zero risk
+    hit  0.500000 Unveil 87% increased Energy Shield | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 204 (augmented)] +[+55 to maximum Energy Shield] +[+25 to maximum Mana] +[+38% to Fire Resistance] +[14% reduced Ignite Duration on you] +[87% increased Energy Shield (desecrated)]
+    hit  0.341939 Unveil +38% to Cold Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+55 to maximum Energy Shield] +[+25 to maximum Mana] +[+38% to Fire Resistance] +[14% reduced Ignite Duration on you] +[+38% to Cold Resistance (desecrated)]
+    hit  0.133259 Mid +38% to Lightning Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+55 to maximum Energy Shield] +[+25 to maximum Mana] +[+38% to Fire Resistance] +[14% reduced Ignite Duration on you] +[+38% to Lightning Resistance (desecrated)]
+    miss 0.024801 Miss +27 to Dexterity | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+55 to maximum Energy Shield] +[+25 to maximum Mana] +[+38% to Fire Resistance] +[14% reduced Ignite Duration on you] +[+27 to Dexterity (desecrated)]
+    step Apply Preserved Rib with 0 Necromancy Omen (50/50 Prefix/Suffix, 0% risk to existing mods)
+    step Unveil best of 3 options at Well of Souls
+    step Estimated odds from the poe2db pool (6 mods; assumes 50/50 side): 87% increased Energy Shield (50.0%) · +38% to Cold Resistance (34.2%) · +38% to Lightning Resistance (13.3%) · +27 to Dexterity (2.5%)
+    odds 0.500000 87% increased Energy Shield worth 15.0075
+    odds 0.342000 +38% to Cold Resistance worth 15.0075
+    odds 0.133300 +38% to Lightning Resistance worth 15.0075
+    odds 0.024800 +27 to Dexterity worth 15.0075
   exalt_open_p | EXALT | Sinistral + Gr. Exalt (P) | Omen of Sinistral Exaltation + Greater Exalted Orb (P3) | P3 | Open Prefix (1 mods) | 0.1156d | zero risk
     hit  1.000000 Exalt 87% increased Energy Shield | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 204 (augmented)] +[+55 to maximum Energy Shield] +[+25 to maximum Mana] +[+38% to Fire Resistance] +[14% reduced Ignite Duration on you] +[87% increased Energy Shield]
     step Slam Greater Exalted Orb into open P3 (min ilvl 35)
@@ -16764,6 +17038,18 @@
     odds 0.900100 +38% to Cold Resistance worth 15.0075
     odds 0.097500 +38% to Lightning Resistance worth 15.0075
     odds 0.002500 +27 to Dexterity worth 15.0075
+  desecrate_open_both | DESECRATE | Preserved Rib (50/50 P/S) | Preserved Rib (0 Omen — 50/50 Open Prefix/Suffix) | P/S+ | Open P/S (6 mods) | 0.0600d | zero risk
+    hit  0.500000 Unveil 87% increased Energy Shield | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 204 (augmented)] +[+55 to maximum Energy Shield] +[+25 to maximum Mana] +[+38% to Fire Resistance] +[14% reduced Ignite Duration on you] +[87% increased Energy Shield (desecrated)]
+    hit  0.341939 Unveil +38% to Cold Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+55 to maximum Energy Shield] +[+25 to maximum Mana] +[+38% to Fire Resistance] +[14% reduced Ignite Duration on you] +[+38% to Cold Resistance (desecrated)]
+    hit  0.133259 Mid +38% to Lightning Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+55 to maximum Energy Shield] +[+25 to maximum Mana] +[+38% to Fire Resistance] +[14% reduced Ignite Duration on you] +[+38% to Lightning Resistance (desecrated)]
+    miss 0.024801 Miss +27 to Dexterity | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+55 to maximum Energy Shield] +[+25 to maximum Mana] +[+38% to Fire Resistance] +[14% reduced Ignite Duration on you] +[+27 to Dexterity (desecrated)]
+    step Apply Preserved Rib with 0 Necromancy Omen (50/50 Prefix/Suffix, 0% risk to existing mods)
+    step Unveil best of 3 options at Well of Souls
+    step Estimated odds from the poe2db pool (6 mods; assumes 50/50 side): 87% increased Energy Shield (50.0%) · +38% to Cold Resistance (34.2%) · +38% to Lightning Resistance (13.3%) · +27 to Dexterity (2.5%)
+    odds 0.500000 87% increased Energy Shield worth 15.0075
+    odds 0.342000 +38% to Cold Resistance worth 15.0075
+    odds 0.133300 +38% to Lightning Resistance worth 15.0075
+    odds 0.024800 +27 to Dexterity worth 15.0075
   exalt_open_p | EXALT | Sinistral + Gr. Exalt (P) | Omen of Sinistral Exaltation + Greater Exalted Orb (P3) | P3 | Open Prefix (1 mods) | 0.1156d | zero risk
     hit  1.000000 Exalt 87% increased Energy Shield | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 204 (augmented)] +[+55 to maximum Energy Shield] +[+25 to maximum Mana] +[+38% to Fire Resistance] +[14% reduced Ignite Duration on you] +[87% increased Energy Shield]
     step Slam Greater Exalted Orb into open P3 (min ilvl 35)
@@ -17056,6 +17342,18 @@
     odds 0.900100 +38% to Cold Resistance worth 1.0005
     odds 0.097500 +38% to Lightning Resistance worth 1.0005
     odds 0.002500 +27 to Dexterity worth 1.0005
+  desecrate_open_both | DESECRATE | Preserved Rib (50/50 P/S) | Preserved Rib (0 Omen — 50/50 Open Prefix/Suffix) | P/S+ | Open P/S (6 mods) | 0.0600d | zero risk
+    hit  0.500000 Unveil 87% increased Energy Shield | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 204 (augmented)] +[+55 to maximum Energy Shield] +[+25 to maximum Mana] +[+38% to Fire Resistance] +[14% reduced Ignite Duration on you] +[87% increased Energy Shield (desecrated)]
+    hit  0.341939 Unveil +38% to Cold Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+55 to maximum Energy Shield] +[+25 to maximum Mana] +[+38% to Fire Resistance] +[14% reduced Ignite Duration on you] +[+38% to Cold Resistance (desecrated)]
+    hit  0.133259 Mid +38% to Lightning Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+55 to maximum Energy Shield] +[+25 to maximum Mana] +[+38% to Fire Resistance] +[14% reduced Ignite Duration on you] +[+38% to Lightning Resistance (desecrated)]
+    miss 0.024801 Miss +27 to Dexterity | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+55 to maximum Energy Shield] +[+25 to maximum Mana] +[+38% to Fire Resistance] +[14% reduced Ignite Duration on you] +[+27 to Dexterity (desecrated)]
+    step Apply Preserved Rib with 0 Necromancy Omen (50/50 Prefix/Suffix, 0% risk to existing mods)
+    step Unveil best of 3 options at Well of Souls
+    step Estimated odds from the poe2db pool (6 mods; assumes 50/50 side): 87% increased Energy Shield (50.0%) · +38% to Cold Resistance (34.2%) · +38% to Lightning Resistance (13.3%) · +27 to Dexterity (2.5%)
+    odds 0.500000 87% increased Energy Shield worth 1.0005
+    odds 0.342000 +38% to Cold Resistance worth 1.0005
+    odds 0.133300 +38% to Lightning Resistance worth 1.0005
+    odds 0.024800 +27 to Dexterity worth 1.0005
   exalt_open_p | EXALT | Sinistral + Gr. Exalt (P) | Omen of Sinistral Exaltation + Greater Exalted Orb (P3) | P3 | Open Prefix (1 mods) | 0.1156d | zero risk
     hit  1.000000 Exalt 87% increased Energy Shield | -[Energy Shield: 95] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+55(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Suffix Modifier "Snapshot" (Tier: 2) }] -[+38(36-40)% to Fire Resistance] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 204 (augmented)] +[+55 to maximum Energy Shield] +[+25 to maximum Mana] +[+38% to Fire Resistance] +[14% reduced Ignite Duration on you] +[87% increased Energy Shield]
     step Slam Greater Exalted Orb into open P3 (min ilvl 35)
@@ -17254,7 +17552,7 @@
   without perfect chaos orb: -[whittle_perfect_chaos whittle_sinistral_perfect_chaos whittle_dextral_perfect_chaos] +[] 
   without perfect exalted orb: -[perfect_exalt_open_p perfect_exalt_open_s perfect_greater_exaltation_ps] +[] 
   without perfect iron rune: -[finish_q20_perfect_iron] +[] 
-  without preserved rib: -[desecrate_open_p desecrate_echoes_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] Live price missing for Preserved Rib — dependent move skipped
+  without preserved rib: -[desecrate_open_p desecrate_echoes_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s desecrate_open_both] +[] Live price missing for Preserved Rib — dependent move skipped
   without undying hide: -[forgemark_perfect_1x] +[] 
   without void flux: -[void_flux] +[] Live price missing for Void Flux — dependent move skipped
 == gloves_astrid_crafted, base
@@ -17329,6 +17627,19 @@
     odds 0.171500 +38% to Fire Resistance worth 15.0075
     odds 0.019100 +38% to Lightning Resistance worth 15.0075
     odds 0.000500 +27 to Dexterity worth 15.0075
+  desecrate_open_both | DESECRATE | Preserved Rib (50/50 P/S) | Preserved Rib (0 Omen — 50/50 Open Prefix/Suffix) | P/S+ | Open P/S (7 mods) | 0.0600d | zero risk
+    hit  0.500000 Unveil 87% increased Energy Shield | -[Energy Shield: 280 (augmented)] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 251 (augmented)] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[87% increased Energy Shield (desecrated)]
+    hit  0.281401 Unveil +38% to Cold Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[+38% to Cold Resistance (desecrated)]
+    hit  0.148590 Mid +38% to Fire Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[+38% to Fire Resistance (desecrated)]
+    miss 0.070010 Miss +38% to Lightning Resistance | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[+38% to Lightning Resistance (desecrated)]
+    step Apply Preserved Rib with 0 Necromancy Omen (50/50 Prefix/Suffix, 0% risk to existing mods)
+    step Unveil best of 3 options at Well of Souls
+    step Estimated odds from the poe2db pool (7 mods; assumes 50/50 side): 87% increased Energy Shield (50.0%) · +38% to Cold Resistance (28.1%) · +38% to Fire Resistance (14.9%) · +38% to Lightning Resistance (5.9%)
+    odds 0.500000 87% increased Energy Shield worth 15.0075
+    odds 0.281400 +38% to Cold Resistance worth 15.0075
+    odds 0.148600 +38% to Fire Resistance worth 15.0075
+    odds 0.058700 +38% to Lightning Resistance worth 15.0075
+    odds 0.011300 +27 to Dexterity worth 15.0075
   exalt_open_p | EXALT | Sinistral + Gr. Exalt (P) | Omen of Sinistral Exaltation + Greater Exalted Orb (P3) | P3 | Open Prefix (1 mods) | 0.1156d | zero risk
     hit  1.000000 Exalt 87% increased Energy Shield | -[Energy Shield: 280 (augmented)] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 251 (augmented)] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[87% increased Energy Shield]
     step Slam Greater Exalted Orb into open P3 (min ilvl 35)
@@ -17546,6 +17857,19 @@
     odds 0.171500 +38% to Fire Resistance worth 15.0075
     odds 0.019100 +38% to Lightning Resistance worth 15.0075
     odds 0.000500 +27 to Dexterity worth 15.0075
+  desecrate_open_both | DESECRATE | Preserved Rib (50/50 P/S) | Preserved Rib (0 Omen — 50/50 Open Prefix/Suffix) | P/S+ | Open P/S (7 mods) | 0.0600d | zero risk
+    hit  0.500000 Unveil 87% increased Energy Shield | -[Energy Shield: 280 (augmented)] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 251 (augmented)] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[87% increased Energy Shield (desecrated)]
+    hit  0.281401 Unveil +38% to Cold Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[+38% to Cold Resistance (desecrated)]
+    hit  0.148590 Mid +38% to Fire Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[+38% to Fire Resistance (desecrated)]
+    miss 0.070010 Miss +38% to Lightning Resistance | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[+38% to Lightning Resistance (desecrated)]
+    step Apply Preserved Rib with 0 Necromancy Omen (50/50 Prefix/Suffix, 0% risk to existing mods)
+    step Unveil best of 3 options at Well of Souls
+    step Estimated odds from the poe2db pool (7 mods; assumes 50/50 side): 87% increased Energy Shield (50.0%) · +38% to Cold Resistance (28.1%) · +38% to Fire Resistance (14.9%) · +38% to Lightning Resistance (5.9%)
+    odds 0.500000 87% increased Energy Shield worth 15.0075
+    odds 0.281400 +38% to Cold Resistance worth 15.0075
+    odds 0.148600 +38% to Fire Resistance worth 15.0075
+    odds 0.058700 +38% to Lightning Resistance worth 15.0075
+    odds 0.011300 +27 to Dexterity worth 15.0075
   exalt_open_p | EXALT | Sinistral + Gr. Exalt (P) | Omen of Sinistral Exaltation + Greater Exalted Orb (P3) | P3 | Open Prefix (1 mods) | 0.1156d | zero risk
     hit  1.000000 Exalt 87% increased Energy Shield | -[Energy Shield: 280 (augmented)] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 251 (augmented)] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[87% increased Energy Shield]
     step Slam Greater Exalted Orb into open P3 (min ilvl 35)
@@ -17778,6 +18102,19 @@
     odds 0.171500 +38% to Fire Resistance worth 1.0005
     odds 0.019100 +38% to Lightning Resistance worth 1.0005
     odds 0.000500 +27 to Dexterity worth 1.0005
+  desecrate_open_both | DESECRATE | Preserved Rib (50/50 P/S) | Preserved Rib (0 Omen — 50/50 Open Prefix/Suffix) | P/S+ | Open P/S (7 mods) | 0.0600d | zero risk
+    hit  0.500000 Unveil 87% increased Energy Shield | -[Energy Shield: 280 (augmented)] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 251 (augmented)] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[87% increased Energy Shield (desecrated)]
+    hit  0.281401 Unveil +38% to Cold Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[+38% to Cold Resistance (desecrated)]
+    hit  0.148590 Mid +38% to Fire Resistance | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[+38% to Fire Resistance (desecrated)]
+    miss 0.070010 Miss +38% to Lightning Resistance | removes x1.0000 | -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[+38% to Lightning Resistance (desecrated)]
+    step Apply Preserved Rib with 0 Necromancy Omen (50/50 Prefix/Suffix, 0% risk to existing mods)
+    step Unveil best of 3 options at Well of Souls
+    step Estimated odds from the poe2db pool (7 mods; assumes 50/50 side): 87% increased Energy Shield (50.0%) · +38% to Cold Resistance (28.1%) · +38% to Fire Resistance (14.9%) · +38% to Lightning Resistance (5.9%)
+    odds 0.500000 87% increased Energy Shield worth 1.0005
+    odds 0.281400 +38% to Cold Resistance worth 1.0005
+    odds 0.148600 +38% to Fire Resistance worth 1.0005
+    odds 0.058700 +38% to Lightning Resistance worth 1.0005
+    odds 0.011300 +27 to Dexterity worth 1.0005
   exalt_open_p | EXALT | Sinistral + Gr. Exalt (P) | Omen of Sinistral Exaltation + Greater Exalted Orb (P3) | P3 | Open Prefix (1 mods) | 0.1156d | zero risk
     hit  1.000000 Exalt 87% increased Energy Shield | -[Energy Shield: 280 (augmented)] -[{ Prefix Modifier "Snapshot" (Tier: 1) }] -[+58(50-60) to maximum Energy Shield] -[{ Prefix Modifier "Snapshot" (Tier: 5) }] -[+25(20-35) to maximum Mana] -[{ Crafted Suffix Modifier "Snapshot" (Tier: 1) }] -[60% increased effect of Socketed Augment Items] -[{ Suffix Modifier "Snapshot" (Tier: 5) }] -[14(12-16)% reduced Ignite Duration on you] +[Energy Shield: 251 (augmented)] +[+58 to maximum Energy Shield] +[+25 to maximum Mana] +[60% increased effect of Socketed Augment Items (crafted)] +[14% reduced Ignite Duration on you] +[87% increased Energy Shield]
     step Slam Greater Exalted Orb into open P3 (min ilvl 35)
@@ -17924,5 +18261,5 @@
   without orb of annulment: -[annul_dextral] +[] 
   without perfect chaos orb: -[whittle_sinistral_perfect_chaos] +[] 
   without perfect exalted orb: -[perfect_exalt_open_p perfect_exalt_open_s perfect_greater_exaltation_ps] +[] 
-  without preserved rib: -[desecrate_open_p desecrate_echoes_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s] +[] Live price missing for Preserved Rib — dependent move skipped
+  without preserved rib: -[desecrate_open_p desecrate_echoes_open_p desecrate_ancient_open_p desecrate_ancient_echoes_open_p desecrate_open_s desecrate_echoes_open_s desecrate_ancient_open_s desecrate_ancient_echoes_open_s desecrate_open_both] +[] Live price missing for Preserved Rib — dependent move skipped
   without undying hide: -[forgemark_perfect_1x] +[] 

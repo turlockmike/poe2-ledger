@@ -30,6 +30,7 @@ use crate::local_model::{
     DEFAULT_BASE_TYPE_KEY, LocalFactorModel, load_local_factor_model_cached_arc,
     load_model_overrides_cached_arc,
 };
+use crate::normal_bases::load_normal_base_prices_cached_arc;
 use crate::paths::low_confidence_queue_path;
 use crate::v3_pricer::{
     V3PriceRequest, V3PriceSource, V3PriceVerdict, finish_stage_b_live_comps, stage_a_price_item_v3,
@@ -337,6 +338,7 @@ where
     let _hash_cache_guard = eval::enter_scoped_hash_cache();
     let local_model = load_local_factor_model_cached_arc(req.league_dir, req.league);
     let model_overrides = load_model_overrides_cached_arc(req.league_dir);
+    let normal_bases = load_normal_base_prices_cached_arc(req.league_dir);
     let is_locked = parsed.corrupted || parsed.rarity.eq_ignore_ascii_case("Unique");
     let has_veil = poe2_craft_solver::has_unrevealed_veil(req.item_text);
     let offline_low_conf_gated = !req.allow_live_comps
@@ -345,7 +347,7 @@ where
         && req.min_confidence > 0
         && stage_a.preliminary_verdict.source != V3PriceSource::Unavailable
         && stage_a.preliminary_verdict.calibrated_confidence() < req.min_confidence;
-    let (raw_candidates, mut warnings) = moves::generate_candidate_moves_with_model(
+    let (raw_candidates, mut warnings) = moves::generate_candidate_moves_with_model_and_bases(
         &parsed,
         req.item_text,
         req.pdb,
@@ -353,6 +355,7 @@ where
         &stage_a.preliminary_verdict,
         &local_model,
         &model_overrides,
+        &normal_bases,
     );
     let candidates = eval::prune_dominated_candidates(raw_candidates);
     let collected = eval::collect_unique_outcome_texts(
@@ -527,7 +530,8 @@ where
     let _hash_cache_guard = eval::enter_scoped_hash_cache();
     let local_model = load_local_factor_model_cached_arc(req.league_dir, req.league);
     let model_overrides = load_model_overrides_cached_arc(req.league_dir);
-    let (raw_candidates, warnings) = moves::generate_candidate_moves_with_model(
+    let normal_bases = load_normal_base_prices_cached_arc(req.league_dir);
+    let (raw_candidates, warnings) = moves::generate_candidate_moves_with_model_and_bases(
         &parsed,
         req.item_text,
         req.pdb,
@@ -535,6 +539,7 @@ where
         &pricing,
         &local_model,
         &model_overrides,
+        &normal_bases,
     );
     let candidates = eval::prune_dominated_candidates(raw_candidates);
     let effective_depth = if pricing.source == V3PriceSource::Unavailable {
@@ -856,7 +861,12 @@ fn assemble_report(
         confidence_error = Some(reason);
     }
 
+    let has_normal_base_floor = pricing
+        .liquidity_note
+        .as_deref()
+        .is_some_and(|n| n.starts_with("Normal base floor") && !n.contains("STALE"));
     if !is_preview
+        && !has_normal_base_floor
         && crate::v3_pricer::is_exceptional_uncorrupted(parsed)
         && parsed.ilvl >= 80
         && pricing.fair_div < 0.50

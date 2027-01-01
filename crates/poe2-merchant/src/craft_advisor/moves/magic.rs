@@ -56,11 +56,11 @@ pub(super) fn normal_or_magic_with_mode(
     // Augmentation to reroll weak Magic mods while keeping the base Magic.
     moves.extend(annul_and_augment_grades(ctx, mode));
 
-    // Any Magic item: offer the best data-driven Greater Essence (Magic -> Rare, deterministic!),
+    // Any Magic item: offer top-K data-driven Greater Essences (Magic -> Rare, deterministic!),
     // Dual-Grade Regal (combined P+S pool + optional Coronation Omens), and Patch 0.5/1.0 Alchemy
     // (100% legal on any uncorrupted Magic item; let Policy Iteration & EV math decide whether to
     // keep an existing Magic mod vs rerolling with Alchemy — zero hardcoded keeper gates!).
-    moves.extend(best_greater_essence(ctx));
+    moves.extend(greater_essence_moves(ctx, mode));
     moves.extend(regal_grades(ctx, mode));
     moves.extend(alchemy_moves(ctx, mode));
     moves
@@ -147,17 +147,17 @@ fn transmute_one(
     })
 }
 
-fn augment_grades(ctx: &MoveContext, mode: MoveGenMode) -> Vec<CandidateMove> {
+fn augment_grades(ctx: &MoveContext, _mode: MoveGenMode) -> Vec<CandidateMove> {
     let mut moves = Vec::new();
-    let mut emitted_any = false;
     if ctx.parsed.ilvl >= 70
         && let Some(mv) = augment_one(ctx, "Perfect Orb of Augmentation", 70, "magic_augment")
     {
         moves.push(mv);
-        emitted_any = true;
     }
+    // Emit Greater Augmentation (`min_ilvl 44`) in BOTH `Full` and `Continuation` modes so
+    // Bellman lookahead on low/mid-value Magic bases can pick cheap `Greater` (~0.02c) when
+    // `Perfect` (~4c / 0.22d) is locally net-negative.
     if ctx.parsed.ilvl >= 44
-        && (mode == MoveGenMode::Full || !emitted_any)
         && let Some(mv) =
             augment_one(ctx, "Greater Orb of Augmentation", 44, "magic_augment_greater")
     {
@@ -362,33 +362,82 @@ fn annul_and_augment_one(
     })
 }
 
-/// Evaluate every priced Greater Essence eligible for `parsed.slot_key` (Magic -> Rare, deterministic
-/// `{ Crafted }` mod) using `LocalFactorModel` + `ModelOverridesFile` and emit the highest-net option.
-fn best_greater_essence(ctx: &MoveContext) -> Option<CandidateMove> {
+fn greater_essence_slug(name: &str) -> String {
+    let trimmed = name
+        .strip_prefix("Greater Essence of the ")
+        .or_else(|| name.strip_prefix("Greater Essence of "))
+        .unwrap_or(name)
+        .trim();
+    let mut out = String::with_capacity(trimmed.len());
+    let mut last_us = false;
+    for ch in trimmed.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            last_us = false;
+        } else if !last_us && !out.is_empty() {
+            out.push('_');
+            last_us = true;
+        }
+    }
+    while out.ends_with('_') {
+        out.pop();
+    }
+    if out.is_empty() {
+        "other".to_string()
+    } else {
+        out
+    }
+}
+
+/// Enumerate all legal, priced Greater Essences eligible for `parsed.slot_key` (Magic -> Rare,
+/// deterministic `{ Crafted }` mod), deduplicate distinct mod families, rank purely by data-driven
+/// 1-step net EV (`LocalFactorModel` + `ModelOverridesFile` minus live essence cost), and emit the
+/// top-K distinct options (`6` in `Full`, `4` in `Continuation`) with unique `move_id`s so Bellman
+/// Policy Iteration evaluates downstream continuations on ALL of them (not just the 1-step winner!).
+fn greater_essence_moves(ctx: &MoveContext, mode: MoveGenMode) -> Vec<CandidateMove> {
+    const MAX_GREATER_ESSENCES_FULL: usize = 6;
+    const MAX_GREATER_ESSENCES_CONT: usize = 4;
+
     if ctx.is_crafted_full {
-        return None;
+        return Vec::new();
     }
-    let slot_db = ctx.pdb.slot_db(&ctx.parsed.slot_key)?;
+    let Some(slot_db) = ctx.pdb.slot_db(&ctx.parsed.slot_key) else {
+        return Vec::new();
+    };
     if slot_db.essence.is_empty() {
-        return None;
+        return Vec::new();
     }
-    let held: HashSet<String> = ctx
+    let (rare_max_p, rare_max_s) = ctx.meta.max_ps();
+    let held: Vec<String> = ctx
         .parsed
         .mods
         .iter()
         .filter(|m| !m.family.is_empty())
-        .map(|m| m.family.to_ascii_lowercase())
+        .map(|m| m.family.clone())
         .collect();
     let ex_per_div = ctx.prices.effective_epd().max(1.0);
 
-    let mut seen: HashSet<String> = HashSet::new();
-    let mut best: Option<(f64, CandidateMove)> = None;
+    let mut seen_exact: HashSet<String> = HashSet::new();
+    let mut best_by_family: std::collections::HashMap<String, (f64, String, CandidateMove)> =
+        std::collections::HashMap::new();
 
     for ess in &slot_db.essence {
         if !ess.name.starts_with("Greater Essence") {
             continue;
         }
-        if !ess.family.is_empty() && held.contains(&ess.family.to_ascii_lowercase()) {
+        let is_prefix = ess.side.eq_ignore_ascii_case("prefix");
+        let is_suffix = ess.side.eq_ignore_ascii_case("suffix");
+        if (!is_prefix && !is_suffix)
+            || (is_prefix && ctx.prefixes.count() >= rare_max_p)
+            || (is_suffix && ctx.suffixes.count() >= rare_max_s)
+        {
+            continue;
+        }
+        if !ess.family.is_empty()
+            && held
+                .iter()
+                .any(|h| poe2_craft_solver::shares_group(h, &ess.family))
+        {
             continue;
         }
         let Some(cost_div) = ctx.prices.price_div(&ess.name) else {
@@ -403,7 +452,7 @@ fn best_greater_essence(ctx: &MoveContext) -> Option<CandidateMove> {
             ess.name.to_ascii_lowercase(),
             mid_text.to_ascii_lowercase()
         );
-        if !seen.insert(dedup_key) {
+        if !seen_exact.insert(dedup_key) {
             continue;
         }
         let upgraded_raw = remove_mod_and_add_with_side(
@@ -429,16 +478,34 @@ fn best_greater_essence(ctx: &MoveContext) -> Option<CandidateMove> {
             ex_per_div,
         );
         let net = pred_div - cost_div;
-        let is_better = best.as_ref().is_none_or(|(bn, _)| net > *bn);
-        if is_better {
+        let fam_key = if !ess.family.is_empty() {
+            format!(
+                "{}|{}",
+                ess.side.to_ascii_lowercase(),
+                ess.family.to_ascii_lowercase()
+            )
+        } else {
+            format!(
+                "{}|{}",
+                ess.side.to_ascii_lowercase(),
+                ess.name.to_ascii_lowercase()
+            )
+        };
+        let replace = best_by_family
+            .get(&fam_key)
+            .is_none_or(|(bn, prev_name, _)| {
+                net > *bn + 1e-9 || ((net - *bn).abs() <= 1e-9 && ess.name < *prev_name)
+            });
+        if replace {
             let snippet = short_mod_snippet(&mid_text);
-            let slot_lbl = if ess.side.eq_ignore_ascii_case("prefix") {
+            let slot_lbl = if is_prefix {
                 ctx.prefixes.next_slot()
             } else {
                 ctx.suffixes.next_slot()
             };
+            let slug = greater_essence_slug(&ess.name);
             let mv = CandidateMove {
-                move_id: "magic_greater_essence".to_string(),
+                move_id: format!("magic_greater_essence_{slug}"),
                 short_name: ess.name.replace("Greater Essence of ", "Gr. "),
                 action_label: format!("{} -> guaranteed {} (Magic -> Rare)", ess.name, snippet),
                 badge: "ESSENCE".to_string(),
@@ -459,10 +526,19 @@ fn best_greater_essence(ctx: &MoveContext) -> Option<CandidateMove> {
                 ],
                 top_mod_odds: Vec::new(),
             };
-            best = Some((net, mv));
+            best_by_family.insert(fam_key, (net, ess.name.clone(), mv));
         }
     }
-    best.map(|(_, mv)| mv)
+
+    let mut ranked: Vec<(f64, String, CandidateMove)> = best_by_family.into_values().collect();
+    ranked.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let limit = if mode == MoveGenMode::Full {
+        MAX_GREATER_ESSENCES_FULL
+    } else {
+        MAX_GREATER_ESSENCES_CONT
+    };
+    ranked.truncate(limit);
+    ranked.into_iter().map(|(_, _, mv)| mv).collect()
 }
 
 fn regal_grades(ctx: &MoveContext, mode: MoveGenMode) -> Vec<CandidateMove> {
@@ -474,7 +550,6 @@ fn regal_grades(ctx: &MoveContext, mode: MoveGenMode) -> Vec<CandidateMove> {
     }
 
     let mut moves = Vec::new();
-    let mut emitted_any = false;
     let mut primary_orb: Option<(&'static str, u8, f64)> = None;
 
     if ctx.parsed.ilvl >= 50
@@ -492,11 +567,9 @@ fn regal_grades(ctx: &MoveContext, mode: MoveGenMode) -> Vec<CandidateMove> {
         )
     {
         moves.push(mv);
-        emitted_any = true;
         primary_orb = Some(("Perfect Regal Orb", 50, orb_div));
     }
     if ctx.parsed.ilvl >= 35
-        && (mode == MoveGenMode::Full || !emitted_any)
         && let Some(orb_div) = ctx.prices.price_div("Greater Regal Orb")
         && let Some(mv) = regal_one(
             ctx,

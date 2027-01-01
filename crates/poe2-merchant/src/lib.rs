@@ -14,6 +14,7 @@ pub mod gbdt;
 pub mod history;
 pub mod live_comps;
 pub mod local_model;
+pub mod normal_bases;
 pub mod outcomes;
 pub mod paths;
 pub mod playbook;
@@ -116,7 +117,8 @@ pub use paths::{
     CRAFT_STASH_SHEET_FILENAME, ENV_LEGACY_DATA_DIR, ENV_PRIMARY_DATA_DIR, LEGACY_APP_DIR_NAME,
     LIVE_COMPS_CACHE_FILENAME, LIVE_COMPS_INGESTED_FILENAME, LOCAL_FACTOR_MODEL_FILENAME,
     LOW_CONFIDENCE_QUEUE_FILENAME, MERCHANT_SALES_FILENAME, MODEL_OBSERVATIONS_FILENAME,
-    MODEL_OVERRIDES_FILENAME, PLAYBOOK_FAVORITES_FILENAME, PLAYBOOK_FILENAME,
+    MODEL_OVERRIDES_FILENAME, NORMAL_BASE_PRICES_FILENAME, PLAYBOOK_FAVORITES_FILENAME,
+    PLAYBOOK_FILENAME,
     POE2PRICE_CACHE_FILENAME, PRIMARY_APP_DIR_NAME, RATE_HISTORY_FILENAME,
     REPRICE_DONE_FILENAME, REPRICE_SHEET_FILENAME, TRADE2_GLOBAL_PENALTY_FILENAME,
     TRADE2_RATE_LIMIT_FILENAME, TRADES_EXPORT_CSV_FILENAME, TRADES_FILENAME,
@@ -124,7 +126,7 @@ pub use paths::{
     craft_lessons_path, craft_stash_config_path, craft_stash_done_path, craft_stash_sheet_path,
     league_dir_under, league_slug, live_comps_cache_path, live_comps_ingested_path,
     local_factor_model_path, low_confidence_queue_path, merchant_sales_path,
-    model_observations_path, model_overrides_path,
+    model_observations_path, model_overrides_path, normal_base_prices_path,
     playbook_path, poe2price_cache_path, rate_history_path, reprice_done_path,
     reprice_sheet_path, resolve_app_data_root, resolve_app_data_root_with, resolve_league_dir,
     resolve_league_dir_with, resolve_playbook_path, trade2_rate_limit_path, trades_export_csv_path,
@@ -154,6 +156,10 @@ pub use local_model::{
     quantize_roll, read_model_observations, save_local_factor_model_atomic,
     save_model_overrides_atomic, seed_local_model_from_caches, stale_ask_clearing_factor,
     update_local_factor_model_locked,
+};
+pub use normal_bases::{
+    NORMAL_BASE_PRICES_SCHEMA_VERSION, NORMAL_BASE_STALE_HOURS, NormalBasePriceEntry,
+    NormalBasePriceLookup, NormalBasePriceTable, load_normal_base_prices_cached_arc,
 };
 pub use playbook::{
     CraftPlaybook, DEFAULT_PLAYBOOK_POLL_COOLDOWN, PlaybookCache, PlaybookCounts, PlaybookFilter,

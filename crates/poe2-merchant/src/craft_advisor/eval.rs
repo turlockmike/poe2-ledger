@@ -112,21 +112,21 @@ pub const DEFAULT_BELLMAN_DEPTH: u8 = 4;
 /// Maximum distinct Depth-1 branch states `s'` expanded on Hop 1.
 const MAX_DEPTH1_STATES: usize = 20;
 
-/// Maximum distinct Depth-2 outcome texts priced on Hop 1 (exact Depth-2 latency parity).
-const MAX_DEPTH1_OUTCOMES: usize = 136;
+/// Maximum distinct Depth-2 outcome texts priced on Hop 1.
+const MAX_DEPTH1_OUTCOMES: usize = 148;
 
 /// Maximum distinct deeper frontier states expanded per additional hop (`hop >= 2`), keeping
 /// warm solve latency strictly `< 100ms` while staying 100% bit-exact deterministic.
-const MAX_DEEP_STATES_PER_HOP: usize = 6;
+const MAX_DEEP_STATES_PER_HOP: usize = 8;
 
 /// Maximum newly priced outcome texts per deeper hop (`hop >= 2`).
-const MAX_DEEP_OUTCOMES_PER_HOP: usize = 64;
+const MAX_DEEP_OUTCOMES_PER_HOP: usize = 72;
 
 /// Maximum total distinct non-root branch states expanded across all hops (`<= MAX_POLICY_STATES - 1`).
-pub const MAX_CONTINUATION_STATES: usize = 36;
+pub const MAX_CONTINUATION_STATES: usize = 40;
 
 /// Maximum total distinct continuation outcome texts priced across all lookahead hops.
-pub const MAX_CONTINUATION_OUTCOMES: usize = 224;
+pub const MAX_CONTINUATION_OUTCOMES: usize = 264;
 
 /// Shared immutable inputs required for Depth-2 Bellman continuation lookahead (`V_1(s')`).
 #[derive(Clone, Copy)]
@@ -1159,6 +1159,12 @@ where
             || cand.move_id == "void_flux_hybrid"
             || cand.move_id == "exalt_open_p"
             || cand.move_id == "exalt_open_s"
+            || cand.move_id == "desecrate_open_p"
+            || cand.move_id == "desecrate_open_s"
+            || cand.move_id == "desecrate_open_both"
+            || cand.move_id.starts_with("magic_greater_essence")
+            || cand.move_id.starts_with("magic_augment")
+            || cand.move_id.starts_with("magic_regal")
         {
             0
         } else if b.eq_ignore_ascii_case("DESECRATE") && cand.move_id.contains("_open_") {
@@ -1217,7 +1223,7 @@ where
     // WITHOUT crowding out a single Tier 0 (`Fracture`/`Annul`/`Abyss`) or Tier 1 (`forgemark_2x`
     // / `Hide + Fracture`) state!
     let blood_reserve = if blood_setup_cands.is_empty() { 0 } else { 6 };
-    let desec_reserve = if open_desecrate_cands.is_empty() { 0 } else { 4 };
+    let desec_reserve = if open_desecrate_cands.is_empty() { 0 } else { 6 };
     let hop1_cap = (MAX_DEPTH1_STATES + blood_reserve + desec_reserve).min(max_expand);
     let tier01_cap = MAX_DEPTH1_STATES.min(hop1_cap);
     let tier012_cap = (MAX_DEPTH1_STATES + blood_reserve).min(hop1_cap);
@@ -1474,20 +1480,15 @@ where
             texts.len() < rem_budget
         };
 
-        // Pass 0: ensure every expanded state gets its first low-branching continuation move
-        // (`<= 2` outcomes) priced before deeper moves consume `rem_budget`. For Bloodvial setup
-        // states (`setup_tier == 2`), skip leading no-arb `void_flux` so `Bloodvial CDR hit ->
-        // Transcendent Alloy` (2 outcomes) is never blocked by a capped single-ele swap.
+        // Pass 0: ensure every expanded state gets its first low-branching non-no-arb continuation
+        // move (`<= 2` outcomes, e.g. 1-outcome Greater Essence or Bloodvial -> Transcendent Alloy)
+        // priced before higher-branching moves consume `rem_budget`.
         for st in layer_states {
-            let first_cand = if st.setup_tier == 2 {
-                st.m2_cands
-                    .iter()
-                    .find(|m| !is_buyer_accessible_one_way_conversion(m))
-            } else {
-                st.m2_cands.first()
-            };
-            if let Some(m2) = first_cand
-                && m2.outcomes.len() <= 2
+            let first_low_branch = st
+                .m2_cands
+                .iter()
+                .find(|m| m.outcomes.len() <= 2 && !is_buyer_accessible_one_way_conversion(m));
+            if let Some(m2) = first_low_branch
                 && !collect_move(m2)
             {
                 break;
@@ -1631,6 +1632,9 @@ where
                     let est_v0 = v0_by_canon_hash.get(&ch).copied().unwrap_or(parent_v0);
                     let raw_norm = normalize_ctrl_alt_c_for_poe2price(txt);
                     let raw_norm_hash = hash_item_text(&raw_norm);
+                    let is_det_setup = m2.outcomes.len() == 1
+                        && p >= 0.999
+                        && !is_buyer_accessible_one_way_conversion(m2);
                     deep_candidates.push(PendingExpand {
                         canon_hash: ch,
                         raw_norm_hash,
@@ -1638,7 +1642,7 @@ where
                         est_v0,
                         setup_tier: move_tier,
                         priority_prob: p,
-                        is_deterministic_setup: false,
+                        is_deterministic_setup: is_det_setup,
                     });
                 }
             }

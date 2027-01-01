@@ -34,6 +34,7 @@ pub(crate) use rules::whittling_targets_on_side;
 
 use crate::craft_advisor::pool_eval::{ExactPoolEval, ModOddsEntry, evaluate_normal_pool_move};
 use crate::local_model::{LocalFactorModel, ModelOverridesFile};
+use crate::normal_bases::NormalBasePriceTable;
 use crate::poe2price::Poe2PriceModFactor;
 use crate::v3_pricer::V3PriceVerdict;
 use poe2_craft_solver::state::{CraftState, ItemMeta, slot_category};
@@ -204,6 +205,7 @@ struct MoveContext<'a> {
     pricing: &'a V3PriceVerdict,
     model: &'a LocalFactorModel,
     overrides: &'a ModelOverridesFile,
+    normal_bases: &'a NormalBasePriceTable,
     mod_factors: &'a [Poe2PriceModFactor],
     root_div: f64,
     state: CraftState,
@@ -222,6 +224,7 @@ struct MoveContext<'a> {
 }
 
 impl<'a> MoveContext<'a> {
+    #[cfg(test)]
     fn new(
         parsed: &'a ParsedItem,
         item_text: &'a str,
@@ -230,6 +233,25 @@ impl<'a> MoveContext<'a> {
         pricing: &'a V3PriceVerdict,
         model: &'a LocalFactorModel,
         overrides: &'a ModelOverridesFile,
+    ) -> Self {
+        static EMPTY_NORMAL_BASES: std::sync::OnceLock<NormalBasePriceTable> =
+            std::sync::OnceLock::new();
+        let empty = EMPTY_NORMAL_BASES.get_or_init(NormalBasePriceTable::default);
+        Self::new_with_bases(
+            parsed, item_text, pdb, prices, pricing, model, overrides, empty,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn new_with_bases(
+        parsed: &'a ParsedItem,
+        item_text: &'a str,
+        pdb: &'a Poe2Db,
+        prices: &'a SolverPrices,
+        pricing: &'a V3PriceVerdict,
+        model: &'a LocalFactorModel,
+        overrides: &'a ModelOverridesFile,
+        normal_bases: &'a NormalBasePriceTable,
     ) -> Self {
         let (state, meta) = state_from_parsed(parsed);
         let slot_id = meta.slot_id;
@@ -244,6 +266,7 @@ impl<'a> MoveContext<'a> {
             pricing,
             model,
             overrides,
+            normal_bases,
             mod_factors: pricing.ml_estimate.as_ref().map_or(&[], |e| e.mod_factors.as_slice()),
             root_div: pricing.fair_div.max(0.01),
             category: slot_category(slot_id),
@@ -456,6 +479,32 @@ pub fn generate_candidate_moves_with_model(
     )
 }
 
+/// Full data-driven candidate move generator backed by `Poe2Db` (`poe2db_1_0.json`) +
+/// `LocalFactorModel` + `ModelOverridesFile` + optional `NormalBasePriceTable`.
+#[allow(clippy::too_many_arguments)]
+pub fn generate_candidate_moves_with_model_and_bases(
+    parsed: &ParsedItem,
+    item_text: &str,
+    pdb: &Poe2Db,
+    prices: &SolverPrices,
+    pricing: &V3PriceVerdict,
+    local_model: &LocalFactorModel,
+    overrides: &ModelOverridesFile,
+    normal_bases: &NormalBasePriceTable,
+) -> (Vec<CandidateMove>, Vec<String>) {
+    generate_candidate_moves_with_mode_and_bases(
+        parsed,
+        item_text,
+        pdb,
+        prices,
+        pricing,
+        local_model,
+        overrides,
+        normal_bases,
+        MoveGenMode::Full,
+    )
+}
+
 /// Data-driven candidate move generator parameterized by [`MoveGenMode`] (`Full` for root moves,
 /// `Continuation` for Depth-2 Bellman branch lookahead `V_1(s')`).
 #[allow(clippy::too_many_arguments)]
@@ -467,6 +516,34 @@ pub fn generate_candidate_moves_with_mode(
     pricing: &V3PriceVerdict,
     local_model: &LocalFactorModel,
     overrides: &ModelOverridesFile,
+    mode: MoveGenMode,
+) -> (Vec<CandidateMove>, Vec<String>) {
+    let empty_bases = NormalBasePriceTable::default();
+    generate_candidate_moves_with_mode_and_bases(
+        parsed,
+        item_text,
+        pdb,
+        prices,
+        pricing,
+        local_model,
+        overrides,
+        &empty_bases,
+        mode,
+    )
+}
+
+/// Data-driven candidate move generator parameterized by [`MoveGenMode`] and an optional
+/// [`NormalBasePriceTable`] for grounding Normal base restart costs in the MDP solver.
+#[allow(clippy::too_many_arguments)]
+pub fn generate_candidate_moves_with_mode_and_bases(
+    parsed: &ParsedItem,
+    item_text: &str,
+    pdb: &Poe2Db,
+    prices: &SolverPrices,
+    pricing: &V3PriceVerdict,
+    local_model: &LocalFactorModel,
+    overrides: &ModelOverridesFile,
+    normal_bases: &NormalBasePriceTable,
     mode: MoveGenMode,
 ) -> (Vec<CandidateMove>, Vec<String>) {
     let is_full = mode == MoveGenMode::Full;
@@ -487,7 +564,16 @@ pub fn generate_candidate_moves_with_mode(
         return (moves, warnings);
     }
 
-    let ctx = MoveContext::new(parsed, item_text, pdb, prices, pricing, local_model, overrides);
+    let ctx = MoveContext::new_with_bases(
+        parsed,
+        item_text,
+        pdb,
+        prices,
+        pricing,
+        local_model,
+        overrides,
+        normal_bases,
+    );
 
     if ctx.category == poe2_craft_solver::CAT_TABLET {
         moves.extend(tablet::tablet_moves_with_mode(&ctx, mode, &mut warnings));

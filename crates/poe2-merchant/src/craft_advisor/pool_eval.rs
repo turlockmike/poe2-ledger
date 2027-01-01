@@ -14,8 +14,8 @@ use crate::craft_advisor::synth::{
 };
 use crate::local_model::{LocalFactorModel, ModelOverridesFile, normalize_mod_key_and_roll};
 use poe2_craft_solver::estimates::{
-    BLOODMARK_WEIGHTS, CATALYST_WEIGHT, FORGEMARK_REVEAL, HIDDEN_WEIGHT, SIDE_BY_WEIGHT,
-    catalyst_weight_multiplier,
+    BLOODMARK_WEIGHTS, BONE_PREFIX_CHANCE, BONE_SIDE, CATALYST_WEIGHT, FORGEMARK_REVEAL,
+    HIDDEN_WEIGHT, SIDE_BY_WEIGHT, catalyst_weight_multiplier,
 };
 use poe2_craft_solver::poe2db::PooledTier;
 use poe2_craft_solver::{
@@ -2605,6 +2605,82 @@ pub fn evaluate_combined_single_draw(
     Some(ExactPoolEval {
         pool_size: size_p + size_s,
         local_ev_div,
+        top_mod_odds,
+        outcomes,
+        estimates,
+        ..ExactPoolEval::default()
+    })
+}
+
+/// Combine already-computed Prefix and Suffix plain Well of Souls evaluations (`ev_p`, `ev_s`)
+/// into a bare 0-omen Abyssal Bone move (`Preserved Rib` / `Collarbone` / `Jawbone` / `Cranium`)
+/// with exact 50/50 side split (`BONE_PREFIX_CHANCE`) and `&BONE_SIDE` estimate — zero redundant
+/// pool builds or Well combinatorics (`<0.01ms`).
+pub fn combine_both_sides_well_eval(
+    ev_p: &ExactPoolEval,
+    ev_s: &ExactPoolEval,
+) -> Option<ExactPoolEval> {
+    let p_p = BONE_PREFIX_CHANCE;
+    let p_s = 1.0 - BONE_PREFIX_CHANCE;
+
+    let mut estimates: Vec<&'static Estimate> = Vec::new();
+    for &e in ev_p
+        .estimates
+        .iter()
+        .chain(ev_s.estimates.iter())
+        .chain(std::iter::once(&&BONE_SIDE))
+    {
+        if !estimates.contains(&e) {
+            estimates.push(e);
+        }
+    }
+
+    let mut outcomes = Vec::with_capacity(ev_p.outcomes.len() + ev_s.outcomes.len());
+    for o in &ev_p.outcomes {
+        let mut o2 = o.clone();
+        o2.prob *= p_p;
+        if o2.prob > 1e-6 {
+            outcomes.push(o2);
+        }
+    }
+    for o in &ev_s.outcomes {
+        let mut o2 = o.clone();
+        o2.prob *= p_s;
+        if o2.prob > 1e-6 {
+            outcomes.push(o2);
+        }
+    }
+    if outcomes.is_empty() {
+        return None;
+    }
+
+    let mut top_mod_odds: Vec<ModOddsEntry> =
+        Vec::with_capacity(ev_p.top_mod_odds.len() + ev_s.top_mod_odds.len());
+    for e in &ev_p.top_mod_odds {
+        let mut e2 = e.clone();
+        e2.prob = round_4dp((e2.prob * p_p).clamp(0.0, 1.0));
+        if e2.prob > 0.0 {
+            top_mod_odds.push(e2);
+        }
+    }
+    for e in &ev_s.top_mod_odds {
+        let mut e2 = e.clone();
+        e2.prob = round_4dp((e2.prob * p_s).clamp(0.0, 1.0));
+        if e2.prob > 0.0 {
+            top_mod_odds.push(e2);
+        }
+    }
+    top_mod_odds.sort_by(|a, b| {
+        b.est_value_div
+            .total_cmp(&a.est_value_div)
+            .then_with(|| b.prob.total_cmp(&a.prob))
+            .then_with(|| a.mod_text.cmp(&b.mod_text))
+    });
+    top_mod_odds.truncate(6);
+
+    Some(ExactPoolEval {
+        pool_size: ev_p.pool_size + ev_s.pool_size,
+        local_ev_div: round_4dp(p_p * ev_p.local_ev_div + p_s * ev_s.local_ev_div),
         top_mod_odds,
         outcomes,
         estimates,

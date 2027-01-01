@@ -100,6 +100,10 @@ pub const MODEL_OBSERVATIONS_FILENAME: &str = "model_observations.jsonl";
 /// (`low_confidence_resolution_queue.jsonl`).
 pub const LOW_CONFIDENCE_QUEUE_FILENAME: &str = "low_confidence_resolution_queue.jsonl";
 
+/// Canonical filename for optional per-league Normal crafting base market floor table
+/// (`normal_base_prices.json`).
+pub const NORMAL_BASE_PRICES_FILENAME: &str = "normal_base_prices.json";
+
 /// Directory under the application data root that holds one directory per league.
 pub const LEAGUES_DIR_NAME: &str = "leagues";
 
@@ -257,6 +261,11 @@ pub fn model_observations_path(league_dir: &Path) -> PathBuf {
 /// Path to `low_confidence_resolution_queue.jsonl` inside a resolved per-league directory.
 pub fn low_confidence_queue_path(league_dir: &Path) -> PathBuf {
     league_dir.join(LOW_CONFIDENCE_QUEUE_FILENAME)
+}
+
+/// Path to `normal_base_prices.json` inside a resolved per-league directory.
+pub fn normal_base_prices_path(league_dir: &Path) -> PathBuf {
+    league_dir.join(NORMAL_BASE_PRICES_FILENAME)
 }
 
 /// Resolve `morning_craft_playbook.json` by checking `<root>/leagues/<slug>/` first,

@@ -10,7 +10,7 @@ use super::{
     short_mod_snippet,
 };
 use crate::craft_advisor::pool_eval::{
-    ExactPoolEval, TwoModSideMode, evaluate_catalysed_exalt_move,
+    ExactPoolEval, TwoModSideMode, combine_both_sides_well_eval, evaluate_catalysed_exalt_move,
     evaluate_full_side_desecrate_move_ex, evaluate_full_side_lord_desecrate_move,
     evaluate_greater_exaltation_move, evaluate_lord_pool_move_ex, evaluate_well_with_echoes_move,
 };
@@ -77,6 +77,8 @@ pub(super) fn desecrate_with_mode(
     // PoE2 1.0 game rule: Lord Omens apply strictly to Weapons, Quivers & Jewellery (NEVER Armour/Focus/Shield/Buckler).
     let allows_lord_omens = matches!(ctx.category, CAT_JEWELLERY | CAT_WEAPON | CAT_QUIVER);
 
+    let mut plain_ev_p: Option<ExactPoolEval> = None;
+    let mut plain_ev_s: Option<ExactPoolEval> = None;
     for (side, other) in ctx.sides() {
         if side.open_slots() == 0 {
             continue;
@@ -114,7 +116,14 @@ pub(super) fn desecrate_with_mode(
                 ));
             }
         }
-        moves.extend(plain_bone(ctx, &slot));
+        if let Some((mv, ev)) = plain_bone_with_eval(ctx, &slot) {
+            if side.is_prefix() {
+                plain_ev_p = Some(ev);
+            } else {
+                plain_ev_s = Some(ev);
+            }
+            moves.push(mv);
+        }
         if let Some(echo_div) = echo_div_opt
             && let Some(ev) = evaluate_well_with_echoes_move(
                 ctx.parsed,
@@ -236,6 +245,37 @@ pub(super) fn desecrate_with_mode(
                     top_mod_odds: ev.top_mod_odds,
                 });
             }
+        }
+    }
+
+    // Bare 0-omen Bone when BOTH Prefix and Suffix have open slots (exact 50/50 side split per
+    // PoE2 1.0 `BONE_PREFIX_CHANCE`): reuses the already-computed Prefix & Suffix plain Well evals
+    // when available (<0.01ms), and still computes them independently if a Necromancy Omen price is
+    // absent (0-omen Bone depends only on the bone itself, never on Sinistral/Dextral Necromancy).
+    if ctx.prefixes.open_slots() > 0 && ctx.suffixes.open_slots() > 0 {
+        let ev_p = plain_ev_p.or_else(|| ctx.best_at_well(ctx.prefixes.key, None, "Unveil"));
+        let ev_s = plain_ev_s.or_else(|| ctx.best_at_well(ctx.suffixes.key, None, "Unveil"));
+        if let (Some(ev_p), Some(ev_s)) = (ev_p.as_ref(), ev_s.as_ref())
+            && let Some(ev) = combine_both_sides_well_eval(ev_p, ev_s)
+        {
+            let mut plan_steps = vec![
+                format!("Apply {bone} with 0 Necromancy Omen (50/50 Prefix/Suffix, 0% risk to existing mods)"),
+                "Unveil best of 3 options at Well of Souls".to_string(),
+            ];
+            plan_steps.extend(format_top_odds_line(&ev));
+            moves.push(CandidateMove {
+                move_id: "desecrate_open_both".to_string(),
+                short_name: format!("{bone} (50/50 P/S)"),
+                action_label: format!("{bone} (0 Omen — 50/50 Open Prefix/Suffix)"),
+                badge: "DESECRATE".to_string(),
+                target_slot: "P/S+".to_string(),
+                target_mod: format!("Open P/S ({} mods)", ev.pool_size),
+                cost_div: round_4dp(bone_div),
+                is_zero_risk: true,
+                outcomes: ev.outcomes,
+                plan_steps,
+                top_mod_odds: ev.top_mod_odds,
+            });
         }
     }
     moves
@@ -448,7 +488,7 @@ fn lord_options(lord: &Lord, ev: &ExactPoolEval) -> String {
 }
 
 /// A bone without a Lord's omen: the best of three from the ordinary and all Desecrated-only mods.
-fn plain_bone(ctx: &MoveContext, slot: &BoneSlot) -> Option<CandidateMove> {
+fn plain_bone_with_eval(ctx: &MoveContext, slot: &BoneSlot) -> Option<(CandidateMove, ExactPoolEval)> {
     let (side, bone) = (slot.side, slot.bone);
     let ev = ctx.best_at_well(side.key, None, "Unveil")?;
     let mut plan_steps = vec![
@@ -456,7 +496,7 @@ fn plain_bone(ctx: &MoveContext, slot: &BoneSlot) -> Option<CandidateMove> {
         "Unveil best of 3 options at Well of Souls".to_string(),
     ];
     plan_steps.extend(format_top_odds_line(&ev));
-    Some(CandidateMove {
+    let mv = CandidateMove {
         move_id: format!("desecrate_open_{}", side.letter.to_ascii_lowercase()),
         short_name: format!(
             "{}{bone}{}",
@@ -472,10 +512,11 @@ fn plain_bone(ctx: &MoveContext, slot: &BoneSlot) -> Option<CandidateMove> {
         target_mod: format!("Open {} ({} mods)", side.title, ev.pool_size),
         cost_div: round_4dp(slot.cost_div),
         is_zero_risk: true,
-        outcomes: ev.outcomes,
+        outcomes: ev.outcomes.clone(),
         plan_steps,
-        top_mod_odds: ev.top_mod_odds,
-    })
+        top_mod_odds: ev.top_mod_odds.clone(),
+    };
+    Some((mv, ev))
 }
 
 /// An Ancient bone (`min_ilvl 40` with Family Retention): higher-tier floor on `ilvl >= 40` open slots.

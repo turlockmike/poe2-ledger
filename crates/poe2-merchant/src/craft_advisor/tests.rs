@@ -3340,7 +3340,7 @@ fn normal_magic_fractured_lone_mod_and_ancient_bone_emit_data_driven_moves() {
     let mag_ids: Vec<&str> = m_mag.iter().map(|m| m.move_id.as_str()).collect();
     assert!(mag_ids.contains(&"magic_augment"), "1-mod Magic must emit magic_augment: {mag_ids:?}");
     assert!(
-        mag_ids.contains(&"magic_greater_essence"),
+        mag_ids.iter().any(|id| id.starts_with("magic_greater_essence_")),
         "Magic ring must emit data-driven Greater Essence: {mag_ids:?}"
     );
     assert!(mag_ids.contains(&"magic_regal"), "Magic ring must emit magic_regal: {mag_ids:?}");
@@ -5537,9 +5537,13 @@ Item Level: 81
     let gr_ess_ev = report
         .alternatives
         .iter()
-        .find(|m| m.move_id == "magic_greater_essence")
+        .filter(|m| m.move_id.starts_with("magic_greater_essence_"))
         .map(|m| m.ev_div)
-        .expect("Greater Essence should still be evaluated as an alternative");
+        .fold(f64::NEG_INFINITY, f64::max);
+    assert!(
+        gr_ess_ev.is_finite(),
+        "Greater Essence should still be evaluated as an alternative"
+    );
     assert!(
         report.verdict.ev_div > gr_ess_ev,
         "magic_annul_augment EV ({:.2}d) must exceed Greater Essence EV ({:.2}d)",
@@ -18686,6 +18690,293 @@ Minions have 22(20-30)% increased maximum Life";
     assert!(
         !rep.confidence_gated,
         "PoeNinjaUnique High reliability must never set confidence_gated=true"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn k96a_multi_greater_essence_emission_lets_bellman_continuation_beat_1step_winner() {
+    let real_db_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .unwrap()
+        .join("data")
+        .join("poe2db_1_0.json");
+    if !real_db_path.is_file() {
+        return;
+    }
+    let pdb = Poe2Db::load_from_file(&real_db_path).expect("load poe2db_1_0.json");
+    let mut prices = SolverPrices::test_fixture();
+    prices.prices_chaos.insert("Greater Essence of Enhancement".to_string(), 0.2);
+    prices.prices_chaos.insert("Greater Essence of Opulence".to_string(), 1.0);
+    prices.prices_chaos.insert("Greater Essence of Ruin".to_string(), 1.5);
+    prices.prices_chaos.insert("Greater Essence of the Infinite".to_string(), 0.5);
+    prices.prices_chaos.insert("Greater Essence of Insulation".to_string(), 0.3);
+    prices.prices_chaos.insert("Greater Essence of Thawing".to_string(), 0.3);
+    prices.prices_chaos.insert("Greater Essence of Grounding".to_string(), 0.3);
+
+    let magic_helm = "\
+Item Class: Helmets
+Rarity: Magic
+Sorcerous Tiara
+--------
+Energy Shield: 97
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Dazzling\" (Tier: 1) }
++67 to maximum Energy Shield";
+
+    let parsed = parse_poe2_item(magic_helm, &pdb).expect("parse magic helm");
+    let pricing = make_verdict(1.0, 0.85, None, None, V3PriceSource::LocalModel);
+    let (moves, _) = generate_candidate_moves(&parsed, magic_helm, &pdb, &prices, &pricing);
+    let ess_ids: Vec<&str> = moves
+        .iter()
+        .filter(|m| m.move_id.starts_with("magic_greater_essence_"))
+        .map(|m| m.move_id.as_str())
+        .collect();
+    assert!(
+        ess_ids.len() >= 4,
+        "k96-A: must emit multiple distinct Greater Essences instead of collapsing to 1; got {ess_ids:?}"
+    );
+    let uniq_ids: std::collections::HashSet<&str> = ess_ids.iter().copied().collect();
+    assert_eq!(uniq_ids.len(), ess_ids.len(), "Greater Essence move_ids must be unique: {ess_ids:?}");
+
+    // Verify all move_ids are unique and continuation mode also emits BOTH Perf. and Gr. Augment/Regal (`k96-B`).
+    let (cont_moves, _) = generate_candidate_moves_with_mode(
+        &parsed,
+        magic_helm,
+        &pdb,
+        &prices,
+        &pricing,
+        &LocalFactorModel::default(),
+        &ModelOverridesFile::default(),
+        MoveGenMode::Continuation,
+    );
+    let cont_ids: Vec<&str> = cont_moves.iter().map(|m| m.move_id.as_str()).collect();
+    assert!(
+        cont_ids.contains(&"magic_augment") && cont_ids.contains(&"magic_augment_greater"),
+        "k96-B: Continuation mode must emit BOTH Perfect and Greater Augment: {cont_ids:?}"
+    );
+    assert!(
+        cont_ids.contains(&"magic_regal") && cont_ids.contains(&"magic_regal_greater"),
+        "k96-B: Continuation mode must emit BOTH Perfect and Greater Regal: {cont_ids:?}"
+    );
+    assert!(
+        cont_ids.iter().filter(|id| id.starts_with("magic_greater_essence_")).count() >= 3,
+        "k96-A: Continuation mode must also keep multiple Greater Essences: {cont_ids:?}"
+    );
+}
+
+#[test]
+fn k96b_normal_base_prices_grounds_mdp_to_prefer_perfect_transmute_on_2s_base() {
+    let real_db_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .unwrap()
+        .join("data")
+        .join("poe2db_1_0.json");
+    if !real_db_path.is_file() {
+        return;
+    }
+    let pdb = Poe2Db::load_from_file(&real_db_path).expect("load poe2db_1_0.json");
+    let mut prices = SolverPrices::test_fixture();
+    prices.cpd = 18.28;
+    prices.ex_per_div = 333.4;
+    prices.prices_chaos.insert("Orb of Transmutation".to_string(), 0.01);
+    prices.prices_chaos.insert("Greater Orb of Transmutation".to_string(), 0.02);
+    prices.prices_chaos.insert("Perfect Orb of Transmutation".to_string(), 0.70);
+    prices.prices_chaos.insert("Orb of Augmentation".to_string(), 0.01);
+    prices.prices_chaos.insert("Greater Orb of Augmentation".to_string(), 0.02);
+    prices.prices_chaos.insert("Perfect Orb of Augmentation".to_string(), 3.80);
+
+    let mut model = LocalFactorModel::default();
+    let mut slot = crate::local_model::SlotFactorModel::default();
+    slot.archetypes.push(crate::local_model::LearnedCraftArchetype {
+        min_sockets: 0,
+        target_families: vec![
+            ("prefix".to_string(), "BaseLocalDefences".to_string(), 1),
+            ("prefix".to_string(), "DefencesPercent".to_string(), 1),
+            ("suffix".to_string(), "LightningResistance".to_string(), 2),
+        ],
+        market_price_div: 12.0,
+        base_cost_div: 0.05,
+        support: 5,
+    });
+    model.slots.insert("Helmet (INT)".to_string(), slot);
+
+    let tiara_2s = "\
+Item Class: Helmets
+Rarity: Normal
+Exceptional Sorcerous Tiara
+--------
+Energy Shield: 97
+--------
+Sockets: S S
+--------
+Item Level: 82";
+    let parsed = parse_poe2_item(tiara_2s, &pdb).expect("parse 2S tiara");
+    let pricing = make_verdict(0.30, 0.27, None, None, V3PriceSource::LocalModel);
+
+    // With NormalBasePriceTable grounding the 2S Sorcerous Tiara base at 0.30d (instead of 0.05d),
+    // the exact Bellman MDP must select Perfect Orb of Transmutation (min ilvl 70 + Family Retention)!
+    let normal_table = crate::NormalBasePriceTable {
+        schema_version: 1,
+        league: "Test".to_string(),
+        generated_at_utc: "2026-12-31T18:00:00Z".to_string(),
+        chaos_per_div: 18.28,
+        slot_breakpoints: Default::default(),
+        entries: vec![crate::NormalBasePriceEntry {
+            base_type: "Sorcerous Tiara".to_string(),
+            slot_key: "Helmet (INT)".to_string(),
+            ilvl_min: 82,
+            exceptional: true,
+            normal_max_sockets: 1,
+            sockets: 2,
+            max_quality: 20,
+            total_listed: 253,
+            sample_count: 10,
+            p10_div: Some(0.27),
+            p25_div: Some(0.30),
+            median_div: Some(0.38),
+            source: "poe2way".to_string(),
+            fetched_at_utc: "2026-12-31T18:00:00Z".to_string(),
+            ..Default::default()
+        }],
+    };
+    let (moves, _) = moves::generate_candidate_moves_with_model_and_bases(
+        &parsed,
+        tiara_2s,
+        &pdb,
+        &prices,
+        &pricing,
+        &model,
+        &ModelOverridesFile::default(),
+        &normal_table,
+    );
+    let mdp_mv = moves
+        .iter()
+        .find(|m| m.badge == "MDP")
+        .expect("MDP move emitted for grounded 2S Sorcerous Tiara");
+    assert!(
+        mdp_mv.short_name.contains("Perfect Orb of Transmutation"),
+        "k96-B: with 0.30d 2S base cost, MDP must choose Perfect Orb of Transmutation (min ilvl 70), got '{}'",
+        mdp_mv.short_name
+    );
+}
+
+#[test]
+fn k96c_p1s2_open_slot_emits_zero_omen_50_50_bone_and_continues_desecrate_mid_branch() {
+    let real_db_path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(Path::parent)
+        .unwrap()
+        .join("data")
+        .join("poe2db_1_0.json");
+    if !real_db_path.is_file() {
+        return;
+    }
+    let pdb = Poe2Db::load_from_file(&real_db_path).expect("load poe2db_1_0.json");
+    let mut prices = SolverPrices::test_fixture();
+    prices.cpd = 18.28;
+    prices.ex_per_div = 333.4;
+    prices.prices_chaos.insert("Preserved Rib".to_string(), 0.20);
+    prices.prices_chaos.insert("Omen of Sinistral Necromancy".to_string(), 5.40);
+    prices.prices_chaos.insert("Omen of Dextral Necromancy".to_string(), 5.50);
+    prices.prices_chaos.insert("Greater Exalted Orb".to_string(), 0.20);
+    prices.prices_chaos.insert("Omen of Sinistral Exaltation".to_string(), 1.00);
+    prices.prices_chaos.insert("Omen of Dextral Exaltation".to_string(), 0.50);
+    prices.prices_chaos.insert("Omen of Greater Exaltation".to_string(), 0.20);
+
+    let kraken_p1s2 = "\
+Item Class: Helmets
+Rarity: Rare
+Kraken Cowl
+Sorcerous Tiara
+--------
+Energy Shield: 169 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 82
+--------
+{ Prefix Modifier \"Dazzling\" (Tier: 1) }
++72(61-73) to maximum Energy Shield
+{ Suffix Modifier \"of Ephij\" (Tier: 1) }
++45(41-45)% to Lightning Resistance
+{ Crafted Suffix Modifier \"of Archaeology\" (Tier: 1) }
+16(15-18)% increased Rarity of Items found";
+
+    let parsed = parse_poe2_item(kraken_p1s2, &pdb).expect("parse Kraken Cowl P1/S2");
+    let pricing = make_verdict(0.10, 0.08, None, None, V3PriceSource::LocalModel);
+    let (moves, _) = generate_candidate_moves(&parsed, kraken_p1s2, &pdb, &prices, &pricing);
+
+    // 1. 0-omen bare Preserved Rib (50/50 P/S) must be emitted cleanly at bone-only cost.
+    let bare_bone = moves
+        .iter()
+        .find(|m| m.move_id == "desecrate_open_both")
+        .expect("k96-C: 0-omen 50/50 Preserved Rib must be emitted when both P and S are open");
+    assert!(bare_bone.is_zero_risk);
+    assert!(
+        bare_bone.cost_div < 0.02,
+        "0-omen Preserved Rib should cost ~0.011d (0.2c), got {}",
+        bare_bone.cost_div
+    );
+    let total_p: f64 = bare_bone.outcomes.iter().map(|o| o.prob).sum();
+    assert!((total_p - 1.0).abs() < 1e-3, "50/50 bone probs must sum to 1.0, got {total_p}");
+
+    // 2. Depth-4 Bellman lookahead must expand BOTH Hit AND Mid branches of `desecrate_open_p`
+    //    (not starve `desecrate_open_p` behind Tier 0/1/2)!
+    let dir = std::env::temp_dir().join(format!("poe2-k96c-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let req = CraftAdvisorRequest {
+        item_text: kraken_p1s2,
+        league: "Test",
+        league_dir: &dir,
+        pdb: &pdb,
+        prices: &prices,
+        allow_live_comps: false,
+        no_cache: true,
+        min_craft_net_div: 0.0,
+        min_confidence: 0,
+        allow_auto_resolve_queue: false,
+        poesessid: None,
+        bin_override: None,
+    };
+    let report = advise_item_v3_with_evaluator(&req, pricing, |texts| {
+        texts
+            .iter()
+            .map(|t| {
+                // Synthetic valuation rewarding filled prefixes/suffixes so Mid P2/S2 -> open P3/S3 continuation has clear lift.
+                let mod_lines = t
+                    .lines()
+                    .filter(|l| l.contains("Energy Shield") || l.contains("Resistance") || l.contains("Mana") || l.contains("Rarity") || l.contains("Life") || l.contains("Intelligence") || l.contains("Critical") || l.contains("Accuracy"))
+                    .count();
+                let has_pct_es = t.contains("% increased Energy Shield");
+                let base = 0.15 * (mod_lines as f64);
+                Some(if has_pct_es { base + 5.0 } else { base })
+            })
+            .collect()
+    })
+    .expect("advise Kraken Cowl P1/S2");
+
+    let desec_p = report
+        .alternatives
+        .iter()
+        .find(|m| m.move_id == "desecrate_open_p")
+        .expect("desecrate_open_p in alternatives");
+    let mid_out = desec_p
+        .outcomes
+        .iter()
+        .find(|o| o.label.starts_with("Mid "))
+        .expect("Mid branch on desecrate_open_p");
+    assert!(
+        mid_out.label.contains(" -> "),
+        "k96-C: desecrate_open_p Mid branch must receive Bellman continuation instead of stalling; got '{}'",
+        mid_out.label
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

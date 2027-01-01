@@ -23,6 +23,7 @@ use crate::local_model::{
     append_model_observation, extract_model_features, load_local_factor_model_cached_arc,
     load_model_overrides_cached_arc, stale_ask_clearing_factor, update_local_factor_model_locked,
 };
+use crate::normal_bases::{NormalBasePriceLookup, load_normal_base_prices_cached_arc};
 use crate::paths::live_comps_cache_path;
 use crate::poe2price::{
     Poe2PriceEstimate, normalize_ctrl_alt_c_for_poe2price,
@@ -893,6 +894,7 @@ pub struct StageAPriceResult {
     ask_staleness_slope: f64,
     local_model: Option<Arc<LocalFactorModel>>,
     overrides: Option<Arc<ModelOverridesFile>>,
+    normal_base_hit: Option<NormalBasePriceLookup>,
     started_at: Instant,
 }
 
@@ -984,8 +986,98 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
             ask_staleness_slope,
             local_model: None,
             overrides: None,
+            normal_base_hit: None,
             started_at: t0,
         });
+    }
+
+    // Normal crafting base fast path: check optional per-league `normal_base_prices.json`
+    // (liquidity-calibrated clearing floor by `(base_type, ilvl, exceptional)`). Gracefully
+    // falls through to `LocalFactorModel` when absent or unmatched.
+    if !parsed.corrupted && parsed.rarity.eq_ignore_ascii_case("Normal") {
+        let normal_table = load_normal_base_prices_cached_arc(&req.league_dir);
+        if let Some(hit) = normal_table.lookup(
+            &parsed.base_type,
+            &parsed.slot_key,
+            parsed.ilvl,
+            parsed.sockets,
+            parsed.quality,
+            now_epoch_secs(),
+        ) {
+            let eff_epd = if req.ex_per_div.is_finite() && req.ex_per_div > 0.0 {
+                req.ex_per_div
+            } else {
+                250.0
+            };
+            let local_model = req
+                .preloaded_model
+                .clone()
+                .unwrap_or_else(|| load_local_factor_model_cached_arc(&req.league_dir, &req.league));
+            let overrides = req
+                .preloaded_overrides
+                .clone()
+                .unwrap_or_else(|| load_model_overrides_cached_arc(&req.league_dir));
+            let (_root, meta) = state_from_parsed(&parsed);
+            let is_atk_weapon = is_attack_weapon_slot(meta.slot_id);
+            let (proj_a, _, _, _) = projected_defences_preserving_non_iron_runes(&parsed, false);
+            let observed_es =
+                (!is_atk_weapon && parsed.energy_shield > 0).then_some(parsed.energy_shield);
+            let projected_es = (!is_atk_weapon
+                && (parsed.energy_shield > 0 || meta.base_es > 0)
+                && proj_a > 0)
+                .then_some(proj_a.max(parsed.energy_shield));
+            let norm_hash = hash_item_text(&normalize_ctrl_alt_c_for_poe2price(&req.item_text));
+            let est = Poe2PriceEstimate {
+                schema_version: crate::poe2price::POE2PRICE_SCHEMA_VERSION,
+                league: req.league.clone(),
+                item_hash: norm_hash,
+                item_name: parsed.base_type.clone(),
+                price_ex: round_4dp(hit.fair_div * eff_epd),
+                low_ex: round_4dp(hit.fast_div * eff_epd),
+                high_ex: round_4dp(hit.fair_div * eff_epd),
+                price_div: hit.fair_div,
+                low_div: hit.fast_div,
+                high_div: hit.fair_div,
+                confidence: u32::from(hit.confidence),
+                mod_factors: Vec::new(),
+                unseen_mods: Vec::new(),
+                fetched_at_utc: String::new(),
+                fetched_at_epoch_s: now_epoch_secs(),
+                from_cache: true,
+            };
+            let preliminary_verdict = V3PriceVerdict {
+                fair_div: hit.fair_div,
+                fast_div: hit.fast_div,
+                as_is_ml_div: hit.fair_div,
+                projected_ml_div: None,
+                ml_estimate: Some(est),
+                live_comps: None,
+                source: V3PriceSource::LocalModel,
+                reliability: hit.reliability,
+                projected_es,
+                observed_es,
+                unfinished_finish_note: None,
+                liquidity_factor: 1.0,
+                liquidity_note: Some(hit.note.clone()),
+                comp_bracket: None,
+                dominance_note: None,
+                elapsed_ms: t0.elapsed().as_millis() as u64,
+            };
+            let ask_staleness_slope = local_model.ask_staleness_slope;
+            return Ok(StageAPriceResult {
+                parsed,
+                is_unique: false,
+                preliminary_verdict,
+                proj_text: None,
+                proj_parsed: None,
+                finish_cost_div: 0.0,
+                ask_staleness_slope,
+                local_model: Some(local_model),
+                overrides: Some(overrides),
+                normal_base_hit: Some(hit),
+                started_at: t0,
+            });
+        }
     }
 
     // Rare / Magic / Normal Stage A path
@@ -1218,6 +1310,7 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
         ask_staleness_slope,
         local_model: Some(local_model),
         overrides: Some(overrides),
+        normal_base_hit: None,
         started_at: t0,
     })
 }
@@ -1460,6 +1553,7 @@ pub fn finish_stage_b_live_comps(
         ask_staleness_slope,
         local_model,
         overrides,
+        normal_base_hit,
         started_at,
     } = stage_a;
 
@@ -1547,10 +1641,18 @@ pub fn finish_stage_b_live_comps(
     // Stage B: Gated Live Trade2 Comps (with 2-step auto-relaxation).
     // When `allow_live_comps == false` (instant Ctrl+C mode), still reuse any fresh on-disk
     // `live_comps_cache.json` entry in <1ms with ZERO Trade2 network calls!
+    // When a fresh, high-confidence `normal_base_prices.json` floor already priced this Normal
+    // crafting base (`!stale && conf >= 80 && !no_cache`), avoid redundant Trade2 searches unless
+    // confidence still sits below `req.min_confidence`.
     let conf_trigger = req.allow_live_comps && eff_ml_conf < u32::from(req.min_confidence);
+    let fresh_normal_floor = normal_base_hit
+        .as_ref()
+        .is_some_and(|h| !h.stale && h.confidence >= 80 && !req.no_cache);
     let model_ref = local_model.as_deref();
     let overrides_ref = overrides.as_deref();
-    let live_comps = if conf_trigger || should_auto_fetch_live_comps(&parsed, eff_ml_div, eff_ml_conf) {
+    let live_comps = if conf_trigger
+        || (!fresh_normal_floor && should_auto_fetch_live_comps(&parsed, eff_ml_div, eff_ml_conf))
+    {
         let cache_path = live_comps_cache_path(&req.league_dir);
         if req.allow_live_comps {
             let mut lc_input = live_comp_input_from_parsed(&parsed, &req.league);
@@ -1624,6 +1726,12 @@ pub fn finish_stage_b_live_comps(
     } else {
         None
     };
+
+    if normal_base_hit.is_some() && !live_comps.as_ref().is_some_and(|lc| lc.comp_count > 0) {
+        preliminary_verdict.live_comps = live_comps;
+        preliminary_verdict.elapsed_ms = started_at.elapsed().as_millis() as u64;
+        return Ok(preliminary_verdict);
+    }
 
     reconcile_and_observe_stage_b(
         req,
@@ -2619,5 +2727,119 @@ Item Level: 82
         let v2 = price_item_v3(&req2).expect("missing unique verdict");
         assert_eq!(v2.source, V3PriceSource::Unavailable);
         assert_eq!(v2.fair_div, 0.0);
+    }
+
+    #[test]
+    fn k96_normal_base_prices_json_prices_socket_and_quality_exceptional_bases_with_high_conf() {
+        let dir = TestDir::new("normal-base-v3");
+        let league = "Conquerors of Wraeclast";
+        let league_dir = dir.0.join("leagues").join("conquerors_of_wraeclast");
+        fs::create_dir_all(&league_dir).unwrap();
+
+        let now_rfc3339 = Utc::now().format("%Y-%m-%dT%H:%M:%SZ").to_string();
+        let table_json = serde_json::json!({
+            "schema_version": 1,
+            "league": league,
+            "generated_at_utc": now_rfc3339,
+            "chaos_per_div": 18.28,
+            "entries": [
+                {
+                    "base_type": "Sorcerous Tiara",
+                    "slot_key": "Helmet (INT)",
+                    "ilvl_min": 82,
+                    "exceptional": true,
+                    "normal_max_sockets": 1,
+                    "sockets": 2,
+                    "max_quality": 20,
+                    "total_listed": 253,
+                    "sample_count": 10,
+                    "p10_div": 0.27,
+                    "p25_div": 0.30,
+                    "median_div": 0.38,
+                    "source": "poe2way",
+                    "fetched_at_utc": now_rfc3339
+                },
+                {
+                    "base_type": "Crown Mace",
+                    "slot_key": "One Hand Mace",
+                    "ilvl_min": 82,
+                    "exceptional": true,
+                    "normal_max_sockets": 1,
+                    "sockets": 1,
+                    "max_quality": 23,
+                    "total_listed": 45,
+                    "sample_count": 8,
+                    "p10_div": 0.50,
+                    "p25_div": 0.60,
+                    "median_div": 0.80,
+                    "source": "poe2way",
+                    "fetched_at_utc": now_rfc3339
+                }
+            ]
+        });
+        fs::write(
+            crate::paths::normal_base_prices_path(&league_dir),
+            serde_json::to_string_pretty(&table_json).unwrap(),
+        )
+        .unwrap();
+
+        // 1. Socket-exceptional white 2S i82 Sorcerous Tiara -> 0.30d, High reliability, >= 88% conf
+        let tiara_2s = "\
+Item Class: Helmets
+Rarity: Normal
+Exceptional Sorcerous Tiara
+--------
+Energy Shield: 97
+--------
+Sockets: S S
+--------
+Item Level: 82";
+        let mut req = V3PriceRequest::new(tiara_2s, league, league_dir.clone(), 18.28, 333.4);
+        req.allow_live_comps = false;
+        req.offline = true;
+        let v = price_item_v3(&req).expect("2S Sorcerous Tiara verdict");
+        assert!((v.fair_div - 0.30).abs() < 1e-4, "expected 0.30d, got {}", v.fair_div);
+        assert!((v.fast_div - 0.27).abs() < 1e-4, "expected 0.27d, got {}", v.fast_div);
+        assert_eq!(v.reliability, PriceReliability::High);
+        assert!(v.calibrated_confidence() >= 88, "got conf {}", v.calibrated_confidence());
+        assert!(
+            v.liquidity_note
+                .as_deref()
+                .is_some_and(|n| n.starts_with("Normal base floor") && n.contains("2S")),
+            "expected transparent normal base floor note, got {:?}",
+            v.liquidity_note
+        );
+
+        // 2. Quality-exceptional Q24% 1S Crown Mace -> matches max_quality=23 entry (0.60d)
+        let mace_q24 = "\
+Item Class: One Hand Maces
+Rarity: Normal
+Exceptional Crown Mace
+--------
+Quality: +24% (augmented)
+Physical Damage: 50-103 (augmented)
+--------
+Sockets: S
+--------
+Item Level: 82";
+        let mut req_q = V3PriceRequest::new(mace_q24, league, league_dir.clone(), 18.28, 333.4);
+        req_q.allow_live_comps = false;
+        req_q.offline = true;
+        let vq = price_item_v3(&req_q).expect("Q24 Crown Mace verdict");
+        assert!((vq.fair_div - 0.60).abs() < 1e-4, "expected 0.60d, got {}", vq.fair_div);
+        assert_eq!(vq.reliability, PriceReliability::High);
+
+        // 3. Corrupted Normal base must NOT use uncorrupted NormalBasePriceTable
+        let corrupted_tiara = format!("{tiara_2s}\n--------\nCorrupted");
+        let mut req_c = V3PriceRequest::new(corrupted_tiara, league, league_dir, 18.28, 333.4);
+        req_c.allow_live_comps = false;
+        req_c.offline = true;
+        let vc = price_item_v3(&req_c).expect("corrupted verdict");
+        assert!(
+            !vc.liquidity_note
+                .as_deref()
+                .is_some_and(|n| n.starts_with("Normal base floor")),
+            "corrupted normal base must not use uncorrupted NormalBasePriceTable"
+        );
     }
 }
