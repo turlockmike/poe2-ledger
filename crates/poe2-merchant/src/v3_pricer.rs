@@ -8,6 +8,8 @@
 
 #![forbid(unsafe_code)]
 
+mod normal;
+
 use crate::brief::live_comp_input_from_parsed;
 use crate::history::hash_item_text;
     #[cfg(test)]
@@ -23,7 +25,7 @@ use crate::local_model::{
     append_model_observation, extract_model_features, load_local_factor_model_cached_arc,
     load_model_overrides_cached_arc, stale_ask_clearing_factor, update_local_factor_model_locked,
 };
-use crate::normal_bases::{NormalBasePriceLookup, load_normal_base_prices_cached_arc};
+use crate::normal_bases::NormalBasePriceLookup;
 use crate::paths::live_comps_cache_path;
 use crate::poe2price::{
     Poe2PriceEstimate, normalize_ctrl_alt_c_for_poe2price,
@@ -210,6 +212,15 @@ impl Default for V3PriceVerdict {
 }
 
 impl V3PriceVerdict {
+    /// True when this verdict was anchored by `normal_base_prices.json` (liquidity-calibrated
+    /// Normal crafting base clearing floor) rather than `LocalFactorModel` alone.
+    #[inline]
+    pub fn is_normal_base_floor(&self) -> bool {
+        self.liquidity_note
+            .as_deref()
+            .is_some_and(|n| n.starts_with("Normal base floor"))
+    }
+
     /// Empirically calibrated confidence score (`0..=100`) combining Stage A local-model
     /// calibration (slot sample depth, residual accuracy, feature coverage, model freshness)
     /// and Stage B live Trade2 comp support (`75..=95%` for High/Moderate live comps).
@@ -652,7 +663,7 @@ pub fn reconcile_v3_price(
     (0.0, 0.0, V3PriceSource::Unavailable, PriceReliability::Low)
 }
 
-fn estimate_simple_finish_cost_div(parsed: &ParsedItem, meta: &ItemMeta, chaos_per_div: f64) -> f64 {
+pub(crate) fn estimate_simple_finish_cost_div(parsed: &ParsedItem, meta: &ItemMeta, chaos_per_div: f64) -> f64 {
     if parsed.corrupted {
         return 0.0;
     }
@@ -991,93 +1002,8 @@ pub fn stage_a_price_item_v3(req: &V3PriceRequest) -> Result<StageAPriceResult> 
         });
     }
 
-    // Normal crafting base fast path: check optional per-league `normal_base_prices.json`
-    // (liquidity-calibrated clearing floor by `(base_type, ilvl, exceptional)`). Gracefully
-    // falls through to `LocalFactorModel` when absent or unmatched.
-    if !parsed.corrupted && parsed.rarity.eq_ignore_ascii_case("Normal") {
-        let normal_table = load_normal_base_prices_cached_arc(&req.league_dir);
-        if let Some(hit) = normal_table.lookup(
-            &parsed.base_type,
-            &parsed.slot_key,
-            parsed.ilvl,
-            parsed.sockets,
-            parsed.quality,
-            now_epoch_secs(),
-        ) {
-            let eff_epd = if req.ex_per_div.is_finite() && req.ex_per_div > 0.0 {
-                req.ex_per_div
-            } else {
-                250.0
-            };
-            let local_model = req
-                .preloaded_model
-                .clone()
-                .unwrap_or_else(|| load_local_factor_model_cached_arc(&req.league_dir, &req.league));
-            let overrides = req
-                .preloaded_overrides
-                .clone()
-                .unwrap_or_else(|| load_model_overrides_cached_arc(&req.league_dir));
-            let (_root, meta) = state_from_parsed(&parsed);
-            let is_atk_weapon = is_attack_weapon_slot(meta.slot_id);
-            let (proj_a, _, _, _) = projected_defences_preserving_non_iron_runes(&parsed, false);
-            let observed_es =
-                (!is_atk_weapon && parsed.energy_shield > 0).then_some(parsed.energy_shield);
-            let projected_es = (!is_atk_weapon
-                && (parsed.energy_shield > 0 || meta.base_es > 0)
-                && proj_a > 0)
-                .then_some(proj_a.max(parsed.energy_shield));
-            let norm_hash = hash_item_text(&normalize_ctrl_alt_c_for_poe2price(&req.item_text));
-            let est = Poe2PriceEstimate {
-                schema_version: crate::poe2price::POE2PRICE_SCHEMA_VERSION,
-                league: req.league.clone(),
-                item_hash: norm_hash,
-                item_name: parsed.base_type.clone(),
-                price_ex: round_4dp(hit.fair_div * eff_epd),
-                low_ex: round_4dp(hit.fast_div * eff_epd),
-                high_ex: round_4dp(hit.fair_div * eff_epd),
-                price_div: hit.fair_div,
-                low_div: hit.fast_div,
-                high_div: hit.fair_div,
-                confidence: u32::from(hit.confidence),
-                mod_factors: Vec::new(),
-                unseen_mods: Vec::new(),
-                fetched_at_utc: String::new(),
-                fetched_at_epoch_s: now_epoch_secs(),
-                from_cache: true,
-            };
-            let preliminary_verdict = V3PriceVerdict {
-                fair_div: hit.fair_div,
-                fast_div: hit.fast_div,
-                as_is_ml_div: hit.fair_div,
-                projected_ml_div: None,
-                ml_estimate: Some(est),
-                live_comps: None,
-                source: V3PriceSource::LocalModel,
-                reliability: hit.reliability,
-                projected_es,
-                observed_es,
-                unfinished_finish_note: None,
-                liquidity_factor: 1.0,
-                liquidity_note: Some(hit.note.clone()),
-                comp_bracket: None,
-                dominance_note: None,
-                elapsed_ms: t0.elapsed().as_millis() as u64,
-            };
-            let ask_staleness_slope = local_model.ask_staleness_slope;
-            return Ok(StageAPriceResult {
-                parsed,
-                is_unique: false,
-                preliminary_verdict,
-                proj_text: None,
-                proj_parsed: None,
-                finish_cost_div: 0.0,
-                ask_staleness_slope,
-                local_model: Some(local_model),
-                overrides: Some(overrides),
-                normal_base_hit: Some(hit),
-                started_at: t0,
-            });
-        }
+    if let Some(res) = normal::try_stage_a_normal_base(req, &parsed, t0) {
+        return Ok(res);
     }
 
     // Rare / Magic / Normal Stage A path
@@ -2841,5 +2767,129 @@ Item Level: 82";
                 .is_some_and(|n| n.starts_with("Normal base floor")),
             "corrupted normal base must not use uncorrupted NormalBasePriceTable"
         );
+    }
+
+    #[test]
+    fn bug15a_normal_base_magic_calibration_uses_max_of_normal_and_zero_mod_magic_baseline() {
+        use crate::local_model::{
+            DEFAULT_BASE_TYPE_KEY, DecayedStat, LOCAL_MODEL_SCHEMA_VERSION, LocalFactorModel,
+            ModFactorCurve, ModRollKnot, SlotFactorModel,
+        };
+        use crate::normal_bases::{NormalBasePriceEntry, NormalBasePriceTable};
+
+        let dir = std::env::temp_dir().join(format!(
+            "poe2-v3-bug15a-normal-magic-cal-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let league = "Bug15aLeague";
+        let league_dir = dir.join("leagues").join("bug15aleague");
+        std::fs::create_dir_all(&league_dir).unwrap();
+
+        let table = NormalBasePriceTable {
+            schema_version: 1,
+            league: league.to_string(),
+            generated_at_utc: "2027-01-01T00:00:00Z".to_string(),
+            chaos_per_div: 20.0,
+            slot_breakpoints: Default::default(),
+            entries: vec![NormalBasePriceEntry {
+                base_type: "Ancestral Tiara".to_string(),
+                slot_key: "Helmet (INT)".to_string(),
+                ilvl_min: 81,
+                exceptional: true,
+                normal_max_sockets: 1,
+                sockets: 2,
+                max_quality: 20,
+                total_listed: 120,
+                sample_count: 12,
+                p10_div: Some(8.80),
+                p25_div: Some(9.40),
+                median_div: Some(10.20),
+                source: "trade2".to_string(),
+                fetched_at_utc: "2027-01-01T00:00:00Z".to_string(),
+                ..Default::default()
+            }],
+        };
+        fs::write(
+            crate::paths::normal_base_prices_path(&league_dir),
+            serde_json::to_string_pretty(&table).unwrap(),
+        )
+        .unwrap();
+
+        // Build a LocalFactorModel where `Item Rarity: Normal` carries a steeper penalty (~14d)
+        // than `Item Rarity: Magic` (~24d) on `Ancestral Tiara i81 2S` (base 30d Rare prior).
+        let epd = 250.0;
+        let now_s = now_epoch_secs();
+        let mut slot = SlotFactorModel::default();
+        slot.eval_count = 40;
+        slot.rolling_abs_log_err = 0.20;
+        slot.base_ex_by_type.insert(
+            DEFAULT_BASE_TYPE_KEY.to_string(),
+            DecayedStat { value: 30.0 * epd, weight: 50.0, samples: 50, last_seen_epoch_s: now_s },
+        );
+        slot.base_ex_by_type.insert(
+            "Ancestral Tiara".to_string(),
+            DecayedStat { value: 30.0 * epd, weight: 40.0, samples: 40, last_seen_epoch_s: now_s },
+        );
+        slot.mods.insert(
+            "Item Rarity: Normal".to_string(),
+            ModFactorCurve {
+                knots: vec![ModRollKnot {
+                    roll: 1.0,
+                    log_mult: (14.0_f64 / 30.0).ln(),
+                    weight: 25.0,
+                    samples: 25,
+                    last_seen_epoch_s: now_s,
+                }],
+                total_samples: 25,
+                last_seen_epoch_s: now_s,
+            },
+        );
+        slot.mods.insert(
+            "Item Rarity: Magic".to_string(),
+            ModFactorCurve {
+                knots: vec![ModRollKnot {
+                    roll: 1.0,
+                    log_mult: (24.0_f64 / 30.0).ln(),
+                    weight: 25.0,
+                    samples: 25,
+                    last_seen_epoch_s: now_s,
+                }],
+                total_samples: 25,
+                last_seen_epoch_s: now_s,
+            },
+        );
+        let mut model = LocalFactorModel::default();
+        model.schema_version = LOCAL_MODEL_SCHEMA_VERSION;
+        model.slots.insert("Helmet (INT)".to_string(), slot);
+
+        let tiara_i81_2s = "\
+Item Class: Helmets
+Rarity: Normal
+Exceptional Ancestral Tiara
+--------
+Energy Shield: 97
+--------
+Sockets: S S
+--------
+Item Level: 81";
+        let mut req = V3PriceRequest::new(tiara_i81_2s, league, league_dir, 20.0, epd);
+        req.allow_live_comps = false;
+        req.offline = true;
+        req.preloaded_model = Some(std::sync::Arc::new(model));
+        let v = price_item_v3(&req).expect("i81 2S Ancestral Tiara verdict");
+        assert!((v.fair_div - 9.40).abs() < 1e-4, "expected 9.40d normal base floor, got {}", v.fair_div);
+        assert!(
+            v.as_is_ml_div >= 22.0,
+            "Bug 15A: as_is_ml_div must reflect max(normal_ml=~14d, magic_0mod_ml=~24d), got {:.2}d",
+            v.as_is_ml_div
+        );
+        let magic_scale = crate::craft_advisor::eval::compute_normal_base_magic_scale(&v);
+        let scaled_junk_magic = 24.0 * magic_scale;
+        assert!(
+            scaled_junk_magic <= 9.40 + 0.05,
+            "Bug 15A: Magic junk Transmute (24d raw ML * scale={magic_scale:.4} = {scaled_junk_magic:.2}d) must NOT exceed 9.40d white base!"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

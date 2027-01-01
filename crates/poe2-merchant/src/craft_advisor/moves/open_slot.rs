@@ -163,6 +163,7 @@ pub(super) fn desecrate_with_mode(
                 outcomes: ev.outcomes,
                 plan_steps,
                 top_mod_odds: ev.top_mod_odds,
+                ..Default::default()
             });
         }
         // Ancient bone (`min_ilvl 40`, Family Retention) is evaluated in BOTH `Full` and
@@ -243,6 +244,7 @@ pub(super) fn desecrate_with_mode(
                     outcomes: ev.outcomes,
                     plan_steps,
                     top_mod_odds: ev.top_mod_odds,
+                    ..Default::default()
                 });
             }
         }
@@ -275,6 +277,7 @@ pub(super) fn desecrate_with_mode(
                 outcomes: ev.outcomes,
                 plan_steps,
                 top_mod_odds: ev.top_mod_odds,
+                ..Default::default()
             });
         }
     }
@@ -463,6 +466,7 @@ fn lord_bone(
         outcomes: ev.outcomes,
         plan_steps,
         top_mod_odds: ev.top_mod_odds,
+        ..Default::default()
     }
 }
 
@@ -515,6 +519,7 @@ fn plain_bone_with_eval(ctx: &MoveContext, slot: &BoneSlot) -> Option<(Candidate
         outcomes: ev.outcomes.clone(),
         plan_steps,
         top_mod_odds: ev.top_mod_odds.clone(),
+        ..Default::default()
     };
     Some((mv, ev))
 }
@@ -547,6 +552,7 @@ fn ancient_bone(ctx: &MoveContext, slot: &BoneSlot) -> Option<CandidateMove> {
         outcomes: ev.outcomes,
         plan_steps,
         top_mod_odds: ev.top_mod_odds,
+        ..Default::default()
     })
 }
 
@@ -608,6 +614,7 @@ pub(super) fn greater_exalt_with_mode(
                 outcomes: ev.outcomes,
                 plan_steps,
                 top_mod_odds: ev.top_mod_odds,
+                ..Default::default()
             });
         }
         if let Some(perf_div) = perfect_div
@@ -633,6 +640,7 @@ pub(super) fn greater_exalt_with_mode(
                 outcomes: ev.outcomes,
                 plan_steps,
                 top_mod_odds: ev.top_mod_odds,
+                ..Default::default()
             });
         }
     }
@@ -1046,6 +1054,7 @@ pub(super) fn greater_exaltation_with_mode(
                 outcomes: ev.outcomes,
                 plan_steps,
                 top_mod_odds: ev.top_mod_odds,
+                ..Default::default()
             });
         }
     }
@@ -1263,6 +1272,7 @@ pub(super) fn catalysed_greater_exaltation(
                             outcomes: ev.outcomes,
                             plan_steps,
                             top_mod_odds: ev.top_mod_odds,
+                            ..Default::default()
                         },
                     ));
                 }
@@ -1496,6 +1506,7 @@ pub(super) fn catalysed_exalt(ctx: &MoveContext, warnings: &mut Vec<String>) -> 
                         outcomes: ev.outcomes,
                         plan_steps,
                         top_mod_odds: ev.top_mod_odds,
+                        ..Default::default()
                     };
                     best = Some((net_div, mv));
                 }
@@ -1618,6 +1629,7 @@ pub(super) fn full_side_desecrate_with_mode(
                 outcomes: ev.outcomes,
                 plan_steps,
                 top_mod_odds: ev.top_mod_odds,
+                ..Default::default()
             });
         }
 
@@ -1686,6 +1698,7 @@ pub(super) fn full_side_desecrate_with_mode(
                         outcomes: ev.outcomes,
                         plan_steps,
                         top_mod_odds: ev.top_mod_odds,
+                        ..Default::default()
                     };
                     best_lord_full = Some((net_div, mv));
                 }
@@ -1734,6 +1747,7 @@ pub(super) fn full_side_desecrate_with_mode(
                 outcomes: ev.outcomes,
                 plan_steps,
                 top_mod_odds: ev.top_mod_odds,
+                ..Default::default()
             });
         }
 
@@ -1776,6 +1790,7 @@ pub(super) fn full_side_desecrate_with_mode(
                 outcomes: ev.outcomes,
                 plan_steps,
                 top_mod_odds: ev.top_mod_odds,
+                ..Default::default()
             });
         }
 
@@ -1818,6 +1833,7 @@ pub(super) fn full_side_desecrate_with_mode(
                 outcomes: ev.outcomes,
                 plan_steps,
                 top_mod_odds: ev.top_mod_odds,
+                ..Default::default()
             });
         }
     }
@@ -1896,6 +1912,7 @@ pub(super) fn omen_of_light_with_mode(
                 "Activate Omen of Light + Orb of Annulment (100% removes Desecrated {slot}: {snippet}; clears Desecrated tag and opens {side_title})"
             )],
             top_mod_odds: Vec::new(),
+            ..Default::default()
         });
     }
 
@@ -2020,6 +2037,7 @@ pub(super) fn omen_of_light_with_mode(
         outcomes: ev.outcomes,
         plan_steps,
         top_mod_odds: ev.top_mod_odds,
+        ..Default::default()
     });
     moves
 }

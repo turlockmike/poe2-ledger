@@ -1,3 +1,5 @@
+#![forbid(unsafe_code)]
+// allow: nightly/MSRV compatibility across rustc versions
 #![allow(unknown_lints, clippy::chunks_exact_to_as_chunks)]
 
 pub mod color;

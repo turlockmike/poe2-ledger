@@ -12,7 +12,7 @@ use super::{
     CandidateMove, CandidateOutcome, MoveContext, MoveGenMode, OutcomeAlgebra, format_top_odds_line,
     short_mod_snippet,
 };
-use crate::craft_advisor::eval::price_outcome_texts_with_loaded_model;
+use crate::craft_advisor::eval::price_outcome_texts_with_loaded_model_and_cpd;
 use crate::craft_advisor::pool_eval::{ExactPoolEval, evaluate_bloodmark_pool_move};
 use crate::craft_advisor::synth::{
     BREACH_MAX_QUALITY_MOD_TEXT, catalyst_name_for_quality_kind, detect_existing_catalyst_kind,
@@ -169,11 +169,11 @@ fn score_mark_ev_div(ctx: &MoveContext, mark: &Mark) -> f64 {
             .collect();
         if synth_texts.len() == mark.reveal.outcomes.len() && !synth_texts.is_empty() {
             let refs: Vec<&str> = synth_texts.iter().map(|&(_, t)| t).collect();
-            let priced = price_outcome_texts_with_loaded_model(
+            let priced = price_outcome_texts_with_loaded_model_and_cpd(
                 &refs,
                 ctx.model,
                 ctx.overrides,
-                ctx.prices.effective_epd(),
+                ctx.prices.effective_epd(), ctx.prices.effective_cpd(),
                 ctx.pdb,
             );
             let mut prob_sum = 0.0_f64;
@@ -814,6 +814,7 @@ fn one_mark(currency: &str, unit_div: f64, mark: Mark) -> CandidateMove {
         outcomes: reveal.outcomes,
         plan_steps,
         top_mod_odds: reveal.top_mod_odds,
+        ..Default::default()
     }
 }
 
@@ -980,6 +981,7 @@ fn two_marks_pre_fracture(
             "If Fracturing Orb hits a keeper, click Reveal at Reforging Bench to lock all 3 mods as Fractured simultaneously!".to_string(),
         ],
         top_mod_odds: Vec::new(),
+        ..Default::default()
     })
 }
 
@@ -1136,6 +1138,7 @@ fn bloodvial_pre_breach(
         outcomes,
         plan_steps,
         top_mod_odds: bv_mark.reveal.top_mod_odds.clone(),
+        ..Default::default()
     })
 }
 
@@ -1170,6 +1173,7 @@ fn two_marks(ctx: &MoveContext, currency: &str, unit_div: f64, a: &Mark, b: &Mar
             ),
         ],
         top_mod_odds: a.reveal.top_mod_odds.clone(),
+        ..Default::default()
     })
 }
 
@@ -1218,6 +1222,7 @@ fn mixed_two_marks(
             ),
         ],
         top_mod_odds: a.reveal.top_mod_odds.clone(),
+        ..Default::default()
     })
 }
 
@@ -1288,6 +1293,7 @@ fn stack_onto_pending_mark(
             ),
         ],
         top_mod_odds: top_odds,
+        ..Default::default()
     })
 }
 

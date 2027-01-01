@@ -954,6 +954,34 @@ fn refresh_armour_defence_headers(
     out_lines.join("\n")
 }
 
+/// Recompute local armour defence (`Energy Shield:` / `Evasion Rating:` / `Armour:`) and
+/// attack-weapon combat (`Physical Damage:` / `Elemental Damage:` / `Chaos Damage:` /
+/// `Attacks per Second:` / `Critical Hit Chance:`) header lines after promoting an item's
+/// `Rarity:` (e.g. `Normal` -> `Magic` in `transmute_one`, where `add_mods_with_sides` ran while
+/// the header still said `Rarity: Normal` and `parse_poe2_item` skipped plain explicit mods).
+pub(crate) fn refresh_local_item_headers(text: &str, orig_parsed: &ParsedItem) -> String {
+    let pdb = Poe2Db::empty();
+    let Ok(new_parsed) = parse_poe2_item(text, &pdb) else {
+        return text.to_string();
+    };
+    let mut out = text.to_string();
+    if new_parsed
+        .mods
+        .iter()
+        .any(|m| mod_touches_local_defence(&m.text))
+    {
+        out = refresh_armour_defence_headers(&out, orig_parsed, None, None);
+    }
+    if new_parsed
+        .mods
+        .iter()
+        .any(|m| mod_touches_local_weapon(&m.text))
+    {
+        out = refresh_weapon_combat_headers(&out, orig_parsed);
+    }
+    out
+}
+
 fn sum_local_es_ev_ar(
     st: &poe2_craft_solver::CraftState,
     meta: &poe2_craft_solver::ItemMeta,

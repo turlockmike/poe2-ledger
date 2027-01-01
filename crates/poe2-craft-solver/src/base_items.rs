@@ -284,6 +284,42 @@ impl BaseItemsDb {
         self.base_tier_ratio_by_name(base_name)
             .is_some_and(|r| r >= TOP_TIER_BASE_RATIO)
     }
+
+    /// Return the highest-Q0-defence (or highest-Q0-pDPS for attack weapons) base spec in the same
+    /// `item_class` and `(es > 0, ev > 0, ar > 0)` profile as `base_name` — 100% data-driven from
+    /// `base_items_1_0.json` (zero hardcoded base names).
+    pub fn top_base_for_name(&self, base_name: &str) -> Option<&BaseItemSpec> {
+        let spec = self.lookup(base_name)?;
+        let def_sum = spec.es + spec.ev + spec.ar;
+        if def_sum > 0.0 {
+            let prof = (spec.es > 0.0, spec.ev > 0.0, spec.ar > 0.0);
+            return self
+                .specs
+                .iter()
+                .filter(|s| {
+                    s.item_class.eq_ignore_ascii_case(&spec.item_class)
+                        && (s.es > 0.0, s.ev > 0.0, s.ar > 0.0) == prof
+                })
+                .max_by(|a, b| {
+                    (a.es + a.ev + a.ar)
+                        .total_cmp(&(b.es + b.ev + b.ar))
+                        .then_with(|| a.name.cmp(&b.name))
+                });
+        }
+        let pdps = spec.base_phys_dps();
+        if pdps > 0.0 {
+            return self
+                .specs
+                .iter()
+                .filter(|s| s.item_class.eq_ignore_ascii_case(&spec.item_class))
+                .max_by(|a, b| {
+                    a.base_phys_dps()
+                        .total_cmp(&b.base_phys_dps())
+                        .then_with(|| a.name.cmp(&b.name))
+                });
+        }
+        None
+    }
 }
 
 /// Map an [`crate::state::ItemMeta`] to its canonical `base_items_1_0.json` `item_class` string.

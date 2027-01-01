@@ -278,6 +278,7 @@ pub(super) fn breach_with_mode(
                 outcomes,
                 plan_steps,
                 top_mod_odds: Vec::new(),
+                ..Default::default()
             });
         }
     }
@@ -366,6 +367,7 @@ pub(super) fn breach_with_mode(
                 outcomes,
                 plan_steps,
                 top_mod_odds: Vec::new(),
+                ..Default::default()
             });
         }
     }
@@ -448,6 +450,7 @@ pub(super) fn horror_with_mode(
                     "Quality to Q20% and socket 2x Greater Iron Runes (58% ES/AR/EV)".to_string(),
                 ],
                 top_mod_odds: Vec::new(),
+                ..Default::default()
             });
         }
     }
@@ -504,6 +507,7 @@ pub(super) fn horror_with_mode(
                     "Quality to Q20% and socket 2x Greater Iron Runes (58% ES/AR/EV)".to_string(),
                 ],
                 top_mod_odds: Vec::new(),
+                ..Default::default()
             });
         }
     }
@@ -899,6 +903,7 @@ pub(super) fn perfect_essences_and_alloys_with_mode(
                 format!("Stamps {{ Crafted }} {mod_desc} (consumes Crafted mod cap)"),
             ],
             top_mod_odds: Vec::new(),
+            ..Default::default()
         });
     }
 
@@ -1142,6 +1147,7 @@ pub(super) fn essence_of_the_abyss_with_mode(
                 ),
             ],
             top_mod_odds: Vec::new(),
+            ..Default::default()
         });
     }
 
@@ -1321,5 +1327,6 @@ pub(super) fn socket_astrid(
             ),
         ],
         top_mod_odds: Vec::new(),
+        ..Default::default()
     })
 }

@@ -2014,6 +2014,7 @@ Item Level: 82
                     value_div: 17.2,
                     is_hit: true,
                     synthesized_text: None,
+                    continuation_confidence: None,
                 },
                 OutcomeDetail {
                     label: "Remove Spirit".into(),
@@ -2021,10 +2022,12 @@ Item Level: 82
                     value_div: 1.9,
                     is_hit: false,
                     synthesized_text: None,
+                    continuation_confidence: None,
                 },
             ],
             plan_steps: vec!["Apply Essence of the Breach".into()],
             top_mod_odds: Vec::new(),
+            ..Default::default()
         };
         let mv2 = AdvisorMove {
             move_id: "stop".into(),
@@ -2479,6 +2482,9 @@ Item Level: 82
             range_mod_count: 2,
             is_roll_sensitive_unique: true,
             is_high_roll: true,
+            divine_rerolls_mod_identity: false,
+            divine_reroll_sources: Vec::new(),
+            divine_warning: None,
             mod_rolls: Vec::new(),
         };
         let pending = build_unique_price_hud_card(&roll, Some(1.5), None, true, 25.0, 100, 100, 3);

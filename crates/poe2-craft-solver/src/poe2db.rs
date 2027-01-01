@@ -56,6 +56,12 @@ impl ModTier {
     pub fn tier_rank(&self) -> u8 {
         self.tier_rank
     }
+
+    /// Precomputed primary `(lo, hi)` numeric roll range (`parse_tier_first_range(&text)`).
+    #[inline]
+    pub fn first_range(&self) -> Option<(f64, f64)> {
+        self.first_range
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -279,6 +285,165 @@ impl SlotModDb {
         for br in &mut self.breach {
             br.norm_text = normalize_mod_template(&br.text);
         }
+    }
+
+    /// Pure data-driven `max_tier` check when a modifier's literal template did not match a core
+    /// tier template (`resolved_tier == 0`, e.g. `Lesser/Greater Essence of Enhancement`'s
+    /// tri-defence wording vs single-defence `DefencesPercent`, or `Essence of the Infinite` vs
+    /// `Dexterity`, or `Perfect Essence of Battle` vs `IncreaseSocketedGemLevel`).
+    ///
+    /// - If `family` has **no** core tiers on `side` in this slot (Essence-exclusive families such
+    ///   as `SoulCore` / `Essence of Horror` or `LocalMaximumQuality` / `Essence of the Breach`),
+    ///   returns `true`.
+    /// - If `family` **has** core tiers on `side` with `tier_rank() <= max_tier`:
+    ///   - Compares `mod_text`'s primary numeric max roll against the minimum `lo` roll across
+    ///     those core tiers; returns `false` if `mod_hi < core_min_lo`.
+    ///   - If `mod_text` has no numeric roll while core tiers do (or neither has a numeric roll)
+    ///     and `mod_ilvl < core_min_ilvl`, returns `false`.
+    pub fn tierless_mod_meets_core_max_tier(
+        &self,
+        side: &str,
+        family: &str,
+        mod_text: &str,
+        mod_ilvl: u8,
+        max_tier: u8,
+    ) -> bool {
+        if max_tier == 0 {
+            return true;
+        }
+        let core_fams = if side.eq_ignore_ascii_case("prefix") {
+            &self.prefix
+        } else if side.eq_ignore_ascii_case("suffix") {
+            &self.suffix
+        } else {
+            return false;
+        };
+
+        let mut found_core_family = false;
+        let mut core_min_lo: Option<f64> = None;
+        let mut core_min_ilvl: Option<u8> = None;
+        for mf in core_fams {
+            if !(mf.family.eq_ignore_ascii_case(family) || shares_group(&mf.family, family)) {
+                continue;
+            }
+            found_core_family = true;
+            for t in &mf.tiers {
+                if t.tier_rank > 0 && t.tier_rank <= max_tier {
+                    core_min_ilvl = Some(core_min_ilvl.map_or(t.ilvl, |cur| cur.min(t.ilvl)));
+                    if t.text.bytes().any(|b| b.is_ascii_digit())
+                        && let Some((lo, _hi)) =
+                            t.first_range.or_else(|| parse_tier_first_range(&t.text))
+                    {
+                        core_min_lo = Some(core_min_lo.map_or(lo, |cur| cur.min(lo)));
+                    }
+                }
+            }
+        }
+        if !found_core_family {
+            return true;
+        }
+        if let Some(req_min_lo) = core_min_lo {
+            if mod_text.bytes().any(|b| b.is_ascii_digit())
+                && let Some((_lo, hi)) = parse_tier_first_range(mod_text)
+            {
+                return hi + 1e-6 >= req_min_lo;
+            }
+            if let Some(req_ilvl) = core_min_ilvl {
+                return mod_ilvl >= req_ilvl;
+            }
+            return false;
+        }
+        if let Some(req_ilvl) = core_min_ilvl {
+            return mod_ilvl >= req_ilvl;
+        }
+        true
+    }
+
+    /// Infer the equivalent core `tier_rank` (`1..=15`) for an Essence/Alloy modifier whose
+    /// template did not literally match a core tier (e.g. `Lesser/Greater Essence of Enhancement`'s
+    /// tri-defence wording vs single-defence `DefencesPercent`).
+    ///
+    /// - Returns `1` for Essence-exclusive families with NO core tiers in `self` on `side`
+    ///   (e.g. `SoulCore` / `Essence of Horror`, `LocalMaximumQuality` / `Essence of the Breach`).
+    /// - When core tiers exist, compares `mod_text`'s primary numeric roll range against core
+    ///   tiers so low-tier Essences receive their true equivalent core tier instead of `T1`.
+    pub fn infer_core_tier_rank(
+        &self,
+        side: &str,
+        family: &str,
+        mod_text: &str,
+        mod_ilvl: u8,
+    ) -> u8 {
+        let core_fams = if side.eq_ignore_ascii_case("prefix") {
+            &self.prefix
+        } else if side.eq_ignore_ascii_case("suffix") {
+            &self.suffix
+        } else {
+            return 1;
+        };
+
+        let mut matching_tiers: Vec<&ModTier> = Vec::new();
+        for mf in core_fams {
+            if mf.family.eq_ignore_ascii_case(family) || shares_group(&mf.family, family) {
+                matching_tiers.extend(mf.tiers.iter().filter(|t| t.tier_rank > 0));
+            }
+        }
+        if matching_tiers.is_empty() {
+            return 1;
+        }
+
+        if mod_text.bytes().any(|b| b.is_ascii_digit())
+            && let Some((mod_lo, mod_hi)) = parse_tier_first_range(mod_text)
+        {
+            let mod_mid = 0.5 * (mod_lo + mod_hi);
+            let mut best_overlap: Option<u8> = None;
+            let mut best_dist: Option<(f64, u8, f64)> = None;
+            let mut max_rank: u8 = 1;
+            for t in &matching_tiers {
+                max_rank = max_rank.max(t.tier_rank);
+                if t.text.bytes().any(|b| b.is_ascii_digit())
+                    && let Some((t_lo, t_hi)) =
+                        t.first_range.or_else(|| parse_tier_first_range(&t.text))
+                {
+                    if mod_hi >= t_lo - 1e-6 && mod_lo <= t_hi + 1e-6 {
+                        best_overlap =
+                            Some(best_overlap.map_or(t.tier_rank, |cur| cur.min(t.tier_rank)));
+                    }
+                    let dist = if mod_mid < t_lo {
+                        t_lo - mod_mid
+                    } else if mod_mid > t_hi {
+                        mod_mid - t_hi
+                    } else {
+                        0.0
+                    };
+                    if best_dist.as_ref().is_none_or(|b| {
+                        dist < b.0 - 1e-9 || ((dist - b.0).abs() <= 1e-9 && t.tier_rank < b.1)
+                    }) {
+                        best_dist = Some((dist, t.tier_rank, t_lo));
+                    }
+                }
+            }
+            if let Some(rank) = best_overlap {
+                return rank;
+            }
+            if let Some((_, rank, t_lo)) = best_dist {
+                if mod_hi + 1e-6 < t_lo {
+                    return rank.saturating_add(1).min(15);
+                }
+                return rank.max(1);
+            }
+            return max_rank;
+        }
+
+        let mut best_rank: Option<u8> = None;
+        let mut max_rank: u8 = 1;
+        for t in &matching_tiers {
+            max_rank = max_rank.max(t.tier_rank);
+            if mod_ilvl >= t.ilvl {
+                best_rank = Some(best_rank.map_or(t.tier_rank, |cur| cur.min(t.tier_rank)));
+            }
+        }
+        best_rank.unwrap_or_else(|| max_rank.saturating_add(1).min(15))
     }
 }
 
@@ -1081,10 +1246,32 @@ impl Poe2Db {
                     }
                 }
                 // 4) Perfect Essence / Essence / Bloodmark / Breach pools
+                let mut best_ess: Option<(&EssenceMod, f64)> = None;
                 for e in slot.perfect_essence.iter().chain(slot.essence.iter()) {
                     if matches_norm(&e.norm_text, &e.text) {
-                        return (e.family.clone(), e.ilvl, 1);
+                        let dist = if rolled_val > 0.0
+                            && let Some((lo, hi)) = parse_tier_first_range(&e.text)
+                        {
+                            if rolled_val >= lo - 1e-6 && rolled_val <= hi + 1e-6 {
+                                0.0
+                            } else if rolled_val < lo {
+                                lo - rolled_val
+                            } else {
+                                rolled_val - hi
+                            }
+                        } else {
+                            1e9
+                        };
+                        if best_ess.as_ref().is_none_or(|b| {
+                            dist < b.1 - 1e-9 || ((dist - b.1).abs() <= 1e-9 && e.ilvl > b.0.ilvl)
+                        }) {
+                            best_ess = Some((e, dist));
+                        }
                     }
+                }
+                if let Some((e, _)) = best_ess {
+                    let tier = slot.infer_core_tier_rank(side, &e.family, text, e.ilvl);
+                    return (e.family.clone(), e.ilvl, tier);
                 }
                 for bm in &slot.bloodmark {
                     if matches_norm(&bm.norm_text, &bm.text) {
@@ -2752,7 +2939,7 @@ fn parse_added_damage_midpoint_range(text: &str) -> Option<(f64, f64)> {
 /// Extract the `(lo, hi)` numeric range (`f64`, supporting decimals and flat added damage midpoints)
 /// from a `poe2db` tier template (e.g. `"(46—50)%"` -> `(46.0, 50.0)`, `"(8—8.9)%"` -> `(8.0, 8.9)`,
 /// `"Adds (93—119) to (142—182)"` -> `(117.5, 150.5)`, or `"+2 to Level..."` -> `(2.0, 2.0)`).
-fn parse_tier_first_range(text: &str) -> Option<(f64, f64)> {
+pub fn parse_tier_first_range(text: &str) -> Option<(f64, f64)> {
     if let Some(added_rng) = parse_added_damage_midpoint_range(text) {
         return Some(added_rng);
     }

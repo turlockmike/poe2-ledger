@@ -38,6 +38,7 @@ pub(super) fn sell_as_is() -> CandidateMove {
         outcomes: vec![CandidateOutcome::certain("Sell item as-is".to_string(), None)],
         plan_steps: vec!["List item directly at fair/fast Trade2 price".to_string()],
         top_mod_odds: Vec::new(),
+        ..Default::default()
     }
 }
 
@@ -68,6 +69,7 @@ pub(super) fn reveal_first(ctx: &MoveContext) -> CandidateMove {
         outcomes: vec![CandidateOutcome::certain(action_label.to_string(), None)],
         plan_steps: vec![step.to_string()],
         top_mod_odds: Vec::new(),
+        ..Default::default()
     }
 }
 
@@ -212,6 +214,7 @@ pub(super) fn reveal_pending_forgemarks_with_mode(
                 outcomes,
                 plan_steps,
                 top_mod_odds: ev_a.top_mod_odds,
+                ..Default::default()
             }];
         }
     }
@@ -263,6 +266,7 @@ pub(super) fn reveal_pending_forgemarks_with_mode(
             outcomes: ev.outcomes,
             plan_steps,
             top_mod_odds: ev.top_mod_odds,
+            ..Default::default()
         }];
     }
 
@@ -347,6 +351,7 @@ pub(super) fn unveil_desecrated_with_mode(ctx: &MoveContext, mode: MoveGenMode) 
         outcomes: ev_plain.outcomes,
         plan_steps: plain_steps,
         top_mod_odds: ev_plain.top_mod_odds,
+        ..Default::default()
     }];
 
     if mode == MoveGenMode::Full
@@ -385,6 +390,7 @@ pub(super) fn unveil_desecrated_with_mode(ctx: &MoveContext, mode: MoveGenMode) 
             outcomes: ev_echo.outcomes,
             plan_steps: echo_steps,
             top_mod_odds: ev_echo.top_mod_odds,
+            ..Default::default()
         });
     }
 
@@ -472,6 +478,7 @@ pub(super) fn quality_and_iron_runes(ctx: &MoveContext) -> Vec<CandidateMove> {
                     outcomes: vec![CandidateOutcome::certain(label, Some(finished))],
                     plan_steps,
                     top_mod_odds: Vec::new(),
+                    ..Default::default()
                 });
             }
         }
@@ -533,6 +540,7 @@ pub(super) fn quality_and_iron_runes(ctx: &MoveContext) -> Vec<CandidateMove> {
                 outcomes: vec![CandidateOutcome::certain(label, Some(finished_perf))],
                 plan_steps,
                 top_mod_odds: Vec::new(),
+                ..Default::default()
             });
         }
     }
@@ -636,6 +644,7 @@ pub(super) fn catalyse(ctx: &MoveContext, warnings: &mut Vec<String>) -> Option<
             "List catalyzed finished item on Trade2".to_string(),
         ],
         top_mod_odds: Vec::new(),
+        ..Default::default()
     })
 }
 

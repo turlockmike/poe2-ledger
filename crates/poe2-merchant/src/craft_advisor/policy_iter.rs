@@ -89,6 +89,9 @@ pub type PolicyChoice = Option<usize>;
 pub struct PolicyEvalResult {
     /// Exact expected value `V^pi(s)` for every node `s in 0..N`.
     pub values: Vec<f64>,
+    /// Exact total expected crafting spend `C^pi(s)` (step cost + downstream expected spend across
+    /// all multi-step chains and cycles until reaching `STOP` or a terminal leaf) for every `s in 0..N`.
+    pub expected_spend: Vec<f64>,
     /// True for every node whose SCC was well-posed and absorbing (false if rejected dead/singular loop).
     pub valid: Vec<bool>,
 }
@@ -110,6 +113,8 @@ pub struct CycleSummary {
 pub struct PolicyIterationResult {
     /// Converged exact optimal values `V*(s)` for every node `s in 0..N`.
     pub values: Vec<f64>,
+    /// Converged exact total expected crafting spend `C*(s)` for every node `s in 0..N`.
+    pub expected_spend: Vec<f64>,
     /// Converged deterministic optimal policy `pi*(s)` for every node `s in 0..N`.
     pub policy: Vec<PolicyChoice>,
     /// Number of Howard Policy Iteration steps executed.
@@ -292,9 +297,14 @@ fn build_policy_adjacency(nodes: &[PolicyNode], policy: &[PolicyChoice]) -> Vec<
 pub fn evaluate_policy(nodes: &[PolicyNode], policy: &[PolicyChoice]) -> PolicyEvalResult {
     let n = nodes.len();
     let mut values: Vec<f64> = nodes.iter().map(|nd| nd.v0_div.max(0.0)).collect();
+    let mut expected_spend = vec![0.0_f64; n];
     let mut valid = vec![true; n];
     if n == 0 {
-        return PolicyEvalResult { values, valid };
+        return PolicyEvalResult {
+            values,
+            expected_spend,
+            valid,
+        };
     }
 
     let adj = build_policy_adjacency(nodes, policy);
@@ -305,15 +315,18 @@ pub fn evaluate_policy(nodes: &[PolicyNode], policy: &[PolicyChoice]) -> PolicyE
             let s = scc[0];
             let Some(a_idx) = policy.get(s).copied().flatten() else {
                 values[s] = nodes[s].v0_div.max(0.0);
+                expected_spend[s] = 0.0;
                 continue;
             };
             let Some(act) = nodes[s].actions.get(a_idx) else {
                 values[s] = nodes[s].v0_div.max(0.0);
+                expected_spend[s] = 0.0;
                 valid[s] = false;
                 continue;
             };
             let mut p_self = 0.0;
             let mut ext_reward = 0.0;
+            let mut ext_spend = 0.0;
             let mut total_cost = act.cost_div.max(0.0);
             for tr in &act.transitions {
                 let p = if tr.prob.is_finite() && tr.prob > 0.0 {
@@ -331,6 +344,7 @@ pub fn evaluate_policy(nodes: &[PolicyNode], policy: &[PolicyChoice]) -> PolicyE
                     }
                     PolicyTarget::Node(t) if t < n => {
                         ext_reward += p * values[t];
+                        ext_spend += p * expected_spend[t];
                         total_cost += p * tr.extra_cost_div.max(0.0);
                     }
                     PolicyTarget::Node(_) => {}
@@ -342,6 +356,7 @@ pub fn evaluate_policy(nodes: &[PolicyNode], policy: &[PolicyChoice]) -> PolicyE
             let escape = 1.0 - p_self;
             if !escape.is_finite() || escape <= SELF_LOOP_EPS {
                 values[s] = nodes[s].v0_div.max(0.0);
+                expected_spend[s] = 0.0;
                 valid[s] = false;
                 continue;
             }
@@ -349,11 +364,18 @@ pub fn evaluate_policy(nodes: &[PolicyNode], policy: &[PolicyChoice]) -> PolicyE
             if act.is_no_arb_one_way {
                 v = v.min(nodes[s].v0_div.max(0.0));
             }
+            let spend = (total_cost + ext_spend) / escape;
             if !v.is_finite() || v < 0.0 {
                 values[s] = nodes[s].v0_div.max(0.0);
+                expected_spend[s] = 0.0;
                 valid[s] = false;
             } else {
                 values[s] = v;
+                expected_spend[s] = if spend.is_finite() && spend >= 0.0 {
+                    spend
+                } else {
+                    act.cost_div.max(0.0)
+                };
             }
         } else {
             let k = scc.len();
@@ -363,6 +385,7 @@ pub fn evaluate_policy(nodes: &[PolicyNode], policy: &[PolicyChoice]) -> PolicyE
             }
             let mut mat = vec![vec![0.0; k]; k];
             let mut rhs = vec![0.0; k];
+            let mut rhs_spend = vec![0.0; k];
             let mut has_escape = false;
             let mut malformed = false;
 
@@ -376,7 +399,9 @@ pub fn evaluate_policy(nodes: &[PolicyNode], policy: &[PolicyChoice]) -> PolicyE
                     malformed = true;
                     break;
                 };
-                rhs[i] = -act.cost_div.max(0.0);
+                let step_cost = act.cost_div.max(0.0);
+                rhs[i] = -step_cost;
+                rhs_spend[i] = step_cost;
                 let mut p_in_scc = 0.0;
                 for tr in &act.transitions {
                     let p = if tr.prob.is_finite() && tr.prob > 0.0 {
@@ -389,12 +414,15 @@ pub fn evaluate_policy(nodes: &[PolicyNode], policy: &[PolicyChoice]) -> PolicyE
                     }
                     match tr.target {
                         PolicyTarget::Node(t) => {
-                            rhs[i] -= p * tr.extra_cost_div.max(0.0);
+                            let extra = tr.extra_cost_div.max(0.0);
+                            rhs[i] -= p * extra;
+                            rhs_spend[i] += p * extra;
                             if let Some(&j) = local_idx.get(&t) {
                                 mat[i][j] -= p;
                                 p_in_scc += p;
                             } else if t < n {
                                 rhs[i] += p * values[t];
+                                rhs_spend[i] += p * expected_spend[t];
                             }
                         }
                         PolicyTarget::Terminal(v_term) => {
@@ -407,11 +435,13 @@ pub fn evaluate_policy(nodes: &[PolicyNode], policy: &[PolicyChoice]) -> PolicyE
                 }
             }
 
+            let mut mat_spend = mat.clone();
             if !malformed
                 && has_escape
                 && let Some(sol) = solve_linear_system(&mut mat, &mut rhs)
                 && sol.iter().all(|v| v.is_finite() && *v >= 0.0)
             {
+                let sol_spend = solve_linear_system(&mut mat_spend, &mut rhs_spend);
                 for (i, &s) in scc.iter().enumerate() {
                     let mut v = sol[i];
                     if let Some(a_idx) = policy.get(s).copied().flatten()
@@ -421,17 +451,27 @@ pub fn evaluate_policy(nodes: &[PolicyNode], policy: &[PolicyChoice]) -> PolicyE
                         v = v.min(nodes[s].v0_div.max(0.0));
                     }
                     values[s] = v;
+                    expected_spend[s] = sol_spend
+                        .as_ref()
+                        .and_then(|sp| sp.get(i).copied())
+                        .filter(|sp| sp.is_finite() && *sp >= 0.0)
+                        .unwrap_or(0.0);
                 }
             } else {
                 for &s in &scc {
                     values[s] = nodes[s].v0_div.max(0.0);
+                    expected_spend[s] = 0.0;
                     valid[s] = false;
                 }
             }
         }
     }
 
-    PolicyEvalResult { values, valid }
+    PolicyEvalResult {
+        values,
+        expected_spend,
+        valid,
+    }
 }
 
 /// Evaluate one action `act` at node `s` against current value vector `values` (performing exact
@@ -521,9 +561,11 @@ pub fn run_policy_iteration(nodes: &[PolicyNode], min_craft_net_div: f64) -> Pol
     let n = nodes.len();
     let mut policy: Vec<PolicyChoice> = vec![None; n];
     let mut values: Vec<f64> = nodes.iter().map(|nd| nd.v0_div.max(0.0)).collect();
+    let mut expected_spend: Vec<f64> = vec![0.0; n];
     if n == 0 {
         return PolicyIterationResult {
             values,
+            expected_spend,
             policy,
             iterations: 0,
             converged: true,
@@ -605,10 +647,12 @@ pub fn run_policy_iteration(nodes: &[PolicyNode], min_craft_net_div: f64) -> Pol
             eval = evaluate_policy(nodes, &policy);
         }
         values = eval.values;
+        expected_spend = eval.expected_spend;
     }
 
     PolicyIterationResult {
         values,
+        expected_spend,
         policy,
         iterations,
         converged,
@@ -628,6 +672,7 @@ pub fn evaluate_root_action_with_cycle(
         return (
             PolicyEvalResult {
                 values: Vec::new(),
+                expected_spend: Vec::new(),
                 valid: Vec::new(),
             },
             None,
@@ -1386,6 +1431,12 @@ mod tests {
         assert!(res.converged);
         assert_eq!(res.policy, vec![Some(0), Some(0), Some(0), Some(0)]);
         assert!((res.values[0] - 28.0).abs() < 1e-9);
+        // Full 4-step chain expected spend: 0.5 + 0.5 + 0.5 + 0.5 = 2.0d
+        assert!(
+            (res.expected_spend[0] - 2.0).abs() < 1e-9,
+            "4-step chain expected_spend[0] must be 2.0d, got {}",
+            res.expected_spend[0]
+        );
         assert_eq!(
             extract_policy_chain(&nodes, &res.policy, 1, 5),
             vec![
@@ -1393,6 +1444,65 @@ mod tests {
                 "Step 3 Desecrate".to_string(),
                 "Step 4 Horror".to_string()
             ]
+        );
+    }
+
+    #[test]
+    fn evaluate_policy_computes_exact_cyclic_expected_spend() {
+        // 2-node cycle: s0 costs 0.4d -> 50% terminal 20d, 50% s1;
+        // s1 costs 0.6d -> 100% back to s0.
+        // Expected visits to s0 = 1 / 0.5 = 2.0; expected visits to s1 = 1.0.
+        // Exact expected spend = 2.0 * 0.4 + 1.0 * 0.6 = 1.4d.
+        // Exact expected value = 20.0 - 1.4 = 18.6d.
+        let nodes = vec![
+            PolicyNode {
+                v0_div: 5.0,
+                actions: vec![mk_action(
+                    "loop_step",
+                    "Necro",
+                    0.4,
+                    false,
+                    vec![
+                        PolicyTransition {
+                            target: PolicyTarget::Terminal(20.0),
+                            prob: 0.5,
+                            extra_cost_div: 0.0,
+                        },
+                        PolicyTransition {
+                            target: PolicyTarget::Node(1),
+                            prob: 0.5,
+                            extra_cost_div: 0.0,
+                        },
+                    ],
+                )],
+            },
+            PolicyNode {
+                v0_div: 4.0,
+                actions: vec![mk_action(
+                    "recover",
+                    "Horror",
+                    0.6,
+                    false,
+                    vec![PolicyTransition {
+                        target: PolicyTarget::Node(0),
+                        prob: 1.0,
+                        extra_cost_div: 0.0,
+                    }],
+                )],
+            },
+        ];
+        let eval = evaluate_policy(&nodes, &[Some(0), Some(0)]);
+        assert_eq!(eval.valid, vec![true, true]);
+        assert!((eval.values[0] - 18.6).abs() < 1e-9);
+        assert!(
+            (eval.expected_spend[0] - 1.4).abs() < 1e-9,
+            "expected cyclic spend 1.4d, got {}",
+            eval.expected_spend[0]
+        );
+        assert!(
+            (eval.expected_spend[1] - 2.0).abs() < 1e-9,
+            "expected cyclic spend from s1 = 0.6 + 1.4 = 2.0d, got {}",
+            eval.expected_spend[1]
         );
     }
 }

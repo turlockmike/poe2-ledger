@@ -816,6 +816,8 @@ mod tests {
                 n_floor: 3,
                 n_near: 3,
                 n_ceiling: 2,
+                n_unpaid_mod_ceiling: 0,
+                n_non_rare_comps: 0,
                 floor_min_div: Some(60.0),
                 floor_max_div: Some(65.0),
                 near_min_div: Some(55.0),

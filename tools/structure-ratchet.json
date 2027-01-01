@@ -1,0 +1,723 @@
+{
+  "schema_version": 1,
+  "budgets": {
+    "max_prod_file_lines": 800,
+    "max_test_file_lines": 1000,
+    "max_prod_fn_lines": 120
+  },
+  "legacy_prod_file_lines": {
+    "crates/poe2-core/src/craft_stash.rs": 2248,
+    "crates/poe2-core/src/engine.rs": 1552,
+    "crates/poe2-core/src/item_filter.rs": 1909,
+    "crates/poe2-core/src/loot_filter.rs": 1480,
+    "crates/poe2-core/src/market.rs": 4321,
+    "crates/poe2-core/src/market_browser.rs": 930,
+    "crates/poe2-core/src/occluder.rs": 948,
+    "crates/poe2-core/src/pob2_bridge.rs": 1408,
+    "crates/poe2-core/src/rare.rs": 1442,
+    "crates/poe2-core/src/reprice.rs": 1414,
+    "crates/poe2-core/src/session_tracker.rs": 1040,
+    "crates/poe2-core/src/stash.rs": 1498,
+    "crates/poe2-core/src/state.rs": 1432,
+    "crates/poe2-core/src/waystones.rs": 3523,
+    "crates/poe2-craft-sim/src/mdp.rs": 6106,
+    "crates/poe2-craft-sim/src/odds.rs": 2744,
+    "crates/poe2-craft-solver/src/draw.rs": 869,
+    "crates/poe2-craft-solver/src/orbs/legal.rs": 1746,
+    "crates/poe2-craft-solver/src/orbs/mod.rs": 1266,
+    "crates/poe2-craft-solver/src/parser/classify.rs": 2725,
+    "crates/poe2-craft-solver/src/parser/highlight.rs": 1348,
+    "crates/poe2-craft-solver/src/parser/mod.rs": 2952,
+    "crates/poe2-craft-solver/src/poe2db.rs": 3852,
+    "crates/poe2-craft-solver/src/state.rs": 2047,
+    "crates/poe2-craft-solver/src/unveil.rs": 1174,
+    "crates/poe2-ledger-cli/src/craft_sim.rs": 1981,
+    "crates/poe2-ledger-cli/src/crafting_truth.rs": 1106,
+    "crates/poe2-ledger-cli/src/main.rs": 1001,
+    "crates/poe2-ledger-cli/src/mcp_cmd.rs": 1343,
+    "crates/poe2-ledger-cli/src/model_cmd.rs": 1167,
+    "crates/poe2-ledger-cli/src/solve_cmd.rs": 1034,
+    "crates/poe2-ledger/src/craft_lab_worker.rs": 1041,
+    "crates/poe2-ledger/src/gpui_ange.rs": 1261,
+    "crates/poe2-ledger/src/gpui_app.rs": 4499,
+    "crates/poe2-ledger/src/gpui_bases.rs": 2445,
+    "crates/poe2-ledger/src/gpui_build.rs": 1201,
+    "crates/poe2-ledger/src/gpui_charts.rs": 1045,
+    "crates/poe2-ledger/src/gpui_craft_lab.rs": 2763,
+    "crates/poe2-ledger/src/gpui_craft_stash.rs": 1712,
+    "crates/poe2-ledger/src/gpui_filter_tab.rs": 1765,
+    "crates/poe2-ledger/src/gpui_ledger.rs": 1362,
+    "crates/poe2-ledger/src/gpui_maps.rs": 2811,
+    "crates/poe2-ledger/src/gpui_market.rs": 1725,
+    "crates/poe2-ledger/src/gpui_merchant.rs": 1961,
+    "crates/poe2-ledger/src/gpui_sim.rs": 1606,
+    "crates/poe2-ledger/src/gpui_tablets.rs": 912,
+    "crates/poe2-ledger/src/gpui_trades.rs": 991,
+    "crates/poe2-ledger/src/hud_cards.rs": 1945,
+    "crates/poe2-ledger/src/web.rs": 1154,
+    "crates/poe2-merchant/src/ange.rs": 1732,
+    "crates/poe2-merchant/src/base_scanner.rs": 2086,
+    "crates/poe2-merchant/src/craft_advisor/eval.rs": 4156,
+    "crates/poe2-merchant/src/craft_advisor/mod.rs": 886,
+    "crates/poe2-merchant/src/craft_advisor/moves/essences.rs": 1332,
+    "crates/poe2-merchant/src/craft_advisor/moves/finish.rs": 869,
+    "crates/poe2-merchant/src/craft_advisor/moves/forgemark.rs": 1474,
+    "crates/poe2-merchant/src/craft_advisor/moves/mdp_policy.rs": 3106,
+    "crates/poe2-merchant/src/craft_advisor/moves/open_slot.rs": 2043,
+    "crates/poe2-merchant/src/craft_advisor/moves/rules.rs": 817,
+    "crates/poe2-merchant/src/craft_advisor/moves/tablet.rs": 1380,
+    "crates/poe2-merchant/src/craft_advisor/policy_iter.rs": 877,
+    "crates/poe2-merchant/src/craft_advisor/pool_eval.rs": 4034,
+    "crates/poe2-merchant/src/craft_advisor/synth.rs": 2690,
+    "crates/poe2-merchant/src/craft_advisor/unveil.rs": 819,
+    "crates/poe2-merchant/src/craft_stash.rs": 1446,
+    "crates/poe2-merchant/src/gbdt.rs": 1803,
+    "crates/poe2-merchant/src/lib.rs": 1342,
+    "crates/poe2-merchant/src/live_comps/query.rs": 2040,
+    "crates/poe2-merchant/src/local_model.rs": 13940,
+    "crates/poe2-merchant/src/poe2price.rs": 1048,
+    "crates/poe2-merchant/src/rate_limit.rs": 1234,
+    "crates/poe2-merchant/src/recipes.rs": 1129,
+    "crates/poe2-merchant/src/sheet.rs": 1858,
+    "crates/poe2-merchant/src/trades.rs": 834,
+    "crates/poe2-merchant/src/v3_pricer.rs": 1691,
+    "crates/poe2-win/src/overlay/craft_card.rs": 1321
+  },
+  "legacy_test_file_lines": {
+    "crates/poe2-core/tests/domain_suite.rs": 1864,
+    "crates/poe2-core/tests/stash_parity.rs": 1020,
+    "crates/poe2-craft-sim/tests/craft_sim_suite.rs": 2377,
+    "crates/poe2-craft-solver/src/orbs/tests.rs": 1246,
+    "crates/poe2-craft-solver/src/parser/tests.rs": 1759,
+    "crates/poe2-craft-solver/tests/redblue_invariants.rs": 2002,
+    "crates/poe2-craft-solver/tests/wave2a_perfection.rs": 1027,
+    "crates/poe2-ledger-cli/tests/e2e_user_workflows.rs": 1277,
+    "crates/poe2-merchant/src/brief/tests.rs": 1075,
+    "crates/poe2-merchant/src/craft_advisor/tests.rs": 19718,
+    "crates/poe2-merchant/src/live_comps/tests.rs": 1557
+  },
+  "legacy_long_fns": {
+    "crates/poe2-core/src/craft_stash.rs": {
+      "classify_v3_advisor_item_with_min_net": 403,
+      "evaluate_trade_stash_entries_v3_at": 274,
+      "map_advisor_move_to_kind": 154,
+      "overlay_labels_with_min_gain": 126,
+      "reconcile_degraded_craft_stash_sheet": 124,
+      "run_craft_stash_scan": 191
+    },
+    "crates/poe2-core/src/engine.rs": {
+      "load": 168,
+      "process_frame_internal": 778
+    },
+    "crates/poe2-core/src/expedition.rs": {
+      "parse_and_price_expedition_ocr": 151,
+      "parse_quantity_and_candidate": 123
+    },
+    "crates/poe2-core/src/favours.rs": {
+      "detect_ritual_favours_grid_with_config": 147
+    },
+    "crates/poe2-core/src/icons.rs": {
+      "resolve_move_icon_stack": 345
+    },
+    "crates/poe2-core/src/item_filter.rs": {
+      "built_in_filter_presets": 162,
+      "diagnose_rule": 190,
+      "parse_item_lines": 212,
+      "resolve_mods": 178
+    },
+    "crates/poe2-core/src/loot_filter.rs": {
+      "audit_filter_doc": 170,
+      "compose_synced_filter": 147,
+      "default_valuable_checklist": 130,
+      "heal_filter": 178
+    },
+    "crates/poe2-core/src/market.rs": {
+      "append_explicit_mod_sections": 286,
+      "fetch_account_buyout_stash_cached_with_checkpoint": 140,
+      "fetch_buyout_discover_range": 160,
+      "from_snapshots": 237,
+      "infer_item_class_from_trade2": 125,
+      "query_price": 131
+    },
+    "crates/poe2-core/src/occluder.rs": {
+      "find_tooltips_fast": 167
+    },
+    "crates/poe2-core/src/pob2_bridge.rs": {
+      "compare_clipboard_item": 146,
+      "refresh_snapshot": 152
+    },
+    "crates/poe2-core/src/rare.rs": {
+      "parse_clipboard_item": 175,
+      "parse_item_features": 175
+    },
+    "crates/poe2-core/src/reprice.rs": {
+      "classify_merchant_item_with_rates": 340,
+      "evaluate_merchant_entries_v3": 158,
+      "run_merchant_reprice_scan": 180
+    },
+    "crates/poe2-core/src/session_tracker.rs": {
+      "parse_client_log_session_str": 248
+    },
+    "crates/poe2-core/src/stack_digits.rs": {
+      "read_mask": 144
+    },
+    "crates/poe2-core/src/stash.rs": {
+      "verify_or_identify": 133
+    },
+    "crates/poe2-core/src/state.rs": {
+      "finalize_active_run": 174,
+      "on_log_event": 122
+    },
+    "crates/poe2-core/src/waystones.rs": {
+      "compile_mod_regex_with_budget": 187,
+      "compile_tablet_craft_workflow": 507,
+      "default_tablet_craft_preset": 150,
+      "parse_map_overlay_lines": 186,
+      "shortest_token_for_tablet_mod": 132
+    },
+    "crates/poe2-craft-sim/src/funnel.rs": {
+      "simulate_core": 163
+    },
+    "crates/poe2-craft-sim/src/markov.rs": {
+      "solve_core": 156
+    },
+    "crates/poe2-craft-sim/src/mdp.rs": {
+      "add_distribution": 188,
+      "eval_well_cached": 140,
+      "evaluate_policy_exact": 154,
+      "init_proper_policy": 122,
+      "new": 500,
+      "push_alchemy_actions": 135,
+      "push_desecrate_actions": 266,
+      "push_rare_essence_actions": 211,
+      "solve_mdp_inner": 396,
+      "solve_sparse_scc_exact": 201
+    },
+    "crates/poe2-craft-sim/src/odds.rs": {
+      "eval_exalt_pool": 238,
+      "evaluate_mechanic": 164,
+      "try_estimate_attempt_cost_div_with_db": 225
+    },
+    "crates/poe2-craft-sim/src/sweetspot.rs": {
+      "analyze_sweetspot": 362
+    },
+    "crates/poe2-craft-solver/src/draw.rs": {
+      "best_of": 173,
+      "new_from_refs": 126
+    },
+    "crates/poe2-craft-solver/src/orbs/legal.rs": {
+      "emit_chaos_and_omens": 158,
+      "emit_forgemarks": 279,
+      "emit_magic_actions": 137,
+      "generate_legal_actions_resolved": 127
+    },
+    "crates/poe2-craft-solver/src/orbs/mod.rs": {
+      "decode_orb_op": 181,
+      "describe_orb_move": 643
+    },
+    "crates/poe2-craft-solver/src/parser/classify.rs": {
+      "classify_universal_mod": 716,
+      "parsed_mod_to_token": 265,
+      "state_from_parsed": 796
+    },
+    "crates/poe2-craft-solver/src/parser/highlight.rs": {
+      "build_item_warnings_with_val": 128,
+      "build_visual_plan": 730,
+      "short_action_name": 344
+    },
+    "crates/poe2-craft-solver/src/parser/mod.rs": {
+      "merge_plain_hybrid_mods": 206,
+      "parse_mod_header": 138,
+      "parse_poe2_item": 668
+    },
+    "crates/poe2-craft-solver/src/poe2db.rs": {
+      "build_prefix_entries": 135,
+      "build_slot_capabilities": 305,
+      "lookup_mod_catalyst_mask_opt": 146,
+      "lookup_mod_meta_with_tier": 269,
+      "match_hybrid_pair_template_meta": 134,
+      "normalize_mod_template": 145,
+      "verify_health": 153
+    },
+    "crates/poe2-craft-solver/src/solver/capabilities.rs": {
+      "fallback": 361
+    },
+    "crates/poe2-craft-solver/src/solver/prices.rs": {
+      "test_fixture": 140
+    },
+    "crates/poe2-craft-solver/src/solver/report.rs": {
+      "compute_legal_moves": 336
+    },
+    "crates/poe2-craft-solver/src/state.rs": {
+      "crafting_base_floor_d": 196,
+      "projected_defences": 215
+    },
+    "crates/poe2-craft-solver/src/unveil.rs": {
+      "parse_well_of_souls_ocr_positioned_with_layout": 196,
+      "word_with_poe2_case": 160
+    },
+    "crates/poe2-cv/src/extra.rs": {
+      "match_template_bgr_masked": 128
+    },
+    "crates/poe2-ledger-cli/src/advise.rs": {
+      "format_advise_report_terminal": 161
+    },
+    "crates/poe2-ledger-cli/src/bases_cmd.rs": {
+      "run_bases": 126
+    },
+    "crates/poe2-ledger-cli/src/brief.rs": {
+      "run_brief": 238
+    },
+    "crates/poe2-ledger-cli/src/craft_sim.rs": {
+      "format_markov_terminal": 135,
+      "format_odds_terminal": 149,
+      "format_sweetspot_terminal": 173
+    },
+    "crates/poe2-ledger-cli/src/history.rs": {
+      "format_history_terminal": 174,
+      "format_last_brief": 157
+    },
+    "crates/poe2-ledger-cli/src/item_cmd.rs": {
+      "format_price_block": 151
+    },
+    "crates/poe2-ledger-cli/src/main.rs": {
+      "main": 510
+    },
+    "crates/poe2-ledger-cli/src/mcp_cmd.rs": {
+      "dispatch_tool": 449,
+      "handle_jsonrpc_line": 189,
+      "tool_definitions": 210
+    },
+    "crates/poe2-ledger-cli/src/merchant.rs": {
+      "format_merchant_terminal": 142
+    },
+    "crates/poe2-ledger-cli/src/model_cmd.rs": {
+      "format_eval_report": 249,
+      "run_override": 194,
+      "run_status": 147
+    },
+    "crates/poe2-ledger-cli/src/recipes_cmd.rs": {
+      "run_recipes": 144
+    },
+    "crates/poe2-ledger-cli/src/solve_cmd.rs": {
+      "format_solve_terminal": 125,
+      "parse_target_spec": 143,
+      "solve_for_args_with_slots": 167
+    },
+    "crates/poe2-ledger/src/build_worker.rs": {
+      "run_build_worker": 502
+    },
+    "crates/poe2-ledger/src/craft_lab_worker.rs": {
+      "run_craft_lab_worker": 462
+    },
+    "crates/poe2-ledger/src/desktop.rs": {
+      "run_desktop_app": 170,
+      "spawn_tray_thread": 138
+    },
+    "crates/poe2-ledger/src/gpui_ange.rs": {
+      "render_ange_sale_row": 239,
+      "render_ange_sales_body": 331,
+      "render_ange_search_box": 150,
+      "render_sales_tab": 246
+    },
+    "crates/poe2-ledger/src/gpui_app.rs": {
+      "handle_global_key": 231,
+      "new": 195,
+      "render_compact_tier_card": 350,
+      "render_diag_tab": 428,
+      "render_settings_app_card": 146,
+      "render_settings_tab": 538,
+      "render_side_nav_rail": 307,
+      "render_theme_tab": 422
+    },
+    "crates/poe2-ledger/src/gpui_bases.rs": {
+      "filter_and_sort_base_rows": 126,
+      "render_base_detail_drawer": 314,
+      "render_base_row": 342,
+      "render_bases_main_pane": 484,
+      "render_bases_slot_rail": 210
+    },
+    "crates/poe2-ledger/src/gpui_build.rs": {
+      "build_summary": 147,
+      "item_card_summary": 133,
+      "render_oauth_box": 136
+    },
+    "crates/poe2-ledger/src/gpui_charts.rs": {
+      "render_spline_area_chart_with_height": 206
+    },
+    "crates/poe2-ledger/src/gpui_craft_lab.rs": {
+      "render_craft_lab_tab": 241,
+      "render_empty_state": 135,
+      "render_hero_pedestal_right": 452,
+      "render_item_card_left": 256,
+      "render_live_comps_body": 132,
+      "render_parsed_mod_row": 188,
+      "render_top_bar": 205,
+      "render_unified_price_header": 148,
+      "render_unveil_ranking_panel": 204
+    },
+    "crates/poe2-ledger/src/gpui_craft_stash.rs": {
+      "render_craft_stash_inspector": 261,
+      "render_craft_stash_search_box": 157,
+      "render_craft_stash_view": 541,
+      "render_sweep_queue": 190
+    },
+    "crates/poe2-ledger/src/gpui_filter_tab.rs": {
+      "render_item_filter_tab": 348,
+      "render_rule_defences": 130
+    },
+    "crates/poe2-ledger/src/gpui_ledger.rs": {
+      "render_ledger_row": 161,
+      "render_net_worth_bar": 165,
+      "render_stash_contents": 368,
+      "render_tab_breakdown_list": 224
+    },
+    "crates/poe2-ledger/src/gpui_maps.rs": {
+      "build_effective_view": 157,
+      "render_current_zone_card": 122,
+      "render_level_progress_card": 207,
+      "render_leveling_subtab": 200,
+      "render_loot_runs_subtab": 322,
+      "render_mapping_subtab": 390,
+      "render_run_drawer": 233,
+      "render_session_header": 239,
+      "render_session_summary_card": 175,
+      "trigger_session_refresh": 264
+    },
+    "crates/poe2-ledger/src/gpui_market.rs": {
+      "render_market_exchange_body": 408,
+      "render_market_row": 191,
+      "render_market_search_bar": 163,
+      "render_market_sidebar": 264
+    },
+    "crates/poe2-ledger/src/gpui_merchant.rs": {
+      "render_merchant_tab": 411,
+      "render_reprice_view": 403,
+      "render_tab_queue": 223,
+      "render_tile_inspector": 230
+    },
+    "crates/poe2-ledger/src/gpui_playbook.rs": {
+      "render_playbook_view": 559
+    },
+    "crates/poe2-ledger/src/gpui_sim.rs": {
+      "render_craft_sim_tab": 145,
+      "render_funnel_card": 194,
+      "render_odds_card": 218,
+      "render_sim_controls": 341,
+      "render_sweetspot_card": 200
+    },
+    "crates/poe2-ledger/src/gpui_tablets.rs": {
+      "render_pass_row": 124,
+      "render_tablets_tab": 511
+    },
+    "crates/poe2-ledger/src/gpui_trades.rs": {
+      "render_trade_day_group": 175,
+      "render_trade_row": 154,
+      "render_trades_search_bar": 132,
+      "render_trades_view": 329
+    },
+    "crates/poe2-ledger/src/hud_cards.rs": {
+      "build_v3_advisor_hud_card": 547,
+      "build_v3_instant_loading_hud_card": 140,
+      "scan_frame_and_build_unveil_card": 122
+    },
+    "crates/poe2-ledger/src/hud_worker/state.rs": {
+      "start": 122
+    },
+    "crates/poe2-ledger/src/main.rs": {
+      "run_windows_app": 157
+    },
+    "crates/poe2-ledger/src/theme_presets.rs": {
+      "built_in_presets": 122
+    },
+    "crates/poe2-ledger/src/web.rs": {
+      "handle_client": 449
+    },
+    "crates/poe2-ledger/src/worker_commands.rs": {
+      "handle": 205
+    },
+    "crates/poe2-ledger/src/worker_commands/ange.rs": {
+      "spawn_ange_refresh": 176
+    },
+    "crates/poe2-ledger/src/worker_commands/trade_jobs.rs": {
+      "refresh_live_merchant_tabs": 132,
+      "refresh_merchant_sheet": 147,
+      "scan_craft_stash": 147
+    },
+    "crates/poe2-merchant/src/ange.rs": {
+      "extract_item_stats": 145,
+      "infer_slot_label": 145,
+      "parses_sockets_quality_defences_dps_flags_and_backfills_legacy_cache": 164
+    },
+    "crates/poe2-merchant/src/base_scanner.rs": {
+      "cache_roundtrip_and_evaluate_single_and_batch_scan_merge": 236,
+      "evaluate_single_normal_base": 205,
+      "scan_normal_bases": 170
+    },
+    "crates/poe2-merchant/src/brief/evidence.rs": {
+      "live_comp_input_from_parsed": 136
+    },
+    "crates/poe2-merchant/src/brief/mod.rs": {
+      "build_craft_brief": 258
+    },
+    "crates/poe2-merchant/src/brief/outcomes.rs": {
+      "select_outcome_comp_candidates": 128,
+      "select_whittle_outcome_candidates": 172
+    },
+    "crates/poe2-merchant/src/brief/render.rs": {
+      "to_compact_prompt": 176
+    },
+    "crates/poe2-merchant/src/craft_advisor/eval.rs": {
+      "bug11_normal_base_magic_calibration_prevents_transmute_miss_profit_while_preserving_rare_crafts": 126,
+      "bug14_post_pricing_zero_downside_unfractured_horror_is_capped_by_no_arbitrage": 157,
+      "build_policy_action": 151,
+      "compute_policy_continuations": 908,
+      "normal_base_regal_or_alchemy_miss_cannot_exceed_normal_base_via_rarity_cliff": 213,
+      "rerank_advisor_moves_with_policy": 124,
+      "score_candidates_with_policy_and_cycles": 666
+    },
+    "crates/poe2-merchant/src/craft_advisor/mod.rs": {
+      "advise_item_v3_with_preview": 212,
+      "assemble_report": 229
+    },
+    "crates/poe2-merchant/src/craft_advisor/moves/chaos.rs": {
+      "annul_rare_with_mode": 174,
+      "whittle_with_mode": 226
+    },
+    "crates/poe2-merchant/src/craft_advisor/moves/cycle.rs": {
+      "cycle": 134
+    },
+    "crates/poe2-merchant/src/craft_advisor/moves/essences.rs": {
+      "breach_with_mode": 224,
+      "essence_of_the_abyss_with_mode": 233,
+      "horror_with_mode": 133,
+      "perfect_essences_and_alloys_with_mode": 373,
+      "socket_astrid": 173
+    },
+    "crates/poe2-merchant/src/craft_advisor/moves/factors.rs": {
+      "local_defence_factor": 126
+    },
+    "crates/poe2-merchant/src/craft_advisor/moves/finish.rs": {
+      "detect_valuation_cliff_warning": 208,
+      "quality_and_iron_runes": 124,
+      "reveal_pending_forgemarks_with_mode": 144
+    },
+    "crates/poe2-merchant/src/craft_advisor/moves/forgemark.rs": {
+      "bloodvial_pre_breach": 154,
+      "one_or_two_with_mode": 422,
+      "two_mark_outcomes": 121
+    },
+    "crates/poe2-merchant/src/craft_advisor/moves/magic.rs": {
+      "greater_essence_moves": 147
+    },
+    "crates/poe2-merchant/src/craft_advisor/moves/mdp_policy.rs": {
+      "map_parsed_to_mdp_state_and_config": 449,
+      "optimal_mdp_move": 475,
+      "resolve_archetype_target_subladders": 188
+    },
+    "crates/poe2-merchant/src/craft_advisor/moves/mod.rs": {
+      "generate_candidate_moves_with_mode_and_bases": 168
+    },
+    "crates/poe2-merchant/src/craft_advisor/moves/open_slot.rs": {
+      "catalysed_exalt": 222,
+      "catalysed_greater_exaltation": 219,
+      "desecrate_with_mode": 223,
+      "full_side_desecrate_with_mode": 311,
+      "omen_of_light_with_mode": 192
+    },
+    "crates/poe2-merchant/src/craft_advisor/moves/rules.rs": {
+      "detect_jewellery_catalyst_plan": 245
+    },
+    "crates/poe2-merchant/src/craft_advisor/moves/tablet.rs": {
+      "ritual_tablet_1_reroll_recommends_divine_and_3_reroll_does_not": 122,
+      "tablet_divine_orb": 251
+    },
+    "crates/poe2-merchant/src/craft_advisor/policy_iter.rs": {
+      "detect_root_cycle": 127,
+      "evaluate_policy": 179
+    },
+    "crates/poe2-merchant/src/craft_advisor/pool_eval.rs": {
+      "build_scored_pool": 260,
+      "eval_same_side_two_mod": 155,
+      "evaluate_alchemy_move": 204,
+      "evaluate_combined_single_draw": 156,
+      "evaluate_full_side_lord_desecrate_move": 133,
+      "evaluate_greater_exaltation_move": 537,
+      "evaluate_lord_pool_move_ex": 337,
+      "partition_pool_buckets_idx": 237
+    },
+    "crates/poe2-merchant/src/craft_advisor/synth.rs": {
+      "refresh_weapon_combat_headers": 208,
+      "socket_astrids_creativity": 143
+    },
+    "crates/poe2-merchant/src/craft_advisor/unveil.rs": {
+      "evaluate_post_unveil_continuations": 155,
+      "evaluate_well_unveil_options_v3_with_evaluator": 316
+    },
+    "crates/poe2-merchant/src/craft_stash.rs": {
+      "has_stale_merged_prefix_line": 141
+    },
+    "crates/poe2-merchant/src/gbdt.rs": {
+      "build_monotone_header_thresholds": 147,
+      "build_node_recursive": 188,
+      "detect_disjoint_unsupported_pairs": 203,
+      "fit_with_config": 461
+    },
+    "crates/poe2-merchant/src/lib.rs": {
+      "craft_stash_config_sheet_done_roundtrip_and_batch_mark_junk": 225,
+      "trades_dedup_append_csv_day_grouping_window_and_cache": 186
+    },
+    "crates/poe2-merchant/src/live_comps/fetch.rs": {
+      "execute_trade2_comp_query": 297
+    },
+    "crates/poe2-merchant/src/live_comps/listing.rs": {
+      "extract_listing_key_stats": 133
+    },
+    "crates/poe2-merchant/src/live_comps/query.rs": {
+      "build_live_comp_search_query_with_mode": 630,
+      "extract_stat_family_totals": 281,
+      "stat_family_matches_factor": 133
+    },
+    "crates/poe2-merchant/src/local_model.rs": {
+      "aligned_affix_count_emitted_across_sources_and_excluded_from_additive_curves": 125,
+      "decode_local_model_bin": 257,
+      "discover_slot_archetypes_with_slot_model": 806,
+      "evaluate_local_model_cv_chronological_zero_leakage_and_interaction_win": 176,
+      "evaluate_local_model_cv_with_full_config": 712,
+      "extract_ange_sale_example_uses_real_sockets_quality_defences_dps_and_preserves_legacy_fallback": 168,
+      "extract_ange_sale_example_with_rates": 224,
+      "extract_features_from_live_surface_row": 323,
+      "extract_model_features_from_norm": 221,
+      "fit_slot_from_examples_with_gbdt_config": 591,
+      "k13_predict_item_local_scalar_is_bit_exact_and_faster_than_full_loo": 203,
+      "k15b_aligned_base_tier_and_ilvl_emitted_across_sources_and_excluded_from_additive_curves": 133,
+      "load_market_sources": 444,
+      "observe_poe2price": 125,
+      "parsed_item_from_trade2_json": 180,
+      "predict_from_features_inner": 823,
+      "seed_local_model_from_caches": 129
+    },
+    "crates/poe2-merchant/src/normal_bases.rs": {
+      "lookup": 249
+    },
+    "crates/poe2-merchant/src/outcomes.rs": {
+      "summarize_move_outcomes_for_slot": 280
+    },
+    "crates/poe2-merchant/src/poe2price.rs": {
+      "project_defences_for_poe2price_inner": 330
+    },
+    "crates/poe2-merchant/src/recipes.rs": {
+      "evaluate_recipe_live": 128,
+      "validate_recipe_catalog": 135,
+      "validate_trade2_payload": 178
+    },
+    "crates/poe2-merchant/src/sheet.rs": {
+      "build_live_refreshed_sheet": 125
+    },
+    "crates/poe2-merchant/src/v3_pricer.rs": {
+      "compute_live_comps_dominance": 132,
+      "finish_stage_b_live_comps": 209,
+      "reconcile_and_observe_stage_b": 216,
+      "reconcile_v3_price": 121,
+      "stage_a_price_item_v3": 325
+    },
+    "crates/poe2-win/src/overlay/craft_card.rs": {
+      "plan": 234
+    },
+    "crates/poe2-win/src/overlay/craft_geometry.rs": {
+      "compute_hud_pedestal_layout_with_badge_lines": 174
+    },
+    "crates/poe2-win/src/overlay/unveil_card.rs": {
+      "draw": 329
+    },
+    "crates/poe2-win/src/overlay/upgrade_card.rs": {
+      "draw": 167
+    }
+  },
+  "legacy_too_many_arguments_allows": {
+    "crates/poe2-core/src/craft_stash.rs": 2,
+    "crates/poe2-core/src/market.rs": 6,
+    "crates/poe2-core/src/reprice.rs": 1,
+    "crates/poe2-craft-sim/src/mdp.rs": 6,
+    "crates/poe2-craft-sim/src/odds.rs": 2,
+    "crates/poe2-craft-solver/src/orbs/legal.rs": 7,
+    "crates/poe2-craft-solver/src/parser/highlight.rs": 1,
+    "crates/poe2-ledger-cli/src/model_cmd.rs": 2,
+    "crates/poe2-ledger-cli/src/trades.rs": 1,
+    "crates/poe2-ledger/src/build_worker.rs": 2,
+    "crates/poe2-ledger/src/desktop.rs": 1,
+    "crates/poe2-ledger/src/gpui_bases.rs": 1,
+    "crates/poe2-ledger/src/gpui_craft_lab.rs": 1,
+    "crates/poe2-ledger/src/gpui_craft_stash.rs": 1,
+    "crates/poe2-ledger/src/gpui_market.rs": 1,
+    "crates/poe2-ledger/src/gpui_sim.rs": 1,
+    "crates/poe2-ledger/src/hud_cards.rs": 5,
+    "crates/poe2-ledger/src/hud_worker.rs": 1,
+    "crates/poe2-ledger/src/main.rs": 1,
+    "crates/poe2-merchant/src/base_scanner.rs": 2,
+    "crates/poe2-merchant/src/craft_advisor/eval.rs": 5,
+    "crates/poe2-merchant/src/craft_advisor/mod.rs": 1,
+    "crates/poe2-merchant/src/craft_advisor/moves/forgemark.rs": 2,
+    "crates/poe2-merchant/src/craft_advisor/moves/magic.rs": 1,
+    "crates/poe2-merchant/src/craft_advisor/moves/mdp_policy.rs": 2,
+    "crates/poe2-merchant/src/craft_advisor/moves/mod.rs": 6,
+    "crates/poe2-merchant/src/craft_advisor/moves/open_slot.rs": 2,
+    "crates/poe2-merchant/src/craft_advisor/pool_eval.rs": 17,
+    "crates/poe2-merchant/src/craft_advisor/synth.rs": 4,
+    "crates/poe2-merchant/src/gbdt.rs": 1,
+    "crates/poe2-merchant/src/live_comps/fetch.rs": 2,
+    "crates/poe2-merchant/src/local_model.rs": 7,
+    "crates/poe2-merchant/src/recipes.rs": 2,
+    "crates/poe2-merchant/src/trades.rs": 1,
+    "crates/poe2-merchant/src/v3_pricer.rs": 1
+  },
+  "legacy_undocumented_allows": {
+    "crates/poe2-core/src/craft_stash.rs": 4,
+    "crates/poe2-core/src/item_filter.rs": 1,
+    "crates/poe2-core/src/lib.rs": 1,
+    "crates/poe2-core/src/market.rs": 6,
+    "crates/poe2-core/src/reprice.rs": 1,
+    "crates/poe2-core/src/runes.rs": 1,
+    "crates/poe2-craft-sim/src/mdp.rs": 6,
+    "crates/poe2-craft-sim/src/odds.rs": 2,
+    "crates/poe2-craft-solver/src/lib.rs": 1,
+    "crates/poe2-craft-solver/src/orbs/legal.rs": 7,
+    "crates/poe2-craft-solver/src/parser/highlight.rs": 1,
+    "crates/poe2-ledger-cli/src/model_cmd.rs": 2,
+    "crates/poe2-ledger-cli/src/recipes_cmd.rs": 1,
+    "crates/poe2-ledger-cli/src/trades.rs": 1,
+    "crates/poe2-ledger/src/build_worker.rs": 2,
+    "crates/poe2-ledger/src/desktop.rs": 1,
+    "crates/poe2-ledger/src/gpui_ange.rs": 1,
+    "crates/poe2-ledger/src/gpui_bases.rs": 1,
+    "crates/poe2-ledger/src/gpui_charts.rs": 7,
+    "crates/poe2-ledger/src/gpui_craft_lab.rs": 1,
+    "crates/poe2-ledger/src/gpui_craft_stash.rs": 1,
+    "crates/poe2-ledger/src/gpui_market.rs": 1,
+    "crates/poe2-ledger/src/gpui_sim.rs": 1,
+    "crates/poe2-ledger/src/hud_cards.rs": 5,
+    "crates/poe2-ledger/src/hud_worker.rs": 1,
+    "crates/poe2-ledger/src/main.rs": 1,
+    "crates/poe2-ledger/src/theme_presets.rs": 1,
+    "crates/poe2-merchant/src/base_scanner.rs": 2,
+    "crates/poe2-merchant/src/craft_advisor/eval.rs": 5,
+    "crates/poe2-merchant/src/craft_advisor/mod.rs": 1,
+    "crates/poe2-merchant/src/craft_advisor/moves/chaos.rs": 1,
+    "crates/poe2-merchant/src/craft_advisor/moves/forgemark.rs": 2,
+    "crates/poe2-merchant/src/craft_advisor/moves/magic.rs": 1,
+    "crates/poe2-merchant/src/craft_advisor/moves/mdp_policy.rs": 2,
+    "crates/poe2-merchant/src/craft_advisor/moves/mod.rs": 6,
+    "crates/poe2-merchant/src/craft_advisor/moves/open_slot.rs": 2,
+    "crates/poe2-merchant/src/craft_advisor/moves/rules.rs": 1,
+    "crates/poe2-merchant/src/craft_advisor/pool_eval.rs": 17,
+    "crates/poe2-merchant/src/craft_advisor/synth.rs": 4,
+    "crates/poe2-merchant/src/gbdt.rs": 1,
+    "crates/poe2-merchant/src/live_comps/fetch.rs": 2,
+    "crates/poe2-merchant/src/live_comps/listing.rs": 1,
+    "crates/poe2-merchant/src/local_model.rs": 7,
+    "crates/poe2-merchant/src/recipes.rs": 2,
+    "crates/poe2-merchant/src/trades.rs": 1,
+    "crates/poe2-merchant/src/v3_pricer.rs": 1,
+    "crates/poe2-win/src/lib.rs": 1
+  }
+}

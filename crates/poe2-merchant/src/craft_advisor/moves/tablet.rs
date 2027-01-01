@@ -167,6 +167,7 @@ fn tablet_transmute_and_augment(ctx: &MoveContext) -> Option<CandidateMove> {
         outcomes: ev.outcomes,
         plan_steps,
         top_mod_odds: ev.top_mod_odds,
+        ..Default::default()
     })
 }
 
@@ -221,6 +222,7 @@ fn tablet_augment(ctx: &MoveContext) -> Option<CandidateMove> {
         outcomes: ev.outcomes,
         plan_steps,
         top_mod_odds: ev.top_mod_odds,
+        ..Default::default()
     })
 }
 
@@ -267,6 +269,7 @@ fn tablet_regal(ctx: &MoveContext) -> Option<CandidateMove> {
         outcomes: ev.outcomes,
         plan_steps,
         top_mod_odds: ev.top_mod_odds,
+        ..Default::default()
     })
 }
 
@@ -310,6 +313,7 @@ fn tablet_alchemy(ctx: &MoveContext, is_magic: bool) -> Option<CandidateMove> {
         outcomes: ev.outcomes,
         plan_steps,
         top_mod_odds: ev.top_mod_odds,
+        ..Default::default()
     })
 }
 
@@ -366,6 +370,7 @@ fn tablet_exalt(ctx: &MoveContext) -> Option<CandidateMove> {
         outcomes: ev.outcomes,
         plan_steps,
         top_mod_odds: ev.top_mod_odds,
+        ..Default::default()
     })
 }
 
@@ -743,6 +748,7 @@ fn tablet_divine_orb(ctx: &MoveContext) -> Option<CandidateMove> {
             "Apply Divine Orb to reroll numeric ranges uniformly: {range_desc}"
         )],
         top_mod_odds: Vec::new(),
+        ..Default::default()
     })
 }
 
@@ -793,6 +799,7 @@ fn tablet_chaos_moves(ctx: &MoveContext, mode: MoveGenMode) -> Vec<CandidateMove
             outcomes: ev.outcomes,
             plan_steps,
             top_mod_odds: ev.top_mod_odds,
+            ..Default::default()
         });
     }
 
@@ -848,6 +855,7 @@ fn tablet_chaos_moves(ctx: &MoveContext, mode: MoveGenMode) -> Vec<CandidateMove
                 outcomes: ev.outcomes,
                 plan_steps,
                 top_mod_odds: ev.top_mod_odds,
+                ..Default::default()
             });
         }
     }
@@ -920,6 +928,7 @@ fn tablet_annul_moves(ctx: &MoveContext, mode: MoveGenMode) -> Vec<CandidateMove
                 indices.len()
             )],
             top_mod_odds: Vec::new(),
+            ..Default::default()
         })
     };
 
@@ -1023,6 +1032,7 @@ fn tablet_reforge_3_to_1(ctx: &MoveContext) -> Option<CandidateMove> {
             ctx.parsed.base_type, ctx.root_div
         ), "Identify output and Exalt any 3-mod Rare up to 4 mods before running Rare passes".to_string()],
         top_mod_odds: Vec::new(),
+        ..Default::default()
     })
 }
 

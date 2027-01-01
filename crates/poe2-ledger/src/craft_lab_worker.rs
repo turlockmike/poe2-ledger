@@ -1063,6 +1063,7 @@ mod tests {
             outcomes: Vec::new(),
             plan_steps: vec!["Apply Essence of Horror".into()],
             top_mod_odds: Vec::new(),
+            ..Default::default()
         };
         let stop_mv = AdvisorMove {
             move_id: "stop".into(),

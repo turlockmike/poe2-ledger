@@ -1,20 +1,19 @@
-//! Concrete-Outcome V3 Craft Advisor (`poe2-merchant::craft_advisor`).
+//! Concrete-Outcome V3 Craft Advisor (`poe2-merchant::craft_advisor`, `#![forbid(unsafe_code)]`).
 //!
-//! Evaluates a curated set of legal, trap-guarded PoE2 1.0 crafting moves by synthesizing
-//! concrete resulting item texts (`synth.rs`), pricing all unique outcomes in ONE parallel
-//! `poe2price -m` batch call (`eval.rs`), and ratio-anchoring them to the V3 Unified Live
-//! Pricer (`v3_pricer.rs`) so there are zero cross-model cliffs.
-//!
-//! Headless, zero UI/OS coupling, `#![forbid(unsafe_code)]`.
+//! Synthesizes concrete PoE2 1.0 crafting outcomes (`synth.rs`), prices unique outcomes in ONE
+//! parallel batch (`eval.rs` / `outcome_pricing.rs`), and ratio-anchors to `v3_pricer.rs`.
 
 #![forbid(unsafe_code)]
 
+pub mod confidence;
 pub mod eval;
 pub mod moves;
+pub mod outcome_pricing;
 pub mod policy_iter;
 pub mod pool_eval;
 pub mod synth;
 pub mod unveil;
+pub use confidence::estimate_rare_outcome_confidence;
 
 #[cfg(test)]
 #[path = "../../../poe2-craft-solver/tests/golden/mod.rs"]
@@ -27,8 +26,7 @@ mod tests;
 
 use crate::history::hash_item_text;
 use crate::local_model::{
-    DEFAULT_BASE_TYPE_KEY, LocalFactorModel, load_local_factor_model_cached_arc,
-    load_model_overrides_cached_arc,
+    LocalFactorModel, load_local_factor_model_cached_arc, load_model_overrides_cached_arc,
 };
 use crate::normal_bases::load_normal_base_prices_cached_arc;
 use crate::paths::low_confidence_queue_path;
@@ -167,6 +165,10 @@ pub struct OutcomeDetail {
     pub is_hit: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub synthesized_text: Option<String>,
+    /// EV-weighted terminal `LocalFactorModel` confidence (`0..=95`) propagated backwards from
+    /// multi-step Bellman continuation states when Bellman continuation improved this branch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub continuation_confidence: Option<u8>,
 }
 
 /// One evaluated crafting move (or `Sell As-Is` / `Vendor for Gold`) ranked by risk-adjusted EV.
@@ -179,6 +181,15 @@ pub struct AdvisorMove {
     pub target_slot: String,
     pub target_mod: String,
     pub cost_div: f64,
+    /// Full expected crafting spend across step 1 + all downstream Bellman/MDP continuations,
+    /// retries, and replacement bases (Divines). Defaults to `cost_div` on 1-step moves.
+    #[serde(default)]
+    pub total_expected_cost_div: f64,
+    /// Optional calibrated Rare outcome confidence (`0..=95`) computed directly on synthesized
+    /// Rare target items (e.g. MDP archetypes) so Normal-base floor confidence never masks sparse
+    /// Rare slot models.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome_confidence: Option<u8>,
     pub ev_div: f64,
     pub net_div: f64,
     pub hit_prob: f64,
@@ -330,6 +341,9 @@ where
         false,
         req.league_dir,
         None,
+        None,
+        None,
+        req.prices.effective_epd(),
     );
     on_preview(preview_report);
 
@@ -367,16 +381,17 @@ where
     let run_stage_c = !offline_low_conf_gated
         && stage_a.preliminary_verdict.ml_estimate.is_some()
         && !collected.unique_texts.is_empty();
-    let (pricing_res, batch_prices): (Result<V3PriceVerdict>, Vec<Option<f64>>) =
+    let (pricing_res, batch_priced): (Result<V3PriceVerdict>, Vec<Option<(f64, u8)>>) =
         std::thread::scope(|scope| {
             let stage_b_handle = scope.spawn(|| finish_stage_b_live_comps(&price_req, stage_a));
-            let batch_prices = if run_stage_c {
+            let batch_priced = if run_stage_c {
                 let refs: Vec<&str> = collected.unique_texts.iter().map(String::as_str).collect();
-                eval::price_outcome_texts_with_loaded_model(
+                eval::price_outcome_texts_with_conf_and_cpd(
                     &refs,
                     &local_model,
                     &model_overrides,
                     req.prices.effective_epd(),
+                    req.prices.effective_cpd(),
                     req.pdb,
                 )
             } else {
@@ -385,9 +400,10 @@ where
             let pricing_res = stage_b_handle
                 .join()
                 .unwrap_or_else(|_| Err(anyhow!("Stage B live comps thread panicked")));
-            (pricing_res, batch_prices)
+            (pricing_res, batch_priced)
         });
     let pricing = pricing_res?;
+    let batch_prices: Vec<Option<f64>> = batch_priced.iter().map(|o| o.map(|(v, _)| v)).collect();
 
     // 5. Induced-graph Howard Policy Iteration + Tarjan SCC cycle solver + ratio-anchoring + move
     //    ranking against final reconciled V3PriceVerdict. Skip speculative Depth-4 search when the
@@ -414,34 +430,24 @@ where
             &pricing,
             req.min_craft_net_div,
             &collected,
-            &batch_prices,
+            &batch_priced,
             &bellman,
             |texts| {
-                eval::price_outcome_texts_with_loaded_model(
+                eval::price_outcome_texts_with_conf_and_cpd(
                     texts,
                     &local_model,
                     &model_overrides,
                     req.prices.effective_epd(),
+                    req.prices.effective_cpd(),
                     req.pdb,
                 )
             },
         )
     };
-    let search_depth_reached = if pricing.source == V3PriceSource::Unavailable || confidence_gated_skip {
-        1
-    } else {
-        policy_cont.search_depth_reached.max(1)
-    };
-    let policy_states_explored = if pricing.source == V3PriceSource::Unavailable || confidence_gated_skip {
-        1
-    } else {
-        policy_cont.policy_states_explored.max(1)
-    };
-    let actual_depth = if pricing.source == V3PriceSource::Unavailable || confidence_gated_skip {
-        1
-    } else {
-        bellman.depth.max(search_depth_reached)
-    };
+    let skip_graph = pricing.source == V3PriceSource::Unavailable || confidence_gated_skip;
+    let search_depth_reached = if skip_graph { 1 } else { policy_cont.search_depth_reached.max(1) };
+    let policy_states_explored = if skip_graph { 1 } else { policy_cont.policy_states_explored.max(1) };
+    let actual_depth = if skip_graph { 1 } else { bellman.depth.max(search_depth_reached) };
     let (mut alternatives, dropped_unpriced) = if confidence_gated_skip {
         (Vec::new(), 0)
     } else {
@@ -475,7 +481,10 @@ where
         req.min_confidence,
         req.allow_auto_resolve_queue,
         req.league_dir,
+        Some(req.pdb),
         Some(&local_model),
+        Some(&model_overrides),
+        req.prices.effective_epd(),
     ))
 }
 
@@ -500,14 +509,15 @@ where
 
 /// Deterministic testable entrypoint with explicit Bellman `depth` (`1` for pure Depth-1 vs `2`
 /// for Depth-2 Bellman continuation lookahead).
-pub fn advise_item_v3_with_evaluator_depth<F>(
+pub fn advise_item_v3_with_evaluator_depth<P, F>(
     req: &CraftAdvisorRequest<'_>,
     mut pricing: V3PriceVerdict,
     depth: u8,
     mut batch_eval: F,
 ) -> Result<CraftAdvisorReport>
 where
-    F: FnMut(&[&str]) -> Vec<Option<f64>>,
+    P: eval::BatchPriceItem,
+    F: FnMut(&[&str]) -> Vec<P>,
 {
     let t0 = Instant::now();
     let parsed = parse_poe2_item(req.item_text, req.pdb)
@@ -542,11 +552,7 @@ where
         &normal_bases,
     );
     let candidates = eval::prune_dominated_candidates(raw_candidates);
-    let effective_depth = if pricing.source == V3PriceSource::Unavailable {
-        1
-    } else {
-        depth.max(1)
-    };
+    let effective_depth = if pricing.source == V3PriceSource::Unavailable { 1 } else { depth.max(1) };
     let (mut alternatives, search_depth_reached, policy_states_explored) =
         if pricing.source == V3PriceSource::Unavailable {
             (
@@ -565,26 +571,24 @@ where
         } else {
             let collected =
                 eval::collect_unique_outcome_texts(&candidates, eval::MAX_ADVISOR_UNIQUE_OUTCOMES);
-            let batch_prices: Vec<Option<f64>> = if collected.unique_texts.is_empty() {
+            let batch_priced: Vec<P> = if collected.unique_texts.is_empty() {
                 Vec::new()
             } else {
                 let refs: Vec<&str> = collected.unique_texts.iter().map(String::as_str).collect();
                 batch_eval(&refs)
             };
+            let batch_prices: Vec<Option<f64>> =
+                batch_priced.iter().map(|item| item.price_and_conf().map(|(v, _)| v)).collect();
             let bellman = eval::BellmanContext {
-                root_item_text: req.item_text,
-                pdb: req.pdb,
-                prices: req.prices,
-                local_model: &local_model,
-                overrides: &model_overrides,
-                depth: effective_depth,
+                root_item_text: req.item_text, pdb: req.pdb, prices: req.prices,
+                local_model: &local_model, overrides: &model_overrides, depth: effective_depth,
             };
             let policy_cont = eval::compute_policy_continuations(
                 &candidates,
                 &pricing,
                 req.min_craft_net_div,
                 &collected,
-                &batch_prices,
+                &batch_priced,
                 &bellman,
                 batch_eval,
             );
@@ -618,7 +622,10 @@ where
         req.min_confidence,
         req.allow_auto_resolve_queue,
         req.league_dir,
+        Some(req.pdb),
         Some(&local_model),
+        Some(&model_overrides),
+        req.prices.effective_epd(),
     ))
 }
 
@@ -654,85 +661,6 @@ fn rewrite_unavailable_check_messages(
     }
 }
 
-fn build_low_confidence_reason(
-    parsed: &ParsedItem,
-    pricing: &V3PriceVerdict,
-    confidence_score: u8,
-    min_confidence: u8,
-    model: Option<&LocalFactorModel>,
-) -> String {
-    let mut causes: Vec<String> = Vec::new();
-    if pricing.source == V3PriceSource::Unavailable {
-        if parsed.rarity.eq_ignore_ascii_case("Unique") {
-            causes.push("Unique not found in local poe.ninja price book".to_string());
-        } else {
-            causes.push(format!("no market price data for slot '{}'", parsed.slot_key));
-        }
-    }
-    if let Some(m) = model {
-        if let Some(age_h) = m.model_age_hours()
-            && age_h > 24.0
-        {
-            causes.push(format!("stale local model ({age_h:.0}h old > 24h)"));
-        }
-        if let Some(slot) = m.slots.get(&parsed.slot_key) {
-            let gbdt_n = slot
-                .gbdt
-                .as_ref()
-                .filter(|g| g.train_samples >= crate::gbdt::GBDT_MIN_SAMPLES && !g.trees.is_empty())
-                .map_or(0, |g| g.train_samples);
-            let slot_n = slot
-                .base_ex_by_type
-                .get(DEFAULT_BASE_TYPE_KEY)
-                .map_or(0, |s| s.samples as usize)
-                .max(gbdt_n);
-            if gbdt_n == 0 {
-                causes.push(format!(
-                    "sparse slot '{}' ({slot_n} samples, no GBDT)",
-                    parsed.slot_key
-                ));
-            } else if slot.rolling_abs_log_err > 0.90 {
-                causes.push(format!(
-                    "high slot variance on '{}' (MAE_log {:.2})",
-                    parsed.slot_key, slot.rolling_abs_log_err
-                ));
-            }
-        } else if pricing.source != V3PriceSource::Unavailable {
-            causes.push(format!(
-                "unmodeled slot '{}' (peer fallback)",
-                parsed.slot_key
-            ));
-        }
-    }
-    if let Some(ref ml) = pricing.ml_estimate
-        && !ml.unseen_mods.is_empty()
-    {
-        let preview: Vec<&str> = ml.unseen_mods.iter().take(3).map(String::as_str).collect();
-        let suffix = if ml.unseen_mods.len() > 3 { ", …" } else { "" };
-        causes.push(format!(
-            "{} unseen mod(s): {}{}",
-            ml.unseen_mods.len(),
-            preview.join(", "),
-            suffix
-        ));
-    }
-    if let Some(ref lc) = pricing.live_comps
-        && lc.stale
-    {
-        causes.push("live comps stale (rate-limited)".to_string());
-    }
-    if causes.is_empty() {
-        causes.push(format!(
-            "insufficient market coverage for '{}'",
-            parsed.slot_key
-        ));
-    }
-    format!(
-        "Confidence {confidence_score}% < {min_confidence}% threshold ({})",
-        causes.join("; ")
-    )
-}
-
 #[allow(clippy::too_many_arguments)]
 fn assemble_report(
     item_text: &str,
@@ -747,7 +675,10 @@ fn assemble_report(
     min_confidence: u8,
     allow_auto_resolve_queue: bool,
     league_dir: &Path,
+    pdb: Option<&Poe2Db>,
     local_model: Option<&LocalFactorModel>,
+    model_overrides: Option<&crate::local_model::ModelOverridesFile>,
+    ex_per_div: f64,
 ) -> CraftAdvisorReport {
     let (max_prefixes, max_suffixes) = parsed.max_prefix_suffix_caps();
     let prefixes = parsed.mods.iter().filter(|m| m.side == "prefix").count() as u8;
@@ -764,7 +695,7 @@ fn assemble_report(
         warnings.push(note.clone());
     }
 
-    let confidence_score = pricing.calibrated_confidence();
+    let base_confidence_score = pricing.calibrated_confidence();
 
     let mut verdict = alternatives.first().cloned().unwrap_or_else(|| AdvisorMove {
         move_id: "stop".to_string(),
@@ -789,6 +720,48 @@ fn assemble_report(
         && parsed.rarity.eq_ignore_ascii_case("Normal")
         && verdict.badge.eq_ignore_ascii_case("CHECK");
 
+    let is_non_stop_craft = !is_preview
+        && !is_locked
+        && !is_mandatory_free_unveil
+        && !is_unpriced_normal_check
+        && verdict.move_id != "stop"
+        && verdict.move_id != "vendor"
+        && !verdict.badge.eq_ignore_ascii_case("STOP")
+        && !verdict.badge.eq_ignore_ascii_case("VENDOR")
+        && !verdict.badge.eq_ignore_ascii_case("CHECK");
+
+    // Hard Invariant #2 (Anti-Confidence-Laundering): When a Normal/Magic base was priced by
+    // `NormalBasePriceTable` (high confidence from white-base listings) and the advisor recommends
+    // crafting into a Rare, cap report confidence by the slot's real Rare `LocalFactorModel`
+    // outcome confidence so sparse/untrained Rare slots (e.g. n=2 comps) never masquerade at 90%!
+    let priced_by_normal_base_table = pricing
+        .liquidity_note
+        .as_deref()
+        .is_some_and(|n| n.starts_with("Normal base floor"));
+    let mut confidence_score = base_confidence_score;
+    if is_non_stop_craft
+        && priced_by_normal_base_table
+        && (parsed.rarity.eq_ignore_ascii_case("Normal")
+            || parsed.rarity.eq_ignore_ascii_case("Magic"))
+        && let (Some(pdb_ref), Some(model_ref), Some(ov_ref)) = (pdb, local_model, model_overrides)
+    {
+        let rare_conf = estimate_rare_outcome_confidence(
+            parsed, &verdict, pdb_ref, model_ref, ov_ref, ex_per_div,
+        );
+        if rare_conf < confidence_score {
+            confidence_score = rare_conf;
+        }
+        if rare_conf < DEFAULT_MIN_CONFIDENCE {
+            let msg = format!(
+                "Rare outcome valuation confidence for '{}' is {}% (< {}% threshold; Normal base floor {}% does not cover Rare craft outcomes).",
+                parsed.slot_key, rare_conf, DEFAULT_MIN_CONFIDENCE, base_confidence_score
+            );
+            if !warnings.iter().any(|w| w == &msg) {
+                warnings.push(msg);
+            }
+        }
+    }
+
     let mut confidence_gated = false;
     let mut confidence_error: Option<String> = None;
     let mut auto_resolve_queued = false;
@@ -800,8 +773,7 @@ fn assemble_report(
         && confidence_score < min_confidence
     {
         confidence_gated = true;
-        let reason =
-            build_low_confidence_reason(parsed, &pricing, confidence_score, min_confidence, local_model);
+        let reason = confidence::build_low_confidence_reason(parsed, &pricing, confidence_score, min_confidence, local_model);
         if allow_auto_resolve_queue && !league_dir.as_os_str().is_empty() {
             let entry = LowConfidenceResolutionRequest {
                 slot_key: parsed.slot_key.clone(),
@@ -843,6 +815,8 @@ fn assemble_report(
                 target_slot: parsed.slot_key.clone(),
                 target_mod: String::new(),
                 cost_div: 0.0,
+                total_expected_cost_div: 0.0,
+                outcome_confidence: None,
                 ev_div: pricing.fair_div,
                 net_div: 0.0,
                 hit_prob: 0.0,

@@ -3,6 +3,8 @@ name = "poe2-craft-solver"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+authors.workspace = true
 description = "Standalone PoE2 1.0 item parser, poe2db modifier rules, legal-moves engine, and Well of Souls OCR helpers"
 
 [dependencies]

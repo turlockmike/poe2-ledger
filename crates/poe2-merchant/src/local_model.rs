@@ -11,11 +11,18 @@
 
 #![forbid(unsafe_code)]
 
+pub mod comp;
+pub mod comp_policy;
+pub use comp::{CompBracketSummary, CompPrototype, is_exceptional_socket_tier};
+pub use comp_policy::{CompQueryContext, adaptive_comp_blend_weight, exc_proto_fresh_weight};
+use comp::LazyCompIndex;
+
 use crate::ange::{AngeSale, load_ange_sales_cache};
 use crate::gbdt::{
-    GBDT_AFFIX_COUNT_FEAT, GBDT_BASE_PRIOR_FEAT, GBDT_BASE_TIER_FEAT, GBDT_ILVL_FEAT,
-    GBDT_MAX_SKILL_LEVEL_FEAT, GBDT_MIN_SAMPLES, GBDT_RARITY_RARE_FEAT, GbdtConfig, SlotGbdtModel,
-    is_gbdt_header_or_rarity_feature, is_gbdt_structural_feature, is_skill_level_feature,
+    GBDT_AFFIX_COUNT_FEAT, GBDT_BASE_PRIOR_FEAT, GBDT_BASE_TIER_FEAT, GBDT_EXC_SOCKETS_FEAT,
+    GBDT_ILVL_FEAT, GBDT_MAX_SKILL_LEVEL_FEAT, GBDT_MIN_SAMPLES, GBDT_RARITY_RARE_FEAT, GbdtConfig,
+    SlotGbdtModel, is_gbdt_header_or_rarity_feature, is_gbdt_structural_feature,
+    is_skill_level_feature,
 };
 use crate::history::CraftHistoryRecord;
 use crate::live_comps::{IngestedLiveCompRecord, PriceReliability, strip_poe2_markup};
@@ -374,6 +381,25 @@ const MAX_LOG_MULT: f64 = 6.2; // ~492.7x
 const MIN_BASE_EX: f64 = 0.2;
 const MAX_BASE_EX: f64 = 50_000.0;
 const MAX_STAT_WEIGHT: f64 = 40.0;
+
+/// Canonical feature name, minimum sample support, and upper log-multiplier bound for the
+/// `Item Level >= 82` breakpoint feature so sparse slots cannot invent a 4x-5x ilvl-82 jump
+/// from a handful of expensive items (Bug 18).
+pub(crate) const ILVL_82_FEAT: &str = "Item Level >= 82";
+pub(crate) const ILVL_82_MIN_SAMPLES: u64 = 20;
+pub(crate) const ILVL_82_MAX_LOG_MULT: f64 = 0.70; // <= ~2.01x
+
+/// Minimum market-prototype depth required before a slot clears the 50% confidence gate (Bug 18).
+const SPARSE_MARKET_SLOT_MIN_PROTOS: usize = 50;
+
+/// Minimum `+1S` Exceptional-socket prototype count required before an Exceptional-socket query
+/// clears the 50% confidence gate (Red Critic Iter 7 Critical #4).
+const SPARSE_EXC_SOCKET_MIN_PROTOS: usize = 20;
+
+/// Minimum unmatched positive-value affix `log_mult` sum on a candidate comp prototype (absent
+/// from the query item) above which the comp is strictly stronger and MUST classify as `Ceil`
+/// rather than `Floor` or `Near` (Bug 19A: `exp(0.65) ~= 1.92x` of unpaid mod value).
+const COMP_EXTRA_POS_LIFT_CEIL_THRESH: f32 = 0.65;
 
 fn default_schema_version() -> u32 {
     LOCAL_MODEL_SCHEMA_VERSION
@@ -742,93 +768,6 @@ fn with_ascii_lower<R>(s: &str, f: impl FnOnce(&str) -> R) -> R {
     }
 }
 
-/// Compact training-fold market comparable prototype stored inside [`SlotFactorModel`]
-/// for instant (`< 0.5ms`) offline Comp-Bracketing & Item-vs-Comp dominance adjustment (`k81`/`k83`).
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct CompPrototype {
-    pub base_type_id: u16,
-    /// Ask-staleness-cleared price in log-Exalted (`ln(P_clear)`).
-    pub ln_clear_ex: f32,
-    /// Training-fold model's own base prediction `f_hat(c)` in log-Exalted.
-    pub model_ln_ex: f32,
-    /// Sum of learned marginal log-mults (`sum_j lm_j(c)`).
-    pub total_score: f32,
-    /// Time-decayed training sample weight (`ex.sample_weight`, matching GBDT recency weighting).
-    #[serde(default = "default_proto_weight")]
-    pub sample_weight: f32,
-    /// Listing observation timestamp (`listing.indexed`, fallback `ingested_at_utc`) in UTC epoch seconds.
-    #[serde(default)]
-    pub observed_epoch_s: u64,
-    /// Sparse `(comp_feature_vocab_idx, learned_log_mult)` pairs (`|lm| >= 0.05`), sorted by `u16` index.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub val_feats: Vec<(u16, f32)>,
-}
-
-fn default_proto_weight() -> f32 {
-    1.0
-}
-
-/// Explainable offline Comp-Bracketing summary (`Floor` / `Near` / `Ceiling`) surfaced on
-/// [`LocalModelPrediction`] and [`crate::v3_pricer::V3PriceVerdict`].
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct CompBracketSummary {
-    pub bracket_div: f64,
-    pub n_floor: usize,
-    pub n_near: usize,
-    pub n_ceiling: usize,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub floor_min_div: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub floor_max_div: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub near_min_div: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub near_max_div: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ceiling_min_div: Option<f64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ceiling_max_div: Option<f64>,
-    pub mean_dist: f64,
-}
-
-struct CompLookupIndex {
-    vocab_len: usize,
-    base_len: usize,
-    feat_by_lower: HashMap<String, u16>,
-    base_by_lower: HashMap<String, u16>,
-    is_primary_def: Vec<bool>,
-}
-
-#[derive(Default)]
-struct LazyCompIndex(OnceLock<CompLookupIndex>);
-
-impl Clone for LazyCompIndex {
-    fn clone(&self) -> Self {
-        Self(OnceLock::new())
-    }
-}
-
-impl PartialEq for LazyCompIndex {
-    fn eq(&self, _other: &Self) -> bool {
-        true
-    }
-}
-
-impl std::fmt::Debug for LazyCompIndex {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("LazyCompIndex(..)")
-    }
-}
-
-#[inline]
-fn is_primary_defence_or_dps_feat(mod_key: &str) -> bool {
-    mod_key.eq_ignore_ascii_case("Energy Shield: #")
-        || mod_key.eq_ignore_ascii_case("Armour: #")
-        || mod_key.eq_ignore_ascii_case("Evasion Rating: #")
-        || mod_key.eq_ignore_ascii_case("Weapon DPS: #")
-        || mod_key.eq_ignore_ascii_case("+# to Spirit")
-}
-
 /// Learned base-intercept, modifier factor curves, optional interaction-aware GBDT regressor,
 /// discovered profitable craft archetypes, and training-fold Comp-Bracketing prototypes for a
 /// single PoE2 item slot.
@@ -943,390 +882,6 @@ impl SlotFactorModel {
                 round_4dp(0.15 * clamped + 0.85 * self.rolling_abs_log_err);
         }
         self.eval_count = self.eval_count.saturating_add(1);
-    }
-
-    fn build_comp_lookup_index(&self) -> CompLookupIndex {
-        let mut feat_by_lower = HashMap::with_capacity(self.comp_feature_vocab.len());
-        let mut is_primary_def = Vec::with_capacity(self.comp_feature_vocab.len());
-        for (idx, fk) in self.comp_feature_vocab.iter().enumerate() {
-            if let Ok(id) = u16::try_from(idx) {
-                feat_by_lower.entry(fk.to_ascii_lowercase()).or_insert(id);
-                is_primary_def.push(is_primary_defence_or_dps_feat(fk));
-            }
-        }
-        let mut base_by_lower = HashMap::with_capacity(self.comp_base_types.len());
-        for (idx, bt) in self.comp_base_types.iter().enumerate() {
-            if let Ok(id) = u16::try_from(idx) {
-                base_by_lower
-                    .entry(bt.trim().to_ascii_lowercase())
-                    .or_insert(id);
-            }
-        }
-        CompLookupIndex {
-            vocab_len: self.comp_feature_vocab.len(),
-            base_len: self.comp_base_types.len(),
-            feat_by_lower,
-            base_by_lower,
-            is_primary_def,
-        }
-    }
-
-    /// Fast `< 0.5ms` offline Comp-Bracketing & Item-vs-Comp dominance prediction (`k81`/`k83`).
-    ///
-    /// Delegates to [`Self::predict_comp_bracket_with_config`] with default `CompBracketConfig`
-    /// (overriding `lambda` with the caller-supplied value) and no observation-time cap.
-    pub fn predict_comp_bracket(
-        &self,
-        base_type: &str,
-        q_model_ln_ex: f64,
-        q_feats_lm: &[(&str, f64)],
-        ex_per_div: f64,
-        lambda: f64,
-    ) -> Option<(f64, CompBracketSummary)> {
-        let cfg = CompBracketConfig {
-            lambda,
-            ..CompBracketConfig::default()
-        };
-        self.predict_comp_bracket_with_config(base_type, q_model_ln_ex, q_feats_lm, ex_per_div, cfg, None)
-    }
-
-    /// Upgraded future-generalizing Comp-Bracketing (`k83`):
-    /// - **`C1c` Top-3 Driver + `0.10x` Soft Tail Distance:** `1.6x` linear (`2.56` sq) on
-    ///   Defence/DPS/Spirit, `1.0x` on query's top-3 highest-`|lm|` non-defence drivers, `0.10x`
-    ///   soft tail on all remaining features (tail of `x` and extra features on `c`), plus `+0.08`
-    ///   base-type mismatch and `0.30` training-fold `f_hat` scale proximity.
-    /// - **Recency weighting (`M4b` / fixed half-life):** `0.5^(age_days / hl_eff)` where
-    ///   `hl_eff = (7.0 * exp(-2.0 * slot_drift_abs)).clamp(1.5, 7.0)` in `AdaptiveDrift` mode.
-    /// - **Smooth bounded dominance (`M5b`):** `s * tanh(delta / s)` instead of hard clamp.
-    /// - **Density-gated asymmetric bracket clamping (`E3a`):** when `n_eligible >= 30`, softly
-    ///   caps pure-ceiling predictions at median ceiling comp and floors pure-floor predictions at
-    ///   median floor comp.
-    /// - **Strict time-causal filter:** when `max_observed_ts = Some(cap)`, strictly excludes any
-    ///   prototype with `observed_epoch_s > cap`.
-    pub fn predict_comp_bracket_with_config(
-        &self,
-        base_type: &str,
-        q_model_ln_ex: f64,
-        q_feats_lm: &[(&str, f64)],
-        ex_per_div: f64,
-        cfg: CompBracketConfig,
-        max_observed_ts: Option<u64>,
-    ) -> Option<(f64, CompBracketSummary)> {
-        if self.comp_prototypes.len() < 4 || !q_model_ln_ex.is_finite() {
-            return None;
-        }
-        let mut n_eligible = 0usize;
-        let mut max_proto_ts = 0u64;
-        for proto in &self.comp_prototypes {
-            if let Some(cap) = max_observed_ts
-                && proto.observed_epoch_s > cap
-            {
-                continue;
-            }
-            n_eligible += 1;
-            if proto.observed_epoch_s > max_proto_ts {
-                max_proto_ts = proto.observed_epoch_s;
-            }
-        }
-        if n_eligible < 4 {
-            return None;
-        }
-        let ref_ts = max_observed_ts.unwrap_or(max_proto_ts);
-
-        let cached = self.comp_idx.0.get_or_init(|| self.build_comp_lookup_index());
-        let owned_fallback;
-        let idx = if cached.vocab_len == self.comp_feature_vocab.len()
-            && cached.base_len == self.comp_base_types.len()
-        {
-            cached
-        } else {
-            owned_fallback = self.build_comp_lookup_index();
-            &owned_fallback
-        };
-
-        // Accumulate query features (deduplicated) and rank top-3 non-defence drivers by `|lm|`.
-        let mut q_val_feats: Vec<(u16, f32)> = Vec::with_capacity(q_feats_lm.len());
-        let mut unmatched_feats: Vec<(bool, &str, f32)> = Vec::new();
-        for &(mk, lm) in q_feats_lm {
-            if !lm.is_finite() || lm.abs() < 0.05 {
-                continue;
-            }
-            let fid_opt = with_ascii_lower(mk, |low| idx.feat_by_lower.get(low).copied());
-            if let Some(fid) = fid_opt {
-                let lm_f = lm as f32;
-                if let Some(slot) = q_val_feats.iter_mut().find(|(id, _)| *id == fid) {
-                    slot.1 += lm_f;
-                } else {
-                    q_val_feats.push((fid, lm_f));
-                }
-            } else {
-                unmatched_feats.push((is_primary_defence_or_dps_feat(mk), mk, lm as f32));
-            }
-        }
-        q_val_feats.sort_unstable_by_key(|&(id, _)| id);
-
-        // Select top-3 highest-`|lm|` non-defence query drivers deterministically across both
-        // matched (`Some(fid)`) and unmatched (`None`) query features.
-        let mut driver_candidates: Vec<(f32, Option<u16>, usize)> =
-            Vec::with_capacity(q_val_feats.len() + unmatched_feats.len());
-        for &(fid, lm_f) in &q_val_feats {
-            if !idx.is_primary_def.get(fid as usize).copied().unwrap_or(false) {
-                driver_candidates.push((lm_f.abs(), Some(fid), 0));
-            }
-        }
-        for (ui, &(is_def, _, lm_f)) in unmatched_feats.iter().enumerate() {
-            if !is_def {
-                driver_candidates.push((lm_f.abs(), None, ui));
-            }
-        }
-        driver_candidates.sort_by(|a, b| {
-            b.0.total_cmp(&a.0)
-                .then_with(|| a.1.cmp(&b.1))
-                .then_with(|| a.2.cmp(&b.2))
-        });
-        let mut top3_ids: [u16; 3] = [u16::MAX; 3];
-        let mut top3_len = 0usize;
-        let mut top3_unmatched: [usize; 3] = [usize::MAX; 3];
-        let mut top3_unmatched_len = 0usize;
-        for &(_, fid_opt, ui) in driver_candidates.iter().take(3) {
-            if let Some(fid) = fid_opt {
-                if top3_len < 3 {
-                    top3_ids[top3_len] = fid;
-                    top3_len += 1;
-                }
-            } else if top3_unmatched_len < 3 {
-                top3_unmatched[top3_unmatched_len] = ui;
-                top3_unmatched_len += 1;
-            }
-        }
-        let top3_slice = &top3_ids[..top3_len];
-        let top3_u_slice = &top3_unmatched[..top3_unmatched_len];
-
-        let mut unmatched_sq: f32 = 0.0;
-        for (ui, &(is_def, _, lm_f)) in unmatched_feats.iter().enumerate() {
-            let w = if is_def {
-                2.56_f32
-            } else if top3_u_slice.contains(&ui) {
-                1.0_f32
-            } else {
-                0.10_f32
-            };
-            unmatched_sq += w * lm_f * lm_f;
-        }
-
-        let q_base_id = with_ascii_lower(base_type.trim(), |low| idx.base_by_lower.get(low).copied());
-        let k_max = (n_eligible / 4)
-            .clamp(4, LOCAL_MODEL_COMP_BRACKET_K)
-            .min(n_eligible);
-        let q_model_f32 = q_model_ln_ex as f32;
-        let mut top_k: Vec<(f32, usize)> = Vec::with_capacity(k_max + 1);
-        let mut worst_dist = f32::INFINITY;
-
-        for (p_idx, proto) in self.comp_prototypes.iter().enumerate() {
-            if let Some(cap) = max_observed_ts
-                && proto.observed_epoch_s > cap
-            {
-                continue;
-            }
-            let mut sq = unmatched_sq;
-            if q_base_id != Some(proto.base_type_id) {
-                sq += 0.08_f32;
-            }
-            let scale_diff = q_model_f32 - proto.model_ln_ex;
-            sq += 0.30_f32 * scale_diff * scale_diff;
-
-            let mut qi = 0usize;
-            let mut pi = 0usize;
-            let q_slice = q_val_feats.as_slice();
-            let p_slice = proto.val_feats.as_slice();
-            while qi < q_slice.len() && pi < p_slice.len() {
-                let (qid, qlm) = q_slice[qi];
-                let (pid, plm) = p_slice[pi];
-                let (fid, diff) = if qid == pid {
-                    qi += 1;
-                    pi += 1;
-                    (qid, qlm - plm)
-                } else if qid < pid {
-                    qi += 1;
-                    (qid, qlm)
-                } else {
-                    pi += 1;
-                    (pid, -plm)
-                };
-                let w = if idx.is_primary_def.get(fid as usize).copied().unwrap_or(false) {
-                    2.56_f32
-                } else if top3_slice.contains(&fid) {
-                    1.0_f32
-                } else {
-                    0.10_f32
-                };
-                sq += w * diff * diff;
-            }
-            while qi < q_slice.len() {
-                let (qid, qlm) = q_slice[qi];
-                qi += 1;
-                let w = if idx.is_primary_def.get(qid as usize).copied().unwrap_or(false) {
-                    2.56_f32
-                } else if top3_slice.contains(&qid) {
-                    1.0_f32
-                } else {
-                    0.10_f32
-                };
-                sq += w * qlm * qlm;
-            }
-            while pi < p_slice.len() {
-                let (pid, plm) = p_slice[pi];
-                pi += 1;
-                let w = if idx.is_primary_def.get(pid as usize).copied().unwrap_or(false) {
-                    2.56_f32
-                } else {
-                    0.10_f32
-                };
-                sq += w * plm * plm;
-            }
-
-            let dist = sq.sqrt();
-            if top_k.len() < k_max || dist < worst_dist {
-                let pos = top_k.partition_point(|&(d, _)| d <= dist);
-                top_k.insert(pos, (dist, p_idx));
-                if top_k.len() > k_max {
-                    top_k.pop();
-                }
-                if top_k.len() == k_max {
-                    worst_dist = top_k[k_max - 1].0;
-                }
-            }
-        }
-
-        if top_k.is_empty() {
-            return None;
-        }
-
-        let epd = effective_epd(ex_per_div);
-        let eff_lambda = cfg.lambda.clamp(0.0, 1.50);
-        let med_dist = f64::from(top_k[top_k.len() / 2].0).max(0.35);
-        let hl_eff = match cfg.recency {
-            CompRecencyMode::FixedDays(hl) => hl.max(0.5),
-            CompRecencyMode::AdaptiveDrift => {
-                (7.0 * (-2.0 * f64::from(self.slot_drift_abs).max(0.0)).exp()).clamp(1.5, 7.0)
-            }
-            CompRecencyMode::LegacySampleWeight => 0.0,
-        };
-
-        let mut weighted_adj: Vec<(f64, f64)> = Vec::with_capacity(top_k.len());
-        let mut floor_lns: Vec<f64> = Vec::new();
-        let mut ceiling_lns: Vec<f64> = Vec::new();
-        let mut w_sum = 0.0_f64;
-        let mut dist_sum = 0.0_f64;
-        let mut n_floor = 0usize;
-        let mut n_near = 0usize;
-        let mut n_ceiling = 0usize;
-        let mut floor_min: Option<f64> = None;
-        let mut floor_max: Option<f64> = None;
-        let mut near_min: Option<f64> = None;
-        let mut near_max: Option<f64> = None;
-        let mut ceiling_min: Option<f64> = None;
-        let mut ceiling_max: Option<f64> = None;
-
-        let update_min_max = |lo: &mut Option<f64>, hi: &mut Option<f64>, v: f64| {
-            *lo = Some(lo.map_or(v, |prev| prev.min(v)));
-            *hi = Some(hi.map_or(v, |prev| prev.max(v)));
-        };
-
-        for &(dist_f, p_idx) in &top_k {
-            let proto = &self.comp_prototypes[p_idx];
-            let d = f64::from(dist_f);
-            let recency_w = match cfg.recency {
-                CompRecencyMode::LegacySampleWeight => f64::from(proto.sample_weight).clamp(0.1, 3.0),
-                CompRecencyMode::FixedDays(_) | CompRecencyMode::AdaptiveDrift => {
-                    if proto.observed_epoch_s > 0 && ref_ts > proto.observed_epoch_s {
-                        let age_days = (ref_ts - proto.observed_epoch_s) as f64 / 86_400.0;
-                        0.5_f64.powf(age_days / hl_eff).clamp(0.05, 1.0)
-                    } else if proto.observed_epoch_s == 0 {
-                        f64::from(proto.sample_weight).clamp(0.1, 3.0)
-                    } else {
-                        1.0
-                    }
-                }
-            };
-            let w = (recency_w * (-(d / med_dist)).exp()).max(1e-4);
-            let proto_model = f64::from(proto.model_ln_ex);
-            let proto_clear = f64::from(proto.ln_clear_ex);
-            let delta = q_model_ln_ex - proto_model;
-            // Huber-bound idiosyncratic listing residual (matching GBDT_HUBER_DELTA) so single
-            // 1ex dump-tab or troll listings cannot hijack the local dominance bracket.
-            let resid = (proto_clear - proto_model).clamp(-1.8, 1.8);
-            let dom_shift = if cfg.tanh_scale.is_finite() && cfg.tanh_scale > 0.0 {
-                cfg.tanh_scale * (delta / cfg.tanh_scale).tanh()
-            } else {
-                delta.clamp(-2.5, 2.5)
-            };
-            let adj_ln = proto_model + resid + eff_lambda * dom_shift;
-            weighted_adj.push((adj_ln, w));
-            w_sum += w;
-            dist_sum += d;
-
-            let comp_div = round_4dp(proto_clear.exp() / epd);
-            if delta > 0.18 {
-                n_floor += 1;
-                floor_lns.push(proto_clear);
-                update_min_max(&mut floor_min, &mut floor_max, comp_div);
-            } else if delta < -0.18 {
-                n_ceiling += 1;
-                ceiling_lns.push(proto_clear);
-                update_min_max(&mut ceiling_min, &mut ceiling_max, comp_div);
-            } else {
-                n_near += 1;
-                update_min_max(&mut near_min, &mut near_max, comp_div);
-            }
-        }
-
-        if w_sum <= 1e-12 || weighted_adj.is_empty() {
-            return None;
-        }
-        let weighted_mean_ln: f64 = weighted_adj
-            .iter()
-            .map(|&(val, w)| val * w)
-            .sum::<f64>()
-            / w_sum;
-        let mut bounded_ln = weighted_mean_ln;
-        if cfg.density_clamp && n_eligible >= GBDT_MIN_SAMPLES {
-            if n_floor == 0 && n_near == 0 && !ceiling_lns.is_empty() {
-                ceiling_lns.sort_by(f64::total_cmp);
-                let ceil_bound = median_sorted(&ceiling_lns);
-                if bounded_ln > ceil_bound {
-                    bounded_ln = ceil_bound;
-                }
-            } else if n_ceiling == 0 && n_near == 0 && !floor_lns.is_empty() {
-                floor_lns.sort_by(f64::total_cmp);
-                let floor_bound = median_sorted(&floor_lns);
-                if bounded_ln < floor_bound {
-                    bounded_ln = floor_bound;
-                }
-            }
-        }
-        let min_log = MIN_BASE_EX.ln();
-        let max_log = 2_000_000.0_f64.ln();
-        let ln_p_comp = bounded_ln.clamp(min_log, max_log);
-        let bracket_div = round_4dp(ln_p_comp.exp() / epd);
-        let mean_dist = round_4dp(dist_sum / (top_k.len() as f64));
-
-        Some((
-            ln_p_comp,
-            CompBracketSummary {
-                bracket_div,
-                n_floor,
-                n_near,
-                n_ceiling,
-                floor_min_div: floor_min,
-                floor_max_div: floor_max,
-                near_min_div: near_min,
-                near_max_div: near_max,
-                ceiling_min_div: ceiling_min,
-                ceiling_max_div: ceiling_max,
-                mean_dist,
-            },
-        ))
     }
 }
 
@@ -1935,18 +1490,20 @@ fn extract_model_features_from_norm(norm_text: &str, parsed: &ParsedItem) -> Vec
         // scaled modifier rolls.
         push_feat("Quality: +#%".to_string(), parsed.quality as f64);
     }
-    let has_astrids_rune = parsed
-        .runes
-        .iter()
-        .any(|r| r.to_ascii_lowercase().contains("additional crafted modifier"));
-    let eff_sockets = parsed.sockets.saturating_sub(u8::from(has_astrids_rune));
-    if eff_sockets > normal_max_sockets(&parsed.slot_key) {
-        push_feat("Rune Sockets: #".to_string(), eff_sockets as f64);
+    let (exc_socks_opt, eff_socks_opt) = comp_policy::resolve_item_socket_features(parsed);
+    if let Some(v) = exc_socks_opt {
+        push_feat(GBDT_EXC_SOCKETS_FEAT.to_string(), v);
+    }
+    if let Some(v) = eff_socks_opt {
+        push_feat("Rune Sockets: #".to_string(), v);
     }
     if parsed.rarity.eq_ignore_ascii_case("normal") {
         push_feat("Item Rarity: Normal".to_string(), 1.0);
     } else if parsed.rarity.eq_ignore_ascii_case("magic") {
         push_feat("Item Rarity: Magic".to_string(), 1.0);
+    }
+    if parsed.ilvl >= 82 {
+        push_feat("Item Level >= 82".to_string(), 1.0);
     }
     let uses_rem = parsed.uses_remaining.or_else(|| {
         parsed
@@ -2345,8 +1902,13 @@ impl LocalFactorModel {
                 if let Some(slot) = self.slots.get(sk.as_str())
                     && let Some(curve) = slot.mods.get(mk.as_str())
                     && curve.total_samples >= 4
-                    && let Some((log_m, _)) = curve.eval(roll)
+                    && let Some((raw_log_m, _)) = curve.eval(roll)
                 {
+                    let log_m = if is_rarity_downgrade_mod_key(mod_key) {
+                        raw_log_m.min(0.0)
+                    } else {
+                        raw_log_m
+                    };
                     cross_logs.push(log_m);
                 }
             }
@@ -2360,8 +1922,13 @@ impl LocalFactorModel {
                 }
                 if let Some((_, curve)) = slot.get_mod_curve(mod_key)
                     && curve.total_samples >= 4
-                    && let Some((log_m, _)) = curve.eval(roll)
+                    && let Some((raw_log_m, _)) = curve.eval(roll)
                 {
+                    let log_m = if is_rarity_downgrade_mod_key(mod_key) {
+                        raw_log_m.min(0.0)
+                    } else {
+                        raw_log_m
+                    };
                     cross_logs.push(log_m);
                 }
             }
@@ -2371,7 +1938,12 @@ impl LocalFactorModel {
         }
         cross_logs.sort_by(|a, b| a.total_cmp(b));
         let med_log = cross_logs[cross_logs.len() / 2];
-        Some((med_log * 0.70).clamp(MIN_LOG_MULT, MAX_LOG_MULT))
+        let clamped_med = if is_rarity_downgrade_mod_key(mod_key) {
+            (med_log * 0.70).clamp(MIN_LOG_MULT, 0.0)
+        } else {
+            (med_log * 0.70).clamp(MIN_LOG_MULT, MAX_LOG_MULT)
+        };
+        Some(clamped_med)
     }
 
     /// Look up the learned (or explicitly overridden) multiplicative value factor for a single
@@ -2395,22 +1967,28 @@ impl LocalFactorModel {
         }
         if let Some(slot) = self.slots.get(slot_key)
             && let Some((_, curve)) = slot.get_mod_curve(mod_key)
-            && let Some((log_m, _)) = curve.eval(roll)
+            && let Some((raw_log_m, _)) = curve.eval(roll)
         {
+            let is_rarity_down = is_rarity_downgrade_mod_key(mod_key);
+            let log_m = if is_rarity_down {
+                raw_log_m.min(0.0)
+            } else {
+                raw_log_m
+            };
+            let upper = if is_rarity_down { 0.0 } else { MAX_LOG_MULT };
             if curve.total_samples < 10 {
                 let prior_opt = self.cross_slot_median_log_mult(slot_key, mod_key, roll);
                 if let Some(prior_log) = prior_opt {
                     let n = curve.total_samples as f64;
                     let w = n / (n + 6.0);
-                    let blended =
-                        (w * log_m + (1.0 - w) * prior_log).clamp(MIN_LOG_MULT, MAX_LOG_MULT);
+                    let blended = (w * log_m + (1.0 - w) * prior_log).clamp(MIN_LOG_MULT, upper);
                     return Some(blended.exp().clamp(0.05, 500.0));
                 } else if slot.gbdt.is_some() && !is_gbdt_header_or_rarity_feature(mod_key) {
                     // Empirical-Bayes zero-prior shrinkage on seeded slots: prevents a noisy
                     // n=2..3 slot-only outlier from outranking well-observed curves.
                     let n = curve.total_samples as f64;
                     let w = n / (n + 6.0);
-                    let shrunk = (w * log_m).clamp(MIN_LOG_MULT, MAX_LOG_MULT);
+                    let shrunk = (w * log_m).clamp(MIN_LOG_MULT, upper);
                     return Some(shrunk.exp().clamp(0.05, 500.0));
                 }
             }
@@ -2489,6 +2067,7 @@ impl LocalFactorModel {
             ex_per_div,
             PredictBlendMode::default_hybrid(),
             false,
+            true,
         )
     }
 
@@ -2514,6 +2093,34 @@ impl LocalFactorModel {
             &features,
             ex_per_div,
             PredictBlendMode::default_hybrid(),
+            true,
+            false,
+        )
+    }
+
+    /// Fast prediction identical to [`Self::predict_item_local_fast`] (skipping LOO `mod_factors`),
+    /// additionally surfacing `comp_bracket` (`Floor`/`Near`/`Ceiling` support counts and bounds)
+    /// for MDP target grounding.
+    pub fn predict_item_local_fast_with_bracket(
+        &self,
+        overrides: &ModelOverridesFile,
+        slot_key: &str,
+        base_type: &str,
+        item_text: &str,
+        parsed: &ParsedItem,
+        ex_per_div: f64,
+    ) -> LocalModelPrediction {
+        let norm_text = normalize_ctrl_alt_c_for_poe2price(item_text);
+        let features = extract_model_features_from_norm(&norm_text, parsed);
+        self.predict_from_features_inner(
+            overrides,
+            slot_key,
+            base_type,
+            &norm_text,
+            &features,
+            ex_per_div,
+            PredictBlendMode::default_hybrid(),
+            true,
             true,
         )
     }
@@ -2566,6 +2173,7 @@ impl LocalFactorModel {
             ex_per_div,
             PredictBlendMode::default_hybrid(),
             true,
+            false,
         )
         .price_div
     }
@@ -2588,6 +2196,7 @@ impl LocalFactorModel {
             ex_per_div,
             PredictBlendMode::default_hybrid(),
             false,
+            true,
         )
     }
 
@@ -2611,6 +2220,7 @@ impl LocalFactorModel {
             ex_per_div,
             blend_mode,
             false,
+            true,
         )
     }
 
@@ -2625,6 +2235,7 @@ impl LocalFactorModel {
         ex_per_div: f64,
         blend_mode: PredictBlendMode,
         skip_mod_factors: bool,
+        include_comp_bracket: bool,
     ) -> LocalModelPrediction {
         let (effective_slot_key, is_peer_fallback) = if self.slots.contains_key(slot_key) {
             (slot_key, false)
@@ -2732,7 +2343,14 @@ impl LocalFactorModel {
         let mut explicit_affix_count_opt: Option<f64> = None;
         let mut explicit_base_tier_opt: Option<f64> = None;
         let mut explicit_ilvl_opt: Option<f64> = None;
+        let norm_max_socks_f = f64::from(normal_max_sockets(slot_key));
+        let q_comp_ctx = comp_policy::extract_query_comp_context(features, norm_max_socks_f);
         for (mod_key, roll) in features {
+            if mod_key == GBDT_EXC_SOCKETS_FEAT
+                || (mod_key.eq_ignore_ascii_case("Rune Sockets: #") && *roll <= norm_max_socks_f)
+            {
+                continue;
+            }
             if mod_key == GBDT_AFFIX_COUNT_FEAT {
                 if roll.is_finite() && *roll >= 0.0 {
                     explicit_affix_count_opt = Some(roll.clamp(0.0, 12.0));
@@ -2757,7 +2375,8 @@ impl LocalFactorModel {
                 || mod_key.starts_with("Armour:")
                 || mod_key.starts_with("Evasion Rating:")
                 || mod_key.starts_with("Weapon DPS:")
-                || mod_key.starts_with("Item Rarity:");
+                || mod_key.starts_with("Item Rarity:")
+                || mod_key.starts_with("Item Level");
             let is_redundant_hdr = is_redundant_local_header_mod(
                 slot_key,
                 mod_key,
@@ -2809,11 +2428,26 @@ impl LocalFactorModel {
             let is_confounded_catalyst_meta = is_catalyst_quality_slot(slot_key)
                 && (mod_key.eq_ignore_ascii_case("+#% to Maximum Quality")
                     || mod_key.starts_with("Quality"));
+            let is_ilvl82_feat = mod_key.eq_ignore_ascii_case(ILVL_82_FEAT);
+            let min_curve_samples = if is_ilvl82_feat {
+                ILVL_82_MIN_SAMPLES
+            } else {
+                2
+            };
             if !is_confounded_catalyst_meta
                 && let Some((canon_key, curve)) = slot.get_mod_curve(mod_key)
-                && curve.total_samples >= 2
-                && let Some((raw_log_m, freshness)) = curve.eval(*roll)
+                && curve.total_samples >= min_curve_samples
+                && let Some((raw_log_m_unclamped, freshness)) = curve.eval(*roll)
             {
+                let is_rarity_down = is_rarity_downgrade_mod_key(mod_key)
+                    || is_rarity_downgrade_mod_key(canon_key);
+                let raw_log_m = if is_rarity_down {
+                    raw_log_m_unclamped.min(0.0)
+                } else if is_ilvl82_feat {
+                    raw_log_m_unclamped.clamp(0.0, ILVL_82_MAX_LOG_MULT)
+                } else {
+                    raw_log_m_unclamped
+                };
                 // Empirical-Bayes hierarchical pooling: when a non-header affix has sparse
                 // local observations (`total_samples < 10`), shrink smoothly toward the cross-slot
                 // median curve across all learned slots so under-sampled chase mods (e.g. T1 Chaos
@@ -2840,6 +2474,7 @@ impl LocalFactorModel {
                 } else {
                     raw_log_m
                 };
+                let log_m = if is_rarity_down { log_m.min(0.0) } else { log_m };
                 total_log_mult += log_m;
                 let factor_idx = if skip_mod_factors {
                     None
@@ -2961,7 +2596,15 @@ impl LocalFactorModel {
                 }
                 let matched_idx = gbdt.feature_index(info.mod_key);
                 if let Some(fi) = matched_idx {
-                    feat_vec[fi] = info.roll;
+                    // Bug 18 inference guard for pre-reseed serialized GBDT models: never activate
+                    // `Item Level >= 82` splits when the slot has < 20 i82 observations.
+                    let block_sparse_ilvl82 = info.mod_key.eq_ignore_ascii_case(ILVL_82_FEAT)
+                        && slot
+                            .get_mod_curve(ILVL_82_FEAT)
+                            .is_none_or(|(_, c)| c.total_samples < ILVL_82_MIN_SAMPLES);
+                    if !block_sparse_ilvl82 {
+                        feat_vec[fi] = info.roll;
+                    }
                 }
                 mapped_idxs.push(matched_idx);
             }
@@ -2998,9 +2641,18 @@ impl LocalFactorModel {
 
             let min_log = MIN_BASE_EX.ln();
             let max_log = 2_000_000.0_f64.ln();
-            let raw_gbdt_log = gbdt
+            let mut raw_gbdt_log = gbdt
                 .predict_log_ex_from_vec(feat_vec)
                 .clamp(min_log, max_log);
+            if is_non_rare {
+                raw_gbdt_log = comp_policy::apply_non_rare_gbdt_guards(
+                    gbdt,
+                    feat_vec,
+                    affix_count_idx,
+                    raw_gbdt_log,
+                    (min_log, max_log),
+                );
+            }
 
             let remaining_max_skill = |skip_info_idx: usize| -> f64 {
                 let mut best = 0.0_f64;
@@ -3137,9 +2789,18 @@ impl LocalFactorModel {
                         if touched_msl && let Some(msl_i) = max_skill_idx {
                             feat_vec[msl_i] = remaining_max_skill(info_idx);
                         }
-                        let without_log = gbdt
+                        let mut without_log = gbdt
                             .predict_log_ex_from_vec(feat_vec)
                             .clamp(min_log, max_log);
+                        if is_non_rare {
+                            without_log = comp_policy::apply_non_rare_gbdt_guards(
+                                gbdt,
+                                feat_vec,
+                                affix_count_idx,
+                                without_log,
+                                (min_log, max_log),
+                            );
+                        }
                         feat_vec[fi] = saved;
                         if dec_affix && let Some(ac_i) = affix_count_idx {
                             feat_vec[ac_i] = saved_ac;
@@ -3177,29 +2838,19 @@ impl LocalFactorModel {
         // Offline Comp-Bracketing & Item-vs-Comp dominance (`k81`/`k83`): compute local-residual
         // bracket against training-fold real market comps and optionally blend into `Hybrid`.
         let mut comp_bracket: Option<CompBracketSummary> = None;
+        let comp_max_obs_ts = match blend_mode {
+            PredictBlendMode::CompBracketOnly { max_observed_ts, .. }
+            | PredictBlendMode::Hybrid { max_observed_ts, .. } => max_observed_ts,
+            _ => None,
+        };
         let final_log_ex = match blend_mode {
-            PredictBlendMode::CompBracketOnly {
-                comp_cfg,
-                max_observed_ts,
-                ..
-            } if !is_peer_fallback => {
-                let q_feats_lm: Vec<(&str, f64)> = feat_infos
-                    .iter()
-                    .enumerate()
-                    .filter(|&(idx, info)| {
-                        !info.is_redundant_hdr
-                            && info.add_log.abs() >= 0.05
-                            && !unsupported_feat_flags.get(idx).copied().unwrap_or(false)
-                    })
+            PredictBlendMode::CompBracketOnly { comp_cfg, max_observed_ts, .. } if !is_peer_fallback => {
+                let q_feats_lm: Vec<(&str, f64)> = feat_infos.iter().enumerate()
+                    .filter(|&(idx, info)| !info.is_redundant_hdr && info.add_log.abs() >= 0.05 && !unsupported_feat_flags.get(idx).copied().unwrap_or(false))
                     .map(|(_, info)| (info.mod_key, info.add_log))
                     .collect();
-                if let Some((ln_p_comp, summary)) = slot.predict_comp_bracket_with_config(
-                    base_type,
-                    blended_log_ex,
-                    &q_feats_lm,
-                    ex_per_div,
-                    comp_cfg,
-                    max_observed_ts,
+                if let Some((ln_p_comp, summary)) = slot.predict_comp_bracket_with_context(
+                    base_type, blended_log_ex, &q_feats_lm, ex_per_div, (comp_cfg, max_observed_ts), q_comp_ctx,
                 ) {
                     comp_bracket = Some(summary);
                     ln_p_comp
@@ -3207,46 +2858,21 @@ impl LocalFactorModel {
                     blended_log_ex
                 }
             }
-            PredictBlendMode::Hybrid {
-                comp_cfg,
-                max_observed_ts,
-                ..
-            } if !is_peer_fallback => {
-                // Only blend Comp-Bracketing into Hybrid when the slot has >= GBDT_MIN_SAMPLES (30)
-                // real market prototypes so sparse (<30) slots never pull distant mismatched bases;
-                // still emit `comp_bracket` summary whenever >= 4 prototypes exist for explainability.
-                let eff_w = if slot.comp_prototypes.len() >= GBDT_MIN_SAMPLES {
-                    comp_cfg.w_comp.clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
-                if eff_w > 0.0 || !skip_mod_factors {
-                    let q_feats_lm: Vec<(&str, f64)> = feat_infos
-                        .iter()
-                        .enumerate()
-                        .filter(|&(idx, info)| {
-                            !info.is_redundant_hdr
-                                && info.add_log.abs() >= 0.05
-                                && !unsupported_feat_flags.get(idx).copied().unwrap_or(false)
-                        })
+            PredictBlendMode::Hybrid { comp_cfg, max_observed_ts, .. } if !is_peer_fallback => {
+                let eff_w = if slot.comp_prototypes.len() >= GBDT_MIN_SAMPLES { comp_cfg.w_comp.clamp(0.0, 1.0) } else { 0.0 };
+                if eff_w > 0.0 || include_comp_bracket {
+                    let q_feats_lm: Vec<(&str, f64)> = feat_infos.iter().enumerate()
+                        .filter(|&(idx, info)| !info.is_redundant_hdr && info.add_log.abs() >= 0.05 && !unsupported_feat_flags.get(idx).copied().unwrap_or(false))
                         .map(|(_, info)| (info.mod_key, info.add_log))
                         .collect();
-                    if let Some((ln_p_comp, summary)) = slot.predict_comp_bracket_with_config(
-                        base_type,
-                        blended_log_ex,
-                        &q_feats_lm,
-                        ex_per_div,
-                        comp_cfg,
-                        max_observed_ts,
+                    if let Some((ln_p_comp, summary)) = slot.predict_comp_bracket_with_context(
+                        base_type, blended_log_ex, &q_feats_lm, ex_per_div, (comp_cfg, max_observed_ts), q_comp_ctx,
                     ) {
-                        if !skip_mod_factors {
+                        let out_ln = comp_policy::blend_hybrid_with_comp_bracket(eff_w, blended_log_ex, ln_p_comp, &summary, q_comp_ctx, ex_per_div);
+                        if include_comp_bracket {
                             comp_bracket = Some(summary);
                         }
-                        if eff_w > 0.0 {
-                            (1.0 - eff_w) * blended_log_ex + eff_w * ln_p_comp
-                        } else {
-                            blended_log_ex
-                        }
+                        out_ln
                     } else {
                         blended_log_ex
                     }
@@ -3318,12 +2944,13 @@ impl LocalFactorModel {
             .filter(|g| g.train_samples >= GBDT_MIN_SAMPLES && !g.trees.is_empty())
             .map_or(0, |g| g.train_samples);
         let has_gbdt = gbdt_samples >= GBDT_MIN_SAMPLES;
+        let market_slot_samples = slot.comp_prototypes.len().max(gbdt_samples);
         let default_slot_samples = slot
             .base_ex_by_type
             .get(DEFAULT_BASE_TYPE_KEY)
             .map_or(0, |s| s.samples as usize)
             .max(base_samples as usize)
-            .max(gbdt_samples);
+            .max(market_slot_samples);
 
         // Smooth exponential accuracy calibration from slot residual log-error (replaces the old
         // linear `(1.0 - err).clamp(0.25, 1.0)` floor that flattened every GBDT slot to 25%).
@@ -3335,18 +2962,34 @@ impl LocalFactorModel {
                 .clamp(0.35, 1.0)
         };
 
-        // Data-driven slot sample depth & GBDT presence:
-        // - GBDT-backed slots scale smoothly with ln(train_samples) from 0.78 (n=30) to 1.00 (n>=1500).
-        // - Small online-consistent slots (`eval_count >= 3`, tight `err <= 0.25`) earn full support (0.96).
-        // - Sparse additive-only market slots (`Trap`, `Boots (STR/DEX)`, `Gloves (DEX)`) stay honestly
-        //   low (`0.42..0.64`) so they fail below the default 50% confidence gate.
-        let slot_support = if has_gbdt {
-            let log_scale = (((gbdt_samples as f64) / (GBDT_MIN_SAMPLES as f64)).ln()
-                / (1500.0_f64 / (GBDT_MIN_SAMPLES as f64)).ln())
-                .clamp(0.0, 1.0);
+        // Data-driven slot sample depth & GBDT presence (Bug 18):
+        // - Well-supported GBDT slots (`n >= 50`) scale smoothly with ln(n) from 0.78 to 1.00.
+        // - Small pure online-consistent slots (`eval_count >= 3`, tight `err <= 0.25`, no market
+        //   prototype table) earn full support (0.96).
+        // - Sparse market-fitted slots (`0 < n < 50`, e.g. `Helmet (STR)` n=33) scale smoothly
+        //   without a cliff at n=30 and stay honestly below the 50% confidence gate (`[LOW_CONF]`)
+        //   until >= 50 real market comps are collected.
+        let slot_support = if has_gbdt && market_slot_samples >= SPARSE_MARKET_SLOT_MIN_PROTOS {
+            let log_scale = (((market_slot_samples as f64)
+                / (SPARSE_MARKET_SLOT_MIN_PROTOS as f64))
+                .ln()
+                / (1500.0_f64 / (SPARSE_MARKET_SLOT_MIN_PROTOS as f64)).ln())
+            .clamp(0.0, 1.0);
             0.78 + 0.22 * log_scale
-        } else if slot.eval_count >= 3 && slot.rolling_abs_log_err <= 0.25 {
+        } else if slot.eval_count >= 3
+            && slot.rolling_abs_log_err <= 0.25
+            && market_slot_samples == 0
+        {
             0.96
+        } else if market_slot_samples > 0 {
+            if market_slot_samples <= GBDT_MIN_SAMPLES {
+                0.42 + 0.22
+                    * ((market_slot_samples as f64) / (GBDT_MIN_SAMPLES as f64)).clamp(0.0, 1.0)
+            } else {
+                let frac = ((market_slot_samples - GBDT_MIN_SAMPLES) as f64)
+                    / ((SPARSE_MARKET_SLOT_MIN_PROTOS - GBDT_MIN_SAMPLES) as f64);
+                0.64 + 0.06 * frac.clamp(0.0, 1.0)
+            }
         } else {
             0.42 + 0.22
                 * ((default_slot_samples as f64) / (GBDT_MIN_SAMPLES as f64)).clamp(0.0, 1.0)
@@ -3364,6 +3007,22 @@ impl LocalFactorModel {
             * model_freshness)
             .round() as u32;
         conf = conf.min(95);
+        if market_slot_samples > 0 && market_slot_samples < SPARSE_MARKET_SLOT_MIN_PROTOS {
+            let sparse_cap = (40.0
+                + 9.0
+                    * ((market_slot_samples as f64)
+                        / (SPARSE_MARKET_SLOT_MIN_PROTOS as f64)))
+                .floor() as u32;
+            conf = conf.min(sparse_cap.min(49));
+        }
+        // Per-socket-tier (`+1S` Exceptional) recency-weighted support gating (Fix 9B).
+        conf = comp_policy::apply_exc_socket_confidence_cap(
+            conf,
+            slot,
+            q_comp_ctx.is_exc_sockets.unwrap_or(false),
+            comp_max_obs_ts,
+            comp_policy::parse_model_updated_epoch_s(&self.updated_at_utc),
+        );
         if default_slot_samples < 3 {
             conf = conf.min(40);
         }
@@ -3495,11 +3154,14 @@ impl LocalFactorModel {
         let mut prod_factors = 1.0_f64;
         for (mod_key, (roll, factor)) in &grouped {
             let raw_log = factor.ln().clamp(MIN_LOG_MULT, MAX_LOG_MULT);
-            let adj_log = if raw_log > 0.0 {
+            let mut adj_log = if raw_log > 0.0 {
                 (raw_log * pos_scale).clamp(MIN_LOG_MULT, MAX_LOG_MULT)
             } else {
                 raw_log
             };
+            if is_rarity_downgrade_mod_key(mod_key) {
+                adj_log = adj_log.min(0.0);
+            }
             slot.get_or_insert_mod_curve_mut(mod_key)
                 .observe(*roll, adj_log, 1.0, now_s);
             prod_factors *= adj_log.exp();
@@ -3676,6 +3338,13 @@ impl LocalFactorModel {
         for (mod_key, roll) in tunable {
             if let Some(curve) = slot.get_mod_curve_mut(&mod_key) {
                 curve.apply_nearest_log_step(roll, per_mod_step, now_s);
+                if is_rarity_downgrade_mod_key(&mod_key) {
+                    for k in &mut curve.knots {
+                        if k.log_mult > 0.0 {
+                            k.log_mult = 0.0;
+                        }
+                    }
+                }
             }
         }
 
@@ -3842,10 +3511,16 @@ impl LocalFactorModel {
         }
 
         // Keep only buckets observed >= 2 distinct times so a single 6-mod outlier item can never
-        // create an unidentifiable 1-sample modifier knot.
+        // create an unidentifiable 1-sample modifier knot. Require >= 20 samples for the binary
+        // `Item Level >= 82` feature so sparse slots cannot invent a 4x-5x ilvl-82 jump (Bug 18).
         let mut log_w: BTreeMap<BucketKey, f64> = BTreeMap::new();
         for (bk, &(_, cnt, _, _)) in &bucket_support {
-            if cnt >= 2 && lookup_mod_override(overrides, slot_trim, &bk.0).is_none() {
+            let min_cnt = if bk.0.eq_ignore_ascii_case(ILVL_82_FEAT) {
+                ILVL_82_MIN_SAMPLES
+            } else {
+                2
+            };
+            if cnt >= min_cnt && lookup_mod_override(overrides, slot_trim, &bk.0).is_none() {
                 log_w.insert(bk.clone(), 0.0);
             }
         }
@@ -3949,7 +3624,8 @@ impl LocalFactorModel {
                     || bk.0.starts_with("Armour:")
                     || bk.0.starts_with("Evasion Rating:")
                     || bk.0.starts_with("Weapon DPS:")
-                    || bk.0.starts_with("Item Rarity:");
+                    || bk.0.starts_with("Item Rarity:")
+                    || bk.0.starts_with("Item Level");
                 let decay = if is_hdr {
                     0.992
                 } else {
@@ -4024,9 +3700,20 @@ impl LocalFactorModel {
                             }
                         }
                     }
+                    let upper = if mod_key.eq_ignore_ascii_case(ILVL_82_FEAT) {
+                        ILVL_82_MAX_LOG_MULT
+                    } else {
+                        MAX_LOG_MULT
+                    };
                     for (bk, v) in bks.iter().zip(vals) {
                         if let Some(w) = log_w.get_mut(bk) {
-                            *w = v.clamp(0.0, MAX_LOG_MULT);
+                            *w = v.clamp(0.0, upper);
+                        }
+                    }
+                } else if is_rarity_downgrade_mod_key(mod_key) {
+                    for bk in bks {
+                        if let Some(w) = log_w.get_mut(bk) {
+                            *w = w.clamp(MIN_LOG_MULT, 0.0);
                         }
                     }
                 }
@@ -4095,7 +3782,19 @@ impl LocalFactorModel {
             // IMPORTANT: `ModFactorCurve::observe` takes `log_mult` in LOG-SPACE (NOT `lw.exp()`!).
             let curve = slot.mods.entry(bk.0.clone()).or_default();
             let obs_w = tot_w.clamp(1.0, 18.0);
-            curve.observe(q_roll, lw.clamp(MIN_LOG_MULT, MAX_LOG_MULT), obs_w, ts);
+            let upper = if is_rarity_downgrade_mod_key(&bk.0) {
+                0.0
+            } else if bk.0.eq_ignore_ascii_case(ILVL_82_FEAT) {
+                ILVL_82_MAX_LOG_MULT
+            } else {
+                MAX_LOG_MULT
+            };
+            let lower = if bk.0.eq_ignore_ascii_case(ILVL_82_FEAT) {
+                0.0
+            } else {
+                MIN_LOG_MULT
+            };
+            curve.observe(q_roll, lw.clamp(lower, upper), obs_w, ts);
             if let Some(k) = curve.knots.iter_mut().find(|k| (k.roll - q_roll).abs() < 1e-6) {
                 k.samples = cnt;
             }
@@ -4144,6 +3843,7 @@ impl LocalFactorModel {
                 300.0,
                 PredictBlendMode::HybridBaseOnly(LOCAL_MODEL_GBDT_ALPHA_MAX),
                 true,
+                false,
             );
             if !base_pred.price_ex.is_finite() || base_pred.price_ex <= 0.0 {
                 continue;
@@ -4167,68 +3867,13 @@ impl LocalFactorModel {
                 0
             };
 
-            let has_es_hdr = ex.features.iter().any(|(k, v)| k == "Energy Shield: #" && *v > 0.0);
-            let has_ar_hdr = ex.features.iter().any(|(k, v)| k == "Armour: #" && *v > 0.0);
-            let has_ev_hdr = ex.features.iter().any(|(k, v)| k == "Evasion Rating: #" && *v > 0.0);
-            let has_dps_hdr = ex.features.iter().any(|(k, v)| k == "Weapon DPS: #" && *v > 0.0);
-            let mut val_feats: Vec<(u16, f32)> = Vec::new();
-            let mut total_score = 0.0_f32;
-            if let Some(sm) = self.slots.get(slot_trim) {
-                for (mk, roll) in &ex.features {
-                    if mk.trim().is_empty()
-                        || is_gbdt_structural_feature(mk)
-                        || !roll.is_finite()
-                        || is_redundant_local_header_mod(
-                            slot_trim,
-                            mk,
-                            has_es_hdr,
-                            has_ar_hdr,
-                            has_ev_hdr,
-                            has_dps_hdr,
-                        )
-                    {
-                        continue;
-                    }
-                    if let Some((canon_key, curve)) = sm.get_mod_curve(mk)
-                        && curve.total_samples >= 2
-                        && let Some((raw_lm, _)) = curve.eval(*roll)
-                    {
-                        let is_hdr_k = canon_key.starts_with("Quality")
-                            || canon_key.starts_with("Rune Sockets:")
-                            || canon_key.starts_with("Energy Shield:")
-                            || canon_key.starts_with("Armour:")
-                            || canon_key.starts_with("Evasion Rating:")
-                            || canon_key.starts_with("Weapon DPS:")
-                            || canon_key.starts_with("Item Rarity:");
-                        let lm = if !is_hdr_k && curve.total_samples < 4 {
-                            let n = curve.total_samples as f64;
-                            raw_lm * (n / (n + 6.0))
-                        } else {
-                            raw_lm
-                        };
-                        let lm_f = lm as f32;
-                        total_score += lm_f;
-                        if lm_f.abs() >= 0.05 {
-                            let fk_low = canon_key.to_ascii_lowercase();
-                            let fid = if let Some(&id) = feat_id_map.get(&fk_low) {
-                                id
-                            } else if let Ok(id) = u16::try_from(comp_feature_vocab.len()) {
-                                comp_feature_vocab.push(canon_key.to_string());
-                                feat_id_map.insert(fk_low, id);
-                                id
-                            } else {
-                                continue;
-                            };
-                            if let Some(existing) = val_feats.iter_mut().find(|(id, _)| *id == fid) {
-                                existing.1 += lm_f;
-                            } else {
-                                val_feats.push((fid, lm_f));
-                            }
-                        }
-                    }
-                }
-            }
-            val_feats.sort_unstable_by_key(|&(id, _)| id);
+            let (val_feats, total_score) = comp_policy::build_comp_prototype_val_feats(
+                self.slots.get(slot_trim),
+                slot_trim,
+                &ex.features,
+                &mut comp_feature_vocab,
+                &mut feat_id_map,
+            );
             comp_prototypes.push(CompPrototype {
                 base_type_id,
                 ln_clear_ex: ex.price_ex.max(0.1).ln() as f32,
@@ -4293,6 +3938,7 @@ impl LocalFactorModel {
                 300.0,
                 PredictBlendMode::HybridBaseOnly(LOCAL_MODEL_GBDT_ALPHA_MAX),
                 true,
+                false,
             );
             if pred.price_ex.is_finite() && pred.price_ex > 0.0 {
                 abs_err_sum += (ex.price_ex.ln() - pred.price_ex.ln()).abs().min(2.5);
@@ -5286,8 +4932,8 @@ fn parsed_item_from_trade2_json(item: &serde_json::Value, slot_key: &str) -> Opt
         }
     }
 
-    // Allow Normal and Magic crafting bases through even when unmodded/1S so GBDT learns true
-    // Normal/Magic base floors alongside bricked Rare items.
+    parsed.fractured_item = item.get("fractured").and_then(serde_json::Value::as_bool).unwrap_or(false)
+        || parsed.mods.iter().any(|m| m.fractured);
     if parsed.rarity.eq_ignore_ascii_case("Rare")
         && parsed.mods.is_empty()
         && parsed.implicits.is_empty()
@@ -5307,6 +4953,14 @@ fn is_defence_header_slot(slot_key: &str) -> bool {
         || low == "focus"
         || low.contains("shield")
         || low.contains("buckler")
+}
+
+/// True for non-Rare rarity downgrade markers (`Item Rarity: Magic`, `Item Rarity: Normal`).
+/// Holding all other features (sockets, base type, ilvl, modifiers) fixed, being Magic or Normal
+/// can never confer a positive price multiplier over an equivalent Rare item (`log_mult <= 0.0`).
+#[inline]
+pub(crate) fn is_rarity_downgrade_mod_key(k: &str) -> bool {
+    k.eq_ignore_ascii_case("Item Rarity: Magic") || k.eq_ignore_ascii_case("Item Rarity: Normal")
 }
 
 /// True for positive item modifiers and numeric headers whose marginal value is mathematically
@@ -5908,6 +5562,7 @@ fn extract_features_from_live_surface_row(
             push("Item Rarity: Magic", 1.0);
         }
     }
+    if row.get("ilvl").and_then(serde_json::Value::as_f64).is_some_and(|v| v.is_finite() && v >= 82.0) { push("Item Level >= 82", 1.0); }
 
     let q = row.get("quality").and_then(serde_json::Value::as_u64).unwrap_or(0);
     if q > 0 && ((!is_def_slot && !is_atk_weapon) || q > 20) {
@@ -6525,6 +6180,20 @@ pub fn discover_slot_archetypes(
     ex_per_div: f64,
     pdb: &Poe2Db,
 ) -> Vec<LearnedCraftArchetype> {
+    discover_slot_archetypes_with_slot_model(slot_key, examples, ex_per_div, pdb, None)
+}
+
+/// Same as [`discover_slot_archetypes`], additionally using the slot's learned `mods` curves when
+/// available to discount each comp's price by unpaid positive-value affixes outside the
+/// archetype's `target_families` (`adj_price = price / exp(extra_pos_log_lift).clamp(1.0, 12.0)`),
+/// eliminating omitted-variable bias on 2- and 3-mod MDP targets (Bug 19B).
+pub fn discover_slot_archetypes_with_slot_model(
+    slot_key: &str,
+    examples: &[SlotTrainingExample],
+    ex_per_div: f64,
+    pdb: &Poe2Db,
+    slot_model: Option<&SlotFactorModel>,
+) -> Vec<LearnedCraftArchetype> {
     let slot_trim = slot_key.trim();
     if slot_trim.is_empty() || examples.len() < GBDT_MIN_SAMPLES {
         return Vec::new();
@@ -6552,7 +6221,46 @@ pub fn discover_slot_archetypes(
         is_clean_base: bool,
         /// `(side, family) -> best_tier` (`0` = untiered / essence / desecrated).
         families: BTreeMap<(String, String), u8>,
+        /// Learned positive `log_mult` per non-header affix paired with its resolved `(side, family)`
+        /// tag(s) (empty when unmapped/non-MDP) for unpaid extra-mod price discounting (Bug 19B).
+        affix_pos_lifts: Vec<(Vec<(String, String)>, f64)>,
     }
+
+    let target_attributable_price_div =
+        |ex: &ParsedEx, targets: &[(String, String, u8)]| -> f64 {
+            if ex.affix_pos_lifts.is_empty() {
+                return ex.price_div;
+            }
+            let mut extra_pos_log_lift = 0.0_f64;
+            for (mapped_fams, pos_lm) in &ex.affix_pos_lifts {
+                if *pos_lm <= 0.0 {
+                    continue;
+                }
+                if mapped_fams.is_empty() {
+                    extra_pos_log_lift += *pos_lm;
+                } else {
+                    let matched = mapped_fams
+                        .iter()
+                        .filter(|(ms, mf)| {
+                            targets.iter().any(|(ts, tf, _)| {
+                                ts.eq_ignore_ascii_case(ms)
+                                    && (tf.eq_ignore_ascii_case(mf)
+                                        || poe2_craft_solver::shares_group(tf, mf))
+                            })
+                        })
+                        .count();
+                    if matched == 0 {
+                        extra_pos_log_lift += *pos_lm;
+                    } else if matched < mapped_fams.len() {
+                        let unpaid_frac = ((mapped_fams.len() - matched) as f64)
+                            / (mapped_fams.len() as f64);
+                        extra_pos_log_lift += *pos_lm * unpaid_frac;
+                    }
+                }
+            }
+            let discount = extra_pos_log_lift.exp().clamp(1.0, 12.0);
+            ex.price_div / discount
+        };
 
     let mut parsed_exs: Vec<ParsedEx> = Vec::with_capacity(examples.len());
     for ex in examples {
@@ -6566,13 +6274,14 @@ pub fn discover_slot_archetypes(
         let sockets = ex
             .features
             .iter()
-            .find(|(k, _)| k == "Rune Sockets: #")
+            .find(|(k, _)| k.eq_ignore_ascii_case("Rune Sockets: #"))
             .map_or(0u8, |(_, v)| v.round().clamp(0.0, 6.0) as u8);
         let is_clean_base = ex.features.iter().any(|(k, v)| {
             (k == "Item Rarity: Normal" || k == "Item Rarity: Magic") && *v > 0.5
         });
 
         let mut families: BTreeMap<(String, String), u8> = BTreeMap::new();
+        let mut affix_pos_lifts: Vec<(Vec<(String, String)>, f64)> = Vec::new();
         let insert_fam = |fams: &mut BTreeMap<(String, String), u8>, side: &str, fam: String, tier: u8| {
             if fam.is_empty() || !family_is_mdp_obtainable(slot_db, side, &fam) {
                 return;
@@ -6611,6 +6320,7 @@ pub fn discover_slot_archetypes(
                 || mk.starts_with("Quality")
                 || mk.starts_with("Rune Sockets:")
                 || mk.starts_with("Item Rarity:")
+                || mk.starts_with("Item Level")
                 || is_gbdt_structural_feature(mk)
             {
                 continue;
@@ -6618,6 +6328,11 @@ pub fn discover_slot_archetypes(
             if mk.to_ascii_lowercase().contains("effect of socketed augment") {
                 has_aug_boost = true;
             }
+            let pos_lm = slot_model
+                .and_then(|sm| sm.get_mod_curve(mk))
+                .filter(|(_, curve)| curve.total_samples >= 2)
+                .and_then(|(_, curve)| curve.eval(*roll))
+                .map_or(0.0, |(lm, _)| lm.max(0.0));
             let rendered = render_mod_with_roll(mk, *roll);
             if !breach_only_templates.is_empty() {
                 let norm = poe2_craft_solver::poe2db::normalize_mod_template(&rendered);
@@ -6629,6 +6344,7 @@ pub fn discover_slot_archetypes(
                     continue;
                 }
             }
+            let mut mapped_fams: Vec<(String, String)> = Vec::new();
             if let Some((side, fam, _ilvl, tier)) =
                 pdb.infer_mod_side_and_meta(slot_trim, &rendered, false, false)
             {
@@ -6639,6 +6355,7 @@ pub fn discover_slot_archetypes(
                 } else {
                     tier
                 };
+                mapped_fams.push((side.to_string(), fam.clone()));
                 insert_fam(&mut families, side, fam, eff_tier);
             } else if *roll > 0.0 && !dual_side_map.is_empty() {
                 let norm = poe2_craft_solver::poe2db::normalize_mod_template(&rendered);
@@ -6672,6 +6389,8 @@ pub fn discover_slot_archetypes(
                         } else {
                             0
                         };
+                        mapped_fams.push(("prefix".to_string(), ds.p_family.clone()));
+                        mapped_fams.push(("suffix".to_string(), ds.s_family.clone()));
                         insert_fam(&mut families, "prefix", ds.p_family.clone(), p_tier);
                         insert_fam(&mut families, "suffix", ds.s_family.clone(), s_tier);
                     } else if *roll <= single_cap + 0.5 {
@@ -6690,9 +6409,13 @@ pub fn discover_slot_archetypes(
                         } else {
                             0
                         };
+                        mapped_fams.push((side.to_string(), fam.clone()));
                         insert_fam(&mut families, side, fam, eff_tier);
                     }
                 }
+            }
+            if pos_lm > 0.0 {
+                affix_pos_lifts.push((mapped_fams, pos_lm));
             }
         }
 
@@ -6740,6 +6463,7 @@ pub fn discover_slot_archetypes(
             sockets,
             is_clean_base,
             families,
+            affix_pos_lifts,
         });
     }
 
@@ -6751,17 +6475,24 @@ pub fn discover_slot_archetypes(
     all_prices.sort_by(f64::total_cmp);
     let global_p75 = all_prices[(all_prices.len() * 3) / 4];
 
+    const MIN_ARCHETYPE_SUPPORT: usize = 10;
+
     let build_for_bucket =
         |min_sockets: u8,
          max_sockets_inclusive: Option<u8>,
          min_top_support: usize,
          max_emit: usize|
          -> Vec<LearnedCraftArchetype> {
+            let eff_max_sock = if min_sockets == 0 && norm_max_sock > 0 {
+                Some(max_sockets_inclusive.map_or(norm_max_sock, |mx| mx.min(norm_max_sock)))
+            } else {
+                max_sockets_inclusive
+            };
             let sub: Vec<&ParsedEx> = parsed_exs
                 .iter()
                 .filter(|e| {
                     e.sockets >= min_sockets
-                        && max_sockets_inclusive.is_none_or(|mx| e.sockets <= mx)
+                        && eff_max_sock.is_none_or(|mx| e.sockets <= mx)
                 })
                 .collect();
             if sub.len() < 12 || max_emit == 0 {
@@ -6914,8 +6645,9 @@ pub fn discover_slot_archetypes(
             let mut dominant_top_coverage = 0.0_f64;
 
             if selected.len() >= 2 {
-                let mut exact_prices: Vec<f64> = sub
+                let matching_a: Vec<&ParsedEx> = sub
                     .iter()
+                    .copied()
                     .filter(|e| {
                         selected.iter().all(|(s, f, mt)| {
                             e.families
@@ -6923,35 +6655,41 @@ pub fn discover_slot_archetypes(
                                 .is_some_and(|&t| *mt == 0 || t == 0 || t <= *mt)
                         })
                     })
-                    .map(|e| e.price_div)
                     .collect();
-                let support = if exact_prices.len() >= 3 {
-                    exact_prices.len()
-                } else {
-                    exact_prices = top_q.iter().map(|e| e.price_div).collect();
-                    top_q.len()
-                };
-                exact_prices.sort_by(f64::total_cmp);
-                let market_price_div = round_4dp(median_sorted(&exact_prices));
-                let base_rounded = round_4dp(base_cost_div);
+                let mut exact_prices: Vec<f64> = matching_a
+                    .iter()
+                    .map(|e| target_attributable_price_div(e, &selected))
+                    .collect();
+                if exact_prices.len() >= MIN_ARCHETYPE_SUPPORT {
+                    let support = exact_prices.len();
+                    exact_prices.sort_by(f64::total_cmp);
+                    let market_price_div = round_4dp(median_sorted(&exact_prices));
+                    let base_rounded = round_4dp(base_cost_div);
+                    let mut fam_counts: Vec<usize> =
+                        matching_a.iter().map(|e| e.families.len()).collect();
+                    fam_counts.sort_unstable();
+                    let med_fams = fam_counts[fam_counts.len() / 2];
+                    let omitted_mod_bias_2mod =
+                        selected.len() < 3 && med_fams >= 4 && market_price_div > 5.0;
 
-                if market_price_div > base_rounded * 2.0 {
-                    let top_hits = top_q
-                        .iter()
-                        .filter(|e| {
-                            selected
-                                .iter()
-                                .all(|(s, f, _)| e.families.contains_key(&(s.clone(), f.clone())))
-                        })
-                        .count();
-                    dominant_top_coverage = (top_hits as f64) / top_n;
-                    bucket_out.push(LearnedCraftArchetype {
-                        min_sockets,
-                        target_families: selected,
-                        market_price_div,
-                        base_cost_div: base_rounded,
-                        support,
-                    });
+                    if market_price_div > base_rounded * 2.0 && !omitted_mod_bias_2mod {
+                        let top_hits = top_q
+                            .iter()
+                            .filter(|e| {
+                                selected
+                                    .iter()
+                                    .all(|(s, f, _)| e.families.contains_key(&(s.clone(), f.clone())))
+                            })
+                            .count();
+                        dominant_top_coverage = (top_hits as f64) / top_n;
+                        bucket_out.push(LearnedCraftArchetype {
+                            min_sockets,
+                            target_families: selected,
+                            market_price_div,
+                            base_cost_div: base_rounded,
+                            support,
+                        });
+                    }
                 }
             }
 
@@ -6964,8 +6702,8 @@ pub fn discover_slot_archetypes(
                 return bucket_out;
             }
 
-            let min_cand_sup = 5usize.max((top_n * 0.08).ceil() as usize);
-            let min_set_sup = 5usize.max((top_n * 0.05).ceil() as usize);
+            let min_cand_sup = MIN_ARCHETYPE_SUPPORT.max((top_n * 0.08).ceil() as usize);
+            let min_set_sup = MIN_ARCHETYPE_SUPPORT.max((top_n * 0.05).ceil() as usize);
 
             let mut cands: Vec<((String, String), usize, f64, f64)> = top_counts
                 .iter()
@@ -7066,28 +6804,33 @@ pub fn discover_slot_archetypes(
                 // Unbiased median across ALL listings in `sub` matching every target family at or
                 // better than its target tier. If clamping to T1..=T2 excludes the observed cluster
                 // (e.g. T3 Attack Speed on 2H Weapons), allow up to observed median tier (capped at T3).
-                let collect_exact = |tgs: &[(String, String, u8)]| -> Vec<f64> {
-                    sub.iter()
-                        .filter(|ex| {
-                            tgs.iter().all(|(s, f, mt)| {
-                                ex.families
-                                    .get(&(s.clone(), f.clone()))
-                                    .is_some_and(|&t| *mt == 0 || t == 0 || t <= *mt)
-                            })
-                        })
-                        .map(|ex| ex.price_div)
-                        .collect()
+                let collect_exact = |tgs: &[(String, String, u8)]| -> (Vec<f64>, Vec<usize>) {
+                    let mut prices = Vec::new();
+                    let mut fam_cnts = Vec::new();
+                    for ex in sub.iter().copied() {
+                        if tgs.iter().all(|(s, f, mt)| {
+                            ex.families
+                                .get(&(s.clone(), f.clone()))
+                                .is_some_and(|&t| *mt == 0 || t == 0 || t <= *mt)
+                        }) {
+                            prices.push(target_attributable_price_div(ex, tgs));
+                            fam_cnts.push(ex.families.len());
+                        }
+                    }
+                    (prices, fam_cnts)
                 };
-                let mut exact_prices = collect_exact(&targets);
-                if exact_prices.len() < 5 && observed_tiers.iter().any(|&t| t >= 3) {
+                let (mut exact_prices, mut fam_cnts) = collect_exact(&targets);
+                if exact_prices.len() < MIN_ARCHETYPE_SUPPORT && observed_tiers.iter().any(|&t| t >= 3) {
                     for (t_entry, &obs_t) in targets.iter_mut().zip(observed_tiers.iter()) {
                         if obs_t >= 3 {
                             t_entry.2 = obs_t.clamp(1, 3);
                         }
                     }
-                    exact_prices = collect_exact(&targets);
+                    let (p2, f2) = collect_exact(&targets);
+                    exact_prices = p2;
+                    fam_cnts = f2;
                 }
-                if exact_prices.len() < 5 {
+                if exact_prices.len() < MIN_ARCHETYPE_SUPPORT {
                     return None;
                 }
                 exact_prices.sort_by(f64::total_cmp);
@@ -7096,6 +6839,11 @@ pub fn discover_slot_archetypes(
                     return None;
                 }
                 if market_price_div <= sub_p50 * 1.25 && market_price_div < sub_p75 * 0.75 {
+                    return None;
+                }
+                fam_cnts.sort_unstable();
+                let med_fams = fam_cnts[fam_cnts.len() / 2];
+                if targets.len() < 3 && med_fams >= 4 {
                     return None;
                 }
 
@@ -7226,7 +6974,7 @@ pub fn discover_slot_archetypes(
         // Isolate normal-socket archetype discovery from Exceptional (+1 socket) items so
         // 2S/3S chase clusters (e.g. 2S Horror Boots) never contaminate `min_sockets = 0`!
         let normal_max = (norm_max_sock > 0).then_some(norm_max_sock);
-        for std_arch in build_for_bucket(0, normal_max, 5, remaining) {
+        for std_arch in build_for_bucket(0, normal_max, MIN_ARCHETYPE_SUPPORT, remaining) {
             if out.len() >= MAX_SLOT_ARCHETYPES {
                 break;
             }
@@ -7703,9 +7451,7 @@ fn extract_ange_sale_example_with_rates(
             features.push((k, r));
         }
     };
-    if is_magic {
-        push_sale_feat("Item Rarity: Magic".to_string(), 1.0);
-    }
+    if is_magic { push_sale_feat("Item Rarity: Magic".to_string(), 1.0); }
     let (proj_es, proj_ar, proj_ev, est_socks) =
         project_ange_sale_defences(base_type, &sale.mods, sale.sockets, sale.quality);
     let is_def_slot = is_defence_header_slot(&slot_key);
@@ -7838,6 +7584,9 @@ fn extract_ange_sale_example_with_rates(
     features.push((GBDT_AFFIX_COUNT_FEAT.to_string(), exp_affix_count));
     if let Some(ratio) = base_items_db().base_tier_ratio_by_name(base_type) {
         features.push((GBDT_BASE_TIER_FEAT.to_string(), ratio));
+    }
+    if sale.ilvl >= 82 {
+        features.push(("Item Level >= 82".to_string(), 1.0));
     }
     if sale.ilvl > 0 {
         features.push((GBDT_ILVL_FEAT.to_string(), f64::from(sale.ilvl)));
@@ -9362,7 +9111,9 @@ pub fn seed_local_model_from_caches(
         if examples.len() >= GBDT_MIN_SAMPLES
             && let Some(slot) = model.slots.get_mut(slot_key)
         {
-            slot.archetypes = discover_slot_archetypes(slot_key, examples, epd, pdb);
+            let archs =
+                discover_slot_archetypes_with_slot_model(slot_key, examples, epd, pdb, Some(slot));
+            slot.archetypes = archs;
         }
     }
 
@@ -14062,7 +13813,7 @@ Adds 38 to 65 Physical Damage";
         let q_stronger_ln = floor_proto_ln + 0.90;
         let q_feats_floor = vec![("Energy Shield: #", 0.2), ("+#% to Cold Resistance", 0.1)];
         let (_, sum_floor) = slot
-            .predict_comp_bracket("Leyline Focus", q_stronger_ln, &q_feats_floor, 250.0, 1.0)
+            .predict_comp_bracket_with_context("Leyline Focus", q_stronger_ln, &q_feats_floor, 250.0, (CompBracketConfig::default(), None), CompQueryContext { explicit_affix_count: Some(4), ..Default::default() })
             .expect("comp bracket for above-floor query");
         assert!(
             sum_floor.n_floor > 0,
@@ -14399,22 +14150,20 @@ Adds 38 to 65 Physical Damage";
             "adaptive M4b recency must track the fresh 500ex regime faster than legacy flat weight: adapt={ln_adapt:.3} vs legacy={ln_legacy:.3}"
         );
 
-        // 2. Smooth M5b tanh dominance must stay strictly bounded below linear extrapolation at huge delta (+3.0).
+        // 2. Smooth M5b tanh dominance on a 4-mod item must stay bounded below hard +-2.5 clamp (+3.0).
+        let q_feats_4mod = [q_feats.as_slice(), &[("+# to Accuracy Rating", 0.2)]].concat();
         let cfg_tanh = CompBracketConfig {
             recency: CompRecencyMode::FixedDays(4.0),
             tanh_scale: 1.50,
             density_clamp: false,
             ..cfg_adapt
         };
-        let cfg_hard = CompBracketConfig {
-            tanh_scale: 0.0,
-            ..cfg_tanh
-        };
+        let cfg_hard = CompBracketConfig { tanh_scale: 0.0, ..cfg_tanh };
         let (ln_tanh, _) = slot
             .predict_comp_bracket_with_config(
                 "Sacred Focus",
                 220.0_f64.ln() + 3.0,
-                &q_feats,
+                &q_feats_4mod,
                 250.0,
                 cfg_tanh,
                 Some(base_ts),
@@ -14424,7 +14173,7 @@ Adds 38 to 65 Physical Damage";
             .predict_comp_bracket_with_config(
                 "Sacred Focus",
                 220.0_f64.ln() + 3.0,
-                &q_feats,
+                &q_feats_4mod,
                 250.0,
                 cfg_hard,
                 Some(base_ts),
@@ -15039,6 +14788,1127 @@ Adds 38 to 65 Physical Damage";
                 .lookup_learned_mod_mult(&ov, "Focus", mk_cast, 15.0)
                 .is_some_and(|m| m > 1.2),
             "Focus should still inherit same-class equipment (Wand) prior"
+        );
+    }
+
+    #[test]
+    fn item_rarity_magic_and_normal_never_receive_positive_log_mult() {
+        let now_s = 1_780_000_000u64;
+        let epd = 250.0_f64;
+        let ov = ModelOverridesFile::default();
+
+        // 1. Fitting layer: confound expensive 2S Magic/Normal bases (20d) with cheap 1S Rares (0.1d).
+        //    Neither additive ModFactorCurve nor GBDT may learn a positive multiplier for
+        //    `Item Rarity: Magic` or `Item Rarity: Normal`!
+        let mut examples: Vec<SlotTrainingExample> = Vec::new();
+        for _ in 0..24 {
+            examples.push(SlotTrainingExample {
+                base_type: "Ancestral Tiara".into(),
+                price_ex: 0.10 * epd,
+                features: vec![
+                    ("Rune Sockets: #".into(), 1.0),
+                    ("+# to Accuracy Rating".into(), 200.0),
+                    ("+# to maximum Life".into(), 45.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+        for _ in 0..14 {
+            examples.push(SlotTrainingExample {
+                base_type: "Ancestral Tiara".into(),
+                price_ex: 18.0 * epd,
+                features: vec![
+                    ("Item Rarity: Magic".into(), 1.0),
+                    ("Rune Sockets: #".into(), 2.0),
+                    ("+# to Accuracy Rating".into(), 200.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+        for _ in 0..14 {
+            examples.push(SlotTrainingExample {
+                base_type: "Ancestral Tiara".into(),
+                price_ex: 15.0 * epd,
+                features: vec![
+                    ("Item Rarity: Normal".into(), 1.0),
+                    ("Rune Sockets: #".into(), 2.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+
+        let mut model = LocalFactorModel::default();
+        let written = model.fit_slot_from_examples(&ov, "Helmet (INT)", &examples, now_s);
+        assert!(written > 0, "expected fitted knots");
+        let slot = model.slots.get("Helmet (INT)").expect("fitted helmet slot");
+        for rk in ["Item Rarity: Magic", "Item Rarity: Normal"] {
+            if let Some((_, curve)) = slot.get_mod_curve(rk) {
+                for knot in &curve.knots {
+                    assert!(
+                        knot.log_mult <= 1e-12,
+                        "fitted `{rk}` must never store positive log_mult, got {}",
+                        knot.log_mult
+                    );
+                }
+            }
+        }
+        let rare_feats = vec![
+            ("Rune Sockets: #".to_string(), 1.0),
+            ("+# to Accuracy Rating".to_string(), 200.0),
+        ];
+        let magic_feats = vec![
+            ("Item Rarity: Magic".to_string(), 1.0),
+            ("Rune Sockets: #".to_string(), 1.0),
+            ("+# to Accuracy Rating".to_string(), 200.0),
+        ];
+        let normal_feats = vec![
+            ("Item Rarity: Normal".to_string(), 1.0),
+            ("Rune Sockets: #".to_string(), 1.0),
+            ("+# to Accuracy Rating".to_string(), 200.0),
+        ];
+        let p_rare = model.predict_from_features_scalar(
+            &ov,
+            "Helmet (INT)",
+            "Ancestral Tiara",
+            "",
+            &rare_feats,
+            epd,
+        );
+        let p_magic = model.predict_from_features_scalar(
+            &ov,
+            "Helmet (INT)",
+            "Ancestral Tiara",
+            "",
+            &magic_feats,
+            epd,
+        );
+        let p_normal = model.predict_from_features_scalar(
+            &ov,
+            "Helmet (INT)",
+            "Ancestral Tiara",
+            "",
+            &normal_feats,
+            epd,
+        );
+        assert!(
+            p_magic <= p_rare + 1e-6,
+            "Magic brick ({p_magic:.4}d) must never exceed identical Rare ({p_rare:.4}d)"
+        );
+        assert!(
+            p_normal <= p_rare + 1e-6,
+            "Normal base ({p_normal:.4}d) must never exceed identical Rare ({p_rare:.4}d)"
+        );
+
+        // 2. Online observation layer: observe_poe2price must clamp positive rarity-downgrade factors.
+        let mut obs_model = LocalFactorModel::default();
+        obs_model.observe_poe2price(
+            "Body Armour (INT)",
+            "Vile Robe",
+            &Poe2PriceEstimate {
+                price_ex: 500.0,
+                price_div: 2.0,
+                confidence: 80,
+                mod_factors: vec![
+                    Poe2PriceModFactor {
+                        factor: 20.16,
+                        text: "Item Rarity: Magic".into(),
+                    },
+                    Poe2PriceModFactor {
+                        factor: 6.07,
+                        text: "Item Rarity: Normal".into(),
+                    },
+                ],
+                ..Default::default()
+            },
+            now_s,
+        );
+        let ba_slot = obs_model.slots.get("Body Armour (INT)").unwrap();
+        for rk in ["Item Rarity: Magic", "Item Rarity: Normal"] {
+            let (_, c) = ba_slot.get_mod_curve(rk).expect("observed rarity curve");
+            assert!(
+                c.knots.iter().all(|k| k.log_mult <= 1e-12),
+                "observe_poe2price must clamp `{rk}` log_mult <= 0, got {:?}",
+                c.knots
+            );
+        }
+
+        // 3. Pre-reseed serialized inference layer: even if an existing local_factor_model.json
+        //    already contains poisoned `log_mult = +3.004` (20.16x) and a poisoned GBDT tree giving
+        //    `+2.5` to Magic, inference MUST immediately clamp it to <= 1.0x!
+        let mut poisoned = LocalFactorModel::default();
+        let mut pslot = SlotFactorModel::default();
+        pslot.base_ex_by_type.insert(
+            DEFAULT_BASE_TYPE_KEY.to_string(),
+            DecayedStat {
+                value: 10.0,
+                weight: 10.0,
+                samples: 20,
+                last_seen_epoch_s: now_s,
+            },
+        );
+        let poisoned_curve = |lm: f64| ModFactorCurve {
+            knots: vec![ModRollKnot {
+                roll: 1.0,
+                log_mult: lm,
+                weight: 10.0,
+                samples: 10,
+                last_seen_epoch_s: now_s,
+            }],
+            total_samples: 10,
+            last_seen_epoch_s: now_s,
+        };
+        pslot
+            .mods
+            .insert("Item Rarity: Magic".into(), poisoned_curve(3.004));
+        pslot
+            .mods
+            .insert("Item Rarity: Normal".into(), poisoned_curve(1.803));
+        let mut poisoned_gbdt = SlotGbdtModel::default();
+        poisoned_gbdt.feature_names =
+            vec!["Item Rarity: Magic".into(), GBDT_RARITY_RARE_FEAT.into()];
+        poisoned_gbdt.base_score = 10.0_f64.ln();
+        poisoned_gbdt.learning_rate = 1.0;
+        poisoned_gbdt.trees = vec![crate::gbdt::GbdtTree {
+            nodes: vec![
+                crate::gbdt::GbdtNode {
+                    feature_idx: 0,
+                    threshold: 0.5,
+                    left: 1,
+                    right: 2,
+                    value: 0.0,
+                },
+                crate::gbdt::GbdtNode {
+                    feature_idx: -1,
+                    threshold: 0.0,
+                    left: 0,
+                    right: 0,
+                    value: 0.0,
+                },
+                crate::gbdt::GbdtNode {
+                    feature_idx: -1,
+                    threshold: 0.0,
+                    left: 0,
+                    right: 0,
+                    value: 2.5,
+                },
+            ],
+        }];
+        poisoned_gbdt.train_samples = 60;
+        poisoned_gbdt.train_mae_log = 0.2;
+        poisoned_gbdt.min_train_log_ex = 1.0;
+        poisoned_gbdt.max_train_log_ex = 10.0;
+        pslot.gbdt = Some(poisoned_gbdt);
+        poisoned.slots.insert("Focus".into(), pslot);
+
+        let mult_mag = poisoned
+            .lookup_learned_mod_mult(&ov, "Focus", "Item Rarity: Magic", 1.0)
+            .expect("magic lookup");
+        let mult_norm = poisoned
+            .lookup_learned_mod_mult(&ov, "Focus", "Item Rarity: Normal", 1.0)
+            .expect("normal lookup");
+        assert!(mult_mag <= 1.0 + 1e-9, "poisoned Magic mult must clamp <= 1.0, got {mult_mag}");
+        assert!(mult_norm <= 1.0 + 1e-9, "poisoned Normal mult must clamp <= 1.0, got {mult_norm}");
+
+        let p_poison_rare = poisoned.predict_from_features_scalar(
+            &ov,
+            "Focus",
+            "Leyline Focus",
+            "",
+            &[],
+            epd,
+        );
+        let p_poison_magic = poisoned.predict_from_features_scalar(
+            &ov,
+            "Focus",
+            "Leyline Focus",
+            "",
+            &[("Item Rarity: Magic".into(), 1.0)],
+            epd,
+        );
+        let p_poison_normal = poisoned.predict_from_features_scalar(
+            &ov,
+            "Focus",
+            "Leyline Focus",
+            "",
+            &[("Item Rarity: Normal".into(), 1.0)],
+            epd,
+        );
+        assert!(
+            p_poison_magic <= p_poison_rare + 1e-6,
+            "pre-reseed poisoned Magic ({p_poison_magic:.4}d) must never exceed Rare ({p_poison_rare:.4}d)"
+        );
+        assert!(
+            p_poison_normal <= p_poison_rare + 1e-6,
+            "pre-reseed poisoned Normal ({p_poison_normal:.4}d) must never exceed Rare ({p_poison_rare:.4}d)"
+        );
+    }
+
+    #[test]
+    fn bug15b_local_model_extracts_ilvl_82_breakpoint_feature() {
+        let pdb = Poe2Db::default();
+        let tiara_i82 = "\
+Item Class: Helmets
+Rarity: Normal
+Exceptional Ancestral Tiara
+--------
+Energy Shield: 97
+--------
+Sockets: S S
+--------
+Item Level: 82";
+        let tiara_i81 = tiara_i82.replace("Item Level: 82", "Item Level: 81");
+        let p82 = parse_poe2_item(tiara_i82, &pdb).expect("parse i82 tiara");
+        let p81 = parse_poe2_item(&tiara_i81, &pdb).expect("parse i81 tiara");
+        let f82 = extract_model_features(tiara_i82, &p82);
+        let f81 = extract_model_features(&tiara_i81, &p81);
+
+        assert!(
+            f82.iter().any(|(k, v)| k == "Item Level >= 82" && (*v - 1.0).abs() < 1e-9),
+            "Bug 15B: i82 item must emit `Item Level >= 82 = 1.0`, got {f82:?}"
+        );
+        assert!(
+            !f81.iter().any(|(k, _)| k == "Item Level >= 82"),
+            "Bug 15B: i81 item must NOT emit `Item Level >= 82`, got {f81:?}"
+        );
+
+        // Verify live_surface JSON extraction also emits `Item Level >= 82` strictly for ilvl >= 82.
+        let row82 = serde_json::json!({
+            "base_type": "Ancestral Tiara",
+            "item_rarity": "Normal",
+            "sockets": 2,
+            "ilvl": 82,
+            "energy_shield": 97
+        });
+        let row81 = serde_json::json!({
+            "base_type": "Ancestral Tiara",
+            "item_rarity": "Normal",
+            "sockets": 2,
+            "ilvl": 81,
+            "energy_shield": 97
+        });
+        let sf82 = extract_features_from_live_surface_row(&row82, "Helmet (INT)");
+        let sf81 = extract_features_from_live_surface_row(&row81, "Helmet (INT)");
+        assert!(
+            sf82.iter().any(|(k, v)| k == "Item Level >= 82" && (*v - 1.0).abs() < 1e-9),
+            "Bug 15B: live_surface i82 row must emit `Item Level >= 82`, got {sf82:?}"
+        );
+        assert!(
+            !sf81.iter().any(|(k, _)| k == "Item Level >= 82"),
+            "Bug 15B: live_surface i81 row must NOT emit `Item Level >= 82`, got {sf81:?}"
+        );
+
+        // Verify training builds both GBDT feature AND CompPrototype vocab feature for `Item Level >= 82`,
+        // keeping `i81` priced strictly below `i82` when market data has a 45d i82 vs 9d i81 gap!
+        let epd = 250.0;
+        let now_s = 1_750_000_000;
+        let mut examples: Vec<SlotTrainingExample> = Vec::new();
+        for _ in 0..20 {
+            examples.push(SlotTrainingExample {
+                base_type: "Ancestral Tiara".into(),
+                price_ex: 45.0 * epd,
+                features: sf82.clone(),
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+            examples.push(SlotTrainingExample {
+                base_type: "Ancestral Tiara".into(),
+                price_ex: 9.0 * epd,
+                features: sf81.clone(),
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+        let mut model = LocalFactorModel::new("Test");
+        let ov = ModelOverridesFile::default();
+        assert!(model.fit_slot_from_examples(&ov, "Helmet (INT)", &examples, now_s) > 0);
+        let slot = model.slots.get("Helmet (INT)").expect("Helmet slot fitted");
+        assert!(
+            slot.comp_feature_vocab
+                .iter()
+                .any(|f| f == "Item Level >= 82"),
+            "Bug 15B: `Item Level >= 82` must enter comp_feature_vocab, got {:?}",
+            slot.comp_feature_vocab
+        );
+        let pred_82 = model.predict_item_local_scalar(&ov, "Helmet (INT)", "Ancestral Tiara", tiara_i82, &p82, epd);
+        let pred_81 = model.predict_item_local_scalar(&ov, "Helmet (INT)", "Ancestral Tiara", &tiara_i81, &p81, epd);
+        assert!(
+            pred_82 > pred_81 * 2.0,
+            "Bug 15B: i82 Ancestral Tiara ({pred_82:.2}d) must price sharply above i81 ({pred_81:.2}d)"
+        );
+    }
+
+    #[test]
+    fn bug16a_archetype_discovery_requires_min_support_10_and_excludes_exceptional_sockets_from_0s_archetypes() {
+        let pdb = Poe2Db::load_from_str(
+            r#"{
+              "Gloves (STR)": {
+                "prefix": [
+                  {"family":"LocalArmour","tags":["defences"],"tiers":[
+                    {"ilvl":78,"weight":300,"str":"+(65—75) to Armour","name":"Lacquered"}
+                  ]},
+                  {"family":"IncreasedLife","tags":["life"],"tiers":[
+                    {"ilvl":72,"weight":500,"str":"+(85—95) to maximum Life","name":"Athlete's"}
+                  ]},
+                  {"family":"AddedPhysicalDamage","tags":["attack"],"tiers":[
+                    {"ilvl":65,"weight":500,"str":"Adds (10—14) to (18—22) Physical Damage to Attacks","name":"Flaring"}
+                  ]}
+                ],
+                "suffix": [
+                  {"family":"AttackSpeed","tags":["attack","speed"],"tiers":[
+                    {"ilvl":60,"weight":500,"str":"(16—18)% increased Attack Speed","name":"of Skill"}
+                  ]},
+                  {"family":"FireResistance","tags":["fire","resistance"],"tiers":[
+                    {"ilvl":60,"weight":1000,"str":"+(36—40)% to Fire Resistance","name":"of the Magma"}
+                  ]}
+                ],
+                "perfect_essence": [
+                  {"gen":"suffix","ilvl":1,"name":"Essence of Horror","family":"SoulCore","is_alloy":false,"str":"60% increased effect of Socketed Augment Items"}
+                ]
+              }
+            }"#,
+        )
+        .expect("parse Gloves (STR) pdb");
+
+        let epd = 250.0;
+        let now_s = 1_750_000_000;
+        let mut examples: Vec<SlotTrainingExample> = Vec::new();
+
+        // 30 cheap 0S/1S Massive Mitts (0.3d)
+        for _ in 0..30 {
+            examples.push(SlotTrainingExample {
+                base_type: "Massive Mitts".into(),
+                price_ex: 0.30 * epd,
+                features: vec![
+                    ("Armour: #".into(), 90.0),
+                    ("+#% to Fire Resistance".into(), 38.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+        // Only 8 sparse 0S mirror-outlier listings at 125d (`support = 8 < 10`): MUST NOT emit!
+        for _ in 0..8 {
+            examples.push(SlotTrainingExample {
+                base_type: "Massive Mitts".into(),
+                price_ex: 125.0 * epd,
+                features: vec![
+                    ("Armour: #".into(), 280.0),
+                    ("+# to maximum Life".into(), 90.0),
+                    ("Adds # to # Physical Damage to Attacks".into(), 14.0),
+                    ("#% increased Attack Speed".into(), 18.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+        // 10 clean 2S Normal Massive Mitts bases (1.0d) so the 2S bucket has a realistic base floor.
+        for _ in 0..10 {
+            examples.push(SlotTrainingExample {
+                base_type: "Massive Mitts".into(),
+                price_ex: 1.0 * epd,
+                features: vec![
+                    ("Armour: #".into(), 145.0),
+                    ("Rune Sockets: #".into(), 2.0),
+                    ("Item Rarity: Normal".into(), 1.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+        // 16 expensive 2S Exceptional gloves at 50d: MUST stay isolated to `min_sockets = 2`
+        // and NEVER contaminate `min_sockets = 0`!
+        for _ in 0..16 {
+            examples.push(SlotTrainingExample {
+                base_type: "Massive Mitts".into(),
+                price_ex: 50.0 * epd,
+                features: vec![
+                    ("Armour: #".into(), 300.0),
+                    ("Rune Sockets: #".into(), 2.0),
+                    ("+# to maximum Life".into(), 90.0),
+                    ("#% increased Attack Speed".into(), 18.0),
+                    ("#% increased effect of Socketed Augment Items".into(), 60.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+
+        let archs = discover_slot_archetypes("Gloves (STR)", &examples, epd, &pdb);
+        for a in &archs {
+            assert!(
+                a.support >= 10,
+                "Bug 16A: discovered archetype must have support >= 10, got {a:?}"
+            );
+        }
+        assert!(
+            !archs.iter().any(|a| a.min_sockets == 0),
+            "Bug 16A: 0S bucket with only n=8 outliers + 16 2S Exceptional items must NOT emit any 0S archetype, got {archs:?}"
+        );
+        assert!(
+            archs.iter().any(|a| a.min_sockets == 2 && a.support >= 10),
+            "Bug 16A: legitimate n=16 2S archetype must still be discovered: {archs:?}"
+        );
+    }
+
+    #[test]
+    fn bug18_ilvl82_feature_regularized_on_sparse_slots_and_clamped_to_2x() {
+        let pdb = Poe2Db::default();
+        let epd = 250.0;
+        let now_s = now_epoch_secs();
+        let ov = ModelOverridesFile::default();
+
+        let helm_i82 = "\
+Item Class: Helmets
+Rarity: Rare
+Grim Crown
+Imperial Greathelm
+--------
+Armour: 420 (augmented)
+--------
+Item Level: 82
+--------
++85 to maximum Life
++38% to Fire Resistance";
+        let helm_i81 = helm_i82.replace("Item Level: 82", "Item Level: 81");
+        let p82 = parse_poe2_item(helm_i82, &pdb).expect("parse i82 greathelm");
+        let p81 = parse_poe2_item(&helm_i81, &pdb).expect("parse i81 greathelm");
+
+        // 1. Sparse slot (`n = 33`, only `14` i82+ high-priced samples — exact Helmet (STR) bug):
+        //    - `Item Level >= 82` must NOT be fitted (requires >= 20 samples).
+        //    - GBDT must NOT split on `Item Level >= 82`.
+        //    - Confidence must stay strictly < 50% (`[LOW_CONF]`) since n_protos = 33 < 50.
+        let mut sparse_examples: Vec<SlotTrainingExample> = Vec::new();
+        for i in 0..19usize {
+            sparse_examples.push(SlotTrainingExample {
+                base_type: "Imperial Greathelm".into(),
+                price_ex: (0.5 + (i % 3) as f64 * 0.2) * epd,
+                features: vec![
+                    ("Armour: #".into(), 380.0 + (i % 4) as f64 * 20.0),
+                    ("+# to maximum Life".into(), 80.0),
+                    ("+#% to Fire Resistance".into(), 35.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+        for i in 0..14usize {
+            sparse_examples.push(SlotTrainingExample {
+                base_type: "Imperial Greathelm".into(),
+                price_ex: (25.0 + (i % 3) as f64 * 5.0) * epd,
+                features: vec![
+                    ("Armour: #".into(), 420.0 + (i % 4) as f64 * 20.0),
+                    ("+# to maximum Life".into(), 85.0),
+                    ("+#% to Fire Resistance".into(), 38.0),
+                    ("Item Level >= 82".into(), 1.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+        assert_eq!(sparse_examples.len(), 33);
+
+        let mut sparse_model = LocalFactorModel::new("Test");
+        assert!(sparse_model.fit_slot_from_examples(&ov, "Helmet (STR)", &sparse_examples, now_s) > 0);
+        let sparse_slot = sparse_model.slots.get("Helmet (STR)").expect("Helmet (STR) fitted");
+        assert!(
+            !sparse_slot.mods.contains_key("Item Level >= 82"),
+            "Bug 18: sparse slot with only 14 i82 samples must NOT fit `Item Level >= 82` curve"
+        );
+        if let Some(ref gbdt) = sparse_slot.gbdt {
+            assert!(
+                !gbdt.feature_names.iter().any(|f| f == "Item Level >= 82"),
+                "Bug 18: GBDT must NOT admit `Item Level >= 82` with only 14 samples: {:?}",
+                gbdt.feature_names
+            );
+        }
+        let pred_s82 = sparse_model.predict_item_local(
+            &ov,
+            "Helmet (STR)",
+            "Imperial Greathelm",
+            helm_i82,
+            &p82,
+            epd,
+        );
+        let pred_s81 = sparse_model.predict_item_local(
+            &ov,
+            "Helmet (STR)",
+            "Imperial Greathelm",
+            &helm_i81,
+            &p81,
+            epd,
+        );
+        assert!(
+            pred_s82.confidence < 50,
+            "Bug 18: sparse slot (n_protos=33 < 50) must stay below 50% confidence gate, got {}%",
+            pred_s82.confidence
+        );
+        assert!(
+            pred_s82.price_div <= pred_s81.price_div * 1.25 + 1e-4,
+            "Bug 18: sparse 14-sample i82 slot must NOT invent a 4.8x jump (i82={:.2}d vs i81={:.2}d)",
+            pred_s82.price_div,
+            pred_s81.price_div
+        );
+
+        // 2. Pre-reseed poisoned slot (14 samples, log_mult=1.5702 = 4.81x): inference guard must
+        //    ignore `samples < 20` and clamp any `samples >= 20` curve to `[0.0, 0.70]` (<= ~2.01x).
+        let mut poisoned_model = sparse_model.clone();
+        let ps = poisoned_model.slots.get_mut("Helmet (STR)").unwrap();
+        ps.mods.insert(
+            "Item Level >= 82".to_string(),
+            ModFactorCurve {
+                knots: vec![ModRollKnot {
+                    roll: 1.0,
+                    log_mult: 1.5702,
+                    weight: 14.0,
+                    samples: 14,
+                    last_seen_epoch_s: now_s,
+                }],
+                total_samples: 14,
+                last_seen_epoch_s: now_s,
+            },
+        );
+        let p_pois82 = poisoned_model.predict_item_local(
+            &ov,
+            "Helmet (STR)",
+            "Imperial Greathelm",
+            helm_i82,
+            &p82,
+            epd,
+        );
+        let p_pois81 = poisoned_model.predict_item_local(
+            &ov,
+            "Helmet (STR)",
+            "Imperial Greathelm",
+            &helm_i81,
+            &p81,
+            epd,
+        );
+        assert!(
+            (p_pois82.price_div - p_pois81.price_div).abs() <= p_pois81.price_div * 0.25 + 1e-4,
+            "Bug 18 inference guard: pre-reseed 14-sample `Item Level >= 82` (log_mult=1.57) must be ignored (i82={:.2}d vs i81={:.2}d)",
+            p_pois82.price_div,
+            p_pois81.price_div
+        );
+
+        // 3. Well-supported slot (`n = 60`, 30 i82 at 50d vs 30 i81 at 1d):
+        //    - `Item Level >= 82` IS learned (`total_samples >= 20`),
+        //    - Its additive `log_mult` is strictly clamped to `[0.0, 0.70]` (<= ~2.01x),
+        //    - Confidence clears >= 50% once `n_protos = 60 >= 50`.
+        let mut dense_examples: Vec<SlotTrainingExample> = Vec::new();
+        for i in 0..30usize {
+            dense_examples.push(SlotTrainingExample {
+                base_type: "Imperial Greathelm".into(),
+                price_ex: 1.0 * epd,
+                features: vec![
+                    ("Armour: #".into(), 420.0 + (i % 3) as f64 * 10.0),
+                    ("+# to maximum Life".into(), 85.0),
+                    ("+#% to Fire Resistance".into(), 38.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+            dense_examples.push(SlotTrainingExample {
+                base_type: "Imperial Greathelm".into(),
+                price_ex: 50.0 * epd,
+                features: vec![
+                    ("Armour: #".into(), 420.0 + (i % 3) as f64 * 10.0),
+                    ("+# to maximum Life".into(), 85.0),
+                    ("+#% to Fire Resistance".into(), 38.0),
+                    ("Item Level >= 82".into(), 1.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+        let mut dense_model = LocalFactorModel::new("Test");
+        assert!(dense_model.fit_slot_from_examples(&ov, "Helmet (STR)", &dense_examples, now_s) > 0);
+        let dense_slot = dense_model.slots.get("Helmet (STR)").unwrap();
+        let ilvl_curve = dense_slot
+            .mods
+            .get("Item Level >= 82")
+            .expect("dense slot (30 i82 samples >= 20) must fit `Item Level >= 82`");
+        assert!(ilvl_curve.total_samples >= 20);
+        for knot in &ilvl_curve.knots {
+            assert!(
+                knot.log_mult >= -1e-6 && knot.log_mult <= ILVL_82_MAX_LOG_MULT + 1e-4,
+                "Bug 18: `Item Level >= 82` log_mult must be clamped to [0.0, 0.70], got {}",
+                knot.log_mult
+            );
+        }
+        let pred_d82 = dense_model.predict_item_local(
+            &ov,
+            "Helmet (STR)",
+            "Imperial Greathelm",
+            helm_i82,
+            &p82,
+            epd,
+        );
+        assert!(
+            pred_d82.confidence >= 50,
+            "Bug 18: well-supported slot (n_protos=60 >= 50) must clear 50% confidence gate, got {}%",
+            pred_d82.confidence
+        );
+    }
+
+    #[test]
+    fn bug19a_comp_bracket_classifies_multi_extra_valuable_mod_comp_as_ceil_not_floor_or_near() {
+        let now_s = 1_800_000_000u64;
+        let epd = 250.0_f64;
+
+        let mut slot = SlotFactorModel {
+            comp_base_types: vec!["Blacksteel Gauntlets".to_string()],
+            comp_feature_vocab: vec![
+                "Rune Sockets: #".to_string(),
+                "+# to Level of all Melee Skills".to_string(),
+                "#% increased Attack Speed".to_string(),
+                "#% increased effect of Socketed Augment Items".to_string(),
+                "Adds # to # Physical Damage to Attacks".to_string(),
+                "Adds # to # Lightning Damage to Attacks".to_string(),
+                "Adds # to # Cold Damage to Attacks".to_string(),
+            ],
+            ..Default::default()
+        };
+
+        // 10 finished 6-mod mirror comps (89d..500d) with +2 Melee + 15% AS + Horror + 3x Flat Dmg.
+        // Even if `model_ln_ex` is equal to or below `q_model_ln_ex` (so naive `delta >= 0`),
+        // these comps carry +3.1 log_mult of unpaid positive affixes absent from a 2-mod query!
+        for (i, &div) in [89.0, 110.0, 130.0, 160.0, 190.0, 220.0, 230.0, 300.0, 400.0, 500.0]
+            .iter()
+            .enumerate()
+        {
+            slot.comp_prototypes.push(CompPrototype {
+                base_type_id: 0,
+                ln_clear_ex: (div * epd).ln() as f32,
+                model_ln_ex: (180.0 * epd).ln() as f32,
+                total_score: 5.5,
+                sample_weight: 1.0,
+                observed_epoch_s: now_s - (i as u64) * 60,
+                val_feats: vec![
+                    (0, 0.8),  // Rune Sockets: # (header - excluded from extra_pos_log_lift)
+                    (1, 1.0),  // +2 Melee
+                    (2, 0.7),  // 15% AS
+                    (3, 1.2),  // Horror (unpaid on 2-mod!)
+                    (4, 0.8),  // T1 Flat Phys (unpaid on 2-mod!)
+                    (5, 0.6),  // T1 Flat Light (unpaid on 2-mod!)
+                    (6, 0.5),  // T1 Flat Cold (unpaid on 2-mod!)
+                ],
+            });
+        }
+
+        // Query: 2-mod Rare Blacksteel Gauntlets (+2 Melee + 15% AS ONLY, ZERO prefixes, ZERO Horror)
+        let q_2mod = vec![
+            ("Rune Sockets: #", 0.8),
+            ("+# to Level of all Melee Skills", 1.0),
+            ("#% increased Attack Speed", 0.7),
+        ];
+        // Deliberately pass a high `q_model_ln_ex` (200d) so naive `delta = ln(200) - ln(180) > 0`
+        // would have classified 6-mod mirror comps as Floor/Near!
+        let (ln_2mod, sum_2mod) = slot
+            .predict_comp_bracket_with_config(
+                "Blacksteel Gauntlets",
+                (200.0 * epd).ln(),
+                &q_2mod,
+                epd,
+                CompBracketConfig::default(),
+                Some(now_s),
+            )
+            .expect("2-mod comp bracket");
+        let div_2mod = ln_2mod.exp() / epd;
+        assert_eq!(
+            sum_2mod.n_floor, 0,
+            "Bug 19A: 6-mod mirror comps MUST NOT classify as Floor for a 2-mod Rare! summary={sum_2mod:?}"
+        );
+        assert_eq!(
+            sum_2mod.n_near, 0,
+            "Bug 19A: 6-mod mirror comps MUST NOT classify as Near for a 2-mod Rare! summary={sum_2mod:?}"
+        );
+        assert!(
+            sum_2mod.n_ceiling > 0,
+            "Bug 19A: 6-mod mirror comps MUST classify as Ceil for a 2-mod Rare! summary={sum_2mod:?}"
+        );
+        assert!(
+            div_2mod < 80.0,
+            "Bug 19A: 2-mod Rare bracket price ({div_2mod:.2}d) must be pulled sharply below 89d-500d 6-mod mirror comps!"
+        );
+
+        // Matched 6-mod Rare query MUST still classify those exact 6-mod comps as Near (zero regression)!
+        let q_6mod = vec![
+            ("Rune Sockets: #", 0.8),
+            ("+# to Level of all Melee Skills", 1.0),
+            ("#% increased Attack Speed", 0.7),
+            ("#% increased effect of Socketed Augment Items", 1.2),
+            ("Adds # to # Physical Damage to Attacks", 0.8),
+            ("Adds # to # Lightning Damage to Attacks", 0.6),
+            ("Adds # to # Cold Damage to Attacks", 0.5),
+        ];
+        let (_, sum_6mod) = slot
+            .predict_comp_bracket_with_config(
+                "Blacksteel Gauntlets",
+                (180.0 * epd).ln(),
+                &q_6mod,
+                epd,
+                CompBracketConfig::default(),
+                Some(now_s),
+            )
+            .expect("6-mod comp bracket");
+        assert!(
+            sum_6mod.n_near > 0 && sum_6mod.n_ceiling == 0,
+            "Bug 19A: matched 6-mod Rare must still classify identical 6-mod comps as Near: {sum_6mod:?}"
+        );
+
+        // Fix 21A: A 6-mod peer query with DIFFERENT positive affixes of equal total lift
+        // (`net_extra_lift ~ 0`, `q_affix_count == p_affix_count == 6`) MUST stay an unbiased
+        // `Near` peer (never forced to `Ceil` with negative bias!).
+        slot.comp_feature_vocab.push("Adds # to # Fire Damage to Attacks".to_string());
+        slot.comp_feature_vocab.push("+#% to Chaos Resistance".to_string());
+        let q_6mod_peer = vec![
+            ("Rune Sockets: #", 0.8),
+            ("+# to Level of all Melee Skills", 1.0),
+            ("#% increased Attack Speed", 0.7),
+            ("#% increased effect of Socketed Augment Items", 1.2),
+            ("Adds # to # Physical Damage to Attacks", 0.8),
+            ("Adds # to # Fire Damage to Attacks", 0.6),
+            ("+#% to Chaos Resistance", 0.5),
+        ];
+        let (_, sum_peer) = slot
+            .predict_comp_bracket_with_config(
+                "Blacksteel Gauntlets",
+                (180.0 * epd).ln(),
+                &q_6mod_peer,
+                epd,
+                CompBracketConfig::default(),
+                Some(now_s),
+            )
+            .expect("6-mod peer comp bracket");
+        assert!(
+            sum_peer.n_near > 0 && sum_peer.n_ceiling == 0,
+            "Fix 21A: 6-mod peer query with equal-lift distinct affixes must stay Near, not Ceil: {sum_peer:?}"
+        );
+
+        // When real 2-mod comps (14d) exist alongside 6-mod mirror comps (220d), the extra-mod
+        // distance penalty must pull the 2-mod query toward the real 2-mod comps!
+        for i in 0..8u64 {
+            slot.comp_prototypes.push(CompPrototype {
+                base_type_id: 0,
+                ln_clear_ex: (14.0 * epd).ln() as f32,
+                model_ln_ex: (20.0 * epd).ln() as f32,
+                total_score: 2.5,
+                sample_weight: 1.0,
+                observed_epoch_s: now_s - i * 60,
+                val_feats: vec![(0, 0.8), (1, 1.0), (2, 0.7)],
+            });
+        }
+        let (ln_mixed, sum_mixed) = slot
+            .predict_comp_bracket_with_config(
+                "Blacksteel Gauntlets",
+                (20.0 * epd).ln(),
+                &q_2mod,
+                epd,
+                CompBracketConfig::default(),
+                Some(now_s),
+            )
+            .expect("mixed 2-mod comp bracket");
+        let div_mixed = ln_mixed.exp() / epd;
+        assert!(
+            div_mixed < 25.0,
+            "Bug 19A: with real 14d 2-mod comps present, 2-mod query must track ~14d (not 220d mirror comps): {div_mixed:.2}d ({sum_mixed:?})"
+        );
+    }
+
+    #[test]
+    fn bug19b_archetype_price_discounts_unpaid_extra_mods_outside_target_families() {
+        let pdb = Poe2Db::load_from_str(
+            r#"{
+              "Gloves (STR/DEX)": {
+                "prefix": [
+                  {"family":"AddedPhysicalDamage","tags":["attack","physical"],"tiers":[
+                    {"ilvl":65,"weight":500,"str":"Adds (10—14) to (18—22) Physical Damage to Attacks","name":"Flaring"}
+                  ]},
+                  {"family":"AddedLightningDamage","tags":["attack","lightning"],"tiers":[
+                    {"ilvl":65,"weight":500,"str":"Adds (2—4) to (38—46) Lightning Damage to Attacks","name":"Arcing"}
+                  ]},
+                  {"family":"IncreasedLife","tags":["life"],"tiers":[
+                    {"ilvl":65,"weight":500,"str":"+(80—95) to maximum Life","name":"Athlete's"}
+                  ]}
+                ],
+                "suffix": [
+                  {"family":"IncreaseSocketedGemLevel","tags":["attack","gem"],"tiers":[
+                    {"ilvl":60,"weight":500,"str":"+2 to Level of all Melee Skills","name":"of Dueling"}
+                  ]},
+                  {"family":"AttackSpeed","tags":["attack","speed"],"tiers":[
+                    {"ilvl":60,"weight":500,"str":"(14—16)% increased Attack Speed","name":"of Skill"}
+                  ]},
+                  {"family":"FireResistance","tags":["fire","resistance"],"tiers":[
+                    {"ilvl":60,"weight":1000,"str":"+(36—40)% to Fire Resistance","name":"of the Magma"}
+                  ]}
+                ],
+                "perfect_essence": [
+                  {"gen":"suffix","ilvl":1,"name":"Essence of Horror","family":"SoulCore","is_alloy":false,"str":"60% increased effect of Socketed Augment Items"}
+                ]
+              }
+            }"#,
+        )
+        .expect("parse Gloves (STR/DEX) pdb");
+
+        let epd = 250.0;
+        let now_s = 1_750_000_000;
+        let mut examples: Vec<SlotTrainingExample> = Vec::new();
+
+        // 24 cheap 2S Normal/Rare bases at 2d so base floor is 2d
+        for _ in 0..12 {
+            examples.push(SlotTrainingExample {
+                base_type: "Blacksteel Gauntlets".into(),
+                price_ex: 2.0 * epd,
+                features: vec![
+                    ("Rune Sockets: #".into(), 2.0),
+                    ("Item Rarity: Normal".into(), 1.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+            examples.push(SlotTrainingExample {
+                base_type: "Blacksteel Gauntlets".into(),
+                price_ex: 2.5 * epd,
+                features: vec![
+                    ("Rune Sockets: #".into(), 2.0),
+                    ("+#% to Fire Resistance".into(), 38.0),
+                ],
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+        // 16 expensive 6-mod mirror gloves at 220d carrying +2 Melee + 15% AS PLUS unpaid
+        // Horror + Flat Phys + Flat Light (split Horror across 8/16 so +Melee + AS is the
+        // dominant 2-mod pair, with huge unpaid mods on every listing!).
+        for i in 0..16usize {
+            let mut feats = vec![
+                ("Rune Sockets: #".into(), 2.0),
+                ("+# to Level of all Melee Skills".into(), 2.0),
+                ("#% increased Attack Speed".into(), 15.0),
+                ("Adds # to # Physical Damage to Attacks".into(), 16.0),
+                ("Adds # to # Lightning Damage to Attacks".into(), 24.0),
+            ];
+            if i % 2 == 0 {
+                feats.push(("#% increased effect of Socketed Augment Items".into(), 60.0));
+            } else {
+                feats.push(("+# to maximum Life".into(), 88.0));
+            }
+            examples.push(SlotTrainingExample {
+                base_type: "Blacksteel Gauntlets".into(),
+                price_ex: 220.0 * epd,
+                features: feats,
+                sample_weight: 1.0,
+                timestamp_s: now_s,
+            });
+        }
+
+        // Build a SlotFactorModel whose learned positive `log_mult` curves attribute strong lift
+        // to Horror (+1.2), Flat Phys (+0.8), Flat Light (+0.6), and Life (+0.5).
+        let mk_curve = |roll: f64, lm: f64| ModFactorCurve {
+            knots: vec![ModRollKnot {
+                roll,
+                log_mult: lm,
+                weight: 20.0,
+                samples: 20,
+                last_seen_epoch_s: now_s,
+            }],
+            total_samples: 20,
+            last_seen_epoch_s: now_s,
+        };
+        let mut slot_model = SlotFactorModel::default();
+        slot_model
+            .mods
+            .insert("+# to Level of all Melee Skills".into(), mk_curve(2.0, 0.9));
+        slot_model
+            .mods
+            .insert("#% increased Attack Speed".into(), mk_curve(15.0, 0.7));
+        slot_model.mods.insert(
+            "#% increased effect of Socketed Augment Items".into(),
+            mk_curve(60.0, 1.2),
+        );
+        slot_model.mods.insert(
+            "Adds # to # Physical Damage to Attacks".into(),
+            mk_curve(16.0, 0.8),
+        );
+        slot_model.mods.insert(
+            "Adds # to # Lightning Damage to Attacks".into(),
+            mk_curve(24.0, 0.6),
+        );
+        slot_model
+            .mods
+            .insert("+# to maximum Life".into(), mk_curve(88.0, 0.5));
+
+        let raw_archs = discover_slot_archetypes("Gloves (STR/DEX)", &examples, epd, &pdb);
+        let disc_archs = discover_slot_archetypes_with_slot_model(
+            "Gloves (STR/DEX)",
+            &examples,
+            epd,
+            &pdb,
+            Some(&slot_model),
+        );
+        assert!(
+            !raw_archs.is_empty() && !disc_archs.is_empty(),
+            "both raw and discounted archetype discovery must find the 2S cluster"
+        );
+        let raw_p = raw_archs[0].market_price_div;
+        let disc_p = disc_archs[0].market_price_div;
+        assert!(
+            raw_p >= 200.0,
+            "undiscounted baseline should reflect raw 220d mirror comps, got {raw_p:.2}d"
+        );
+        assert!(
+            disc_p <= raw_p * 0.60,
+            "Bug 19B: archetype price with unpaid extra mods ({disc_p:.2}d) must be heavily discounted below raw {raw_p:.2}d (targets={:?})",
+            disc_archs[0].target_families
+        );
+    }
+
+    #[test]
+    fn exceptional_socket_item_with_sparse_exc_prototypes_is_confidence_gated() {
+        let epd = 250.0;
+        let now_s = now_epoch_secs();
+
+        let mk_curve = |roll: f64, lm: f64, n: u64| ModFactorCurve {
+            knots: vec![ModRollKnot {
+                roll,
+                log_mult: lm,
+                weight: n as f64,
+                samples: n,
+                last_seen_epoch_s: now_s,
+            }],
+            total_samples: n,
+            last_seen_epoch_s: now_s,
+        };
+
+        let mut slot = SlotFactorModel {
+            eval_count: 119,
+            rolling_abs_log_err: 0.22,
+            ..Default::default()
+        };
+        slot.base_ex_by_type.insert(
+            DEFAULT_BASE_TYPE_KEY.into(),
+            DecayedStat {
+                value: 2.0 * epd,
+                weight: 119.0,
+                samples: 119,
+                last_seen_epoch_s: now_s,
+            },
+        );
+        slot.base_ex_by_type.insert(
+            "Falconer's Jacket".into(),
+            DecayedStat {
+                value: 2.5 * epd,
+                weight: 40.0,
+                samples: 40,
+                last_seen_epoch_s: now_s,
+            },
+        );
+        slot.mods
+            .insert("Evasion Rating: #".into(), mk_curve(1200.0, 0.4, 80));
+        slot.mods
+            .insert("+# to maximum Life".into(), mk_curve(120.0, 0.35, 80));
+        slot.mods
+            .insert("+#% to Fire Resistance".into(), mk_curve(40.0, 0.25, 80));
+        slot.mods
+            .insert("Rune Sockets: #".into(), mk_curve(3.0, 1.8, 3));
+
+        // Attach a minimal trained GBDT with n=119 total slot samples (>= 50).
+        let mut gbdt = SlotGbdtModel::default();
+        gbdt.feature_names = vec![
+            "Evasion Rating: #".into(),
+            "+# to maximum Life".into(),
+            "Rune Sockets: #".into(),
+        ];
+        gbdt.base_score = (2.0 * epd).ln();
+        gbdt.learning_rate = 0.1;
+        gbdt.trees = vec![crate::gbdt::GbdtTree {
+            nodes: vec![crate::gbdt::GbdtNode {
+                feature_idx: -1,
+                threshold: 0.0,
+                left: 0,
+                right: 0,
+                value: 0.0,
+            }],
+        }];
+        gbdt.train_samples = 119;
+        slot.gbdt = Some(gbdt);
+
+        // Populate `comp_prototypes`: 116 non-exceptional (`0S`/`2S`) comps + ONLY 3 `+1S` (`3S`)
+        // exceptional comps at 80d, 90d, 280d (reproducing `Body Armour (DEX)`!).
+        slot.comp_base_types = vec!["Falconer's Jacket".into()];
+        slot.comp_feature_vocab = vec![
+            "Rune Sockets: #".into(),
+            "Evasion Rating: #".into(),
+            "+# to maximum Life".into(),
+        ];
+        for i in 0..116u64 {
+            let p_ex = (1.5 + (i % 4) as f64) * epd;
+            slot.comp_prototypes.push(CompPrototype {
+                base_type_id: 0,
+                ln_clear_ex: p_ex.ln() as f32,
+                model_ln_ex: p_ex.ln() as f32,
+                total_score: 0.75,
+                sample_weight: 1.0,
+                observed_epoch_s: now_s - i * 60,
+                val_feats: vec![(1, 0.4), (2, 0.35)],
+            });
+        }
+        for (i, &exc_div) in [80.0_f64, 90.0, 280.0].iter().enumerate() {
+            let p_ex = exc_div * epd;
+            slot.comp_prototypes.push(CompPrototype {
+                base_type_id: 0,
+                ln_clear_ex: p_ex.ln() as f32,
+                model_ln_ex: p_ex.ln() as f32,
+                total_score: 2.55,
+                sample_weight: 1.0,
+                observed_epoch_s: now_s - (i as u64) * 60,
+                val_feats: vec![(0, 1.8), (1, 0.4), (2, 0.35)],
+            });
+        }
+
+        let mut model = LocalFactorModel {
+            schema_version: LOCAL_MODEL_SCHEMA_VERSION,
+            ..Default::default()
+        };
+        model.slots.insert("Body Armour (DEX)".into(), slot);
+        let ov = ModelOverridesFile::default();
+
+        let feats_0s = vec![
+            ("Evasion Rating: #".into(), 1200.0),
+            ("+# to maximum Life".into(), 120.0),
+            ("+#% to Fire Resistance".into(), 40.0),
+        ];
+        let mut feats_3s = feats_0s.clone();
+        feats_3s.push(("Rune Sockets: #".into(), 3.0));
+
+        let pred_0s = model.predict_from_features(
+            &ov,
+            "Body Armour (DEX)",
+            "Falconer's Jacket",
+            "",
+            &feats_0s,
+            epd,
+        );
+        let pred_3s = model.predict_from_features(
+            &ov,
+            "Body Armour (DEX)",
+            "Falconer's Jacket",
+            "",
+            &feats_3s,
+            epd,
+        );
+        assert!(
+            pred_0s.confidence >= 50,
+            "Well-supported 0S Body Armour (n=116) must stay ungated (>= 50%), got {}",
+            pred_0s.confidence
+        );
+        assert!(
+            pred_3s.confidence < 50,
+            "Critical #4: 3S Exceptional Body Armour with only 3 exc prototypes MUST be confidence-gated (< 50%), got {}",
+            pred_3s.confidence
         );
     }
 }

@@ -111,6 +111,24 @@ impl NormalBasePriceEntry {
             self.sockets_min.unwrap_or(0)
         }
     }
+
+    /// Liquidity-calibrated clearing floor in Divine Orbs matching [`NormalBasePriceTable::lookup`]
+    /// bit-for-bit (`0.50 * p25 + 0.50 * fresh_24h_median`, falling back cleanly through `p25` ->
+    /// `fresh_24h_median` -> `median` -> `p10` -> `min`).
+    pub fn clearing_price_div(&self) -> Option<f64> {
+        let fresh_med = positive_finite_opt(self.fresh_24h_median_div);
+        let p25 = positive_finite_opt(self.p25_div);
+        let median = positive_finite_opt(self.median_div);
+        let p10 = positive_finite_opt(self.p10_div);
+        let min_v = positive_finite_opt(self.min_div);
+        let fair_raw = match (p25, fresh_med) {
+            (Some(q25), Some(fm)) => 0.50 * q25 + 0.50 * fm,
+            (Some(q25), None) => q25,
+            (None, Some(fm)) => fm,
+            (None, None) => median.or(p10).or(min_v)?,
+        };
+        (fair_raw.is_finite() && fair_raw > 0.0).then_some(round_4dp(fair_raw))
+    }
 }
 
 /// Complete per-league Normal crafting base price table loaded from

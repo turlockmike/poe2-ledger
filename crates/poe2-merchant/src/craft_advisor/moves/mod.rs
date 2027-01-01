@@ -21,6 +21,7 @@ mod finish;
 mod flux;
 mod forgemark;
 mod magic;
+mod mdp_grounding;
 mod mdp_policy;
 mod open_slot;
 mod prices;
@@ -28,6 +29,10 @@ mod rules;
 mod tablet;
 
 pub use factors::lookup_mod_factor;
+pub use mdp_grounding::{
+    apply_unpaid_ceiling_bracket_guard, empirical_same_base_comp_ceiling_div,
+    ground_sub_top_base_target_div,
+};
 pub use rules::is_combined_hybrid_es_trap;
 #[cfg(test)]
 pub(crate) use rules::whittling_targets_on_side;
@@ -116,7 +121,7 @@ pub struct CandidateOutcome {
 }
 
 /// One candidate crafting move ready for batch outcome pricing in [`crate::craft_advisor::eval`].
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct CandidateMove {
     pub move_id: String,
     pub short_name: String,
@@ -125,6 +130,13 @@ pub struct CandidateMove {
     pub target_slot: String,
     pub target_mod: String,
     pub cost_div: f64,
+    /// Optional explicit total expected crafting spend across all steps/retries (Divines), used by
+    /// multi-step exact Bellman MDP moves (`row.expected_remaining_div`). When `None`, `eval.rs`
+    /// computes total expected spend from `cost_div` + Bellman continuation expected spend.
+    pub total_expected_cost_div: Option<f64>,
+    /// Optional calibrated Rare outcome confidence (`0..=95`) computed directly on synthesized
+    /// target Rare items (e.g. MDP archetype targets) to prevent Normal-base confidence laundering.
+    pub outcome_confidence: Option<u8>,
     /// Zero-downside moves (`STOP`, `UNVEIL`, `FINISH`, open-slot `DESECRATE`/`EXALT`)
     /// only need `net_div >= min_craft_net_div.max(0.05)` instead of the
     /// `0.10 * downside` hurdle.

@@ -7,6 +7,12 @@
 
 #![forbid(unsafe_code)]
 
+pub mod stratify;
+use stratify::{
+    representative_bucket_entry, representative_bucket_entry_filtered,
+    representative_bucket_entry_idx,
+};
+
 use crate::craft_advisor::moves::{CandidateOutcome, OutcomeAlgebra};
 use crate::craft_advisor::synth::{
     add_two_mods_with_sides, remove_mod_and_add_with_side,
@@ -513,22 +519,6 @@ impl PoolModBaseline {
     }
 }
 
-/// Score a single candidate mod line (`midroll_text`) relative to the item's baseline value
-/// (`base_div`) using ONLY learned data from `LocalFactorModel` + `ModelOverridesFile` (plus
-/// PoE2 local defence header scaling when `Energy Shield: #` / `Armour: #` / `Evasion Rating: #`
-/// curves exist). Zero hardcoded mod tables!
-pub(crate) fn estimate_mod_value_div(
-    parsed: &ParsedItem,
-    midroll_text: &str,
-    tier: u8,
-    base_div: f64,
-    model: &LocalFactorModel,
-    overrides: &ModelOverridesFile,
-) -> f64 {
-    let baseline = PoolModBaseline::build(parsed, model, overrides);
-    estimate_mod_value_div_cached(parsed, midroll_text, tier, base_div, model, overrides, &baseline)
-}
-
 pub(crate) fn estimate_mod_value_div_cached(
     parsed: &ParsedItem,
     midroll_text: &str,
@@ -1021,133 +1011,6 @@ fn compare_scored_mods_desc(a: &ScoredPoolMod, b: &ScoredPoolMod) -> std::cmp::O
         .then_with(|| a.text.cmp(&b.text))
 }
 
-/// Zero-clone representative entry over an index slice into `dist`, matching
-/// [`representative_bucket_entry`] bit-for-bit.
-fn representative_bucket_entry_idx<'a>(
-    dist: &'a [(ScoredPoolMod, f64)],
-    idxs: &[usize],
-) -> Option<&'a ScoredPoolMod> {
-    if idxs.is_empty() {
-        return None;
-    }
-    let total_p: f64 = idxs.iter().map(|&i| dist[i].1).sum();
-    if total_p <= 1e-12 {
-        return idxs.first().map(|&i| &dist[i].0);
-    }
-    let mean_v: f64 = idxs.iter().map(|&i| dist[i].0.est_value_div * dist[i].1).sum::<f64>() / total_p;
-    idxs.iter()
-        .map(|&i| &dist[i].0)
-        .min_by(|a, b| {
-            let da = (a.est_value_div - mean_v).abs();
-            let db = (b.est_value_div - mean_v).abs();
-            let eps = 1e-9 * mean_v.abs().max(1.0);
-            let dist_ord = if (da - db).abs() <= eps {
-                std::cmp::Ordering::Equal
-            } else {
-                da.total_cmp(&db)
-            };
-            dist_ord
-                .then_with(|| b.weight.total_cmp(&a.weight))
-                .then_with(|| b.tier.cmp(&a.tier))
-                .then_with(|| a.family.cmp(&b.family))
-                .then_with(|| a.text.cmp(&b.text))
-        })
-}
-
-/// Zero-clone representative entry over an index slice filtered by a predicate (e.g. excluding a
-/// conflicting family), matching `filter().cloned().collect()` + `representative_bucket_entry`.
-fn representative_bucket_entry_filtered<'a>(
-    dist: &'a [(ScoredPoolMod, f64)],
-    idxs: Option<&[usize]>,
-    mut keep: impl FnMut(&ScoredPoolMod) -> bool,
-) -> Option<&'a ScoredPoolMod> {
-    let mut total_p = 0.0_f64;
-    let mut sum_vp = 0.0_f64;
-    let mut first: Option<&'a ScoredPoolMod> = None;
-    let mut matched: Vec<&'a ScoredPoolMod> = Vec::new();
-    match idxs {
-        Some(slice) => {
-            for &i in slice {
-                let (m, p) = &dist[i];
-                if keep(m) {
-                    if first.is_none() {
-                        first = Some(m);
-                    }
-                    total_p += *p;
-                    sum_vp += m.est_value_div * *p;
-                    matched.push(m);
-                }
-            }
-        }
-        None => {
-            for (m, p) in dist {
-                if keep(m) {
-                    if first.is_none() {
-                        first = Some(m);
-                    }
-                    total_p += *p;
-                    sum_vp += m.est_value_div * *p;
-                    matched.push(m);
-                }
-            }
-        }
-    }
-    if matched.is_empty() {
-        return None;
-    }
-    if total_p <= 1e-12 {
-        return first;
-    }
-    let mean_v = sum_vp / total_p;
-    matched.into_iter().min_by(|a, b| {
-        let da = (a.est_value_div - mean_v).abs();
-        let db = (b.est_value_div - mean_v).abs();
-        let eps = 1e-9 * mean_v.abs().max(1.0);
-        let dist_ord = if (da - db).abs() <= eps {
-            std::cmp::Ordering::Equal
-        } else {
-            da.total_cmp(&db)
-        };
-        dist_ord
-            .then_with(|| b.weight.total_cmp(&a.weight))
-            .then_with(|| b.tier.cmp(&a.tier))
-            .then_with(|| a.family.cmp(&b.family))
-            .then_with(|| a.text.cmp(&b.text))
-    })
-}
-
-/// Pick the most representative mod inside a probability slice: closest `est_value_div` to the
-/// slice's probability-weighted mean, breaking ties by highest `poe2db` roll weight (most common
-/// real roll, never an outlier rare jackpot) and deterministic text order.
-fn representative_bucket_entry(slice: &[(ScoredPoolMod, f64)]) -> Option<&ScoredPoolMod> {
-    if slice.is_empty() {
-        return None;
-    }
-    let total_p: f64 = slice.iter().map(|(_, p)| *p).sum();
-    if total_p <= 1e-12 {
-        return slice.first().map(|(e, _)| e);
-    }
-    let mean_v: f64 = slice.iter().map(|(e, p)| e.est_value_div * (*p)).sum::<f64>() / total_p;
-    slice
-        .iter()
-        .map(|(e, _)| e)
-        .min_by(|a, b| {
-            let da = (a.est_value_div - mean_v).abs();
-            let db = (b.est_value_div - mean_v).abs();
-            let eps = 1e-9 * mean_v.abs().max(1.0);
-            let dist_ord = if (da - db).abs() <= eps {
-                std::cmp::Ordering::Equal
-            } else {
-                da.total_cmp(&db)
-            };
-            dist_ord
-                .then_with(|| b.weight.total_cmp(&a.weight))
-                .then_with(|| b.tier.cmp(&a.tier))
-                .then_with(|| a.family.cmp(&b.family))
-                .then_with(|| a.text.cmp(&b.text))
-        })
-}
-
 /// What an item is worth without the mod being replaced, or as it is when nothing is.
 fn value_without(root_unified_div: f64, replacing_idx: Option<usize>, removed_factor: f64) -> f64 {
     match replacing_idx {
@@ -1380,7 +1243,6 @@ fn build_per_removal_outcomes(
             partition_pool_buckets_idx(b_dist, ref_div, base_div, branch.single_dist.as_deref());
 
         let p_top: f64 = top_idxs.iter().map(|&i| b_dist[i].1).sum();
-        let p_mid: f64 = mid_idxs.iter().map(|&i| b_dist[i].1).sum();
         let p_miss: f64 = miss_idxs.iter().map(|&i| b_dist[i].1).sum();
 
         let synth = |rep: &ScoredPoolMod| {
@@ -1409,18 +1271,18 @@ fn build_per_removal_outcomes(
                 algebra: None,
             });
         }
-        if !mid_idxs.is_empty()
-            && let Some(rep) = representative_bucket_entry_idx(b_dist, &mid_idxs)
-        {
-            outcomes.push(CandidateOutcome {
-                label: format!("Mid {}", short_snippet(&rep.text)),
-                prob: p_mid * inv_n,
-                is_hit: true,
-                synthesized_text: Some(synth(rep)),
-                extra_cost_div: 0.0,
-                fixed_value_div: None,
-                algebra: None,
-            });
+        if !mid_idxs.is_empty() {
+            for entry in stratify::stratify_mid_bucket_scaled(b_dist, &mid_idxs, inv_n) {
+                outcomes.push(CandidateOutcome {
+                    label: entry.label,
+                    prob: entry.prob * inv_n,
+                    is_hit: true,
+                    synthesized_text: Some(synth(entry.rep)),
+                    extra_cost_div: 0.0,
+                    fixed_value_div: None,
+                    algebra: None,
+                });
+            }
         }
         if !miss_idxs.is_empty()
             && let Some(rep) = representative_bucket_entry_idx(b_dist, &miss_idxs)
@@ -1999,21 +1861,25 @@ fn partition_pool_buckets_idx(
                 miss_idxs.push(idx);
             }
         }
-        let ref_top_mass: f64 = ref_dist
+        // Compute top-bucket split thresholds strictly from `ref_dist` (`single_dist` when Abyssal
+        // Echoes is active) so `2x3` Echoes uses the exact same value cutoffs as `1x3` and
+        // preserves `2x3 >= 1x3` bucket monotonicity while isolating true upper-tail jackpots
+        // (e.g. ~5% `+1 Spell Skills` at 15d) from wide lower-top mods (e.g. ~18% `+1 Minion` at 1.5d).
+        let ref_mid_empty = !ref_dist
             .iter()
-            .filter(|(e, _)| e.est_value_div >= hit_thresh)
-            .map(|(_, p)| *p)
-            .sum();
+            .any(|(e, _)| e.est_value_div >= mid_thresh && e.est_value_div < hit_thresh);
         let mut top_max = 0.0_f64;
         let mut top_min = f64::INFINITY;
+        let mut ref_top_cnt = 0usize;
         for (e, _) in ref_dist {
             if e.est_value_div >= hit_thresh {
                 top_max = top_max.max(e.est_value_div);
                 top_min = top_min.min(e.est_value_div);
+                ref_top_cnt += 1;
             }
         }
-        let wide_top = (mid_idxs.is_empty() && top_max > top_min * 1.20)
-            || (ref_top_mass > 0.45 && top_max > top_min * 1.60);
+        let wide_top = ref_top_cnt >= 2
+            && ((ref_mid_empty && top_max > top_min * 1.20) || top_max > top_min * 1.60);
         if wide_top && top_idxs.len() >= 2 {
             let split_v = (top_max * top_min).sqrt();
             let mut new_top = Vec::with_capacity(top_idxs.len());
@@ -2029,6 +1895,42 @@ fn partition_pool_buckets_idx(
                 top_idxs = new_top;
                 demoted_mid.extend(mid_idxs);
                 mid_idxs = demoted_mid;
+
+                // One additional refinement pass when `top_idxs` STILL spans > 2.20x so a rare
+                // ~10x jackpot is cleanly isolated from 1.5x-3x top mods.
+                let mut top2_max = 0.0_f64;
+                let mut top2_min = f64::INFINITY;
+                let mut ref_top2_cnt = 0usize;
+                for (e, _) in ref_dist {
+                    if e.est_value_div >= split_v {
+                        top2_max = top2_max.max(e.est_value_div);
+                        top2_min = top2_min.min(e.est_value_div);
+                        ref_top2_cnt += 1;
+                    }
+                }
+                if ref_top2_cnt >= 2 && top2_max > top2_min * 2.20 && top_idxs.len() >= 2 {
+                    let split_v2 = (top2_max * top2_min).sqrt();
+                    let mut new_top2 = Vec::with_capacity(top_idxs.len());
+                    let mut demoted_mid2 = Vec::new();
+                    for idx in top_idxs {
+                        if dist[idx].0.est_value_div >= split_v2 {
+                            new_top2.push(idx);
+                        } else {
+                            demoted_mid2.push(idx);
+                        }
+                    }
+                    if !new_top2.is_empty() && !demoted_mid2.is_empty() {
+                        top_idxs = new_top2;
+                        demoted_mid2.extend(mid_idxs);
+                        mid_idxs = demoted_mid2;
+                    } else {
+                        top_idxs = if !new_top2.is_empty() {
+                            new_top2
+                        } else {
+                            demoted_mid2
+                        };
+                    }
+                }
             } else {
                 top_idxs = if !new_top.is_empty() { new_top } else { demoted_mid };
             }
@@ -2752,47 +2654,36 @@ fn summarize_alchemy_side(
         });
     }
     let sp = summarize_single_side_for_pair(pool.clone(), base_div)?;
-    if add_count == 1 {
+    let single_summary = |sp: SingleSideSummary| -> AlchemySideSummary {
         let pick_one = |idxs: &[usize]| -> Vec<String> {
             representative_bucket_entry_idx(&sp.dist, idxs)
                 .or_else(|| representative_bucket_entry(&sp.dist))
                 .map(|m| vec![m.text.clone()])
                 .unwrap_or_default()
         };
-        return Some(AlchemySideSummary {
+        let rep_mid = stratify::pick_tail_median_lower_rep(&sp.dist, &sp.mid_idxs)
+            .or_else(|| representative_bucket_entry(&sp.dist))
+            .map(|m| vec![m.text.clone()])
+            .unwrap_or_default();
+        AlchemySideSummary {
             pool_size: sp.pool_size,
             exp_mult: sp.exp_mult,
             p_top: sp.p_top,
             p_mid: sp.p_mid,
             p_miss: sp.p_miss,
             rep_top: pick_one(&sp.top_idxs),
-            rep_mid: pick_one(&sp.mid_idxs),
+            rep_mid,
             rep_miss: pick_one(&sp.miss_idxs),
             family_odds: sp.family_odds,
             estimates: sp.estimates,
-        });
+        }
+    };
+    if add_count == 1 {
+        return Some(single_summary(sp));
     }
 
     let Some(e2) = eval_same_side_two_mod(pool, base_div) else {
-        // Fallback when pool has only 1 distinct family
-        let pick_one = |idxs: &[usize]| -> Vec<String> {
-            representative_bucket_entry_idx(&sp.dist, idxs)
-                .or_else(|| representative_bucket_entry(&sp.dist))
-                .map(|m| vec![m.text.clone()])
-                .unwrap_or_default()
-        };
-        return Some(AlchemySideSummary {
-            pool_size: sp.pool_size,
-            exp_mult: sp.exp_mult,
-            p_top: sp.p_top,
-            p_mid: sp.p_mid,
-            p_miss: sp.p_miss,
-            rep_top: pick_one(&sp.top_idxs),
-            rep_mid: pick_one(&sp.mid_idxs),
-            rep_miss: pick_one(&sp.miss_idxs),
-            family_odds: sp.family_odds,
-            estimates: sp.estimates,
-        });
+        return Some(single_summary(sp));
     };
 
     let pair_to_vec = |p: Option<(String, String)>| -> Vec<String> {
@@ -2805,8 +2696,14 @@ fn summarize_alchemy_side(
         .and_then(|(_, p)| p)
         .or_else(|| e2.mid_only.1.clone())
         .or_else(|| e2.miss_both.1.clone());
-    let mid_pair = e2.mid_only.1.clone().or_else(|| e2.miss_both.1.clone());
-    let miss_pair = e2.miss_both.1.clone().or_else(|| e2.mid_only.1.clone());
+    let mid_pair = stratify::pick_conservative_mid_pair_idx(
+        &sp.dist,
+        &sp.mid_idxs,
+        &sp.miss_idxs,
+        sp.p_mid >= 2.0 * sp.p_miss,
+    )
+    .or_else(|| e2.miss_both.1.clone());
+    let miss_pair = e2.miss_both.1.clone().or_else(|| mid_pair.clone());
 
     let p2_top = (e2.both_top.0 + e2.top_mid.0 + e2.top_miss.0).clamp(0.0, 1.0);
     let p2_miss = e2.miss_both.0.clamp(0.0, 1.0);
@@ -3019,7 +2916,7 @@ pub fn evaluate_alchemy_move(
         outcomes.push(CandidateOutcome {
             label: make_label("Mid", &mid_mods),
             prob: p_mid,
-            is_hit: true,
+            is_hit: false,
             synthesized_text: Some(synth_rare(&mid_mods)),
             extra_cost_div: 0.0,
             fixed_value_div: None,
@@ -3626,7 +3523,13 @@ fn summarize_pool_move(
     let (top_idxs, mid_idxs, miss_idxs) =
         partition_pool_buckets_idx(dist, ref_div, base_div, single_dist_for_quantiles);
 
-    let mut outcomes: Vec<CandidateOutcome> = Vec::with_capacity(3);
+    let synth_mod = |rep: &ScoredPoolMod| {
+        remove_mod_and_add_with_side(
+            item_text, parsed, rep.replaces, Some(&rep.text), Some(rep.side),
+            false, mark_fractured, mark_desecrated || rep.is_desecrated,
+        )
+    };
+    let mut outcomes: Vec<CandidateOutcome> = Vec::with_capacity(6);
     let mut top_mod_text: Option<String> = None;
     let mut top_prob = 0.0_f64;
     if !top_idxs.is_empty() {
@@ -3638,16 +3541,7 @@ fn summarize_pool_move(
                 label: format!("{verb_label} {}", short_snippet(&rep.text)),
                 prob: p_top,
                 is_hit: true,
-                synthesized_text: Some(remove_mod_and_add_with_side(
-                    item_text,
-                    parsed,
-                    rep.replaces,
-                    Some(&rep.text),
-                    Some(rep.side),
-                    false,
-                    mark_fractured,
-                    mark_desecrated || rep.is_desecrated,
-                )),
+                synthesized_text: Some(synth_mod(rep)),
                 extra_cost_div: 0.0,
                 fixed_value_div: None,
                 algebra: None,
@@ -3657,24 +3551,16 @@ fn summarize_pool_move(
     let mut mid_mod_text: Option<String> = None;
     let mut mid_prob = 0.0_f64;
     if !mid_idxs.is_empty() {
-        let p_mid: f64 = mid_idxs.iter().map(|&i| dist[i].1).sum();
-        if let Some(rep) = representative_bucket_entry_idx(dist, &mid_idxs) {
-            mid_mod_text = Some(rep.text.clone());
-            mid_prob = p_mid;
+        mid_prob = mid_idxs.iter().map(|&i| dist[i].1).sum();
+        for entry in stratify::stratify_mid_bucket(dist, &mid_idxs) {
+            if mid_mod_text.is_none() {
+                mid_mod_text = Some(entry.rep.text.clone());
+            }
             outcomes.push(CandidateOutcome {
-                label: format!("Mid {}", short_snippet(&rep.text)),
-                prob: p_mid,
+                label: entry.label,
+                prob: entry.prob,
                 is_hit: true,
-                synthesized_text: Some(remove_mod_and_add_with_side(
-                    item_text,
-                    parsed,
-                    rep.replaces,
-                    Some(&rep.text),
-                    Some(rep.side),
-                    false,
-                    mark_fractured,
-                    mark_desecrated || rep.is_desecrated,
-                )),
+                synthesized_text: Some(synth_mod(entry.rep)),
                 extra_cost_div: 0.0,
                 fixed_value_div: None,
                 algebra: None,
@@ -3698,16 +3584,7 @@ fn summarize_pool_move(
                 label: format!("Miss {}", short_snippet(&rep.text)),
                 prob: p_miss,
                 is_hit: false,
-                synthesized_text: Some(remove_mod_and_add_with_side(
-                    item_text,
-                    parsed,
-                    rep.replaces,
-                    Some(&rep.text),
-                    Some(rep.side),
-                    false,
-                    mark_fractured,
-                    mark_desecrated || rep.is_desecrated,
-                )),
+                synthesized_text: Some(synth_mod(rep)),
                 extra_cost_div: 0.0,
                 fixed_value_div: None,
                 algebra: Some(OutcomeAlgebra::RemoveModFactor {
@@ -4332,6 +4209,252 @@ Item Level: 82
         assert!(
             p_removed_ms >= 0.25,
             "removing 35% MS must keep ~1/3 probability mass (never erased by pooled bucketing), got {p_removed_ms}"
+        );
+    }
+
+    #[test]
+    fn representative_bucket_entry_prefers_ordinary_filler_over_t1_jackpot_on_1step_ties() {
+        let mk = |family: &str, text: &str, tier: u8, weight: f64, est_value_div: f64| ScoredPoolMod {
+            family: family.to_string(),
+            text: text.to_string(),
+            tier,
+            ilvl: 60,
+            weight,
+            weight_known: true,
+            catalyst_mask: 0,
+            is_lord: false,
+            is_desecrated: false,
+            side: "prefix",
+            est_value_div,
+            replaces: None,
+        };
+
+        // Case 1: Broad merged `Mid` bucket (`>= 3` mods, `total_p = 0.20 >= 0.08`) on a 1-step
+        // flat weapon (`~0.015d`): rare T2 `162% increased Physical Damage` sorts alphabetically
+        // first (`A_LocalIncreasedPhysicalDamagePercent`) and has equal weight, yet ordinary
+        // `tier >= 3` filler MUST be chosen so Hop-2 continuation never multiplies a 1% jackpot by 20%!
+        let dist: Vec<(ScoredPoolMod, f64)> = vec![
+            (
+                mk(
+                    "A_LocalIncreasedPhysicalDamagePercent",
+                    "162% increased Physical Damage",
+                    2,
+                    1000.0,
+                    0.0150,
+                ),
+                0.01,
+            ),
+            (
+                mk("M_AddedFireDamage", "Adds 8 to 16 Fire Damage", 4, 1000.0, 0.0150),
+                0.095,
+            ),
+            (
+                mk("Z_LocalAccuracyRating", "+45 to Accuracy Rating", 6, 800.0, 0.0150),
+                0.095,
+            ),
+        ];
+        let idxs = [0usize, 1, 2];
+
+        let rep_slice = representative_bucket_entry(&dist).expect("slice rep");
+        let rep_idx = representative_bucket_entry_idx(&dist, &idxs).expect("idx rep");
+        let rep_filt = representative_bucket_entry_filtered(&dist, Some(&idxs), |_| true)
+            .expect("filtered rep");
+
+        assert_eq!(rep_slice.text, rep_idx.text);
+        assert_eq!(rep_slice.text, rep_filt.text);
+        assert!(
+            rep_slice.tier >= 3 && !rep_slice.text.contains("Physical Damage"),
+            "merged 20% Mid bucket must pick worst-tier ordinary filler (T6 Accuracy), NOT T2 162% Phys; got T{} {}",
+            rep_slice.tier,
+            rep_slice.text
+        );
+        assert_eq!(rep_slice.tier, 6, "tie-break must prefer worst tier rank first (T6 > T4 > T2)");
+
+        // Case 2: Even when a rare T1/T2 jackpot sits slightly closer to `mean_v` (within 15% of
+        // `mean_v`), a broad merged bucket (`>= 3` mods, `>= 8%` mass) still picks ordinary `tier >= 3`!
+        let dist_near: Vec<(ScoredPoolMod, f64)> = vec![
+            (
+                mk(
+                    "LocalIncreasedPhysicalDamagePercent",
+                    "175% increased Physical Damage",
+                    1,
+                    500.0,
+                    0.0150,
+                ),
+                0.01,
+            ),
+            (
+                mk("AddedColdDamage", "Adds 6 to 12 Cold Damage", 5, 1000.0, 0.0158),
+                0.095,
+            ),
+            (
+                mk("LocalAccuracyRating", "+30 to Accuracy Rating", 6, 1000.0, 0.0142),
+                0.095,
+            ),
+        ];
+        let rep_near = representative_bucket_entry_idx(&dist_near, &idxs).expect("near rep");
+        assert!(
+            rep_near.tier >= 3,
+            "broad merged bucket must still prefer tier >= 3 within 15% of mean_v over T1 jackpot, got T{} {}",
+            rep_near.tier,
+            rep_near.text
+        );
+    }
+
+    #[test]
+    fn bug9_wide_top_bucket_isolates_focus_spell_skills_jackpot_and_preserves_echoes_monotonicity() {
+        let focus_db_json = r#"{
+          "Focus": {
+            "prefix": [
+              {"family":"BaseLocalDefences","tags":["defences"],"tiers":[
+                {"ilvl":70,"weight":1000,"str":"+(65—70) to maximum Energy Shield","name":"Incandescent"}
+              ]},
+              {"family":"IncreasedMana","tags":["mana"],"tiers":[
+                {"ilvl":60,"weight":1000,"str":"+(80—89) to maximum Mana","name":"Opalescent"}
+              ]},
+              {"family":"IncreaseSocketedGemLevel","tags":["caster","gem"],"tiers":[
+                {"ilvl":65,"weight":500,"str":"+1 to Level of all Spell Skills","name":"Mage's"}
+              ]},
+              {"family":"DefencesPercent","tags":["defences"],"tiers":[
+                {"ilvl":65,"weight":2000,"str":"(80—95)% increased Energy Shield","name":"Unfaltering"}
+              ]},
+              {"family":"SpellDamage","tags":["caster","damage"],"tiers":[
+                {"ilvl":60,"weight":3000,"str":"(55—69)% increased Spell Damage","name":"Runic"}
+              ]},
+              {"family":"BaseLocalDefencesAndMana","tags":["defences","mana"],"tiers":[
+                {"ilvl":60,"weight":3000,"str":"(35—40)% increased Energy Shield+(35—40) to maximum Mana","name":"Seraphim's"}
+              ]},
+              {"family":"AddedColdDamageToSpells","tags":["caster","cold"],"tiers":[
+                {"ilvl":60,"weight":3000,"str":"(35—45)% increased Cold Damage","name":"Glacial"}
+              ]},
+              {"family":"AddedFireDamageToSpells","tags":["caster","fire"],"tiers":[
+                {"ilvl":60,"weight":3000,"str":"(35—45)% increased Fire Damage","name":"Scorching"}
+              ]},
+              {"family":"AddedLightningDamageToSpells","tags":["caster","lightning"],"tiers":[
+                {"ilvl":60,"weight":3000,"str":"(35—45)% increased Lightning Damage","name":"Crackling"}
+              ]}
+            ],
+            "suffix": [],
+            "desecrated_prefix": [
+              {"ilvl":65,"weight":1,"weight_known":false,"family":"MinionSkillLevel","tags":["minion","gem"],"str":"+1 to Level of all Minion Skills"},
+              {"ilvl":65,"weight":1,"weight_known":false,"family":"DesecChaos","tags":["caster","chaos"],"str":"(35—45)% increased Chaos Damage"},
+              {"ilvl":65,"weight":1,"weight_known":false,"family":"DesecPhys","tags":["caster"],"str":"(35—45)% increased Physical Damage"}
+            ],
+            "desecrated_suffix": []
+          }
+        }"#;
+        let pdb = Poe2Db::load_from_str(focus_db_json).expect("load focus test db");
+        let focus_txt = "\
+Item Class: Foci
+Rarity: Rare
+Fate Ward
+Tasalian Focus
+--------
+Energy Shield: 158 (augmented)
+--------
+Sockets: S
+--------
+Item Level: 81
+--------
++67 to maximum Energy Shield
++84 to maximum Mana";
+        let parsed = poe2_craft_solver::parse_poe2_item(focus_txt, &pdb).expect("parse focus");
+        let model = LocalFactorModel::default();
+        let mut overrides = ModelOverridesFile::default();
+        let slot_ov = overrides.mod_mult_overrides.entry("Focus".into()).or_default();
+        // +1 Spell Skills = 15x jackpot (~5% draw odds), +1 Minion Skills = 1.5x desecrated mod
+        // (~18% draw odds), DefencesPercent = 1.05x mid mod -> both +1 Spell and +1 Minion clear
+        // hit_thresh (1.15d), yet wide Top split MUST isolate +1 Spell Skills at its true <10% odds!
+        slot_ov.insert("+# to Level of all Spell Skills".into(), 15.0);
+        slot_ov.insert("+# to Level of all Minion Skills".into(), 1.5);
+        slot_ov.insert("#% increased Energy Shield".into(), 1.05);
+
+        let ev_1x3 = evaluate_normal_pool_move(
+            &parsed,
+            focus_txt,
+            "prefix",
+            0,
+            WELL_CHOICES,
+            true,
+            None,
+            1.0,
+            false,
+            true,
+            "Desecrate",
+            &pdb,
+            &model,
+            &overrides,
+            1.0,
+        )
+        .expect("1x3 desecrate eval");
+
+        let top_1x3 = &ev_1x3.outcomes[0];
+        assert!(
+            top_1x3.label.contains("Spell Skills"),
+            "Top outcome must represent the +1 Spell Skills jackpot, got '{}'",
+            top_1x3.label
+        );
+        assert!(
+            top_1x3.prob < 0.10,
+            "Bug 9 regression: +1 Spell Skills MUST be isolated at its true ~5-6% probability (<10%), NOT collapsed with +1 Minion into a ~23% bucket! Got prob={:.4} (outcomes={:?})",
+            top_1x3.prob,
+            ev_1x3.outcomes.iter().map(|o| (&o.label, o.prob)).collect::<Vec<_>>()
+        );
+
+        let ev_2x3 = evaluate_well_with_echoes_move(
+            &parsed,
+            focus_txt,
+            "prefix",
+            0,
+            None,
+            1.0,
+            "Echo Desecrate",
+            &pdb,
+            &model,
+            &overrides,
+            1.0,
+        )
+        .expect("2x3 echoes desecrate eval");
+        let top_2x3 = &ev_2x3.outcomes[0];
+        assert!(
+            top_2x3.prob > top_1x3.prob && top_2x3.prob < 0.18,
+            "Echoes 2x3 must preserve 2x3 > 1x3 monotonicity on the same isolated Spell Skills threshold (1x3={:.4}, 2x3={:.4})",
+            top_1x3.prob,
+            top_2x3.prob
+        );
+        assert!(
+            ev_2x3.local_ev_div >= ev_1x3.local_ev_div - 1e-6,
+            "Echoes 2x3 local_ev_div ({:.4}) must be >= 1x3 ({:.4})",
+            ev_2x3.local_ev_div,
+            ev_1x3.local_ev_div
+        );
+
+        // Also verify pick_representative_from_entries excludes > 1.35 * mean_v upper-tail outliers
+        // on broad merged buckets (`entries.len() >= 3 && total_p >= 0.08`).
+        let mk = |fam: &str, txt: &str, val: f64| ScoredPoolMod {
+            family: fam.into(),
+            text: txt.into(),
+            tier: 1,
+            ilvl: 65,
+            weight: 500.0,
+            weight_known: true,
+            catalyst_mask: 0,
+            is_lord: false,
+            is_desecrated: false,
+            side: "prefix",
+            est_value_div: val,
+            replaces: None,
+        };
+        let broad = vec![
+            (mk("Spell", "+1 to Level of all Spell Skills", 15.0), 0.04),
+            (mk("Minion", "+1 to Level of all Minion Skills", 1.5), 0.18),
+            (mk("Chaos", "40% increased Chaos Damage", 1.4), 0.18),
+        ];
+        let rep = representative_bucket_entry(&broad).expect("broad rep");
+        assert!(
+            !rep.text.contains("Spell Skills"),
+            "broad merged bucket must NOT pick > 1.35*mean upper-tail outlier (+1 Spell Skills), got {}",
+            rep.text
         );
     }
 }

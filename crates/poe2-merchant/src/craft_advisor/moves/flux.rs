@@ -84,6 +84,7 @@ pub(super) fn void_flux(ctx: &MoveContext, warnings: &mut Vec<String>) -> Option
         outcomes,
         plan_steps,
         top_mod_odds: Vec::new(),
+        ..Default::default()
     })
 }
 
@@ -172,6 +173,7 @@ pub(super) fn elemental_flux_hybrid(
                 "Apply {flux_name} to convert Desecrated hybrid resistance to {target_ele} and Chaos Resistances (enables matching Catalyst scaling on both stats)"
             )],
             top_mod_odds: Vec::new(),
+            ..Default::default()
         });
     }
     moves

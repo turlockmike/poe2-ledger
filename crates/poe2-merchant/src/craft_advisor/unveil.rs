@@ -11,7 +11,7 @@
 #![forbid(unsafe_code)]
 
 use crate::craft_advisor::eval::{
-    CollectedOutcomes, MAX_CONTINUATION_OUTCOMES, price_outcome_texts_with_loaded_model,
+    CollectedOutcomes, MAX_CONTINUATION_OUTCOMES, price_outcome_texts_with_loaded_model_and_cpd,
     prune_dominated_candidates, score_candidates_with_batch_prices,
 };
 use crate::craft_advisor::moves::{
@@ -463,11 +463,11 @@ pub fn evaluate_well_unveil_options_v3(
     let local_model = load_local_factor_model_cached_arc(ctx.league_dir, ctx.league);
     let overrides = load_model_overrides_cached_arc(ctx.league_dir);
     evaluate_well_unveil_options_v3_with_evaluator(base_item_text, options, ctx, |texts| {
-        price_outcome_texts_with_loaded_model(
+        price_outcome_texts_with_loaded_model_and_cpd(
             texts,
             &local_model,
             &overrides,
-            ctx.prices.effective_epd(),
+            ctx.prices.effective_epd(), ctx.prices.effective_cpd(),
             ctx.pdb,
         )
     })

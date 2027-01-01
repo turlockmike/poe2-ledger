@@ -86,6 +86,7 @@ pub(super) fn whittle_with_mode(
                 outcomes: ev.outcomes,
                 plan_steps,
                 top_mod_odds: ev.top_mod_odds,
+                ..Default::default()
             });
         }
 
@@ -124,6 +125,7 @@ pub(super) fn whittle_with_mode(
                 outcomes: ev.outcomes,
                 plan_steps,
                 top_mod_odds: ev.top_mod_odds,
+                ..Default::default()
             });
         }
     }
@@ -235,6 +237,7 @@ pub(super) fn whittle_with_mode(
                     outcomes: ev.outcomes,
                     plan_steps,
                     top_mod_odds: ev.top_mod_odds,
+                    ..Default::default()
                 });
             }
         }
@@ -310,6 +313,7 @@ pub(super) fn fractured_lone_mod_chaos_with_mode(
             outcomes: ev.outcomes,
             plan_steps,
             top_mod_odds: ev.top_mod_odds,
+            ..Default::default()
         });
     }
     moves
@@ -487,6 +491,7 @@ pub(super) fn annul_rare_with_mode(
             outcomes,
             plan_steps: vec![step],
             top_mod_odds: Vec::new(),
+            ..Default::default()
         });
     }
 
@@ -614,6 +619,7 @@ pub(super) fn fracturing_orb(
             ]
         },
         top_mod_odds: Vec::new(),
+        ..Default::default()
     })
 }
 

@@ -146,6 +146,7 @@ fn cycle(
         outcomes: vec![CandidateOutcome::certain(label, hit.synthesized_text.clone())],
         plan_steps,
         top_mod_odds: ev.top_mod_odds,
+        ..Default::default()
     })
 }
 

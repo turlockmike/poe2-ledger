@@ -691,7 +691,9 @@ pub fn finishing_cost_preserving_non_iron_runes_div(
 /// header defences/DPS so `poe2price -m` values it on the same finished basis as live Trade2 comps.
 ///
 /// Returns `None` when the item is already finished (`quality >= 20` and no empty defence sockets),
-/// corrupted, Unique, or has no local armour/weapon defences to project.
+/// corrupted, non-Rare (`Normal` / `Magic` / `Unique` — nobody spends `Armourer's Scraps` +
+/// `Greater Iron Runes` to finish a Normal/Magic base for sale as Magic), or has no local
+/// armour/weapon defences to project.
 pub fn project_unfinished_defences_for_poe2price(
     item_text: &str,
     parsed: &poe2_craft_solver::ParsedItem,
@@ -717,7 +719,10 @@ fn project_defences_for_poe2price_inner(
     parsed: &poe2_craft_solver::ParsedItem,
     perfect_runes: bool,
 ) -> Option<(String, u8)> {
-    if parsed.corrupted || parsed.rarity.eq_ignore_ascii_case("Unique") {
+    // Only project Q20 + Iron Rune finishing onto uncorrupted Rare items: projecting Rare
+    // finishing defences onto Normal/Magic items inflates T5 Magic bases along the Rare ES/DPS
+    // curve (Bug 20).
+    if parsed.corrupted || !parsed.rarity.eq_ignore_ascii_case("Rare") {
         return None;
     }
 

@@ -21,7 +21,7 @@ use poe2_craft_solver::estimates::{
     catalyst_weight_multiplier, expected_catalysts_for_quality,
 };
 use poe2_craft_solver::orbs::ABYSSAL_LORD_OMENS;
-use poe2_craft_solver::poe2db::{EssenceMod, Poe2Db, PooledTier};
+use poe2_craft_solver::poe2db::{EssenceMod, Poe2Db, PooledTier, normalize_mod_template};
 use poe2_craft_solver::solver::{CATALYST_SPECS, SolverPrices};
 use poe2_craft_solver::state::{
     CAT_ARMOUR, CAT_JEWEL, CAT_JEWELLERY, CAT_QUIVER, CAT_WEAPON, RARITY_MAGIC, RARITY_NORMAL,
@@ -507,6 +507,11 @@ struct CompiledTarget {
     families_lower: Vec<String>,
     /// Original / expanded family strings used to seed representative blocked sets.
     families_canonical: Vec<String>,
+    /// Normalized stat templates (`normalize_mod_template(&tier.text)`) present in the slot's
+    /// core pool for this target. When non-empty, `desecrated_only` tiers sharing the same GGG
+    /// family name (e.g. `IncreaseSocketedGemLevel`: `+1 Minion Skills` vs `+1 Spell Skills` on
+    /// Focus) only satisfy this target if their normalized stat template matches a core template.
+    core_templates: HashSet<String>,
     max_tier: Option<u8>,
     allow_desecrated: bool,
     allow_essence: bool,
@@ -525,7 +530,16 @@ impl CompiledTarget {
         {
             return false;
         }
-        self.matches_family(&tier.family)
+        if !self.matches_family(&tier.family) {
+            return false;
+        }
+        if tier.desecrated_only && !self.core_templates.is_empty() {
+            let tmpl = normalize_mod_template(&tier.text);
+            if !self.core_templates.contains(&tmpl) {
+                return false;
+            }
+        }
+        true
     }
 }
 
@@ -851,6 +865,7 @@ impl<'a> CraftMdpBuilder<'a> {
                 side: t.side,
                 families_lower,
                 families_canonical,
+                core_templates: HashSet::new(),
                 max_tier: t.max_tier.filter(|&v| v > 0),
                 allow_desecrated: t.allow_desecrated,
                 allow_essence: t.allow_essence,
@@ -1025,6 +1040,26 @@ impl<'a> CraftMdpBuilder<'a> {
         let empty = HashSet::new();
         let (p_pool, _) = db.build_mod_pool(&slot_key, "prefix", 0, spec.ilvl, &empty);
         let (s_pool, _) = db.build_mod_pool(&slot_key, "suffix", 0, spec.ilvl, &empty);
+
+        // Populate `core_templates` for each target from the slot's core pool so Desecrated-only
+        // modifiers sharing a generic GGG family name (`IncreaseSocketedGemLevel`) but rolling a
+        // DIFFERENT stat (`+1 Minion Skills` vs `+1 Spell Skills`) never falsely satisfy a core
+        // target, while identical-stat Desecrated mods and Desecrated-only families remain allowed.
+        for t in &mut targets {
+            let pool = if t.side == AffixSide::Prefix {
+                &p_pool
+            } else {
+                &s_pool
+            };
+            for tier in pool {
+                if !tier.desecrated_only && t.matches_tier(tier) {
+                    let tmpl = normalize_mod_template(&tier.text);
+                    if !tmpl.is_empty() {
+                        t.core_templates.insert(tmpl);
+                    }
+                }
+            }
+        }
 
         // Identify targets exclusively produced by `Essence of the Breach` (`{ Fractured, Crafted }`)
         // purely from `slot_db` (zero hardcoding): once present, these hits are always fractured and
@@ -3570,9 +3605,21 @@ fn essence_matches_target_in(
         return false;
     }
     if let Some(limit) = target.max_tier {
+        let side_s = side_to_str(ess_side);
         let (_, _, resolved_tier) =
-            db.lookup_mod_meta_with_tier(slot_key, side_to_str(ess_side), "", &ess.text, false);
-        if resolved_tier > 0 && resolved_tier > limit {
+            db.lookup_mod_meta_with_tier(slot_key, side_s, "", &ess.text, false);
+        if resolved_tier > 0 {
+            return resolved_tier <= limit;
+        }
+        if let Some(slot_db) = db.slot_db(slot_key)
+            && !slot_db.tierless_mod_meets_core_max_tier(
+                side_s,
+                &ess.family,
+                &ess.text,
+                ess.ilvl,
+                limit,
+            )
+        {
             return false;
         }
     }
@@ -5755,6 +5802,421 @@ mod tests {
                 }) if side == "prefix"
             ),
             "3 Prefix targets on max_p_override=2 must error with TooManyTargetSlots"
+        );
+    }
+
+    #[test]
+    fn lesser_and_greater_essence_of_enhancement_do_not_satisfy_t1_defences_percent_target() {
+        let json = r#"{
+            "Focus": {
+                "prefix": [
+                    {
+                        "family": "DefencesPercent",
+                        "tags": ["defences", "energy_shield"],
+                        "tiers": [
+                            {"ilvl": 65, "weight": 600, "str": "(92—100)% increased Energy Shield", "name": "Unassailable"},
+                            {"ilvl": 60, "weight": 1000, "str": "(80—91)% increased Energy Shield", "name": "Indomitable"},
+                            {"ilvl": 54, "weight": 1000, "str": "(68—79)% increased Energy Shield", "name": "Dauntless"},
+                            {"ilvl": 46, "weight": 1000, "str": "(56—67)% increased Energy Shield", "name": "Fearless"},
+                            {"ilvl": 16, "weight": 1000, "str": "(27—42)% increased Energy Shield", "name": "Strong-Willed"}
+                        ]
+                    },
+                    {
+                        "family": "IncreasedMana",
+                        "tags": ["mana"],
+                        "tiers": [
+                            {"ilvl": 70, "weight": 1000, "str": "+(150—164) to maximum Mana", "name": "Blue"}
+                        ]
+                    }
+                ],
+                "suffix": [
+                    {
+                        "family": "Intelligence",
+                        "tags": ["attribute"],
+                        "tiers": [
+                            {"ilvl": 66, "weight": 1000, "str": "+(28—33) to Intelligence", "name": "of the Genius"}
+                        ]
+                    }
+                ],
+                "essence": [
+                    {"gen": "prefix", "ilvl": 16, "name": "Lesser Essence of Enhancement", "family": "DefencesPercent", "str": "(27—42)% increased Armour, Evasion and Energy Shield"},
+                    {"gen": "prefix", "ilvl": 46, "name": "Essence of Enhancement", "family": "DefencesPercent", "str": "(56—67)% increased Armour, Evasion and Energy Shield"},
+                    {"gen": "prefix", "ilvl": 54, "name": "Greater Essence of Enhancement", "family": "DefencesPercent", "str": "(68—79)% increased Armour, Evasion and Energy Shield"}
+                ]
+            },
+            "Gloves (INT)": {
+                "prefix": [
+                    {
+                        "family": "DefencesPercent",
+                        "tags": ["defences", "energy_shield"],
+                        "tiers": [
+                            {"ilvl": 65, "weight": 600, "str": "(92—100)% increased Energy Shield", "name": "Unassailable"}
+                        ]
+                    }
+                ],
+                "suffix": [
+                    {
+                        "family": "ChaosResistance",
+                        "tags": ["chaos", "resistance"],
+                        "tiers": [
+                            {"ilvl": 75, "weight": 400, "str": "+(23—25)% to Chaos Resistance", "name": "of Expulsion"}
+                        ]
+                    }
+                ],
+                "essence": [
+                    {"gen": "prefix", "ilvl": 16, "name": "Lesser Essence of Enhancement", "family": "DefencesPercent", "str": "(27—42)% increased Armour, Evasion and Energy Shield"},
+                    {"gen": "prefix", "ilvl": 54, "name": "Greater Essence of Enhancement", "family": "DefencesPercent", "str": "(68—79)% increased Armour, Evasion and Energy Shield"}
+                ],
+                "perfect_essence": [
+                    {"gen": "suffix", "ilvl": 1, "name": "Essence of Horror", "family": "SoulCore", "str": "60% increased effect of Socketed Augment Items"}
+                ]
+            },
+            "Ring": {
+                "prefix": [
+                    {
+                        "family": "IncreasedLife",
+                        "tags": ["life"],
+                        "tiers": [
+                            {"ilvl": 75, "weight": 600, "str": "+(80—89) to maximum Life", "name": "Athlete's"}
+                        ]
+                    }
+                ],
+                "suffix": [
+                    {
+                        "family": "ChaosResistance",
+                        "tags": ["chaos", "resistance"],
+                        "tiers": [
+                            {"ilvl": 75, "weight": 400, "str": "+(23—25)% to Chaos Resistance", "name": "of Expulsion"}
+                        ]
+                    }
+                ],
+                "perfect_essence": [
+                    {"gen": "prefix", "ilvl": 72, "name": "Essence of the Breach", "family": "LocalMaximumQuality", "str": "+20% to Maximum Quality"}
+                ]
+            }
+        }"#;
+        let db = Poe2Db::load_from_str(json).expect("load db");
+        let focus_db = db.slot_db("Focus").unwrap();
+        let lesser_enh = &focus_db.essence[0];
+        let normal_enh = &focus_db.essence[1];
+        let greater_enh = &focus_db.essence[2];
+
+        let mk_target = |side: AffixSide, fam: &str, max_tier: Option<u8>| CompiledTarget {
+            label: fam.to_string(),
+            side,
+            families_lower: vec![fam.to_ascii_lowercase()],
+            families_canonical: vec![fam.to_string()],
+            core_templates: HashSet::new(),
+            max_tier,
+            allow_desecrated: true,
+            allow_essence: true,
+        };
+
+        let t1_def = mk_target(AffixSide::Prefix, "DefencesPercent", Some(1));
+        let t2_def = mk_target(AffixSide::Prefix, "DefencesPercent", Some(2));
+        let t3_def = mk_target(AffixSide::Prefix, "DefencesPercent", Some(3));
+        let any_def = mk_target(AffixSide::Prefix, "DefencesPercent", None);
+
+        assert!(
+            !essence_matches_target_in(&db, "Focus", lesser_enh, &t1_def),
+            "Lesser Essence of Enhancement (27-42%) must NOT satisfy T1 DefencesPercent (92-100%)"
+        );
+        assert!(
+            !essence_matches_target_in(&db, "Focus", normal_enh, &t1_def),
+            "Normal Essence of Enhancement (56-67%) must NOT satisfy T1 DefencesPercent"
+        );
+        assert!(
+            !essence_matches_target_in(&db, "Focus", greater_enh, &t1_def),
+            "Greater Essence of Enhancement (68-79%) must NOT satisfy T1 DefencesPercent"
+        );
+        assert!(
+            !essence_matches_target_in(&db, "Focus", greater_enh, &t2_def),
+            "Greater Essence of Enhancement (68-79%) must NOT satisfy T2 DefencesPercent (80-91%)"
+        );
+        assert!(
+            essence_matches_target_in(&db, "Focus", greater_enh, &t3_def),
+            "Greater Essence of Enhancement (68-79%) SHOULD satisfy T3 DefencesPercent (68-79%)"
+        );
+        assert!(
+            !essence_matches_target_in(&db, "Focus", lesser_enh, &t3_def),
+            "Lesser Essence of Enhancement (27-42%) must NOT satisfy T3 DefencesPercent (68-79%)"
+        );
+        assert!(
+            essence_matches_target_in(&db, "Focus", lesser_enh, &any_def),
+            "Untiered (max_tier=None) DefencesPercent target still accepts Lesser Enhancement"
+        );
+
+        // Essence-exclusive families with NO core tiers in slot_db MUST still pass with max_tier=Some(1).
+        let gloves_db = db.slot_db("Gloves (INT)").unwrap();
+        let horror = &gloves_db.perfect_essence[0];
+        let t1_horror = mk_target(AffixSide::Suffix, "SoulCore", Some(1));
+        assert!(
+            essence_matches_target_in(&db, "Gloves (INT)", horror, &t1_horror),
+            "Essence of Horror (SoulCore) must remain eligible even with max_tier=Some(1)"
+        );
+        assert!(
+            !essence_matches_target_in(&db, "Gloves (INT)", &gloves_db.essence[0], &t1_def),
+            "Gloves Lesser Essence of Enhancement must NOT satisfy T1 DefencesPercent"
+        );
+
+        let ring_db = db.slot_db("Ring").unwrap();
+        let breach = &ring_db.perfect_essence[0];
+        let t1_breach = mk_target(AffixSide::Prefix, "LocalMaximumQuality", Some(1));
+        assert!(
+            essence_matches_target_in(&db, "Ring", breach, &t1_breach),
+            "Essence of the Breach (LocalMaximumQuality) must remain eligible with max_tier=Some(1)"
+        );
+
+        // End-to-end MDP sanity check: solving for Focus T1 DefencesPercent must NOT pick Enhancement.
+        let mut pr = SolverPrices::empty(20.0, 200.0);
+        pr.insert("Orb of Transmutation", 0.01);
+        pr.insert("Greater Orb of Transmutation", 0.05);
+        pr.insert("Perfect Orb of Transmutation", 0.5);
+        pr.insert("Orb of Augmentation", 0.01);
+        pr.insert("Greater Orb of Augmentation", 0.05);
+        pr.insert("Perfect Orb of Augmentation", 0.5);
+        pr.insert("Regal Orb", 0.05);
+        pr.insert("Greater Regal Orb", 0.2);
+        pr.insert("Perfect Regal Orb", 1.0);
+        pr.insert("Lesser Essence of Enhancement", 0.01);
+        pr.insert("Essence of Enhancement", 0.02);
+        pr.insert("Greater Essence of Enhancement", 0.05);
+        pr.insert("Orb of Annulment", 2.0);
+        pr.insert("Chaos Orb", 1.0);
+        let spec = MdpSpec {
+            name: "Focus T1 ES%".into(),
+            slot_key: "Focus".into(),
+            ilvl: 82,
+            start_rarity: StartRarity::Normal,
+            start_hits: Vec::new(),
+            start_junk_p: 0,
+            start_junk_s: 0,
+            start_desec_state: DESEC_NONE,
+            start_fractured: FRAC_NONE,
+            start_crafted_used: false,
+            targets: vec![TargetModSpec {
+                label: "T1 %ES".into(),
+                side: AffixSide::Prefix,
+                families: vec!["DefencesPercent".into()],
+                max_tier: Some(1),
+                allow_desecrated: false,
+                allow_essence: true,
+            }],
+            recovery: RecoveryConfig {
+                base_cost_div: 0.10,
+                recycle_3_to_1: false,
+                corrupted: false,
+                reforge_fee_div: 0.0,
+                bailout_value_div: 0.0,
+                partial_hit_resale_div: Default::default(),
+            },
+            market_price_div: Some(5.0),
+            allow_catalysts: false,
+            allow_desecrate: false,
+            allow_lord_omens: false,
+            allow_annul: true,
+            allow_chaos: true,
+            allow_omen_of_light: false,
+            allow_essences: true,
+            allow_fracture: false,
+            side_split: false,
+            rollouts: 0,
+            seed: 1,
+            max_states: Some(4_000),
+            max_p_override: 0,
+            max_s_override: 0,
+        };
+        let (_sol, policy) = solve_mdp_with_full_policy(&db, &spec, &pr).expect("solve Focus T1");
+        for row in policy.values() {
+            assert!(
+                !row.action.contains("Essence of Enhancement"),
+                "Focus T1 DefencesPercent MDP must NEVER select Essence of Enhancement, got: {}",
+                row.action
+            );
+        }
+    }
+
+    #[test]
+    fn desecrated_mod_with_different_stat_template_does_not_satisfy_core_family_target() {
+        // Real PoE2 1.0 Focus fixture:
+        // - Core prefix `IncreaseSocketedGemLevel` = `+1 to Level of all Spell Skills`
+        // - Desecrated prefix `IncreaseSocketedGemLevel` = `+1 to Level of all Minion Skills`
+        // - Core prefix `DefencesPercent` = `(74-100)% increased Energy Shield`
+        // - Desecrated prefix `DefencesPercent` = `(85-100)% increased Energy Shield` (SAME stat!)
+        // - Desecrated-only prefix `DesecratedFocusExclusive` (no core tiers -> allowed!)
+        let db_with_desec_minion = Poe2Db::load_from_str(
+            r#"{
+              "Focus": {
+                "prefix": [
+                  {"family": "IncreaseSocketedGemLevel", "tiers": [
+                    {"ilvl": 5, "weight": 500, "str": "+1 to Level of all Spell Skills", "name": "Mage's"}
+                  ]},
+                  {"family": "DefencesPercent", "tiers": [
+                    {"ilvl": 74, "weight": 1000, "str": "(92—100)% increased Energy Shield", "name": "Unfaltering"}
+                  ]},
+                  {"family": "IncreasedMana", "tiers": [
+                    {"ilvl": 1, "weight": 4000, "str": "+(20—40) to maximum Mana", "name": "Beryl"}
+                  ]},
+                  {"family": "IncreasedLife", "tiers": [
+                    {"ilvl": 1, "weight": 4000, "str": "+(20—40) to maximum Life", "name": "Hale"}
+                  ]}
+                ],
+                "suffix": [
+                  {"family": "ColdResistance", "tiers": [
+                    {"ilvl": 1, "weight": 3000, "str": "+(10—20)% to Cold Resistance", "name": "of the Inuit"}
+                  ]},
+                  {"family": "FireResistance", "tiers": [
+                    {"ilvl": 1, "weight": 3000, "str": "+(10—20)% to Fire Resistance", "name": "of the Whelpling"}
+                  ]}
+                ],
+                "desecrated_prefix": [
+                  {"family": "IncreaseSocketedGemLevel", "ilvl": 65, "weight": 0, "weight_known": false, "str": "+1 to Level of all Minion Skills", "lord": ""},
+                  {"family": "DefencesPercent", "ilvl": 65, "weight": 0, "weight_known": false, "str": "(85—100)% increased Energy Shield", "lord": ""},
+                  {"family": "DesecratedFocusExclusive", "ilvl": 65, "weight": 0, "weight_known": false, "str": "(15—20)% increased Chaos Damage", "lord": ""}
+                ],
+                "desecrated_suffix": [],
+                "essence": [],
+                "perfect_essence": []
+              }
+            }"#,
+        )
+        .expect("load db with desecrated minion");
+
+        let db_without_desec_minion = Poe2Db::load_from_str(
+            r#"{
+              "Focus": {
+                "prefix": [
+                  {"family": "IncreaseSocketedGemLevel", "tiers": [
+                    {"ilvl": 5, "weight": 500, "str": "+1 to Level of all Spell Skills", "name": "Mage's"}
+                  ]},
+                  {"family": "DefencesPercent", "tiers": [
+                    {"ilvl": 74, "weight": 1000, "str": "(92—100)% increased Energy Shield", "name": "Unfaltering"}
+                  ]},
+                  {"family": "IncreasedMana", "tiers": [
+                    {"ilvl": 1, "weight": 4000, "str": "+(20—40) to maximum Mana", "name": "Beryl"}
+                  ]},
+                  {"family": "IncreasedLife", "tiers": [
+                    {"ilvl": 1, "weight": 4000, "str": "+(20—40) to maximum Life", "name": "Hale"}
+                  ]}
+                ],
+                "suffix": [
+                  {"family": "ColdResistance", "tiers": [
+                    {"ilvl": 1, "weight": 3000, "str": "+(10—20)% to Cold Resistance", "name": "of the Inuit"}
+                  ]},
+                  {"family": "FireResistance", "tiers": [
+                    {"ilvl": 1, "weight": 3000, "str": "+(10—20)% to Fire Resistance", "name": "of the Whelpling"}
+                  ]}
+                ],
+                "desecrated_prefix": [
+                  {"family": "DefencesPercent", "ilvl": 65, "weight": 0, "weight_known": false, "str": "(85—100)% increased Energy Shield", "lord": ""},
+                  {"family": "DesecratedFocusExclusive", "ilvl": 65, "weight": 0, "weight_known": false, "str": "(15—20)% increased Chaos Damage", "lord": ""}
+                ],
+                "desecrated_suffix": [],
+                "essence": [],
+                "perfect_essence": []
+              }
+            }"#,
+        )
+        .expect("load db without desecrated minion");
+
+        let pr = SolverPrices::test_fixture();
+        let make_spec = |fam: &str| MdpSpec {
+            name: format!("Focus {fam}"),
+            slot_key: "Focus".into(),
+            ilvl: 82,
+            start_rarity: StartRarity::Rare,
+            start_hits: Vec::new(),
+            start_junk_p: 2,
+            start_junk_s: 2,
+            start_desec_state: DESEC_NONE,
+            start_fractured: FRAC_NONE,
+            start_crafted_used: false,
+            targets: vec![TargetModSpec {
+                label: fam.into(),
+                side: AffixSide::Prefix,
+                families: vec![fam.into()],
+                max_tier: None,
+                allow_desecrated: true,
+                allow_essence: false,
+            }],
+            recovery: RecoveryConfig {
+                base_cost_div: 2.0,
+                recycle_3_to_1: false,
+                corrupted: false,
+                reforge_fee_div: 0.0,
+                bailout_value_div: 0.0,
+                partial_hit_resale_div: Default::default(),
+            },
+            market_price_div: None,
+            allow_catalysts: false,
+            allow_desecrate: true,
+            allow_lord_omens: false,
+            allow_annul: false,
+            allow_chaos: true,
+            allow_omen_of_light: true,
+            allow_essences: false,
+            allow_fracture: false,
+            side_split: false,
+            rollouts: 0,
+            seed: 1,
+            max_states: Some(4_000),
+            max_p_override: 0,
+            max_s_override: 0,
+        };
+
+        // 1. Focus `+1 Spell Skills` (`IncreaseSocketedGemLevel`): Desecrated `+1 Minion Skills`
+        //    MUST NOT match `CompiledTarget::matches_tier`!
+        let spell_spec = make_spec("IncreaseSocketedGemLevel");
+        let mut builder = CraftMdpBuilder::new(&db_with_desec_minion, &spell_spec, &pr, &[])
+            .expect("build spell mdp");
+        let desec_pool = builder.get_desec_pool(AffixSide::Prefix, 0);
+        assert!(
+            desec_pool
+                .tiers
+                .iter()
+                .filter(|t| t.family == "IncreaseSocketedGemLevel")
+                .all(|t| t.target_bits == 0),
+            "Desecrated `+1 Minion Skills` must NOT satisfy core `+1 Spell Skills` target!"
+        );
+
+        // Removing `+1 Minion Skills` from desecrated_prefix must NOT make `+1 Spell Skills` more
+        // expensive (in fact, having a non-target desecrated mod slightly dilutes Well odds, so
+        // `sol_with.expected_cost_div >= sol_without.expected_cost_div - 1e-6`, never artificially cheaper!).
+        let sol_with = solve_mdp(&db_with_desec_minion, &spell_spec, &pr).expect("solve with");
+        let sol_without =
+            solve_mdp(&db_without_desec_minion, &spell_spec, &pr).expect("solve without");
+        assert!(
+            sol_with.expected_cost_div >= sol_without.expected_cost_div - 1e-6,
+            "Desecrated `+1 Minion Skills` must NEVER make `+1 Spell Skills` artificially cheaper ({:.4}d vs {:.4}d)",
+            sol_with.expected_cost_div,
+            sol_without.expected_cost_div
+        );
+
+        // 2. Identical stat template Desecrated mod (`DefencesPercent` -> `#% increased energy shield`)
+        //    MUST STILL satisfy the core `DefencesPercent` target!
+        let es_spec = make_spec("DefencesPercent");
+        let mut es_builder =
+            CraftMdpBuilder::new(&db_with_desec_minion, &es_spec, &pr, &[]).expect("build es mdp");
+        let es_desec = es_builder.get_desec_pool(AffixSide::Prefix, 0);
+        assert!(
+            es_desec
+                .tiers
+                .iter()
+                .any(|t| t.family == "DefencesPercent" && t.target_bits == 1),
+            "Desecrated `#% increased Energy Shield` (same stat template) MUST still satisfy DefencesPercent target!"
+        );
+
+        // 3. Desecrated-only target family (`core_templates.is_empty()`) MUST STILL be allowed!
+        let excl_spec = make_spec("DesecratedFocusExclusive");
+        let mut excl_builder = CraftMdpBuilder::new(&db_with_desec_minion, &excl_spec, &pr, &[])
+            .expect("build exclusive desec mdp");
+        let excl_desec = excl_builder.get_desec_pool(AffixSide::Prefix, 0);
+        assert!(
+            excl_desec
+                .tiers
+                .iter()
+                .any(|t| t.family == "DesecratedFocusExclusive" && t.target_bits == 1),
+            "Desecrated-only family (`core_templates.is_empty()`) must remain allowed!"
         );
     }
 }

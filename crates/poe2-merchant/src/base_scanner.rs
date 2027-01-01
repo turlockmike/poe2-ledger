@@ -9,7 +9,12 @@
 
 #![forbid(unsafe_code)]
 
-use crate::craft_advisor::{CraftAdvisorRequest, DEFAULT_MIN_CONFIDENCE, advise_item_v3};
+use crate::craft_advisor::{
+    CraftAdvisorRequest, DEFAULT_MIN_CONFIDENCE, advise_item_v3, estimate_rare_outcome_confidence,
+};
+use crate::local_model::{
+    load_local_factor_model_cached_arc, load_model_overrides_cached_arc,
+};
 use crate::normal_bases::{
     NormalBasePriceEntry, NormalBasePriceTable, load_normal_base_prices_cached_arc,
 };
@@ -161,11 +166,20 @@ pub struct BaseCraftEvaluation {
     pub best_action: String,
     pub best_badge: String,
     pub craft_cost_div: f64,
+    /// Full expected crafting spend across step 1 + downstream Bellman/MDP continuations & retries.
+    #[serde(default)]
+    pub total_expected_cost_div: f64,
     pub expected_value_div: f64,
     pub expected_net_div: f64,
     pub roi_pct: f64,
     pub hit_chance_pct: f64,
     pub confidence: u8,
+    /// Calibrated confidence of the Normal base clearing floor (`normal_base_prices.json`).
+    #[serde(default)]
+    pub base_confidence: u8,
+    /// Calibrated confidence of the predicted Rare craft outcome(s) in `LocalFactorModel`.
+    #[serde(default)]
+    pub outcome_confidence: u8,
     pub confidence_gated: bool,
     #[serde(default)]
     pub steps: Vec<String>,
@@ -749,9 +763,34 @@ fn is_non_craftable_slot_label(slot_key: &str) -> bool {
         || low.contains("gem")
 }
 
-/// Evaluate one [`NormalBasePriceEntry`] offline through our pure-rules Bellman/MDP Craft Advisor
-/// (`advise_item_v3`), returning complete crafting EV, net profit, ROI, calibrated confidence,
-/// verbatim `Rarity: Normal` text, and a verified 1-click Trade2 buy link.
+/// Select the top `limit` outcomes ranked by EV contribution (`prob * value_div`) descending,
+/// tie-broken by probability descending, value descending, and label ascending (Fix 13D).
+pub fn select_top_outcomes_by_ev(
+    outcomes: &[crate::craft_advisor::OutcomeDetail],
+    limit: usize,
+) -> Vec<BaseOutcomePreview> {
+    let mut ordered: Vec<&crate::craft_advisor::OutcomeDetail> = outcomes.iter().collect();
+    ordered.sort_by(|a, b| {
+        let ev_a = a.prob.clamp(0.0, 1.0) * a.value_div.max(0.0);
+        let ev_b = b.prob.clamp(0.0, 1.0) * b.value_div.max(0.0);
+        ev_b.total_cmp(&ev_a)
+            .then_with(|| b.prob.total_cmp(&a.prob))
+            .then_with(|| b.value_div.total_cmp(&a.value_div))
+            .then_with(|| a.label.cmp(&b.label))
+    });
+    ordered
+        .into_iter()
+        .take(limit)
+        .map(|o| BaseOutcomePreview {
+            prob_pct: round_1dp(o.prob.clamp(0.0, 1.0) * 100.0),
+            label: o.label.clone(),
+            value_div: round_4dp(o.value_div),
+            is_hit: o.is_hit,
+        })
+        .collect()
+}
+
+/// Evaluate one [`NormalBasePriceEntry`] offline through our pure-rules Bellman/MDP Craft Advisor.
 #[allow(clippy::too_many_arguments)]
 pub fn evaluate_single_normal_base(
     entry: &NormalBasePriceEntry,
@@ -842,36 +881,64 @@ pub fn evaluate_single_normal_base(
     // In `advise_item_v3`, `verdict.ev_div` is ALREADY net of `verdict.cost_div`
     // (`gross_ev - craft_cost_div`), and `verdict.net_div == verdict.ev_div - root_unified`.
     // Never subtract `craft_cost_div` a second time!
-    let (craft_cost_div, expected_value_div, expected_net_div) = if is_stop_or_check {
-        (0.0, base_price_div, 0.0)
-    } else {
-        let craft_cost = round_4dp(verdict.cost_div.max(0.0));
-        let ev = round_4dp(verdict.ev_div);
-        let net = if (report.pricing.fair_div - base_price_div).abs() <= 1e-4 {
-            round_4dp(verdict.net_div)
+    // Use FULL expected multi-step spend (`total_expected_cost_div.max(verdict.cost_div)`) for
+    // `craft_cost_div` and `roi_pct` so multi-step MDP / Bellman chains never divide by step 1's
+    // 1-chaos Transmute/Alchemy cost!
+    let (craft_cost_div, total_expected_cost_div, expected_value_div, expected_net_div) =
+        if is_stop_or_check {
+            (0.0, 0.0, base_price_div, 0.0)
         } else {
-            round_4dp(ev - base_price_div)
+            let total_spend = round_4dp(
+                verdict
+                    .total_expected_cost_div
+                    .max(verdict.cost_div)
+                    .max(0.0),
+            );
+            let ev = round_4dp(verdict.ev_div);
+            let net = if (report.pricing.fair_div - base_price_div).abs() <= 1e-4 {
+                round_4dp(verdict.net_div)
+            } else {
+                round_4dp(ev - base_price_div)
+            };
+            (total_spend, total_spend, ev, net)
         };
-        (craft_cost, ev, net)
-    };
 
-    let denom = (base_price_div + craft_cost_div).max(0.005);
+    let denom = (base_price_div + craft_cost_div).max(0.01);
     let roi_pct = round_1dp(100.0 * expected_net_div / denom);
     let hit_chance_pct = round_1dp(verdict.hit_prob.clamp(0.0, 1.0) * 100.0);
 
+    let base_confidence = base_lookup.confidence;
+    let outcome_confidence = if report.pricing.source == V3PriceSource::Unavailable {
+        0
+    } else if is_stop_or_check {
+        base_confidence
+    } else {
+        let local_model = load_local_factor_model_cached_arc(league_dir, league);
+        let model_overrides = load_model_overrides_cached_arc(league_dir);
+        if let Ok(parsed_base) = poe2_craft_solver::parse_poe2_item(&item_text, pdb) {
+            estimate_rare_outcome_confidence(
+                &parsed_base,
+                verdict,
+                pdb,
+                &local_model,
+                &model_overrides,
+                prices.effective_epd(),
+            )
+        } else {
+            report.confidence_score
+        }
+    };
     let confidence = if report.pricing.source == V3PriceSource::Unavailable {
         0
+    } else if is_stop_or_check {
+        report.confidence_score.min(base_confidence)
     } else {
-        report.confidence_score.min(base_lookup.confidence)
+        report.confidence_score.min(base_confidence).min(outcome_confidence)
     };
     let confidence_gated = confidence < DEFAULT_MIN_CONFIDENCE;
 
     let best_action = if is_stop_or_check {
-        if verdict.badge.eq_ignore_ascii_case("VENDOR") {
-            "Vendor for Gold".to_string()
-        } else {
-            "Sell As-Is".to_string()
-        }
+        if verdict.badge.eq_ignore_ascii_case("VENDOR") { "Vendor for Gold".to_string() } else { "Sell As-Is".to_string() }
     } else if !verdict.short_name.trim().is_empty() {
         verdict.short_name.clone()
     } else {
@@ -886,38 +953,16 @@ pub fn evaluate_single_normal_base(
         verdict.badge.clone()
     };
 
-    let top_outcomes: Vec<BaseOutcomePreview> = verdict
-        .outcomes
-        .iter()
-        .take(4)
-        .map(|o| BaseOutcomePreview {
-            prob_pct: round_1dp(o.prob.clamp(0.0, 1.0) * 100.0),
-            label: o.label.clone(),
-            value_div: round_4dp(o.value_div),
-            is_hit: o.is_hit,
-        })
-        .collect();
+    let top_outcomes = select_top_outcomes_by_ev(&verdict.outcomes, 4);
 
     let trade_url = build_normal_base_trade2_url(
-        league,
-        clean_base,
-        entry.ilvl_min,
-        eff_sockets,
-        norm_max,
-        max_quality,
-        entry.exceptional,
+        league, clean_base, entry.ilvl_min, eff_sockets, norm_max, max_quality, entry.exceptional,
     );
 
     let canonical_base_name = base_db
         .lookup(clean_base)
         .map_or_else(|| clean_base.to_string(), |s| s.name.clone());
-    let key = base_entry_key(
-        &canonical_base_name,
-        entry.ilvl_min,
-        eff_sockets,
-        max_quality,
-        entry.exceptional,
-    );
+    let key = base_entry_key(&canonical_base_name, entry.ilvl_min, eff_sockets, max_quality, entry.exceptional);
 
     Some(BaseCraftEvaluation {
         key,
@@ -936,11 +981,14 @@ pub fn evaluate_single_normal_base(
         best_action,
         best_badge,
         craft_cost_div,
+        total_expected_cost_div,
         expected_value_div,
         expected_net_div,
         roi_pct,
         hit_chance_pct,
         confidence,
+        base_confidence,
+        outcome_confidence,
         confidence_gated,
         steps: verdict.plan_steps.clone(),
         top_outcomes,
@@ -974,8 +1022,13 @@ pub fn scan_normal_bases(
         .filter(|s| !s.is_empty())
         .map(str::to_ascii_lowercase);
 
-    // Filter eligible craftable entries and deduplicate by canonical base key (keeping the
-    // highest sample depth / listing depth when duplicates exist).
+    // Filter eligible craftable entries and deduplicate:
+    // - Non-exceptional normal-socket variants (`!exceptional && sockets <= normal_max_sockets`)
+    //   are economically identical (`Artificer's Orb < 0.05c`), so collapse `0S`/`1S`/`2S` rows
+    //   per `(normalized_base_type, ilvl_min, max_quality)` keeping the single cheapest liquid
+    //   entry (`clearing_price_div` ascending, tie-breaking by highest `total_listed` / `sample_count`).
+    // - Exceptional variants (`exceptional == true` or `sockets > normal_max_sockets`, e.g. 3S
+    //   Greatsword, 2S Focus, Q21+) remain 100% separate!
     let mut dedup: HashMap<String, &NormalBasePriceEntry> = HashMap::new();
     for entry in &table.entries {
         if entry.sample_count == 0 || entry.total_listed < opts.min_listed {
@@ -1001,9 +1054,37 @@ pub fn scan_normal_bases(
                 continue;
             }
         }
-        let key = BaseScanKey::from_entry(entry).canonical_key();
+        let norm_max = if entry.normal_max_sockets > 0 {
+            entry.normal_max_sockets
+        } else {
+            u32::from(normal_max_sockets(&resolved_slot))
+        };
+        let is_non_exc_normal_sock = !entry.exceptional && entry.effective_sockets() <= norm_max;
+        let key = if is_non_exc_normal_sock {
+            let norm_base = strip_base_prefixes(&entry.base_type)
+                .trim()
+                .to_ascii_lowercase();
+            format!(
+                "{norm_base}|i{}|q{}|nonexc",
+                entry.ilvl_min,
+                entry.max_quality.max(20)
+            )
+        } else {
+            BaseScanKey::from_entry(entry).canonical_key()
+        };
         let replace = dedup.get(&key).is_none_or(|prev| {
-            (entry.sample_count, entry.total_listed) > (prev.sample_count, prev.total_listed)
+            if is_non_exc_normal_sock {
+                let p_cur = entry.clearing_price_div().unwrap_or(f64::INFINITY);
+                let p_prev = prev.clearing_price_div().unwrap_or(f64::INFINITY);
+                if (p_cur - p_prev).abs() > 1e-6 {
+                    p_cur < p_prev
+                } else {
+                    (entry.total_listed, entry.sample_count, entry.effective_sockets())
+                        > (prev.total_listed, prev.sample_count, prev.effective_sockets())
+                }
+            } else {
+                (entry.sample_count, entry.total_listed) > (prev.sample_count, prev.total_listed)
+            }
         });
         if replace {
             dedup.insert(key, entry);
@@ -1040,12 +1121,29 @@ pub fn scan_normal_bases(
     evaluated.sort_by(cmp_eval_net_desc);
 
     // Merge into existing `<league_dir>/base_craft_scan.json`, preserving previously scanned
-    // entries for other slots/buckets.
+    // entries for other slots/buckets while pruning superseded non-exceptional sibling socket rows.
+    let non_exc_bucket = |ev: &BaseCraftEvaluation| -> Option<String> {
+        (!ev.exceptional && ev.sockets <= ev.normal_max_sockets).then(|| {
+            let norm_base = strip_base_prefixes(&ev.base_type)
+                .trim()
+                .to_ascii_lowercase();
+            format!("{norm_base}|i{}|q{}", ev.ilvl_min, ev.max_quality.max(20))
+        })
+    };
+    let fresh_non_exc_buckets: std::collections::HashSet<String> = evaluated
+        .iter()
+        .filter_map(non_exc_bucket)
+        .collect();
     let scan_path = base_craft_scan_path(league_dir);
     let existing = BaseCraftScanCache::load_optional(&scan_path);
     let mut merged: HashMap<String, BaseCraftEvaluation> =
         HashMap::with_capacity(existing.entries.len() + evaluated.len());
     for old in existing.entries {
+        if let Some(b) = non_exc_bucket(&old)
+            && fresh_non_exc_buckets.contains(&b)
+        {
+            continue;
+        }
         merged.insert(old.key.clone(), old);
     }
     for fresh in &evaluated {
@@ -1082,7 +1180,7 @@ mod tests {
         DEFAULT_BASE_TYPE_KEY, DecayedStat, LOCAL_MODEL_SCHEMA_VERSION, LocalFactorModel,
         SlotFactorModel, save_local_factor_model_atomic,
     };
-    use crate::paths::{local_factor_model_path, normal_base_prices_path};
+    use crate::paths::normal_base_prices_path;
     use poe2_craft_solver::base_items::base_items_db;
     use poe2_craft_solver::parse_poe2_item;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -1389,6 +1487,8 @@ mod tests {
         model.league = league.to_string();
         model.updated_at_utc = now_rfc3339.clone();
         let mut helm_slot = SlotFactorModel::default();
+        helm_slot.eval_count = 20;
+        helm_slot.rolling_abs_log_err = 0.20;
         helm_slot.base_ex_by_type.insert(
             DEFAULT_BASE_TYPE_KEY.to_string(),
             DecayedStat {
@@ -1407,6 +1507,41 @@ mod tests {
                 last_seen_epoch_s: now_s,
             },
         );
+        let mk_mod_curve = |roll: f64, log_mult: f64| crate::local_model::ModFactorCurve {
+            knots: vec![crate::local_model::ModRollKnot {
+                roll,
+                log_mult,
+                weight: 20.0,
+                samples: 20,
+                last_seen_epoch_s: now_s,
+            }],
+            total_samples: 20,
+            last_seen_epoch_s: now_s,
+        };
+        helm_slot
+            .mods
+            .insert("+# to maximum Energy Shield".to_string(), mk_mod_curve(68.0, 0.3));
+        helm_slot
+            .mods
+            .insert("#% increased Energy Shield".to_string(), mk_mod_curve(90.0, 0.3));
+        helm_slot
+            .mods
+            .insert("+# to maximum Life".to_string(), mk_mod_curve(80.0, 0.1));
+        helm_slot
+            .mods
+            .insert("+# to Level of all Minion Skills".to_string(), mk_mod_curve(2.0, 0.5));
+        helm_slot
+            .mods
+            .insert("+#% to Chaos Resistance".to_string(), mk_mod_curve(24.0, 0.2));
+        helm_slot
+            .mods
+            .insert("+# to Intelligence".to_string(), mk_mod_curve(30.0, 0.1));
+        helm_slot
+            .mods
+            .insert("Energy Shield: #".to_string(), mk_mod_curve(200.0, 0.1));
+        helm_slot
+            .mods
+            .insert("Item Rarity: Magic".to_string(), mk_mod_curve(1.0, -0.2));
         model.slots.insert("Helmet (INT)".to_string(), helm_slot);
         let mut ring_slot = SlotFactorModel::default();
         ring_slot.base_ex_by_type.insert(
@@ -1419,7 +1554,7 @@ mod tests {
             },
         );
         model.slots.insert("Ring".to_string(), ring_slot);
-        save_local_factor_model_atomic(&local_factor_model_path(&league_dir), &model).unwrap();
+        save_local_factor_model_atomic(&league_dir, &model).unwrap();
 
         let tiara_entry = NormalBasePriceEntry {
             base_type: "Sorcerous Tiara".to_string(),
@@ -1572,5 +1707,487 @@ mod tests {
         assert!(map.contains_key(&ev.key));
         let arc_cached = load_base_craft_scan_cached_arc(&league_dir);
         assert_eq!(arc_cached.entries.len(), 2);
+    }
+
+    #[test]
+    fn base_scanner_caps_craft_confidence_by_rare_outcome_confidence_preventing_laundering() {
+        let dir = TestDir::new("conf-laundering");
+        let league = "Conquerors of Wraeclast";
+        let league_dir = dir.0.join("leagues").join("conquerors_of_wraeclast");
+        std::fs::create_dir_all(&league_dir).unwrap();
+
+        let now_s = now_epoch_secs();
+        let now_rfc3339 = format_utc_from_epoch(now_s);
+
+        let raw_db = r#"{
+          "Gloves (DEX)": {
+            "prefix": [
+              {"family":"IncreasedLife","tags":["life"],"tiers":[
+                {"ilvl":75,"weight":1000,"str":"+(70—89) to maximum Life","name":"Athlete's"}
+              ]},
+              {"family":"LocalEvasionRating","tags":["defences"],"tiers":[
+                {"ilvl":70,"weight":1000,"str":"+(60—75) to Evasion Rating","name":"Fleet"}
+              ]}
+            ],
+            "suffix": [
+              {"family":"Dexterity","tags":["attribute"],"tiers":[
+                {"ilvl":66,"weight":1000,"str":"+(28—33) to Dexterity","name":"of the Wind"}
+              ]},
+              {"family":"ColdResistance","tags":["cold","resistance"],"tiers":[
+                {"ilvl":72,"weight":1000,"str":"+(41—45)% to Cold Resistance","name":"of the Polar"}
+              ]}
+            ]
+          }
+        }"#;
+        let pdb = Poe2Db::load_from_str(raw_db).expect("load gloves dex db");
+        let base_db = base_items_db();
+
+        // Sparse Gloves (DEX) model (n = 2 comps, inflated 20d Rare prior, no GBDT, no mod curves).
+        let mut model = LocalFactorModel::default();
+        model.schema_version = LOCAL_MODEL_SCHEMA_VERSION;
+        model.league = league.to_string();
+        model.updated_at_utc = now_rfc3339.clone();
+        let mut sparse_gloves = SlotFactorModel::default();
+        sparse_gloves.base_ex_by_type.insert(
+            DEFAULT_BASE_TYPE_KEY.to_string(),
+            DecayedStat {
+                value: 4000.0, // 20d @ 200 ex/div
+                weight: 2.0,
+                samples: 2,
+                last_seen_epoch_s: now_s,
+            },
+        );
+        model.slots.insert("Gloves (DEX)".to_string(), sparse_gloves);
+        save_local_factor_model_atomic(&league_dir, &model).unwrap();
+
+        // High-confidence white base listing (n=10, 120 listed -> base_confidence ~ 90%).
+        let bracers = NormalBasePriceEntry {
+            base_type: "Polished Bracers".to_string(),
+            slot_key: "Gloves (DEX)".to_string(),
+            ilvl_min: 82,
+            exceptional: true,
+            normal_max_sockets: 1,
+            sockets: 2,
+            sockets_min: Some(2),
+            max_quality: 20,
+            total_listed: 120,
+            sample_count: 10,
+            p10_div: Some(0.04),
+            p25_div: Some(0.05),
+            median_div: Some(0.06),
+            source: "poe2way".to_string(),
+            fetched_at_utc: now_rfc3339.clone(),
+            ..Default::default()
+        };
+        let table = NormalBasePriceTable {
+            schema_version: 1,
+            league: league.to_string(),
+            generated_at_utc: now_rfc3339,
+            chaos_per_div: 20.0,
+            slot_breakpoints: HashMap::new(),
+            entries: vec![bracers.clone()],
+        };
+        std::fs::write(
+            normal_base_prices_path(&league_dir),
+            serde_json::to_string_pretty(&table).unwrap(),
+        )
+        .unwrap();
+
+        let mut prices = SolverPrices::empty(20.0, 200.0);
+        prices.insert("Orb of Alchemy", 0.2);
+        prices.insert("Orb of Transmutation", 0.02);
+        prices.insert("Greater Orb of Transmutation", 0.1);
+        prices.insert("Orb of Augmentation", 0.02);
+        prices.insert("Regal Orb", 0.2);
+
+        let ev = evaluate_single_normal_base(
+            &bracers,
+            league,
+            &league_dir,
+            &pdb,
+            base_db,
+            &prices,
+            now_s,
+        )
+        .expect("evaluate polished bracers");
+
+        assert!(
+            ev.base_confidence >= 80,
+            "white base listing depth should have high base_confidence, got {}",
+            ev.base_confidence
+        );
+        assert!(
+            ev.outcome_confidence < DEFAULT_MIN_CONFIDENCE,
+            "sparse Gloves (DEX) (n=2) Rare outcome confidence must be < 50%, got {} (ev={ev:?})",
+            ev.outcome_confidence
+        );
+        assert_eq!(
+            ev.confidence,
+            ev.base_confidence.min(ev.outcome_confidence),
+            "overall confidence must be capped by Rare outcome confidence"
+        );
+        assert!(ev.confidence_gated, "sparse slot craft must be confidence_gated");
+        assert_eq!(ev.best_badge, "LOW_CONF");
+
+        // Profitable-only filter MUST exclude confidence-gated rows!
+        let prof = filter_and_sort_base_evaluations(
+            std::slice::from_ref(&ev),
+            &BaseListFilter {
+                profitable_only: true,
+                ..Default::default()
+            },
+        );
+        assert!(
+            prof.is_empty(),
+            "profitable_only filter must exclude confidence-gated crafts"
+        );
+
+        // Direct craft_advisor call with DEFAULT_MIN_CONFIDENCE must ALSO gate the speculative craft!
+        let report = advise_item_v3(&CraftAdvisorRequest {
+            item_text: &ev.item_text,
+            league,
+            league_dir: &league_dir,
+            pdb: &pdb,
+            prices: &prices,
+            allow_live_comps: false,
+            no_cache: true,
+            min_craft_net_div: 0.0,
+            min_confidence: DEFAULT_MIN_CONFIDENCE,
+            allow_auto_resolve_queue: false,
+            poesessid: None,
+            bin_override: None,
+        })
+        .expect("advise polished bracers");
+        assert!(
+            report.confidence_gated,
+            "craft_advisor must gate Normal->Rare craft on sparse slot (conf={})",
+            report.confidence_score
+        );
+        assert!(report.confidence_score < DEFAULT_MIN_CONFIDENCE);
+        assert_eq!(report.verdict.badge, "LOW_CONF");
+    }
+
+    #[test]
+    fn base_scanner_roi_includes_full_multi_step_expected_craft_spend() {
+        let dir = TestDir::new("multistep-roi");
+        let league = "Conquerors of Wraeclast";
+        let league_dir = dir.0.join("leagues").join("conquerors_of_wraeclast");
+        std::fs::create_dir_all(&league_dir).unwrap();
+
+        let now_s = now_epoch_secs();
+        let now_rfc3339 = format_utc_from_epoch(now_s);
+
+        let raw_db = r#"{
+          "Focus": {
+            "prefix": [
+              {"family":"DefencesPercent","tags":["defences","energy_shield"],"tiers":[
+                {"ilvl":65,"weight":400,"str":"(92—100)% increased Energy Shield","name":"Unassailable"},
+                {"ilvl":2,"weight":1600,"str":"(15—26)% increased Energy Shield","name":"Protective"}
+              ]},
+              {"family":"BaseLocalDefences","tags":["defences","energy_shield"],"tiers":[
+                {"ilvl":70,"weight":400,"str":"+(81—90) to maximum Energy Shield","name":"Incandescent"},
+                {"ilvl":2,"weight":1600,"str":"+(10—15) to maximum Energy Shield","name":"Glimmering"}
+              ]},
+              {"family":"IncreasedMana","tags":["mana"],"tiers":[
+                {"ilvl":50,"weight":1600,"str":"+(50—65) to maximum Mana","name":"Sapphire"}
+              ]}
+            ],
+            "suffix": [
+              {"family":"Intelligence","tags":["attribute"],"tiers":[
+                {"ilvl":66,"weight":1000,"str":"+(28—33) to Intelligence","name":"of the Genius"}
+              ]},
+              {"family":"ColdResistance","tags":["cold","resistance"],"tiers":[
+                {"ilvl":72,"weight":1000,"str":"+(41—45)% to Cold Resistance","name":"of the Polar"}
+              ]}
+            ]
+          }
+        }"#;
+        let pdb = Poe2Db::load_from_str(raw_db).expect("load focus db");
+        let base_db = base_items_db();
+
+        // Well-trained Focus slot with a profitable 2-target T1 ES% + T1 Flat ES MDP archetype
+        // where step 1 is a tiny 0.001d Transmute, while expected total remaining spend across
+        // retries/regals/exalts is multiple Divines!
+        let mut model = LocalFactorModel::default();
+        model.schema_version = LOCAL_MODEL_SCHEMA_VERSION;
+        model.league = league.to_string();
+        model.updated_at_utc = now_rfc3339.clone();
+        let mut focus_slot = SlotFactorModel::default();
+        focus_slot.eval_count = 30;
+        focus_slot.rolling_abs_log_err = 0.18;
+        focus_slot.base_ex_by_type.insert(
+            DEFAULT_BASE_TYPE_KEY.to_string(),
+            DecayedStat {
+                value: 20.0, // 0.10d generic rare
+                weight: 50.0,
+                samples: 50,
+                last_seen_epoch_s: now_s,
+            },
+        );
+        let mk_curve = |roll: f64, mult: f64| crate::local_model::ModFactorCurve {
+            knots: vec![crate::local_model::ModRollKnot {
+                roll,
+                log_mult: mult.ln(),
+                weight: 25.0,
+                samples: 25,
+                last_seen_epoch_s: now_s,
+            }],
+            total_samples: 25,
+            last_seen_epoch_s: now_s,
+        };
+        focus_slot
+            .mods
+            .insert("#% increased Energy Shield".to_string(), mk_curve(96.0, 15.0));
+        focus_slot
+            .mods
+            .insert("+# to maximum Energy Shield".to_string(), mk_curve(85.0, 15.0));
+        focus_slot
+            .mods
+            .insert("Energy Shield: #".to_string(), mk_curve(350.0, 1.0));
+        focus_slot.archetypes.push(crate::local_model::LearnedCraftArchetype {
+            target_families: vec![
+                ("prefix".to_string(), "DefencesPercent".to_string(), 1),
+                ("prefix".to_string(), "BaseLocalDefences".to_string(), 1),
+            ],
+            min_sockets: 0,
+            market_price_div: 25.0,
+            base_cost_div: 0.05,
+            support: 25,
+        });
+        model.slots.insert("Focus".to_string(), focus_slot);
+        save_local_factor_model_atomic(&league_dir, &model).unwrap();
+
+        let focus_entry = NormalBasePriceEntry {
+            base_type: "Sacred Focus".to_string(),
+            slot_key: "Focus".to_string(),
+            ilvl_min: 82,
+            exceptional: false,
+            normal_max_sockets: 1,
+            sockets: 1,
+            max_quality: 20,
+            total_listed: 200,
+            sample_count: 10,
+            p10_div: Some(0.04),
+            p25_div: Some(0.05),
+            median_div: Some(0.06),
+            source: "poe2way".to_string(),
+            fetched_at_utc: now_rfc3339.clone(),
+            ..Default::default()
+        };
+        let table = NormalBasePriceTable {
+            schema_version: 1,
+            league: league.to_string(),
+            generated_at_utc: now_rfc3339,
+            chaos_per_div: 20.0,
+            slot_breakpoints: HashMap::new(),
+            entries: vec![focus_entry.clone()],
+        };
+        std::fs::write(
+            normal_base_prices_path(&league_dir),
+            serde_json::to_string_pretty(&table).unwrap(),
+        )
+        .unwrap();
+
+        let mut prices = SolverPrices::empty(20.0, 200.0);
+        prices.insert("Orb of Transmutation", 0.02); // 0.001d
+        prices.insert("Greater Orb of Transmutation", 0.1);
+        prices.insert("Perfect Orb of Transmutation", 2.0);
+        prices.insert("Orb of Augmentation", 0.02);
+        prices.insert("Greater Orb of Augmentation", 0.1);
+        prices.insert("Perfect Orb of Augmentation", 2.0);
+        prices.insert("Regal Orb", 0.2);
+        prices.insert("Greater Regal Orb", 1.0);
+        prices.insert("Perfect Regal Orb", 4.0);
+        prices.insert("Exalted Orb", 0.2);
+        prices.insert("Greater Exalted Orb", 1.0);
+        prices.insert("Orb of Annulment", 5.0);
+        prices.insert("Chaos Orb", 1.0);
+        prices.insert("Orb of Alchemy", 0.2);
+
+        let ev = evaluate_single_normal_base(
+            &focus_entry,
+            league,
+            &league_dir,
+            &pdb,
+            base_db,
+            &prices,
+            now_s,
+        )
+        .expect("evaluate sacred focus");
+
+        let rep = advise_item_v3(&CraftAdvisorRequest {
+            item_text: &ev.item_text,
+            league,
+            league_dir: &league_dir,
+            pdb: &pdb,
+            prices: &prices,
+            allow_live_comps: false,
+            no_cache: true,
+            min_craft_net_div: 0.0,
+            min_confidence: 0,
+            allow_auto_resolve_queue: false,
+            poesessid: None,
+            bin_override: None,
+        })
+        .expect("advise sacred focus");
+
+        assert_eq!(ev.best_badge, "MDP", "expected MDP move, got {:?}", ev);
+        assert!(
+            ev.total_expected_cost_div > 0.15
+                && ev.total_expected_cost_div > rep.verdict.cost_div * 2.0,
+            "multi-step MDP expected total spend ({:.4}d) must vastly exceed step-1 cost ({:.4}d)",
+            ev.total_expected_cost_div,
+            rep.verdict.cost_div
+        );
+        assert!(
+            (ev.craft_cost_div - ev.total_expected_cost_div).abs() < 1e-4,
+            "craft_cost_div ({:.4}) must equal total_expected_cost_div ({:.4})",
+            ev.craft_cost_div,
+            ev.total_expected_cost_div
+        );
+        let expected_roi = round_1dp(
+            100.0 * ev.expected_net_div / (ev.base_price_div + ev.craft_cost_div).max(0.01),
+        );
+        assert!(
+            (ev.roi_pct - expected_roi).abs() <= 0.11,
+            "roi_pct ({:.1}%) must divide by base + full expected craft spend ({:.1}%)",
+            ev.roi_pct,
+            expected_roi
+        );
+        let naive_step1_roi =
+            100.0 * ev.expected_net_div / (ev.base_price_div + rep.verdict.cost_div).max(0.01);
+        assert!(
+            ev.roi_pct < naive_step1_roi * 0.75,
+            "honest multi-step ROI ({:.1}%) must be strictly lower than naive step-1-only ROI ({:.1}%)",
+            ev.roi_pct,
+            naive_step1_roi
+        );
+    }
+
+    #[test]
+    fn bug13a_scan_normal_bases_deduplicates_non_exceptional_sockets_and_keeps_exceptional_separate() {
+        let dir = TestDir::new("bug13a-dedup");
+        let league = "Conquerors of Wraeclast";
+        let league_dir = dir.0.clone();
+        let now_s = now_epoch_secs();
+        let now_rfc3339 = format_utc_from_epoch(now_s);
+
+        let pdb = Poe2Db::load_from_str(
+            r#"{
+              "Two-Hand Sword": {
+                "prefix": [
+                  {"family":"LocalPhysicalDamage","tags":["damage","physical"],"tiers":[
+                    {"ilvl":75,"weight":500,"str":"(140—169)% increased Physical Damage","name":"Cruel"}
+                  ]}
+                ],
+                "suffix": [
+                  {"family":"LocalIncreasedAttackSpeed","tags":["attack","speed"],"tiers":[
+                    {"ilvl":75,"weight":500,"str":"(23—25)% increased Attack Speed","name":"of Celebration"}
+                  ]}
+                ]
+              }
+            }"#,
+        )
+        .expect("load 2h sword db");
+        let base_db = base_items_db();
+
+        let mut model = LocalFactorModel::new(league);
+        model.schema_version = LOCAL_MODEL_SCHEMA_VERSION;
+        let mut slot = SlotFactorModel::default();
+        slot.eval_count = 20;
+        slot.rolling_abs_log_err = 0.25;
+        slot.base_ex_by_type.insert(
+            DEFAULT_BASE_TYPE_KEY.to_string(),
+            DecayedStat {
+                value: 20.0,
+                weight: 20.0,
+                samples: 20,
+                last_seen_epoch_s: now_s,
+            },
+        );
+        model.slots.insert("Two-Hand Sword".to_string(), slot);
+        save_local_factor_model_atomic(&league_dir, &model).unwrap();
+
+        let mk_entry = |sockets: u32, exc: bool, p25: f64, listed: u32| NormalBasePriceEntry {
+            base_type: "Greatsword".to_string(),
+            slot_key: "Two-Hand Sword".to_string(),
+            ilvl_min: 82,
+            exceptional: exc,
+            normal_max_sockets: 2,
+            sockets,
+            max_quality: 20,
+            total_listed: listed,
+            sample_count: 10,
+            p10_div: Some(p25 * 0.9),
+            p25_div: Some(p25),
+            median_div: Some(p25 * 1.1),
+            source: "poe2way".to_string(),
+            fetched_at_utc: now_rfc3339.clone(),
+            ..Default::default()
+        };
+
+        // 0S (0.04d), 1S (0.02d, cheapest!), and 2S (0.05d) are all non-exceptional -> must
+        // collapse into ONE single row (1S at 0.02d), while 3S Exceptional (1.50d) stays separate!
+        let table = NormalBasePriceTable {
+            schema_version: 1,
+            league: league.to_string(),
+            generated_at_utc: now_rfc3339.clone(),
+            chaos_per_div: 20.0,
+            slot_breakpoints: HashMap::new(),
+            entries: vec![
+                mk_entry(0, false, 0.04, 150),
+                mk_entry(1, false, 0.02, 120),
+                mk_entry(2, false, 0.05, 200),
+                mk_entry(3, true, 1.50, 40),
+            ],
+        };
+        std::fs::write(
+            normal_base_prices_path(&league_dir),
+            serde_json::to_string_pretty(&table).unwrap(),
+        )
+        .unwrap();
+
+        let mut prices = SolverPrices::empty(20.0, 200.0);
+        prices.insert("Orb of Alchemy", 0.2);
+        prices.insert("Greater Orb of Transmutation", 0.1);
+        prices.insert("Perfect Orb of Transmutation", 2.0);
+
+        let res = scan_normal_bases(
+            &BaseScanOptions::default(),
+            league,
+            &league_dir,
+            &pdb,
+            base_db,
+            &prices,
+        )
+        .expect("scan normal bases");
+
+        assert_eq!(
+            res.evaluated.len(),
+            2,
+            "Bug 13A: 0S/1S/2S non-exceptional Greatswords must collapse to 1 row + 1 separate 3S Exceptional row, got {:?}",
+            res.evaluated
+                .iter()
+                .map(|e| (&e.base_type, e.sockets, e.exceptional, e.base_price_div))
+                .collect::<Vec<_>>()
+        );
+        let non_exc = res
+            .evaluated
+            .iter()
+            .find(|e| !e.exceptional)
+            .expect("one non-exceptional row");
+        assert_eq!(
+            non_exc.sockets, 1,
+            "must select cheapest liquid non-exceptional variant (1S @ 0.02d), got {}S @ {:.4}d",
+            non_exc.sockets, non_exc.base_price_div
+        );
+        assert!((non_exc.base_price_div - 0.02).abs() < 1e-4);
+        let exc = res
+            .evaluated
+            .iter()
+            .find(|e| e.exceptional)
+            .expect("separate 3S exceptional row");
+        assert_eq!(exc.sockets, 3);
+        assert!((exc.base_price_div - 1.50).abs() < 1e-4);
     }
 }

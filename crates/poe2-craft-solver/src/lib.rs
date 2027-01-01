@@ -33,7 +33,7 @@ pub use parser::{
 pub use poe2db::{
     BloodmarkMod, BreachMod, CORE_POE2DB_SLOTS, DbHealthIssue, DbHealthSeverity, DesecratedMod,
     EssenceMod, ModFamily, ModTier, Poe2Db, PooledTier, SlotModDb, extract_mod_rolled_value,
-    normalize_mod_template,
+    normalize_mod_template, parse_tier_first_range,
 };
 pub use solver::{
     Action, ActionOutcome, CAT_TAG_ATTACK, CAT_TAG_ATTR, CAT_TAG_CASTER, CAT_TAG_CHAOS,

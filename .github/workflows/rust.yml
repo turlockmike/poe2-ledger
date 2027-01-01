@@ -28,6 +28,8 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
+      - name: Structural quality gate
+        run: python tools/check-structure.py
       - name: Clippy
         run: cargo clippy --workspace --all-targets --locked --profile fast -- -D warnings
       - name: Test workspace

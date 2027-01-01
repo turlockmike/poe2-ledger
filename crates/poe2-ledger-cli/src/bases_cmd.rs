@@ -253,12 +253,13 @@ pub fn format_bases_table(
     let _ = writeln!(out);
     let _ = writeln!(
         out,
-        "{:<24} | {:<16} | {:>4} | {:<8} | {:>10} | {:<20} | {:>8} | {:>9} | {:>7} | {:>4} | {:>6} | Buy URL",
+        "{:<24} | {:<16} | {:>4} | {:<8} | {:>10} | {:>9} | {:<20} | {:>8} | {:>9} | {:>7} | {:>4} | {:>6} | Buy URL",
         "Base",
         "Slot",
         "iLvl",
         "Type",
         "Base Price",
+        "Spend",
         "Best Craft",
         "EV",
         "Net",
@@ -266,7 +267,7 @@ pub fn format_bases_table(
         "Conf",
         "Listed",
     );
-    let _ = writeln!(out, "{}", "-".repeat(156));
+    let _ = writeln!(out, "{}", "-".repeat(168));
 
     for e in rows {
         let craft_lbl = if e.confidence_gated {
@@ -276,14 +277,16 @@ pub fn format_bases_table(
         };
         let conf_str = format!("{}%", e.confidence);
         let roi_str = format!("{:+.0}%", e.roi_pct);
+        let spend_div = e.total_expected_cost_div.max(e.craft_cost_div);
         let _ = writeln!(
             out,
-            "{:<24} | {:<16} | {:>4} | {:<8} | {:>10} | {:<20} | {:>8} | {:>9} | {:>7} | {:>4} | {:>6} | {}",
+            "{:<24} | {:<16} | {:>4} | {:<8} | {:>10} | {:>9} | {:<20} | {:>8} | {:>9} | {:>7} | {:>4} | {:>6} | {}",
             truncate_chars(&e.base_type, 24),
             truncate_chars(&e.slot_key, 16),
             format!("i{}", e.ilvl_min),
             truncate_chars(&e.variant_label(), 8),
             fmt_val(e.base_price_div, cpd),
+            fmt_val(spend_div, cpd),
             truncate_chars(&craft_lbl, 20),
             fmt_val(e.expected_value_div, cpd),
             fmt_signed(e.expected_net_div, cpd),
@@ -302,7 +305,7 @@ mod tests {
     use super::*;
     use poe2_merchant::{
         LOCAL_MODEL_SCHEMA_VERSION, LocalFactorModel, NormalBasePriceEntry, NormalBasePriceTable,
-        SlotFactorModel, local_factor_model_path, save_local_factor_model_atomic,
+        SlotFactorModel, save_local_factor_model_atomic,
     };
     use std::collections::HashMap;
     use std::path::PathBuf;
@@ -367,7 +370,7 @@ mod tests {
             },
         );
         model.slots.insert("Helmet (INT)".to_string(), helm);
-        save_local_factor_model_atomic(&local_factor_model_path(&lg_dir), &model).unwrap();
+        save_local_factor_model_atomic(&lg_dir, &model).unwrap();
 
         let table = NormalBasePriceTable {
             schema_version: 1,

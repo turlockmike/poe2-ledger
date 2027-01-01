@@ -21,7 +21,9 @@ use crate::craft_advisor::pool_eval::{
     evaluate_alchemy_move, evaluate_combined_single_draw, evaluate_replacement_move,
     render_poe2db_midroll_text,
 };
-use crate::craft_advisor::synth::{remove_mod_and_add_with_side, set_item_rarity_and_base};
+use crate::craft_advisor::synth::{
+    refresh_local_item_headers, remove_mod_and_add_with_side, set_item_rarity_and_base,
+};
 use std::collections::HashSet;
 
 /// Emit legal, data-driven crafting moves for Normal and Magic items.
@@ -121,11 +123,12 @@ fn transmute_one(
     for o in &mut ev.outcomes {
         o.algebra = None;
         if let Some(ref txt) = o.synthesized_text {
-            o.synthesized_text = Some(set_item_rarity_and_base(
+            let magic_txt = set_item_rarity_and_base(
                 txt,
                 "Magic",
                 &ctx.parsed.base_type,
-            ));
+            );
+            o.synthesized_text = Some(refresh_local_item_headers(&magic_txt, ctx.parsed));
         }
     }
     let mut plan_steps = vec![format!(
@@ -144,6 +147,7 @@ fn transmute_one(
         outcomes: ev.outcomes,
         plan_steps,
         top_mod_odds: ev.top_mod_odds,
+        ..Default::default()
     })
 }
 
@@ -213,6 +217,7 @@ fn augment_one(
             outcomes: ev.outcomes,
             plan_steps,
             top_mod_odds: ev.top_mod_odds,
+            ..Default::default()
         });
     }
 
@@ -243,6 +248,7 @@ fn augment_one(
         outcomes: ev.outcomes,
         plan_steps,
         top_mod_odds: ev.top_mod_odds,
+        ..Default::default()
     })
 }
 
@@ -299,17 +305,13 @@ fn annul_and_augment_one(
     let annul_div = ctx.prices.price_div("Orb of Annulment")?;
     let aug_div = ctx.prices.price_div(aug_name)?;
     let cost_div = round_4dp(annul_div + aug_div);
+    let nb_floor = ctx.pricing.is_normal_base_floor().then_some(ctx.pricing.fair_div);
+    if crate::craft_advisor::outcome_pricing::is_dominated_normal_base_annul_aug(ctx.parsed, nb_floor, cost_div, min_ilvl, ctx.prices) {
+        return None;
+    }
 
     let ev = evaluate_replacement_move(
-        ctx.parsed,
-        ctx.item_text,
-        &unfrac,
-        min_ilvl,
-        "Annul+Aug",
-        ctx.pdb,
-        ctx.model,
-        ctx.overrides,
-        ctx.root_div,
+        ctx.parsed, ctx.item_text, &unfrac, min_ilvl, "Annul+Aug", ctx.pdb, ctx.model, ctx.overrides, ctx.root_div,
     )?;
 
     let (target_slot, target_mod, action_label, annul_step, aug_step) = if unfrac.len() == 1 {
@@ -359,6 +361,7 @@ fn annul_and_augment_one(
         outcomes: ev.outcomes,
         plan_steps,
         top_mod_odds: ev.top_mod_odds,
+        ..Default::default()
     })
 }
 
@@ -525,6 +528,7 @@ fn greater_essence_moves(ctx: &MoveContext, mode: MoveGenMode) -> Vec<CandidateM
                     "Consumes the 1/1 Crafted mod slot (0% risk to existing Magic mods)".to_string(),
                 ],
                 top_mod_odds: Vec::new(),
+                ..Default::default()
             };
             best_by_family.insert(fam_key, (net, ess.name.clone(), mv));
         }
@@ -695,6 +699,7 @@ fn regal_one(
         outcomes: ev.outcomes,
         plan_steps,
         top_mod_odds: ev.top_mod_odds,
+        ..Default::default()
     })
 }
 
@@ -733,6 +738,7 @@ fn alchemy_moves(ctx: &MoveContext, mode: MoveGenMode) -> Vec<CandidateMove> {
             outcomes: ev.outcomes,
             plan_steps,
             top_mod_odds: ev.top_mod_odds,
+            ..Default::default()
         });
     }
 
@@ -785,6 +791,7 @@ fn alchemy_moves(ctx: &MoveContext, mode: MoveGenMode) -> Vec<CandidateMove> {
                 outcomes: ev.outcomes,
                 plan_steps,
                 top_mod_odds: ev.top_mod_odds,
+                ..Default::default()
             });
         }
     }

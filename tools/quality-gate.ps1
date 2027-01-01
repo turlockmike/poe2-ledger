@@ -40,8 +40,16 @@ function Invoke-VsDevCmd([string]$Cmd) {
 }
 
 try {
-    # 1. Zero-Hardcoding Guard
-    Write-Step "1/6 Zero-Hardcoding Guard (production Rust sources)"
+    # 1. Structural & Architectural Gate (file/fn budgets, monolith ratchet, layer boundaries, unsafe forbid)
+    Write-Step "1/7 Structural & Architectural Gate (tools/check-structure.py)"
+    & python (Join-Path $RepoRoot "tools/check-structure.py")
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "FAIL: Structural quality gate failed (see CONTRIBUTING.md)." -ForegroundColor Red
+        exit 1
+    }
+
+    # 2. Zero-Hardcoding Guard
+    Write-Step "2/7 Zero-Hardcoding Guard (production Rust sources)"
     $prodFiles = Get-ChildItem -Path "crates" -Recurse -Filter "*.rs" |
         Where-Object { $_.FullName -notmatch "\\tests\\" -and $_.Name -ne "tests.rs" }
     $hardcodeHits = @()
@@ -64,8 +72,8 @@ try {
     }
     Write-Host "PASS: Zero hardcoded price_div_or() calls in production sources." -ForegroundColor Green
 
-    # 2. Public-Repo Hygiene Guard
-    Write-Step "2/6 Public-Repo Hygiene Guard (tracked files)"
+    # 3. Public-Repo Hygiene Guard
+    Write-Step "3/7 Public-Repo Hygiene Guard (tracked files)"
     $tracked = & git ls-files
     $forbiddenPaths = @("data/eval_trees_1_0.bin", "data/market_comps.json")
     foreach ($fp in $forbiddenPaths) {
@@ -101,8 +109,8 @@ try {
     }
     Write-Host "PASS: Public-repo hygiene clean across $($tracked.Count) tracked files." -ForegroundColor Green
 
-    # 3. Documentation Drift & North Star Charter Guard
-    Write-Step "3/6 Documentation Drift & North Star Charter Guard (README / AGENTS / CONTRIBUTING / CORE_OUTCOMES)"
+    # 4. Documentation Drift & North Star Charter Guard
+    Write-Step "4/7 Documentation Drift & North Star Charter Guard (README / AGENTS / CONTRIBUTING / CORE_OUTCOMES)"
     $charterPath = Join-Path $RepoRoot "docs/CORE_OUTCOMES_AND_INVARIANTS.md"
     if (-not (Test-Path $charterPath)) {
         Write-Host "FAIL: Missing canonical North Star charter: docs/CORE_OUTCOMES_AND_INVARIANTS.md" -ForegroundColor Red
@@ -132,25 +140,25 @@ try {
     }
     Write-Host "PASS: Top-level documentation matches V3 architecture." -ForegroundColor Green
 
-    # 4. Strict Workspace Clippy
-    Write-Step "4/6 Strict Workspace Clippy (--profile fast --workspace --all-targets -- -D warnings)"
+    # 5. Strict Workspace Clippy
+    Write-Step "5/7 Strict Workspace Clippy (--profile fast --workspace --all-targets -- -D warnings)"
     Invoke-VsDevCmd "cargo clippy --profile fast --locked --workspace --all-targets -- -D warnings"
     Write-Host "PASS: Zero clippy warnings across all 8 crates." -ForegroundColor Green
 
-    # 5. Full Test Suite (includes perf + exact pool_eval + P0 regressions)
+    # 6. Full Test Suite (includes perf + exact pool_eval + P0 regressions)
     if (-not $SkipTests) {
-        Write-Step "5/6 Full Test Suite (cargo test --workspace --profile fast)"
+        Write-Step "6/7 Full Test Suite (cargo test --workspace --profile fast)"
         Invoke-VsDevCmd "cargo test --workspace --locked --profile fast"
         Write-Host "PASS: All unit & integration tests passed." -ForegroundColor Green
     } else {
-        Write-Step "5/6 Test Suite SKIPPED (-SkipTests)"
+        Write-Step "6/7 Test Suite SKIPPED (-SkipTests)"
     }
 
-    # 6. Optional Separate Release Builds + Selftest
+    # 7. Optional Separate Release Builds + Selftest
     if ($WithBuild) {
         # Shipped programs keep the default linker.
         Remove-Item Env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER
-        Write-Step "6/6 Release Builds (poe2-ledger & poe2-ledger-cli separately) + --selftest"
+        Write-Step "7/7 Release Builds (poe2-ledger & poe2-ledger-cli separately) + --selftest"
         Invoke-VsDevCmd "cargo build --release -p poe2-ledger"
         Invoke-VsDevCmd "cargo build --release -p poe2-ledger-cli"
         $WithSelftest = $true
@@ -166,7 +174,7 @@ try {
         }
         Write-Host "PASS: poe2-crafting-bench.exe --selftest exited 0." -ForegroundColor Green
     } else {
-        Write-Step "6/6 Selftest SKIPPED (pass -WithSelftest or -WithBuild to include)"
+        Write-Step "7/7 Selftest SKIPPED (pass -WithSelftest or -WithBuild to include)"
     }
 
     Write-Host ""

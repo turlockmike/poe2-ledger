@@ -3,6 +3,8 @@ name = "poe2-ledger-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+authors.workspace = true
 
 [[bin]]
 name = "pcb"
@@ -22,7 +24,6 @@ clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tracing.workspace = true
-tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

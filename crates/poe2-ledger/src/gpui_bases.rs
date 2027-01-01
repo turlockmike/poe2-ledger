@@ -1830,6 +1830,11 @@ impl LedgerApp {
 
         let best_craft_cell = if let Some(ref ev) = row.eval {
             let (fg, bg, bdr) = badge_style_for_move(&ev.best_badge, ev.confidence_gated);
+            let badge_lbl = if ev.confidence_gated || ev.best_badge.eq_ignore_ascii_case("LOW_CONF") {
+                "Low Conf"
+            } else {
+                ev.best_badge.as_str()
+            };
             div()
                 .w(px(COL_BEST_CRAFT_W))
                 .flex_shrink_0()
@@ -1850,7 +1855,7 @@ impl LedgerApp {
                         .flex()
                         .items_center()
                         .gap(px(4.0))
-                        .child(badge_chip(&ev.best_badge, fg, bg, bdr)),
+                        .child(badge_chip(badge_lbl, fg, bg, bdr)),
                 )
         } else {
             div()
@@ -2140,7 +2145,26 @@ impl LedgerApp {
         let lab_name = row.base_type.clone();
 
         let body = if let Some(ref ev) = row.eval {
-            let cost_fmt = unit.format_value(ev.craft_cost_div, cpd, epd);
+            let base_fmt = unit.format_value(ev.base_price_div, cpd, epd);
+            let spend_div = ev.total_expected_cost_div.max(ev.craft_cost_div);
+            let cost_fmt = unit.format_value(spend_div, cpd, epd);
+            let ev_fmt = unit.format_value(ev.expected_value_div, cpd, epd);
+            let (net_txt, _) = fmt_signed_currency(unit, ev.expected_net_div, cpd, epd);
+            let conf_detail = if ev.base_confidence > 0 && ev.outcome_confidence < ev.base_confidence {
+                format!(
+                    "Confidence: {}% (Base {}% · Outcome {}%{})",
+                    ev.confidence,
+                    ev.base_confidence,
+                    ev.outcome_confidence,
+                    if ev.confidence_gated { " · gated" } else { "" }
+                )
+            } else {
+                format!(
+                    "Confidence: {}%{}",
+                    ev.confidence,
+                    if ev.confidence_gated { " (gated)" } else { "" }
+                )
+            };
             let mut steps_col = div()
                 .flex_1()
                 .min_w_0()
@@ -2194,21 +2218,25 @@ impl LedgerApp {
                     .flex()
                     .flex_wrap()
                     .items_center()
-                    .gap(px(10.0))
+                    .gap(px(8.0))
                     .text_size(px(11.5))
                     .text_color(rgb(MUTED))
-                    .child(format!("Craft Cost: {}", cost_fmt.with_suffix()))
+                    .child(format!("Base: {}", base_fmt.with_suffix()))
                     .child("·")
-                    .child(format!("Hit Chance: {:.1}%", ev.hit_chance_pct))
+                    .child(format!("Est. Craft Spend: {}", cost_fmt.with_suffix()))
+                    .child("·")
+                    .child(format!("EV: {}", ev_fmt.with_suffix()))
+                    .child("·")
+                    .child(format!("Net: {net_txt}"))
+                    .child("·")
+                    .child(format!("ROI: {:+.0}%", ev.roi_pct))
+                    .child("·")
+                    .child(format!("Hit: {:.1}%", ev.hit_chance_pct))
                     .child("·")
                     .child(
                         div()
                             .text_color(rgb(if ev.confidence_gated { AMBER } else { TEXT_SOFT }))
-                            .child(format!(
-                                "Confidence: {}%{}",
-                                ev.confidence,
-                                if ev.confidence_gated { " (gated)" } else { "" }
-                            )),
+                            .child(conf_detail),
                     ),
             );
 

@@ -3,6 +3,8 @@ name = "poe2-craft-sim"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+authors.workspace = true
 description = "Standalone PoE2 1.0 exact crafting odds, ilvl sweetspot dilution analyzer, absorbing Markov chain solver, and deterministic Monte Carlo profit-craft funnel simulator"
 
 [dependencies]

@@ -2298,6 +2298,7 @@ mod tests {
             outcomes: Vec::new(),
             plan_steps: Vec::new(),
             top_mod_odds: Vec::new(),
+            ..Default::default()
         };
         CraftAdvisorReport {
             item_name: "Storm Stride".into(),

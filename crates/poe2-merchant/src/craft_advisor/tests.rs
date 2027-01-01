@@ -1057,6 +1057,7 @@ fn eval_ratio_anchoring_and_downside_guard_behave_accurately() {
         ],
         plan_steps: vec![],
         top_mod_odds: vec![],
+        ..Default::default()
     };
     let stop_cand = CandidateMove {
         move_id: "stop".into(),
@@ -1078,6 +1079,7 @@ fn eval_ratio_anchoring_and_downside_guard_behave_accurately() {
         }],
         plan_steps: vec![],
         top_mod_odds: vec![],
+        ..Default::default()
     };
     let flat_pricing = make_verdict(10.0, 10.0, None, None, V3PriceSource::MlPrior);
     // Hit = 18.24d, Brick = 4.0d -> gross EV = 11.12d - 1.0d = 10.12d -> net = +0.12d
@@ -1653,13 +1655,15 @@ Sockets: S S
 --------
 Item Level: 82
 --------
-92% increased Energy Shield
+92% increased Energy Shield (fractured)
 39% increased Energy Shield
 +25 to Stun Threshold
 Desecrated Prefix
 +41% to Fire Resistance
 +38% to Cold Resistance
-+36% to Lightning Resistance";
++36% to Lightning Resistance
+--------
+Fractured Item";
 
     let ctx = V3UnveilContext {
         league: "Conquerors of Wraeclast",
@@ -1852,6 +1856,7 @@ fn eval_caps_unique_synthesized_outcomes_to_max_8_per_solve() {
         }],
         plan_steps: vec![],
         top_mod_odds: vec![],
+        ..Default::default()
     }];
     for i in 0..104 {
         candidates.push(CandidateMove {
@@ -1874,6 +1879,7 @@ fn eval_caps_unique_synthesized_outcomes_to_max_8_per_solve() {
             }],
             plan_steps: vec![],
             top_mod_odds: vec![],
+            ..Default::default()
         });
     }
 
@@ -2477,6 +2483,7 @@ fn p0_1_missing_outcome_price_drops_move_never_values_at_root() {
             }],
             plan_steps: Vec::new(),
             top_mod_odds: Vec::new(),
+            ..Default::default()
         },
         CandidateMove {
             move_id: "risky_craft".into(),
@@ -2509,6 +2516,7 @@ fn p0_1_missing_outcome_price_drops_move_never_values_at_root() {
             ],
             plan_steps: Vec::new(),
             top_mod_odds: Vec::new(),
+            ..Default::default()
         },
     ];
 
@@ -2647,6 +2655,7 @@ fn p0_11_rerank_advisor_moves_preserves_unveil_priority() {
             outcomes: Vec::new(),
             top_mod_odds: Vec::new(),
             transparent_summary: String::new(),
+            ..Default::default()
         },
         AdvisorMove {
             move_id: "unveil_required".into(),
@@ -2664,6 +2673,7 @@ fn p0_11_rerank_advisor_moves_preserves_unveil_priority() {
             outcomes: Vec::new(),
             top_mod_odds: Vec::new(),
             transparent_summary: String::new(),
+            ..Default::default()
         },
     ];
     let ranked = rerank_advisor_moves(&moves, 5.0, 2.0);
@@ -2962,6 +2972,7 @@ fn qa_monotonic_buckets_dropped_move_warning_and_vendor_steps_consistency() {
             }],
             plan_steps: vec!["List item directly at fair/fast Trade2 price".into()],
             top_mod_odds: Vec::new(),
+            ..Default::default()
         },
         CandidateMove {
             move_id: "pool_move".into(),
@@ -3005,6 +3016,7 @@ fn qa_monotonic_buckets_dropped_move_warning_and_vendor_steps_consistency() {
             ],
             plan_steps: Vec::new(),
             top_mod_odds: Vec::new(),
+            ..Default::default()
         },
         CandidateMove {
             move_id: "rate_limited_move".into(),
@@ -3026,6 +3038,7 @@ fn qa_monotonic_buckets_dropped_move_warning_and_vendor_steps_consistency() {
             }],
             plan_steps: Vec::new(),
             top_mod_odds: Vec::new(),
+            ..Default::default()
         },
     ];
 
@@ -3425,6 +3438,7 @@ fn finish_q20_iron_net_does_not_double_count_already_projected_fair_div() {
             }],
             plan_steps: vec![],
             top_mod_odds: vec![],
+            ..Default::default()
         },
         CandidateMove {
             move_id: "finish_q20_iron".into(),
@@ -3446,6 +3460,7 @@ fn finish_q20_iron_net_does_not_double_count_already_projected_fair_div() {
             }],
             plan_steps: vec![],
             top_mod_odds: vec![],
+            ..Default::default()
         },
     ];
     let ranked = evaluate_candidates_with_evaluator(&candidates, &pricing, 0.05, |_| vec![Some(2.60)]);
@@ -4728,6 +4743,7 @@ fn bug1_unfinished_finish_move_never_outranks_higher_ev_unveil_or_craft() {
             }],
             plan_steps: vec![],
             top_mod_odds: vec![],
+            ..Default::default()
         },
         CandidateMove {
             move_id: "finish_q20_iron".into(),
@@ -4749,6 +4765,7 @@ fn bug1_unfinished_finish_move_never_outranks_higher_ev_unveil_or_craft() {
             }],
             plan_steps: vec![],
             top_mod_odds: vec![],
+            ..Default::default()
         },
         CandidateMove {
             move_id: "finish_q20_perfect_iron".into(),
@@ -4770,6 +4787,7 @@ fn bug1_unfinished_finish_move_never_outranks_higher_ev_unveil_or_craft() {
             }],
             plan_steps: vec![],
             top_mod_odds: vec![],
+            ..Default::default()
         },
         CandidateMove {
             move_id: "unveil_required".into(),
@@ -4802,6 +4820,7 @@ fn bug1_unfinished_finish_move_never_outranks_higher_ev_unveil_or_craft() {
             ],
             plan_steps: vec![],
             top_mod_odds: vec![],
+            ..Default::default()
         },
         CandidateMove {
             move_id: "unveil_echoes".into(),
@@ -4834,6 +4853,7 @@ fn bug1_unfinished_finish_move_never_outranks_higher_ev_unveil_or_craft() {
             ],
             plan_steps: vec![],
             top_mod_odds: vec![],
+            ..Default::default()
         },
     ];
 
@@ -6776,6 +6796,7 @@ fn pareto_dominance_pruning_drops_strictly_more_expensive_identical_distribution
         }],
         plan_steps: vec![],
         top_mod_odds: vec![],
+        ..Default::default()
     };
 
     let item_a = "Item Class: Rings\nRarity: Rare\nA\nGold Ring\n--------\nItem Level: 82\n--------\n+80 to maximum Life\n+25% to Chaos Resistance";
@@ -7271,8 +7292,13 @@ Item Level: 82
             .iter()
             .map(|t| {
                 let low = t.to_ascii_lowercase();
-                if low.contains("damage penetrates") && low.contains("effect of socketed augment") {
-                    Some(36.0)
+                if low.contains("damage penetrates")
+                    && low.contains("effect of socketed augment")
+                    && low.contains("maximum energy shield")
+                {
+                    Some(50.0) // Keep T1 Flat ES + Horror + Prismatic Alloy
+                } else if low.contains("damage penetrates") {
+                    Some(8.0) // Brick: deleted T1 Flat ES -> genuine downside below 13.5d!
                 } else if low.contains("additional crafted modifier") {
                     Some(13.5) // Bare Astrid loses 1 Iron Rune before applying 2nd Essence
                 } else {
@@ -15190,6 +15216,7 @@ Bloodmarked by Eldra — Unscalable Value";
         ],
         plan_steps: vec![],
         top_mod_odds: vec![],
+        ..Default::default()
     };
     let collected = collect_unique_outcome_texts(std::slice::from_ref(&synthetic_move), 16);
     let batch_prices = vec![Some(4.3), Some(0.3)];
@@ -16192,6 +16219,7 @@ Greater Forgemark — Unscalable Value
             }],
             plan_steps: vec!["List item directly".into()],
             top_mod_odds: Vec::new(),
+            ..Default::default()
         },
         moves::CandidateMove {
             move_id: "unveil_required".into(),
@@ -16213,6 +16241,7 @@ Greater Forgemark — Unscalable Value
             }],
             plan_steps: vec!["Reveal Forgemark".into()],
             top_mod_odds: Vec::new(),
+            ..Default::default()
         },
         moves::CandidateMove {
             move_id: "bloodvial_1x".into(),
@@ -16245,6 +16274,7 @@ Greater Forgemark — Unscalable Value
             ],
             plan_steps: vec!["Apply Bloodvial of Eldra".into()],
             top_mod_odds: Vec::new(),
+            ..Default::default()
         },
     ];
     let col_m92 = collect_unique_outcome_texts(&cands_m92, 16);
@@ -18242,6 +18272,7 @@ fn k89_paid_craft_downside_and_hit_prob_account_for_currency_spend() {
         }],
         plan_steps: vec![],
         top_mod_odds: vec![],
+        ..Default::default()
     };
     let gamble = CandidateMove {
         move_id: "forgemark_2x_p".into(),
@@ -18292,6 +18323,7 @@ fn k89_paid_craft_downside_and_hit_prob_account_for_currency_spend() {
         ],
         plan_steps: vec![],
         top_mod_odds: vec![],
+        ..Default::default()
     };
     let pricing = make_verdict(0.16, 0.16, None, None, V3PriceSource::LocalModel);
     let ranked = evaluate_candidates_with_evaluator(&[stop_cand, gamble], &pricing, 0.05, |texts| {
@@ -18803,7 +18835,7 @@ fn k96b_normal_base_prices_grounds_mdp_to_prefer_perfect_transmute_on_2s_base() 
         ],
         market_price_div: 12.0,
         base_cost_div: 0.05,
-        support: 5,
+        support: 12,
     });
     model.slots.insert("Helmet (INT)".to_string(), slot);
 
@@ -18979,4 +19011,708 @@ Item Level: 82
         mid_out.label
     );
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn deterministic_zero_keeper_risk_rare_essence_is_capped_by_no_arbitrage() {
+    let pricing_junk = make_verdict(0.16, 0.14, None, None, V3PriceSource::LocalModel);
+    let pricing_mid = make_verdict(10.0, 9.0, None, None, V3PriceSource::LocalModel);
+
+    // 1. Unfractured 4-mod junk Rare (`0.16d`) + `0.18d` Perfect Essence of Command (`ESSENCE`,
+    //    `essence_perfect_s`, all removable suffixes are trash -> `is_hit = true`): MUST be capped
+    //    by no-arbitrage (`net_div <= 0.0`, `ev_div <= 0.16d`, `STOP` beats it) even if ML prices
+    //    the output at `6.50d`!
+    let stop_mv = moves::CandidateMove {
+        move_id: "stop".into(),
+        short_name: "Sell As-Is".into(),
+        action_label: "STOP & Sell As-Is".into(),
+        badge: "STOP".into(),
+        cost_div: 0.0,
+        is_zero_risk: true,
+        outcomes: vec![moves::CandidateOutcome {
+            label: "Sell As-Is".into(),
+            prob: 1.0,
+            is_hit: true,
+            synthesized_text: None,
+            extra_cost_div: 0.0,
+            fixed_value_div: None,
+            algebra: None,
+        }],
+        ..Default::default()
+    };
+    let zero_risk_command = moves::CandidateMove {
+        move_id: "essence_perfect_s".into(),
+        short_name: "Dextral Cryst + Perf. Command".into(),
+        action_label: "Omen of Dextral Crystallisation + Perfect Essence of Command".into(),
+        badge: "ESSENCE".into(),
+        target_slot: "RAND_S".into(),
+        target_mod: "Removes 1 of 2 unfractured Suffixes -> Allies deal 30% increased Damage".into(),
+        cost_div: 0.18,
+        is_zero_risk: false,
+        outcomes: vec![
+            moves::CandidateOutcome {
+                label: "Deletes +12% Fire Res -> Allies Damage".into(),
+                prob: 0.5,
+                is_hit: true,
+                synthesized_text: Some("sceptre_junk_a".into()),
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            },
+            moves::CandidateOutcome {
+                label: "Deletes +10 Strength -> Allies Damage".into(),
+                prob: 0.5,
+                is_hit: true,
+                synthesized_text: Some("sceptre_junk_b".into()),
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            },
+        ],
+        ..Default::default()
+    };
+    let cands_junk = vec![stop_mv.clone(), zero_risk_command];
+    let col_junk = collect_unique_outcome_texts(&cands_junk, 16);
+    let prices_junk = vec![Some(6.50); col_junk.unique_texts.len()];
+    let (ranked_junk, _) = eval::score_candidates_with_batch_prices_checked(
+        &cands_junk,
+        &pricing_junk,
+        0.05,
+        &col_junk,
+        &prices_junk,
+    );
+    assert_eq!(
+        ranked_junk[0].move_id, "stop",
+        "STOP must beat zero-keeper-risk Perfect Essence on a 4-mod junk Rare: {:?}",
+        ranked_junk.iter().map(|m| (&m.move_id, m.net_div)).collect::<Vec<_>>()
+    );
+    let cmd_mv = ranked_junk
+        .iter()
+        .find(|m| m.move_id == "essence_perfect_s")
+        .expect("essence_perfect_s present");
+    assert!(
+        cmd_mv.net_div <= 0.0 && cmd_mv.ev_div <= pricing_junk.fair_div + 1e-6,
+        "zero-keeper-risk Perfect Essence on unfractured junk Rare must be capped by no-arbitrage, got ev={} net={}",
+        cmd_mv.ev_div,
+        cmd_mv.net_div
+    );
+    assert!(
+        cmd_mv.transparent_summary.contains("no-arb:"),
+        "capped Perfect Essence summary must state no-arb: {}",
+        cmd_mv.transparent_summary
+    );
+
+    // 2. Risky `Transcendent Alloy` (risking a keeper Suffix `is_hit = false` on 1 of 2 branches)
+    //    and 2-Fractured Gloves `Essence of Horror` (`(fractured)` finisher) MUST remain UNCAPPED,
+    //    while Depth-1 `Magic -> Rare Greater Essence -> STOP` (zero downstream continuation) IS
+    //    now capped by No-Arbitrage (Bug 17: stopping immediately after a 100%-deterministic
+    //    Greater Essence cannot print fake profit; multi-step continuations stay open via Depth-2+).
+    let risky_alloy = moves::CandidateMove {
+        move_id: "essence_perfect_s".into(),
+        short_name: "Transcendent Alloy".into(),
+        action_label: "Transcendent Alloy (50/50 risks Cast Speed)".into(),
+        badge: "ALLOY".into(),
+        target_slot: "RAND_S".into(),
+        target_mod: "Removes 1 of 2 unfractured Suffixes -> Transcendent Alloy".into(),
+        cost_div: 1.50,
+        is_zero_risk: false,
+        outcomes: vec![
+            moves::CandidateOutcome {
+                label: "Deletes Trash (keeps Spell Crit)".into(),
+                prob: 0.5,
+                is_hit: true,
+                synthesized_text: Some("focus_hit".into()),
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            },
+            moves::CandidateOutcome {
+                label: "Deletes Spell Crit (brick)".into(),
+                prob: 0.5,
+                is_hit: false,
+                synthesized_text: Some("focus_brick".into()),
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            },
+        ],
+        ..Default::default()
+    };
+    let horror_mv = moves::CandidateMove {
+        move_id: "essence_horror".into(),
+        short_name: "Essence of Horror".into(),
+        action_label: "Essence of Horror".into(),
+        badge: "HORROR".into(),
+        target_slot: "S3".into(),
+        target_mod: "Removes 1 of 1 unfractured Suffix -> 60% Augment Effect".into(),
+        cost_div: 0.90,
+        is_zero_risk: true,
+        outcomes: vec![moves::CandidateOutcome {
+            label: "Horror deletes trash".into(),
+            prob: 1.0,
+            is_hit: true,
+            synthesized_text: Some("gloves_horror (fractured)".into()),
+            extra_cost_div: 0.0,
+            fixed_value_div: None,
+            algebra: None,
+        }],
+        ..Default::default()
+    };
+    let magic_greater = moves::CandidateMove {
+        move_id: "magic_greater_essence_abrasion".into(),
+        short_name: "Gr. Abrasion".into(),
+        action_label: "Greater Essence of Abrasion -> guaranteed Flat Phys (Magic -> Rare)".into(),
+        badge: "ESSENCE".into(),
+        target_slot: "P2".into(),
+        target_mod: "Adds Flat Physical Damage".into(),
+        cost_div: 0.10,
+        is_zero_risk: true,
+        outcomes: vec![moves::CandidateOutcome {
+            label: "Guaranteed Flat Phys (Magic -> Rare)".into(),
+            prob: 1.0,
+            is_hit: true,
+            synthesized_text: Some("sword_rare".into()),
+            extra_cost_div: 0.0,
+            fixed_value_div: None,
+            algebra: None,
+        }],
+        ..Default::default()
+    };
+    let cands_uncapped = vec![stop_mv, risky_alloy, horror_mv, magic_greater];
+    let col_u = collect_unique_outcome_texts(&cands_uncapped, 16);
+    let prices_u: Vec<Option<f64>> = col_u
+        .unique_texts
+        .iter()
+        .map(|t| match t.as_str() {
+            "focus_hit" => Some(35.0),
+            "focus_brick" => Some(8.0),
+            "gloves_horror (fractured)" => Some(25.0),
+            "sword_rare" => Some(16.0),
+            _ => Some(10.0),
+        })
+        .collect();
+    let (ranked_u, _) = eval::score_candidates_with_batch_prices_checked(
+        &cands_uncapped,
+        &pricing_mid,
+        0.05,
+        &col_u,
+        &prices_u,
+    );
+    for id in ["essence_perfect_s", "essence_horror"] {
+        let mv = ranked_u
+            .iter()
+            .find(|m| m.move_id == id)
+            .unwrap_or_else(|| panic!("{id} must be present"));
+        assert!(
+            mv.net_div > 4.0,
+            "{id} must stay uncapped with strong positive net EV, got net={}",
+            mv.net_div
+        );
+    }
+    let mag_gr = ranked_u
+        .iter()
+        .find(|m| m.move_id == "magic_greater_essence_abrasion")
+        .expect("magic_greater_essence_abrasion must be present");
+    assert!(
+        mag_gr.net_div <= 0.0 && mag_gr.ev_div <= pricing_mid.fair_div + 1e-6,
+        "Bug 17: Depth-1 Magic -> Greater Essence -> STOP without continuation must be capped at net <= 0, got ev={} net={}",
+        mag_gr.ev_div,
+        mag_gr.net_div
+    );
+}
+
+#[test]
+fn transmute_normal_to_magic_updates_armour_es_and_weapon_dps_headers() {
+    use crate::local_model::{
+        DEFAULT_BASE_TYPE_KEY, DecayedStat, LOCAL_MODEL_SCHEMA_VERSION, LocalFactorModel,
+        ModFactorCurve, ModRollKnot, ModelOverridesFile, SlotFactorModel,
+    };
+
+    let epd = 250.0;
+    let now_s = 1_750_000_000u64;
+    let pdb = Poe2Db::load_from_str(
+        r#"{
+          "Helmet (INT)": {
+            "prefix": [
+              {"family":"LocalIncreasedEnergyShieldPercent","tiers":[
+                {"ilvl":72,"weight":400,"str":"(92—100)% increased Energy Shield","name":"Unfaltering"}
+              ]}
+            ],
+            "suffix": [
+              {"family":"Accuracy","tiers":[
+                {"ilvl":1,"weight":1000,"str":"+(20—30) to Accuracy Rating","name":"of Precision"}
+              ]}
+            ]
+          },
+          "Crossbow": {
+            "prefix": [
+              {"family":"LocalPhysicalDamagePercent","tiers":[
+                {"ilvl":73,"weight":400,"str":"(140—154)% increased Physical Damage","name":"Cruel"}
+              ]}
+            ],
+            "suffix": [
+              {"family":"Accuracy","tiers":[
+                {"ilvl":1,"weight":1000,"str":"+(20—30) to Accuracy Rating","name":"of Precision"}
+              ]}
+            ]
+          }
+        }"#,
+    )
+    .expect("load tiny helm + xbow pdb");
+
+    let mk_curve = |knots: &[(f64, f64)]| ModFactorCurve {
+        knots: knots
+            .iter()
+            .map(|&(r, lm)| ModRollKnot {
+                roll: r,
+                log_mult: lm,
+                weight: 20.0,
+                samples: 20,
+                last_seen_epoch_s: now_s,
+            })
+            .collect(),
+        total_samples: 20,
+        last_seen_epoch_s: now_s,
+    };
+
+    let mut helm_slot = SlotFactorModel::default();
+    helm_slot.eval_count = 60;
+    helm_slot.rolling_abs_log_err = 0.20;
+    helm_slot.base_ex_by_type.insert(
+        DEFAULT_BASE_TYPE_KEY.into(),
+        DecayedStat {
+            value: 5.0 * epd,
+            weight: 60.0,
+            samples: 60,
+            last_seen_epoch_s: now_s,
+        },
+    );
+    helm_slot.base_ex_by_type.insert(
+        "Ancestral Tiara".into(),
+        DecayedStat {
+            value: 7.0 * epd,
+            weight: 40.0,
+            samples: 40,
+            last_seen_epoch_s: now_s,
+        },
+    );
+    helm_slot.mods.insert(
+        "Energy Shield: #".into(),
+        mk_curve(&[(109.0, 0.0), (214.0, 1.15), (320.0, 1.65)]),
+    );
+    helm_slot.mods.insert(
+        "#% increased Energy Shield".into(),
+        mk_curve(&[(96.0, 0.90)]),
+    );
+    helm_slot
+        .mods
+        .insert("+# to Accuracy Rating".into(), mk_curve(&[(25.0, -0.05)]));
+
+    let mut xbow_slot = SlotFactorModel::default();
+    xbow_slot.eval_count = 60;
+    xbow_slot.rolling_abs_log_err = 0.20;
+    xbow_slot.base_ex_by_type.insert(
+        DEFAULT_BASE_TYPE_KEY.into(),
+        DecayedStat {
+            value: 2.0 * epd,
+            weight: 60.0,
+            samples: 60,
+            last_seen_epoch_s: now_s,
+        },
+    );
+    xbow_slot.mods.insert(
+        "Weapon DPS: #".into(),
+        mk_curve(&[(100.0, 0.0), (260.0, 1.10)]),
+    );
+    xbow_slot.mods.insert(
+        "#% increased Physical Damage".into(),
+        mk_curve(&[(147.0, 0.90)]),
+    );
+
+    let mut model = LocalFactorModel::default();
+    model.schema_version = LOCAL_MODEL_SCHEMA_VERSION;
+    model.slots.insert("Helmet (INT)".into(), helm_slot);
+    model.slots.insert("Crossbow".into(), xbow_slot);
+    let ov = ModelOverridesFile::default();
+
+    let mut prices = SolverPrices {
+        cpd: epd,
+        ex_per_div: epd,
+        ..Default::default()
+    };
+    prices.insert("Perfect Orb of Transmutation", 1.0);
+    prices.insert("Greater Orb of Transmutation", 0.2);
+    prices.insert("Perfect Orb of Augmentation", 1.0);
+    prices.insert("Greater Orb of Augmentation", 0.2);
+    prices.insert("Orb of Annulment", 8.0);
+    prices.insert("Perfect Regal Orb", 12.0);
+    prices.insert("Orb of Alchemy", 1.0);
+
+    // 1. Armour: Normal `Ancestral Tiara` (`Energy Shield: 109`) + Transmute T1 `96% increased Energy Shield`
+    //    MUST update header to `Energy Shield: 214 (augmented)` (NOT stale `109`).
+    let normal_tiara = "\
+Item Class: Helmets
+Rarity: Normal
+Ancestral Tiara
+--------
+Energy Shield: 109
+--------
+Sockets: S S
+--------
+Item Level: 81";
+    let parsed_tiara = parse_poe2_item(normal_tiara, &pdb).expect("parse normal tiara");
+    let pricing_tiara = make_verdict(8.0, 8.0, None, None, V3PriceSource::LocalModel);
+    let (tiara_cands, _) = generate_candidate_moves_with_model(
+        &parsed_tiara,
+        normal_tiara,
+        &pdb,
+        &prices,
+        &pricing_tiara,
+        &model,
+        &ov,
+    );
+    let trans_tiara = tiara_cands
+        .iter()
+        .find(|c| c.move_id == "magic_transmute")
+        .expect("Perf. Transmute emitted on Normal i81 Ancestral Tiara");
+    let es_hit_txt = trans_tiara
+        .outcomes
+        .iter()
+        .filter_map(|o| o.synthesized_text.as_deref())
+        .find(|t| t.contains("96% increased Energy Shield"))
+        .expect("T1 96% inc ES outcome present");
+    assert!(
+        es_hit_txt.contains("Rarity: Magic")
+            && es_hit_txt.contains("Energy Shield: 214 (augmented)"),
+        "Critical #3: Normal->Magic Transmute must refresh ES header to 214 (augmented), got:\n{es_hit_txt}"
+    );
+
+    // 2. Bellman / evaluator on that exact T1 `96% inc ES` Magic Tiara MUST NOT advise
+    //    `Annul + Perf. Aug` (annulling T1 96% inc ES!).
+    let parsed_magic = parse_poe2_item(es_hit_txt, &pdb).expect("parse magic tiara");
+    assert_eq!(parsed_magic.energy_shield, 214);
+    let magic_val = model.predict_item_local_scalar(
+        &ov,
+        &parsed_magic.slot_key,
+        &parsed_magic.base_type,
+        es_hit_txt,
+        &parsed_magic,
+        epd,
+    );
+    let magic_pricing = make_verdict(magic_val, magic_val, None, None, V3PriceSource::LocalModel);
+    let (magic_cands, _) = generate_candidate_moves_with_model(
+        &parsed_magic,
+        es_hit_txt,
+        &pdb,
+        &prices,
+        &magic_pricing,
+        &model,
+        &ov,
+    );
+    let ranked = eval::evaluate_candidates_with_evaluator(&magic_cands, &magic_pricing, 0.05, |txts| {
+        eval::price_outcome_texts_with_loaded_model(txts, &model, &ov, epd, &pdb)
+    });
+    let top = ranked.first().expect("top move ranked");
+    assert!(
+        !top.move_id.starts_with("magic_annul_augment"),
+        "Critical #3: T1 96% inc ES Magic Tiara (ES: 214) must NEVER advise Annul + Perf. Aug, got top={} (net={:.2}d)",
+        top.move_id,
+        top.net_div
+    );
+
+    // 3. Weapon: Normal Crossbow (`Physical Damage: 24-111`) + Transmute `147% increased Physical Damage`
+    //    MUST update header above `24-111` (specifically `59-274 (augmented)`).
+    let normal_xbow = "\
+Item Class: Crossbows
+Rarity: Normal
+Desolate Crossbow
+--------
+Physical Damage: 24-111
+Critical Hit Chance: 5.00%
+Attacks per Second: 1.55
+--------
+Sockets: S S
+--------
+Item Level: 81";
+    let parsed_xbow = parse_poe2_item(normal_xbow, &pdb).expect("parse normal xbow");
+    let pricing_xbow = make_verdict(2.0, 2.0, None, None, V3PriceSource::LocalModel);
+    let (xbow_cands, _) = generate_candidate_moves_with_model(
+        &parsed_xbow,
+        normal_xbow,
+        &pdb,
+        &prices,
+        &pricing_xbow,
+        &model,
+        &ov,
+    );
+    let trans_xbow = xbow_cands
+        .iter()
+        .find(|c| c.move_id == "magic_transmute")
+        .expect("Perf. Transmute emitted on Normal i81 Crossbow");
+    let phys_hit_txt = trans_xbow
+        .outcomes
+        .iter()
+        .filter_map(|o| o.synthesized_text.as_deref())
+        .find(|t| t.contains("147% increased Physical Damage"))
+        .expect("T1 147% inc Phys outcome present");
+    assert!(
+        phys_hit_txt.contains("Rarity: Magic")
+            && !phys_hit_txt.contains("Physical Damage: 24-111\n")
+            && phys_hit_txt.contains("(augmented)"),
+        "Critical #3: Normal->Magic Transmute must refresh weapon Physical Damage header, got:\n{phys_hit_txt}"
+    );
+    let parsed_magic_xbow = parse_poe2_item(phys_hit_txt, &pdb).expect("parse magic xbow");
+    assert!(
+        parsed_magic_xbow.total_dps > parsed_xbow.total_dps * 2.0,
+        "Critical #3: weapon DPS must jump > 2x with 147% inc Phys (orig={:.1}, magic={:.1})",
+        parsed_xbow.total_dps,
+        parsed_magic_xbow.total_dps
+    );
+}
+
+#[test]
+fn normal_base_confidence_never_exceeds_its_own_step1_outcome_confidence_gate() {
+    use crate::local_model::{
+        CompPrototype, DEFAULT_BASE_TYPE_KEY, DecayedStat, LOCAL_MODEL_SCHEMA_VERSION,
+        LocalFactorModel, ModFactorCurve, ModRollKnot, ModelOverridesFile, SlotFactorModel,
+    };
+
+    let epd = 250.0;
+    let now_s = 1_750_000_000u64;
+    let pdb = Poe2Db::load_from_str(
+        r#"{
+          "Helmet (STR/INT)": {
+            "prefix": [
+              {"family":"IncreasedLife","tiers":[
+                {"ilvl":64,"weight":1000,"str":"+(80—99) to maximum Life","name":"Vigorous"}
+              ]}
+            ],
+            "suffix": [
+              {"family":"FireResistance","tiers":[
+                {"ilvl":72,"weight":1000,"str":"+(36—40)% to Fire Resistance","name":"of the Magma"}
+              ]}
+            ]
+          }
+        }"#,
+    )
+    .expect("load tiny str/int helm pdb");
+
+    let mk_curve = |roll: f64, lm: f64| ModFactorCurve {
+        knots: vec![ModRollKnot {
+            roll,
+            log_mult: lm,
+            weight: 20.0,
+            samples: 20,
+            last_seen_epoch_s: now_s,
+        }],
+        total_samples: 20,
+        last_seen_epoch_s: now_s,
+    };
+
+    // Build a `Helmet (STR/INT)` slot where Rare items score ~64% (>= 50%), while `Item Rarity: Magic`
+    // is unseen in `slot.mods` so step-1 1-mod `Rarity: Magic` outcomes score ~45% (< 50% LOW_CONF).
+    let mut slot = SlotFactorModel::default();
+    slot.eval_count = 60;
+    slot.rolling_abs_log_err = 0.65;
+    slot.base_ex_by_type.insert(
+        DEFAULT_BASE_TYPE_KEY.into(),
+        DecayedStat {
+            value: 3.0 * epd,
+            weight: 60.0,
+            samples: 60,
+            last_seen_epoch_s: now_s,
+        },
+    );
+    slot.base_ex_by_type.insert(
+        "Imperial Greathelm".into(),
+        DecayedStat {
+            value: 3.0 * epd,
+            weight: 20.0,
+            samples: 20,
+            last_seen_epoch_s: now_s,
+        },
+    );
+    slot.mods.insert("Armour: #".into(), mk_curve(220.0, 0.2));
+    slot.mods
+        .insert("Energy Shield: #".into(), mk_curve(90.0, 0.2));
+    slot.mods
+        .insert("+# to maximum Life".into(), mk_curve(90.0, 0.3));
+    slot.mods
+        .insert("+#% to Fire Resistance".into(), mk_curve(38.0, 0.2));
+    slot.mods
+        .insert("Rune Sockets: #".into(), mk_curve(2.0, 0.9));
+    // Intentionally NO `"Item Rarity: Magic"` curve (reproducing Rare-only Trade2 training set!).
+    let mut gbdt = crate::gbdt::SlotGbdtModel::default();
+    gbdt.feature_names = vec!["+# to maximum Life".into(), "Rune Sockets: #".into()];
+    gbdt.base_score = (3.0 * epd).ln();
+    gbdt.learning_rate = 0.1;
+    gbdt.trees = vec![crate::gbdt::GbdtTree {
+        nodes: vec![crate::gbdt::GbdtNode {
+            feature_idx: -1,
+            threshold: 0.0,
+            left: 0,
+            right: 0,
+            value: 0.0,
+        }],
+    }];
+    gbdt.train_samples = 60;
+    slot.gbdt = Some(gbdt);
+    slot.comp_base_types = vec!["Imperial Greathelm".into()];
+    slot.comp_feature_vocab = vec!["Rune Sockets: #".into(), "+# to maximum Life".into()];
+    for i in 0..60u64 {
+        slot.comp_prototypes.push(CompPrototype {
+            base_type_id: 0,
+            ln_clear_ex: (3.0 * epd).ln() as f32,
+            model_ln_ex: (3.0 * epd).ln() as f32,
+            total_score: 1.2,
+            sample_weight: 1.0,
+            observed_epoch_s: now_s - i * 60,
+            val_feats: vec![(0, 0.9), (1, 0.3)],
+        });
+    }
+
+    let mut model = LocalFactorModel::default();
+    model.schema_version = LOCAL_MODEL_SCHEMA_VERSION;
+    model.slots.insert("Helmet (STR/INT)".into(), slot);
+    let ov = ModelOverridesFile::default();
+
+    let normal_helm = "\
+Item Class: Helmets
+Rarity: Normal
+Imperial Greathelm
+--------
+Armour: 220
+Energy Shield: 90
+--------
+Sockets: S S
+--------
+Item Level: 81";
+    let step1_magic_life = "\
+Item Class: Helmets
+Rarity: Magic
+Imperial Greathelm
+--------
+Armour: 220
+Energy Shield: 90
+--------
+Sockets: S S
+--------
+Item Level: 81
+--------
++90 to maximum Life";
+    let step1_magic_res = "\
+Item Class: Helmets
+Rarity: Magic
+Imperial Greathelm
+--------
+Armour: 220
+Energy Shield: 90
+--------
+Sockets: S S
+--------
+Item Level: 81
+--------
++38% to Fire Resistance";
+
+    // Verify setup: step-1 Magic scores < 50% (LOW_CONF) while Rare rewrite would score >= 50%.
+    let p_mag = parse_poe2_item(step1_magic_life, &pdb).expect("parse step1 magic");
+    let mag_pred = model.predict_item_local_fast(
+        &ov,
+        &p_mag.slot_key,
+        &p_mag.base_type,
+        step1_magic_life,
+        &p_mag,
+        epd,
+    );
+    let rare_rewrite = step1_magic_life.replacen("Rarity: Magic", "Rarity: Rare", 1);
+    let p_rare = parse_poe2_item(&rare_rewrite, &pdb).expect("parse rare rewrite");
+    let rare_pred = model.predict_item_local_fast(
+        &ov,
+        &p_rare.slot_key,
+        &p_rare.base_type,
+        &rare_rewrite,
+        &p_rare,
+        epd,
+    );
+    assert!(
+        mag_pred.confidence < DEFAULT_MIN_CONFIDENCE as u32
+            && rare_pred.confidence >= DEFAULT_MIN_CONFIDENCE as u32,
+        "Test precondition: Magic conf ({}) must be < 50% while Rare rewrite conf ({}) >= 50%",
+        mag_pred.confidence,
+        rare_pred.confidence
+    );
+
+    let parsed_norm = parse_poe2_item(normal_helm, &pdb).expect("parse normal helm");
+    let trans_verdict = AdvisorMove {
+        move_id: "magic_transmute".into(),
+        short_name: "Perf. Transmute".into(),
+        action_label: "Perfect Orb of Transmutation".into(),
+        badge: "MAGIC".into(),
+        ev_div: 2.0,
+        net_div: 0.5,
+        hit_prob: 0.5,
+        outcomes: vec![
+            OutcomeDetail {
+                label: "Hit +90 to maximum Life".into(),
+                prob: 0.5,
+                value_div: 2.5,
+                is_hit: true,
+                synthesized_text: Some(step1_magic_life.into()), continuation_confidence: None,
+            },
+            OutcomeDetail {
+                label: "Miss +38% to Fire Resistance".into(),
+                prob: 0.5,
+                value_div: 1.5,
+                is_hit: false,
+                synthesized_text: Some(step1_magic_res.into()), continuation_confidence: None,
+            },
+        ],
+        ..Default::default()
+    };
+
+    let outcome_conf =
+        estimate_rare_outcome_confidence(&parsed_norm, &trans_verdict, &pdb, &model, &ov, epd);
+    assert!(
+        outcome_conf < DEFAULT_MIN_CONFIDENCE,
+        "Major #1: Normal base Transmute outcome confidence ({outcome_conf}%) MUST stay < 50% matching its own step-1 Magic outcome ({}%), NOT launder to Rare ({}%)!",
+        mag_pred.confidence,
+        rare_pred.confidence
+    );
+
+    let normal_pricing = V3PriceVerdict {
+        fair_div: 1.5,
+        fast_div: 1.35,
+        as_is_ml_div: 2.0,
+        source: V3PriceSource::LocalModel,
+        reliability: PriceReliability::High,
+        liquidity_note: Some("Normal base floor (i81+ 2S, n=12/40 listed)".into()),
+        ..Default::default()
+    };
+    let report = assemble_report(
+        normal_helm,
+        &parsed_norm,
+        normal_pricing,
+        vec![trans_verdict],
+        Vec::new(),
+        1,
+        2,
+        2,
+        1,
+        DEFAULT_MIN_CONFIDENCE,
+        false,
+        Path::new(""),
+        Some(&pdb),
+        Some(&model),
+        Some(&ov),
+        epd,
+    );
+    assert!(
+        report.confidence_gated
+            && report.verdict.badge == "LOW_CONF"
+            && report.confidence_score < DEFAULT_MIN_CONFIDENCE,
+        "Major #1: Normal base MUST gate at LOW_CONF when its own step-1 Magic outcome is < 50%, got gated={} badge={} conf={}",
+        report.confidence_gated,
+        report.verdict.badge,
+        report.confidence_score
+    );
 }

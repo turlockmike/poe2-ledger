@@ -501,6 +501,7 @@ mod tests {
                         value_div: 12.2,
                         is_hit: true,
                         synthesized_text: None,
+                        continuation_confidence: None,
                     },
                     OutcomeDetail {
                         label: "Removes best resist suffix".into(),
@@ -508,10 +509,12 @@ mod tests {
                         value_div: 5.5,
                         is_hit: false,
                         synthesized_text: None,
+                        continuation_confidence: None,
                     },
                 ],
                 plan_steps: vec!["Apply Essence of Horror".into(), "Q20 + 2x Greater Iron".into()],
                 top_mod_odds: Vec::new(),
+                ..Default::default()
             },
             alternatives: vec![
                 AdvisorMove {

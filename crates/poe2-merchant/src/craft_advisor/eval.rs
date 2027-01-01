@@ -10,6 +10,9 @@
 
 #![forbid(unsafe_code)]
 
+use crate::craft_advisor::confidence::{
+    collect_policy_action_term_confs, propagate_policy_confidences,
+};
 use crate::craft_advisor::moves::{
     CandidateMove, CandidateOutcome, MoveGenMode, OutcomeAlgebra, generate_candidate_moves_with_mode,
 };
@@ -17,20 +20,29 @@ use crate::craft_advisor::policy_iter::{
     CycleSummary, MAX_POLICY_STATES, PolicyAction, PolicyNode, PolicyTarget, PolicyTransition,
     evaluate_root_action_with_cycle, extract_policy_chain, run_policy_iteration,
 };
+use crate::craft_advisor::outcome_pricing::{
+    DEFAULT_ANNUL_FALLBACK_DIV, cap_normal_base_miss_outcomes, cap_root_normal_base_miss_v0,
+    effective_outcome_scale_for_outcome, filter_dominated_normal_base_magic_resets,
+    is_buyer_accessible_one_way_conversion, is_normal_base_alchemy_no_arb,
+    is_normal_or_magic_item_text, is_unfractured_rare_deterministic_essence_or_horror,
+    resolve_annul_div,
+};
+pub use crate::craft_advisor::outcome_pricing::{
+    BatchPriceItem, compute_normal_base_magic_scale, compute_ratio_anchor_scale,
+    effective_outcome_scale, price_outcome_texts_with_conf_and_cpd,
+    price_outcome_texts_with_loaded_model, price_outcome_texts_with_loaded_model_and_cpd,
+};
 use crate::craft_advisor::{AdvisorMove, OutcomeDetail};
 use crate::history::hash_item_text;
 use crate::local_model::{
     LocalFactorModel, ModelOverridesFile, load_local_factor_model_cached_arc,
     load_model_overrides_cached_arc,
 };
-use crate::poe2price::{
-    normalize_ctrl_alt_c_for_poe2price, project_unfinished_defences_for_poe2price,
-    projected_defences_preserving_non_iron_runes,
-};
+use crate::poe2price::normalize_ctrl_alt_c_for_poe2price;
+#[cfg(test)]
+use crate::poe2price::project_unfinished_defences_for_poe2price;
 use crate::v3_pricer::{V3PriceSource, V3PriceVerdict};
-use poe2_craft_solver::{
-    Poe2Db, SolverPrices, is_attack_weapon_slot, parse_poe2_item, state_from_parsed,
-};
+use poe2_craft_solver::{Poe2Db, SolverPrices, parse_poe2_item};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
@@ -113,20 +125,20 @@ pub const DEFAULT_BELLMAN_DEPTH: u8 = 4;
 const MAX_DEPTH1_STATES: usize = 20;
 
 /// Maximum distinct Depth-2 outcome texts priced on Hop 1.
-const MAX_DEPTH1_OUTCOMES: usize = 148;
+const MAX_DEPTH1_OUTCOMES: usize = 180;
 
 /// Maximum distinct deeper frontier states expanded per additional hop (`hop >= 2`), keeping
 /// warm solve latency strictly `< 100ms` while staying 100% bit-exact deterministic.
-const MAX_DEEP_STATES_PER_HOP: usize = 8;
+const MAX_DEEP_STATES_PER_HOP: usize = 12;
 
 /// Maximum newly priced outcome texts per deeper hop (`hop >= 2`).
-const MAX_DEEP_OUTCOMES_PER_HOP: usize = 72;
+const MAX_DEEP_OUTCOMES_PER_HOP: usize = 96;
 
 /// Maximum total distinct non-root branch states expanded across all hops (`<= MAX_POLICY_STATES - 1`).
 pub const MAX_CONTINUATION_STATES: usize = 40;
 
 /// Maximum total distinct continuation outcome texts priced across all lookahead hops.
-pub const MAX_CONTINUATION_OUTCOMES: usize = 264;
+pub const MAX_CONTINUATION_OUTCOMES: usize = 320;
 
 /// Shared immutable inputs required for Depth-2 Bellman continuation lookahead (`V_1(s')`).
 #[derive(Clone, Copy)]
@@ -154,11 +166,16 @@ pub struct BranchContinuation {
     pub best_action_label: String,
     /// Direct currency cost of `m2` (Divines).
     pub best_cost_div: f64,
+    /// Exact total expected crafting spend `C*(s')` from state `s'` until `STOP` or terminal leaf.
+    pub expected_spend_div: f64,
     /// Expected net gain `V*(s') - V_0(s')` (Divines).
     pub best_net_div: f64,
     /// Ordered optimal follow-up action chain (`short_name`s) starting at `s'` (length `>= 2`
     /// when `s'` continues through a 3+ step chain under `pi*`).
     pub chain_steps: Vec<String>,
+    /// EV-weighted terminal `LocalFactorModel` confidence (`0..=95`) propagated backwards along
+    /// the optimal Bellman continuation policy from `s'`.
+    pub continuation_confidence: Option<u8>,
 }
 
 /// Exact fixed-point evaluation for one root move `m` evaluated under policy `pi_m`
@@ -168,6 +185,9 @@ pub struct BranchContinuation {
 pub struct RootMovePolicyEval {
     /// Exact fixed-point expected wealth `V^{pi_m}(s0)` in root-anchored Divines.
     pub v_root_div: f64,
+    /// Exact fixed-point total expected crafting spend `C^{pi_m}(s0)` in Divines (step 1 +
+    /// probability-weighted downstream continuation & cycle spend).
+    pub expected_spend_div: f64,
     /// Exact state values `V^{pi_m}(s)` keyed by [`canonical_state_hash`] for continuation nodes
     /// (and root `s0` when `m` has an absorbing 1-node self-loop).
     pub state_values: HashMap<String, f64>,
@@ -195,6 +215,8 @@ pub struct PolicyContinuations {
     pub search_depth_reached: u8,
     /// Total induced MDP states (`1` root + expanded unique continuation states) in the policy graph.
     pub policy_states_explored: usize,
+    /// Live `Orb of Annulment` price in Divines carried from `BellmanContext` (Fix 13B).
+    pub annul_div: Option<f64>,
 }
 
 /// Canonical order-insensitive state hash for PoE2 item texts used for induced MDP node identity
@@ -539,148 +561,42 @@ fn round_4dp(v: f64) -> f64 {
     }
 }
 
-/// PoE2 1.0 No-Arbitrage & One-Way Optionality economic law:
-/// Regular single-element `Void Flux` (`move_id == "void_flux"`) is a cheap, one-way currency that
-/// any buyer can apply themselves post-purchase; applying it speculatively pre-sale destroys
-/// optionality for CI and Elemental-Res buyers, so `eval.rs` enforces `net_div <= 0.0`.
-///
-/// By contrast, `void_flux_hybrid` (upgrading a Desecrated hybrid `<Ele> and Chaos Resistances`
-/// suffix into pure same-tier Chaos Res for Trade2 `>= 24% Chaos Res` buyer visibility) and
-/// reversible elemental swaps (`blazing_flux` / `chilling_flux` / `crackling_flux`) are NOT
-/// capped and are evaluated honestly by real model EV.
-fn is_buyer_accessible_one_way_conversion(cand: &CandidateMove) -> bool {
-    cand.move_id == "void_flux"
-}
-
-/// Compute the bounded ratio-anchor calibration factor mapping `poe2price -m` outcome estimates
-/// onto the V3 Unified Live Pricer's scale (`[0.01, 4.0]`).
-///
-/// Using a deep lower bound (`0.01`) guarantees that even when `poe2price -m` severely overprices
-/// a low-value item compared to live Trade2 comps (e.g., `5.0d` ML vs `0.064d` live floor on
-/// `Torment Rook`), an unchanged/identity outcome still anchors strictly to `root_unified`
-/// instead of inventing a fake `+2.3d` jackpot.
-pub fn compute_ratio_anchor_scale(pricing: &V3PriceVerdict) -> f64 {
-    let root_unified = pricing.fair_div;
-    let root_ml = if pricing.as_is_ml_div >= 0.02 {
-        pricing.as_is_ml_div
-    } else {
-        pricing.projected_ml_div.unwrap_or(0.0)
-    };
-    let has_live_anchor = pricing
-        .live_comps
-        .as_ref()
-        .is_some_and(|lc| lc.comp_count > 0)
-        && matches!(
-            pricing.source,
-            V3PriceSource::LiveCompsAndMl | V3PriceSource::LiveUnique
-        );
-    if has_live_anchor && root_ml >= 0.02 && root_unified.is_finite() && root_unified > 0.0 {
-        (root_unified / root_ml).clamp(0.01, 4.0)
-    } else {
-        1.0
-    }
-}
-
-/// Score synthesized Stage C / Depth-2 outcome texts purely with an already-loaded
-/// [`LocalFactorModel`] + [`ModelOverridesFile`] using fast scalar inference (`predict_item_local_scalar`,
-/// skipping counterfactual LOO `mod_factors` allocations while staying bit-exact on `price_div`),
-/// projecting unfinished `Q0`/empty-socket defences apples-to-apples with Stage A.
-pub fn price_outcome_texts_with_loaded_model(
-    texts: &[&str],
-    model: &LocalFactorModel,
-    overrides: &ModelOverridesFile,
-    ex_per_div: f64,
-    pdb: &Poe2Db,
-) -> Vec<Option<f64>> {
-    if texts.is_empty() {
-        return Vec::new();
-    }
-
-    let score_one = |txt: &str| -> Option<f64> {
-        let parsed = parse_poe2_item(txt, pdb).ok()?;
-        if parsed.rarity.eq_ignore_ascii_case("Unique") {
-            return None;
-        }
-        let mut best_div = model.predict_item_local_scalar(
-            overrides,
-            &parsed.slot_key,
-            &parsed.base_type,
-            txt,
-            &parsed,
-            ex_per_div,
-        );
-        // Project unfinished Q0/empty-socket defences apples-to-apples with Stage A (`v3_pricer.rs`)
-        // so crafting moves on Q0 bases never compare unprojected outcomes against a projected root!
-        if let Some(proj_txt) = project_unfinished_defences_for_poe2price(txt, &parsed) {
-            let (_st, meta) = state_from_parsed(&parsed);
-            let is_atk_weapon = is_attack_weapon_slot(meta.slot_id);
-            let (proj_a, proj_b, proj_c, _) =
-                projected_defences_preserving_non_iron_runes(&parsed, false);
-            let mut pp = parsed.clone();
-            pp.quality = pp.quality.max(20);
-            pp.sockets = pp.sockets.max(meta.sockets);
-            if is_atk_weapon {
-                if proj_a > 0 {
-                    pp.total_dps = f64::from(proj_a).max(pp.total_dps);
-                }
-                if proj_b > 0 {
-                    pp.phys_dps = f64::from(proj_b).max(pp.phys_dps);
-                }
-            } else {
-                if pp.energy_shield > 0 || meta.base_es > 0 {
-                    pp.energy_shield = proj_a.max(pp.energy_shield);
-                }
-                if pp.evasion > 0 || meta.base_ev > 0 {
-                    pp.evasion = proj_b.max(pp.evasion);
-                }
-                if pp.armour > 0 || meta.base_ar > 0 {
-                    pp.armour = proj_c.max(pp.armour);
-                }
-            }
-            let proj_div = model.predict_item_local_scalar(
-                overrides,
-                &pp.slot_key,
-                &pp.base_type,
-                &proj_txt,
-                &pp,
-                ex_per_div,
-            );
-            if proj_div.is_finite() && proj_div > best_div {
-                best_div = proj_div;
-            }
-        }
-        (best_div.is_finite() && best_div > 0.0).then_some(best_div)
-    };
-
-    let n_threads = if texts.len() >= 16 {
-        std::thread::available_parallelism()
-            .map_or(1, |n| n.get())
-            .min(4)
-            .min(texts.len() / 8)
-            .max(1)
-    } else {
+fn classify_setup_tier(cand: &CandidateMove) -> u8 {
+    let b = &cand.badge;
+    let is_fm_setup = cand.move_id == "forgemark_2x"
+        || cand.move_id == "forgemark_2x_p"
+        || cand.move_id == "forgemark_2x_s"
+        || cand.move_id == "forgemark_2x_pre_fracture_p"
+        || cand.move_id == "forgemark_2x_pre_fracture_s"
+        || (cand.move_id == "forgemark_1x" && cand.target_slot.contains('+'));
+    let is_blood_setup =
+        cand.move_id == "forgemark_plus_bloodvial" || b.eq_ignore_ascii_case("BLOOD");
+    if is_fm_setup {
         1
-    };
-    if n_threads <= 1 {
-        return texts.iter().map(|&txt| score_one(txt)).collect();
+    } else if is_blood_setup {
+        2
+    } else if b.eq_ignore_ascii_case("FRACTURE")
+        || b.eq_ignore_ascii_case("ASTRID")
+        || b.eq_ignore_ascii_case("ANNUL")
+        || b.eq_ignore_ascii_case("ABYSS")
+        || cand.move_id == "omen_of_light_annul"
+        || cand.move_id == "void_flux_hybrid"
+        || cand.move_id == "exalt_open_p"
+        || cand.move_id == "exalt_open_s"
+        || cand.move_id == "desecrate_open_p"
+        || cand.move_id == "desecrate_open_s"
+        || cand.move_id == "desecrate_open_both"
+        || cand.move_id.starts_with("magic_transmute")
+        || cand.move_id.starts_with("magic_greater_essence")
+        || cand.move_id.starts_with("magic_augment")
+        || cand.move_id.starts_with("magic_regal")
+    {
+        0
+    } else if b.eq_ignore_ascii_case("DESECRATE") && cand.move_id.contains("_open_") {
+        3
+    } else {
+        4
     }
-    let chunk_size = texts.len().div_ceil(n_threads);
-    let mut chunks_iter = texts.chunks(chunk_size);
-    let first_chunk = chunks_iter.next().unwrap_or(&[]);
-    let mut results: Vec<Option<f64>> = Vec::with_capacity(texts.len());
-    std::thread::scope(|scope| {
-        let handles: Vec<_> = chunks_iter
-            .map(|chunk| scope.spawn(move || chunk.iter().map(|&txt| score_one(txt)).collect::<Vec<_>>()))
-            .collect();
-        // Run chunk 0 on the calling thread to eliminate 1 thread spawn and reuse warm caches.
-        results.extend(first_chunk.iter().map(|&txt| score_one(txt)));
-        for h in handles {
-            if let Ok(part) = h.join() {
-                results.extend(part);
-            }
-        }
-    });
-    results
 }
 
 /// Score synthesized Stage C outcome texts purely with our native [`LocalFactorModel`]
@@ -856,17 +772,16 @@ fn clamp_bucket_monotonicity(outcomes: &[CandidateOutcome], resolved: &mut [f64]
         }
         return;
     }
-    let mut running_cap = resolved[0];
+    let (mut mid_cap, mut miss_cap) = (resolved[0], resolved[0]);
     for (idx, out) in outcomes.iter().enumerate() {
-        if out.label.starts_with("Mid ") || out.label.starts_with("Miss ") {
-            if idx > 0 {
-                if resolved[idx] > running_cap {
-                    resolved[idx] = running_cap;
-                }
-                running_cap = resolved[idx];
-            }
+        if out.label.starts_with("Mid ") {
+            if idx > 0 { resolved[idx] = resolved[idx].min(mid_cap); }
+            miss_cap = miss_cap.min(resolved[idx]);
+        } else if out.label.starts_with("Miss ") {
+            if idx > 0 { resolved[idx] = resolved[idx].min(miss_cap); }
+            miss_cap = resolved[idx];
         } else {
-            running_cap = resolved[idx];
+            (mid_cap, miss_cap) = (resolved[idx], resolved[idx]);
         }
     }
 }
@@ -880,6 +795,8 @@ fn build_policy_action(
     state_v0: f64,
     hash_to_node: &HashMap<String, usize>,
     v0_by_canon_hash: &HashMap<String, f64>,
+    is_normal_base_root: bool,
+    annul_div: f64,
 ) -> Option<PolicyAction> {
     if cand.outcomes.is_empty() {
         return None;
@@ -957,7 +874,28 @@ fn build_policy_action(
         resolved_v0.push(round_4dp(raw_val));
     }
 
+    let cost_div = round_4dp(cand.cost_div.max(0.0));
     clamp_bucket_monotonicity(&cand.outcomes, &mut resolved_v0);
+    cap_normal_base_miss_outcomes(&cand.move_id, &cand.outcomes, state_v0, is_normal_base_root, annul_div, &mut resolved_v0);
+    // Bug 17: stopping to sell a 2-mod Greater Essence Rare cannot exceed `V_0(Magic) + ess_cost`.
+    if cand.move_id.starts_with("magic_greater_essence") && state_v0.is_finite() && state_v0 > 0.0 {
+        let cap = round_4dp((state_v0 + cost_div).max(0.0));
+        for v in &mut resolved_v0 {
+            if *v > cap { *v = cap; }
+        }
+    }
+
+    // Bug 14 + Fix 11C: enforce no-arbitrage on zero-downside Essences and clean NormalBase Alchemy.
+    let break_even = state_v0 + cost_div;
+    let post_pricing_zero_downside_essence =
+        is_unfractured_rare_deterministic_essence_or_horror(cand)
+            && cand.outcomes.iter().any(|o| o.prob.is_finite() && o.prob > 0.0)
+            && cand.outcomes.iter().enumerate().all(|(i, o)| {
+                !(o.prob.is_finite() && o.prob > 0.0) || resolved_v0[i] >= break_even - 1e-6
+            });
+    let is_no_arb_one_way = is_buyer_accessible_one_way_conversion(cand)
+        || post_pricing_zero_downside_essence
+        || is_normal_base_alchemy_no_arb(cand, is_normal_base_root);
 
     let mut transitions: Vec<PolicyTransition> = Vec::with_capacity(cand.outcomes.len());
     for (out_idx, out) in cand.outcomes.iter().enumerate() {
@@ -997,9 +935,9 @@ fn build_policy_action(
         move_id: cand.move_id.clone(),
         short_name: cand.short_name.clone(),
         action_label: cand.action_label.clone(),
-        cost_div: round_4dp(cand.cost_div.max(0.0)),
+        cost_div,
         is_zero_risk: cand.is_zero_risk,
-        is_no_arb_one_way: is_buyer_accessible_one_way_conversion(cand),
+        is_no_arb_one_way,
         transitions,
     })
 }
@@ -1012,20 +950,22 @@ fn build_policy_action(
 /// Any cycles (1-node self-loops `s0 -> s0` or multi-node SCCs such as `Behemoth Grasp`'s
 /// `Dextral Necromancy <-> Essence of Horror`) are solved analytically to their exact geometric
 /// fixed point and paired with an auto-detected [`CycleSummary`].
-pub fn compute_policy_continuations<F>(
+pub fn compute_policy_continuations<P, F>(
     candidates: &[CandidateMove],
     pricing: &V3PriceVerdict,
     min_craft_net_div: f64,
     collected: &CollectedOutcomes,
-    batch_prices: &[Option<f64>],
+    batch_prices: &[P],
     bellman: &BellmanContext<'_>,
     mut batch_eval: F,
 ) -> PolicyContinuations
 where
-    F: FnMut(&[&str]) -> Vec<Option<f64>>,
+    P: BatchPriceItem,
+    F: FnMut(&[&str]) -> Vec<P>,
 {
+    let annul_div = resolve_annul_div(bellman.prices);
     if bellman.depth <= 1 || pricing.source == V3PriceSource::Unavailable {
-        return PolicyContinuations::default();
+        return PolicyContinuations { annul_div: Some(annul_div), ..Default::default() };
     }
     let _pool_cache_guard = crate::craft_advisor::pool_eval::enter_scoped_pool_cache();
     let _hash_cache_guard = enter_scoped_hash_cache();
@@ -1036,21 +976,33 @@ where
         0.0
     };
     let scale = compute_ratio_anchor_scale(pricing);
+    let normal_magic_scale = compute_normal_base_magic_scale(pricing);
 
-    // 1. Seed `v0_by_canon_hash` with `(root_canon_hash, root_unified)` + all priced Depth-1 outcomes.
+    // 1. Seed `v0_by_canon_hash` + `conf_by_canon_hash` with root + all priced Depth-1 outcomes.
     let root_canon_hash = canonical_state_hash(bellman.root_item_text);
-    let mut v0_by_canon_hash: HashMap<String, f64> =
-        HashMap::with_capacity(collected.unique_texts.len() + MAX_CONTINUATION_OUTCOMES + 4);
+    let cap_init = collected.unique_texts.len() + MAX_CONTINUATION_OUTCOMES + 4;
+    let mut v0_by_canon_hash: HashMap<String, f64> = HashMap::with_capacity(cap_init);
+    let mut raw_ml_by_canon_hash: HashMap<String, f64> = HashMap::with_capacity(cap_init);
+    let mut conf_by_canon_hash: HashMap<String, u8> = HashMap::with_capacity(cap_init);
     v0_by_canon_hash.insert(root_canon_hash.clone(), root_unified);
+    if pricing.as_is_ml_div.is_finite() && pricing.as_is_ml_div > 0.0 {
+        raw_ml_by_canon_hash.insert(root_canon_hash.clone(), pricing.as_is_ml_div);
+    }
     for (idx, txt) in collected.unique_texts.iter().enumerate() {
-        if let Some(ml_v) = batch_prices.get(idx).copied().flatten()
+        if let Some((ml_v, conf_opt)) = batch_prices.get(idx).copied().and_then(BatchPriceItem::price_and_conf)
             && ml_v.is_finite()
             && ml_v >= 0.0
         {
             let ch = canonical_state_hash(txt);
-            v0_by_canon_hash.insert(ch, (ml_v * scale).max(0.0));
+            let eff_scale = effective_outcome_scale(txt, ml_v, pricing, scale, normal_magic_scale);
+            v0_by_canon_hash.insert(ch.clone(), (ml_v * eff_scale).max(0.0));
+            raw_ml_by_canon_hash.insert(ch.clone(), ml_v);
+            if let Some(c) = conf_opt {
+                conf_by_canon_hash.insert(ch, c);
+            }
         }
     }
+    cap_root_normal_base_miss_v0(candidates, pricing, root_unified, annul_div, &mut v0_by_canon_hash);
 
     // 2. Iteratively expand reachable states across hops `1 .. bellman.depth` (bounded by
     //    `MAX_CONTINUATION_STATES`, `MAX_POLICY_STATES - 1`, and `MAX_CONTINUATION_OUTCOMES`) so
@@ -1063,6 +1015,7 @@ where
         est_v0: f64,
         /// `0` = pure setup (`FRACTURE`/`ASTRID`/`ANNUL`/`ABYSS`/`exalt_open`), `1` = `forgemark_2x`, `2` = regular.
         setup_tier: u8,
+        reach_prob: f64,
         m2_cands: Vec<CandidateMove>,
     }
 
@@ -1071,6 +1024,7 @@ where
         raw_norm_hash: String,
         text: String,
         est_v0: f64,
+        raw_ml_div: Option<f64>,
         setup_tier: u8,
         priority_prob: f64,
         is_deterministic_setup: bool,
@@ -1094,14 +1048,22 @@ where
 
     let expand_one = |task: &PendingExpand| -> Option<ExpandedState> {
         let s1_parsed = parse_poe2_item(&task.text, bellman.pdb).ok()?;
+        let as_is_ml_div = task.raw_ml_div.unwrap_or_else(|| {
+            let fallback_scale = if normal_magic_scale < 1.0 && is_normal_or_magic_item_text(&task.text) {
+                scale * normal_magic_scale
+            } else {
+                scale
+            };
+            if fallback_scale > 1e-9 {
+                task.est_v0 / fallback_scale
+            } else {
+                task.est_v0
+            }
+        });
         let child_init_pricing = V3PriceVerdict {
             fair_div: task.est_v0,
             fast_div: task.est_v0 * 0.90,
-            as_is_ml_div: if scale > 1e-9 {
-                task.est_v0 / scale
-            } else {
-                task.est_v0
-            },
+            as_is_ml_div,
             projected_ml_div: None,
             source: V3PriceSource::LocalModel,
             ml_estimate: inherited_ml_estimate.clone(),
@@ -1113,16 +1075,10 @@ where
         } else {
             MoveGenMode::Continuation
         };
-        let (raw_m2, _) = generate_candidate_moves_with_mode(
-            &s1_parsed,
-            &task.text,
-            bellman.pdb,
-            bellman.prices,
-            &child_init_pricing,
-            bellman.local_model,
-            bellman.overrides,
-            gen_mode,
+        let (mut raw_m2, _) = generate_candidate_moves_with_mode(
+            &s1_parsed, &task.text, bellman.pdb, bellman.prices, &child_init_pricing, bellman.local_model, bellman.overrides, gen_mode,
         );
+        filter_dominated_normal_base_magic_resets(&mut raw_m2, &s1_parsed, pricing.is_normal_base_floor().then_some(root_unified), bellman.prices);
         let m2_cands = prune_dominated_candidates(raw_m2);
         if m2_cands.is_empty() {
             return None;
@@ -1133,45 +1089,9 @@ where
             text: task.text.clone(),
             est_v0: task.est_v0,
             setup_tier: task.setup_tier,
+            reach_prob: task.priority_prob,
             m2_cands,
         })
-    };
-
-    let classify_setup_tier = |cand: &CandidateMove| -> u8 {
-        let b = &cand.badge;
-        let is_fm_setup = cand.move_id == "forgemark_2x"
-            || cand.move_id == "forgemark_2x_p"
-            || cand.move_id == "forgemark_2x_s"
-            || cand.move_id == "forgemark_2x_pre_fracture_p"
-            || cand.move_id == "forgemark_2x_pre_fracture_s"
-            || (cand.move_id == "forgemark_1x" && cand.target_slot.contains('+'));
-        let is_blood_setup =
-            cand.move_id == "forgemark_plus_bloodvial" || b.eq_ignore_ascii_case("BLOOD");
-        if is_fm_setup {
-            1
-        } else if is_blood_setup {
-            2
-        } else if b.eq_ignore_ascii_case("FRACTURE")
-            || b.eq_ignore_ascii_case("ASTRID")
-            || b.eq_ignore_ascii_case("ANNUL")
-            || b.eq_ignore_ascii_case("ABYSS")
-            || cand.move_id == "omen_of_light_annul"
-            || cand.move_id == "void_flux_hybrid"
-            || cand.move_id == "exalt_open_p"
-            || cand.move_id == "exalt_open_s"
-            || cand.move_id == "desecrate_open_p"
-            || cand.move_id == "desecrate_open_s"
-            || cand.move_id == "desecrate_open_both"
-            || cand.move_id.starts_with("magic_greater_essence")
-            || cand.move_id.starts_with("magic_augment")
-            || cand.move_id.starts_with("magic_regal")
-        {
-            0
-        } else if b.eq_ignore_ascii_case("DESECRATE") && cand.move_id.contains("_open_") {
-            3
-        } else {
-            4
-        }
     };
 
     // --- Hop 1: collect Depth-1 branch states `s'` from root `candidates` (exact priority parity) ---
@@ -1247,7 +1167,7 @@ where
             let is_det_setup = cand.outcomes.len() == 1
                 && p >= 0.999
                 && !is_buyer_accessible_one_way_conversion(cand);
-            let min_cont_prob = if setup_tier > 0 && cand.outcomes.len() > 5 {
+            let min_cont_prob = if setup_tier > 0 && cand.outcomes.len() > 8 && !out.is_hit {
                 0.08
             } else {
                 0.002
@@ -1286,11 +1206,13 @@ where
                 }
             });
 
+            let raw_ml_div = raw_ml_by_canon_hash.get(&ch).copied();
             pending_hop1.push(PendingExpand {
                 canon_hash: ch,
                 raw_norm_hash,
                 text: txt.clone(),
                 est_v0,
+                raw_ml_div,
                 setup_tier,
                 priority_prob: p,
                 is_deterministic_setup: is_det_setup,
@@ -1308,66 +1230,53 @@ where
     } else {
         pending_cap
     };
-    let max_pure_out_len = pure_setup_cands
-        .iter()
-        .map(|&(idx, _)| candidates[idx].outcomes.len())
-        .max()
-        .unwrap_or(0);
-    'expand_pure_setup: for out_pos in 0..max_pure_out_len {
-        for &(cand_idx, prob_norm) in &pure_setup_cands {
-            if !queue_root_outcome(cand_idx, prob_norm, out_pos, 0, tier01_queue_limit) {
-                break 'expand_pure_setup;
+    // Round-robin across candidates at each per-candidate priority rank (`Top` hits first, then
+    // `Mid`, then `Miss`):
+    // - On 6-outcome combined draws (`[Top_P, Mid_P, Miss_P, Top_S, Mid_S, Miss_S]`, e.g.
+    //   Transmute / Regal / Bare Desecrate), BOTH `Top_P` (`out_pos = 0`) and `Top_S`
+    //   (`out_pos = 3`) occupy ranks 0 & 1 and expand before `Mid`/`Miss` filler.
+    // - On 2-outcome moves (`exalt_open_s` `[Top, Miss]`), `Miss` stays at rank 1 (never pushed
+    //   behind every other move's outcomes so its continuation budget is never starved!).
+    let mut queue_tier = |tier_cands: &[(usize, f64)], setup_tier: u8, cap_limit: usize| {
+        let ordered_per_cand: Vec<(usize, f64, Vec<usize>)> = tier_cands
+            .iter()
+            .map(|&(cand_idx, prob_norm)| {
+                let outs = &candidates[cand_idx].outcomes;
+                let mut idxs: Vec<usize> = (0..outs.len()).collect();
+                idxs.sort_by_key(|&pos| {
+                    let o = &outs[pos];
+                    let bucket = if o.label.starts_with("Mid ") || o.label.starts_with("Mid(") {
+                        1u8
+                    } else if !o.is_hit {
+                        2u8
+                    } else {
+                        0u8
+                    };
+                    (bucket, pos)
+                });
+                (cand_idx, prob_norm, idxs)
+            })
+            .collect();
+        let max_out_len = ordered_per_cand
+            .iter()
+            .map(|(_, _, idxs)| idxs.len())
+            .max()
+            .unwrap_or(0);
+        for rank_pos in 0..max_out_len {
+            for (cand_idx, prob_norm, idxs) in &ordered_per_cand {
+                if let Some(&out_pos) = idxs.get(rank_pos)
+                    && !queue_root_outcome(*cand_idx, *prob_norm, out_pos, setup_tier, cap_limit)
+                {
+                    return;
+                }
             }
         }
-    }
-    let max_fm_out_len = forgemark_setup_cands
-        .iter()
-        .map(|&(idx, _)| candidates[idx].outcomes.len())
-        .max()
-        .unwrap_or(0);
-    'expand_fm_setup: for out_pos in 0..max_fm_out_len {
-        for &(cand_idx, prob_norm) in &forgemark_setup_cands {
-            if !queue_root_outcome(cand_idx, prob_norm, out_pos, 1, tier01_queue_limit) {
-                break 'expand_fm_setup;
-            }
-        }
-    }
-    let max_blood_out_len = blood_setup_cands
-        .iter()
-        .map(|&(idx, _)| candidates[idx].outcomes.len())
-        .max()
-        .unwrap_or(0);
-    'expand_blood_setup: for out_pos in 0..max_blood_out_len {
-        for &(cand_idx, prob_norm) in &blood_setup_cands {
-            if !queue_root_outcome(cand_idx, prob_norm, out_pos, 2, tier012_queue_limit) {
-                break 'expand_blood_setup;
-            }
-        }
-    }
-    let max_desec_out_len = open_desecrate_cands
-        .iter()
-        .map(|&(idx, _)| candidates[idx].outcomes.len())
-        .max()
-        .unwrap_or(0);
-    'expand_desec_setup: for out_pos in 0..max_desec_out_len {
-        for &(cand_idx, prob_norm) in &open_desecrate_cands {
-            if !queue_root_outcome(cand_idx, prob_norm, out_pos, 3, pending_cap) {
-                break 'expand_desec_setup;
-            }
-        }
-    }
-    let max_reg_out_len = regular_cands
-        .iter()
-        .map(|&(idx, _)| candidates[idx].outcomes.len())
-        .max()
-        .unwrap_or(0);
-    'expand_states: for out_pos in 0..max_reg_out_len {
-        for &(cand_idx, prob_norm) in &regular_cands {
-            if !queue_root_outcome(cand_idx, prob_norm, out_pos, 4, pending_cap) {
-                break 'expand_states;
-            }
-        }
-    }
+    };
+    queue_tier(&pure_setup_cands, 0, tier01_queue_limit);
+    queue_tier(&forgemark_setup_cands, 1, tier01_queue_limit);
+    queue_tier(&blood_setup_cands, 2, tier012_queue_limit);
+    queue_tier(&open_desecrate_cands, 3, pending_cap);
+    queue_tier(&regular_cands, 4, pending_cap);
 
     let expand_batch = |batch: &[PendingExpand], cap: usize| -> Vec<ExpandedState> {
         let mut out: Vec<ExpandedState> = Vec::with_capacity(cap.min(batch.len()));
@@ -1432,6 +1341,8 @@ where
     let mut price_layer_outcomes = |layer_states: &[ExpandedState],
                                     layer_cap: usize,
                                     v0_map: &mut HashMap<String, f64>,
+                                    raw_ml_map: &mut HashMap<String, f64>,
+                                    conf_map: &mut HashMap<String, u8>,
                                     total_priced: &mut usize| {
         if *total_priced >= MAX_CONTINUATION_OUTCOMES || layer_states.is_empty() || layer_cap == 0 {
             return;
@@ -1517,12 +1428,17 @@ where
             *total_priced += texts.len();
             let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
             let layer_prices = batch_eval(&refs);
-            for (ch, ml_opt) in hashes.into_iter().zip(layer_prices) {
-                if let Some(ml_v) = ml_opt
+            for ((ch, txt), priced_item) in hashes.into_iter().zip(texts.iter()).zip(layer_prices) {
+                if let Some((ml_v, conf_opt)) = priced_item.price_and_conf()
                     && ml_v.is_finite()
                     && ml_v >= 0.0
                 {
-                    v0_map.insert(ch, (ml_v * scale).max(0.0));
+                    let eff_scale = effective_outcome_scale(txt, ml_v, pricing, scale, normal_magic_scale);
+                    v0_map.insert(ch.clone(), (ml_v * eff_scale).max(0.0));
+                    raw_ml_map.insert(ch.clone(), ml_v);
+                    if let Some(c) = conf_opt {
+                        conf_map.insert(ch, c);
+                    }
                 }
             }
         }
@@ -1547,12 +1463,7 @@ where
     });
     if states.is_empty() && !has_root_self_loop {
         return PolicyContinuations {
-            root_canon_hash,
-            root_v_star: round_4dp(root_unified),
-            converged: true,
-            search_depth_reached: 1,
-            policy_states_explored: 1,
-            ..Default::default()
+            root_canon_hash, root_v_star: round_4dp(root_unified), converged: true, search_depth_reached: 1, policy_states_explored: 1, annul_div: Some(annul_div), ..Default::default()
         };
     }
 
@@ -1566,6 +1477,8 @@ where
         &states[prev_layer_range.clone()],
         depth1_outcomes_cap,
         &mut v0_by_canon_hash,
+        &mut raw_ml_by_canon_hash,
+        &mut conf_by_canon_hash,
         &mut total_priced_cont_outcomes,
     );
 
@@ -1590,12 +1503,10 @@ where
                 .copied()
                 .unwrap_or(parent.est_v0);
             for m2 in &parent.m2_cands {
-                let is_stop = m2.move_id == "stop" || m2.badge.eq_ignore_ascii_case("STOP");
-                let is_finish = m2.badge.eq_ignore_ascii_case("FINISH");
-                let is_cycle = m2.badge.eq_ignore_ascii_case("CYCLE");
-                let is_mdp =
-                    m2.badge.eq_ignore_ascii_case("MDP") || m2.move_id.starts_with("mdp_");
-                if is_stop || is_finish || is_cycle || is_mdp {
+                if m2.move_id == "stop"
+                    || m2.move_id.starts_with("mdp_")
+                    || matches!(m2.badge.to_ascii_uppercase().as_str(), "STOP" | "FINISH" | "CYCLE" | "MDP")
+                {
                     continue;
                 }
                 let prob_sum: f64 = m2
@@ -1605,7 +1516,7 @@ where
                     .sum();
                 let prob_norm = if prob_sum > 1e-9 { prob_sum } else { 1.0 };
                 let move_tier = classify_setup_tier(m2);
-                let min_prob = if m2.outcomes.len() > 5 { 0.08 } else { 0.02 };
+                let min_prob = if m2.outcomes.len() > 8 { 0.08 } else { 0.02 };
 
                 for out in &m2.outcomes {
                     if out.fixed_value_div.is_some() {
@@ -1635,13 +1546,15 @@ where
                     let is_det_setup = m2.outcomes.len() == 1
                         && p >= 0.999
                         && !is_buyer_accessible_one_way_conversion(m2);
+                    let raw_ml_div = raw_ml_by_canon_hash.get(&ch).copied();
                     deep_candidates.push(PendingExpand {
                         canon_hash: ch,
                         raw_norm_hash,
                         text: txt.clone(),
                         est_v0,
+                        raw_ml_div,
                         setup_tier: move_tier,
-                        priority_prob: p,
+                        priority_prob: parent.reach_prob * p,
                         is_deterministic_setup: is_det_setup,
                     });
                 }
@@ -1679,6 +1592,8 @@ where
             &states[prev_layer_range.clone()],
             MAX_DEEP_OUTCOMES_PER_HOP,
             &mut v0_by_canon_hash,
+            &mut raw_ml_by_canon_hash,
+            &mut conf_by_canon_hash,
             &mut total_priced_cont_outcomes,
         );
     }
@@ -1695,7 +1610,10 @@ where
     }
 
     let mut nodes: Vec<PolicyNode> = Vec::with_capacity(n_nodes);
+    let mut node_v0_confs: Vec<Option<u8>> = Vec::with_capacity(n_nodes);
+    let mut action_term_confs: Vec<Vec<Vec<Option<u8>>>> = Vec::with_capacity(n_nodes);
     let mut root_actions: Vec<PolicyAction> = Vec::new();
+    let mut root_action_confs: Vec<Vec<Option<u8>>> = Vec::new();
     let mut root_move_id_to_action_idx: Vec<(String, usize)> = Vec::new();
 
     for (cand_idx, cand) in candidates.iter().enumerate() {
@@ -1720,11 +1638,12 @@ where
         {
             continue;
         }
-        if let Some(act) =
-            build_policy_action(cand, root_unified, &hash_to_node, &v0_by_canon_hash)
-        {
+        if let Some(act) = build_policy_action(
+            cand, root_unified, &hash_to_node, &v0_by_canon_hash, pricing.is_normal_base_floor(), annul_div,
+        ) {
             let a_idx = root_actions.len();
             root_move_id_to_action_idx.push((cand.move_id.clone(), a_idx));
+            root_action_confs.push(collect_policy_action_term_confs(cand, &conf_by_canon_hash));
             root_actions.push(act);
         }
     }
@@ -1732,13 +1651,73 @@ where
         v0_div: root_unified,
         actions: root_actions,
     });
+    let root_v0_conf = if pricing.is_normal_base_floor() {
+        None
+    } else {
+        pricing.ml_estimate.as_ref().map(|e| e.confidence.min(95) as u8)
+    };
+    node_v0_confs.push(root_v0_conf);
+    action_term_confs.push(root_action_confs);
 
+    // Bug 17 (No-Arbitrage on `Magic -> Greater Essence -> STOP` 2-mod Rare leaves):
+    // Track every expanded state reached ONLY via `magic_greater_essence_*` from a Magic parent
+    // so its terminal sell-as-is `v0_div` cannot exceed `parent_v0 + ess_cost`, while still
+    // keeping it expanded in the Policy Graph so genuine multi-step downstream crafts
+    // (`Sinistral Necro + Ancient Rib`, `Exalt`, etc.) can beat `v0_div` honestly.
+    let mut magic_ess_stop_cap: HashMap<String, f64> = HashMap::new();
+    let mut non_magic_ess_reached: HashSet<String> = HashSet::new();
+    let mut record_edges_for_magic_ess_cap = |parent_v0: f64, cands: &[CandidateMove]| {
+        for mv in cands {
+            let is_stop = mv.move_id == "stop" || mv.badge.eq_ignore_ascii_case("STOP");
+            let is_finish = mv.badge.eq_ignore_ascii_case("FINISH");
+            let is_cycle = mv.badge.eq_ignore_ascii_case("CYCLE");
+            let is_mdp = mv.badge.eq_ignore_ascii_case("MDP") || mv.move_id.starts_with("mdp_");
+            if is_stop || is_finish || is_cycle || is_mdp {
+                continue;
+            }
+            let is_magic_ess = mv.move_id.starts_with("magic_greater_essence");
+            let cap = round_4dp((parent_v0 + mv.cost_div.max(0.0)).max(0.0));
+            for out in &mv.outcomes {
+                let Some(ref txt) = out.synthesized_text else {
+                    continue;
+                };
+                let ch = canonical_state_hash(txt);
+                if is_magic_ess {
+                    if parent_v0.is_finite() && parent_v0 > 0.0 {
+                        magic_ess_stop_cap
+                            .entry(ch)
+                            .and_modify(|prev| *prev = prev.min(cap))
+                            .or_insert(cap);
+                    }
+                } else {
+                    non_magic_ess_reached.insert(ch);
+                }
+            }
+        }
+    };
+    record_edges_for_magic_ess_cap(root_unified, candidates);
     for st in &states {
-        let v0_s1 = v0_by_canon_hash
+        let parent_v0 = v0_by_canon_hash
             .get(&st.canon_hash)
             .copied()
             .unwrap_or(st.est_v0);
+        record_edges_for_magic_ess_cap(parent_v0, &st.m2_cands);
+    }
+
+    for st in &states {
+        let raw_v0_s1 = v0_by_canon_hash
+            .get(&st.canon_hash)
+            .copied()
+            .unwrap_or(st.est_v0);
+        let v0_s1 = if !non_magic_ess_reached.contains(&st.canon_hash)
+            && let Some(&ess_cap) = magic_ess_stop_cap.get(&st.canon_hash)
+        {
+            raw_v0_s1.min(ess_cap)
+        } else {
+            raw_v0_s1
+        };
         let mut child_actions: Vec<PolicyAction> = Vec::with_capacity(st.m2_cands.len());
+        let mut child_confs: Vec<Vec<Option<u8>>> = Vec::with_capacity(st.m2_cands.len());
         for m2 in &st.m2_cands {
             let is_stop = m2.move_id == "stop" || m2.badge.eq_ignore_ascii_case("STOP");
             let is_placeholder_unveil = m2.badge.eq_ignore_ascii_case("UNVEIL")
@@ -1747,7 +1726,8 @@ where
             if is_stop || is_placeholder_unveil {
                 continue;
             }
-            if let Some(act) = build_policy_action(m2, v0_s1, &hash_to_node, &v0_by_canon_hash) {
+            if let Some(act) = build_policy_action(m2, v0_s1, &hash_to_node, &v0_by_canon_hash, pricing.is_normal_base_floor(), annul_div) {
+                child_confs.push(collect_policy_action_term_confs(m2, &conf_by_canon_hash));
                 child_actions.push(act);
             }
         }
@@ -1755,10 +1735,19 @@ where
             v0_div: v0_s1,
             actions: child_actions,
         });
+        node_v0_confs.push(conf_by_canon_hash.get(&st.canon_hash).copied());
+        action_term_confs.push(child_confs);
     }
 
-    // 5. Run exact Howard Policy Iteration + Tarjan SCC linear solver!
+    // 5. Run exact Howard Policy Iteration + Tarjan SCC linear solver + confidence propagation!
     let pi_res = run_policy_iteration(&nodes, min_craft_net_div);
+    let node_confs = propagate_policy_confidences(
+        &nodes,
+        &pi_res.policy,
+        &pi_res.values,
+        &node_v0_confs,
+        &action_term_confs,
+    );
 
     // 6. Export converged continuations `V*(s')` for every expanded non-root node `s' > 0`.
     let mut continuations: HashMap<String, BranchContinuation> = HashMap::new();
@@ -1774,6 +1763,12 @@ where
         let v0_s1 = nodes[node_idx].v0_div;
         if v_star.is_finite() && v_star > v0_s1 + 0.05 {
             let chain_steps = extract_policy_chain(&nodes, &pi_res.policy, node_idx, 5);
+            let exp_spend = pi_res
+                .expected_spend
+                .get(node_idx)
+                .copied()
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .unwrap_or(act.cost_div);
             let bc = BranchContinuation {
                 v1_div: round_4dp(v_star),
                 v0_div: round_4dp(v0_s1),
@@ -1781,8 +1776,10 @@ where
                 best_short_name: act.short_name.clone(),
                 best_action_label: act.action_label.clone(),
                 best_cost_div: act.cost_div,
+                expected_spend_div: round_4dp(exp_spend.max(act.cost_div)),
                 best_net_div: round_4dp(v_star - v0_s1),
                 chain_steps,
+                continuation_confidence: node_confs.get(node_idx).copied().flatten(),
             };
             continuations.insert(st.canon_hash.clone(), bc.clone());
             if st.raw_norm_hash != st.canon_hash {
@@ -1827,10 +1824,21 @@ where
             }
         }
 
+        let exp_spend_root = if root_ok {
+            ev.expected_spend
+                .first()
+                .copied()
+                .filter(|v| v.is_finite() && *v >= 0.0)
+                .unwrap_or(0.0)
+        } else {
+            0.0
+        };
+
         root_move_evals.insert(
             move_id,
             RootMovePolicyEval {
                 v_root_div: round_4dp(v_root),
+                expected_spend_div: round_4dp(exp_spend_root),
                 state_values,
                 cycle: if profitable_loop { cycle_opt } else { None },
             },
@@ -1847,31 +1855,25 @@ where
     );
 
     PolicyContinuations {
-        continuations,
-        root_move_evals,
-        root_canon_hash,
-        root_v_star,
-        iterations: pi_res.iterations,
-        converged: pi_res.converged,
-        search_depth_reached,
-        policy_states_explored: nodes.len(),
+        continuations, root_move_evals, root_canon_hash, root_v_star, iterations: pi_res.iterations, converged: pi_res.converged, search_depth_reached, policy_states_explored: nodes.len(), annul_div: Some(annul_div),
     }
 }
 
 /// Compute exact Bellman optimal continuations `V*(s')` for every unique Depth-1 branch state `s'`
 /// (delegating to [`compute_policy_continuations`] — Howard Policy Iteration + Tarjan SCC exact
 /// cycle solver).
-pub fn compute_branch_continuations<F>(
+pub fn compute_branch_continuations<P, F>(
     candidates: &[CandidateMove],
     pricing: &V3PriceVerdict,
     min_craft_net_div: f64,
     collected: &CollectedOutcomes,
-    batch_prices: &[Option<f64>],
+    batch_prices: &[P],
     bellman: &BellmanContext<'_>,
     batch_eval: F,
 ) -> HashMap<String, BranchContinuation>
 where
-    F: FnMut(&[&str]) -> Vec<Option<f64>>,
+    P: BatchPriceItem,
+    F: FnMut(&[&str]) -> Vec<P>,
 {
     compute_policy_continuations(
         candidates,
@@ -1960,6 +1962,8 @@ pub fn score_candidates_with_policy_and_cycles(
                 target_slot: String::new(),
                 target_mod: String::new(),
                 cost_div: 0.0,
+                total_expected_cost_div: 0.0,
+                outcome_confidence: None,
                 ev_div: 0.0,
                 net_div: 0.0,
                 hit_prob: 1.0,
@@ -1972,6 +1976,7 @@ pub fn score_candidates_with_policy_and_cycles(
                     value_div: 0.0,
                     is_hit: true,
                     synthesized_text: None,
+                    continuation_confidence: None,
                 }],
                 plan_steps: vec![
                     "ML pricer unavailable/rate-limited — check live Trade2 comps".to_string(),
@@ -1988,6 +1993,7 @@ pub fn score_candidates_with_policy_and_cycles(
         0.0
     };
     let scale = compute_ratio_anchor_scale(pricing);
+    let normal_magic_scale = compute_normal_base_magic_scale(pricing);
 
     // 3. Evaluate each candidate move with ratio-anchored outcome prices
     let base_hurdle = if min_craft_net_div.is_finite() {
@@ -2069,7 +2075,12 @@ pub fn score_candidates_with_policy_and_cycles(
                     .and_then(|&idx| batch_prices.get(idx).copied().flatten())
                     .filter(|v| v.is_finite() && *v >= 0.0);
                 match ml_opt {
-                    Some(ml_v) => (ml_v * scale).max(0.0),
+                    Some(ml_v) => {
+                        let eff_scale = effective_outcome_scale_for_outcome(
+                            &cand.move_id, out.is_hit, txt, ml_v, pricing, (scale, normal_magic_scale),
+                        );
+                        (ml_v * eff_scale).max(0.0)
+                    }
                     None => {
                         missing_outcome_price = true;
                         break;
@@ -2131,8 +2142,28 @@ pub fn score_candidates_with_policy_and_cycles(
             resolved_vals.push(round_4dp(raw_val));
         }
 
+        let cost_div = round_4dp(cand.cost_div.max(0.0));
+        let mut magic_ess_stop_capped = false;
         if !is_stop && !is_placeholder_unveil {
             clamp_bucket_monotonicity(&cand.outcomes, &mut resolved_vals);
+            cap_normal_base_miss_outcomes(
+                &cand.move_id, &cand.outcomes, root_unified, pricing.is_normal_base_floor(),
+                policy_cont.annul_div.unwrap_or(DEFAULT_ANNUL_FALLBACK_DIV), &mut resolved_vals,
+            );
+            // Bug 17 (No-Arbitrage on `Magic -> Greater Essence -> STOP` 2-mod Rare):
+            // Cap the terminal sell-as-is value at `root_unified + cost_div` BEFORE continuation
+            // substitution. If NO profitable downstream move replaces it, `net_div <= 0.0`; if a
+            // real downstream move (e.g. `Sinistral Necro + Ancient Rib`) beats it, continuation
+            // substitution overrides `resolved_vals[out_idx]` with `exact_v` cleanly!
+            if cand.move_id.starts_with("magic_greater_essence") && root_unified > 0.0 {
+                let cap = round_4dp((root_unified + cost_div).max(0.0));
+                for v in &mut resolved_vals {
+                    if *v > cap {
+                        *v = cap;
+                        magic_ess_stop_capped = true;
+                    }
+                }
+            }
         }
 
         // Exact Howard Policy Iteration / Tarjan SCC continuation substitution: AFTER the V_0
@@ -2177,11 +2208,33 @@ pub fn score_candidates_with_policy_and_cycles(
             }
         }
 
-        let cost_div = round_4dp(cand.cost_div.max(0.0));
-        let mut no_arb_capped = false;
+        // Move baseline: `finish_q20_iron` compares against unprojected `as_is_ml_div` so finish
+        // cost is not double-counted; all other moves compare against `root_unified`.
+        let move_baseline = if cand.move_id == "finish_q20_iron"
+            && pricing.projected_ml_div.is_some()
+            && pricing.as_is_ml_div.is_finite()
+            && pricing.as_is_ml_div > 0.0
+        {
+            (pricing.as_is_ml_div * scale).min(root_unified)
+        } else {
+            root_unified
+        };
+        let break_even = move_baseline + cost_div;
+
+        let mut no_arb_capped = magic_ess_stop_capped && applied_conts.iter().all(Option::is_none);
+        // Bug 14 + Fix 11C: cap risk-free Essences and unfractured NormalBase Alchemy.
+        let post_pricing_zero_downside_essence =
+            is_unfractured_rare_deterministic_essence_or_horror(cand)
+                && !resolved_vals.is_empty()
+                && cand.outcomes.iter().any(|o| o.prob.is_finite() && o.prob > 0.0)
+                && cand.outcomes.iter().enumerate().all(|(i, o)| {
+                    !(o.prob.is_finite() && o.prob > 0.0) || resolved_vals[i] >= break_even - 1e-6
+                });
         if !is_stop
             && !is_placeholder_unveil
-            && is_buyer_accessible_one_way_conversion(cand)
+            && (is_buyer_accessible_one_way_conversion(cand)
+                || post_pricing_zero_downside_essence
+                || is_normal_base_alchemy_no_arb(cand, pricing.is_normal_base_floor()))
             && !resolved_vals.is_empty()
         {
             let raw_gross_ev: f64 = cand
@@ -2208,24 +2261,6 @@ pub fn score_candidates_with_policy_and_cycles(
                 no_arb_capped = true;
             }
         }
-
-        // Compute `move_baseline` before outcome accounting so branch loss and hit classification
-        // use the exact same economic break-even (`move_baseline + cost_div`) as `net_div`.
-        // For `finish_q20_iron`, `pricing.fair_div` already reflects the projected post-Q20/
-        // Greater-Iron value minus finishing cost; compare against the unprojected `as_is_ml_div`
-        // baseline so finishing cost is never double-counted. `finish_q20_perfect_iron` compares
-        // against `root_unified` (projected Q20+Greater-Iron net value) so Perfect Iron only
-        // passes when its extra cost genuinely beats Greater Iron.
-        let move_baseline = if cand.move_id == "finish_q20_iron"
-            && pricing.projected_ml_div.is_some()
-            && pricing.as_is_ml_div.is_finite()
-            && pricing.as_is_ml_div > 0.0
-        {
-            (pricing.as_is_ml_div * scale).min(root_unified)
-        } else {
-            root_unified
-        };
-        let break_even = move_baseline + cost_div;
 
         for (out_idx, out) in cand.outcomes.iter().enumerate() {
             let p = if out.prob.is_finite() && out.prob > 0.0 {
@@ -2280,6 +2315,7 @@ pub fn score_candidates_with_policy_and_cycles(
                 } else {
                     out.synthesized_text.clone()
                 },
+                continuation_confidence: cont_opt.and_then(|(c, _)| c.continuation_confidence),
             });
         }
 
@@ -2410,6 +2446,44 @@ pub fn score_candidates_with_policy_and_cycles(
             )
         };
 
+        let total_expected_cost_div = if is_stop || is_placeholder_unveil {
+            0.0
+        } else if let Some(explicit_total) = cand.total_expected_cost_div {
+            round_4dp(explicit_total.max(cost_div))
+        } else if !no_arb_capped
+            && allow_continuation
+            && let Some(rm) = rm_eval_opt
+            && rm.cycle.is_some()
+        {
+            round_4dp(rm.expected_spend_div.max(cost_div))
+        } else {
+            let expected_downstream_spend: f64 = cand
+                .outcomes
+                .iter()
+                .enumerate()
+                .map(|(out_idx, out)| {
+                    let p = if out.prob.is_finite() && out.prob > 0.0 {
+                        out.prob / prob_norm
+                    } else {
+                        0.0
+                    };
+                    let branch_extra = if out.fixed_value_div.is_some()
+                        || out.synthesized_text.is_none()
+                    {
+                        0.0
+                    } else {
+                        out.extra_cost_div.max(0.0)
+                    };
+                    let cont_spend = applied_conts
+                        .get(out_idx)
+                        .and_then(|opt| opt.map(|(c, _)| c.expected_spend_div.max(0.0)))
+                        .unwrap_or(0.0);
+                    p * (branch_extra + cont_spend)
+                })
+                .sum();
+            round_4dp((cost_div + expected_downstream_spend).max(cost_div))
+        };
+
         scored.push(ScoredMove {
             mv: AdvisorMove {
                 move_id: cand.move_id.clone(),
@@ -2419,6 +2493,8 @@ pub fn score_candidates_with_policy_and_cycles(
                 target_slot: cand.target_slot.clone(),
                 target_mod: cand.target_mod.clone(),
                 cost_div,
+                total_expected_cost_div,
+                outcome_confidence: cand.outcome_confidence,
                 ev_div,
                 net_div,
                 hit_prob: round_4dp(hit_prob.clamp(0.0, 1.0)),
@@ -2710,7 +2786,11 @@ fn build_transparent_summary(
         return format!("Sell As-Is at {root_unified:.2}d (fast {fast_div:.2}d)");
     }
     let no_arb_suffix = if no_arb_capped {
-        format!(" (no-arb: buyer can Flux for ~{cost_div:.2}d; one-way)")
+        if cand.move_id == "void_flux" {
+            format!(" (no-arb: buyer can Flux for ~{cost_div:.2}d; one-way)")
+        } else {
+            format!(" (no-arb: buyer can apply for ~{cost_div:.2}d; zero-risk)")
+        }
     } else {
         String::new()
     };
@@ -3088,6 +3168,1328 @@ Item Level: 82
                 .any(|s| s.contains("->")),
             "expected multi-step chain arrow in plan_steps, got {:?}",
             rep_d4.verdict.plan_steps
+        );
+    }
+
+    #[test]
+    fn bug10_unfractured_zero_risk_horror_crystallisation_is_capped_by_no_arbitrage() {
+        let pricing = V3PriceVerdict {
+            fair_div: 0.40,
+            fast_div: 0.35,
+            as_is_ml_div: 0.40,
+            source: V3PriceSource::LocalModel,
+            reliability: crate::live_comps::PriceReliability::High,
+            ..Default::default()
+        };
+        let stop_mv = CandidateMove {
+            move_id: "stop".into(),
+            short_name: "Sell As-Is".into(),
+            action_label: "STOP & Sell As-Is".into(),
+            badge: "STOP".into(),
+            is_zero_risk: true,
+            outcomes: vec![CandidateOutcome {
+                label: "Sell As-Is".into(),
+                prob: 1.0,
+                is_hit: true,
+                synthesized_text: None,
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            }],
+            ..Default::default()
+        };
+        let unfrac_cross_horror = CandidateMove {
+            move_id: "essence_horror_cross".into(),
+            short_name: "Sinistral Cryst + Horror (Cross)".into(),
+            action_label: "Omen of Sinistral Crystallisation + Essence of Horror (Cross)".into(),
+            badge: "HORROR".into(),
+            target_slot: "P1/P2".into(),
+            target_mod: "Removes 1 of 2 unfractured Prefixes -> 60% Augment Effect".into(),
+            cost_div: 0.90,
+            is_zero_risk: true,
+            outcomes: vec![CandidateOutcome {
+                label: "Cross-Horror deletes trash".into(),
+                prob: 1.0,
+                is_hit: true,
+                synthesized_text: Some("Rarity: Rare\nTasalian Greaves\n--------\n60% increased effect of Socketed Augment Items (crafted)".into()),
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            }],
+            ..Default::default()
+        };
+        let unfrac_same_horror = CandidateMove {
+            move_id: "essence_horror".into(),
+            short_name: "Dextral Cryst + Horror".into(),
+            action_label: "Omen of Dextral Crystallisation + Essence of Horror".into(),
+            badge: "HORROR".into(),
+            target_slot: "S1/S2".into(),
+            target_mod: "Removes 1 of 2 unfractured Suffixes -> 60% Augment Effect".into(),
+            cost_div: 0.90,
+            is_zero_risk: true,
+            outcomes: vec![CandidateOutcome {
+                label: "Horror deletes trash".into(),
+                prob: 1.0,
+                is_hit: true,
+                synthesized_text: Some("Rarity: Rare\nDaggerfoot Shoes\n--------\n60% increased effect of Socketed Augment Items (crafted)".into()),
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            }],
+            ..Default::default()
+        };
+        let frac_horror = CandidateMove {
+            move_id: "essence_horror".into(),
+            short_name: "Essence of Horror (Frac)".into(),
+            action_label: "Essence of Horror on 2-Fractured Boots".into(),
+            badge: "HORROR".into(),
+            target_slot: "S3".into(),
+            target_mod: "Removes 1 of 1 unfractured Suffix -> 60% Augment Effect".into(),
+            cost_div: 0.90,
+            is_zero_risk: true,
+            outcomes: vec![CandidateOutcome {
+                label: "Horror deletes trash".into(),
+                prob: 1.0,
+                is_hit: true,
+                synthesized_text: Some("Rarity: Rare\nTasalian Greaves\n--------\n35% increased Movement Speed (fractured)\n60% increased effect of Socketed Augment Items (crafted)".into()),
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            }],
+            ..Default::default()
+        };
+
+        let cands = vec![stop_mv.clone(), unfrac_cross_horror, unfrac_same_horror];
+        let col = collect_unique_outcome_texts(&cands, 16);
+        let prices = vec![Some(6.50); col.unique_texts.len()];
+        let (ranked, _) = score_candidates_with_batch_prices_checked(&cands, &pricing, 0.05, &col, &prices);
+        assert_eq!(ranked[0].move_id, "stop", "STOP must beat unfractured zero-risk HORROR moves");
+        for mv in ranked.iter().filter(|m| m.badge == "HORROR") {
+            assert!(
+                mv.net_div <= 0.0 && mv.transparent_summary.contains("no-arb:"),
+                "Bug 10: unfractured zero-risk HORROR ({}) must be capped by No-Arbitrage, got net={} summary='{}'",
+                mv.move_id,
+                mv.net_div,
+                mv.transparent_summary
+            );
+        }
+
+        // Fractured-item Horror finisher must remain uncapped!
+        let cands_frac = vec![stop_mv, frac_horror];
+        let col_f = collect_unique_outcome_texts(&cands_frac, 16);
+        let prices_f = vec![Some(6.50); col_f.unique_texts.len()];
+        let (ranked_f, _) =
+            score_candidates_with_batch_prices_checked(&cands_frac, &pricing, 0.05, &col_f, &prices_f);
+        let f_mv = ranked_f.iter().find(|m| m.move_id == "essence_horror").expect("frac horror");
+        assert!(
+            f_mv.net_div > 4.0,
+            "2-fractured Horror finisher must remain uncapped, got net={}",
+            f_mv.net_div
+        );
+    }
+
+    #[test]
+    fn bug11_normal_base_magic_calibration_prevents_transmute_miss_profit_while_preserving_rare_crafts() {
+        let pricing = V3PriceVerdict {
+            fair_div: 9.40,
+            fast_div: 8.50,
+            as_is_ml_div: 18.00,
+            source: V3PriceSource::LocalModel,
+            reliability: crate::live_comps::PriceReliability::High,
+            liquidity_note: Some("Normal base floor (i81+ 2S, n=10/40 listed, poe2way)".into()),
+            ..Default::default()
+        };
+        let magic_scale = compute_normal_base_magic_scale(&pricing);
+        assert!(
+            (magic_scale - (9.40 / 18.00)).abs() < 1e-6,
+            "expected magic_scale ~0.5222, got {magic_scale}"
+        );
+
+        let magic_miss_txt = "\
+Item Class: Helmets
+Rarity: Magic
+Ancestral Tiara
+--------
+Item Level: 81
+--------
++202 to Accuracy Rating";
+        let rare_hit_txt = "\
+Item Class: Helmets
+Rarity: Rare
+Mind Crown
+Ancestral Tiara
+--------
+Item Level: 81
+--------
++90 to maximum Energy Shield
+95% increased Energy Shield
++2 to Level of all Minion Skills
++40% to Fire Resistance";
+
+        let stop_mv = CandidateMove {
+            move_id: "stop".into(),
+            short_name: "Sell As-Is".into(),
+            action_label: "STOP & Sell As-Is".into(),
+            badge: "STOP".into(),
+            is_zero_risk: true,
+            outcomes: vec![CandidateOutcome {
+                label: "Sell As-Is".into(),
+                prob: 1.0,
+                is_hit: true,
+                synthesized_text: None,
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            }],
+            ..Default::default()
+        };
+        let transmute_mv = CandidateMove {
+            move_id: "magic_transmute_greater".into(),
+            short_name: "Gr. Transmute".into(),
+            action_label: "Greater Orb of Transmutation".into(),
+            badge: "MAGIC".into(),
+            cost_div: 0.002,
+            is_zero_risk: false,
+            outcomes: vec![CandidateOutcome {
+                label: "Miss +202 to Accuracy Rating".into(),
+                prob: 1.0,
+                is_hit: false,
+                synthesized_text: Some(magic_miss_txt.into()),
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            }],
+            ..Default::default()
+        };
+        let rare_craft_mv = CandidateMove {
+            move_id: "magic_alchemy".into(),
+            short_name: "Orb of Alchemy".into(),
+            action_label: "Orb of Alchemy".into(),
+            badge: "ALCHEMY".into(),
+            cost_div: 0.01,
+            is_zero_risk: false,
+            outcomes: vec![CandidateOutcome {
+                label: "Alchemy hit".into(),
+                prob: 1.0,
+                is_hit: true,
+                synthesized_text: Some(rare_hit_txt.into()),
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            }],
+            ..Default::default()
+        };
+
+        let cands = vec![stop_mv, transmute_mv, rare_craft_mv];
+        let col = collect_unique_outcome_texts(&cands, 16);
+        let batch_prices: Vec<Option<f64>> = col
+            .unique_texts
+            .iter()
+            .map(|t| {
+                if t.contains("Rarity: Magic") {
+                    Some(18.50) // Uncalibrated LocalFactorModel overprices Magic miss above 9.40d base!
+                } else {
+                    Some(60.00) // Genuine 3x+ finished Rare outcome (`60 / 18 = 3.33x >= 3.0x`) must NOT be crushed!
+                }
+            })
+            .collect();
+        let (ranked, _) =
+            score_candidates_with_batch_prices_checked(&cands, &pricing, 0.05, &col, &batch_prices);
+        let tm = ranked
+            .iter()
+            .find(|m| m.move_id == "magic_transmute_greater")
+            .expect("transmute ranked");
+        assert!(
+            tm.outcomes[0].value_div <= 9.40 + 1e-4 && tm.net_div <= 0.0,
+            "Bug 11: Magic Transmute Miss must scale down <= 9.40d base floor (NOT 18.50d!), got val={} net={}",
+            tm.outcomes[0].value_div,
+            tm.net_div
+        );
+        let alch = ranked
+            .iter()
+            .find(|m| m.move_id == "magic_alchemy")
+            .expect("alchemy ranked");
+        assert!(
+            (alch.outcomes[0].value_div - 60.0).abs() < 1e-3,
+            "Bug 11: Genuine 3x+ Rare outcome must NOT be crushed by Normal-base Magic scale, got val={}",
+            alch.outcomes[0].value_div
+        );
+    }
+
+    #[test]
+    fn bug13b_normal_transmute_expands_low_prob_top_hit_on_hop1_without_starvation() {
+        use poe2_craft_solver::SolverPrices;
+
+        // Normal Searing Wand i82 where Top Prefix hit (+4 Lightning Spell Skills) has ~3.5%
+        // probability (< 8%!) and low standalone Magic V0, while augmenting/regaling into Rare
+        // yields a 25.0d payoff! Before Bug 13B, `magic_transmute` had `setup_tier = 4` and
+        // `outcomes.len() = 6 > 5`, so `min_cont_prob = 0.08` DROPPED the 3.5% Top hit completely!
+        let wand_db_json = r#"{
+          "Wand": {
+            "prefix": [
+              {"family":"IncreaseSocketedGemLevel","tags":["caster","gem","lightning"],"tiers":[
+                {"ilvl":81,"weight":200,"str":"+4 to Level of all Lightning Spell Skills","name":"Thunderlord's"}
+              ]},
+              {"family":"SpellDamage","tags":["caster","damage"],"tiers":[
+                {"ilvl":70,"weight":1500,"str":"(75—89)% increased Spell Damage","name":"Runic"}
+              ]},
+              {"family":"IncreasedMana","tags":["mana"],"tiers":[
+                {"ilvl":60,"weight":2000,"str":"+(80—95) to maximum Mana","name":"Opalescent"}
+              ]}
+            ],
+            "suffix": [
+              {"family":"IncreasedCastSpeed","tags":["caster","speed"],"tiers":[
+                {"ilvl":72,"weight":200,"str":"(25—28)% increased Cast Speed","name":"of Legerdemain"}
+              ]},
+              {"family":"SpellCriticalStrikeChance","tags":["caster","critical"],"tiers":[
+                {"ilvl":70,"weight":1500,"str":"(60—69)% increased Critical Hit Chance for Spells","name":"of Ruin"}
+              ]},
+              {"family":"Intelligence","tags":["attribute"],"tiers":[
+                {"ilvl":60,"weight":2000,"str":"+(25—30) to Intelligence","name":"of the Genius"}
+              ]}
+            ],
+            "essence": [
+              {"gen":"suffix","ilvl":1,"name":"Greater Essence of Alacrity","family":"IncreasedCastSpeed","tags":["caster","speed"],"str":"(20—24)% increased Cast Speed"}
+            ]
+          }
+        }"#;
+        let pdb = Poe2Db::load_from_str(wand_db_json).expect("load wand db");
+        let wand_txt = "\
+Item Class: Wands
+Rarity: Normal
+Searing Wand
+--------
+Item Level: 82";
+        let parsed = parse_poe2_item(wand_txt, &pdb).expect("parse wand");
+        let model = LocalFactorModel::default();
+        let mut overrides = ModelOverridesFile::default();
+        let ov = overrides.mod_mult_overrides.entry("Wand".into()).or_default();
+        ov.insert("+# to Level of all Lightning Spell Skills".into(), 12.0);
+        ov.insert("#% increased Spell Damage".into(), 2.5);
+        ov.insert("#% increased Cast Speed".into(), 8.0);
+        ov.insert("#% increased Critical Hit Chance for Spells".into(), 1.5);
+
+        let mut prices = SolverPrices::empty(20.0, 200.0);
+        prices.insert("Perfect Orb of Transmutation", 2.0);
+        prices.insert("Greater Orb of Transmutation", 0.1);
+        prices.insert("Perfect Orb of Augmentation", 2.0);
+        prices.insert("Greater Orb of Augmentation", 0.1);
+        prices.insert("Greater Essence of Alacrity", 2.0);
+        prices.insert("Omen of Sinistral Exaltation", 0.2);
+        prices.insert("Greater Exalted Orb", 0.2);
+        prices.insert("Exalted Orb", 0.05);
+        prices.insert("Perfect Regal Orb", 4.0);
+        prices.insert("Greater Regal Orb", 1.0);
+        prices.insert("Orb of Alchemy", 0.2);
+
+        let pricing = V3PriceVerdict {
+            fair_div: 0.05,
+            fast_div: 0.04,
+            as_is_ml_div: 0.05,
+            source: V3PriceSource::LocalModel,
+            reliability: crate::live_comps::PriceReliability::High,
+            ..Default::default()
+        };
+
+        let (raw_cands, _) = generate_candidate_moves_with_mode(
+            &parsed,
+            wand_txt,
+            &pdb,
+            &prices,
+            &pricing,
+            &model,
+            &overrides,
+            MoveGenMode::Full,
+        );
+        let cands = prune_dominated_candidates(raw_cands);
+        let collected = collect_unique_outcome_texts(&cands, MAX_ADVISOR_UNIQUE_OUTCOMES);
+        let oracle = |texts: &[&str]| -> Vec<Option<f64>> {
+            texts
+                .iter()
+                .map(|t| {
+                    let is_rare = t.contains("Rarity: Rare");
+                    let has_l4 = t.contains("+4 to Level of all Lightning Spell Skills");
+                    let has_cs = t.contains("Cast Speed");
+                    let has_sp = t.contains("increased Spell Damage");
+                    if is_rare && has_l4 && has_cs && has_sp {
+                        Some(40.0) // Genuine 3-mod Rare payoff after Exalt/Regal
+                    } else if has_l4 {
+                        Some(0.05) // Unexpanded Magic +4 Lightning V0 = 0.05d!
+                    } else {
+                        Some(0.03)
+                    }
+                })
+                .collect()
+        };
+        let refs: Vec<&str> = collected.unique_texts.iter().map(String::as_str).collect();
+        let batch_prices = oracle(&refs);
+        let bellman = BellmanContext {
+            root_item_text: wand_txt,
+            pdb: &pdb,
+            prices: &prices,
+            local_model: &model,
+            overrides: &overrides,
+            depth: 3,
+        };
+        let policy_cont = compute_policy_continuations(
+            &cands,
+            &pricing,
+            0.05,
+            &collected,
+            &batch_prices,
+            &bellman,
+            oracle,
+        );
+        let (ranked, _) = score_candidates_with_policy_and_cycles(
+            &cands,
+            &pricing,
+            0.05,
+            &collected,
+            &batch_prices,
+            &policy_cont,
+            true,
+        );
+        let tm = ranked
+            .iter()
+            .find(|m| m.move_id == "magic_transmute" || m.move_id == "magic_transmute_greater")
+            .expect("transmute move present");
+        let l4_out = tm
+            .outcomes
+            .iter()
+            .find(|o| o.label.contains("Lightning Spell Skills"))
+            .expect("+4 Lightning Spell Skills outcome present");
+        assert!(
+            l4_out.prob < 0.08,
+            "test precondition: +4 Lightning Spell Skills must be < 8% prob, got {:.4}",
+            l4_out.prob
+        );
+        assert!(
+            l4_out.value_div > 15.0 && l4_out.label.contains("->"),
+            "Bug 13B: <8% Transmute Top hit (+4 Lightning) MUST expand on Hop-1 into Greater Essence/Augment continuation (>15d), got val={:.4} label='{}'",
+            l4_out.value_div,
+            l4_out.label
+        );
+    }
+
+    #[test]
+    fn bug14_post_pricing_zero_downside_unfractured_horror_is_capped_by_no_arbitrage() {
+        use poe2_craft_solver::SolverPrices;
+
+        // 1. Root-level check: unfractured `essence_horror` with 3 outcomes where one outcome has
+        //    `is_hit = false` pre-pricing (e.g. removing a revealed Desecrated suffix!), yet ALL 3
+        //    priced outcomes exceed `root + cost` (`0%` real economic downside).
+        let root_txt = "\
+Item Class: Boots
+Rarity: Rare
+Grim Track
+Ornate Greaves
+--------
+Sockets: S S
+--------
+Item Level: 81
+--------
++45 to Armour
++32 to maximum Life
++22% to Fire Resistance
++18% to Cold Resistance
++14% to Lightning Resistance (desecrated)";
+
+        let pricing = V3PriceVerdict {
+            fair_div: 0.73,
+            fast_div: 0.65,
+            as_is_ml_div: 0.73,
+            source: V3PriceSource::LocalModel,
+            reliability: crate::live_comps::PriceReliability::High,
+            ..Default::default()
+        };
+        let stop_mv = CandidateMove {
+            move_id: "stop".into(),
+            short_name: "Sell As-Is".into(),
+            action_label: "STOP & Sell As-Is".into(),
+            badge: "STOP".into(),
+            is_zero_risk: true,
+            outcomes: vec![CandidateOutcome {
+                label: "Sell As-Is".into(),
+                prob: 1.0,
+                is_hit: true,
+                synthesized_text: None,
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            }],
+            ..Default::default()
+        };
+        let horror_unfrac = CandidateMove {
+            move_id: "essence_horror".into(),
+            short_name: "Essence of Horror".into(),
+            action_label: "Essence of Horror (3/3 Suffixes)".into(),
+            badge: "HORROR".into(),
+            target_slot: "S1/S2/S3".into(),
+            target_mod: "Removes 1 of 3 unfractured Suffixes -> 60% Augment Effect".into(),
+            cost_div: 1.17,
+            is_zero_risk: false,
+            outcomes: vec![
+                CandidateOutcome {
+                    label: "Deletes Fire Res -> Horror".into(),
+                    prob: 1.0 / 3.0,
+                    is_hit: true,
+                    synthesized_text: Some("Rarity: Rare\nOrnate Greaves\n--------\n+18% to Cold Resistance\n+14% to Lightning Resistance (desecrated)\n60% increased effect of Socketed Augment Items (crafted)".into()),
+                    extra_cost_div: 0.0,
+                    fixed_value_div: None,
+                    algebra: None,
+                },
+                CandidateOutcome {
+                    label: "Deletes Cold Res -> Horror".into(),
+                    prob: 1.0 / 3.0,
+                    is_hit: true,
+                    synthesized_text: Some("Rarity: Rare\nOrnate Greaves\n--------\n+22% to Fire Resistance\n+14% to Lightning Resistance (desecrated)\n60% increased effect of Socketed Augment Items (crafted)".into()),
+                    extra_cost_div: 0.0,
+                    fixed_value_div: None,
+                    algebra: None,
+                },
+                CandidateOutcome {
+                    label: "Deletes Desecrated Lightning Res -> Horror".into(),
+                    prob: 1.0 / 3.0,
+                    is_hit: false, // Pre-pricing tagged as miss merely because it removed a desecrated suffix!
+                    synthesized_text: Some("Rarity: Rare\nOrnate Greaves\n--------\n+22% to Fire Resistance\n+18% to Cold Resistance\n60% increased effect of Socketed Augment Items (crafted)".into()),
+                    extra_cost_div: 0.0,
+                    fixed_value_div: None,
+                    algebra: None,
+                },
+            ],
+            ..Default::default()
+        };
+
+        let cands = vec![stop_mv.clone(), horror_unfrac.clone()];
+        let col = collect_unique_outcome_texts(&cands, 16);
+        // All 3 priced outcomes are 3.50d >= break_even (0.73 + 1.17 = 1.90d) -> 0.000d downside!
+        let batch_prices = vec![Some(3.50); col.unique_texts.len()];
+        let (ranked, _) =
+            score_candidates_with_batch_prices_checked(&cands, &pricing, 0.05, &col, &batch_prices);
+        assert_eq!(ranked[0].move_id, "stop", "STOP must beat risk-free unfractured Horror");
+        let h_mv = ranked
+            .iter()
+            .find(|m| m.move_id == "essence_horror")
+            .expect("essence_horror ranked");
+        assert!(
+            h_mv.net_div <= 0.0 && h_mv.ev_div <= pricing.fair_div + 1e-6,
+            "Bug 14 (root): post-pricing zero-downside unfractured Horror MUST be capped (net <= 0), got ev={} net={}",
+            h_mv.ev_div,
+            h_mv.net_div
+        );
+        assert!(
+            h_mv.transparent_summary.contains("no-arb:"),
+            "Bug 14: summary must surface no-arb cap: {}",
+            h_mv.transparent_summary
+        );
+
+        // 2. Policy Iteration (`compute_policy_continuations` / `build_policy_action`) check:
+        //    When an intermediate Hop-1 state `s1` (unfractured 3-suffix Rare boots with a
+        //    revealed Desecrated suffix) has `essence_horror` where all 3 outcomes price at 3.50d
+        //    >= V0(s1) + 1.17d, `build_policy_action` MUST set `is_no_arb_one_way = true` so
+        //    `compute_policy_continuations` never propagates fake +1.60d profit to `s0`!
+        let mut v0_map: HashMap<String, f64> = HashMap::new();
+        for o in &horror_unfrac.outcomes {
+            if let Some(ref t) = o.synthesized_text {
+                v0_map.insert(canonical_state_hash(t), 3.50);
+            }
+        }
+        let act = build_policy_action(&horror_unfrac, 0.73, &HashMap::new(), &v0_map, false, 0.40)
+            .expect("policy action built");
+        assert!(
+            act.is_no_arb_one_way,
+            "Bug 14 (build_policy_action): post-pricing zero-downside unfractured Horror MUST set is_no_arb_one_way = true"
+        );
+
+        // Also run full `compute_policy_continuations` with a real setup move leading to `root_txt`!
+        let boots_db = Poe2Db::load_from_str(
+            r#"{
+              "Boots (STR)": {
+                "prefix": [
+                  {"family":"IncreasedLife","tags":["life"],"tiers":[
+                    {"ilvl":54,"weight":1000,"str":"+(60—70) to maximum Life","name":"Athlete's"}
+                  ]},
+                  {"family":"LocalArmour","tags":["defences"],"tiers":[
+                    {"ilvl":54,"weight":1000,"str":"+(40—50) to Armour","name":"Lacquered"}
+                  ]}
+                ],
+                "suffix": [
+                  {"family":"FireResistance","tags":["fire","resistance"],"tiers":[
+                    {"ilvl":50,"weight":1000,"str":"+(20—25)% to Fire Resistance","name":"of the Whelpling"}
+                  ]},
+                  {"family":"ColdResistance","tags":["cold","resistance"],"tiers":[
+                    {"ilvl":50,"weight":1000,"str":"+(20—25)% to Cold Resistance","name":"of the Inuit"}
+                  ]},
+                  {"family":"LightningResistance","tags":["lightning","resistance"],"tiers":[
+                    {"ilvl":50,"weight":1000,"str":"+(12—18)% to Lightning Resistance","name":"of the Cloud"}
+                  ]}
+                ],
+                "perfect_essence": [
+                  {"gen":"suffix","ilvl":1,"name":"Essence of Horror","family":"SoulCore","is_alloy":false,"str":"60% increased effect of Socketed Augment Items"}
+                ]
+              }
+            }"#,
+        )
+        .expect("load boots db");
+        let mut prices = SolverPrices::empty(20.0, 200.0);
+        prices.insert("Essence of Horror", 23.4); // 1.17d
+        let model = LocalFactorModel::default();
+        let overrides = ModelOverridesFile::default();
+        let setup_mv = CandidateMove {
+            move_id: "desecrate_open_s".into(),
+            short_name: "Dextral Necro + Preserved Rib".into(),
+            action_label: "Dextral Necro + Preserved Rib (S)".into(),
+            badge: "DESECRATE".into(),
+            cost_div: 0.20,
+            is_zero_risk: true,
+            outcomes: vec![CandidateOutcome {
+                label: "Veiled Lightning Res".into(),
+                prob: 1.0,
+                is_hit: true,
+                synthesized_text: Some(root_txt.to_string()),
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            }],
+            ..Default::default()
+        };
+        let root_cands = vec![stop_mv, setup_mv];
+        let root_col = collect_unique_outcome_texts(&root_cands, 16);
+        let root_pricing = V3PriceVerdict {
+            fair_div: 0.73,
+            fast_div: 0.65,
+            as_is_ml_div: 0.73,
+            source: V3PriceSource::LocalModel,
+            reliability: crate::live_comps::PriceReliability::High,
+            ..Default::default()
+        };
+        let oracle = |texts: &[&str]| -> Vec<Option<f64>> {
+            texts
+                .iter()
+                .map(|t| {
+                    if t.contains("effect of Socketed Augment Items") {
+                        Some(3.50)
+                    } else {
+                        Some(0.73)
+                    }
+                })
+                .collect()
+        };
+        let refs: Vec<&str> = root_col.unique_texts.iter().map(String::as_str).collect();
+        let root_batch = oracle(&refs);
+        let bellman = BellmanContext {
+            root_item_text: "Item Class: Boots\nRarity: Rare\nBase Boots\nOrnate Greaves\n--------\nSockets: S S\n--------\nItem Level: 81\n--------\n+45 to Armour\n+32 to maximum Life\n+22% to Fire Resistance\n+18% to Cold Resistance",
+            pdb: &boots_db,
+            prices: &prices,
+            local_model: &model,
+            overrides: &overrides,
+            depth: 2,
+        };
+        let pc = compute_policy_continuations(
+            &root_cands,
+            &root_pricing,
+            0.05,
+            &root_col,
+            &root_batch,
+            &bellman,
+            oracle,
+        );
+        assert!(
+            pc.root_v_star <= root_pricing.fair_div + 1e-4,
+            "Bug 14 (Policy Iteration): setup -> zero-downside unfractured Horror must NOT inflate root V* ({:.4}d > {:.4}d)",
+            pc.root_v_star,
+            root_pricing.fair_div
+        );
+    }
+
+    #[test]
+    fn bug17_magic_greater_essence_terminal_stop_capped_by_no_arbitrage_while_preserving_downstream_continuations() {
+        use poe2_craft_solver::SolverPrices;
+
+        let helm_db = Poe2Db::load_from_str(
+            r#"{
+              "Helmet (INT)": {
+                "prefix": [
+                  {"family":"BaseLocalDefences","tags":["defences"],"tiers":[
+                    {"ilvl":70,"weight":1000,"str":"+(60—70) to maximum Energy Shield","name":"Dazzling"}
+                  ]},
+                  {"family":"IncreasedMana","tags":["mana"],"tiers":[
+                    {"ilvl":50,"weight":1000,"str":"+(90—100) to maximum Mana","name":"Sapphire"}
+                  ]}
+                ],
+                "suffix": [
+                  {"family":"IncreaseSocketedGemLevel","tags":["minion","gem"],"tiers":[
+                    {"ilvl":41,"weight":400,"str":"+2 to Level of all Minion Skills","name":"of the Necromancer"}
+                  ]},
+                  {"family":"FireResistance","tags":["fire","resistance"],"tiers":[
+                    {"ilvl":50,"weight":1000,"str":"+(36—40)% to Fire Resistance","name":"of the Magma"}
+                  ]}
+                ],
+                "desecrated_prefix": [
+                  {"ilvl":65,"weight":500,"family":"DesecMinionDmg","str":"Minions deal (25—35)% increased Damage"}
+                ],
+                "desecrated_suffix": [],
+                "essence": [
+                  {"gen":"suffix","ilvl":1,"name":"Greater Essence of Insulation","family":"FireResistance","tags":["fire","resistance"],"str":"+(30—35)% to Fire Resistance"},
+                  {"gen":"prefix","ilvl":1,"name":"Greater Essence of Enhancement","family":"DefencesPercent","tags":["defences"],"str":"(60—70)% increased Energy Shield"}
+                ]
+              }
+            }"#,
+        )
+        .expect("load helm db");
+
+        let mut prices = SolverPrices::empty(20.0, 200.0);
+        prices.insert("Greater Essence of Insulation", 0.04); // 0.002d
+        prices.insert("Greater Essence of Enhancement", 0.40); // 0.02d
+        prices.insert("Ancient Rib", 4.0); // 0.20d
+        prices.insert("Preserved Rib", 2.0); // 0.10d
+        prices.insert("Omen of Sinistral Necromancy", 2.0); // 0.10d
+        let model = LocalFactorModel::default();
+        let mut overrides = ModelOverridesFile::default();
+        let ov = overrides
+            .mod_mult_overrides
+            .entry("Helmet (INT)".into())
+            .or_default();
+        ov.insert("Minions deal #% increased Damage".into(), 5.0);
+        ov.insert("+2 to Level of all Minion Skills".into(), 4.0);
+
+        // Case 1: Magic (+97 Mana) -> Gr. Insulation -> STOP (2-mod Rare priced at 2.75d by
+        //         overpriced Rare intercept, with NO profitable downstream move).
+        //         MUST be capped by No-Arbitrage (`net_div <= 0.0`, `STOP` wins)!
+        let magic_mana = "\
+Item Class: Helmets
+Rarity: Magic
+Ancestral Tiara
+--------
+Energy Shield: 85
+--------
+Item Level: 80
+--------
+{ Prefix Modifier \"Sapphire\" (Tier: 1) }
++97 to maximum Mana";
+        let p_mana = parse_poe2_item(magic_mana, &helm_db).expect("parse magic mana");
+        let pricing_mana = V3PriceVerdict {
+            fair_div: 0.20,
+            fast_div: 0.18,
+            as_is_ml_div: 0.20,
+            source: V3PriceSource::LocalModel,
+            reliability: crate::live_comps::PriceReliability::High,
+            ..Default::default()
+        };
+        let (raw_mana, _) = generate_candidate_moves_with_mode(
+            &p_mana,
+            magic_mana,
+            &helm_db,
+            &prices,
+            &pricing_mana,
+            &model,
+            &overrides,
+            MoveGenMode::Full,
+        );
+        let cands_mana = prune_dominated_candidates(raw_mana);
+        let col_mana = collect_unique_outcome_texts(&cands_mana, MAX_ADVISOR_UNIQUE_OUTCOMES);
+        let oracle_stop = |texts: &[&str]| -> Vec<Option<f64>> {
+            texts
+                .iter()
+                .map(|t| {
+                    // Simulate LocalFactorModel giving ONLY the 2-mod Rare (`+97 Mana` + `Fire Res`)
+                    // an inflated 2.75d Rare intercept while any 3-mod Desecrate outcome adds zero
+                    // extra value (0.20d).
+                    if t.contains("Rarity: Rare")
+                        && !t.contains("Minions deal")
+                        && !t.contains("maximum Energy Shield")
+                        && !t.contains("Minion Skills")
+                    {
+                        Some(2.75)
+                    } else {
+                        Some(0.20)
+                    }
+                })
+                .collect()
+        };
+        let refs_mana: Vec<&str> = col_mana.unique_texts.iter().map(String::as_str).collect();
+        let bp_mana = oracle_stop(&refs_mana);
+        let bellman_mana = BellmanContext {
+            root_item_text: magic_mana,
+            pdb: &helm_db,
+            prices: &prices,
+            local_model: &model,
+            overrides: &overrides,
+            depth: 2,
+        };
+        let pc_mana = compute_policy_continuations(
+            &cands_mana,
+            &pricing_mana,
+            0.05,
+            &col_mana,
+            &bp_mana,
+            &bellman_mana,
+            oracle_stop,
+        );
+        let (ranked_mana, _) = score_candidates_with_policy_and_cycles(
+            &cands_mana,
+            &pricing_mana,
+            0.05,
+            &col_mana,
+            &bp_mana,
+            &pc_mana,
+            true,
+        );
+        let ins_mv = ranked_mana
+            .iter()
+            .find(|m| m.move_id.starts_with("magic_greater_essence_insulation"))
+            .expect("Greater Essence of Insulation present");
+        assert!(
+            ins_mv.net_div <= 0.0 && ins_mv.ev_div <= pricing_mana.fair_div + 1e-6,
+            "Bug 17 (STOP): Magic (+97 Mana) -> Gr. Insulation -> STOP MUST be capped at net <= 0.0, got ev={} net={}",
+            ins_mv.ev_div,
+            ins_mv.net_div
+        );
+
+        // Case 2: Magic (+2 Minion Skills) -> Gr. Enhancement -> Sinistral Necro + Rib!
+        //         2-mod Rare stop is STILL capped at `V0 + cost`, yet the genuine downstream
+        //         Desecrate (3-mod Rare with Minion Damage worth 8.0d) MUST flow through!
+        let magic_minion = "\
+Item Class: Helmets
+Rarity: Magic
+Ancestral Tiara
+--------
+Energy Shield: 85
+--------
+Item Level: 80
+--------
+{ Suffix Modifier \"of the Necromancer\" (Tier: 1) }
++2 to Level of all Minion Skills";
+        let p_min = parse_poe2_item(magic_minion, &helm_db).expect("parse magic minion");
+        let pricing_min = V3PriceVerdict {
+            fair_div: 1.00,
+            fast_div: 0.90,
+            as_is_ml_div: 1.00,
+            source: V3PriceSource::LocalModel,
+            reliability: crate::live_comps::PriceReliability::High,
+            ..Default::default()
+        };
+        let (raw_min, _) = generate_candidate_moves_with_mode(
+            &p_min,
+            magic_minion,
+            &helm_db,
+            &prices,
+            &pricing_min,
+            &model,
+            &overrides,
+            MoveGenMode::Full,
+        );
+        let cands_min = prune_dominated_candidates(raw_min);
+        let col_min = collect_unique_outcome_texts(&cands_min, MAX_ADVISOR_UNIQUE_OUTCOMES);
+        let oracle_cont = |texts: &[&str]| -> Vec<Option<f64>> {
+            texts
+                .iter()
+                .map(|t| {
+                    if t.contains("Rarity: Rare")
+                        && t.contains("Minion Skills")
+                        && t.contains("increased Energy Shield")
+                        && t.contains("Minions deal")
+                    {
+                        Some(8.00) // Genuine 3-mod Rare payoff after Desecrate!
+                    } else if t.contains("Rarity: Rare") && t.contains("increased Energy Shield") {
+                        Some(2.50) // 2-mod Rare stop (will be capped to 1.02d)
+                    } else {
+                        Some(1.00)
+                    }
+                })
+                .collect()
+        };
+        let refs_min: Vec<&str> = col_min.unique_texts.iter().map(String::as_str).collect();
+        let bp_min = oracle_cont(&refs_min);
+        let bellman_min = BellmanContext {
+            root_item_text: magic_minion,
+            pdb: &helm_db,
+            prices: &prices,
+            local_model: &model,
+            overrides: &overrides,
+            depth: 2,
+        };
+        let pc_min = compute_policy_continuations(
+            &cands_min,
+            &pricing_min,
+            0.05,
+            &col_min,
+            &bp_min,
+            &bellman_min,
+            oracle_cont,
+        );
+        let (ranked_min, _) = score_candidates_with_policy_and_cycles(
+            &cands_min,
+            &pricing_min,
+            0.05,
+            &col_min,
+            &bp_min,
+            &pc_min,
+            true,
+        );
+        let enh_mv = ranked_min
+            .iter()
+            .find(|m| m.move_id.starts_with("magic_greater_essence_enhancement"))
+            .expect("Greater Essence of Enhancement present");
+        assert!(
+            enh_mv.net_div > 3.0,
+            "Bug 17 (continuation): Magic (+2 Minion) -> Gr. Enhancement -> Desecrate MUST keep strong positive downstream EV (>3d), got ev={} net={} steps={:?}",
+            enh_mv.ev_div,
+            enh_mv.net_div,
+            enh_mv.plan_steps
+        );
+        assert!(
+            enh_mv
+                .plan_steps
+                .iter()
+                .any(|s| s.contains("Next step:") || s.contains("Next steps:")),
+            "Bug 17: plan_steps must surface the downstream continuation: {:?}",
+            enh_mv.plan_steps
+        );
+    }
+
+    #[test]
+    fn bug20_magic_item_valuation_does_not_inflate_via_rare_q20_iron_projection() {
+        use crate::local_model::{
+            DEFAULT_BASE_TYPE_KEY, DecayedStat, LOCAL_MODEL_SCHEMA_VERSION, LocalFactorModel,
+            ModFactorCurve, ModRollKnot, ModelOverridesFile, SlotFactorModel,
+        };
+        use crate::live_comps::PriceReliability;
+        use crate::v3_pricer::{V3PriceSource, V3PriceVerdict};
+
+        let pdb = Poe2Db::load_from_str(
+            r#"{
+              "Helmet (INT)": {
+                "prefix": [
+                  {"family":"LocalEnergyShield","tags":["defences","energy_shield"],"tiers":[
+                    {"ilvl":44,"weight":1000,"str":"+(40—48) to maximum Energy Shield","name":"Glimmering"}
+                  ]}
+                ],
+                "suffix": [
+                  {"family":"FireResistance","tags":["fire","resistance"],"tiers":[
+                    {"ilvl":40,"weight":1000,"str":"+(24—28)% to Fire Resistance","name":"of the Kiln"}
+                  ]}
+                ]
+              }
+            }"#,
+        )
+        .expect("load Helmet (INT) pdb");
+
+        let epd = 250.0;
+        let now_s = 1_800_000_000u64;
+
+        // Model with a steep Rare ES curve (`97..160 ES` = 1.0x -> 14d; `230+ ES` = 1.9x -> 26.6d)
+        // matching the exact Ancestral Tiara i81 2S bug where Q20+2x Iron projected 141 ES -> 230 ES!
+        let mut slot = SlotFactorModel::default();
+        slot.eval_count = 60;
+        slot.rolling_abs_log_err = 0.20;
+        slot.base_ex_by_type.insert(
+            DEFAULT_BASE_TYPE_KEY.to_string(),
+            DecayedStat { value: 14.0 * epd, weight: 60.0, samples: 60, last_seen_epoch_s: now_s },
+        );
+        slot.base_ex_by_type.insert(
+            "Ancestral Tiara".to_string(),
+            DecayedStat { value: 14.0 * epd, weight: 40.0, samples: 40, last_seen_epoch_s: now_s },
+        );
+        slot.mods.insert(
+            "Energy Shield: #".to_string(),
+            ModFactorCurve {
+                knots: vec![
+                    ModRollKnot { roll: 97.0, log_mult: 0.0, weight: 20.0, samples: 20, last_seen_epoch_s: now_s },
+                    ModRollKnot { roll: 160.0, log_mult: 0.04, weight: 20.0, samples: 20, last_seen_epoch_s: now_s },
+                    ModRollKnot { roll: 230.0, log_mult: 0.65, weight: 20.0, samples: 20, last_seen_epoch_s: now_s },
+                    ModRollKnot { roll: 300.0, log_mult: 1.10, weight: 20.0, samples: 20, last_seen_epoch_s: now_s },
+                ],
+                total_samples: 80,
+                last_seen_epoch_s: now_s,
+            },
+        );
+        slot.mods.insert(
+            "+#% to Fire Resistance".to_string(),
+            ModFactorCurve {
+                knots: vec![ModRollKnot {
+                    roll: 25.0,
+                    log_mult: 0.03,
+                    weight: 20.0,
+                    samples: 20,
+                    last_seen_epoch_s: now_s,
+                }],
+                total_samples: 20,
+                last_seen_epoch_s: now_s,
+            },
+        );
+        let mut model = LocalFactorModel::default();
+        model.schema_version = LOCAL_MODEL_SCHEMA_VERSION;
+        model.slots.insert("Helmet (INT)".to_string(), slot);
+        let overrides = ModelOverridesFile::default();
+
+        let tiara_normal = "\
+Item Class: Helmets
+Rarity: Normal
+Exceptional Ancestral Tiara
+--------
+Energy Shield: 97
+--------
+Sockets: S S
+--------
+Item Level: 81";
+
+        let tiara_magic_2mod = "\
+Item Class: Helmets
+Rarity: Magic
+Glimmering Ancestral Tiara of the Kiln
+--------
+Energy Shield: 141 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 81
+--------
++44 to maximum Energy Shield
++25% to Fire Resistance";
+
+        let tiara_rare_2mod = tiara_magic_2mod.replacen("Rarity: Magic", "Rarity: Rare", 1);
+
+        let p_norm = parse_poe2_item(tiara_normal, &pdb).expect("parse normal tiara");
+        let p_mag = parse_poe2_item(tiara_magic_2mod, &pdb).expect("parse magic tiara");
+        let p_rare = parse_poe2_item(&tiara_rare_2mod, &pdb).expect("parse rare tiara");
+
+        // 1. Q20 + Iron Rune projection MUST NOT run on Normal or Magic items, and MUST still
+        //    run on unfinished Rare items.
+        assert!(
+            project_unfinished_defences_for_poe2price(tiara_normal, &p_norm).is_none(),
+            "Bug 20: Normal base must NOT receive Rare Q20+Iron projection"
+        );
+        assert!(
+            project_unfinished_defences_for_poe2price(tiara_magic_2mod, &p_mag).is_none(),
+            "Bug 20: Magic item must NOT receive Rare Q20+Iron projection"
+        );
+        assert!(
+            project_unfinished_defences_for_poe2price(&tiara_rare_2mod, &p_rare).is_some(),
+            "Bug 20: Rare unfinished item must still receive Q20+Iron projection"
+        );
+
+        // 2. Pricing the 2-mod T5 Magic outcome via `price_outcome_texts_with_loaded_model` must
+        //    stay unprojected (~14.8d raw, NOT ~27.5d projected!) so after `magic_scale`
+        //    (9.40 / 14.0) it CANNOT invent +3.21d profit from 0.004d Gr. Transmute + Gr. Augment!
+        let scored = price_outcome_texts_with_loaded_model(
+            &[tiara_normal, tiara_magic_2mod, &tiara_rare_2mod],
+            &model,
+            &overrides,
+            epd,
+            &pdb,
+        );
+        let raw_norm = scored[0].expect("normal score");
+        let raw_mag = scored[1].expect("magic score");
+        let raw_rare = scored[2].expect("rare score");
+
+        assert!(
+            raw_rare > raw_mag * 1.4,
+            "Bug 20: Rare unfinished Tiara ({raw_rare:.2}d, Q20+2x Iron projected) must exceed unprojected Magic ({raw_mag:.2}d)"
+        );
+        assert!(
+            raw_mag < raw_norm * 1.15,
+            "Bug 20: unprojected 2-mod T5 Magic (+44 ES + 25% Fire Res = {raw_mag:.2}d) must NOT jump along Rare ES curve above white base ({raw_norm:.2}d)"
+        );
+
+        let pricing = V3PriceVerdict {
+            fair_div: 9.40,
+            fast_div: 9.00,
+            as_is_ml_div: raw_norm,
+            source: V3PriceSource::LocalModel,
+            reliability: PriceReliability::High,
+            liquidity_note: Some("Normal base floor (n=10)".to_string()),
+            ..Default::default()
+        };
+        let magic_scale = compute_normal_base_magic_scale(&pricing);
+        let calibrated_magic = raw_mag * magic_scale;
+        assert!(
+            calibrated_magic <= 9.40 + 0.75,
+            "Bug 20: calibrated T5 2-mod Magic Tiara ({calibrated_magic:.2}d = {raw_mag:.2}d * {magic_scale:.4}) must NOT print fake +3.21d profit above 9.40d base!"
+        );
+    }
+
+    #[test]
+    fn normal_base_regal_or_alchemy_miss_cannot_exceed_normal_base_via_rarity_cliff() {
+        let pricing = V3PriceVerdict {
+            fair_div: 0.58,
+            fast_div: 0.52,
+            as_is_ml_div: 4.00,
+            source: V3PriceSource::LocalModel,
+            reliability: crate::live_comps::PriceReliability::High,
+            liquidity_note: Some("Normal base floor (i81+ 2S, n=10/40 listed, poe2way)".into()),
+            ..Default::default()
+        };
+        let magic_scale = compute_normal_base_magic_scale(&pricing);
+        assert!(
+            (magic_scale - (0.58 / 4.00)).abs() < 1e-6,
+            "expected normal_magic_scale=0.145, got {magic_scale}"
+        );
+
+        let normal_txt = "\
+Item Class: Helmets
+Rarity: Normal
+Ancestral Tiara
+--------
+Energy Shield: 109
+--------
+Sockets: S S
+--------
+Item Level: 81";
+        let rare_miss_alch = "\
+Item Class: Helmets
+Rarity: Rare
+Junk Crown
+Ancestral Tiara
+--------
+Energy Shield: 109
+--------
+Sockets: S S
+--------
+Item Level: 81
+--------
++24 to Accuracy Rating
++12 to Dexterity
++6% to Cold Resistance
++9% to Light Radius";
+        let rare_miss_regal = "\
+Item Class: Helmets
+Rarity: Rare
+Dull Crown
+Ancestral Tiara
+--------
+Energy Shield: 109
+--------
+Sockets: S S
+--------
+Item Level: 81
+--------
++24 to Accuracy Rating
++12 to Dexterity";
+        let rare_chase_hit = "\
+Item Class: Helmets
+Rarity: Rare
+Miracle Crown
+Ancestral Tiara
+--------
+Energy Shield: 410 (augmented)
+--------
+Sockets: S S
+--------
+Item Level: 81
+--------
++95 to maximum Energy Shield
+96% increased Energy Shield
++2 to Level of all Minion Skills
++40% to Chaos Resistance";
+
+        // 1. Direct `effective_outcome_scale` law:
+        //    - Rare miss (`raw_ml = 4.2`, `lift = 1.05 <= 1.25`) scales by `0.145` -> `0.609d <= 0.65d`.
+        //    - Genuine 4x chase Rare (`raw_ml = 16.0`, `lift = 4.0 >= 3.0`) keeps full `1.0x` -> `16.0d`.
+        let miss_val = 4.2 * effective_outcome_scale(rare_miss_alch, 4.2, &pricing, 1.0, magic_scale);
+        assert!(
+            miss_val <= 0.65,
+            "Rare Alchemy/Regal miss (raw_ml=4.2d on 0.58d Normal base) must stay <= 0.65d, got {miss_val:.4}d"
+        );
+        let chase_val =
+            16.0 * effective_outcome_scale(rare_chase_hit, 16.0, &pricing, 1.0, magic_scale);
+        assert!(
+            (chase_val - 16.0).abs() < 1e-6,
+            "Genuine 4x chase Rare (raw_ml=16.0d) must keep full 1.0x scale, got {chase_val:.4}d"
+        );
+
+        // 2. Stage C scoring: Orb of Alchemy miss (`raw_ml=4.2d`) & Perf. Regal miss (`raw_ml=4.2d`)
+        //    cannot hallucinate profit above the 0.58d white base, while a 16.0d chase Rare stays ~16.0d.
+        let stop_mv = CandidateMove {
+            move_id: "stop".into(),
+            short_name: "Sell As-Is".into(),
+            action_label: "STOP & Sell As-Is".into(),
+            badge: "STOP".into(),
+            is_zero_risk: true,
+            outcomes: vec![CandidateOutcome {
+                label: "Sell As-Is".into(),
+                prob: 1.0,
+                is_hit: true,
+                synthesized_text: None,
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            }],
+            ..Default::default()
+        };
+        let alch_miss_mv = CandidateMove {
+            move_id: "magic_alchemy".into(),
+            short_name: "Orb of Alchemy".into(),
+            action_label: "Orb of Alchemy".into(),
+            badge: "ALCHEMY".into(),
+            cost_div: 0.004,
+            is_zero_risk: false,
+            outcomes: vec![CandidateOutcome {
+                label: "Miss junk Rare".into(),
+                prob: 1.0,
+                is_hit: false,
+                synthesized_text: Some(rare_miss_alch.into()),
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            }],
+            ..Default::default()
+        };
+        let regal_miss_mv = CandidateMove {
+            move_id: "magic_regal".into(),
+            short_name: "Perf. Regal".into(),
+            action_label: "Perfect Regal Orb".into(),
+            badge: "REGAL".into(),
+            cost_div: 0.06,
+            is_zero_risk: true,
+            outcomes: vec![CandidateOutcome {
+                label: "Miss junk Regal".into(),
+                prob: 1.0,
+                is_hit: false,
+                synthesized_text: Some(rare_miss_regal.into()),
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            }],
+            ..Default::default()
+        };
+        let chase_mv = CandidateMove {
+            move_id: "rare_chase_test".into(),
+            short_name: "Chase Craft".into(),
+            action_label: "Chase Craft".into(),
+            badge: "ALCHEMY".into(),
+            cost_div: 0.01,
+            is_zero_risk: false,
+            outcomes: vec![CandidateOutcome {
+                label: "Hit 4x chase Rare".into(),
+                prob: 1.0,
+                is_hit: true,
+                synthesized_text: Some(rare_chase_hit.into()),
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            }],
+            ..Default::default()
+        };
+
+        let cands = vec![stop_mv, alch_miss_mv, regal_miss_mv, chase_mv];
+        let col = collect_unique_outcome_texts(&cands, 16);
+        let batch_prices: Vec<Option<f64>> = col
+            .unique_texts
+            .iter()
+            .map(|t| {
+                if t.contains("Miracle Crown") {
+                    Some(16.0)
+                } else {
+                    Some(4.2)
+                }
+            })
+            .collect();
+        let (ranked, _) =
+            score_candidates_with_batch_prices_checked(&cands, &pricing, 0.05, &col, &batch_prices);
+
+        for id in ["magic_alchemy", "magic_regal"] {
+            let mv = ranked
+                .iter()
+                .find(|m| m.move_id == id)
+                .unwrap_or_else(|| panic!("{id} must be ranked"));
+            assert!(
+                mv.outcomes[0].value_div <= 0.65 && mv.net_div <= 0.05,
+                "Critical #1 ({id}): Rare miss on 0.58d Normal base must stay <= 0.65d (not 4.2d cliff!), got val={} net={}",
+                mv.outcomes[0].value_div,
+                mv.net_div
+            );
+        }
+        let chase = ranked
+            .iter()
+            .find(|m| m.move_id == "rare_chase_test")
+            .expect("chase_mv ranked");
+        assert!(
+            (chase.outcomes[0].value_div - 16.0).abs() < 1e-3,
+            "Critical #1: genuine 4x chase Rare must stay near 16.0d, got {}",
+            chase.outcomes[0].value_div
+        );
+
+        // 3. Depth-2 Bellman continuation (`compute_policy_continuations`): Normal -> Magic miss ->
+        //    Perf. Regal / Orb of Alchemy miss MUST also respect the smooth lift scale (no cliff!).
+        let pdb = Poe2Db::load_from_str(
+            r#"{
+              "Helmet (INT)": {
+                "prefix": [
+                  {"family":"Accuracy","tiers":[{"ilvl":1,"weight":1000,"str":"+(20—30) to Accuracy Rating","name":"Bronze"}]}
+                ],
+                "suffix": [
+                  {"family":"Dexterity","tiers":[{"ilvl":1,"weight":1000,"str":"+(10—14) to Dexterity","name":"of the Mongoose"}]}
+                ]
+              }
+            }"#,
+        )
+        .expect("load tiny helm pdb");
+        let mut prices = SolverPrices {
+            cpd: 250.0,
+            ex_per_div: 250.0,
+            ..Default::default()
+        };
+        prices.insert("Orb of Alchemy", 1.0);
+        prices.insert("Perfect Regal Orb", 15.0);
+        prices.insert("Greater Regal Orb", 1.0);
+        prices.insert("Perfect Orb of Transmutation", 1.0);
+        let magic_miss_txt = "\
+Item Class: Helmets
+Rarity: Magic
+Ancestral Tiara
+--------
+Energy Shield: 109
+--------
+Sockets: S S
+--------
+Item Level: 81
+--------
++24 to Accuracy Rating";
+        let trans_mv = CandidateMove {
+            move_id: "magic_transmute".into(),
+            short_name: "Perf. Transmute".into(),
+            action_label: "Perfect Orb of Transmutation".into(),
+            badge: "MAGIC".into(),
+            cost_div: 0.004,
+            is_zero_risk: false,
+            outcomes: vec![CandidateOutcome {
+                label: "Miss +24 to Accuracy Rating".into(),
+                prob: 1.0,
+                is_hit: false,
+                synthesized_text: Some(magic_miss_txt.into()),
+                extra_cost_div: 0.0,
+                fixed_value_div: None,
+                algebra: None,
+            }],
+            ..Default::default()
+        };
+        let d2_cands = vec![cands[0].clone(), trans_mv];
+        let d2_col = collect_unique_outcome_texts(&d2_cands, 16);
+        let d2_batch = vec![Some(4.0); d2_col.unique_texts.len()];
+        let local_model = LocalFactorModel::default();
+        let ov = ModelOverridesFile::default();
+        let bellman = BellmanContext {
+            root_item_text: normal_txt,
+            pdb: &pdb,
+            prices: &prices,
+            local_model: &local_model,
+            overrides: &ov,
+            depth: 2,
+        };
+        let cont = compute_policy_continuations(
+            &d2_cands,
+            &pricing,
+            0.05,
+            &d2_col,
+            &d2_batch,
+            &bellman,
+            |texts| vec![Some(4.2); texts.len()],
+        );
+        assert!(
+            cont.root_v_star <= 0.65,
+            "Critical #1 (Depth-2 Bellman): Magic -> Regal/Alchemy miss must stay <= 0.65d (not 4.2d cliff!), got root_v_star={}",
+            cont.root_v_star
         );
     }
 }

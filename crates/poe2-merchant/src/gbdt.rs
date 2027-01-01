@@ -10,7 +10,9 @@
 
 #![forbid(unsafe_code)]
 
-use crate::local_model::{SlotTrainingExample, is_redundant_local_header_mod};
+use crate::local_model::{
+    SlotTrainingExample, is_rarity_downgrade_mod_key, is_redundant_local_header_mod,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::OnceLock;
@@ -32,10 +34,7 @@ pub const GBDT_BASE_TIER_FEAT: &str = "__base_tier__";
 pub const GBDT_ILVL_FEAT: &str = "__ilvl__";
 
 /// Synthetic structural feature key for the highest scaled `+# to Level of all <X> Skills`
-/// modifier on the item (e.g. `+3` vs `+4` Spell/Minion/Melee/Projectile/Trap Skills on Amulets,
-/// Wands, Staves, Foci, Sceptres, Helmets, Weapons). Derived purely from observed modifier rolls
-/// so depth-3 trees capture shared `+3 -> +4` × `Spirit` breakpoints directly from real skill
-/// levels rather than relying on confounded `Quality: +#%` proxies.
+/// modifier on the item so depth-3 trees capture shared `+3 -> +4` x `Spirit` breakpoints directly.
 pub const GBDT_MAX_SKILL_LEVEL_FEAT: &str = "__max_skill_level__";
 
 /// True iff `key` is a normalized `+# to Level of all <X> Skills` modifier feature.
@@ -81,14 +80,17 @@ fn is_universal_defensive_or_utility_feature(key: &str) -> bool {
 /// and JSON serialization remain 100% backwards-compatible.
 pub const GBDT_MINION_ARCHETYPE_ANCHOR: u16 = u16::MAX;
 
-/// True iff `key` is a GBDT-only synthetic structural feature that must be excluded from
-/// additive `ModFactorCurve` training, `unseen_mods`, and per-mod counterfactual LOO.
+/// Physical `+1S` Exceptional socket marker (preserved even when `Astrid's Creativity` reduces `"Rune Sockets: #"`).
+pub const GBDT_EXC_SOCKETS_FEAT: &str = "__exceptional_sockets__";
+
+/// True iff `key` is a GBDT-only synthetic structural feature excluded from additive curves, `unseen_mods`, and LOO.
 #[inline]
 pub fn is_gbdt_structural_feature(key: &str) -> bool {
     key == GBDT_AFFIX_COUNT_FEAT
         || key == GBDT_BASE_TIER_FEAT
         || key == GBDT_ILVL_FEAT
         || key == GBDT_MAX_SKILL_LEVEL_FEAT
+        || key == GBDT_EXC_SOCKETS_FEAT
 }
 
 /// Derived indicator feature (`1.0` when neither `Item Rarity: Normal` nor `Item Rarity: Magic`
@@ -480,13 +482,15 @@ pub fn is_gbdt_header_or_rarity_feature(key: &str) -> bool {
         || key.starts_with("Rune Sockets:")
         || key.starts_with("Quality")
         || key.starts_with("Item Rarity:")
+        || key.starts_with("Item Level")
 }
 
 /// Strictly monotone non-decreasing PoE2 item header quantities: holding all other affixes fixed,
 /// higher local Defence (`Energy Shield`, `Armour`, `Evasion Rating`), higher `Weapon DPS`, more
-/// `Rune Sockets`, higher `Quality`, or higher `+Level of Skills` can never make an item worth
-/// less. Enforcing exact monotone split bounds eliminates spurious training-set valleys (e.g. an
-/// attack glove losing half its value when Energy Shield rises from 51 to 135).
+/// `Rune Sockets`, higher `Quality`, `Item Level >= 82` (universal PoE2 1.0 T1 tier breakpoint),
+/// or higher `+Level of Skills` can never make an item worth less. Enforcing exact monotone split
+/// bounds eliminates spurious training-set valleys (e.g. an attack glove losing half its value
+/// when Energy Shield rises from 51 to 135).
 #[inline]
 pub fn is_gbdt_monotone_increasing_feature(key: &str) -> bool {
     key == "Energy Shield: #"
@@ -495,6 +499,7 @@ pub fn is_gbdt_monotone_increasing_feature(key: &str) -> bool {
         || key == "Weapon DPS: #"
         || key == "Rune Sockets: #"
         || key == "Quality: +#%"
+        || key == "Item Level >= 82"
         || key == GBDT_MAX_SKILL_LEVEL_FEAT
 }
 
@@ -510,8 +515,12 @@ fn round_4dp(v: f64) -> f64 {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MonotoneConstraint {
     None,
-    /// Strictly monotone non-decreasing across all splits (`b >= 0`): physical header stats.
+    /// Strictly monotone non-decreasing across all splits (`b >= 0`): physical header stats and
+    /// `Item Rarity: Rare` (`Rare >= non-Rare`).
     All,
+    /// Strictly monotone non-increasing across all splits (`b >= 0`, `vl >= vr`): rarity-downgrade
+    /// indicators (`Item Rarity: Magic`, `Item Rarity: Normal`) can never boost price above Rare.
+    Decreasing,
     /// Strictly monotone non-decreasing across all positive-roll splits (`b >= 1` when `bin 0` is
     /// `0.0` absent, or `b >= 0` when strictly positive): preserves `0` vs `>0` archetype/brick
     /// splits while forbidding downward roll inversions (e.g. Iron Ring implicit 2.5 > T1 Phys 24.5).
@@ -783,6 +792,7 @@ impl SlotGbdtModel {
         let mut has_non_rare = false;
         let mut has_base_tier = false;
         let mut has_ilvl = false;
+        let mut ilvl82_support = 0usize;
         let mut skill_level_support = 0usize;
         let mut max_observed_skill_level = 0.0_f64;
 
@@ -851,12 +861,17 @@ impl SlotGbdtModel {
                     max_skill_level = *roll;
                 }
                 let low = mk_t.to_ascii_lowercase();
+                if low == "item level >= 82" && *roll > 0.5 {
+                    ilvl82_support += 1;
+                }
                 if (low == "item rarity: normal" || low == "item rarity: magic") && *roll > 0.5 {
                     is_normal_or_magic = true;
                     has_non_rare = true;
                 }
                 if is_gbdt_header_or_rarity_feature(mk_t) {
-                    header_feats.entry(low.clone()).or_insert_with(|| mk_t.to_string());
+                    if low != "item level >= 82" {
+                        header_feats.entry(low.clone()).or_insert_with(|| mk_t.to_string());
+                    }
                 } else if seen_in_row.insert(low.clone()) {
                     mod_counts
                         .entry(low)
@@ -929,6 +944,15 @@ impl SlotGbdtModel {
             if !feature_names.iter().any(|f| f.eq_ignore_ascii_case(&canon)) {
                 feature_names.push(canon);
             }
+        }
+        // Only admit `Item Level >= 82` to GBDT splits when >= 20 training examples carry it so
+        // sparse slots (e.g. n=33 with 14 i82 rows) cannot invent a huge ilvl-82 jump from noise.
+        if ilvl82_support >= crate::local_model::ILVL_82_MIN_SAMPLES as usize
+            && !feature_names
+                .iter()
+                .any(|f| f.eq_ignore_ascii_case(crate::local_model::ILVL_82_FEAT))
+        {
+            feature_names.push(crate::local_model::ILVL_82_FEAT.to_string());
         }
         if has_non_rare
             && !feature_names
@@ -1016,15 +1040,17 @@ impl SlotGbdtModel {
 
         // 3. Precompute exact quantile candidate thresholds (`<= max_thresholds` per feature),
         //    u8 bin matrix, and monotone constraints (full monotonicity on physical header
-        //    quantities; positive-roll monotonicity on explicit/implicit modifiers).
+        //    quantities & `Item Rarity: Rare`; non-increasing monotonicity on rarity-downgrade
+        //    markers `Item Rarity: Magic`/`Normal`; positive-roll monotonicity on affixes).
         let monotone: Vec<MonotoneConstraint> = feature_names
             .iter()
             .enumerate()
             .map(|(fi, f)| {
-                if is_gbdt_monotone_increasing_feature(f) {
+                if is_gbdt_monotone_increasing_feature(f) || f == GBDT_RARITY_RARE_FEAT {
                     MonotoneConstraint::All
+                } else if is_rarity_downgrade_mod_key(f) {
+                    MonotoneConstraint::Decreasing
                 } else if !is_gbdt_header_or_rarity_feature(f)
-                    && f != GBDT_RARITY_RARE_FEAT
                     && !f.starts_with("Item Rarity:")
                 {
                     let has_zero_bin = cols[fi].contains(&0.0);
@@ -1038,7 +1064,7 @@ impl SlotGbdtModel {
             .iter()
             .enumerate()
             .map(|(fi, c)| {
-                if monotone[fi] == MonotoneConstraint::All {
+                if is_gbdt_monotone_increasing_feature(&feature_names[fi]) {
                     build_monotone_header_thresholds(
                         c,
                         &ys,
@@ -1665,12 +1691,15 @@ fn build_node_recursive(
             let hr = total_h - hl;
             let vl = (gl / (hl + l2_reg)).clamp(min_val, max_val);
             let vr = (gr / (hr + l2_reg)).clamp(min_val, max_val);
-            let enforce_inc = match mono {
+            let violates_mono = match mono {
                 MonotoneConstraint::None => false,
-                MonotoneConstraint::All => true,
-                MonotoneConstraint::PositiveRolls { has_zero_bin } => !has_zero_bin || b >= 1,
+                MonotoneConstraint::All => vl > vr + 1e-12,
+                MonotoneConstraint::Decreasing => vl < vr - 1e-12,
+                MonotoneConstraint::PositiveRolls { has_zero_bin } => {
+                    (!has_zero_bin || b >= 1) && vl > vr + 1e-12
+                }
             };
-            if enforce_inc && vl > vr + 1e-12 {
+            if violates_mono {
                 continue;
             }
             let gain = node_obj(gl, hl, vl) + node_obj(gr, hr, vr) - parent_score;
@@ -1713,16 +1742,22 @@ fn build_node_recursive(
         return node_pos;
     }
 
-    let apply_mono_bounds = match monotone[split_fi] {
-        MonotoneConstraint::None => false,
-        MonotoneConstraint::All => true,
-        MonotoneConstraint::PositiveRolls { has_zero_bin } => !has_zero_bin || best_bin >= 1,
-    };
-    let (left_min, left_max, right_min, right_max) = if apply_mono_bounds {
-        let mid = 0.5 * (best_vl + best_vr);
-        (min_val, max_val.min(mid), min_val.max(mid), max_val)
-    } else {
-        (min_val, max_val, min_val, max_val)
+    let (left_min, left_max, right_min, right_max) = match monotone[split_fi] {
+        MonotoneConstraint::All => {
+            let mid = 0.5 * (best_vl + best_vr);
+            (min_val, max_val.min(mid), min_val.max(mid), max_val)
+        }
+        MonotoneConstraint::PositiveRolls { has_zero_bin } if !has_zero_bin || best_bin >= 1 => {
+            let mid = 0.5 * (best_vl + best_vr);
+            (min_val, max_val.min(mid), min_val.max(mid), max_val)
+        }
+        MonotoneConstraint::Decreasing => {
+            let mid = 0.5 * (best_vl + best_vr);
+            (min_val.max(mid), max_val, min_val, max_val.min(mid))
+        }
+        MonotoneConstraint::None | MonotoneConstraint::PositiveRolls { .. } => {
+            (min_val, max_val, min_val, max_val)
+        }
     };
 
     let (left_slice, right_slice) = idxs.split_at_mut(split_at);
