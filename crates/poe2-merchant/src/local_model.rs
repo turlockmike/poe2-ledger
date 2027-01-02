@@ -4981,9 +4981,7 @@ fn project_monotone(vals: &mut [f64], weights: &[f64]) {
 fn is_catalyst_quality_slot(slot_key: &str) -> bool {
     slot_key.eq_ignore_ascii_case("Ring")
         || slot_key.eq_ignore_ascii_case("Amulet")
-        || slot_key.eq_ignore_ascii_case("Sapphire Jewel")
-        || slot_key.eq_ignore_ascii_case("Ruby Jewel")
-        || slot_key.eq_ignore_ascii_case("Emerald Jewel")
+        || poe2_craft_solver::slot_key_to_short(slot_key) == "jewel"
 }
 
 pub(crate) fn is_redundant_local_header_mod(

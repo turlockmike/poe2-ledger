@@ -419,7 +419,7 @@ pub fn infer_slot_label(item: &serde_json::Value) -> String {
         "Bow".to_string()
     } else if base.contains("spear") {
         "Spear".to_string()
-    } else if base.contains("jewel") {
+    } else if base.contains("jewel") || base.contains("time-lost") {
         "Jewel".to_string()
     } else if base.contains("waystone") {
         "Waystone".to_string()

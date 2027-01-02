@@ -252,12 +252,8 @@ pub fn slot_key_to_short(slot_key: &str) -> &'static str {
         | "Gloves (STR/INT)" | "Gloves (STR/DEX)" => "gloves",
         "Helmet (INT)" | "Helmet (DEX)" | "Helmet (STR)" | "Helmet (DEX/INT)"
         | "Helmet (STR/INT)" | "Helmet (STR/DEX)" => "helmet",
-        "Body Armour (INT)"
-        | "Body Armour (DEX)"
-        | "Body Armour (STR)"
-        | "Body Armour (DEX/INT)"
-        | "Body Armour (STR/INT)"
-        | "Body Armour (STR/DEX)"
+        "Body Armour (INT)" | "Body Armour (DEX)" | "Body Armour (STR)"
+        | "Body Armour (DEX/INT)" | "Body Armour (STR/INT)" | "Body Armour (STR/DEX)"
         | "Body Armour (STR/DEX/INT)" => "body",
         "Focus" => "focus",
         "Tower Shield" | "Targe" | "Crest Shield" | "Buckler" => "shield",
@@ -276,7 +272,8 @@ pub fn slot_key_to_short(slot_key: &str) -> &'static str {
         "Spear" => "spear",
         "Quarterstaff" | "Talisman" => "quarterstaff",
         "One-Hand Mace" | "Two-Hand Mace" | "Flail" => "mace",
-        "Sapphire Jewel" | "Ruby Jewel" | "Emerald Jewel" => "jewel",
+        "Sapphire Jewel" | "Ruby Jewel" | "Emerald Jewel" | "Time-Lost Sapphire"
+        | "Time-Lost Ruby" | "Time-Lost Emerald" | "Time-Lost Diamond" => "jewel",
         "Abyss Tablet"
         | "Breach Tablet"
         | "Delirium Tablet"
@@ -329,7 +326,7 @@ pub fn slot_key_to_short(slot_key: &str) -> &'static str {
                 || low.contains("claw")
             {
                 "sword"
-            } else if low.contains("jewel") {
+            } else if low.contains("jewel") || low.contains("time-lost") {
                 "jewel"
             } else if low.contains("tablet") {
                 "tablet"

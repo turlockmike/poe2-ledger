@@ -223,19 +223,18 @@ pub fn resolve_slot_key(
         return "Tower Shield".to_string();
     }
     if ic == "Jewels" || ic_low.contains("jewel") {
-        if bt_low.contains("ruby") {
-            return "Ruby Jewel".to_string();
-        }
-        if bt_low.contains("emerald") {
-            return "Emerald Jewel".to_string();
-        }
-        return "Sapphire Jewel".to_string();
+        let s = if bt_low.contains("time-lost") {
+            if bt_low.contains("ruby") { "Time-Lost Ruby" }
+            else if bt_low.contains("emerald") { "Time-Lost Emerald" }
+            else if bt_low.contains("diamond") { "Time-Lost Diamond" }
+            else { "Time-Lost Sapphire" }
+        } else if bt_low.contains("ruby") { "Ruby Jewel" }
+        else if bt_low.contains("emerald") { "Emerald Jewel" }
+        else { "Sapphire Jewel" };
+        return s.to_string();
     }
     if ic_low.contains("tablet") || bt_low.contains("tablet") {
-        if let Some(tab) = canonical_tablet_kind(base_type) {
-            return tab.to_string();
-        }
-        return "Irradiated Tablet".to_string();
+        return canonical_tablet_kind(base_type).unwrap_or("Irradiated Tablet").to_string();
     }
     slot_map_default(ic)
 }

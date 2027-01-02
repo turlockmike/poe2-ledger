@@ -145,8 +145,8 @@ pub fn slot_key_to_trade2_category(slot_key: &str) -> Option<&'static str> {
         || s.starts_with("great hammer")
     {
         Some("weapon.twomace")
-    // Jewels (Sapphire Jewel, Ruby Jewel, Emerald Jewel, Jewel, Jewels)
-    } else if s.contains("jewel") {
+    // Jewels (Sapphire/Ruby/Emerald Jewel, Time-Lost Sapphire/Ruby/Emerald/Diamond, Jewel)
+    } else if s.contains("jewel") || s.contains("time-lost") || s.contains("time lost") {
         Some("jewel")
     // Flasks & Charms
     } else if s.starts_with("life flask") {

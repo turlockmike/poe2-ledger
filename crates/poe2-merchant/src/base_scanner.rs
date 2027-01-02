@@ -522,7 +522,7 @@ fn fallback_item_class_from_slot_key(slot_key: &str) -> String {
     if low == "one-hand axe" || low == "one hand axe" {
         return "One Hand Axes".to_string();
     }
-    if low.contains("jewel") {
+    if low.contains("jewel") || low.contains("time-lost") {
         return "Jewels".to_string();
     }
     if low.contains("tablet") {
