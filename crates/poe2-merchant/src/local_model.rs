@@ -12,6 +12,7 @@
 #![forbid(unsafe_code)]
 
 pub mod comp;
+mod comp_oof;
 pub mod comp_policy;
 pub mod surface_features;
 pub use comp::{CompBracketSummary, CompPrototype, is_exceptional_socket_tier};
@@ -3793,104 +3794,16 @@ impl LocalFactorModel {
 
         let has_gbdt = slot.gbdt.is_some();
 
-        // 4c. Build compact training-fold Comp-Bracketing prototypes (`k81`) using ONLY this
-        //     training fold's fitted base model (`HybridBaseOnly`, zero test/Ange leakage!).
-        let mut comp_base_types: Vec<String> = Vec::new();
-        let mut base_id_map: HashMap<String, u16> = HashMap::new();
-        let mut comp_feature_vocab: Vec<String> = Vec::new();
-        let mut feat_id_map: HashMap<String, u16> = HashMap::new();
-        let mut comp_prototypes: Vec<CompPrototype> = Vec::with_capacity(valid.len());
-        let neutral_ov = ModelOverridesFile::default();
-        for ex in &valid {
-            // Compute the training-fold base model prediction `f_hat(c)` BEFORE upper-tail
-            // liquidity compression by evaluating `HybridBaseOnly` and inverting any tail factor.
-            let base_pred = self.predict_from_features_inner(
-                &neutral_ov,
-                slot_trim,
-                ex.base_type.trim(),
-                "",
-                &ex.features,
-                300.0,
-                PredictBlendMode::HybridBaseOnly(LOCAL_MODEL_GBDT_ALPHA_MAX),
-                true,
-                false,
-            );
-            if !base_pred.price_ex.is_finite() || base_pred.price_ex <= 0.0 {
-                continue;
-            }
-            let raw_base_ex = if base_pred.liquidity_factor > 0.0 && base_pred.liquidity_factor < 1.0 {
-                (base_pred.price_ex / base_pred.liquidity_factor).max(0.1)
-            } else {
-                base_pred.price_ex
-            };
-            let model_ln_ex = raw_base_ex.ln() as f32;
-
-            let bt_trim = ex.base_type.trim();
-            let bt_low = bt_trim.to_ascii_lowercase();
-            let base_type_id = if let Some(&id) = base_id_map.get(&bt_low) {
-                id
-            } else if let Ok(id) = u16::try_from(comp_base_types.len()) {
-                comp_base_types.push(bt_trim.to_string());
-                base_id_map.insert(bt_low, id);
-                id
-            } else {
-                0
-            };
-
-            let (val_feats, total_score) = comp_policy::build_comp_prototype_val_feats(
-                self.slots.get(slot_trim),
-                slot_trim,
-                &ex.features,
-                &mut comp_feature_vocab,
-                &mut feat_id_map,
-            );
-            comp_prototypes.push(CompPrototype {
-                base_type_id,
-                ln_clear_ex: ex.price_ex.max(0.1).ln() as f32,
-                model_ln_ex,
-                total_score,
-                sample_weight: ex.sample_weight.clamp(0.1, 3.0) as f32,
-                observed_epoch_s: ex.timestamp_s,
-                val_feats,
-            });
-        }
-        // Causally measure training-fold regime drift (`<=48h` vs `>48h` mean residual) for
-        // adaptive drift-triggered comp recency half-life (`M4b`).
-        let mut recent_resid_sum = 0.0_f64;
-        let mut recent_resid_n = 0usize;
-        let mut older_resid_sum = 0.0_f64;
-        let mut older_resid_n = 0usize;
-        if max_ts > 0 {
-            for proto in &comp_prototypes {
-                if proto.observed_epoch_s == 0 {
-                    continue;
-                }
-                let resid = (f64::from(proto.ln_clear_ex) - f64::from(proto.model_ln_ex))
-                    .clamp(-2.5, 2.5);
-                if max_ts.saturating_sub(proto.observed_epoch_s) <= 48 * 3600 {
-                    recent_resid_sum += resid;
-                    recent_resid_n += 1;
-                } else {
-                    older_resid_sum += resid;
-                    older_resid_n += 1;
-                }
-            }
-        }
-        let slot_drift_abs = if recent_resid_n >= 5 && older_resid_n >= 5 {
-            ((recent_resid_sum / (recent_resid_n as f64))
-                - (older_resid_sum / (older_resid_n as f64)))
-            .abs()
-            .clamp(0.0, 2.0) as f32
-        } else {
-            0.0_f32
-        };
-        if let Some(slot) = self.slots.get_mut(slot_trim) {
-            slot.comp_base_types = comp_base_types;
-            slot.comp_feature_vocab = comp_feature_vocab;
-            slot.comp_prototypes = comp_prototypes;
-            slot.slot_drift_abs = slot_drift_abs;
-            slot.comp_idx = LazyCompIndex::default();
-        }
+        // 4c. Build compact training-fold Comp-Bracketing prototypes (`k81`/`k91`) using
+        //     deterministic 4-fold out-of-fold GBDT predictions (`HybridBaseOnly`, zero leakage!).
+        comp_oof::populate_slot_comp_prototypes(
+            self,
+            slot_trim,
+            &weighted_owned,
+            slot_p10,
+            max_ts,
+            gbdt_cfg,
+        );
 
         // 5. Measure calibrated residual error across all valid examples using the ACTUAL fitted
         //    Hybrid (GBDT + additive + comp-bracket) model rather than raw additive curves alone,
